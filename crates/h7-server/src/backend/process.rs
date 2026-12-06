@@ -23,8 +23,15 @@
 //! `SessionStarted` is forwarded as such, later announcements are forwarded
 //! as `Raw` carrying the stdout line they came from.
 //!
-//! A stdout line longer than [`MAX_LINE_BYTES`] is skipped up to its newline
-//! and reported as one `BackendError`.
+//! A stdout line longer than [`STDOUT_LINE_LIMIT`] (half of the protocol's
+//! [`MAX_LINE_BYTES`]) is skipped up to its newline and reported as one
+//! `BackendError`.
+//!
+//! A command that cannot be queued because the stdin queue is full means the
+//! child has stopped reading its input (the queue and the OS pipe are both
+//! full). The driver then reports one `BackendError` saying the command was
+//! not delivered and kills the child at once; the stream ends as for any exit.
+//! Later commands are dropped with a warning only.
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -54,6 +61,11 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// Stderr kept for the exit report; older output is dropped.
 const STDERR_LIMIT: usize = 64 * 1024;
+/// Longest stdout line accepted, in bytes. A backend line reaches clients
+/// wrapped in an event envelope and JSON-RPC framing, possibly escaped as a
+/// JSON string (in a `Raw` event), and the result must still fit the
+/// client's frame limit, [`MAX_LINE_BYTES`]; half of it leaves that room.
+const STDOUT_LINE_LIMIT: usize = MAX_LINE_BYTES / 2;
 
 /// How to run one agent CLI and translate its lines.
 pub struct ProcessSpec {
@@ -97,16 +109,22 @@ pub fn spawn_json_lines(spec: ProcessSpec) -> anyhow::Result<BackendHandle> {
 
     let (commands, command_rx) = mpsc::channel(CHANNEL_CAPACITY);
     let (event_tx, events) = mpsc::channel(CHANNEL_CAPACITY);
-    let (exited, exited_rx) = oneshot::channel();
+    let (stdout_exited, stdout_exited_rx) = oneshot::channel();
+    let (stderr_exited, stderr_exited_rx) = oneshot::channel();
     let stdout_spec = StdoutSpec {
         backend: spec.backend,
         parse: spec.parse,
-        max_line: MAX_LINE_BYTES,
+        max_line: STDOUT_LINE_LIMIT,
     };
     let stdout_task = tokio::spawn(
-        read_stdout(stdout, stdout_spec, exited_rx, event_tx.clone()).with_current_subscriber(),
+        read_stdout(
+            Pipe::new(stdout, stdout_exited_rx),
+            stdout_spec,
+            event_tx.clone(),
+        )
+        .with_current_subscriber(),
     );
-    let stderr_task = tokio::spawn(read_capped(stderr));
+    let stderr_task = tokio::spawn(read_capped(Pipe::new(stderr, stderr_exited_rx)));
     let (stdin_tx, stdin_rx) = mpsc::channel(CHANNEL_CAPACITY);
     let writer_task =
         tokio::spawn(write_stdin(stdin, stdin_rx, spec.backend).with_current_subscriber());
@@ -117,24 +135,27 @@ pub fn spawn_json_lines(spec: ProcessSpec) -> anyhow::Result<BackendHandle> {
         child,
         stdin: Some(stdin_tx),
         events: event_tx,
+        notice: None,
     };
     let tasks = Tasks {
         stdout: stdout_task,
         stderr: stderr_task,
         writer: writer_task,
-        exited,
+        stdout_exited,
+        stderr_exited,
     };
     tokio::spawn(driver.run(command_rx, tasks).with_current_subscriber());
     Ok(BackendHandle { commands, events })
 }
 
-/// The tasks the driver owns, and the signal that tells the stdout reader
-/// the child has exited.
+/// The tasks the driver owns, and the signals that tell the stdout reader
+/// and the stderr collector the child has exited.
 struct Tasks {
     stdout: JoinHandle<()>,
     stderr: JoinHandle<String>,
     writer: JoinHandle<()>,
-    exited: oneshot::Sender<()>,
+    stdout_exited: oneshot::Sender<()>,
+    stderr_exited: oneshot::Sender<()>,
 }
 
 struct Driver {
@@ -142,9 +163,13 @@ struct Driver {
     encode_user_message: fn(&str) -> String,
     encode_interrupt: Option<fn() -> String>,
     child: Child,
-    /// Lines for the stdin writer. `None` once stdin is being closed.
+    /// Lines for the stdin writer. `None` once stdin is being closed, or
+    /// once the child was found not reading it.
     stdin: Option<mpsc::Sender<String>>,
     events: mpsc::Sender<AgentEvent>,
+    /// An event the driver itself must report, sent as soon as the event
+    /// channel has room so the loop never waits on the consumer.
+    notice: Option<AgentEvent>,
 }
 
 impl Driver {
@@ -153,20 +178,24 @@ impl Driver {
             stdout: mut stdout_task,
             stderr: mut stderr_task,
             writer: writer_task,
-            exited,
+            stdout_exited,
+            stderr_exited,
         } = tasks;
         let mut commands_open = true;
         let mut kill_at: Option<Instant> = None;
+        // A permit borrows its sender; reserving on a clone keeps `self`
+        // free for the other branches. Dropped when `run` returns.
+        let notices = self.events.clone();
         let status = loop {
             tokio::select! {
                 status = self.child.wait() => break status,
                 command = commands.recv(), if commands_open => match command {
                     Some(BackendCommand::UserMessage(text)) => {
                         let line = (self.encode_user_message)(&text);
-                        self.write_line(line);
+                        self.write_line(line, "user message");
                     }
                     Some(BackendCommand::Interrupt) => match self.encode_interrupt {
-                        Some(encode) => self.write_line(encode()),
+                        Some(encode) => self.write_line(encode(), "interrupt"),
                         None => self.kill(),
                     },
                     Some(BackendCommand::Shutdown) | None => {
@@ -183,6 +212,13 @@ impl Driver {
                     tracing::warn!(backend = self.backend, "backend did not exit after its stdin closed; killing it");
                     kill_at = None;
                     self.kill();
+                }
+                permit = notices.reserve(), if self.notice.is_some() => {
+                    // An error means nobody reads the events: the branch
+                    // below handles that.
+                    if let (Ok(permit), Some(notice)) = (permit, self.notice.take()) {
+                        permit.send(notice);
+                    }
                 }
                 () = self.events.closed() => {
                     // Nobody reads the events any more: nothing to keep it for.
@@ -208,12 +244,14 @@ impl Driver {
         tracing::info!(backend = self.backend, ?code, "backend process exited");
 
         // Everything the child printed comes before the exit report. The
-        // stdout reader limits its own waiting on the pipe from now on, but
-        // forwards what it has read however long the consumer takes; stderr
-        // is drained alongside, so the pipe waits overlap.
-        let _ = exited.send(());
+        // stdout reader and the stderr collector limit their own waiting on
+        // their pipes from now on (stderr keeps what it read by then); the
+        // stdout reader forwards what it has read however long the consumer
+        // takes. Both run alongside, so the pipe waits overlap.
+        let _ = stdout_exited.send(());
+        let _ = stderr_exited.send(());
         let drained = tokio::select! {
-            (_, stderr) = async { tokio::join!(&mut stdout_task, drain(&mut stderr_task)) } => Some(stderr),
+            (_, stderr) = async { tokio::join!(&mut stdout_task, &mut stderr_task) } => Some(stderr),
             () = self.events.closed() => None,
         };
         let Some(stderr) = drained else {
@@ -222,6 +260,10 @@ impl Driver {
             stderr_task.abort();
             return;
         };
+        // A notice the loop had no room to send yet.
+        if let Some(notice) = self.notice.take() {
+            let _ = self.events.send(notice).await;
+        }
         let stderr = stderr.unwrap_or_default();
         let stderr = stderr.trim();
         if code != Some(0) && !stderr.is_empty() {
@@ -235,31 +277,49 @@ impl Driver {
         let _ = self.events.send(AgentEvent::SessionExited { code }).await;
     }
 
-    /// Queues `line` for the stdin writer, never waiting: a command that
-    /// cannot be queued is dropped with a warning.
-    fn write_line(&mut self, line: String) {
+    /// Queues `line` (the encoded `what`) for the stdin writer, never
+    /// waiting. If it cannot be queued while the child runs and no shutdown
+    /// was asked for, the child is not reading its input: queue a
+    /// `BackendError` notice and kill the child. Otherwise the command is
+    /// dropped with a warning.
+    fn write_line(&mut self, line: String, what: &str) {
         let Some(stdin) = &self.stdin else {
             tracing::warn!(
                 backend = self.backend,
-                "stdin is closed; dropping a command"
+                "stdin is closed; dropping the {what}"
             );
             return;
         };
         match stdin.try_send(line) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => tracing::warn!(
-                backend = self.backend,
-                "the backend is not reading its stdin; dropping a command"
-            ),
+            Ok(()) => return,
+            // The queue and the pipe behind it are full.
+            Err(TrySendError::Full(_)) => {}
             Err(TrySendError::Closed(_)) => {
-                // The writer stopped after a failed write.
-                tracing::warn!(
-                    backend = self.backend,
-                    "stdin is closed; dropping a command"
-                );
+                // The writer stopped after a failed write. Shutdown would
+                // have cleared `stdin` already, so only the child's state
+                // decides.
                 self.stdin = None;
+                if !matches!(self.child.try_wait(), Ok(None)) {
+                    tracing::warn!(
+                        backend = self.backend,
+                        "stdin is closed; dropping the {what}"
+                    );
+                    return;
+                }
             }
         }
+        tracing::warn!(
+            backend = self.backend,
+            "the backend is not reading its stdin; dropping the {what} and stopping the backend"
+        );
+        self.stdin = None;
+        self.notice = Some(AgentEvent::BackendError {
+            message: format!(
+                "{} is not reading its input; the {what} was not delivered. Stopping the backend.",
+                self.backend
+            ),
+        });
+        self.kill();
     }
 
     fn kill(&mut self) {
@@ -278,17 +338,6 @@ async fn sleep_until(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,
-    }
-}
-
-/// Waits up to [`DRAIN_TIMEOUT`] for `task`; aborts it if it takes longer.
-async fn drain<T>(task: &mut JoinHandle<T>) -> Option<T> {
-    match tokio::time::timeout(DRAIN_TIMEOUT, &mut *task).await {
-        Ok(result) => result.ok(),
-        Err(_) => {
-            task.abort();
-            None
-        }
     }
 }
 
@@ -321,26 +370,13 @@ struct StdoutSpec {
 }
 
 /// Parses every stdout line until end of file, until nobody reads the
-/// events, or until the pipe has been waited on for [`DRAIN_TIMEOUT`] in
-/// total after `exited` fires.
+/// events, or until the pipe's budget runs out after the child exited.
 async fn read_stdout(
-    stdout: impl AsyncRead + Unpin,
+    mut pipe: Pipe<impl AsyncRead + Unpin>,
     spec: StdoutSpec,
-    exited: oneshot::Receiver<()>,
     events: mpsc::Sender<AgentEvent>,
 ) {
-    let mut pipe = Pipe {
-        stream: stdout,
-        exited: Some(exited),
-        budget: DRAIN_TIMEOUT,
-    };
-    let mut lines = Lines {
-        spec,
-        events,
-        line: Vec::new(),
-        overlong: false,
-        started: false,
-    };
+    let mut lines = Lines::new(spec, events);
     let mut chunk = vec![0u8; 8192];
     loop {
         let n = match pipe.read(&mut chunk).await {
@@ -356,20 +392,16 @@ async fn read_stdout(
                     %error,
                     "cannot read the backend's stdout"
                 );
+                if error.kind() == std::io::ErrorKind::TimedOut {
+                    // As at end of file: a last line without a newline
+                    // still counts.
+                    lines.end_line().await;
+                }
                 return;
             }
         };
-        let mut rest = &chunk[..n];
-        while !rest.is_empty() {
-            let newline = rest.iter().position(|&b| b == b'\n');
-            let part = &rest[..newline.unwrap_or(rest.len())];
-            rest = newline.map_or(&[][..], |i| &rest[i + 1..]);
-            if !lines.push(part).await {
-                return;
-            }
-            if newline.is_some() && !lines.end_line().await {
-                return;
-            }
+        if !lines.feed(&chunk[..n]).await {
+            return;
         }
     }
 }
@@ -383,6 +415,15 @@ struct Pipe<R> {
 }
 
 impl<R: AsyncRead + Unpin> Pipe<R> {
+    /// A pipe with a [`DRAIN_TIMEOUT`] budget.
+    fn new(stream: R, exited: oneshot::Receiver<()>) -> Self {
+        Self {
+            stream,
+            exited: Some(exited),
+            budget: DRAIN_TIMEOUT,
+        }
+    }
+
     async fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if let Some(exited) = &mut self.exited {
             let read = tokio::select! {
@@ -423,6 +464,33 @@ struct Lines {
 }
 
 impl Lines {
+    fn new(spec: StdoutSpec, events: mpsc::Sender<AgentEvent>) -> Self {
+        Self {
+            spec,
+            events,
+            line: Vec::new(),
+            overlong: false,
+            started: false,
+        }
+    }
+
+    /// Takes the next bytes read from stdout, which may end anywhere in a
+    /// line. False once nobody reads the events.
+    async fn feed(&mut self, mut bytes: &[u8]) -> bool {
+        while !bytes.is_empty() {
+            let newline = bytes.iter().position(|&b| b == b'\n');
+            let part = &bytes[..newline.unwrap_or(bytes.len())];
+            bytes = newline.map_or(&[][..], |i| &bytes[i + 1..]);
+            if !self.push(part).await {
+                return false;
+            }
+            if newline.is_some() && !self.end_line().await {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Adds `part` to the current line. False once nobody reads the events.
     async fn push(&mut self, part: &[u8]) -> bool {
         if self.overlong {
@@ -478,12 +546,13 @@ impl Lines {
     }
 }
 
-/// Reads to end of file, keeping the last [`STDERR_LIMIT`] bytes.
-async fn read_capped(mut stream: impl AsyncRead + Unpin) -> String {
+/// Reads to end of file, or until the pipe's budget runs out after the child
+/// exited, keeping the last [`STDERR_LIMIT`] bytes read either way.
+async fn read_capped(mut pipe: Pipe<impl AsyncRead + Unpin>) -> String {
     let mut kept = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
-        match stream.read(&mut chunk).await {
+        match pipe.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 kept.extend_from_slice(&chunk[..n]);
@@ -677,7 +746,7 @@ mod tests {
             parse,
             max_line: 16,
         };
-        let reader = tokio::spawn(read_stdout(r, stdout_spec, exited, event_tx));
+        let reader = tokio::spawn(read_stdout(Pipe::new(r, exited), stdout_spec, event_tx));
         async fn recv(events: &mut mpsc::Receiver<AgentEvent>) -> Option<AgentEvent> {
             tokio::time::timeout(WAIT, events.recv())
                 .await
@@ -702,6 +771,101 @@ mod tests {
         assert_eq!(recv(&mut events).await, Some(text("last")));
         assert_eq!(recv(&mut events).await, None);
         reader.await.unwrap();
+    }
+
+    /// Feeds `chunks` to a `Lines` capped at 16 bytes and returns every
+    /// event it forwarded.
+    async fn feed_lines(chunks: &[&[u8]]) -> Vec<AgentEvent> {
+        let (event_tx, mut events) = mpsc::channel(64);
+        let mut lines = Lines::new(
+            StdoutSpec {
+                backend: "test",
+                parse,
+                max_line: 16,
+            },
+            event_tx,
+        );
+        for chunk in chunks {
+            assert!(lines.feed(chunk).await);
+        }
+        drop(lines);
+        let mut out = Vec::new();
+        while let Some(event) = events.recv().await {
+            out.push(event);
+        }
+        out
+    }
+
+    fn over_long(events: &[AgentEvent]) -> usize {
+        events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::BackendError { message } if message.contains("over-long")))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn an_over_long_line_split_just_before_its_newline_resynchronises() {
+        let long = [b'x'; 20];
+        let events = feed_lines(&[&long, b"\nafter\n"]).await;
+        assert_eq!(over_long(&events), 1, "{events:?}");
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events[1], text("after"));
+    }
+
+    #[tokio::test]
+    async fn an_over_long_line_split_just_after_its_newline_resynchronises() {
+        let mut long = vec![b'x'; 20];
+        long.push(b'\n');
+        let events = feed_lines(&[&long, b"after\n"]).await;
+        assert_eq!(over_long(&events), 1, "{events:?}");
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events[1], text("after"));
+    }
+
+    /// A pipe that has already been told the child exited, with a short
+    /// budget.
+    fn exited_pipe<R>(stream: R) -> Pipe<R> {
+        Pipe {
+            stream,
+            exited: None,
+            budget: Duration::from_millis(100),
+        }
+    }
+
+    #[tokio::test]
+    async fn stderr_read_before_the_budget_runs_out_is_kept() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut w, r) = tokio::io::duplex(64);
+        w.write_all(b"partial").await.unwrap();
+        // `w` stays open: the pipe never reaches end of file.
+        let stderr = tokio::time::timeout(WAIT, read_capped(exited_pipe(r)))
+            .await
+            .expect("read_capped did not give up");
+        assert_eq!(stderr, "partial");
+        drop(w);
+    }
+
+    #[tokio::test]
+    async fn a_last_stdout_line_survives_the_budget_running_out() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut w, r) = tokio::io::duplex(64);
+        let (event_tx, mut events) = mpsc::channel(16);
+        let stdout_spec = StdoutSpec {
+            backend: "test",
+            parse,
+            max_line: 16,
+        };
+        w.write_all(b"first\nlast").await.unwrap();
+        // `w` stays open: the pipe never reaches end of file.
+        tokio::time::timeout(WAIT, read_stdout(exited_pipe(r), stdout_spec, event_tx))
+            .await
+            .expect("read_stdout did not give up");
+        assert_eq!(events.recv().await, Some(text("first")));
+        assert_eq!(events.recv().await, Some(text("last")));
+        assert_eq!(events.recv().await, None);
+        drop(w);
     }
 
     /// Lines the child printed before exiting all arrive, however long the
@@ -747,6 +911,36 @@ mod tests {
         let beat = dir.path().join("beat");
         let h = spawn_deaf(&beat).await;
         drop(h);
+        assert_dies(&beat).await;
+    }
+
+    #[tokio::test]
+    async fn a_child_that_stopped_reading_stdin_is_reported_and_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let beat = dir.path().join("beat");
+        let mut h = spawn_deaf(&beat).await;
+        let start = Instant::now();
+        // The writer is stuck on the first big line and three more are
+        // queued, so these overflow the queue. Once the child is gone the
+        // command channel may close: ignore send errors.
+        for i in 0..CHANNEL_CAPACITY + 8 {
+            let _ = h.commands.send(message(&format!("m{i}"))).await;
+        }
+        let events = tokio::time::timeout(Duration::from_secs(5), rest(&mut h))
+            .await
+            .unwrap_or_else(|_| panic!("the stream did not end after {:?}", start.elapsed()));
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert!(
+            matches!(&events[0], AgentEvent::BackendError { message }
+                if message.contains("is not reading its input")
+                    && message.contains("the user message was not delivered")
+                    && message.contains("Stopping the backend")),
+            "{events:?}"
+        );
+        assert!(
+            matches!(events[1], AgentEvent::SessionExited { code } if code != Some(0)),
+            "{events:?}"
+        );
         assert_dies(&beat).await;
     }
 

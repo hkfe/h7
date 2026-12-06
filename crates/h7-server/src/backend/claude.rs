@@ -22,6 +22,14 @@
 //!   `{"type":"tool_result","tool_use_id","content","is_error"?}` (mapped to
 //!   `ToolResult`). After an interrupt the CLI emits a `user` line whose only
 //!   block is the text `[Request interrupted by user]` (mapped to `Raw`).
+//! - `rate_limit_event`: account rate-limit status. Mapped to `Raw`.
+//! - `result`: ends a turn. `subtype` is `success` or e.g.
+//!   `error_during_execution` (after an interrupt), with `is_error`, `result`
+//!   (the final text, or null), `total_cost_usd` and `usage` (`input_tokens`,
+//!   `cache_creation_input_tokens`, `cache_read_input_tokens`,
+//!   `output_tokens`). Mapped to `Usage` then `TurnCompleted`.
+//! - `control_response`: the answer to a control request such as an interrupt.
+//!   Mapped to `Raw`.
 //!
 //! In an `assistant` or `user` line any other block (`thinking`, images, user
 //! text, ...) is not mapped on its own: if a line has at least one such block,
@@ -31,14 +39,6 @@
 //! `--include-partial-messages` is not passed, so the CLI sends whole messages
 //! only and this adapter never produces `AssistantText { partial: true }` in
 //! this milestone.
-//! - `rate_limit_event`: account rate-limit status. Mapped to `Raw`.
-//! - `result`: ends a turn. `subtype` is `success` or e.g.
-//!   `error_during_execution` (after an interrupt), with `is_error`, `result`
-//!   (the final text, or null), `total_cost_usd` and `usage` (`input_tokens`,
-//!   `cache_creation_input_tokens`, `cache_read_input_tokens`,
-//!   `output_tokens`). Mapped to `Usage` then `TurnCompleted`.
-//! - `control_response`: the answer to a control request such as an interrupt.
-//!   Mapped to `Raw`.
 //!
 //! Any other type is passed through as `Raw`; a line that is not JSON becomes
 //! `BackendError`.
