@@ -60,6 +60,8 @@ fn socket_name() -> io::Result<Name<'static>> {
 pub fn bind() -> io::Result<Listener> {
     std::fs::create_dir_all(crate::paths::home_dir())?;
     #[cfg(unix)]
+    restrict_home_permissions()?;
+    #[cfg(unix)]
     remove_stale_socket()?;
     let listener = ListenerOptions::new()
         .name(socket_name()?)
@@ -84,25 +86,44 @@ fn map_bind_error(err: io::Error) -> io::Error {
     err
 }
 
-/// If a socket file exists: a successful connect means a live server owns it
-/// (`AddrInUse`); otherwise the file is stale and is deleted.
+/// Home directory is owner-only so no other user can reach the socket inside it,
+/// whatever the umask was when the socket was created.
+#[cfg(unix)]
+fn restrict_home_permissions() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        crate::paths::home_dir(),
+        std::fs::Permissions::from_mode(0o700),
+    )
+}
+
+/// Probes the socket path with a connect:
+/// - success: a live server owns it (`AddrInUse`);
+/// - `ConnectionRefused`: the file is stale (or not a socket) and is deleted;
+/// - `NotFound`: nothing to remove;
+/// - anything else (`EACCES`, `WouldBlock` on a full backlog, `EINTR`, ...)
+///   says nothing about staleness, so it is returned and nothing is deleted.
+///
+/// This check-delete-bind sequence is not race-free between two servers
+/// starting at once. Callers must hold the `server.lock` file lock (see
+/// `paths::lock_file`) around `bind`; the client auto-start code does.
 #[cfg(unix)]
 fn remove_stale_socket() -> io::Result<()> {
     use interprocess::local_socket::traits::Stream as _;
 
-    let path = socket_path();
-    if !path.exists() {
-        return Ok(());
-    }
-    if interprocess::local_socket::Stream::connect(socket_name()?).is_ok() {
-        return Err(io::Error::new(
+    match interprocess::local_socket::Stream::connect(socket_name()?) {
+        Ok(_) => Err(io::Error::new(
             io::ErrorKind::AddrInUse,
             "an H7 server is already listening",
-        ));
-    }
-    match std::fs::remove_file(&path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+            match std::fs::remove_file(socket_path()) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            }
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -188,6 +209,8 @@ mod tests {
         let _listener = bind().unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+        let home_mode = std::fs::metadata(home.path()).unwrap().permissions().mode();
+        assert_eq!(home_mode & 0o777, 0o700);
         connect().await.unwrap();
     }
 }
