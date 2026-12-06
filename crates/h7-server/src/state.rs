@@ -1,4 +1,4 @@
-//! Shared server state: the client registry and the shutdown signal.
+//! Shared server state: the client registry, the sessions and the shutdown signal.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,6 +7,8 @@ use std::time::Instant;
 
 use h7_protocol::rpc::Message;
 use tokio::sync::{mpsc, watch};
+
+use crate::session::SessionManager;
 
 /// A connected client. Anything that wants to push a message to the client
 /// (responses, later session notifications) sends it through `outbound`.
@@ -20,6 +22,7 @@ struct Inner {
     started: Instant,
     next_client_id: AtomicU64,
     clients: Mutex<HashMap<u64, ClientHandle>>,
+    sessions: SessionManager,
     shutdown: watch::Sender<bool>,
 }
 
@@ -29,19 +32,14 @@ pub struct ServerState {
     inner: Arc<Inner>,
 }
 
-impl Default for ServerState {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl ServerState {
-    pub fn new() -> Self {
+    pub fn new(sessions: SessionManager) -> Self {
         Self {
             inner: Arc::new(Inner {
                 started: Instant::now(),
                 next_client_id: AtomicU64::new(1),
                 clients: Mutex::new(HashMap::new()),
+                sessions,
                 shutdown: watch::channel(false).0,
             }),
         }
@@ -66,6 +64,10 @@ impl ServerState {
 
     pub fn client_count(&self) -> u32 {
         u32::try_from(self.clients().len()).unwrap_or(u32::MAX)
+    }
+
+    pub fn sessions(&self) -> &SessionManager {
+        &self.inner.sessions
     }
 
     pub fn uptime_ms(&self) -> u64 {

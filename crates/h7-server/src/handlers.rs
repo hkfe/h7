@@ -19,10 +19,11 @@ pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Reque
             pid: std::process::id(),
             uptime_ms: state.uptime_ms(),
             clients: state.client_count(),
-            sessions: 0,
+            sessions: u32::try_from(state.sessions().list().len()).unwrap_or(u32::MAX),
         }),
         method::SERVER_SHUTDOWN => {
             tracing::info!(client_id = client.id, "shutdown requested");
+            state.sessions().close_all().await;
             state.request_shutdown();
             to_value(Empty {})
         }
@@ -67,4 +68,68 @@ fn hello(client: &ClientHandle, params: Value) -> Result<Value, RpcError> {
         client_id: client.id,
         capabilities: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use h7_protocol::event::SessionState;
+    use h7_protocol::methods::SessionCreateParams;
+    use h7_protocol::rpc::Outcome;
+    use h7_protocol::test_support::TempHome;
+    use serde_json::json;
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::backend::BackendRegistry;
+    use crate::backend::fake::FakeBackend;
+    use crate::bus::EventBus;
+    use crate::session::SessionManager;
+
+    #[tokio::test]
+    async fn status_counts_sessions_and_shutdown_closes_them() {
+        let _home = TempHome::new();
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(FakeBackend));
+        let state = ServerState::new(SessionManager::new(registry, EventBus::new()));
+        let (outbound, _queue) = mpsc::channel(1);
+        let client = state.register_client(outbound);
+        for _ in 0..2 {
+            state
+                .sessions()
+                .create(SessionCreateParams {
+                    backend: "fake".into(),
+                    cwd: std::env::temp_dir(),
+                    prompt: None,
+                    permission_mode: None,
+                })
+                .await
+                .unwrap();
+        }
+
+        let status = dispatch(
+            &state,
+            &client,
+            Request::new(1, method::SERVER_STATUS, json!({})),
+        )
+        .await;
+        let Outcome::Ok(status) = status.outcome else {
+            panic!("status failed: {status:?}");
+        };
+        let status: ServerStatusResult = serde_json::from_value(status).unwrap();
+        assert_eq!(status.sessions, 2);
+
+        dispatch(
+            &state,
+            &client,
+            Request::new(2, method::SERVER_SHUTDOWN, json!({})),
+        )
+        .await;
+        let sessions = state.sessions().list();
+        assert!(
+            sessions.iter().all(|s| s.state == SessionState::Exited),
+            "{sessions:?}"
+        );
+    }
 }

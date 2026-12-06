@@ -1,9 +1,13 @@
 //! The H7 server: accepts local-socket clients, speaks the protocol and owns shared state.
 
+pub mod backend;
+pub mod bus;
 pub mod connection;
 pub mod handlers;
+pub mod session;
 pub mod state;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -12,13 +16,17 @@ use interprocess::local_socket::traits::tokio::Listener as _;
 use tokio::task::JoinSet;
 use tracing::instrument::WithSubscriber;
 
+use crate::backend::BackendRegistry;
+use crate::backend::fake::FakeBackend;
+use crate::bus::EventBus;
+use crate::session::SessionManager;
 use crate::state::ServerState;
 
 /// How long `run` waits for connections to flush after shutdown.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub struct ServerConfig {
-    /// Registers the scripted test backend. Unused until the backends exist.
+    /// Registers the scripted test backend `fake`.
     pub enable_fake_backend: bool,
 }
 
@@ -42,12 +50,11 @@ pub async fn run(config: ServerConfig) -> anyhow::Result<()> {
 }
 
 async fn serve(config: ServerConfig) -> anyhow::Result<()> {
-    let _ = config.enable_fake_backend;
     let listener = transport::bind().map_err(|e| match e.kind() {
         std::io::ErrorKind::AddrInUse => anyhow::anyhow!("an H7 server is already running"),
         _ => anyhow::Error::new(e).context("bind the server socket"),
     })?;
-    let state = ServerState::new();
+    let state = ServerState::new(SessionManager::new(backends(&config), EventBus::new()));
     tracing::info!(pid = std::process::id(), "server started");
 
     let mut connections = JoinSet::new();
@@ -82,4 +89,30 @@ async fn serve(config: ServerConfig) -> anyhow::Result<()> {
     }
     tracing::info!("server stopped");
     Ok(())
+}
+
+/// The backends `config` enables.
+fn backends(config: &ServerConfig) -> BackendRegistry {
+    let mut registry = BackendRegistry::new();
+    if config.enable_fake_backend {
+        registry.register(Arc::new(FakeBackend));
+    }
+    registry
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fake_backend_is_registered_only_when_enabled() {
+        let on = backends(&ServerConfig {
+            enable_fake_backend: true,
+        });
+        assert!(on.get("fake").is_some());
+        let off = backends(&ServerConfig {
+            enable_fake_backend: false,
+        });
+        assert!(off.get("fake").is_none());
+    }
 }
