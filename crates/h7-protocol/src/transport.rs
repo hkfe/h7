@@ -1,0 +1,193 @@
+//! Local-socket transport: a named pipe on Windows, a Unix socket elsewhere.
+
+use std::io;
+
+#[cfg(unix)]
+use interprocess::local_socket::GenericFilePath;
+#[cfg(windows)]
+use interprocess::local_socket::GenericNamespaced;
+use interprocess::local_socket::tokio::prelude::*;
+use interprocess::local_socket::{ListenerOptions, Name};
+
+pub type Stream = interprocess::local_socket::tokio::Stream;
+pub type Listener = interprocess::local_socket::tokio::Listener;
+
+/// FNV-1a, 64 bit.
+#[cfg(any(windows, test))]
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Pipe name without the `\.\pipe\` prefix: `h7-<username>`, plus a hash of
+/// `H7_HOME` when it is set so every test home gets its own pipe.
+#[cfg(any(windows, test))]
+fn pipe_name(username: &str, h7_home: Option<&std::ffi::OsStr>) -> String {
+    let user: String = username
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    match h7_home {
+        None => format!("h7-{user}"),
+        Some(home) => format!(
+            "h7-{user}-{:016x}",
+            fnv1a(home.to_string_lossy().as_bytes())
+        ),
+    }
+}
+
+#[cfg(windows)]
+fn socket_name() -> io::Result<Name<'static>> {
+    let username = std::env::var("USERNAME").unwrap_or_else(|_| "user".to_string());
+    let name = pipe_name(&username, std::env::var_os("H7_HOME").as_deref());
+    name.to_ns_name::<GenericNamespaced>()
+}
+
+#[cfg(unix)]
+fn socket_path() -> std::path::PathBuf {
+    crate::paths::home_dir().join("h7.sock")
+}
+
+#[cfg(unix)]
+fn socket_name() -> io::Result<Name<'static>> {
+    socket_path().to_fs_name::<GenericFilePath>()
+}
+
+/// Creates the home directory if needed and starts listening.
+///
+/// Fails with `ErrorKind::AddrInUse` if a live server already owns the name.
+pub fn bind() -> io::Result<Listener> {
+    std::fs::create_dir_all(crate::paths::home_dir())?;
+    #[cfg(unix)]
+    remove_stale_socket()?;
+    let listener = ListenerOptions::new()
+        .name(socket_name()?)
+        .create_tokio()
+        .map_err(map_bind_error)?;
+    #[cfg(unix)]
+    restrict_socket_permissions()?;
+    Ok(listener)
+}
+
+/// Windows reports a second listener on a live pipe name as `ERROR_ACCESS_DENIED`
+/// (the first instance was created with `FILE_FLAG_FIRST_PIPE_INSTANCE`); report
+/// it as `AddrInUse` like Unix does.
+fn map_bind_error(err: io::Error) -> io::Error {
+    #[cfg(windows)]
+    if err.raw_os_error() == Some(5) {
+        return io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "an H7 server is already listening",
+        );
+    }
+    err
+}
+
+/// If a socket file exists: a successful connect means a live server owns it
+/// (`AddrInUse`); otherwise the file is stale and is deleted.
+#[cfg(unix)]
+fn remove_stale_socket() -> io::Result<()> {
+    use interprocess::local_socket::traits::Stream as _;
+
+    let path = socket_path();
+    if !path.exists() {
+        return Ok(());
+    }
+    if interprocess::local_socket::Stream::connect(socket_name()?).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "an H7 server is already listening",
+        ));
+    }
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Owner-only access. Done with `chmod` after `bind` rather than
+/// `ListenerOptionsExt::mode`, which returns `Unsupported` on macOS.
+#[cfg(unix)]
+fn restrict_socket_permissions() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(socket_path(), std::fs::Permissions::from_mode(0o600))
+}
+
+pub async fn connect() -> io::Result<Stream> {
+    Stream::connect(socket_name()?).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::{MessageReader, write_message};
+    use crate::rpc::{Message, Request};
+    use crate::test_support::TempHome;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn echo_round_trip() {
+        let _home = TempHome::new();
+        let listener = bind().unwrap();
+        let server = tokio::spawn(async move {
+            let stream = listener.accept().await.unwrap();
+            let (r, mut w) = tokio::io::split(stream);
+            let mut reader = MessageReader::new(r);
+            let msg = reader.next().await.unwrap().unwrap();
+            write_message(&mut w, &msg).await.unwrap();
+        });
+
+        let stream = connect().await.unwrap();
+        let (r, mut w) = tokio::io::split(stream);
+        let mut reader = MessageReader::new(r);
+        let sent = Message::Request(Request::new(1, "ping", json!({"a": 1})));
+        write_message(&mut w, &sent).await.unwrap();
+        assert_eq!(reader.next().await.unwrap(), Some(sent));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn second_bind_is_addr_in_use() {
+        let _home = TempHome::new();
+        let _first = bind().unwrap();
+        let err = bind().expect_err("second bind must fail");
+        assert_eq!(err.kind(), io::ErrorKind::AddrInUse, "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn connect_without_listener_fails_fast() {
+        let _home = TempHome::new();
+        let result = tokio::time::timeout(Duration::from_secs(1), connect())
+            .await
+            .expect("connect must not hang");
+        let err = result.expect_err("no listener, so connect must fail");
+        assert_ne!(err.kind(), io::ErrorKind::Unsupported, "{err:?}");
+    }
+
+    #[test]
+    fn pipe_name_is_stable_and_distinct_per_home() {
+        use std::ffi::OsStr;
+        assert_eq!(pipe_name("al ice", None), "h7-al_ice");
+        let a = pipe_name("u", Some(OsStr::new("/tmp/a")));
+        assert_eq!(a, pipe_name("u", Some(OsStr::new("/tmp/a"))));
+        assert_ne!(a, pipe_name("u", Some(OsStr::new("/tmp/b"))));
+        assert_eq!(a.len(), "h7-u-".len() + 16);
+        // Known FNV-1a vector: hash of "a".
+        assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stale_socket_file_is_replaced_and_mode_is_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = TempHome::new();
+        let path = home.path().join("h7.sock");
+        std::fs::write(&path, b"stale").unwrap();
+        let _listener = bind().unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        connect().await.unwrap();
+    }
+}

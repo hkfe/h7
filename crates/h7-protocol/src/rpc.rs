@@ -48,6 +48,7 @@ pub struct RpcError {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Notification {
     pub jsonrpc: String,
     pub method: String,
@@ -189,5 +190,15 @@ mod tests {
         let msg: Message =
             serde_json::from_str(r#"{"jsonrpc":"2.0","id":1,"method":"x"}"#).unwrap();
         assert!(matches!(msg, Message::Request(_)));
+    }
+
+    #[test]
+    fn non_integer_id_is_not_any_message() {
+        for text in [
+            r#"{"jsonrpc":"2.0","id":"abc","method":"x"}"#,
+            r#"{"jsonrpc":"2.0","id":null,"method":"x"}"#,
+        ] {
+            assert!(serde_json::from_str::<Message>(text).is_err(), "{text}");
+        }
     }
 }
