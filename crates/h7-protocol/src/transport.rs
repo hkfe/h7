@@ -275,14 +275,16 @@ mod tests {
                 .expect("connect A timed out");
         let (mut a, mut server_a) = (a.unwrap(), server_a.unwrap());
         // Both ends write, so both have something to flush when dropped. The
-        // server side writes more than A's background read (64 KiB in mio) and
-        // the pipe buffer can absorb, so A really has unread data.
+        // server side offers more than A's background read (64 KiB in mio) and
+        // the pipe buffer can absorb, so A really has unread data. One `write`,
+        // not `write_all`: a Unix socket takes only what fits in its buffer.
         a.write_all(b"from a\n").await.unwrap();
         let unread = vec![b'x'; 1 << 20];
-        tokio::time::timeout(LIMIT, server_a.write_all(&unread))
+        let written = tokio::time::timeout(LIMIT, server_a.write(&unread))
             .await
             .expect("write to A timed out")
             .unwrap();
+        assert!(written > 0);
         let mut buf = [0u8; 7];
         tokio::time::timeout(LIMIT, server_a.read_exact(&mut buf))
             .await
