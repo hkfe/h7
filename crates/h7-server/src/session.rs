@@ -15,10 +15,21 @@
 //! replay, and the receiver, which already existed, gets it): a subscriber can
 //! neither miss nor double-receive an event.
 //!
-//! The lock is never held across an `.await`: the parts that await (sending
-//! commands to the backend, waiting for exit) run after the guard's scope ends,
-//! and interceptors run before it is taken. The session list has its own mutex;
-//! it is released before any session lock is taken, so the two never nest.
+//! The lock is never held across an `.await`: the parts that await (waiting for
+//! channel capacity, waiting for exit) run outside the guard's scope, and
+//! interceptors run before it is taken. `send` first reserves a slot in the
+//! backend's command channel, then, under the lock, checks for `Exited`,
+//! records the `UserMessage`, sets `Running` and sends on the reserved slot
+//! (which is synchronous). So the backend receives messages in log order, and a
+//! message is never logged for a session that had already exited. The session
+//! list has its own mutex; it is released before any session lock is taken, so
+//! the two never nest. Choosing an id checks for an existing log file under the
+//! list mutex (one `stat` per candidate).
+//!
+//! A panic while ingesting an event (in an interceptor, say) is caught: the
+//! session records `BackendError` and `SessionExited`, bypassing the bus, and
+//! becomes `Exited`. A panic while the lock is held poisons it; the lock is
+//! always taken with `PoisonError::into_inner`, so it stays usable.
 //!
 //! Live updates go through a bounded broadcast channel ([`LIVE_CAPACITY`]) so a
 //! slow subscriber never blocks the session. A receiver that falls further
@@ -34,6 +45,7 @@
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -126,9 +138,10 @@ impl SessionManager {
             .await
             .map_err(|e| SessionError::Backend(format!("{e:#}")))?;
 
+        let dir = paths::sessions_dir();
         let session = {
             let mut sessions = self.sessions();
-            let id = unique_id(&sessions);
+            let id = unique_id(&sessions, &dir, random_id);
             let session = Arc::new(Session::start(
                 id,
                 params.backend,
@@ -143,13 +156,21 @@ impl SessionManager {
 
         // Record what the backend emitted while starting before anything else,
         // so its `SessionStarted` precedes the prompt in the log.
-        while let Ok(event) = events.try_recv() {
-            session.ingest(event);
+        let mut healthy = true;
+        while healthy && let Ok(event) = events.try_recv() {
+            healthy = session.ingest_guarded(event);
         }
-        tokio::spawn(pump(session.clone(), events).with_current_subscriber());
+        if healthy {
+            tokio::spawn(pump(session.clone(), events).with_current_subscriber());
+        }
 
-        if let Some(prompt) = params.prompt {
-            session.send(prompt).await?;
+        // The session is registered, so the caller gets its id whatever
+        // happens next; a failure shows up in the session's events.
+        if let Some(prompt) = params.prompt
+            && let Err(error) = session.send(prompt).await
+        {
+            tracing::warn!(session_id = %session.id, %error, "cannot deliver the prompt");
+            session.record_error(format!("cannot deliver the prompt: {error}"));
         }
         Ok(session.id.clone())
     }
@@ -266,7 +287,7 @@ impl Session {
         let (state_watch, state) = watch::channel(SessionState::Starting);
         let (disk, lines) = mpsc::unbounded_channel();
         let (disk_done_tx, disk_done) = watch::channel(());
-        let path = paths::sessions_dir().join(format!("{id}.jsonl"));
+        let path = log_path(&paths::sessions_dir(), &id);
         tokio::spawn(write_log(path, lines, disk_done_tx).with_current_subscriber());
         Self {
             id,
@@ -334,15 +355,55 @@ impl Session {
         }
     }
 
-    /// Records the message as `UserMessage` and marks the session `Running`,
-    /// atomically with the exited check, then forwards it to the backend.
-    fn record_user_message(&self, text: &str) -> Result<(), SessionError> {
-        let events = self.bus.process(
-            &self.id,
-            AgentEvent::UserMessage {
-                text: text.to_string(),
-            },
-        );
+    /// [`Self::ingest`], but a panic (in an interceptor, say) exits the session
+    /// instead of unwinding. Returns false if it panicked.
+    fn ingest_guarded(&self, event: AgentEvent) -> bool {
+        let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.ingest(event))) else {
+            return true;
+        };
+        let reason = panic
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown cause".into());
+        tracing::error!(session_id = %self.id, %reason, "session pump panicked");
+        // Bypasses the bus, which may be what panicked.
+        let mut log = self.lock();
+        if log.state != SessionState::Exited {
+            log.append(AgentEvent::BackendError {
+                message: format!("session pump panicked: {reason}"),
+            });
+            log.append(AgentEvent::SessionExited { code: None });
+            log.set_state(SessionState::Exited);
+        }
+        drop(log);
+        // Nothing reads the backend's events any more: ask it to stop.
+        let _ = self.commands.try_send(BackendCommand::Shutdown);
+        false
+    }
+
+    /// Records a `BackendError` (bypassing the bus) unless the session has exited.
+    fn record_error(&self, message: String) {
+        let mut log = self.lock();
+        if log.state != SessionState::Exited {
+            log.append(AgentEvent::BackendError { message });
+        }
+    }
+
+    /// Records the message as `UserMessage`, marks the session `Running` and
+    /// hands the message to the backend, all in one critical section, so the
+    /// backend receives messages in the order the log records them.
+    async fn send(&self, text: String) -> Result<(), SessionError> {
+        let events = self
+            .bus
+            .process(&self.id, AgentEvent::UserMessage { text: text.clone() });
+        // Wait for channel capacity before taking the lock; sending on the
+        // permit is then synchronous.
+        let permit = self
+            .commands
+            .reserve()
+            .await
+            .map_err(|_| SessionError::Exited(self.id.clone()))?;
         let mut log = self.lock();
         if log.state == SessionState::Exited {
             return Err(SessionError::Exited(self.id.clone()));
@@ -351,12 +412,8 @@ impl Session {
             log.append(event);
         }
         log.set_state(SessionState::Running);
+        permit.send(BackendCommand::UserMessage(text));
         Ok(())
-    }
-
-    async fn send(&self, text: String) -> Result<(), SessionError> {
-        self.record_user_message(&text)?;
-        self.command(BackendCommand::UserMessage(text)).await
     }
 
     async fn command(&self, command: BackendCommand) -> Result<(), SessionError> {
@@ -398,13 +455,16 @@ impl Session {
 
 /// Feeds the backend's events into the session until the backend closes the
 /// stream. A stream that ends without `SessionExited` still exits the session.
+/// A panic while handling an event exits the session (see `ingest_guarded`).
 async fn pump(session: Arc<Session>, mut events: mpsc::Receiver<AgentEvent>) {
     while let Some(event) = events.recv().await {
-        session.ingest(event);
+        if !session.ingest_guarded(event) {
+            return;
+        }
     }
     if !session.is_exited() {
         tracing::warn!(session_id = %session.id, "backend ended without SessionExited");
-        session.ingest(AgentEvent::SessionExited { code: None });
+        session.ingest_guarded(AgentEvent::SessionExited { code: None });
     }
 }
 
@@ -469,21 +529,37 @@ async fn append_line(
     file.flush().await
 }
 
-/// 8 lowercase hex digits not used by any session in `sessions`.
-fn unique_id(sessions: &[Arc<Session>]) -> String {
+/// The first id from `candidates` that no session in `sessions` uses and that
+/// has no log file in `dir` (left by this or an earlier server run).
+fn unique_id(
+    sessions: &[Arc<Session>],
+    dir: &Path,
+    mut candidates: impl FnMut() -> String,
+) -> String {
     loop {
-        // Each `RandomState` gets fresh random keys, so this is a random number.
-        let mut hasher = RandomState::new().build_hasher();
-        hasher.write_u128(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos()),
-        );
-        let id = format!("{:08x}", hasher.finish() >> 32);
-        if !sessions.iter().any(|s| s.id == id) {
+        let id = candidates();
+        if !sessions.iter().any(|s| s.id == id) && !log_path(dir, &id).exists() {
             return id;
         }
     }
+}
+
+fn log_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.jsonl"))
+}
+
+/// 8 lowercase hex digits, hard to predict but not cryptographically random.
+fn random_id() -> String {
+    // std seeds `RandomState` keys randomly once per thread and changes them
+    // for every new instance, so hashing the current time with them gives an
+    // unpredictable value. Collisions are left to `unique_id` to reject.
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u128(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    );
+    format!("{:08x}", hasher.finish() >> 32)
 }
 
 fn now_ms() -> u64 {
@@ -877,5 +953,145 @@ mod tests {
         let events: Vec<_> = events.into_iter().map(|(_, e)| e).collect();
         assert_eq!(events, expected);
         assert_eq!(sessions.list()[0].last_seq, 5);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_sends_reach_the_backend_in_log_order() {
+        const SENDS: usize = 20;
+        let _home = TempHome::new();
+        let sessions = Arc::new(manager());
+        let id = sessions.create(params(None)).await.unwrap();
+
+        let mut senders = JoinSet::new();
+        for i in 0..SENDS {
+            let sessions = sessions.clone();
+            let id = id.clone();
+            senders.spawn(async move { sessions.send(&id, format!("m{i}")).await });
+        }
+        while let Some(sent) = senders.join_next().await {
+            sent.unwrap().unwrap();
+        }
+
+        let Subscription { replay, mut live } = sessions.subscribe(&id, 0).unwrap();
+        let mut events: Vec<_> = replay.into_iter().map(|(_, e)| e).collect();
+        while events.iter().filter(|e| is_turn_end(e)).count() < SENDS {
+            let update = tokio::time::timeout(WAIT, live.recv())
+                .await
+                .expect("timed out waiting for the turns")
+                .unwrap();
+            if let SessionUpdate::Event { event, .. } = update {
+                events.push(event);
+            }
+        }
+        let logged: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::UserMessage { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        let answered: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::AssistantText {
+                    text,
+                    partial: false,
+                } => text.strip_prefix("echo: ").map(str::to_string),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(logged.len(), SENDS);
+        assert_eq!(logged, answered);
+    }
+
+    /// Panics on the fake's partial echo of `boom`.
+    struct PanicOnBoom;
+    impl Interceptor for PanicOnBoom {
+        fn intercept(&self, _: &str, event: AgentEvent) -> Vec<AgentEvent> {
+            if event == text("boom", true) {
+                panic!("interceptor exploded");
+            }
+            vec![event]
+        }
+    }
+
+    #[tokio::test]
+    async fn interceptor_panic_exits_the_session() {
+        let _home = TempHome::new();
+        let mut bus = EventBus::new();
+        bus.add(Arc::new(PanicOnBoom));
+        let sessions = manager_with(bus);
+        let id = sessions.create(params(Some("boom"))).await.unwrap();
+
+        let events = events_until(&sessions, &id, is_exit).await;
+        let n = events.len();
+        assert!(n >= 2, "{events:?}");
+        assert!(
+            matches!(
+                &events[n - 2].1,
+                AgentEvent::BackendError { message } if message.contains("session pump panicked")
+            ),
+            "{events:?}"
+        );
+        assert_eq!(events[n - 1].1, AgentEvent::SessionExited { code: None });
+        assert_eq!(sessions.list()[0].state, SessionState::Exited);
+        sessions.close(&id).await.unwrap();
+
+        // The manager is unaffected: a fresh session still runs a turn.
+        let fresh = sessions.create(params(Some("hi"))).await.unwrap();
+        let events = events_until(&sessions, &fresh, is_turn_end).await;
+        let events: Vec<_> = events.into_iter().map(|(_, e)| e).collect();
+        assert_eq!(events, hi_turn());
+    }
+
+    #[test]
+    fn ids_with_an_existing_log_file_are_skipped() {
+        let home = TempHome::new();
+        let dir = home.path().join("sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("aaaaaaaa.jsonl"), b"").unwrap();
+        let mut candidates = ["aaaaaaaa", "bbbbbbbb"].into_iter().map(str::to_string);
+        let id = unique_id(&[], &dir, || candidates.next().unwrap());
+        assert_eq!(id, "bbbbbbbb");
+    }
+
+    /// Spawns sessions whose command channel is already closed. It keeps the
+    /// event senders so the sessions do not exit on their own.
+    #[derive(Default)]
+    struct DeafBackend {
+        events: Mutex<Vec<mpsc::Sender<AgentEvent>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::backend::Backend for DeafBackend {
+        fn name(&self) -> &'static str {
+            "deaf"
+        }
+
+        async fn spawn(&self, _: SessionConfig) -> anyhow::Result<BackendHandle> {
+            let (commands, _) = mpsc::channel(1);
+            let (event_tx, events) = mpsc::channel(1);
+            self.events.lock().unwrap().push(event_tx);
+            Ok(BackendHandle { commands, events })
+        }
+    }
+
+    #[tokio::test]
+    async fn create_returns_the_id_when_the_prompt_cannot_be_delivered() {
+        let _home = TempHome::new();
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(DeafBackend::default()));
+        let sessions = SessionManager::new(registry, EventBus::new());
+        let mut p = params(Some("hi"));
+        p.backend = "deaf".into();
+        let id = sessions.create(p).await.unwrap();
+
+        assert_eq!(sessions.list()[0].id, id);
+        let replay = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(replay.len(), 1, "{replay:?}");
+        assert!(
+            matches!(&replay[0].1, AgentEvent::BackendError { message } if message.contains("prompt")),
+            "{replay:?}"
+        );
     }
 }
