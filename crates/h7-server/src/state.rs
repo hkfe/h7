@@ -1,0 +1,85 @@
+//! Shared server state: the client registry and the shutdown signal.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
+
+use h7_protocol::rpc::Message;
+use tokio::sync::{mpsc, watch};
+
+/// A connected client. Anything that wants to push a message to the client
+/// (responses, later session notifications) sends it through `outbound`.
+#[derive(Clone)]
+pub struct ClientHandle {
+    pub id: u64,
+    pub outbound: mpsc::Sender<Message>,
+}
+
+struct Inner {
+    started: Instant,
+    next_client_id: AtomicU64,
+    clients: Mutex<HashMap<u64, ClientHandle>>,
+    shutdown: watch::Sender<bool>,
+}
+
+/// Cheaply cloneable handle to everything the server shares between tasks.
+#[derive(Clone)]
+pub struct ServerState {
+    inner: Arc<Inner>,
+}
+
+impl Default for ServerState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ServerState {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                started: Instant::now(),
+                next_client_id: AtomicU64::new(1),
+                clients: Mutex::new(HashMap::new()),
+                shutdown: watch::channel(false).0,
+            }),
+        }
+    }
+
+    fn clients(&self) -> MutexGuard<'_, HashMap<u64, ClientHandle>> {
+        self.inner.clients.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Assigns the next client id (starting at 1) and adds the client to the registry.
+    pub fn register_client(&self, outbound: mpsc::Sender<Message>) -> ClientHandle {
+        let id = self.inner.next_client_id.fetch_add(1, Ordering::Relaxed);
+        let handle = ClientHandle { id, outbound };
+        self.clients().insert(id, handle.clone());
+        handle
+    }
+
+    /// Removes the client; its outbound channel closes once every clone is dropped.
+    pub fn unregister_client(&self, id: u64) {
+        self.clients().remove(&id);
+    }
+
+    pub fn client_count(&self) -> u32 {
+        u32::try_from(self.clients().len()).unwrap_or(u32::MAX)
+    }
+
+    pub fn uptime_ms(&self) -> u64 {
+        u64::try_from(self.inner.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    pub fn request_shutdown(&self) {
+        self.inner.shutdown.send_replace(true);
+    }
+
+    /// Completes once shutdown has been requested (immediately if it already was).
+    pub async fn wait_shutdown(&self) {
+        let mut rx = self.inner.shutdown.subscribe();
+        // The sender lives in `self`, so the channel cannot close underneath us.
+        let _ = rx.wait_for(|requested| *requested).await;
+    }
+}
