@@ -11,17 +11,31 @@ use tokio::sync::{mpsc, watch};
 use crate::session::SessionManager;
 
 /// A connected client. Anything that wants to push a message to the client
-/// (responses, later session notifications) sends it through `outbound`.
+/// (responses, session notifications) sends it through `outbound`.
+///
+/// A task that keeps a clone of this must stop when `disconnected` fires:
+/// the clone holds `outbound` open, and the client's writer only finishes
+/// once every sender is gone.
 #[derive(Clone)]
 pub struct ClientHandle {
     pub id: u64,
     pub outbound: mpsc::Sender<Message>,
+    disconnected: watch::Receiver<bool>,
+}
+
+impl ClientHandle {
+    /// Completes once the client has been unregistered (immediately if it already was).
+    pub async fn wait_disconnected(&self) {
+        let mut rx = self.disconnected.clone();
+        // The sender lives in the registry until `unregister_client` signals it.
+        let _ = rx.wait_for(|gone| *gone).await;
+    }
 }
 
 struct Inner {
     started: Instant,
     next_client_id: AtomicU64,
-    clients: Mutex<HashMap<u64, ClientHandle>>,
+    clients: Mutex<HashMap<u64, (ClientHandle, watch::Sender<bool>)>>,
     sessions: SessionManager,
     shutdown: watch::Sender<bool>,
 }
@@ -45,21 +59,29 @@ impl ServerState {
         }
     }
 
-    fn clients(&self) -> MutexGuard<'_, HashMap<u64, ClientHandle>> {
+    fn clients(&self) -> MutexGuard<'_, HashMap<u64, (ClientHandle, watch::Sender<bool>)>> {
         self.inner.clients.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Assigns the next client id (starting at 1) and adds the client to the registry.
     pub fn register_client(&self, outbound: mpsc::Sender<Message>) -> ClientHandle {
         let id = self.inner.next_client_id.fetch_add(1, Ordering::Relaxed);
-        let handle = ClientHandle { id, outbound };
-        self.clients().insert(id, handle.clone());
+        let (gone, disconnected) = watch::channel(false);
+        let handle = ClientHandle {
+            id,
+            outbound,
+            disconnected,
+        };
+        self.clients().insert(id, (handle.clone(), gone));
         handle
     }
 
-    /// Removes the client; its outbound channel closes once every clone is dropped.
+    /// Removes the client and signals `wait_disconnected`; its outbound channel
+    /// closes once every clone is dropped.
     pub fn unregister_client(&self, id: u64) {
-        self.clients().remove(&id);
+        if let Some((_, gone)) = self.clients().remove(&id) {
+            gone.send_replace(true);
+        }
     }
 
     pub fn client_count(&self) -> u32 {

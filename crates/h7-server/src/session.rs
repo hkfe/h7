@@ -75,6 +75,8 @@ pub enum SessionUpdate {
 
 /// Stored events with seq > `from_seq`, and a receiver for everything after them.
 pub struct Subscription {
+    /// The session state at the moment of subscribing; later changes arrive on `live`.
+    pub state: SessionState,
     pub replay: Vec<(u64, AgentEvent)>,
     pub live: broadcast::Receiver<SessionUpdate>,
 }
@@ -332,6 +334,7 @@ impl Session {
         let log = self.lock();
         let start = log.events.partition_point(|(seq, _)| *seq <= from_seq);
         Subscription {
+            state: log.state,
             replay: log.events[start..].to_vec(),
             live: log.live.subscribe(),
         }
@@ -607,7 +610,9 @@ mod tests {
         id: &str,
         stop: fn(&AgentEvent) -> bool,
     ) -> Vec<(u64, AgentEvent)> {
-        let Subscription { replay, mut live } = sessions.subscribe(id, 0).unwrap();
+        let Subscription {
+            replay, mut live, ..
+        } = sessions.subscribe(id, 0).unwrap();
         let mut events = replay;
         while !events.iter().any(|(_, e)| stop(e)) {
             let update = tokio::time::timeout(WAIT, live.recv())
@@ -743,7 +748,9 @@ mod tests {
         // Wait until the turn is in its 500 ms pause: both partials are out.
         events_until(&sessions, &id, |e| *e == text("slow", true)).await;
 
-        let Subscription { replay, mut live } = sessions.subscribe(&id, 0).unwrap();
+        let Subscription {
+            replay, mut live, ..
+        } = sessions.subscribe(&id, 0).unwrap();
         let replayed = replay.len();
         let mut events = replay;
         while !events.iter().any(|(_, e)| is_turn_end(e)) {
@@ -972,7 +979,9 @@ mod tests {
             sent.unwrap().unwrap();
         }
 
-        let Subscription { replay, mut live } = sessions.subscribe(&id, 0).unwrap();
+        let Subscription {
+            replay, mut live, ..
+        } = sessions.subscribe(&id, 0).unwrap();
         let mut events: Vec<_> = replay.into_iter().map(|(_, e)| e).collect();
         while events.iter().filter(|e| is_turn_end(e)).count() < SENDS {
             let update = tokio::time::timeout(WAIT, live.recv())

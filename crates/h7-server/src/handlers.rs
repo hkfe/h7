@@ -1,16 +1,44 @@
-//! Method dispatch. Later tasks add the session methods here.
+//! Method dispatch: the server, handshake and session methods, and the
+//! forwarder that turns a session's updates into notifications.
 
 use h7_protocol::PROTOCOL_VERSION;
-use h7_protocol::methods::{Empty, HelloParams, HelloResult, ServerStatusResult, method};
-use h7_protocol::rpc::{Request, Response, RpcError, code};
+use h7_protocol::methods::{
+    Empty, HelloParams, HelloResult, ServerStatusResult, SessionCreateParams, SessionCreateResult,
+    SessionEventParams, SessionIdParams, SessionListResult, SessionSendParams, SessionStateParams,
+    SessionSubscribeParams, SessionSubscribeResult, method,
+};
+use h7_protocol::rpc::{Message, Notification, Request, Response, RpcError, code};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
+use tokio::sync::{broadcast, oneshot};
+use tracing::instrument::WithSubscriber;
 
+use crate::session::{SessionError, SessionUpdate, Subscription};
 use crate::state::{ClientHandle, ServerState};
 
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Request) -> Response {
+/// A response, plus a signal to fire once it has been queued for the client.
+/// `session.subscribe` uses it so that its replay follows its response on the
+/// client's single outbound queue.
+pub struct Dispatched {
+    pub response: Response,
+    pub after_response: Option<oneshot::Sender<()>>,
+}
+
+impl Dispatched {
+    pub fn reply(response: Response) -> Self {
+        Self {
+            response,
+            after_response: None,
+        }
+    }
+}
+
+pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Request) -> Dispatched {
     let id = request.id;
+    let mut after_response = None;
     let result = match request.method.as_str() {
         method::HELLO => hello(client, request.params),
         method::SERVER_STATUS => to_value(ServerStatusResult {
@@ -27,14 +55,219 @@ pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Reque
             state.request_shutdown();
             to_value(Empty {})
         }
+        method::SESSION_CREATE => session_create(state, request.params).await,
+        method::SESSION_LIST => to_value(SessionListResult {
+            sessions: state.sessions().list(),
+        }),
+        method::SESSION_SUBSCRIBE => match session_subscribe(state, client, request.params) {
+            Ok((result, go)) => {
+                after_response = Some(go);
+                Ok(result)
+            }
+            Err(error) => Err(error),
+        },
+        method::SESSION_SEND => session_send(state, request.params).await,
+        method::SESSION_INTERRUPT => session_interrupt(state, request.params).await,
+        method::SESSION_CLOSE => session_close(state, request.params).await,
         other => Err(RpcError::new(
             code::METHOD_NOT_FOUND,
             format!("unknown method: {other}"),
         )),
     };
     match result {
-        Ok(value) => Response::ok(id, value),
-        Err(error) => Response::err(id, error),
+        Ok(value) => Dispatched {
+            response: Response::ok(id, value),
+            after_response,
+        },
+        // `after_response` is dropped here, which ends a waiting forwarder.
+        Err(error) => Dispatched::reply(Response::err(id, error)),
+    }
+}
+
+fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
+    serde_json::from_value(params)
+        .map_err(|e| RpcError::new(code::INVALID_PARAMS, format!("invalid params: {e}")))
+}
+
+fn session_error(error: SessionError) -> RpcError {
+    let code = match &error {
+        SessionError::NotFound(_) => code::SESSION_NOT_FOUND,
+        SessionError::UnknownBackend(_) => code::UNKNOWN_BACKEND,
+        SessionError::Backend(_) | SessionError::Exited(_) => code::BACKEND_FAILED,
+    };
+    RpcError::new(code, error.to_string())
+}
+
+async fn session_create(state: &ServerState, params: Value) -> Result<Value, RpcError> {
+    let params: SessionCreateParams = parse(params)?;
+    let session_id = state
+        .sessions()
+        .create(params)
+        .await
+        .map_err(session_error)?;
+    to_value(SessionCreateResult { session_id })
+}
+
+async fn session_send(state: &ServerState, params: Value) -> Result<Value, RpcError> {
+    let params: SessionSendParams = parse(params)?;
+    state
+        .sessions()
+        .send(&params.session_id, params.text)
+        .await
+        .map_err(session_error)?;
+    to_value(Empty {})
+}
+
+async fn session_interrupt(state: &ServerState, params: Value) -> Result<Value, RpcError> {
+    let params: SessionIdParams = parse(params)?;
+    state
+        .sessions()
+        .interrupt(&params.session_id)
+        .await
+        .map_err(session_error)?;
+    to_value(Empty {})
+}
+
+async fn session_close(state: &ServerState, params: Value) -> Result<Value, RpcError> {
+    let params: SessionIdParams = parse(params)?;
+    state
+        .sessions()
+        .close(&params.session_id)
+        .await
+        .map_err(session_error)?;
+    to_value(Empty {})
+}
+
+/// Subscribes and starts the forwarder, which waits on the returned signal
+/// before it queues anything, so the response goes out first.
+fn session_subscribe(
+    state: &ServerState,
+    client: &ClientHandle,
+    params: Value,
+) -> Result<(Value, oneshot::Sender<()>), RpcError> {
+    let params: SessionSubscribeParams = parse(params)?;
+    let subscription = state
+        .sessions()
+        .subscribe(&params.session_id, params.from_seq)
+        .map_err(session_error)?;
+    let last_seq = subscription
+        .replay
+        .last()
+        .map_or(params.from_seq, |(seq, _)| *seq);
+    let result = to_value(SessionSubscribeResult { last_seq })?;
+
+    let (go, go_rx) = oneshot::channel();
+    let forwarder = forward(
+        state.clone(),
+        client.clone(),
+        params.session_id,
+        params.from_seq,
+        subscription,
+        go_rx,
+    );
+    let client = client.clone();
+    tokio::spawn(
+        async move {
+            // Dropping `forwarder` on disconnect releases its `ClientHandle`
+            // clone, without which the client's writer would never finish.
+            tokio::select! {
+                () = forwarder => {}
+                () = client.wait_disconnected() => {}
+            }
+        }
+        .with_current_subscriber(),
+    );
+    Ok((result, go))
+}
+
+/// Queues a notification; false if the client's writer is gone.
+async fn push<P: Serialize>(client: &ClientHandle, method: &str, params: P) -> bool {
+    let Ok(params) = serde_json::to_value(params) else {
+        return true;
+    };
+    client
+        .outbound
+        .send(Message::Notification(Notification::new(method, params)))
+        .await
+        .is_ok()
+}
+
+async fn push_event(
+    client: &ClientHandle,
+    session_id: &str,
+    seq: u64,
+    event: h7_protocol::event::AgentEvent,
+) -> bool {
+    let params = SessionEventParams {
+        session_id: session_id.to_string(),
+        seq,
+        event,
+    };
+    push(client, method::SESSION_EVENT, params).await
+}
+
+async fn push_state(
+    client: &ClientHandle,
+    session_id: &str,
+    state: h7_protocol::event::SessionState,
+) -> bool {
+    let params = SessionStateParams {
+        session_id: session_id.to_string(),
+        state,
+    };
+    push(client, method::SESSION_STATE, params).await
+}
+
+/// Delivers the replay, the state at subscription time and then every live
+/// update to the client. If the broadcast receiver lags, subscribes again from
+/// the last seq delivered, so the stream has no gap and no duplicate.
+async fn forward(
+    state: ServerState,
+    client: ClientHandle,
+    session_id: String,
+    from_seq: u64,
+    mut subscription: Subscription,
+    go: oneshot::Receiver<()>,
+) {
+    // The response was not sent (an error, or the connection is closing).
+    if go.await.is_err() {
+        return;
+    }
+    let mut last_seq = from_seq;
+    loop {
+        for (seq, event) in std::mem::take(&mut subscription.replay) {
+            if !push_event(&client, &session_id, seq, event).await {
+                return;
+            }
+            last_seq = seq;
+        }
+        if !push_state(&client, &session_id, subscription.state).await {
+            return;
+        }
+        loop {
+            match subscription.live.recv().await {
+                Ok(SessionUpdate::Event { seq, event }) => {
+                    if !push_event(&client, &session_id, seq, event).await {
+                        return;
+                    }
+                    last_seq = seq;
+                }
+                Ok(SessionUpdate::State(session_state)) => {
+                    if !push_state(&client, &session_id, session_state).await {
+                        return;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(missed)) => {
+                    tracing::warn!(session_id = %session_id, missed, last_seq, "subscriber lagged; resubscribing");
+                    break;
+                }
+                Err(broadcast::error::RecvError::Closed) => return,
+            }
+        }
+        subscription = match state.sessions().subscribe(&session_id, last_seq) {
+            Ok(subscription) => subscription,
+            Err(_) => return,
+        };
     }
 }
 
@@ -113,7 +346,8 @@ mod tests {
             &client,
             Request::new(1, method::SERVER_STATUS, json!({})),
         )
-        .await;
+        .await
+        .response;
         let Outcome::Ok(status) = status.outcome else {
             panic!("status failed: {status:?}");
         };
@@ -131,5 +365,72 @@ mod tests {
             sessions.iter().all(|s| s.state == SessionState::Exited),
             "{sessions:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn lagging_subscriber_gets_every_event_once_in_order() {
+        use h7_protocol::methods::SessionEventParams;
+        use h7_protocol::rpc::Message;
+
+        let _home = TempHome::new();
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(FakeBackend));
+        let state = ServerState::new(SessionManager::new(registry, EventBus::new()));
+        // A queue of one that nobody reads stalls the forwarder at once, so the
+        // broadcast receiver falls far behind while the session keeps producing.
+        let (outbound, mut queue) = mpsc::channel(1);
+        let client = state.register_client(outbound);
+        let id = state
+            .sessions()
+            .create(SessionCreateParams {
+                backend: "fake".into(),
+                cwd: std::env::temp_dir(),
+                prompt: None,
+                permission_mode: None,
+            })
+            .await
+            .unwrap();
+        let subscribe = Request::new(
+            1,
+            method::SESSION_SUBSCRIBE,
+            json!({"session_id": id, "from_seq": 0}),
+        );
+        let dispatched = dispatch(&state, &client, subscribe).await;
+        dispatched.after_response.unwrap().send(()).unwrap();
+
+        // Six events per message: well over LIVE_CAPACITY in total.
+        let turns = crate::session::LIVE_CAPACITY / 6 + 100;
+        for _ in 0..turns {
+            state.sessions().send(&id, "x".into()).await.unwrap();
+        }
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let last_seq = loop {
+            let info = state.sessions().list().remove(0);
+            if info.state == SessionState::Idle
+                && info.last_seq > crate::session::LIVE_CAPACITY as u64
+            {
+                break info.last_seq;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "session never went idle"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        };
+
+        let mut seqs = Vec::new();
+        while seqs.last() != Some(&last_seq) {
+            let message = tokio::time::timeout(std::time::Duration::from_secs(10), queue.recv())
+                .await
+                .expect("timed out waiting for events")
+                .expect("queue closed");
+            if let Message::Notification(n) = message
+                && n.method == method::SESSION_EVENT
+            {
+                let p: SessionEventParams = serde_json::from_value(n.params).unwrap();
+                seqs.push(p.seq);
+            }
+        }
+        assert_eq!(seqs, (1..=last_seq).collect::<Vec<_>>());
     }
 }

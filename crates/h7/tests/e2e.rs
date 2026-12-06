@@ -2,9 +2,10 @@
 //! End-to-end tests: run the real `h7` binary, with the server as a detached
 //! process, each test under its own `H7_HOME`.
 
+use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 /// The built binary with `H7_HOME` and the fake backend set through the child's
 /// environment only, so tests can run in parallel.
@@ -134,4 +135,183 @@ fn server_outlives_client() {
         "{}",
         describe(&status)
     );
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// Runs `h7 run --backend fake <prompt>` and returns its output and the session id.
+fn run_fake(home: &Path, prompt: &str) -> (Output, String) {
+    let output = h7(home)
+        .args(["run", "--backend", "fake", prompt])
+        .output()
+        .unwrap();
+    let id = stderr(&output)
+        .lines()
+        .find_map(|line| line.strip_prefix("session "))
+        .unwrap_or_else(|| panic!("no session line: {}", describe(&output)))
+        .trim()
+        .to_string();
+    (output, id)
+}
+
+/// Kills the child when dropped, so a failing test leaves no process behind.
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn run_prints_echo() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let (output, id) = run_fake(home.path(), "hello");
+    assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
+    assert_eq!(
+        stdout(&output),
+        "> hello
+echo: hello
+"
+    );
+    assert!(
+        stderr(&output).contains("session "),
+        "{}",
+        describe(&output)
+    );
+    assert!(!id.is_empty());
+}
+
+#[test]
+fn run_autostarts_server() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let status = h7(home.path()).args(["server", "status"]).output().unwrap();
+    assert_eq!(status.status.code(), Some(1), "server must start stopped");
+
+    let (output, _) = run_fake(home.path(), "hello");
+    assert!(output.status.success(), "{}", describe(&output));
+
+    let status = h7(home.path()).args(["server", "status"]).output().unwrap();
+    assert!(status.status.success(), "{}", describe(&status));
+}
+
+#[test]
+fn attach_replays() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let (run, id) = run_fake(home.path(), "hello");
+    let attach = h7(home.path())
+        .args(["attach", "--no-follow", &id])
+        .output()
+        .unwrap();
+    assert!(attach.status.success(), "{}", describe(&attach));
+    assert_eq!(stdout(&attach), stdout(&run), "{}", describe(&attach));
+
+    // Without an id it picks the most recent session.
+    let latest = h7(home.path())
+        .args(["attach", "--no-follow"])
+        .output()
+        .unwrap();
+    assert_eq!(stdout(&latest), stdout(&run), "{}", describe(&latest));
+}
+
+#[test]
+fn attach_follows_live() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let (_, id) = run_fake(home.path(), "hello");
+    let mut attach = ChildGuard(
+        h7(home.path())
+            .args(["attach", &id])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+
+    let send = h7(home.path())
+        .args(["send", &id, "again"])
+        .output()
+        .unwrap();
+    assert!(send.status.success(), "{}", describe(&send));
+    assert_eq!(
+        stdout(&send),
+        "> again
+echo: again
+",
+        "{}",
+        describe(&send)
+    );
+    let close = h7(home.path()).args(["close", &id]).output().unwrap();
+    assert!(close.status.success(), "{}", describe(&close));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = attach.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "attach did not exit after close");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut out = String::new();
+    attach
+        .0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert!(status.success(), "attach exited with {status}: {out}");
+    assert!(out.contains("echo: again"), "{out}");
+    assert!(out.contains("[exited 0]"), "{out}");
+}
+
+#[test]
+fn ls_lists() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let (_, id) = run_fake(home.path(), "hello");
+    let ls = h7(home.path()).arg("ls").output().unwrap();
+    assert!(ls.status.success(), "{}", describe(&ls));
+    let text = stdout(&ls);
+    assert!(text.contains(&id), "{}", describe(&ls));
+    assert!(text.contains("fake"), "{}", describe(&ls));
+    assert!(text.contains("idle"), "{}", describe(&ls));
+}
+
+#[test]
+fn run_error_exit_code() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let (output, _) = run_fake(home.path(), "crash");
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+    assert!(
+        stderr(&output).contains("[error] crashed"),
+        "{}",
+        describe(&output)
+    );
+}
+
+#[test]
+fn unknown_backend_message() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let output = h7(home.path())
+        .args(["run", "--backend", "nope", "hi"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+    assert!(stderr(&output).contains("nope"), "{}", describe(&output));
 }

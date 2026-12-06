@@ -10,7 +10,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
-use crate::handlers;
+use crate::handlers::{self, Dispatched};
 use crate::state::{ClientHandle, ServerState};
 
 const OUTBOUND_QUEUE: usize = 256;
@@ -81,16 +81,20 @@ async fn read_loop<R: AsyncRead + Unpin>(state: &ServerState, client: &ClientHan
                     send(client, Response::err(request.id, error)).await;
                     break;
                 }
-                let response = if greeted && is_hello {
+                let dispatched = if greeted && is_hello {
                     let error = RpcError::new(code::INVALID_REQUEST, "already initialized");
-                    Response::err(request.id, error)
+                    Dispatched::reply(Response::err(request.id, error))
                 } else {
-                    let response = handlers::dispatch(state, client, request).await;
-                    greeted |= is_hello && matches!(response.outcome, Outcome::Ok(_));
-                    response
+                    let dispatched = handlers::dispatch(state, client, request).await;
+                    greeted |= is_hello && matches!(dispatched.response.outcome, Outcome::Ok(_));
+                    dispatched
                 };
-                if !send(client, response).await {
+                if !send(client, dispatched.response).await {
                     break;
+                }
+                // Only now may notifications that belong after the response flow.
+                if let Some(go) = dispatched.after_response {
+                    let _ = go.send(());
                 }
             }
             // Clients have no business sending responses or notifications; ignore them.

@@ -362,6 +362,7 @@ dependencies = [
  "h7-client",
  "h7-protocol",
  "h7-server",
+ "serde_json",
  "tempfile",
  "tokio",
 ]

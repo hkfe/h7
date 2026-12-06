@@ -1,10 +1,15 @@
 mod cmd;
+mod render;
 mod screensaver;
 
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
 
+use cmd::attach::AttachArgs;
+use cmd::close::CloseArgs;
+use cmd::run::RunArgs;
+use cmd::send::SendArgs;
 use cmd::server::ServerCommand;
 use screensaver::ScreensaverArgs;
 
@@ -20,6 +25,16 @@ struct Cli {
 enum Command {
     /// Run the animated H7 logo full-screen.
     Screensaver(ScreensaverArgs),
+    /// Start a session, print its events until the turn ends.
+    Run(RunArgs),
+    /// Replay a session's events, then follow it live.
+    Attach(AttachArgs),
+    /// Send a follow-up message to a session and print the reply.
+    Send(SendArgs),
+    /// List sessions.
+    Ls,
+    /// Close a session.
+    Close(CloseArgs),
     /// Manage the H7 server.
     #[command(subcommand)]
     Server(ServerCommand),
@@ -29,6 +44,11 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Some(Command::Screensaver(args)) => screensaver::run(args).map(|()| ExitCode::SUCCESS),
+        Some(Command::Run(args)) => cmd::run::run(args),
+        Some(Command::Attach(args)) => cmd::attach::run(args),
+        Some(Command::Send(args)) => cmd::send::run(args),
+        Some(Command::Ls) => cmd::ls::run(),
+        Some(Command::Close(args)) => cmd::close::run(args),
         Some(Command::Server(command)) => cmd::server::run(command),
         None => Cli::command()
             .print_help()
