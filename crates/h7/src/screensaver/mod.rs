@@ -16,23 +16,8 @@ use crossterm::{
 };
 
 use chrono::Timelike;
+use clap::Args;
 use logo::{Px, Scene};
-
-const USAGE: &str = "\
-Usage: h7 [--print] [--rows N] [--aspect R] [--hour H] [--no-color]
-
-Runs the H7 screensaver full-screen. Any key, mouse movement or the window
-regaining focus plays a short closing animation and exits. Colours follow the
-time of day: indigo at night, rose and gold at dawn, cyan and mint by day,
-pink and amber at dusk.
-
-  --print      Write a single frame to stdout instead of taking over the screen.
-  --rows N     Height of the printed frame in lines (default 40).
-  --aspect R   Height of a character cell divided by its width. Detected where
-               the terminal reports it. Raise it if the circle looks tall,
-               lower it if the circle looks wide.
-  --hour H     Use the colours for hour H (0-24) instead of the current time.
-  --no-color   Plain ASCII, no ANSI colour.";
 
 const DEFAULT_PRINT_ROWS: usize = 40;
 /// Cell height over width when the terminal will not say: Windows Terminal's
@@ -45,56 +30,86 @@ const EXIT_TIME: Duration = Duration::from_millis(280);
 /// Mouse reports are ignored for this long after start-up.
 const MOUSE_GRACE: Duration = Duration::from_millis(500);
 
-fn main() {
+/// Runs the H7 screensaver full-screen. Any key, mouse movement or the window
+/// regaining focus plays a short closing animation and exits. Colours follow
+/// the time of day: indigo at night, rose and gold at dawn, cyan and mint by
+/// day, pink and amber at dusk.
+#[derive(Debug, Args)]
+pub struct ScreensaverArgs {
+    /// Write a single frame to stdout instead of taking over the screen.
+    #[arg(long)]
+    print: bool,
+
+    /// Height of the printed frame in lines.
+    #[arg(long, value_name = "N", default_value_t = DEFAULT_PRINT_ROWS, value_parser = parse_rows)]
+    rows: usize,
+
+    /// Height of a character cell divided by its width. Detected where the
+    /// terminal reports it. Raise it if the circle looks tall, lower it if the
+    /// circle looks wide.
+    #[arg(long, value_name = "R", value_parser = parse_aspect)]
+    aspect: Option<f64>,
+
+    /// Use the colours for hour H (0-24) instead of the current time.
+    #[arg(long, value_name = "H", value_parser = parse_hour)]
+    hour: Option<f64>,
+
+    /// Plain ASCII, no ANSI colour.
+    #[arg(long)]
+    no_color: bool,
+}
+
+fn parse_rows(value: &str) -> Result<usize, String> {
+    match value.parse::<usize>() {
+        Ok(n) if n >= 8 => Ok(n),
+        _ => Err("needs a number of at least 8".into()),
+    }
+}
+
+fn parse_aspect(value: &str) -> Result<f64, String> {
+    match value.parse::<f64>() {
+        Ok(r) if (1.0..=4.0).contains(&r) => Ok(r),
+        _ => Err("needs a number between 1 and 4".into()),
+    }
+}
+
+fn parse_hour(value: &str) -> Result<f64, String> {
+    match value.parse::<f64>() {
+        Ok(h) if (0.0..=24.0).contains(&h) => Ok(h),
+        _ => Err("needs a number between 0 and 24".into()),
+    }
+}
+
+/// Runs the screensaver, or prints one frame when asked to or when stdout is
+/// not a terminal.
+pub fn run(args: ScreensaverArgs) -> anyhow::Result<()> {
     let is_terminal = io::stdout().is_terminal();
-    let mut rows = DEFAULT_PRINT_ROWS;
-    let mut aspect = None;
-    let mut hour = None;
-    let mut print = !is_terminal;
-    let mut color = is_terminal && std::env::var_os("NO_COLOR").is_none();
+    let print = args.print || !is_terminal;
+    let color = is_terminal && std::env::var_os("NO_COLOR").is_none() && !args.no_color;
 
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--rows" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
-                Some(n) if n >= 8 => rows = n,
-                _ => fail("--rows needs a number of at least 8"),
-            },
-            "--aspect" => match args.next().and_then(|v| v.parse::<f64>().ok()) {
-                Some(r) if (1.0..=4.0).contains(&r) => aspect = Some(r),
-                _ => fail("--aspect needs a number between 1 and 4"),
-            },
-            "--hour" => match args.next().and_then(|v| v.parse::<f64>().ok()) {
-                Some(h) if (0.0..=24.0).contains(&h) => hour = Some(h),
-                _ => fail("--hour needs a number between 0 and 24"),
-            },
-            "--print" => print = true,
-            "--no-color" => color = false,
-            "-h" | "--help" => {
-                println!("{USAGE}");
-                return;
-            }
-            other => fail(&format!("unknown argument: {other}")),
-        }
-    }
-
-    let result = if print {
-        print_frame(rows, aspect.unwrap_or(DEFAULT_ASPECT), hour, color)
+    if print {
+        print_frame(
+            args.rows,
+            args.aspect.unwrap_or(DEFAULT_ASPECT),
+            args.hour,
+            color,
+        )?;
     } else {
-        screensaver(aspect, hour, color)
-    };
-
-    if let Err(err) = result {
-        eprintln!("error: {err}");
-        std::process::exit(1);
+        screensaver(args.aspect, args.hour, color)?;
     }
+    Ok(())
 }
 
 /// Writes one still frame, `rows` lines tall, to stdout.
 fn print_frame(rows: usize, aspect: f64, hour: Option<f64>, color: bool) -> io::Result<()> {
     let scene = Scene::new((rows as f64 * aspect * 1.25) as usize, rows, aspect);
     let mut frame = Vec::new();
-    scene.paint(0.0, &logo::palette_at(hour.unwrap_or_else(local_hour)), None, &mut frame);
+    scene.paint(
+        0.0,
+        &logo::palette_at(hour.unwrap_or_else(local_hour)),
+        None,
+        &mut frame,
+    );
 
     let mut out = io::stdout().lock();
     for row in frame.chunks(scene.width()) {
@@ -246,12 +261,12 @@ fn query_aspect(out: &mut impl Write) -> Option<f64> {
     let deadline = Instant::now() + Duration::from_millis(150);
     let mut reply = String::new();
     while event::poll(deadline.saturating_duration_since(Instant::now())).ok()? {
-        if let Event::Key(key) = event::read().ok()? {
-            if let (KeyEventKind::Press, KeyCode::Char(c)) = (key.kind, key.code) {
-                reply.push(c);
-                if c == 't' {
-                    break;
-                }
+        if let Event::Key(key) = event::read().ok()?
+            && let (KeyEventKind::Press, KeyCode::Char(c)) = (key.kind, key.code)
+        {
+            reply.push(c);
+            if c == 't' {
+                break;
             }
         }
     }
@@ -269,9 +284,4 @@ fn query_aspect(out: &mut impl Write) -> Option<f64> {
 fn local_hour() -> f64 {
     let now = chrono::Local::now();
     f64::from(now.hour()) + f64::from(now.minute()) / 60.0 + f64::from(now.second()) / 3600.0
-}
-
-fn fail(message: &str) -> ! {
-    eprintln!("error: {message}\n\n{USAGE}");
-    std::process::exit(2);
 }

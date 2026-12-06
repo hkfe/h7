@@ -98,9 +98,18 @@ enum Cell {
     Empty,
     /// Part of the disc. `edge` is a fixed outline glyph for cells the disc
     /// only partly covers.
-    Fill { x: f64, y: f64, edge: Option<u8> },
-    Ring { angle: f64 },
-    Star { phase: f64, speed: f64 },
+    Fill {
+        x: f64,
+        y: f64,
+        edge: Option<u8>,
+    },
+    Ring {
+        angle: f64,
+    },
+    Star {
+        phase: f64,
+        speed: f64,
+    },
 }
 
 /// The scene laid out for one terminal size.
@@ -262,7 +271,10 @@ fn paint(cell: &Cell, t: f64, colors: &Palette) -> Px {
             let behind = ((t * 0.45 - angle) / TAU).rem_euclid(0.5) * 2.0;
             let glow = 0.18 + 0.82 * (-behind * 5.0).exp();
             let hue = 0.5 + 0.5 * (t * 0.05 + angle).sin();
-            (ramp(RING_RAMP, glow), tint(palette(colors, hue), 0.25 + 0.75 * glow))
+            (
+                ramp(RING_RAMP, glow),
+                tint(palette(colors, hue), 0.25 + 0.75 * glow),
+            )
         }
         Cell::Star { phase, speed } => {
             let twinkle = (t * speed + phase).sin();
@@ -289,9 +301,8 @@ fn flow(x: f64, y: f64, t: f64) -> (f64, f64) {
         + ((wx - cx).hypot(wy - cy) * 4.2 - t * 0.5).sin();
     let density = smoothstep(0.1, 0.9, waves / 8.0 + 0.5);
 
-    let hue = 0.5
-        + 0.25 * (x * 1.1 + t * 0.11).sin()
-        + 0.25 * (y * 1.3 - t * 0.07 + density * 1.5).sin();
+    let hue =
+        0.5 + 0.25 * (x * 1.1 + t * 0.11).sin() + 0.25 * (y * 1.3 - t * 0.07 + density * 1.5).sin();
     (density, hue)
 }
 
@@ -347,8 +358,40 @@ fn sd_letters(x: f64, y: f64) -> f64 {
 
     // 7: top bar plus a diagonal, cut flat at the baseline.
     let bar = sd_box(x, y, (0.38, TOP - HALF_STROKE), (0.28, HALF_STROKE));
-    let diagonal = sd_segment(x, y, (0.565, TOP - HALF_STROKE), (0.247, -0.709), HALF_STROKE)
-        .max(-TOP - y);
+    let diagonal = sd_segment(
+        x,
+        y,
+        (0.565, TOP - HALF_STROKE),
+        (0.247, -0.709),
+        HALF_STROKE,
+    )
+    .max(-TOP - y);
 
     h.min(bar).min(diagonal) * LETTER_SCALE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paints_every_cell_and_the_exit_animation_blanks_them() {
+        let scene = Scene::new(80, 30, 2.0);
+        let colors = palette_at(12.0);
+        let mut frame = Vec::new();
+
+        scene.paint(0.0, &colors, None, &mut frame);
+        assert_eq!(frame.len(), 80 * 30);
+        let centre_row = &frame[15 * 80..16 * 80];
+        assert!(centre_row.iter().any(|&(glyph, _)| glyph != b' '));
+
+        scene.paint(0.0, &colors, Some(1.0), &mut frame);
+        assert_eq!(frame.len(), 80 * 30);
+        assert!(frame.iter().all(|&(glyph, _)| glyph == b' '));
+    }
+
+    #[test]
+    fn palette_wraps_around_the_day() {
+        assert_eq!(palette_at(0.0), palette_at(24.0));
+    }
 }
