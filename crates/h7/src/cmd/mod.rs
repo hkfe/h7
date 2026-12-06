@@ -43,6 +43,10 @@ pub enum Stop {
     /// After the first turn that completes following a user message (the one
     /// in the replay counts), or when the session exits.
     TurnCompleted,
+    /// Skips everything before the user message with this text, then stops
+    /// after the first turn that completes following it, or when the session
+    /// exits. For `send`, whose subscription may see other clients' turns first.
+    TurnOf(String),
     /// When the session exits.
     SessionExited,
     /// After the event with this seq (at once if it is 0): the end of a replay.
@@ -123,6 +127,16 @@ pub async fn follow(
             continue;
         }
         let event = params.event;
+        if let Stop::TurnOf(sent) = &stop
+            && !seen_user_message
+        {
+            match &event {
+                AgentEvent::UserMessage { text } if text == sent => {}
+                AgentEvent::SessionExited { .. } => {}
+                // Not ours yet: someone else's turn, or the tail of one.
+                _ => continue,
+            }
+        }
         render_event(&event)?;
         match &event {
             AgentEvent::UserMessage { .. } => seen_user_message = true,
@@ -133,7 +147,9 @@ pub async fn follow(
         }
         let done = match (&stop, &event) {
             (_, AgentEvent::SessionExited { .. }) => true,
-            (Stop::TurnCompleted, AgentEvent::TurnCompleted { .. }) => seen_user_message,
+            (Stop::TurnCompleted | Stop::TurnOf(_), AgentEvent::TurnCompleted { .. }) => {
+                seen_user_message
+            }
             (Stop::UpTo(last), _) => params.seq >= *last,
             _ => false,
         };
@@ -148,4 +164,129 @@ fn render_event(event: &AgentEvent) -> io::Result<()> {
     let mut err = io::stderr().lock();
     render(event, &mut out, &mut err)?;
     out.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use std::time::Duration;
+
+    use h7_protocol::methods::{SessionCreateResult, SessionListResult, SessionSubscribeResult};
+    use h7_protocol::test_support::TempHome;
+    use h7_server::{ServerConfig, run};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    async fn connect_retry() -> Client {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match connect(false).await {
+                Ok(client) => return client,
+                Err(e) if tokio::time::Instant::now() >= deadline => panic!("connect: {e}"),
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    }
+
+    /// The session events still queued for `client`, waiting `quiet` for more.
+    async fn leftover_events(client: &mut Client, quiet: Duration) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        while let Ok(Some(n)) = tokio::time::timeout(quiet, client.next_notification()).await {
+            if n.method == method::SESSION_EVENT {
+                let p: SessionEventParams = serde_json::from_value(n.params).unwrap();
+                events.push(p.event);
+            }
+        }
+        events
+    }
+
+    /// `h7 send` subscribes before it sends; another client's whole turn can
+    /// land in between. It must be skipped, and following must end at the
+    /// turn that answers our own message.
+    #[tokio::test]
+    async fn send_follows_its_own_turn_not_an_earlier_one() {
+        let _home = TempHome::new();
+        let server = tokio::spawn(run(ServerConfig {
+            enable_fake_backend: true,
+        }));
+        let mut me = connect_retry().await;
+        let mut other = connect_retry().await;
+        let params = json!({"backend": "fake", "cwd": std::env::temp_dir()});
+        let created: SessionCreateResult =
+            me.request(method::SESSION_CREATE, params).await.unwrap();
+        let id = created.session_id;
+        let list: SessionListResult = me.request(method::SESSION_LIST, json!({})).await.unwrap();
+        let from_seq = list.sessions[0].last_seq;
+        let _: SessionSubscribeResult = me
+            .request(
+                method::SESSION_SUBSCRIBE,
+                json!({"session_id": id, "from_seq": from_seq}),
+            )
+            .await
+            .unwrap();
+
+        // Another client's turn runs to completion first.
+        let _: SessionSubscribeResult = other
+            .request(
+                method::SESSION_SUBSCRIBE,
+                json!({"session_id": id, "from_seq": from_seq}),
+            )
+            .await
+            .unwrap();
+        let _: Value = other
+            .request(
+                method::SESSION_SEND,
+                json!({"session_id": id, "text": "other"}),
+            )
+            .await
+            .unwrap();
+        let other_turn = async {
+            loop {
+                let n = other.next_notification().await.unwrap();
+                if n.method == method::SESSION_EVENT {
+                    let p: SessionEventParams = serde_json::from_value(n.params).unwrap();
+                    if matches!(p.event, AgentEvent::TurnCompleted { .. }) {
+                        break;
+                    }
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), other_turn)
+            .await
+            .expect("the other turn never completed");
+
+        let _: Value = me
+            .request(
+                method::SESSION_SEND,
+                json!({"session_id": id, "text": "mine"}),
+            )
+            .await
+            .unwrap();
+        let followed = tokio::time::timeout(
+            Duration::from_secs(5),
+            follow(&mut me, &id, Stop::TurnOf("mine".into()), OnCtrlC::Exit),
+        )
+        .await
+        .expect("follow never stopped")
+        .unwrap();
+        assert!(!followed.failed && !followed.interrupted);
+        // Stopping at the other turn would leave ours unread.
+        let left = leftover_events(&mut me, Duration::from_millis(500)).await;
+        assert!(
+            left.is_empty(),
+            "follow stopped early; still queued: {left:?}"
+        );
+
+        let _: Value = me
+            .request(method::SERVER_SHUTDOWN, json!({}))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("server did not stop")
+            .unwrap()
+            .unwrap();
+    }
 }

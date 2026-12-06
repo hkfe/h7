@@ -22,7 +22,9 @@ pub fn run(args: SendArgs) -> anyhow::Result<ExitCode> {
     super::runtime()?.block_on(async {
         let mut client = connect(false).await?;
         // Subscribe from the current end of the log, before sending, so the
-        // reply cannot be missed and earlier turns are not printed again.
+        // reply cannot be missed and earlier turns (which may hold a message
+        // with the same text) are not replayed. Other clients' turns can still
+        // land before ours; `Stop::TurnOf` skips them.
         let list: SessionListResult = client
             .request(method::SESSION_LIST, serde_json::json!({}))
             .await?;
@@ -46,14 +48,14 @@ pub fn run(args: SendArgs) -> anyhow::Result<ExitCode> {
                 method::SESSION_SEND,
                 SessionSendParams {
                     session_id: args.session_id.clone(),
-                    text: args.text,
+                    text: args.text.clone(),
                 },
             )
             .await?;
         let followed = follow(
             &mut client,
             &args.session_id,
-            Stop::TurnCompleted,
+            Stop::TurnOf(args.text),
             OnCtrlC::InterruptThenExit,
         )
         .await?;
