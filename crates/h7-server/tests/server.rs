@@ -465,7 +465,6 @@ async fn subscribe_response_precedes_replay() {
     let (events, _) = c.collect_until(turn_done).await;
     let seqs: Vec<u64> = events.iter().map(|(s, _)| *s).collect();
     assert_eq!(seqs, (1..=7).collect::<Vec<_>>());
-    drop(probe);
     c.shutdown().await;
     stop(server).await;
 }
@@ -487,10 +486,6 @@ async fn subscribe_from_seq_skips_stored_events() {
     let (events, _) = d.collect_until(|events, _| events.len() == 2).await;
     let seqs: Vec<u64> = events.iter().map(|(s, _)| *s).collect();
     assert_eq!(seqs, vec![6, 7]);
-    // Tests drop every other client before shutting down: a client still
-    // connected (and subscribed) when the in-process server stops made a later
-    // test's disconnect detection unreliable on Windows.
-    drop(d);
     c.shutdown().await;
     stop(server).await;
 }
@@ -524,7 +519,6 @@ async fn two_subscribers_see_identical_streams() {
     let (a_events, _) = a.collect_until(turns_done(2)).await;
     let (b_events, _) = b.collect_until(turns_done(2)).await;
     assert_eq!(a_events, b_events);
-    drop(b);
     let seqs: Vec<u64> = a_events.iter().map(|(s, _)| *s).collect();
     assert_eq!(seqs, (1..=a_events.len() as u64).collect::<Vec<_>>());
     a.shutdown().await;

@@ -12,7 +12,6 @@ use std::time::Duration;
 
 use anyhow::Context;
 use h7_protocol::{paths, transport};
-use interprocess::local_socket::traits::tokio::Listener as _;
 use tokio::task::JoinSet;
 use tracing::instrument::WithSubscriber;
 

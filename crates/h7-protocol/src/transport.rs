@@ -1,6 +1,8 @@
 //! Local-socket transport: a named pipe on Windows, a Unix socket elsewhere.
 
 use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 
 #[cfg(unix)]
 use interprocess::local_socket::GenericFilePath;
@@ -8,9 +10,79 @@ use interprocess::local_socket::GenericFilePath;
 use interprocess::local_socket::GenericNamespaced;
 use interprocess::local_socket::tokio::prelude::*;
 use interprocess::local_socket::{ListenerOptions, Name};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-pub type Stream = interprocess::local_socket::tokio::Stream;
-pub type Listener = interprocess::local_socket::tokio::Listener;
+type RawStream = interprocess::local_socket::tokio::Stream;
+type RawListener = interprocess::local_socket::tokio::Listener;
+
+/// A connected local socket. Reads and writes go straight to the underlying
+/// `interprocess` stream; the wrapper exists for what happens on drop.
+///
+/// On Windows, `interprocess` marks a named-pipe stream "needs flush" on every
+/// write, and its `poll_flush` here is a no-op, so the mark is never cleared.
+/// Dropping a marked stream hands it to a process-wide "linger" queue whose
+/// thread calls `FlushFileBuffers` (which blocks until the peer has read
+/// everything or closed) before closing the handle, one stream at a time
+/// (extra threads start only past a 64-entry backlog). If the peer
+/// never reads, or its own close is queued behind on that same thread, the
+/// thread blocks for good and no pipe dropped later in the process is ever
+/// closed: peers stop seeing end of stream. `Drop` below opts out of that.
+#[derive(Debug)]
+pub struct Stream(RawStream);
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // Closing a named-pipe handle does not discard what has already been
+        // written into the pipe: the peer can still read it before it sees end
+        // of stream (mio, under tokio, also lets a write still in flight
+        // complete rather than cancelling it). So the linger only bought
+        // waiting for the peer to read, which we neither need nor can afford.
+        // `assume_flushed` clears the mark so the handle closes right here.
+        #[cfg(windows)]
+        {
+            let RawStream::NamedPipe(pipe) = &self.0;
+            pipe.inner().assume_flushed();
+        }
+    }
+}
+
+impl AsyncRead for Stream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Stream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+/// Listens for local-socket connections; see [`bind`].
+#[derive(Debug)]
+pub struct Listener(RawListener);
+
+impl Listener {
+    pub async fn accept(&self) -> io::Result<Stream> {
+        self.0.accept().await.map(Stream)
+    }
+}
 
 /// FNV-1a, 64 bit.
 #[cfg(any(windows, test))]
@@ -69,7 +141,7 @@ pub fn bind() -> io::Result<Listener> {
         .map_err(map_bind_error)?;
     #[cfg(unix)]
     restrict_socket_permissions()?;
-    Ok(listener)
+    Ok(Listener(listener))
 }
 
 /// Windows reports a second listener on a live pipe name as `ERROR_ACCESS_DENIED`
@@ -136,7 +208,7 @@ fn restrict_socket_permissions() -> io::Result<()> {
 }
 
 pub async fn connect() -> io::Result<Stream> {
-    Stream::connect(socket_name()?).await
+    RawStream::connect(socket_name()?).await.map(Stream)
 }
 
 #[cfg(test)]
@@ -185,6 +257,57 @@ mod tests {
             .expect("connect must not hang");
         let err = result.expect_err("no listener, so connect must fail");
         assert_ne!(err.kind(), io::ErrorKind::Unsupported, "{err:?}");
+    }
+
+    /// Regression: on Windows, dropping a pipe end whose peer still had unread
+    /// data used to block `interprocess`'s process-wide close thread, so no
+    /// pipe dropped later in the process ever closed its handle.
+    #[tokio::test]
+    async fn dropping_a_stream_with_unread_data_does_not_wedge_later_closes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const LIMIT: Duration = Duration::from_secs(2);
+        let _home = TempHome::new();
+        let listener = bind().unwrap();
+
+        let (a, server_a) =
+            tokio::time::timeout(LIMIT, async { tokio::join!(connect(), listener.accept()) })
+                .await
+                .expect("connect A timed out");
+        let (mut a, mut server_a) = (a.unwrap(), server_a.unwrap());
+        // Both ends write, so both have something to flush when dropped. The
+        // server side writes more than A's background read (64 KiB in mio) and
+        // the pipe buffer can absorb, so A really has unread data.
+        a.write_all(b"from a\n").await.unwrap();
+        let unread = vec![b'x'; 1 << 20];
+        tokio::time::timeout(LIMIT, server_a.write_all(&unread))
+            .await
+            .expect("write to A timed out")
+            .unwrap();
+        let mut buf = [0u8; 7];
+        tokio::time::timeout(LIMIT, server_a.read_exact(&mut buf))
+            .await
+            .expect("read from A timed out")
+            .unwrap();
+        // The server side goes first while A, still open, has unread data.
+        drop(server_a);
+        drop(a);
+
+        let (b, server_b) =
+            tokio::time::timeout(LIMIT, async { tokio::join!(connect(), listener.accept()) })
+                .await
+                .expect("connect B timed out");
+        let (mut b, mut server_b) = (b.unwrap(), server_b.unwrap());
+        b.write_all(b"from b\n").await.unwrap();
+        tokio::time::timeout(LIMIT, server_b.read_exact(&mut buf))
+            .await
+            .expect("read from B timed out")
+            .unwrap();
+        drop(b);
+        let n = tokio::time::timeout(LIMIT, server_b.read(&mut buf))
+            .await
+            .expect("the server side of B never saw end of stream")
+            .unwrap();
+        assert_eq!(n, 0, "expected end of stream");
     }
 
     #[test]

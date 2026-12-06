@@ -400,7 +400,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "h7-protocol",
- "interprocess",
  "serde",
  "serde_json",
  "thiserror",
