@@ -1,16 +1,21 @@
 //! Per-client read and write loops and the handshake gate.
 
+use std::time::Duration;
+
 use h7_protocol::codec::{CodecError, MessageReader, write_message};
 use h7_protocol::methods::method;
 use h7_protocol::rpc::{Message, Outcome, Response, RpcError, code};
 use h7_protocol::transport::Stream;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
+use tokio::task::AbortHandle;
 
 use crate::handlers;
 use crate::state::{ClientHandle, ServerState};
 
 const OUTBOUND_QUEUE: usize = 256;
+/// How long a closing connection waits for its writer to flush queued messages.
+const WRITER_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Serves one client until it disconnects, fails the handshake gate or the
 /// server shuts down. Returns after every queued message has been written.
@@ -21,15 +26,31 @@ pub async fn handle(state: ServerState, stream: Stream) {
     let client_id = client.id;
     tracing::info!(client_id, "client connected");
 
-    let writer_task = tokio::spawn(write_loop(writer, queue));
+    let mut writer_task = tokio::spawn(write_loop(writer, queue));
+    // Aborts the writer if this task is dropped or aborted, or we give up waiting.
+    let _writer_guard = AbortOnDrop(writer_task.abort_handle());
     read_loop(&state, &client, reader).await;
 
     // Dropping the registry entry and our handle closes the queue, so the
     // writer drains what is left and finishes.
     state.unregister_client(client_id);
     drop(client);
-    let _ = writer_task.await;
+    if tokio::time::timeout(WRITER_FLUSH_TIMEOUT, &mut writer_task)
+        .await
+        .is_err()
+    {
+        tracing::warn!(client_id, "writer did not flush in time");
+    }
     tracing::info!(client_id, "client disconnected");
+}
+
+/// Aborts the wrapped task when dropped.
+struct AbortOnDrop(AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 async fn write_loop<W: AsyncWrite + Unpin>(mut writer: W, mut queue: mpsc::Receiver<Message>) {
@@ -60,8 +81,14 @@ async fn read_loop<R: AsyncRead + Unpin>(state: &ServerState, client: &ClientHan
                     send(client, Response::err(request.id, error)).await;
                     break;
                 }
-                let response = handlers::dispatch(state, client, request).await;
-                greeted |= is_hello && matches!(response.outcome, Outcome::Ok(_));
+                let response = if greeted && is_hello {
+                    let error = RpcError::new(code::INVALID_REQUEST, "already initialized");
+                    Response::err(request.id, error)
+                } else {
+                    let response = handlers::dispatch(state, client, request).await;
+                    greeted |= is_hello && matches!(response.outcome, Outcome::Ok(_));
+                    response
+                };
                 if !send(client, response).await {
                     break;
                 }

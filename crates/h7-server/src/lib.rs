@@ -64,6 +64,12 @@ async fn serve(config: ServerConfig) -> anyhow::Result<()> {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             },
+            // Reap finished connections so they do not accumulate, and surface panics.
+            Some(result) = connections.join_next(), if !connections.is_empty() => {
+                if let Err(error) = result {
+                    tracing::warn!(%error, "connection task failed");
+                }
+            }
             () = state.wait_shutdown() => break,
         }
     }

@@ -232,6 +232,58 @@ async fn two_clients_get_distinct_ids() {
 }
 
 #[tokio::test]
+async fn second_hello_is_rejected() {
+    let _home = TempHome::new();
+    let server = start();
+    let mut c = Conn::open().await;
+    let first = c.hello().await;
+
+    let resp = c.hello_with(PROTOCOL_VERSION).await;
+    match resp.outcome {
+        Outcome::Err(e) => {
+            assert_eq!(e.code, code::INVALID_REQUEST);
+            assert_eq!(e.message, "already initialized");
+        }
+        Outcome::Ok(v) => panic!("unexpected success: {v}"),
+    }
+    // The connection stays open and keeps its original client id.
+    assert_eq!(c.status().await.clients, 1);
+    assert_eq!(first.client_id, 1);
+
+    let _: Empty = ok(c.request(method::SERVER_SHUTDOWN, json!({})).await);
+    stop(server).await;
+}
+
+#[tokio::test]
+async fn many_short_connections_do_not_disturb_the_server() {
+    let _home = TempHome::new();
+    let server = start();
+    for _ in 0..50 {
+        let mut c = Conn::open().await;
+        c.hello().await;
+        drop(c);
+    }
+
+    let mut c = Conn::open().await;
+    c.hello().await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        let clients = c.status().await.clients;
+        if clients == 1 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "client count stuck at {clients}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let _: Empty = ok(c.request(method::SERVER_SHUTDOWN, json!({})).await);
+    stop(server).await;
+}
+
+#[tokio::test]
 async fn shutdown_stops_run() {
     let _home = TempHome::new();
     let server = start();
