@@ -382,6 +382,85 @@ fn client_survives_server_death_message() {
     assert!(err.contains("server connection closed"), "stderr: {err}");
 }
 
+/// The auto-started server must not keep the working directory of the client
+/// that started it: on Windows a directory in use as a process's cwd cannot
+/// be deleted.
+#[test]
+fn autostarted_server_does_not_hold_the_client_cwd() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    let cwd = tempfile::tempdir().unwrap();
+
+    let start = h7(home.path())
+        .args(["server", "start"])
+        .current_dir(cwd.path())
+        .output()
+        .unwrap();
+    assert!(start.status.success(), "{}", describe(&start));
+
+    cwd.close()
+        .expect("the client's cwd cannot be removed while the server runs");
+    let status = h7(home.path()).args(["server", "status"]).output().unwrap();
+    assert!(status.status.success(), "{}", describe(&status));
+}
+
+/// `h7 send` to a session that is mid-turn is refused: following would
+/// otherwise print the running turn's answer as the reply.
+#[test]
+fn send_refuses_a_busy_session() {
+    use std::io::{BufRead, BufReader};
+
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    // The fake's `slow` turn runs for 500 ms after `session <id>` is printed.
+    let mut run = ChildGuard(
+        h7(home.path())
+            .args(["run", "--backend", "fake", "slow"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut run_stderr = BufReader::new(run.0.stderr.take().unwrap());
+    let mut line = String::new();
+    run_stderr.read_line(&mut line).unwrap();
+    let id = line
+        .trim()
+        .strip_prefix("session ")
+        .unwrap_or_else(|| panic!("no session line: {line:?}"))
+        .to_string();
+
+    let send = h7(home.path())
+        .args(["send", &id, "again"])
+        .output()
+        .unwrap();
+    assert_eq!(send.status.code(), Some(1), "{}", describe(&send));
+    assert!(
+        stderr(&send).contains(&format!(
+            "session {id} is busy; wait for the current turn to finish"
+        )),
+        "{}",
+        describe(&send)
+    );
+    assert_eq!(stdout(&send), "", "{}", describe(&send));
+
+    // The slow turn is unaffected and the session takes messages again after it.
+    let status = run.0.wait().unwrap();
+    assert!(status.success(), "run exited with {status}");
+    let send = h7(home.path())
+        .args(["send", &id, "again"])
+        .output()
+        .unwrap();
+    assert!(send.status.success(), "{}", describe(&send));
+    assert_eq!(
+        stdout(&send),
+        "> again\necho: again\n",
+        "{}",
+        describe(&send)
+    );
+}
+
 #[test]
 fn version_flag() {
     let home = tempfile::tempdir().unwrap();

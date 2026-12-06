@@ -40,11 +40,19 @@ h7 screensaver [--print] [--rows N] [--aspect R] [--hour H] [--no-color]
   exits or Ctrl+C. Without an id it picks the most recently created session.
   `--no-follow` exits after the replay.
 - `h7 send` sends a follow-up message to a session and prints the reply.
+  It refuses (exit 1) a session that is still in the middle of a turn: wait
+  for that turn to finish, then send again.
 - `h7 ls` lists sessions: id, backend, state, working directory.
 - `h7 close` shuts a session's backend down.
 - `h7 server run` runs the server in the foreground (this is what auto-start
   spawns); `start` starts it in the background if needed, `status` reports on
   it, `stop` shuts it down (closing every session), `restart` does both.
+
+  A server started automatically (by `run`, `start` or any command that
+  needs one) inherits the environment of the client that started it,
+  including the `PATH` it uses to find `claude`. Later clients do not change
+  it: after changing `PATH` or other settings, `h7 server restart`. Its working
+  directory is the H7 home.
 - `h7 screensaver` runs the animated H7 logo full-screen; any key exits.
   `--print` prints a single frame.
 
@@ -89,3 +97,7 @@ This is milestone 1, the core slice:
   (`--permission-mode`) decides.
 - No interactive UI yet: commands print plain text.
 - No plugins yet.
+- Every session keeps its backend process running until `h7 close <id>` or
+  `h7 server stop`; nothing reaps idle sessions yet.
+- Sessions are not restored after a server restart: the `.jsonl` logs are
+  only written, never read back, for now.

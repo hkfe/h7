@@ -11,8 +11,10 @@ use tokio::time::Instant;
 
 use crate::ClientError;
 
-/// How long to wait for a freshly spawned server to accept connections.
-const START_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long to wait for a freshly spawned server to accept connections. A
+/// server that misses it is killed, so it is generous: a cold start on a
+/// loaded machine (antivirus scanning a new binary, a slow disk) can be slow.
+const START_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Makes sure a server is accepting connections for the current home.
@@ -123,6 +125,10 @@ fn spawn_server() -> Result<std::process::Child, ClientError> {
     let mut command = Command::new(exe);
     command
         .args(["server", "run"])
+        // The server outlives the client that starts it: it must not hold
+        // that client's working directory (on Windows that would stop it from
+        // being deleted). The home exists by now; the lock file lives in it.
+        .current_dir(paths::home_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
