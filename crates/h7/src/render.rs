@@ -28,7 +28,9 @@ pub fn render(event: &AgentEvent, out: &mut impl Write, err: &mut impl Write) ->
         | AgentEvent::ApprovalResolved { .. }
         | AgentEvent::Usage { .. }
         | AgentEvent::TurnCompleted { .. }
-        | AgentEvent::Raw { .. } => Ok(()),
+        | AgentEvent::Raw { .. }
+        // An event type from a newer server.
+        | AgentEvent::Unknown => Ok(()),
     }
 }
 
@@ -153,6 +155,7 @@ mod tests {
                 backend: "fake".into(),
                 data: json!({}),
             },
+            AgentEvent::Unknown,
         ];
         for event in &silent {
             assert_eq!(rendered(event), (String::new(), String::new()), "{event:?}");

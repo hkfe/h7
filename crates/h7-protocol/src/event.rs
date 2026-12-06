@@ -56,6 +56,12 @@ pub enum AgentEvent {
         backend: String,
         data: Value,
     },
+    /// What a client reads for an event type it does not know, sent by a
+    /// newer server; its fields are dropped. Clients show nothing for it and
+    /// keep going. Only ever produced by deserialisation: a server must never
+    /// emit it.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +133,59 @@ mod tests {
             let back: AgentEvent = serde_json::from_str(&text).unwrap();
             assert_eq!(back, event);
         }
+    }
+
+    #[test]
+    fn an_unknown_event_type_is_read_as_unknown() {
+        let newer = json!({"type": "plan_updated", "steps": ["a", "b"], "n": 2});
+        let event: AgentEvent = serde_json::from_value(newer).unwrap();
+        assert_eq!(event, AgentEvent::Unknown);
+        let bare: AgentEvent = serde_json::from_str(r#"{"type":"thinking"}"#).unwrap();
+        assert_eq!(bare, AgentEvent::Unknown);
+    }
+
+    /// The fallback changes nothing for the known types: their wire shape is
+    /// pinned here, field for field.
+    #[test]
+    fn known_variants_keep_their_wire_shape() {
+        let cases = [
+            (
+                AgentEvent::SessionStarted {
+                    backend: "claude".into(),
+                    model: None,
+                    backend_session_id: Some("b".into()),
+                },
+                json!({"type": "session_started", "backend": "claude", "model": null, "backend_session_id": "b"}),
+            ),
+            (
+                AgentEvent::UserMessage { text: "q".into() },
+                json!({"type": "user_message", "text": "q"}),
+            ),
+            (
+                AgentEvent::TurnCompleted {
+                    is_error: false,
+                    result: None,
+                },
+                json!({"type": "turn_completed", "is_error": false, "result": null}),
+            ),
+            (
+                AgentEvent::SessionExited { code: Some(0) },
+                json!({"type": "session_exited", "code": 0}),
+            ),
+            (
+                AgentEvent::Raw {
+                    backend: "claude".into(),
+                    data: json!({"x": 1}),
+                },
+                json!({"type": "raw", "backend": "claude", "data": {"x": 1}}),
+            ),
+        ];
+        for (event, wire) in cases {
+            assert_eq!(serde_json::to_value(&event).unwrap(), wire);
+            assert_eq!(serde_json::from_value::<AgentEvent>(wire).unwrap(), event);
+        }
+        // A known type with a malformed body is still an error, not `Unknown`.
+        assert!(serde_json::from_value::<AgentEvent>(json!({"type": "user_message"})).is_err());
     }
 
     #[test]

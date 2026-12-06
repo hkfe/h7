@@ -202,6 +202,63 @@ mod tests {
         events
     }
 
+    /// A newer server may send event types this client does not know: they
+    /// are skipped, and following goes on to the events after them.
+    #[tokio::test]
+    async fn follow_skips_an_unknown_event_type() {
+        use h7_protocol::codec::{MessageReader, write_message};
+        use h7_protocol::rpc::{Message, Notification, Response};
+        use h7_protocol::transport;
+
+        let _home = TempHome::new();
+        let listener = transport::bind().unwrap();
+        let server = tokio::spawn(async move {
+            let stream = listener.accept().await.unwrap();
+            let (read, mut write) = tokio::io::split(stream);
+            let mut reader = MessageReader::new(read);
+            let Ok(Some(Message::Request(hello))) = reader.next().await else {
+                panic!("expected hello");
+            };
+            let result = json!({
+                "protocol_version": h7_protocol::PROTOCOL_VERSION,
+                "server_version": "newer",
+                "client_id": 1,
+                "capabilities": [],
+            });
+            write_message(
+                &mut write,
+                &Message::Response(Response::ok(hello.id, result)),
+            )
+            .await
+            .unwrap();
+            let events = [
+                json!({"type": "plan_updated", "steps": ["a"]}),
+                json!({"type": "user_message", "text": "q"}),
+            ];
+            for (seq, event) in (1..).zip(events) {
+                let params = json!({"session_id": "s1", "seq": seq, "event": event});
+                let n = Notification::new(method::SESSION_EVENT, params);
+                write_message(&mut write, &Message::Notification(n))
+                    .await
+                    .unwrap();
+            }
+            // Stay connected until the client is done.
+            while let Ok(Some(_)) = reader.next().await {}
+        });
+
+        let mut client = connect(false).await.unwrap();
+        let followed = tokio::time::timeout(
+            Duration::from_secs(5),
+            follow(&mut client, "s1", Stop::UpTo(2), OnCtrlC::Exit),
+        )
+        .await
+        .expect("follow never reached the event after the unknown one")
+        .unwrap();
+        assert!(!followed.failed && !followed.interrupted);
+        drop(client);
+        server.abort();
+    }
+
     /// `h7 send` subscribes before it sends; another client's whole turn can
     /// land in between. It must be skipped, and following must end at the
     /// turn that answers our own message.
