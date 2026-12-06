@@ -1,7 +1,11 @@
+mod cmd;
 mod screensaver;
+
+use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
 
+use cmd::server::ServerCommand;
 use screensaver::ScreensaverArgs;
 
 /// H7: a coding-agent CLI.
@@ -16,19 +20,26 @@ struct Cli {
 enum Command {
     /// Run the animated H7 logo full-screen.
     Screensaver(ScreensaverArgs),
+    /// Manage the H7 server.
+    #[command(subcommand)]
+    Server(ServerCommand),
 }
 
-fn main() {
+fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Some(Command::Screensaver(args)) => screensaver::run(args),
-        None => Cli::command().print_help().map_err(Into::into),
+        Some(Command::Screensaver(args)) => screensaver::run(args).map(|()| ExitCode::SUCCESS),
+        Some(Command::Server(command)) => cmd::server::run(command),
+        None => Cli::command()
+            .print_help()
+            .map(|()| ExitCode::SUCCESS)
+            .map_err(Into::into),
     };
 
-    if let Err(err) = result {
+    result.unwrap_or_else(|err| {
         eprintln!("error: {err:#}");
-        std::process::exit(1);
-    }
+        ExitCode::FAILURE
+    })
 }
 
 #[cfg(test)]

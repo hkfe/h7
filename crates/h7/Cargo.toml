@@ -8,6 +8,13 @@ anyhow.workspace = true
 chrono.workspace = true
 clap.workspace = true
 crossterm.workspace = true
+h7-client = { path = "../h7-client" }
+h7-protocol = { path = "../h7-protocol" }
+h7-server = { path = "../h7-server" }
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true
