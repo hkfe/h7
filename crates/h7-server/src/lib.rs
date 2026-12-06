@@ -16,6 +16,7 @@ use tokio::task::JoinSet;
 use tracing::instrument::WithSubscriber;
 
 use crate::backend::BackendRegistry;
+use crate::backend::claude::ClaudeBackend;
 use crate::backend::fake::FakeBackend;
 use crate::bus::EventBus;
 use crate::session::SessionManager;
@@ -90,9 +91,11 @@ async fn serve(config: ServerConfig) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The backends `config` enables.
+/// The backends `config` enables. `claude` is always registered; a missing
+/// CLI is reported when a session is created.
 fn backends(config: &ServerConfig) -> BackendRegistry {
     let mut registry = BackendRegistry::new();
+    registry.register(Arc::new(ClaudeBackend));
     if config.enable_fake_backend {
         registry.register(Arc::new(FakeBackend));
     }
@@ -113,5 +116,15 @@ mod tests {
             enable_fake_backend: false,
         });
         assert!(off.get("fake").is_none());
+    }
+
+    #[test]
+    fn claude_backend_is_always_registered() {
+        for enable_fake_backend in [false, true] {
+            let registry = backends(&ServerConfig {
+                enable_fake_backend,
+            });
+            assert!(registry.get("claude").is_some());
+        }
     }
 }

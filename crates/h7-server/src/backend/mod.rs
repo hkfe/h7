@@ -1,7 +1,9 @@
 //! The backend contract: an agent CLI driven through a command channel whose
 //! output arrives as `AgentEvent`s, plus the registry of available backends.
 
+pub mod claude;
 pub mod fake;
+pub mod process;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
