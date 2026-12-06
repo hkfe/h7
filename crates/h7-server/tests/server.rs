@@ -490,6 +490,24 @@ async fn subscribe_from_seq_skips_stored_events() {
     stop(server).await;
 }
 
+#[tokio::test]
+async fn subscribe_past_the_end_reports_the_real_last_seq() {
+    let _home = TempHome::new();
+    let server = start_fake();
+    let mut c = Conn::open().await;
+    c.hello().await;
+    let id = c.create(Some("hello")).await;
+    c.subscribe(&id, 0).await;
+    c.collect_until(turn_done).await;
+
+    let mut d = Conn::open().await;
+    d.hello().await;
+    let result = d.subscribe(&id, 100).await;
+    assert_eq!(result.last_seq, 7);
+    c.shutdown().await;
+    stop(server).await;
+}
+
 /// Done once `n` turns have completed and the session is idle again.
 fn turns_done(n: usize) -> impl Fn(&[(u64, AgentEvent)], &[SessionState]) -> bool {
     move |events, states| {
@@ -706,7 +724,9 @@ async fn disconnected_subscriber_does_not_stall_shutdown() {
 
     let mut b = Conn::open().await;
     b.hello().await;
-    // The dropped client is gone from the registry, so its forwarder has ended.
+    // The dropped client leaves the registry. (That its forwarder then lets go
+    // of it is checked by `forwarder_releases_the_client_when_it_disconnects`
+    // in handlers.rs: this test would pass either way.)
     let deadline = tokio::time::Instant::now() + WAIT;
     while b.status().await.clients != 1 {
         assert!(tokio::time::Instant::now() < deadline, "client never left");

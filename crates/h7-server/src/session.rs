@@ -77,6 +77,8 @@ pub enum SessionUpdate {
 pub struct Subscription {
     /// The session state at the moment of subscribing; later changes arrive on `live`.
     pub state: SessionState,
+    /// The session's last seq at the moment of subscribing (0 if it has no events).
+    pub last_seq: u64,
     pub replay: Vec<(u64, AgentEvent)>,
     pub live: broadcast::Receiver<SessionUpdate>,
 }
@@ -335,6 +337,7 @@ impl Session {
         let start = log.events.partition_point(|(seq, _)| *seq <= from_seq);
         Subscription {
             state: log.state,
+            last_seq: log.last_seq(),
             replay: log.events[start..].to_vec(),
             live: log.live.subscribe(),
         }

@@ -24,6 +24,12 @@ pub async fn handle(state: ServerState, stream: Stream) {
     let (outbound, queue) = mpsc::channel(OUTBOUND_QUEUE);
     let client = state.register_client(outbound);
     let client_id = client.id;
+    // Unregisters on every way out of this task, panics and aborts included,
+    // so forwarders always see the disconnect and release the client.
+    let registration = Registration {
+        state: state.clone(),
+        client_id,
+    };
     tracing::info!(client_id, "client connected");
 
     let mut writer_task = tokio::spawn(write_loop(writer, queue));
@@ -33,7 +39,7 @@ pub async fn handle(state: ServerState, stream: Stream) {
 
     // Dropping the registry entry and our handle closes the queue, so the
     // writer drains what is left and finishes.
-    state.unregister_client(client_id);
+    drop(registration);
     drop(client);
     if tokio::time::timeout(WRITER_FLUSH_TIMEOUT, &mut writer_task)
         .await
@@ -42,6 +48,18 @@ pub async fn handle(state: ServerState, stream: Stream) {
         tracing::warn!(client_id, "writer did not flush in time");
     }
     tracing::info!(client_id, "client disconnected");
+}
+
+/// Unregisters the client when dropped.
+struct Registration {
+    state: ServerState,
+    client_id: u64,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        self.state.unregister_client(self.client_id);
+    }
 }
 
 /// Aborts the wrapped task when dropped.
@@ -78,7 +96,7 @@ async fn read_loop<R: AsyncRead + Unpin>(state: &ServerState, client: &ClientHan
                         code::NOT_INITIALIZED,
                         "the first message on a connection must be `hello`",
                     );
-                    send(client, Response::err(request.id, error)).await;
+                    send(state, client, Response::err(request.id, error)).await;
                     break;
                 }
                 let dispatched = if greeted && is_hello {
@@ -89,7 +107,7 @@ async fn read_loop<R: AsyncRead + Unpin>(state: &ServerState, client: &ClientHan
                     greeted |= is_hello && matches!(dispatched.response.outcome, Outcome::Ok(_));
                     dispatched
                 };
-                if !send(client, dispatched.response).await {
+                if !send(state, client, dispatched.response).await {
                     break;
                 }
                 // Only now may notifications that belong after the response flow.
@@ -101,7 +119,7 @@ async fn read_loop<R: AsyncRead + Unpin>(state: &ServerState, client: &ClientHan
             Ok(Some(_)) => {}
             Err(error) => {
                 let error = RpcError::new(code::PARSE_ERROR, error.to_string());
-                if !send(client, Response::err(0, error)).await {
+                if !send(state, client, Response::err(0, error)).await {
                     break;
                 }
             }
@@ -109,11 +127,98 @@ async fn read_loop<R: AsyncRead + Unpin>(state: &ServerState, client: &ClientHan
     }
 }
 
-/// False if the client's writer is gone.
-async fn send(client: &ClientHandle, response: Response) -> bool {
-    client
-        .outbound
-        .send(Message::Response(response))
-        .await
-        .is_ok()
+/// False if the client's writer is gone, or if the queue stays full until the
+/// server shuts down (a client that stopped reading must not hold this loop).
+async fn send(state: &ServerState, client: &ClientHandle, response: Response) -> bool {
+    tokio::select! {
+        // Biased so that a response with room in the queue (such as the reply
+        // to `server.shutdown` itself) is still queued after shutdown.
+        biased;
+        sent = client.outbound.send(Message::Response(response)) => sent.is_ok(),
+        () = state.wait_shutdown() => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use h7_protocol::PROTOCOL_VERSION;
+    use h7_protocol::methods::{ClientInfo, ClientKind, HelloParams};
+    use h7_protocol::rpc::{Notification, Request};
+    use h7_protocol::test_support::TempHome;
+    use serde_json::json;
+
+    use super::*;
+    use crate::backend::BackendRegistry;
+    use crate::bus::EventBus;
+    use crate::session::SessionManager;
+
+    /// An aborted connection task must still unregister its client, or
+    /// `wait_disconnected` never fires for the forwarders holding it.
+    #[tokio::test]
+    async fn aborted_connection_unregisters_its_client() {
+        let _home = TempHome::new();
+        let state = ServerState::new(SessionManager::new(BackendRegistry::new(), EventBus::new()));
+        let listener = h7_protocol::transport::bind().unwrap();
+        let (client_end, server_end) =
+            tokio::join!(h7_protocol::transport::connect(), listener.accept());
+        let (_client_end, server_end) = (client_end.unwrap(), server_end.unwrap());
+
+        let task = tokio::spawn(handle(state.clone(), server_end));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while state.client_count() != 1 {
+            assert!(tokio::time::Instant::now() < deadline, "never registered");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        task.abort();
+        let _ = task.await;
+        assert_eq!(state.client_count(), 0);
+    }
+
+    /// A client that stops reading lets its outbound queue fill up; a request
+    /// it sends then must not hold its read loop past shutdown.
+    #[tokio::test]
+    async fn blocked_response_does_not_outlive_shutdown() {
+        let _home = TempHome::new();
+        let state = ServerState::new(SessionManager::new(BackendRegistry::new(), EventBus::new()));
+        // A queue of one, already full, that nobody drains.
+        let (outbound, _queue) = mpsc::channel(1);
+        let client = state.register_client(outbound);
+        client
+            .outbound
+            .send(Message::Notification(Notification::new(
+                "filler",
+                json!({}),
+            )))
+            .await
+            .unwrap();
+
+        let hello = HelloParams {
+            protocol_version: PROTOCOL_VERSION,
+            client: ClientInfo {
+                name: "test".into(),
+                version: "0".into(),
+                kind: ClientKind::Other,
+                pid: std::process::id(),
+                cwd: std::env::temp_dir(),
+            },
+            capabilities: vec![],
+        };
+        let request = Request::new(1, method::HELLO, serde_json::to_value(hello).unwrap());
+        let (mut input, reader) = tokio::io::duplex(4096);
+        write_message(&mut input, &Message::Request(request))
+            .await
+            .unwrap();
+
+        let loop_state = state.clone();
+        let task = tokio::spawn(async move { read_loop(&loop_state, &client, reader).await });
+        // Long enough for the loop to read the hello and block on its response.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!task.is_finished(), "the read loop should be blocked");
+        state.request_shutdown();
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("read loop stayed blocked on a full queue after shutdown")
+            .unwrap();
+        drop(input);
+    }
 }

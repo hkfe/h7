@@ -150,11 +150,9 @@ fn session_subscribe(
         .sessions()
         .subscribe(&params.session_id, params.from_seq)
         .map_err(session_error)?;
-    let last_seq = subscription
-        .replay
-        .last()
-        .map_or(params.from_seq, |(seq, _)| *seq);
-    let result = to_value(SessionSubscribeResult { last_seq })?;
+    let result = to_value(SessionSubscribeResult {
+        last_seq: subscription.last_seq,
+    })?;
 
     let (go, go_rx) = oneshot::channel();
     let forwarder = forward(
@@ -180,10 +178,16 @@ fn session_subscribe(
     Ok((result, go))
 }
 
-/// Queues a notification; false if the client's writer is gone.
+/// Queues a notification; false if the client's writer is gone, or if the
+/// notification cannot be serialised: skipping it would leave a gap the client
+/// cannot detect, so the forwarder stops instead.
 async fn push<P: Serialize>(client: &ClientHandle, method: &str, params: P) -> bool {
-    let Ok(params) = serde_json::to_value(params) else {
-        return true;
+    let params = match serde_json::to_value(params) {
+        Ok(params) => params,
+        Err(error) => {
+            tracing::error!(client_id = client.id, method, %error, "cannot serialise a notification; ending the forwarder");
+            return false;
+        }
     };
     client
         .outbound
@@ -320,6 +324,8 @@ mod tests {
     use crate::bus::EventBus;
     use crate::session::SessionManager;
 
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
     #[tokio::test]
     async fn status_counts_sessions_and_shutdown_closes_them() {
         let _home = TempHome::new();
@@ -365,6 +371,48 @@ mod tests {
             sessions.iter().all(|s| s.state == SessionState::Exited),
             "{sessions:?}"
         );
+    }
+
+    /// A forwarder must not keep a client's outbound queue open once the client
+    /// has disconnected, or the client's writer would never finish.
+    #[tokio::test]
+    async fn forwarder_releases_the_client_when_it_disconnects() {
+        let _home = TempHome::new();
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(FakeBackend));
+        let state = ServerState::new(SessionManager::new(registry, EventBus::new()));
+        let (outbound, mut queue) = mpsc::channel(16);
+        let client = state.register_client(outbound);
+        let id = state
+            .sessions()
+            .create(SessionCreateParams {
+                backend: "fake".into(),
+                cwd: std::env::temp_dir(),
+                prompt: None,
+                permission_mode: None,
+            })
+            .await
+            .unwrap();
+        let subscribe = Request::new(
+            1,
+            method::SESSION_SUBSCRIBE,
+            json!({"session_id": id, "from_seq": 0}),
+        );
+        let dispatched = dispatch(&state, &client, subscribe).await;
+        dispatched.after_response.unwrap().send(()).unwrap();
+        // The forwarder is running: it delivers the state at subscription time.
+        let first = tokio::time::timeout(WAIT, queue.recv())
+            .await
+            .expect("the forwarder never pushed anything");
+        assert!(first.is_some());
+
+        // The session stays open, so only the disconnect can end the forwarder.
+        state.unregister_client(client.id);
+        drop(client);
+        let closed = async { while queue.recv().await.is_some() {} };
+        tokio::time::timeout(WAIT, closed)
+            .await
+            .expect("a forwarder kept the disconnected client's queue open");
     }
 
     #[tokio::test]
