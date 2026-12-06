@@ -17,8 +17,9 @@
 //!
 //! The lock is never held across an `.await`: the parts that await (waiting for
 //! channel capacity, waiting for exit) run outside the guard's scope, and
-//! interceptors run before it is taken. `send` first reserves a slot in the
-//! backend's command channel, then, under the lock, checks for `Exited`,
+//! interceptors run before it is taken. `send` fails at once on an exited
+//! session (whose full channel might never free a slot), otherwise reserves a
+//! slot in the backend's command channel, then, under the lock, checks for `Exited`,
 //! records the `UserMessage`, sets `Running` and sends on the reserved slot
 //! (which is synchronous). So the backend receives messages in log order, and a
 //! message is never logged for a session that had already exited. The session
@@ -384,8 +385,27 @@ impl Session {
         }
         drop(log);
         // Nothing reads the backend's events any more: ask it to stop.
-        let _ = self.commands.try_send(BackendCommand::Shutdown);
+        if let Err(error) = self.commands.try_send(BackendCommand::Shutdown) {
+            tracing::warn!(
+                session_id = %self.id,
+                %error,
+                "cannot ask the backend to shut down after the pump panicked; it may keep running"
+            );
+        }
         false
+    }
+
+    /// The error for a command channel that is closed: the session has exited,
+    /// or (if it has not, yet) its backend no longer takes commands.
+    fn closed_error(&self) -> SessionError {
+        if self.is_exited() {
+            SessionError::Exited(self.id.clone())
+        } else {
+            SessionError::Backend(format!(
+                "the backend of session {} no longer accepts messages",
+                self.id
+            ))
+        }
     }
 
     /// Records a `BackendError` (bypassing the bus) unless the session has exited.
@@ -400,6 +420,11 @@ impl Session {
     /// hands the message to the backend, all in one critical section, so the
     /// backend receives messages in the order the log records them.
     async fn send(&self, text: String) -> Result<(), SessionError> {
+        // Fast path: an exited backend may never free a slot in a full
+        // channel, so waiting for capacity could block for good.
+        if self.is_exited() {
+            return Err(SessionError::Exited(self.id.clone()));
+        }
         let events = self
             .bus
             .process(&self.id, AgentEvent::UserMessage { text: text.clone() });
@@ -409,7 +434,7 @@ impl Session {
             .commands
             .reserve()
             .await
-            .map_err(|_| SessionError::Exited(self.id.clone()))?;
+            .map_err(|_| self.closed_error())?;
         let mut log = self.lock();
         if log.state == SessionState::Exited {
             return Err(SessionError::Exited(self.id.clone()));
@@ -429,7 +454,7 @@ impl Session {
         self.commands
             .send(command)
             .await
-            .map_err(|_| SessionError::Exited(self.id.clone()))
+            .map_err(|_| self.closed_error())
     }
 
     async fn close(&self) -> Result<(), SessionError> {
@@ -1099,11 +1124,137 @@ mod tests {
         let id = sessions.create(p).await.unwrap();
 
         assert_eq!(sessions.list()[0].id, id);
+        assert_eq!(sessions.list()[0].state, SessionState::Starting);
         let replay = sessions.subscribe(&id, 0).unwrap().replay;
         assert_eq!(replay.len(), 1, "{replay:?}");
+        let AgentEvent::BackendError { message } = &replay[0].1 else {
+            panic!("{replay:?}");
+        };
+        assert!(message.contains("prompt"), "{message}");
+        // The session has not exited, so the message must not say it has.
+        assert!(!message.contains("exited"), "{message}");
+        assert!(message.contains("no longer accepts messages"), "{message}");
+    }
+
+    /// Spawns sessions with a one-slot command channel that nobody reads, so
+    /// it is full after one message. Keeps both channel ends it does not hand
+    /// out, so the test can end the session and nothing closes on its own.
+    #[derive(Default)]
+    struct StuckBackend {
+        ends: Mutex<Vec<(mpsc::Receiver<BackendCommand>, mpsc::Sender<AgentEvent>)>>,
+    }
+
+    impl StuckBackend {
+        fn events(&self) -> mpsc::Sender<AgentEvent> {
+            self.ends.lock().unwrap()[0].1.clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::backend::Backend for StuckBackend {
+        fn name(&self) -> &'static str {
+            "stuck"
+        }
+
+        async fn spawn(&self, _: SessionConfig) -> anyhow::Result<BackendHandle> {
+            let (commands, command_rx) = mpsc::channel(1);
+            let (event_tx, events) = mpsc::channel(8);
+            self.ends.lock().unwrap().push((command_rx, event_tx));
+            Ok(BackendHandle { commands, events })
+        }
+    }
+
+    fn stuck_manager(bus: EventBus) -> (SessionManager, Arc<StuckBackend>) {
+        let backend = Arc::new(StuckBackend::default());
+        let mut registry = BackendRegistry::new();
+        registry.register(backend.clone());
+        (SessionManager::new(registry, bus), backend)
+    }
+
+    fn stuck_params() -> SessionCreateParams {
+        let mut p = params(None);
+        p.backend = "stuck".into();
+        p
+    }
+
+    async fn wait_exited(sessions: &SessionManager) {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while sessions.list()[0].state != SessionState::Exited {
+            assert!(tokio::time::Instant::now() < deadline, "never exited");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Sending to an exited session whose command channel is full must fail at
+    /// once rather than wait for a slot that never comes.
+    #[tokio::test]
+    async fn send_to_exited_session_with_a_full_channel_fails_at_once() {
+        let _home = TempHome::new();
+        let (sessions, backend) = stuck_manager(EventBus::new());
+        let id = sessions.create(stuck_params()).await.unwrap();
+        // Fills the only slot.
+        sessions.send(&id, "first".into()).await.unwrap();
+        backend
+            .events()
+            .send(AgentEvent::SessionExited { code: Some(0) })
+            .await
+            .unwrap();
+        wait_exited(&sessions).await;
+
+        let err = tokio::time::timeout(Duration::from_secs(1), sessions.send(&id, "x".into()))
+            .await
+            .expect("send blocked on a full channel of an exited session")
+            .unwrap_err();
         assert!(
-            matches!(&replay[0].1, AgentEvent::BackendError { message } if message.contains("prompt")),
-            "{replay:?}"
+            matches!(err, SessionError::Exited(ref s) if *s == id),
+            "{err:?}"
         );
+    }
+
+    /// An in-memory log sink for capturing `tracing` output in a test.
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Captured {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+    }
+
+    /// After a pump panic the session asks the backend to shut down; if that
+    /// request cannot be queued, it must say so in the log.
+    #[tokio::test]
+    async fn failed_shutdown_request_after_a_pump_panic_is_logged() {
+        let _home = TempHome::new();
+        let captured = Captured::default();
+        let sink = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || sink.clone())
+            .with_ansi(false)
+            .finish();
+        let mut bus = EventBus::new();
+        bus.add(Arc::new(PanicOnBoom));
+        let (sessions, backend) = stuck_manager(bus);
+        async {
+            let id = sessions.create(stuck_params()).await.unwrap();
+            // Fills the only slot, so the shutdown request cannot be queued.
+            sessions.send(&id, "first".into()).await.unwrap();
+            backend.events().send(text("boom", true)).await.unwrap();
+            wait_exited(&sessions).await;
+        }
+        .with_subscriber(subscriber)
+        .await;
+        let log = captured.text();
+        assert!(log.contains("cannot ask the backend to shut down"), "{log}");
     }
 }

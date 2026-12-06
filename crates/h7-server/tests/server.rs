@@ -713,6 +713,112 @@ async fn disconnect_does_not_kill_session() {
 }
 
 #[tokio::test]
+async fn backend_crash_mid_turn() {
+    let _home = TempHome::new();
+    let server = start_fake();
+    let mut c = Conn::open().await;
+    c.hello().await;
+    let id = c.create(None).await;
+    c.subscribe(&id, 0).await;
+    c.send_text(&id, "crash").await;
+    let (events, states) = c
+        .collect_until(|events, states| {
+            states.last() == Some(&SessionState::Exited)
+                && events
+                    .iter()
+                    .any(|(_, e)| matches!(e, AgentEvent::SessionExited { .. }))
+        })
+        .await;
+    let tail: Vec<&AgentEvent> = events.iter().rev().take(2).rev().map(|(_, e)| e).collect();
+    assert!(
+        matches!(tail[0], AgentEvent::BackendError { .. }),
+        "{events:?}"
+    );
+    assert_eq!(*tail[1], AgentEvent::SessionExited { code: Some(1) });
+    assert_eq!(states.last(), Some(&SessionState::Exited));
+    let list: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
+    assert_eq!(list.sessions[0].state, SessionState::Exited);
+
+    // The server is unaffected: it still answers and still runs new sessions.
+    assert_eq!(c.status().await.sessions, 1);
+    let fresh = c.create(Some("hi")).await;
+    assert_ne!(fresh, id);
+    c.subscribe(&fresh, 0).await;
+    let (events, _) = c.collect_until(turn_done).await;
+    assert!(
+        events.iter().any(|(_, e)| matches!(
+            e,
+            AgentEvent::AssistantText { text, partial: false } if text == "echo: hi"
+        )),
+        "{events:?}"
+    );
+    c.shutdown().await;
+    stop(server).await;
+}
+
+#[tokio::test]
+async fn slow_client_does_not_block_others() {
+    let _home = TempHome::new();
+    let server = start_fake();
+    let mut a = Conn::open().await;
+    a.hello().await;
+    let id = a.create(None).await;
+    a.subscribe(&id, 0).await;
+    // A never reads again from here on.
+
+    let mut b = Conn::open().await;
+    b.hello().await;
+    b.subscribe(&id, 0).await;
+    // Big echoes fill A's socket buffers and then its outbound queue: eight
+    // notifications per turn, four of them carrying the 64 KiB text.
+    const FILL: usize = 60;
+    let big = "x".repeat(64 * 1024);
+    for _ in 0..FILL {
+        b.send_text(&id, &big).await;
+    }
+    tokio::time::timeout(Duration::from_secs(30), b.collect_until(turns_done(FILL)))
+        .await
+        .expect("B fell behind while A was stalled");
+
+    let two_turns = async {
+        b.send_text(&id, "one").await;
+        b.send_text(&id, "two").await;
+        b.collect_until(turns_done(2)).await
+    };
+    let (events, _) = tokio::time::timeout(WAIT, two_turns)
+        .await
+        .expect("B did not get two turns within 5 s");
+    let replies: Vec<&str> = events
+        .iter()
+        .filter_map(|(_, e)| match e {
+            AgentEvent::AssistantText {
+                text,
+                partial: false,
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replies, vec!["echo: one", "echo: two"]);
+
+    // A's queue has been full since the fill: it is disconnected after 5 s.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let clients = b.status().await.clients;
+        if clients == 1 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the stalled client was never disconnected ({clients} clients)"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    b.shutdown().await;
+    stop(server).await;
+    drop(a);
+}
+
+#[tokio::test]
 async fn disconnected_subscriber_does_not_stall_shutdown() {
     let _home = TempHome::new();
     let server = start_fake();

@@ -101,10 +101,15 @@ async fn stop() -> anyhow::Result<ExitCode> {
         }
         Err(e) => return Err(e.into()),
     };
-    let _: Empty = client
-        .request(method::SERVER_SHUTDOWN, Empty {})
+    // A server that closes the connection before its reply arrives is
+    // stopping all the same; the wait below confirms that it has stopped.
+    match client
+        .request::<_, Empty>(method::SERVER_SHUTDOWN, Empty {})
         .await
-        .context("server.shutdown failed")?;
+    {
+        Ok(Empty {}) | Err(ClientError::Closed) => {}
+        Err(e) => return Err(anyhow::Error::new(e).context("server.shutdown failed")),
+    }
     // Close our own connection so the server's drain does not wait on it.
     drop(client);
 
@@ -120,4 +125,52 @@ async fn stop() -> anyhow::Result<ExitCode> {
     }
     println!("server stopped");
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use h7_protocol::PROTOCOL_VERSION;
+    use h7_protocol::codec::{MessageReader, write_message};
+    use h7_protocol::methods::HelloResult;
+    use h7_protocol::rpc::{Message, Response};
+    use h7_protocol::test_support::TempHome;
+
+    use super::*;
+
+    /// A server that goes away before its reply to `server.shutdown` reaches
+    /// us has still stopped: `stop` must report success.
+    #[tokio::test]
+    async fn stop_succeeds_when_the_connection_closes_before_the_reply() {
+        let _home = TempHome::new();
+        let listener = transport::bind().unwrap();
+        let server = tokio::spawn(async move {
+            let stream = listener.accept().await.unwrap();
+            let (read, mut write) = tokio::io::split(stream);
+            let mut reader = MessageReader::new(read);
+            let Ok(Some(Message::Request(hello))) = reader.next().await else {
+                panic!("expected hello");
+            };
+            let result = HelloResult {
+                protocol_version: PROTOCOL_VERSION,
+                server_version: "test".into(),
+                client_id: 1,
+                capabilities: vec![],
+            };
+            let response = Response::ok(hello.id, serde_json::to_value(result).unwrap());
+            write_message(&mut write, &Message::Response(response))
+                .await
+                .unwrap();
+            let Ok(Some(Message::Request(request))) = reader.next().await else {
+                panic!("expected server.shutdown");
+            };
+            assert_eq!(request.method, method::SERVER_SHUTDOWN);
+            // Listener and connection drop here, unanswered.
+        });
+
+        let code = stop().await.expect("stop must succeed");
+        assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
+        server.await.unwrap();
+    }
 }

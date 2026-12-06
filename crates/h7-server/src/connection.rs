@@ -13,13 +13,23 @@ use tokio::task::AbortHandle;
 use crate::handlers::{self, Dispatched};
 use crate::state::{ClientHandle, ServerState};
 
+/// Bound of each client's outbound queue. A client whose queue stays full for
+/// `state::SLOW_CLIENT_TIMEOUT` is disconnected.
 const OUTBOUND_QUEUE: usize = 256;
 /// How long a closing connection waits for its writer to flush queued messages.
 const WRITER_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a new connection may take to complete the `hello` handshake.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Serves one client until it disconnects, fails the handshake gate or the
-/// server shuts down. Returns after every queued message has been written.
+/// Serves one client until it disconnects, fails the handshake gate (or does
+/// not say `hello` within `HANDSHAKE_TIMEOUT`), stalls, or the server shuts
+/// down. Returns after every queued message has been written, unless the
+/// client stalled: then whatever is queued is dropped.
 pub async fn handle(state: ServerState, stream: Stream) {
+    handle_with(state, stream, HANDSHAKE_TIMEOUT).await;
+}
+
+async fn handle_with(state: ServerState, stream: Stream, handshake_timeout: Duration) {
     let (reader, writer) = tokio::io::split(stream);
     let (outbound, queue) = mpsc::channel(OUTBOUND_QUEUE);
     let client = state.register_client(outbound);
@@ -35,13 +45,17 @@ pub async fn handle(state: ServerState, stream: Stream) {
     let mut writer_task = tokio::spawn(write_loop(writer, queue));
     // Aborts the writer if this task is dropped or aborted, or we give up waiting.
     let _writer_guard = AbortOnDrop(writer_task.abort_handle());
-    read_loop(&state, &client, reader).await;
+    read_loop(&state, &client, reader, handshake_timeout).await;
+    let evicted = client.is_evicted();
 
     // Dropping the registry entry and our handle closes the queue, so the
     // writer drains what is left and finishes.
     drop(registration);
     drop(client);
-    if tokio::time::timeout(WRITER_FLUSH_TIMEOUT, &mut writer_task)
+    if evicted {
+        // The client is not reading: flushing would only wait for nothing.
+        writer_task.abort();
+    } else if tokio::time::timeout(WRITER_FLUSH_TIMEOUT, &mut writer_task)
         .await
         .is_err()
     {
@@ -79,13 +93,24 @@ async fn write_loop<W: AsyncWrite + Unpin>(mut writer: W, mut queue: mpsc::Recei
     }
 }
 
-async fn read_loop<R: AsyncRead + Unpin>(state: &ServerState, client: &ClientHandle, reader: R) {
+async fn read_loop<R: AsyncRead + Unpin>(
+    state: &ServerState,
+    client: &ClientHandle,
+    reader: R,
+    handshake_timeout: Duration,
+) {
     let mut reader = MessageReader::new(reader);
     let mut greeted = false;
+    let handshake_deadline = tokio::time::Instant::now() + handshake_timeout;
     loop {
         let next = tokio::select! {
             next = reader.next() => next,
             () = state.wait_shutdown() => break,
+            () = client.wait_evicted() => break,
+            () = tokio::time::sleep_until(handshake_deadline), if !greeted => {
+                tracing::warn!(client_id = client.id, "no hello in time; disconnecting");
+                break;
+            }
         };
         match next {
             Ok(None) | Err(CodecError::Io(_)) => break,
@@ -127,14 +152,15 @@ async fn read_loop<R: AsyncRead + Unpin>(state: &ServerState, client: &ClientHan
     }
 }
 
-/// False if the client's writer is gone, or if the queue stays full until the
-/// server shuts down (a client that stopped reading must not hold this loop).
+/// False if the client's writer is gone, if the queue stays full long enough
+/// for the client to be evicted, or if it stays full until the server shuts
+/// down (a client that stopped reading must not hold this loop).
 async fn send(state: &ServerState, client: &ClientHandle, response: Response) -> bool {
     tokio::select! {
         // Biased so that a response with room in the queue (such as the reply
         // to `server.shutdown` itself) is still queued after shutdown.
         biased;
-        sent = client.outbound.send(Message::Response(response)) => sent.is_ok(),
+        sent = client.send(Message::Response(response)) => sent,
         () = state.wait_shutdown() => false,
     }
 }
@@ -174,6 +200,34 @@ mod tests {
         assert_eq!(state.client_count(), 0);
     }
 
+    /// A client that connects and never says `hello` is disconnected once the
+    /// handshake timeout runs out.
+    #[tokio::test]
+    async fn silent_client_is_dropped_after_the_handshake_timeout() {
+        let _home = TempHome::new();
+        let state = ServerState::new(SessionManager::new(BackendRegistry::new(), EventBus::new()));
+        let listener = h7_protocol::transport::bind().unwrap();
+        let (client_end, server_end) =
+            tokio::join!(h7_protocol::transport::connect(), listener.accept());
+        let (client_end, server_end) = (client_end.unwrap(), server_end.unwrap());
+
+        let task = tokio::spawn(handle_with(
+            state.clone(),
+            server_end,
+            Duration::from_millis(200),
+        ));
+        let mut reader = MessageReader::new(client_end);
+        let end = tokio::time::timeout(Duration::from_secs(3), reader.next())
+            .await
+            .expect("the silent client was never disconnected");
+        assert!(matches!(end, Ok(None) | Err(_)), "{end:?}");
+        tokio::time::timeout(Duration::from_secs(3), task)
+            .await
+            .expect("the connection task did not finish")
+            .unwrap();
+        assert_eq!(state.client_count(), 0);
+    }
+
     /// A client that stops reading lets its outbound queue fill up; a request
     /// it sends then must not hold its read loop past shutdown.
     #[tokio::test]
@@ -210,7 +264,9 @@ mod tests {
             .unwrap();
 
         let loop_state = state.clone();
-        let task = tokio::spawn(async move { read_loop(&loop_state, &client, reader).await });
+        let task = tokio::spawn(async move {
+            read_loop(&loop_state, &client, reader, HANDSHAKE_TIMEOUT).await;
+        });
         // Long enough for the loop to read the hello and block on its response.
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!task.is_finished(), "the read loop should be blocked");

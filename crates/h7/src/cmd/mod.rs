@@ -116,7 +116,7 @@ pub async fn follow(
             }
         };
         let Some(notification) = notification else {
-            bail!("the server closed the connection");
+            bail!("server connection closed");
         };
         if notification.method != method::SESSION_EVENT {
             continue;

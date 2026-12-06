@@ -1,7 +1,8 @@
 //! Starts the server when it is not running, guarded by `server.lock`.
 
 use std::fs::OpenOptions;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use fs4::fs_std::FileExt;
@@ -19,29 +20,76 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(50);
 /// Takes an exclusive lock on `server.lock` so that concurrent clients start
 /// exactly one server: whoever gets the lock first spawns it, the others find
 /// it running once they get the lock. The spawned server does not take the lock.
+///
+/// If the server does not accept connections within `START_TIMEOUT`, it is
+/// killed and the start fails (see `release`).
 pub async fn ensure_running() -> Result<(), ClientError> {
     let _lock = acquire_lock().await?;
     if transport::connect().await.is_ok() {
         return Ok(());
     }
     let mut child = spawn_server()?;
-    let deadline = Instant::now() + START_TIMEOUT;
+    let ready = wait_ready(&mut child, START_TIMEOUT).await;
+    // The reaper thread is detached: the server is meant to outlive us.
+    let _reaper = release(child, &ready);
+    match ready {
+        Ready::Up => Ok(()),
+        Ready::Exited(status) => Err(start_failed(format!("the server exited early ({status})"))),
+        Ready::TimedOut => Err(start_failed(format!(
+            "the server did not accept connections within {} s and was stopped",
+            START_TIMEOUT.as_secs()
+        ))),
+    }
+}
+
+/// How the start of a freshly spawned server went.
+#[derive(Debug)]
+enum Ready {
+    /// A server accepts connections: ours, or one that won the bind race.
+    Up,
+    /// Our child exited and no server accepts connections.
+    Exited(ExitStatus),
+    /// Neither happened within the timeout.
+    TimedOut,
+}
+
+async fn wait_ready(child: &mut Child, timeout: Duration) -> Ready {
+    let deadline = Instant::now() + timeout;
     loop {
+        // Looked at before connecting: a child that exited because another
+        // server won the bind race leaves that server reachable, and that is
+        // success, not a failed start.
+        let exited = child.try_wait().ok().flatten();
         if transport::connect().await.is_ok() {
-            // Not waiting on the child: the server is meant to outlive us.
-            return Ok(());
+            return Ready::Up;
         }
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(start_failed(format!("the server exited early ({status})")));
+        if let Some(status) = exited {
+            return Ready::Exited(status);
         }
         if Instant::now() >= deadline {
-            return Err(start_failed(format!(
-                "the server did not accept connections within {} s",
-                START_TIMEOUT.as_secs()
-            )));
+            return Ready::TimedOut;
         }
         tokio::time::sleep(RETRY_INTERVAL).await;
     }
+}
+
+/// Hands the child to a detached thread that waits for it, so it is reaped
+/// whenever it exits and never lingers as a zombie on Unix (on Windows the
+/// wait just releases the process handle). Returns that thread, or `None` if
+/// it could not be started (the child is then dropped unreaped).
+///
+/// A child that missed its start deadline is killed first: the caller reports
+/// the start as failed, and a server coming up later behind its back would
+/// contradict that and hold the socket against the next attempt.
+fn release(mut child: Child, ready: &Ready) -> Option<JoinHandle<std::io::Result<ExitStatus>>> {
+    if matches!(ready, Ready::TimedOut) {
+        // An error means it has already exited; the wait below reaps it.
+        let _ = child.kill();
+    }
+    std::thread::Builder::new()
+        .name("h7-server-reaper".into())
+        .spawn(move || child.wait())
+        .ok()
 }
 
 fn start_failed(reason: String) -> ClientError {
@@ -157,4 +205,103 @@ fn detach(command: &mut Command) {
     use std::os::unix::process::CommandExt;
     // Own process group: Ctrl+C in the client's terminal must not reach the server.
     command.process_group(0);
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use h7_protocol::test_support::TempHome;
+
+    use super::*;
+
+    fn quiet(mut command: Command) -> Child {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    fn exits_with_3() -> Child {
+        let mut command = Command::new("cmd");
+        command.args(["/C", "exit 3"]);
+        quiet(command)
+    }
+
+    #[cfg(unix)]
+    fn exits_with_3() -> Child {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exit 3"]);
+        quiet(command)
+    }
+
+    /// Runs about a minute unless killed. Started directly, not through a
+    /// shell, so killing it leaves nothing behind.
+    #[cfg(windows)]
+    fn runs_for_a_minute() -> Child {
+        let mut command = Command::new("ping");
+        command.args(["-n", "60", "127.0.0.1"]);
+        quiet(command)
+    }
+
+    #[cfg(unix)]
+    fn runs_for_a_minute() -> Child {
+        let mut command = Command::new("sleep");
+        command.arg("60");
+        quiet(command)
+    }
+
+    fn join(reaper: JoinHandle<std::io::Result<ExitStatus>>) -> ExitStatus {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !reaper.is_finished() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the reaper is still waiting: the child was not stopped"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        reaper.join().unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_child_that_never_became_ready_is_killed_and_reaped() {
+        let child = runs_for_a_minute();
+        let reaper = release(child, &Ready::TimedOut).expect("no reaper thread");
+        let status = join(reaper);
+        assert!(!status.success(), "{status}");
+    }
+
+    #[test]
+    fn a_ready_child_is_reaped_but_not_killed() {
+        let reaper = release(exits_with_3(), &Ready::Up).expect("no reaper thread");
+        assert_eq!(join(reaper).code(), Some(3));
+    }
+
+    /// A child that exits because another server won the bind race is no
+    /// failure: a server is reachable.
+    #[tokio::test]
+    async fn an_exited_child_is_fine_when_a_server_is_reachable() {
+        let _home = TempHome::new();
+        let _winner = transport::bind().unwrap();
+        let mut child = exits_with_3();
+        while child.try_wait().unwrap().is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let ready = wait_ready(&mut child, Duration::from_secs(2)).await;
+        assert!(matches!(ready, Ready::Up), "{ready:?}");
+    }
+
+    #[tokio::test]
+    async fn an_exited_child_without_a_server_is_a_failure() {
+        let _home = TempHome::new();
+        let mut child = exits_with_3();
+        let ready = wait_ready(&mut child, Duration::from_secs(5)).await;
+        assert!(
+            matches!(ready, Ready::Exited(status) if status.code() == Some(3)),
+            "{ready:?}"
+        );
+    }
 }

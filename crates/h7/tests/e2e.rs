@@ -304,6 +304,98 @@ fn run_error_exit_code() {
 }
 
 #[test]
+fn stale_lock_and_socket() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    // Leftovers of a server that died without cleaning up.
+    std::fs::write(home.path().join("server.lock"), b"stale").unwrap();
+    // On Windows the socket is a named pipe, not a file, so there is nothing to leave behind.
+    #[cfg(unix)]
+    std::fs::write(home.path().join("h7.sock"), b"stale").unwrap();
+
+    let start = h7(home.path()).args(["server", "start"]).output().unwrap();
+    assert!(start.status.success(), "{}", describe(&start));
+    let status = h7(home.path()).args(["server", "status"]).output().unwrap();
+    assert!(status.status.success(), "{}", describe(&status));
+}
+
+#[test]
+fn client_survives_server_death_message() {
+    use std::io::{BufRead, BufReader};
+
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let (_, id) = run_fake(home.path(), "hello");
+    let mut attach = ChildGuard(
+        h7(home.path())
+            .args(["attach", &id])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    // The replay on stdout proves attach is subscribed and now following.
+    let attach_stdout = attach.0.stdout.take().unwrap();
+    let (lines_tx, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(attach_stdout).lines() {
+            let Ok(line) = line else { break };
+            if lines_tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    loop {
+        let line = lines
+            .recv_timeout(Duration::from_secs(10))
+            .expect("attach never printed the replay");
+        if line == "echo: hello" {
+            break;
+        }
+    }
+
+    let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
+    assert!(stop.status.success(), "{}", describe(&stop));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = attach.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "attach did not exit after the server stopped"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut err = String::new();
+    attach
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut err)
+        .unwrap();
+    assert_eq!(status.code(), Some(1), "stderr: {err}");
+    assert!(err.contains("server connection closed"), "stderr: {err}");
+}
+
+#[test]
+fn version_flag() {
+    let home = tempfile::tempdir().unwrap();
+    let output = h7(home.path()).arg("--version").output().unwrap();
+    assert!(output.status.success(), "{}", describe(&output));
+    assert_eq!(
+        stdout(&output).trim_end(),
+        "h7 0.1.0",
+        "{}",
+        describe(&output)
+    );
+}
+
+#[test]
 fn unknown_backend_message() {
     let home = tempfile::tempdir().unwrap();
     let _guard = ServerGuard::new(home.path());

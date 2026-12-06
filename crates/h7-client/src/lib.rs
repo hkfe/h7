@@ -63,6 +63,7 @@ impl Client {
     pub async fn connect(options: ConnectOptions) -> Result<Client, ClientError> {
         let stream = match transport::connect().await {
             Ok(stream) => stream,
+            Err(e) if !means_not_running(&e) => return Err(ClientError::Io(e)),
             Err(_) if !options.autostart => return Err(ClientError::NotRunning),
             Err(_) => {
                 autostart::ensure_running().await?;
@@ -104,6 +105,12 @@ impl Client {
             Some(map) => map.insert(id, tx),
             None => return Err(ClientError::Closed),
         };
+        // From here on, every way out (a write error, cancellation, the
+        // response) leaves the map without this entry.
+        let _entry = PendingEntry {
+            pending: &self.pending,
+            id,
+        };
 
         let sent = {
             let mut writer = self.writer.lock().await;
@@ -113,12 +120,7 @@ impl Client {
             )
             .await
         };
-        if let Err(e) = sent {
-            if let Some(map) = lock(&self.pending).as_mut() {
-                map.remove(&id);
-            }
-            return Err(ClientError::Io(e));
-        }
+        sent?;
 
         match rx.await {
             Ok(Outcome::Ok(value)) => serde_json::from_value(value)
@@ -210,4 +212,102 @@ async fn read_loop(
     }
     // Dropping the senders wakes every waiter with an error.
     lock(&pending).take();
+}
+
+/// Whether a failed connect means that no server is listening: the socket (or
+/// pipe) does not exist, or nothing accepts on it. Anything else (permissions,
+/// resource limits, ...) is a real error and must not trigger auto-start.
+fn means_not_running(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+    )
+}
+
+/// Removes a request's entry from the pending map when dropped, so a request
+/// future that is cancelled (dropped before its response) leaves nothing behind.
+struct PendingEntry<'a> {
+    pending: &'a Pending,
+    id: u64,
+}
+
+impl Drop for PendingEntry<'_> {
+    fn drop(&mut self) {
+        if let Some(map) = lock(self.pending).as_mut() {
+            map.remove(&self.id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use std::io::{Error, ErrorKind};
+    use std::time::Duration;
+
+    use h7_protocol::rpc::Response;
+    use h7_protocol::test_support::TempHome;
+
+    use super::*;
+
+    #[test]
+    fn only_a_missing_or_refused_socket_means_not_running() {
+        assert!(means_not_running(&Error::from(ErrorKind::NotFound)));
+        assert!(means_not_running(&Error::from(
+            ErrorKind::ConnectionRefused
+        )));
+        assert!(!means_not_running(&Error::from(
+            ErrorKind::PermissionDenied
+        )));
+        assert!(!means_not_running(&Error::from(ErrorKind::WouldBlock)));
+        assert!(!means_not_running(&Error::other("boom")));
+    }
+
+    /// Accepts one connection, answers its `hello`, then reads every later
+    /// request without ever answering it.
+    fn mute_server() -> JoinHandle<()> {
+        let listener = transport::bind().unwrap();
+        tokio::spawn(async move {
+            let stream = listener.accept().await.unwrap();
+            let (read, mut write) = tokio::io::split(stream);
+            let mut reader = MessageReader::new(read);
+            let Ok(Some(Message::Request(hello))) = reader.next().await else {
+                panic!("expected hello");
+            };
+            let result = HelloResult {
+                protocol_version: PROTOCOL_VERSION,
+                server_version: "test".into(),
+                client_id: 1,
+                capabilities: vec![],
+            };
+            let response = Response::ok(hello.id, serde_json::to_value(result).unwrap());
+            write_message(&mut write, &Message::Response(response))
+                .await
+                .unwrap();
+            while let Ok(Some(_)) = reader.next().await {}
+        })
+    }
+
+    #[tokio::test]
+    async fn cancelled_request_leaves_no_pending_entry() {
+        let _home = TempHome::new();
+        let server = mute_server();
+        let client = Client::connect(ConnectOptions {
+            autostart: false,
+            kind: ClientKind::Other,
+        })
+        .await
+        .unwrap();
+
+        let request =
+            client.request::<_, serde_json::Value>("never.answered", serde_json::json!({}));
+        let cancelled = tokio::time::timeout(Duration::from_millis(200), request).await;
+        assert!(cancelled.is_err(), "the mute server answered");
+        let left = lock(&client.pending).as_ref().map(HashMap::len);
+        assert_eq!(left, Some(0), "the cancelled request is still pending");
+
+        drop(client);
+        server.abort();
+    }
 }

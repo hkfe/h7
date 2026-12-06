@@ -51,6 +51,9 @@ pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Reque
         }),
         method::SERVER_SHUTDOWN => {
             tracing::info!(client_id = client.id, "shutdown requested");
+            // Forwarders stop first: subscribers see their connection close,
+            // not their sessions exit (the session logs still record the exit).
+            state.begin_shutdown();
             state.sessions().close_all().await;
             state.request_shutdown();
             to_value(Empty {})
@@ -164,13 +167,19 @@ fn session_subscribe(
         go_rx,
     );
     let client = client.clone();
+    let state = state.clone();
     tokio::spawn(
         async move {
             // Dropping `forwarder` on disconnect releases its `ClientHandle`
             // clone, without which the client's writer would never finish.
+            // Biased: once shutdown has begun, an update that wakes the
+            // forwarder (such as the `SessionExited` that closing the session
+            // produces) must not be pushed.
             tokio::select! {
-                () = forwarder => {}
+                biased;
+                () = state.wait_closing() => {}
                 () = client.wait_disconnected() => {}
+                () = forwarder => {}
             }
         }
         .with_current_subscriber(),
@@ -178,9 +187,10 @@ fn session_subscribe(
     Ok((result, go))
 }
 
-/// Queues a notification; false if the client's writer is gone, or if the
-/// notification cannot be serialised: skipping it would leave a gap the client
-/// cannot detect, so the forwarder stops instead.
+/// Queues a notification; false if the client's writer is gone, if the client
+/// stalled and was evicted (see `ClientHandle::send`), or if the notification
+/// cannot be serialised: skipping it would leave a gap the client cannot
+/// detect, so the forwarder stops instead.
 async fn push<P: Serialize>(client: &ClientHandle, method: &str, params: P) -> bool {
     let params = match serde_json::to_value(params) {
         Ok(params) => params,
@@ -190,10 +200,8 @@ async fn push<P: Serialize>(client: &ClientHandle, method: &str, params: P) -> b
         }
     };
     client
-        .outbound
         .send(Message::Notification(Notification::new(method, params)))
         .await
-        .is_ok()
 }
 
 async fn push_event(
