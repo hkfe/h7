@@ -11,5 +11,10 @@ thiserror.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# Only for `ENOTSOCK`, whose value differs across Unix platforms. Already in
+# the dependency tree through tokio and interprocess.
+libc.workspace = true
+
 [lints]
 workspace = true

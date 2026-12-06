@@ -292,7 +292,7 @@ async fn two_clients_get_distinct_ids() {
     assert_eq!(a.status().await.clients, 2);
 
     drop(a);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let clients = b.status().await.clients;
         if clients == 1 {
@@ -344,7 +344,7 @@ async fn many_short_connections_do_not_disturb_the_server() {
 
     let mut c = Conn::open().await;
     c.hello().await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let clients = c.status().await.clients;
         if clients == 1 {

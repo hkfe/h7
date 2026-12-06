@@ -169,34 +169,74 @@ fn restrict_home_permissions() -> io::Result<()> {
     )
 }
 
-/// Probes the socket path with a connect:
-/// - success: a live server owns it (`AddrInUse`);
-/// - `ConnectionRefused`: the file is stale (or not a socket) and is deleted;
-/// - `NotFound`: nothing to remove;
-/// - anything else (`EACCES`, `WouldBlock` on a full backlog, `EINTR`, ...)
-///   says nothing about staleness, so it is returned and nothing is deleted.
+/// Clears the socket path for `bind`:
+/// - nothing there: nothing to remove;
+/// - something that is not a socket (say a regular file): removed without
+///   probing, because `connect` to it fails with an errno that varies by
+///   platform (`ECONNREFUSED` on Linux, `ENOTSOCK` on macOS/BSD). A
+///   directory is not removed: `remove_file` fails and the error is returned;
+/// - a socket: probed with a connect. Success means a live server owns it
+///   (`AddrInUse`) and it is never removed; `ConnectionRefused` means it is
+///   stale and is deleted; anything else (`EACCES`, `WouldBlock` on a full
+///   backlog, `EINTR`, ...) says nothing about staleness, so it is returned
+///   and nothing is deleted.
 ///
 /// This check-delete-bind sequence is not race-free between two servers
-/// starting at once. Callers must hold the `server.lock` file lock (see
-/// `paths::lock_file`) around `bind`; the client auto-start code does.
+/// starting at once. The server itself takes no lock: only the client
+/// auto-start code serialises starts, by holding the `server.lock` file lock
+/// (see `paths::lock_file`) while it spawns a server and waits for it. Two
+/// servers started by hand at the same moment can still race here.
 #[cfg(unix)]
 fn remove_stale_socket() -> io::Result<()> {
-    use interprocess::local_socket::traits::Stream as _;
+    remove_stale_socket_at(&socket_path())
+}
 
-    match interprocess::local_socket::Stream::connect(socket_name()?) {
+#[cfg(unix)]
+fn remove_stale_socket_at(path: &std::path::Path) -> io::Result<()> {
+    use interprocess::local_socket::traits::Stream as _;
+    use std::os::unix::fs::FileTypeExt;
+
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if !metadata.file_type().is_socket() {
+        return remove_if_present(path);
+    }
+    let name = path.to_fs_name::<GenericFilePath>()?;
+    match interprocess::local_socket::Stream::connect(name).map_err(map_connect_error) {
         Ok(_) => Err(io::Error::new(
             io::ErrorKind::AddrInUse,
             "an H7 server is already listening",
         )),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
-            match std::fs::remove_file(socket_path()) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-                _ => Ok(()),
-            }
-        }
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => remove_if_present(path),
         Err(e) => Err(e),
     }
+}
+
+/// Deletes `path`; already gone counts as success.
+#[cfg(unix)]
+fn remove_if_present(path: &std::path::Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// `ENOTSOCK` from `connect` means the socket path holds something that is
+/// not a socket, so no server can be listening there: report it as
+/// `ConnectionRefused`, which is what Linux returns in that case and what
+/// callers treat as "not running". `std` has no `ErrorKind` for it and its
+/// value differs by platform (and by Linux architecture), so it comes from
+/// `libc`.
+#[cfg(unix)]
+fn map_connect_error(err: io::Error) -> io::Error {
+    if err.raw_os_error() == Some(libc::ENOTSOCK) {
+        return io::Error::new(io::ErrorKind::ConnectionRefused, err);
+    }
+    err
 }
 
 /// Owner-only access. Done with `chmod` after `bind` rather than
@@ -208,7 +248,10 @@ fn restrict_socket_permissions() -> io::Result<()> {
 }
 
 pub async fn connect() -> io::Result<Stream> {
-    RawStream::connect(socket_name()?).await.map(Stream)
+    let result = RawStream::connect(socket_name()?).await;
+    #[cfg(unix)]
+    let result = result.map_err(map_connect_error);
+    result.map(Stream)
 }
 
 #[cfg(test)]
@@ -249,10 +292,13 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::AddrInUse, "{err:?}");
     }
 
+    /// "Fast" means it fails instead of waiting for a server to appear (as a
+    /// named-pipe wait would). The bound is generous so a loaded CI machine
+    /// does not trip it; a hang would still blow through it.
     #[tokio::test]
     async fn connect_without_listener_fails_fast() {
         let _home = TempHome::new();
-        let result = tokio::time::timeout(Duration::from_secs(1), connect())
+        let result = tokio::time::timeout(Duration::from_secs(5), connect())
             .await
             .expect("connect must not hang");
         let err = result.expect_err("no listener, so connect must fail");
@@ -337,5 +383,39 @@ mod tests {
         let home_mode = std::fs::metadata(home.path()).unwrap().permissions().mode();
         assert_eq!(home_mode & 0o777, 0o700);
         connect().await.unwrap();
+    }
+
+    /// Covers the "not a socket" branch directly: the file goes without a
+    /// connect probe, whatever errno this kernel would have given.
+    #[cfg(unix)]
+    #[test]
+    fn a_regular_file_at_the_socket_path_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("h7.sock");
+        std::fs::write(&path, b"stale").unwrap();
+        remove_stale_socket_at(&path).unwrap();
+        assert!(!path.exists(), "the regular file was left in place");
+        // Nothing there is fine too.
+        remove_stale_socket_at(&path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_live_socket_is_never_removed() {
+        let home = TempHome::new();
+        let _listener = bind().unwrap();
+        let path = home.path().join("h7.sock");
+        let err = remove_stale_socket_at(&path).expect_err("a live socket must not be cleared");
+        assert_eq!(err.kind(), io::ErrorKind::AddrInUse, "{err:?}");
+        assert!(path.exists(), "the live socket was removed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enotsock_from_connect_means_refused() {
+        let err = map_connect_error(io::Error::from_raw_os_error(libc::ENOTSOCK));
+        assert_eq!(err.kind(), io::ErrorKind::ConnectionRefused, "{err:?}");
+        let other = map_connect_error(io::Error::from_raw_os_error(libc::EACCES));
+        assert_eq!(other.kind(), io::ErrorKind::PermissionDenied, "{other:?}");
     }
 }

@@ -215,7 +215,9 @@ async fn read_loop(
 }
 
 /// Whether a failed connect means that no server is listening: the socket (or
-/// pipe) does not exist, or nothing accepts on it. Anything else (permissions,
+/// pipe) does not exist, or nothing accepts on it (`transport::connect` also
+/// reports a non-socket file at the socket path, `ENOTSOCK` on macOS, as
+/// `ConnectionRefused`). Anything else (permissions,
 /// resource limits, ...) is a real error and must not trigger auto-start.
 fn means_not_running(error: &std::io::Error) -> bool {
     matches!(
