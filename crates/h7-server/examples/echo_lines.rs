@@ -4,6 +4,8 @@
 //! - `quit`: exit with code 3.
 //! - `stderr <text>`: also write `<text>` to stderr.
 //! - `linger`: keep running for a minute after stdin closes, instead of exiting 0.
+//! - `deaf`: stop reading stdin and keep running for a minute.
+//! - `burst <n>`: print `line 0` to `line <n-1>`, then exit with code 0.
 //!
 //! With an argument, appends a byte to that file every 50 ms while running, so
 //! a test can tell whether the process is still alive.
@@ -44,6 +46,15 @@ fn main() {
             std::process::exit(3);
         } else if line == "linger" {
             linger = true;
+        } else if line == "deaf" {
+            std::thread::sleep(Duration::from_secs(60));
+            return;
+        } else if let Some(n) = line.strip_prefix("burst ") {
+            for i in 0..n.parse::<u32>().unwrap() {
+                writeln!(out, "line {i}").unwrap();
+            }
+            out.flush().unwrap();
+            std::process::exit(0);
         } else if let Some(text) = line.strip_prefix("stderr ") {
             eprintln!("{text}");
         }

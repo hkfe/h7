@@ -13,14 +13,24 @@
 //! - `system` / `subtype: "init"`: `session_id`, `model`, `cwd`, `tools`,
 //!   `permissionMode` and a large inventory. Mapped to `SessionStarted`. In
 //!   streaming-input mode it is emitted again at the start of every turn, with
-//!   the same `session_id`; the process driver forwards only the first.
+//!   the same `session_id`; the process driver forwards the later ones as
+//!   `Raw`.
 //! - `assistant`: `message.content` is a list of blocks: `{"type":"text",
 //!   "text"}` (mapped to a final `AssistantText`) and `{"type":"tool_use",
-//!   "id","name","input"}` (mapped to `ToolCall`). Other blocks are dropped.
+//!   "id","name","input"}` (mapped to `ToolCall`).
 //! - `user`: tool results come back as `message.content` blocks
 //!   `{"type":"tool_result","tool_use_id","content","is_error"?}` (mapped to
 //!   `ToolResult`). After an interrupt the CLI emits a `user` line whose only
 //!   block is the text `[Request interrupted by user]` (mapped to `Raw`).
+//!
+//! In an `assistant` or `user` line any other block (`thinking`, images, user
+//! text, ...) is not mapped on its own: if a line has at least one such block,
+//! one `Raw` carrying the whole line follows the mapped events, so nothing is
+//! lost.
+//!
+//! `--include-partial-messages` is not passed, so the CLI sends whole messages
+//! only and this adapter never produces `AssistantText { partial: true }` in
+//! this milestone.
 //! - `rate_limit_event`: account rate-limit status. Mapped to `Raw`.
 //! - `result`: ends a turn. `subtype` is `success` or e.g.
 //!   `error_during_execution` (after an interrupt), with `is_error`, `result`
@@ -121,47 +131,63 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
             }];
         }
     };
-    let events = match value.get("type").and_then(Value::as_str) {
-        Some("system") if value["subtype"] == "init" => vec![AgentEvent::SessionStarted {
-            backend: BACKEND.into(),
-            model: string(&value["model"]),
-            backend_session_id: string(&value["session_id"]),
-        }],
-        Some("assistant") => content_blocks(&value)
-            .filter_map(|block| match block["type"].as_str() {
-                Some("text") => Some(AgentEvent::AssistantText {
-                    text: string(&block["text"])?,
-                    partial: false,
-                }),
-                Some("tool_use") => Some(AgentEvent::ToolCall {
-                    id: string(&block["id"])?,
-                    name: string(&block["name"])?,
-                    input: block["input"].clone(),
-                }),
-                _ => None,
-            })
-            .collect(),
-        Some("user") => content_blocks(&value)
-            .filter(|block| block["type"] == "tool_result")
-            .filter_map(|block| {
-                Some(AgentEvent::ToolResult {
-                    id: string(&block["tool_use_id"])?,
-                    output: block["content"].clone(),
-                    is_error: block["is_error"].as_bool().unwrap_or(false),
-                })
-            })
-            .collect(),
-        Some("result") => result_events(&value),
-        _ => Vec::new(),
+    // `complete`: every part of the line is represented by `events`.
+    let (mut events, complete) = match value.get("type").and_then(Value::as_str) {
+        Some("system") if value["subtype"] == "init" => (
+            vec![AgentEvent::SessionStarted {
+                backend: BACKEND.into(),
+                model: string(&value["model"]),
+                backend_session_id: string(&value["session_id"]),
+            }],
+            true,
+        ),
+        Some("assistant") => map_blocks(&value, |block| match block["type"].as_str() {
+            Some("text") => Some(AgentEvent::AssistantText {
+                text: string(&block["text"])?,
+                partial: false,
+            }),
+            Some("tool_use") => Some(AgentEvent::ToolCall {
+                id: string(&block["id"])?,
+                name: string(&block["name"])?,
+                input: block["input"].clone(),
+            }),
+            _ => None,
+        }),
+        Some("user") => map_blocks(&value, |block| match block["type"].as_str() {
+            Some("tool_result") => Some(AgentEvent::ToolResult {
+                id: string(&block["tool_use_id"])?,
+                output: block["content"].clone(),
+                is_error: block["is_error"].as_bool().unwrap_or(false),
+            }),
+            _ => None,
+        }),
+        Some("result") => (result_events(&value), true),
+        _ => (Vec::new(), false),
     };
-    if events.is_empty() {
-        vec![AgentEvent::Raw {
+    if events.is_empty() || !complete {
+        events.push(AgentEvent::Raw {
             backend: BACKEND.into(),
             data: value,
-        }]
-    } else {
-        events
+        });
     }
+    events
+}
+
+/// Maps each block of `message.content` with `map`; the flag is false if
+/// some block was not mapped.
+fn map_blocks(
+    value: &Value,
+    map: impl Fn(&Value) -> Option<AgentEvent>,
+) -> (Vec<AgentEvent>, bool) {
+    let mut events = Vec::new();
+    let mut complete = true;
+    for block in content_blocks(value) {
+        match map(block) {
+            Some(event) => events.push(event),
+            None => complete = false,
+        }
+    }
+    (events, complete)
 }
 
 /// `Usage` and `TurnCompleted` for a `result` line. Input tokens include the
@@ -367,6 +393,55 @@ mod tests {
             vec![AgentEvent::Raw {
                 backend: "claude".into(),
                 data: serde_json::from_str(line).unwrap(),
+            }]
+        );
+    }
+
+    #[test]
+    fn unmapped_blocks_beside_mapped_ones_add_one_raw_with_the_whole_line() {
+        let line = r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hmm","signature":"s"},{"type":"text","text":"hi"}]}}"#;
+        assert_eq!(
+            parse_line(line),
+            vec![
+                AgentEvent::AssistantText {
+                    text: "hi".into(),
+                    partial: false
+                },
+                AgentEvent::Raw {
+                    backend: "claude".into(),
+                    data: serde_json::from_str(line).unwrap(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn user_text_beside_a_tool_result_adds_one_raw() {
+        let line = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"},{"type":"text","text":"note"}]}}"#;
+        assert_eq!(
+            parse_line(line),
+            vec![
+                AgentEvent::ToolResult {
+                    id: "t1".into(),
+                    output: Value::from("ok"),
+                    is_error: false,
+                },
+                AgentEvent::Raw {
+                    backend: "claude".into(),
+                    data: serde_json::from_str(line).unwrap(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn fully_mapped_lines_add_no_raw() {
+        let line = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#;
+        assert_eq!(
+            parse_line(line),
+            vec![AgentEvent::AssistantText {
+                text: "hi".into(),
+                partial: false
             }]
         );
     }
