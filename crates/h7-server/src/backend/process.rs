@@ -581,7 +581,10 @@ mod tests {
         static EXE: OnceLock<PathBuf> = OnceLock::new();
         EXE.get_or_init(|| {
             let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-            let status = std::process::Command::new(cargo)
+            // Ask cargo where it put the example rather than guessing from the
+            // test binary's own path: the layout of the target directory
+            // differs between cargo versions.
+            let output = std::process::Command::new(cargo)
                 .args([
                     "build",
                     "--quiet",
@@ -589,18 +592,23 @@ mod tests {
                     "h7-server",
                     "--example",
                     "echo_lines",
+                    "--message-format=json",
                 ])
                 .current_dir(env!("CARGO_MANIFEST_DIR"))
-                .status()
+                .stderr(std::process::Stdio::inherit())
+                .output()
                 .expect("run cargo build");
-            assert!(status.success(), "building echo_lines failed");
-            // The test binary is <target>/debug/deps/<name>; examples live in
-            // <target>/debug/examples. This also holds with CARGO_TARGET_DIR.
-            let exe = std::env::current_exe().unwrap();
-            let profile_dir = exe.parent().unwrap().parent().unwrap();
-            let path = profile_dir
-                .join("examples")
-                .join(format!("echo_lines{}", std::env::consts::EXE_SUFFIX));
+            assert!(output.status.success(), "building echo_lines failed");
+            let path = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter(|message| {
+                    message["reason"] == "compiler-artifact"
+                        && message["target"]["name"] == "echo_lines"
+                })
+                .filter_map(|message| message["executable"].as_str().map(PathBuf::from))
+                .next_back()
+                .expect("cargo reported no executable for echo_lines");
             assert!(path.exists(), "{} missing", path.display());
             path
         })
