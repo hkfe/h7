@@ -20,7 +20,7 @@ Spec: `docs/superpowers/specs/2026-12-06-h7-architecture-design.md` (§2.3–2.6
 - `thiserror` for library error types, `anyhow` only in the `h7` binary and in `h7-server`'s top-level `run`.
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` must pass at the end of every task, on Windows and on Linux (WSL).
 - TDD: write the failing test, watch it fail, implement, watch it pass, commit.
-- One commit per task minimum, on branch `m2-interactive-client`. End every commit message with the line `Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>`.
+- One commit per task minimum, on branch `m2-interactive-client`. Commit messages carry no co-author or tooling attribution lines.
 - Never start the real `claude` CLI from automated tests. Only Task 5's manual fixture-recording step and manual smoke check do.
 - The TUI never blocks its event loop: all I/O is async; a server that stops answering must leave the UI responsive and quittable.
 - The terminal is always restored (raw mode off, alternate screen left, cursor shown, mouse capture off) on every exit path, including panics.
