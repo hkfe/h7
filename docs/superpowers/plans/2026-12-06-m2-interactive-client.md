@@ -49,7 +49,7 @@ crates/h7/src/
   tui/mod.rs               run(): terminal setup/restore, event loop
   tui/app.rs               App state, Action, Effect, update()
   tui/transcript.rs        events -> transcript items -> wrapped lines
-  tui/view.rs              draw(frame, &App)
+  tui/view.rs              draw(frame, &App, &Theme)
   tui/keys.rs              key event -> Action
   tui/theme.rs             colours (time-of-day palette shared with the screensaver)
   screensaver/mod.rs       + embeddable entry point used by the TUI
@@ -336,7 +336,7 @@ No terminal and no network in this task: everything is pure and unit-tested.
 
 **Interfaces:**
 - Consumes: Task 7's `App`.
-- Produces: `view::draw(frame: &mut ratatui::Frame, app: &App)`, `theme::Theme::for_hour(hour, no_color)`.
+- Produces: `view::draw(frame: &mut ratatui::Frame, app: &App, theme: &Theme)` (the runtime builds the theme, so the view reads neither the clock nor the environment), `theme::Theme::for_hour(hour, no_color)`.
 
 - [ ] **Step 1:** `theme.rs`: build the palette from the screensaver's time-of-day function (move it to a shared place rather than copying it); `no_color` yields a theme with no colours at all. Test: `no_color` produces only default styles.
 - [ ] **Step 2:** Failing `TestBackend` tests, one per region of "Layout", asserting on buffer text: transcript shows user / assistant / tool / error items with their markers and wraps to the width; the view follows the bottom and honours scroll offset; the input grows from 1 to 8 lines and then scrolls, with the cursor placed correctly (including after wide characters); the status line shows id, backend, model, state, queued count, tokens and cost, and `n/m sessions`; the approval bar appears only when pending. Implement `draw`. Pass.
