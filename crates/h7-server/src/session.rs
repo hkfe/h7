@@ -1,34 +1,57 @@
 //! Sessions: one backend instance each, with a sequence-numbered event log that
 //! is kept in memory, appended to `<sessions_dir>/<id>.jsonl` and broadcast live.
 //!
+//! # Turns
+//!
+//! Each session numbers the messages it is sent (turns, from 1) and keeps a
+//! FIFO queue of them. `send` assigns the turn and queues the message; if no
+//! turn is in flight the message is dispatched at once. Dispatching passes
+//! `UserMessage { text, turn }` through the bus, records what comes out and
+//! sends the backend the text of the recorded `UserMessage`; if the
+//! interceptors dropped it, the turn is completed in error instead and the next
+//! queued message is dispatched. The turn in flight ends at the backend's next
+//! `TurnCompleted`, which is stamped with the turn before it enters the bus
+//! (one arriving with nothing in flight keeps `turn: None`); the turn ends even
+//! if an interceptor drops that event. The session is `Running` while a turn is
+//! in flight or queued, `Idle` otherwise. When it exits, every outstanding turn
+//! is completed in error, in turn order, before `SessionExited` is recorded.
+//!
+//! Only one dispatch runs at a time: taking the head of the queue sets the
+//! current turn under the lock, and a dispatch only starts while there is none.
+//! The current turn counts as in flight from then on, but only a turn the
+//! backend has been handed takes the backend's `TurnCompleted`. A dispatch
+//! always runs in a task of its own, so dropping a `send` future cannot leave
+//! a turn current that nothing will ever finish.
+//!
 //! # Locking
 //!
 //! Each session has one `std::sync::Mutex<Log>`. It guards the session state,
-//! the in-memory event log (and with it the next sequence number), the
-//! broadcast sender for live updates and the queue feeding the disk writer.
-//! Recording an event is done entirely under it, with no `.await`: assign the
-//! next seq, queue the line for disk, broadcast, push to the log. A state change
-//! is broadcast under it the same way. `subscribe` takes the same lock to copy
-//! the replay and create its broadcast receiver. So every event was either
-//! recorded before the subscriber took the lock (it is in the replay, and the
-//! receiver, created afterwards, never gets it) or after (it is not in the
-//! replay, and the receiver, which already existed, gets it): a subscriber can
-//! neither miss nor double-receive an event.
+//! the turn queue, the in-memory event log (and with it the next sequence
+//! number), the broadcast sender for live updates and the queue feeding the
+//! disk writer. Recording an event is done entirely under it, with no `.await`:
+//! assign the next seq, queue the line for disk, broadcast, push to the log. A
+//! state change is broadcast under it the same way. `subscribe` takes the same
+//! lock to copy the replay and create its broadcast receiver. So every event
+//! was either recorded before the subscriber took the lock (it is in the
+//! replay, and the receiver, created afterwards, never gets it) or after (it is
+//! not in the replay, and the receiver, which already existed, gets it): a
+//! subscriber can neither miss nor double-receive an event.
 //!
 //! The lock is never held across an `.await`: the parts that await (waiting for
 //! channel capacity, waiting for exit) run outside the guard's scope, and
 //! interceptors run before it is taken. `send` fails at once on an exited
-//! session (whose full channel might never free a slot), otherwise reserves a
-//! slot in the backend's command channel, then, under the lock, checks for `Exited`,
-//! records the `UserMessage`, sets `Running` and sends on the reserved slot
-//! (which is synchronous). So the backend receives messages in log order, and a
-//! message is never logged for a session that had already exited. The session
-//! list has its own mutex; it is released before any session lock is taken, so
-//! the two never nest. Choosing an id checks for an existing log file under the
-//! list mutex (one `stat` per candidate).
+//! session. A dispatch reserves a slot in the backend's command channel (giving
+//! up if the session exits meanwhile), then, under the lock, checks that its
+//! turn is still current, records the `UserMessage` and sends on the reserved
+//! slot (which is synchronous). So the backend receives messages in log order,
+//! and a message is never logged for a session that had already exited. The
+//! session list has its own mutex; it is released before any session lock is
+//! taken, so the two never nest. Choosing an id checks for an existing log file
+//! under the list mutex (one `stat` per candidate).
 //!
-//! A panic while ingesting an event (in an interceptor, say) is caught: the
-//! session records `BackendError` and `SessionExited`, bypassing the bus, and
+//! A panic while ingesting an event or dispatching a message (in an
+//! interceptor, say) is caught: the session records `BackendError`, completes
+//! its outstanding turns and records `SessionExited`, bypassing the bus, and
 //! becomes `Exited`. A panic while the lock is held poisons it; the lock is
 //! always taken with `PoisonError::into_inner`, so it stays usable.
 //!
@@ -44,6 +67,7 @@
 //! session carries on; the in-memory log stays complete. When the session exits
 //! the queue closes; the writer drains it and finishes, and `close` waits for it.
 
+use std::collections::VecDeque;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -52,7 +76,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use h7_protocol::event::{AgentEvent, SessionState};
-use h7_protocol::methods::{SessionCreateParams, SessionInfo};
+use h7_protocol::methods::{SessionCreateParams, SessionCreateResult, SessionInfo};
 use h7_protocol::paths;
 use serde::Serialize;
 use tokio::io::AsyncWriteExt;
@@ -67,6 +91,10 @@ use crate::bus::EventBus;
 pub const LIVE_CAPACITY: usize = 1024;
 /// How long `close` waits for the backend to exit and the log to be written.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The result of a turn whose message an interceptor dropped.
+const DROPPED: &str = "message was dropped before reaching the backend";
+/// The result of a turn that was outstanding when the session exited.
+const EXITED: &str = "session exited";
 
 #[derive(Debug, Clone)]
 pub enum SessionUpdate {
@@ -125,8 +153,11 @@ impl SessionManager {
     }
 
     /// Starts a backend session and, if `params.prompt` is set, sends it as the
-    /// first message. Returns the new session's id.
-    pub async fn create(&self, params: SessionCreateParams) -> Result<String, SessionError> {
+    /// first message. Returns the new session's id and the prompt's turn.
+    pub async fn create(
+        &self,
+        params: SessionCreateParams,
+    ) -> Result<SessionCreateResult, SessionError> {
         let backend = self
             .registry
             .get(&params.backend)
@@ -170,14 +201,20 @@ impl SessionManager {
         }
 
         // The session is registered, so the caller gets its id whatever
-        // happens next; a failure shows up in the session's events.
-        if let Some(prompt) = params.prompt
-            && let Err(error) = session.send(prompt).await
-        {
-            tracing::warn!(session_id = %session.id, %error, "cannot deliver the prompt");
-            session.record_error(format!("cannot deliver the prompt: {error}"));
+        // happens next; a failure to deliver shows up in the session's events.
+        let mut turn = None;
+        if let Some(prompt) = params.prompt {
+            match session.send(prompt).await {
+                Ok(t) => turn = Some(t),
+                Err(error) => {
+                    tracing::warn!(session_id = %session.id, %error, "cannot deliver the prompt");
+                }
+            }
         }
-        Ok(session.id.clone())
+        Ok(SessionCreateResult {
+            session_id: session.id.clone(),
+            turn,
+        })
     }
 
     /// Every session, oldest first.
@@ -191,10 +228,14 @@ impl SessionManager {
         Ok(self.get(id)?.subscribe(from_seq))
     }
 
-    pub async fn send(&self, id: &str, text: String) -> Result<(), SessionError> {
+    /// Queues `text` as the session's next turn and returns the turn's id. The
+    /// message is dispatched before this returns if no turn is in flight;
+    /// otherwise it waits for the turns ahead of it.
+    pub async fn send(&self, id: &str, text: String) -> Result<u64, SessionError> {
         self.get(id)?.send(text).await
     }
 
+    /// Interrupts the turn in flight; queued messages stay queued.
     pub async fn interrupt(&self, id: &str) -> Result<(), SessionError> {
         self.get(id)?.command(BackendCommand::Interrupt).await
     }
@@ -237,6 +278,15 @@ struct Session {
     disk_done: watch::Receiver<()>,
 }
 
+/// The turn being dispatched or worked on by the backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Current {
+    turn: u64,
+    /// The backend has been sent the message, so its next `TurnCompleted`
+    /// ends this turn.
+    delivered: bool,
+}
+
 /// Everything the session lock guards. See the module docs.
 struct Log {
     state: SessionState,
@@ -245,6 +295,13 @@ struct Log {
     state_watch: watch::Sender<SessionState>,
     /// Queue to the disk writer; dropped when the session exits.
     disk: Option<mpsc::UnboundedSender<(u64, AgentEvent)>>,
+    /// The id the next `send` gets.
+    next_turn: u64,
+    current: Option<Current>,
+    /// Messages waiting for `current` to end, oldest first.
+    queue: VecDeque<(u64, String)>,
+    /// From the last recorded `SessionStarted`.
+    model: Option<String>,
 }
 
 impl Log {
@@ -253,6 +310,9 @@ impl Log {
     }
 
     fn append(&mut self, event: AgentEvent) {
+        if let AgentEvent::SessionStarted { model, .. } = &event {
+            self.model.clone_from(model);
+        }
         let seq = self.last_seq() + 1;
         if let Some(disk) = &self.disk {
             // The writer only stops after `disk` is dropped, so this cannot fail.
@@ -277,6 +337,41 @@ impl Log {
         if state == SessionState::Exited {
             self.disk = None;
         }
+    }
+
+    /// `Running` while a turn is in flight or queued, `Idle` otherwise.
+    fn settle(&mut self) {
+        let busy = self.current.is_some() || !self.queue.is_empty();
+        self.set_state(if busy {
+            SessionState::Running
+        } else {
+            SessionState::Idle
+        });
+    }
+
+    /// Records the end of `turn` in error, bypassing the bus.
+    fn fail_turn(&mut self, turn: u64, reason: &str) {
+        self.append(AgentEvent::TurnCompleted {
+            is_error: true,
+            result: Some(reason.to_string()),
+            turn: Some(turn),
+        });
+    }
+
+    /// Ends the current turn and every queued one in error, in turn order.
+    /// Queued messages are dropped unrecorded.
+    fn fail_all_turns(&mut self, reason: &str) {
+        if let Some(current) = self.current.take() {
+            self.fail_turn(current.turn, reason);
+        }
+        while let Some((turn, _)) = self.queue.pop_front() {
+            self.fail_turn(turn, reason);
+        }
+    }
+
+    /// True if no dispatch is running and a message is waiting.
+    fn ready_to_dispatch(&self) -> bool {
+        self.state != SessionState::Exited && self.current.is_none() && !self.queue.is_empty()
     }
 }
 
@@ -307,6 +402,10 @@ impl Session {
                 live,
                 state_watch,
                 disk: Some(disk),
+                next_turn: 1,
+                current: None,
+                queue: VecDeque::new(),
+                model: None,
             }),
             state,
             disk_done,
@@ -330,6 +429,8 @@ impl Session {
             state: log.state,
             created_at_ms: self.created_at_ms,
             last_seq: log.last_seq(),
+            queued: u32::try_from(log.queue.len()).unwrap_or(u32::MAX),
+            model: log.model.clone(),
         }
     }
 
@@ -345,46 +446,88 @@ impl Session {
     }
 
     /// Passes a backend event through the bus, records the result and applies
-    /// the state change the original event implies (even if the bus dropped it).
-    fn ingest(&self, event: AgentEvent) {
-        let transition = match &event {
-            AgentEvent::TurnCompleted { .. } => Some(SessionState::Idle),
-            AgentEvent::SessionExited { .. } => Some(SessionState::Exited),
-            _ => None,
+    /// what the original event implies for turns and state, even if the bus
+    /// dropped it. Returns true if a queued message is now ready to dispatch.
+    fn ingest(&self, event: AgentEvent) -> bool {
+        // Stamp a turn end with the turn the backend was working on.
+        let (event, ends_turn) = match event {
+            AgentEvent::TurnCompleted {
+                is_error, result, ..
+            } => {
+                let turn = self.lock().current.filter(|c| c.delivered).map(|c| c.turn);
+                let event = AgentEvent::TurnCompleted {
+                    is_error,
+                    result,
+                    turn,
+                };
+                (event, Some(turn))
+            }
+            other => (other, None),
         };
+        let exits = matches!(event, AgentEvent::SessionExited { .. });
         let events = self.bus.process(&self.id, event);
         let mut log = self.lock();
+        if exits {
+            log.fail_all_turns(EXITED);
+        }
         for event in events {
             log.append(event);
         }
-        if let Some(state) = transition {
-            log.set_state(state);
+        if exits {
+            log.set_state(SessionState::Exited);
+            return false;
         }
+        let Some(turn) = ends_turn else {
+            return false;
+        };
+        // Only if it is still current: an exit may have ended it meanwhile.
+        if let Some(turn) = turn
+            && log.current
+                == Some(Current {
+                    turn,
+                    delivered: true,
+                })
+        {
+            log.current = None;
+        }
+        log.settle();
+        log.ready_to_dispatch()
     }
 
     /// [`Self::ingest`], but a panic (in an interceptor, say) exits the session
-    /// instead of unwinding. Returns false if it panicked.
-    fn ingest_guarded(&self, event: AgentEvent) -> bool {
-        let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.ingest(event))) else {
-            return true;
-        };
-        let reason = panic
-            .downcast_ref::<&str>()
-            .map(|s| (*s).to_string())
-            .or_else(|| panic.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "unknown cause".into());
+    /// instead of unwinding, and a queued message that is now due is
+    /// dispatched in a task of its own. Returns false if it panicked.
+    fn ingest_guarded(self: &Arc<Self>, event: AgentEvent) -> bool {
+        match catch_unwind(AssertUnwindSafe(|| self.ingest(event))) {
+            Ok(dispatch) => {
+                if dispatch {
+                    let session = self.clone();
+                    tokio::spawn(async move { session.dispatch().await }.with_current_subscriber());
+                }
+                true
+            }
+            Err(panic) => {
+                self.exit_after_panic(panic_reason(panic.as_ref()));
+                false
+            }
+        }
+    }
+
+    /// Records the panic and exits the session, bypassing the bus (which may
+    /// be what panicked), then asks the backend to stop, since nothing reads
+    /// its events any more.
+    fn exit_after_panic(&self, reason: String) {
         tracing::error!(session_id = %self.id, %reason, "session pump panicked");
-        // Bypasses the bus, which may be what panicked.
         let mut log = self.lock();
         if log.state != SessionState::Exited {
             log.append(AgentEvent::BackendError {
                 message: format!("session pump panicked: {reason}"),
             });
+            log.fail_all_turns(EXITED);
             log.append(AgentEvent::SessionExited { code: None });
             log.set_state(SessionState::Exited);
         }
         drop(log);
-        // Nothing reads the backend's events any more: ask it to stop.
         if let Err(error) = self.commands.try_send(BackendCommand::Shutdown) {
             tracing::warn!(
                 session_id = %self.id,
@@ -392,7 +535,6 @@ impl Session {
                 "cannot ask the backend to shut down after the pump panicked; it may keep running"
             );
         }
-        false
     }
 
     /// The error for a command channel that is closed: the session has exited,
@@ -401,50 +543,134 @@ impl Session {
         if self.is_exited() {
             SessionError::Exited(self.id.clone())
         } else {
-            SessionError::Backend(format!(
-                "the backend of session {} no longer accepts messages",
-                self.id
-            ))
+            self.deaf_error()
         }
     }
 
-    /// Records a `BackendError` (bypassing the bus) unless the session has exited.
-    fn record_error(&self, message: String) {
-        let mut log = self.lock();
-        if log.state != SessionState::Exited {
-            log.append(AgentEvent::BackendError { message });
-        }
+    fn deaf_error(&self) -> SessionError {
+        SessionError::Backend(format!(
+            "the backend of session {} no longer accepts messages",
+            self.id
+        ))
     }
 
-    /// Records the message as `UserMessage`, marks the session `Running` and
-    /// hands the message to the backend, all in one critical section, so the
-    /// backend receives messages in the order the log records them.
-    async fn send(&self, text: String) -> Result<(), SessionError> {
-        // Fast path: an exited backend may never free a slot in a full
-        // channel, so waiting for capacity could block for good.
-        if self.is_exited() {
-            return Err(SessionError::Exited(self.id.clone()));
+    /// Queues the message as the next turn, dispatches it if nothing is in
+    /// flight, and returns its turn.
+    ///
+    /// The dispatch runs in a task of its own: if the caller's future is
+    /// dropped while the dispatch waits for channel capacity (a client that
+    /// disconnects mid-request, say), the dispatch still finishes, instead of
+    /// leaving its turn current forever and the queue stalled behind it.
+    async fn send(self: &Arc<Self>, text: String) -> Result<u64, SessionError> {
+        let turn = {
+            let mut log = self.lock();
+            if log.state == SessionState::Exited {
+                return Err(SessionError::Exited(self.id.clone()));
+            }
+            let turn = log.next_turn;
+            log.next_turn += 1;
+            log.queue.push_back((turn, text));
+            log.settle();
+            turn
+        };
+        let session = self.clone();
+        let dispatch =
+            tokio::spawn(async move { session.dispatch().await }.with_current_subscriber());
+        if let Err(error) = dispatch.await {
+            // `dispatch` catches interceptor panics itself; anything else is a bug.
+            tracing::error!(session_id = %self.id, turn, %error, "dispatch failed");
         }
-        let events = self
-            .bus
-            .process(&self.id, AgentEvent::UserMessage { text: text.clone() });
-        // Wait for channel capacity before taking the lock; sending on the
-        // permit is then synchronous.
-        let permit = self
-            .commands
-            .reserve()
-            .await
-            .map_err(|_| self.closed_error())?;
-        let mut log = self.lock();
-        if log.state == SessionState::Exited {
-            return Err(SessionError::Exited(self.id.clone()));
+        Ok(turn)
+    }
+
+    /// Hands queued messages to the backend, one at a time, until one is
+    /// delivered (its turn is then in flight), the queue is empty, another
+    /// dispatch or turn is under way, or the session exits.
+    async fn dispatch(&self) {
+        loop {
+            let (turn, text) = {
+                let mut log = self.lock();
+                if !log.ready_to_dispatch() {
+                    return;
+                }
+                let Some((turn, text)) = log.queue.pop_front() else {
+                    return;
+                };
+                log.current = Some(Current {
+                    turn,
+                    delivered: false,
+                });
+                (turn, text)
+            };
+            let message = AgentEvent::UserMessage {
+                text,
+                turn: Some(turn),
+            };
+            let events =
+                match catch_unwind(AssertUnwindSafe(|| self.bus.process(&self.id, message))) {
+                    Ok(events) => events,
+                    Err(panic) => {
+                        self.exit_after_panic(panic_reason(panic.as_ref()));
+                        return;
+                    }
+                };
+            let recorded = events.iter().find_map(|e| match e {
+                AgentEvent::UserMessage { text, .. } => Some(text.clone()),
+                _ => None,
+            });
+            let mut permit = None;
+            let mut undeliverable = None;
+            if recorded.is_some() {
+                let mut state = self.state.clone();
+                // Wait for channel capacity before taking the lock; sending on
+                // the permit is then synchronous. An exited backend may never
+                // free a slot, so stop waiting when the session exits (which
+                // also ends this turn).
+                tokio::select! {
+                    reserved = self.commands.reserve() => match reserved {
+                        Ok(reserved) => permit = Some(reserved),
+                        Err(_) => undeliverable = Some(self.deaf_error()),
+                    },
+                    _ = state.wait_for(|s| *s == SessionState::Exited) => return,
+                }
+            }
+            let mut log = self.lock();
+            if log.current
+                != Some(Current {
+                    turn,
+                    delivered: false,
+                })
+            {
+                // The session exited meanwhile and ended the turn.
+                return;
+            }
+            match (recorded, permit) {
+                (Some(text), Some(permit)) => {
+                    for event in events {
+                        log.append(event);
+                    }
+                    permit.send(BackendCommand::UserMessage(text));
+                    log.current = Some(Current {
+                        turn,
+                        delivered: true,
+                    });
+                    return;
+                }
+                (Some(_), None) => {
+                    let error = undeliverable.unwrap_or_else(|| self.deaf_error());
+                    tracing::warn!(session_id = %self.id, turn, %error, "cannot deliver a message");
+                    log.fail_turn(turn, &format!("cannot deliver the message: {error}"));
+                }
+                (None, _) => {
+                    for event in events {
+                        log.append(event);
+                    }
+                    log.fail_turn(turn, DROPPED);
+                }
+            }
+            log.current = None;
+            log.settle();
         }
-        for event in events {
-            log.append(event);
-        }
-        log.set_state(SessionState::Running);
-        permit.send(BackendCommand::UserMessage(text));
-        Ok(())
     }
 
     async fn command(&self, command: BackendCommand) -> Result<(), SessionError> {
@@ -482,6 +708,15 @@ impl Session {
         tracing::info!(session_id = %self.id, "session closed");
         Ok(())
     }
+}
+
+/// The message of a caught panic.
+fn panic_reason(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown cause".into())
 }
 
 /// Feeds the backend's events into the session until the backend closes the
@@ -623,6 +858,11 @@ mod tests {
         manager_with(EventBus::new())
     }
 
+    /// Creates a session and returns its id.
+    async fn create(sessions: &SessionManager, params: SessionCreateParams) -> String {
+        sessions.create(params).await.unwrap().session_id
+    }
+
     fn params(prompt: Option<&str>) -> SessionCreateParams {
         SessionCreateParams {
             backend: "fake".into(),
@@ -681,7 +921,10 @@ mod tests {
                 model: Some("fake-1".into()),
                 backend_session_id: None,
             },
-            AgentEvent::UserMessage { text: "hi".into() },
+            AgentEvent::UserMessage {
+                text: "hi".into(),
+                turn: Some(1),
+            },
             text("echo: ", true),
             text("hi", true),
             text("echo: hi", false),
@@ -693,6 +936,7 @@ mod tests {
             AgentEvent::TurnCompleted {
                 is_error: false,
                 result: Some("echo: hi".into()),
+                turn: Some(1),
             },
         ]
     }
@@ -701,7 +945,7 @@ mod tests {
     async fn create_with_prompt_runs_a_turn() {
         let _home = TempHome::new();
         let sessions = manager();
-        let id = sessions.create(params(Some("hi"))).await.unwrap();
+        let id = create(&sessions, params(Some("hi"))).await;
         assert_eq!(id.len(), 8);
         assert!(
             id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')),
@@ -725,7 +969,7 @@ mod tests {
     async fn state_moves_through_starting_running_idle() {
         let _home = TempHome::new();
         let sessions = manager();
-        let id = sessions.create(params(None)).await.unwrap();
+        let id = create(&sessions, params(None)).await;
         assert_eq!(sessions.list()[0].state, SessionState::Starting);
 
         let Subscription { mut live, .. } = sessions.subscribe(&id, 0).unwrap();
@@ -747,7 +991,7 @@ mod tests {
     async fn late_subscribe_replays_everything() {
         let _home = TempHome::new();
         let sessions = manager();
-        let id = sessions.create(params(Some("hi"))).await.unwrap();
+        let id = create(&sessions, params(Some("hi"))).await;
         events_until(&sessions, &id, is_turn_end).await;
 
         let mut sub = sessions.subscribe(&id, 0).unwrap();
@@ -759,7 +1003,7 @@ mod tests {
     async fn from_seq_skips() {
         let _home = TempHome::new();
         let sessions = manager();
-        let id = sessions.create(params(Some("hi"))).await.unwrap();
+        let id = create(&sessions, params(Some("hi"))).await;
         events_until(&sessions, &id, is_turn_end).await;
 
         let sub = sessions.subscribe(&id, 5).unwrap();
@@ -772,7 +1016,7 @@ mod tests {
     async fn no_gap_between_replay_and_live() {
         let _home = TempHome::new();
         let sessions = manager();
-        let id = sessions.create(params(Some("slow"))).await.unwrap();
+        let id = create(&sessions, params(Some("slow"))).await;
         // Wait until the turn is in its 500 ms pause: both partials are out.
         events_until(&sessions, &id, |e| *e == text("slow", true)).await;
 
@@ -800,7 +1044,7 @@ mod tests {
     async fn interrupt_ends_a_slow_turn() {
         let _home = TempHome::new();
         let sessions = manager();
-        let id = sessions.create(params(Some("slow"))).await.unwrap();
+        let id = create(&sessions, params(Some("slow"))).await;
         events_until(&sessions, &id, |e| *e == text("slow", true)).await;
         sessions.interrupt(&id).await.unwrap();
 
@@ -809,7 +1053,8 @@ mod tests {
             events.last().unwrap().1,
             AgentEvent::TurnCompleted {
                 is_error: true,
-                result: None
+                result: None,
+                turn: Some(1),
             }
         );
         assert_eq!(sessions.list()[0].state, SessionState::Idle);
@@ -819,7 +1064,7 @@ mod tests {
     async fn send_to_exited_session_fails() {
         let _home = TempHome::new();
         let sessions = manager();
-        let id = sessions.create(params(Some("crash"))).await.unwrap();
+        let id = create(&sessions, params(Some("crash"))).await;
         let events = events_until(&sessions, &id, is_exit).await;
         assert_eq!(
             events.last().unwrap().1,
@@ -840,7 +1085,7 @@ mod tests {
     async fn close_shuts_the_backend_down() {
         let _home = TempHome::new();
         let sessions = manager();
-        let id = sessions.create(params(None)).await.unwrap();
+        let id = create(&sessions, params(None)).await;
         sessions.close(&id).await.unwrap();
 
         let info = &sessions.list()[0];
@@ -858,8 +1103,8 @@ mod tests {
     async fn close_all_closes_every_session() {
         let _home = TempHome::new();
         let sessions = manager();
-        sessions.create(params(None)).await.unwrap();
-        sessions.create(params(Some("hi"))).await.unwrap();
+        create(&sessions, params(None)).await;
+        create(&sessions, params(Some("hi"))).await;
         sessions.close_all().await;
         let list = sessions.list();
         assert_eq!(list.len(), 2);
@@ -875,7 +1120,7 @@ mod tests {
         let sessions = manager();
         let mut ids = Vec::new();
         for _ in 0..5 {
-            ids.push(sessions.create(params(None)).await.unwrap());
+            ids.push(create(&sessions, params(None)).await);
         }
         let listed: Vec<_> = sessions.list().into_iter().map(|s| s.id).collect();
         assert_eq!(listed, ids);
@@ -917,7 +1162,7 @@ mod tests {
     async fn events_are_written_to_disk() {
         let home = TempHome::new();
         let sessions = manager();
-        let id = sessions.create(params(Some("hi"))).await.unwrap();
+        let id = create(&sessions, params(Some("hi"))).await;
         events_until(&sessions, &id, is_turn_end).await;
         // Closing waits for the log file to be flushed.
         sessions.close(&id).await.unwrap();
@@ -942,7 +1187,7 @@ mod tests {
         // A file where the sessions directory should be makes every write fail.
         std::fs::write(home.path().join("sessions"), b"not a directory").unwrap();
         let sessions = manager();
-        let id = sessions.create(params(Some("hi"))).await.unwrap();
+        let id = create(&sessions, params(Some("hi"))).await;
         let events = events_until(&sessions, &id, is_turn_end).await;
         assert_eq!(events.len(), 7);
         sessions.send(&id, "again".into()).await.unwrap();
@@ -978,7 +1223,7 @@ mod tests {
         let mut bus = EventBus::new();
         bus.add(Arc::new(DropPartials));
         let sessions = manager_with(bus);
-        let id = sessions.create(params(Some("hi"))).await.unwrap();
+        let id = create(&sessions, params(Some("hi"))).await;
         let events = events_until(&sessions, &id, is_turn_end).await;
         assert_eq!(seqs(&events), (1..=5).collect::<Vec<_>>());
         let expected: Vec<_> = hi_turn()
@@ -995,7 +1240,7 @@ mod tests {
         const SENDS: usize = 20;
         let _home = TempHome::new();
         let sessions = Arc::new(manager());
-        let id = sessions.create(params(None)).await.unwrap();
+        let id = create(&sessions, params(None)).await;
 
         let mut senders = JoinSet::new();
         for i in 0..SENDS {
@@ -1023,7 +1268,7 @@ mod tests {
         let logged: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
-                AgentEvent::UserMessage { text } => Some(text.clone()),
+                AgentEvent::UserMessage { text, .. } => Some(text.clone()),
                 _ => None,
             })
             .collect();
@@ -1058,24 +1303,26 @@ mod tests {
         let mut bus = EventBus::new();
         bus.add(Arc::new(PanicOnBoom));
         let sessions = manager_with(bus);
-        let id = sessions.create(params(Some("boom"))).await.unwrap();
+        let id = create(&sessions, params(Some("boom"))).await;
 
         let events = events_until(&sessions, &id, is_exit).await;
         let n = events.len();
-        assert!(n >= 2, "{events:?}");
+        assert!(n >= 3, "{events:?}");
         assert!(
             matches!(
-                &events[n - 2].1,
+                &events[n - 3].1,
                 AgentEvent::BackendError { message } if message.contains("session pump panicked")
             ),
             "{events:?}"
         );
+        // The turn in flight ends before the session does.
+        assert_eq!(events[n - 2].1, exited_turn(1));
         assert_eq!(events[n - 1].1, AgentEvent::SessionExited { code: None });
         assert_eq!(sessions.list()[0].state, SessionState::Exited);
         sessions.close(&id).await.unwrap();
 
         // The manager is unaffected: a fresh session still runs a turn.
-        let fresh = sessions.create(params(Some("hi"))).await.unwrap();
+        let fresh = create(&sessions, params(Some("hi"))).await;
         let events = events_until(&sessions, &fresh, is_turn_end).await;
         let events: Vec<_> = events.into_iter().map(|(_, e)| e).collect();
         assert_eq!(events, hi_turn());
@@ -1121,16 +1368,24 @@ mod tests {
         let sessions = SessionManager::new(registry, EventBus::new());
         let mut p = params(Some("hi"));
         p.backend = "deaf".into();
-        let id = sessions.create(p).await.unwrap();
+        let created = sessions.create(p).await.unwrap();
+        let id = created.session_id;
+        assert_eq!(created.turn, Some(1));
 
         assert_eq!(sessions.list()[0].id, id);
-        assert_eq!(sessions.list()[0].state, SessionState::Starting);
+        // The prompt's turn ended in error, so the session is idle again.
+        assert_eq!(sessions.list()[0].state, SessionState::Idle);
         let replay = sessions.subscribe(&id, 0).unwrap().replay;
         assert_eq!(replay.len(), 1, "{replay:?}");
-        let AgentEvent::BackendError { message } = &replay[0].1 else {
+        let AgentEvent::TurnCompleted {
+            is_error: true,
+            result: Some(message),
+            turn: Some(1),
+        } = &replay[0].1
+        else {
             panic!("{replay:?}");
         };
-        assert!(message.contains("prompt"), "{message}");
+        assert!(message.contains("cannot deliver"), "{message}");
         // The session has not exited, so the message must not say it has.
         assert!(!message.contains("exited"), "{message}");
         assert!(message.contains("no longer accepts messages"), "{message}");
@@ -1191,7 +1446,7 @@ mod tests {
     async fn send_to_exited_session_with_a_full_channel_fails_at_once() {
         let _home = TempHome::new();
         let (sessions, backend) = stuck_manager(EventBus::new());
-        let id = sessions.create(stuck_params()).await.unwrap();
+        let id = create(&sessions, stuck_params()).await;
         // Fills the only slot.
         sessions.send(&id, "first".into()).await.unwrap();
         backend
@@ -1246,7 +1501,7 @@ mod tests {
         bus.add(Arc::new(PanicOnBoom));
         let (sessions, backend) = stuck_manager(bus);
         async {
-            let id = sessions.create(stuck_params()).await.unwrap();
+            let id = create(&sessions, stuck_params()).await;
             // Fills the only slot, so the shutdown request cannot be queued.
             sessions.send(&id, "first".into()).await.unwrap();
             backend.events().send(text("boom", true)).await.unwrap();
@@ -1256,5 +1511,485 @@ mod tests {
         .await;
         let log = captured.text();
         assert!(log.contains("cannot ask the backend to shut down"), "{log}");
+    }
+
+    // ---- Turns and the send queue ----
+
+    fn exited_turn(turn: u64) -> AgentEvent {
+        AgentEvent::TurnCompleted {
+            is_error: true,
+            result: Some("session exited".into()),
+            turn: Some(turn),
+        }
+    }
+
+    fn dropped_turn(turn: u64) -> AgentEvent {
+        AgentEvent::TurnCompleted {
+            is_error: true,
+            result: Some("message was dropped before reaching the backend".into()),
+            turn: Some(turn),
+        }
+    }
+
+    fn turn_of(event: &AgentEvent) -> Option<u64> {
+        match event {
+            AgentEvent::UserMessage { turn, .. } | AgentEvent::TurnCompleted { turn, .. } => *turn,
+            _ => None,
+        }
+    }
+
+    /// The position of the first event matching `pred`.
+    fn position(events: &[(u64, AgentEvent)], pred: impl Fn(&AgentEvent) -> bool) -> usize {
+        events
+            .iter()
+            .position(|(_, e)| pred(e))
+            .unwrap_or_else(|| panic!("no such event in {events:?}"))
+    }
+
+    fn is_user_message_of(turn: u64) -> impl Fn(&AgentEvent) -> bool {
+        move |e| matches!(e, AgentEvent::UserMessage { .. }) && turn_of(e) == Some(turn)
+    }
+
+    fn is_turn_end_of(turn: u64) -> impl Fn(&AgentEvent) -> bool {
+        move |e| is_turn_end(e) && turn_of(e) == Some(turn)
+    }
+
+    /// Replay plus live events until `n` turns have completed.
+    async fn turns(sessions: &SessionManager, id: &str, n: usize) -> Vec<(u64, AgentEvent)> {
+        let Subscription {
+            replay, mut live, ..
+        } = sessions.subscribe(id, 0).unwrap();
+        let mut events = replay;
+        while events.iter().filter(|(_, e)| is_turn_end(e)).count() < n {
+            let update = tokio::time::timeout(WAIT, live.recv())
+                .await
+                .expect("timed out waiting for the turns")
+                .unwrap();
+            if let SessionUpdate::Event { seq, event } = update {
+                events.push((seq, event));
+            }
+        }
+        events
+    }
+
+    async fn wait_idle(sessions: &SessionManager) {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while sessions.list()[0].state != SessionState::Idle {
+            assert!(tokio::time::Instant::now() < deadline, "never went idle");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn turn_ids_start_at_1_and_are_returned_at_once() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let created = sessions.create(params(Some("slow"))).await.unwrap();
+        assert_eq!(created.turn, Some(1));
+        let id = created.session_id;
+        // The slow turn runs for 500 ms; the send must not wait for it.
+        let turn = tokio::time::timeout(Duration::from_millis(200), sessions.send(&id, "a".into()))
+            .await
+            .expect("send waited for the turn in flight")
+            .unwrap();
+        assert_eq!(turn, 2);
+        assert_eq!(sessions.send(&id, "b".into()).await.unwrap(), 3);
+        // Without a prompt the first send gets turn 1.
+        let other = create(&sessions, params(None)).await;
+        assert_eq!(sessions.send(&other, "c".into()).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_send_during_a_slow_turn_waits_for_it() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(Some("slow"))).await;
+        events_until(&sessions, &id, |e| *e == text("slow", true)).await;
+        assert_eq!(sessions.send(&id, "hi".into()).await.unwrap(), 2);
+
+        // Queued: not recorded, not sent, counted.
+        let now = sessions.subscribe(&id, 0).unwrap().replay;
+        assert!(
+            !now.iter().any(|(_, e)| is_user_message_of(2)(e)),
+            "{now:?}"
+        );
+        let info = &sessions.list()[0];
+        assert_eq!(info.queued, 1);
+        assert_eq!(info.state, SessionState::Running);
+
+        let events = turns(&sessions, &id, 2).await;
+        let first_end = position(&events, is_turn_end_of(1));
+        let second_start = position(&events, is_user_message_of(2));
+        let second_end = position(&events, is_turn_end_of(2));
+        assert!(first_end < second_start, "{events:?}");
+        assert!(second_start < second_end, "{events:?}");
+        assert_eq!(
+            events[first_end].1,
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: Some("echo: slow".into()),
+                turn: Some(1),
+            }
+        );
+        assert_eq!(
+            events[second_end].1,
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: Some("echo: hi".into()),
+                turn: Some(2),
+            }
+        );
+        // Every turn end is stamped with its own turn.
+        let ends: Vec<_> = events
+            .iter()
+            .filter(|(_, e)| is_turn_end(e))
+            .map(|(_, e)| turn_of(e))
+            .collect();
+        assert_eq!(ends, vec![Some(1), Some(2)]);
+        assert_eq!(sessions.list()[0].queued, 0);
+    }
+
+    #[tokio::test]
+    async fn state_stays_running_until_the_queue_drains() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(None)).await;
+        let Subscription { mut live, .. } = sessions.subscribe(&id, 0).unwrap();
+        for message in ["slow", "a", "b"] {
+            sessions.send(&id, message.into()).await.unwrap();
+        }
+        assert_eq!(sessions.list()[0].queued, 2);
+        let mut states = Vec::new();
+        let mut ends = 0;
+        while ends < 3 {
+            let update = tokio::time::timeout(WAIT, live.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            match update {
+                SessionUpdate::State(state) => states.push(state),
+                SessionUpdate::Event { event, .. } if is_turn_end(&event) => ends += 1,
+                SessionUpdate::Event { .. } => {}
+            }
+        }
+        wait_idle(&sessions).await;
+        while let Ok(update) = live.try_recv() {
+            if let SessionUpdate::State(state) = update {
+                states.push(state);
+            }
+        }
+        assert_eq!(states, vec![SessionState::Running, SessionState::Idle]);
+    }
+
+    /// Drops every `UserMessage` whose text is `drop`.
+    struct DropMessages;
+    impl Interceptor for DropMessages {
+        fn intercept(&self, _: &str, event: AgentEvent) -> Vec<AgentEvent> {
+            match event {
+                AgentEvent::UserMessage { ref text, .. } if text == "drop" => vec![],
+                other => vec![other],
+            }
+        }
+    }
+
+    /// Rewrites `UserMessage` text `secret` to `redacted`.
+    struct Redact;
+    impl Interceptor for Redact {
+        fn intercept(&self, _: &str, event: AgentEvent) -> Vec<AgentEvent> {
+            match event {
+                AgentEvent::UserMessage { text, turn } if text == "secret" => {
+                    vec![AgentEvent::UserMessage {
+                        text: "redacted".into(),
+                        turn,
+                    }]
+                }
+                other => vec![other],
+            }
+        }
+    }
+
+    /// Drops every `TurnCompleted`.
+    struct DropTurnEnds;
+    impl Interceptor for DropTurnEnds {
+        fn intercept(&self, _: &str, event: AgentEvent) -> Vec<AgentEvent> {
+            if is_turn_end(&event) {
+                vec![]
+            } else {
+                vec![event]
+            }
+        }
+    }
+
+    /// Records the text of every message it receives and answers each with a
+    /// bare `TurnCompleted`.
+    #[derive(Default)]
+    struct Recorder {
+        received: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Recorder {
+        fn received(&self) -> Vec<String> {
+            self.received.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::backend::Backend for Recorder {
+        fn name(&self) -> &'static str {
+            "recorder"
+        }
+
+        async fn spawn(&self, _: SessionConfig) -> anyhow::Result<BackendHandle> {
+            let (commands, mut command_rx) = mpsc::channel(8);
+            let (event_tx, events) = mpsc::channel(8);
+            let received = self.received.clone();
+            tokio::spawn(async move {
+                while let Some(command) = command_rx.recv().await {
+                    match command {
+                        BackendCommand::UserMessage(text) => {
+                            received.lock().unwrap().push(text);
+                            let done = AgentEvent::TurnCompleted {
+                                is_error: false,
+                                result: None,
+                                turn: None,
+                            };
+                            if event_tx.send(done).await.is_err() {
+                                break;
+                            }
+                        }
+                        BackendCommand::Interrupt => {}
+                        BackendCommand::Shutdown => break,
+                    }
+                }
+                let _ = event_tx
+                    .send(AgentEvent::SessionExited { code: Some(0) })
+                    .await;
+            });
+            Ok(BackendHandle { commands, events })
+        }
+    }
+
+    fn recorder_manager(bus: EventBus) -> (SessionManager, Arc<Recorder>) {
+        let backend = Arc::new(Recorder::default());
+        let mut registry = BackendRegistry::new();
+        registry.register(backend.clone());
+        (SessionManager::new(registry, bus), backend)
+    }
+
+    fn recorder_params() -> SessionCreateParams {
+        let mut p = params(None);
+        p.backend = "recorder".into();
+        p
+    }
+
+    #[tokio::test]
+    async fn a_dropped_message_ends_its_turn_in_error_and_never_reaches_the_backend() {
+        let _home = TempHome::new();
+        let mut bus = EventBus::new();
+        bus.add(Arc::new(DropMessages));
+        let (sessions, backend) = recorder_manager(bus);
+        let id = create(&sessions, recorder_params()).await;
+        assert_eq!(sessions.send(&id, "drop".into()).await.unwrap(), 1);
+        assert_eq!(sessions.send(&id, "after".into()).await.unwrap(), 2);
+
+        let events = turns(&sessions, &id, 2).await;
+        let events: Vec<_> = events.into_iter().map(|(_, e)| e).collect();
+        assert_eq!(
+            events,
+            vec![
+                dropped_turn(1),
+                AgentEvent::UserMessage {
+                    text: "after".into(),
+                    turn: Some(2),
+                },
+                AgentEvent::TurnCompleted {
+                    is_error: false,
+                    result: None,
+                    turn: Some(2),
+                },
+            ]
+        );
+        assert_eq!(backend.received(), vec!["after".to_string()]);
+        wait_idle(&sessions).await;
+    }
+
+    #[tokio::test]
+    async fn a_dropped_queued_message_lets_the_next_one_through() {
+        let _home = TempHome::new();
+        let mut bus = EventBus::new();
+        bus.add(Arc::new(DropMessages));
+        let sessions = manager_with(bus);
+        let id = create(&sessions, params(Some("slow"))).await;
+        sessions.send(&id, "drop".into()).await.unwrap();
+        sessions.send(&id, "hi".into()).await.unwrap();
+
+        let events = turns(&sessions, &id, 3).await;
+        let ends: Vec<_> = events
+            .iter()
+            .filter(|(_, e)| is_turn_end(e))
+            .map(|(_, e)| e.clone())
+            .collect();
+        assert_eq!(ends[1], dropped_turn(2));
+        assert_eq!(turn_of(&ends[2]), Some(3));
+        assert!(
+            !events.iter().any(|(_, e)| *e == text("echo: drop", false)),
+            "the dropped message reached the backend: {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_interceptor_can_rewrite_what_the_backend_receives() {
+        let _home = TempHome::new();
+        let mut bus = EventBus::new();
+        bus.add(Arc::new(Redact));
+        let (sessions, backend) = recorder_manager(bus);
+        let id = create(&sessions, recorder_params()).await;
+        sessions.send(&id, "secret".into()).await.unwrap();
+        let events = turns(&sessions, &id, 1).await;
+        assert_eq!(
+            events[0].1,
+            AgentEvent::UserMessage {
+                text: "redacted".into(),
+                turn: Some(1),
+            }
+        );
+        assert_eq!(backend.received(), vec!["redacted".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn exit_completes_every_outstanding_turn_before_session_exited() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(Some("slow"))).await;
+        sessions.send(&id, "a".into()).await.unwrap();
+        sessions.send(&id, "b".into()).await.unwrap();
+        events_until(&sessions, &id, |e| *e == text("slow", true)).await;
+        sessions.close(&id).await.unwrap();
+
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        let tail: Vec<_> = events[events.len() - 4..]
+            .iter()
+            .map(|(_, e)| e.clone())
+            .collect();
+        assert_eq!(
+            tail,
+            vec![
+                exited_turn(1),
+                exited_turn(2),
+                exited_turn(3),
+                AgentEvent::SessionExited { code: Some(0) },
+            ]
+        );
+        // The queued messages were never recorded.
+        let user_messages = events
+            .iter()
+            .filter(|(_, e)| matches!(e, AgentEvent::UserMessage { .. }))
+            .count();
+        assert_eq!(user_messages, 1, "{events:?}");
+        assert_eq!(sessions.list()[0].queued, 0);
+        let err = sessions.send(&id, "late".into()).await.unwrap_err();
+        assert!(matches!(err, SessionError::Exited(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn an_unsolicited_turn_completed_has_no_turn() {
+        let _home = TempHome::new();
+        let (sessions, backend) = stuck_manager(EventBus::new());
+        let id = create(&sessions, stuck_params()).await;
+        let done = AgentEvent::TurnCompleted {
+            is_error: false,
+            result: None,
+            turn: None,
+        };
+        // Nothing in flight yet. Recorded once the session is idle.
+        backend.events().send(done.clone()).await.unwrap();
+        wait_idle(&sessions).await;
+        // One in flight: the next turn end is its, the one after is nobody's.
+        assert_eq!(sessions.send(&id, "first".into()).await.unwrap(), 1);
+        backend.events().send(done.clone()).await.unwrap();
+        backend.events().send(done.clone()).await.unwrap();
+
+        let events = turns(&sessions, &id, 3).await;
+        let ends: Vec<_> = events
+            .iter()
+            .filter(|(_, e)| is_turn_end(e))
+            .map(|(_, e)| turn_of(e))
+            .collect();
+        assert_eq!(ends, vec![None, Some(1), None]);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_turn_end_still_ends_the_turn() {
+        let _home = TempHome::new();
+        let mut bus = EventBus::new();
+        bus.add(Arc::new(DropTurnEnds));
+        let (sessions, backend) = recorder_manager(bus);
+        let id = create(&sessions, recorder_params()).await;
+        sessions.send(&id, "a".into()).await.unwrap();
+        sessions.send(&id, "b".into()).await.unwrap();
+        // Turn 2 is only dispatched once turn 1 has ended.
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while backend.received().len() < 2 {
+            assert!(tokio::time::Instant::now() < deadline, "the queue stalled");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        wait_idle(&sessions).await;
+        assert_eq!(backend.received(), vec!["a".to_string(), "b".to_string()]);
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert!(!events.iter().any(|(_, e)| is_turn_end(e)), "{events:?}");
+        assert_eq!(sessions.list()[0].queued, 0);
+    }
+
+    /// A `send` whose future is dropped while its dispatch waits for room in
+    /// the backend's command channel must still deliver the message once
+    /// there is room; otherwise its turn stays current and the queue stalls.
+    #[tokio::test]
+    async fn a_dropped_send_future_still_dispatches() {
+        let _home = TempHome::new();
+        let (sessions, backend) = stuck_manager(EventBus::new());
+        let id = create(&sessions, stuck_params()).await;
+        // Turn 1 fills the only slot and ends; the slot stays full.
+        sessions.send(&id, "first".into()).await.unwrap();
+        backend
+            .events()
+            .send(AgentEvent::TurnCompleted {
+                is_error: false,
+                result: None,
+                turn: None,
+            })
+            .await
+            .unwrap();
+        wait_idle(&sessions).await;
+
+        // Turn 2's dispatch waits for room; give up on the send meanwhile.
+        let gave_up = tokio::time::timeout(
+            Duration::from_millis(100),
+            sessions.send(&id, "second".into()),
+        )
+        .await;
+        assert!(gave_up.is_err(), "the channel should have been full");
+        // Make room: the backend reads turn 1's message.
+        let first = backend.ends.lock().unwrap()[0].0.try_recv().unwrap();
+        assert!(matches!(first, BackendCommand::UserMessage(ref t) if t == "first"));
+
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let replay = sessions.subscribe(&id, 0).unwrap().replay;
+            if replay.iter().any(|(_, e)| is_user_message_of(2)(e)) {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "turn 2 stalled");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let second = backend.ends.lock().unwrap()[0].0.try_recv().unwrap();
+        assert!(matches!(second, BackendCommand::UserMessage(ref t) if t == "second"));
+    }
+
+    #[tokio::test]
+    async fn info_reports_the_model() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        create(&sessions, params(None)).await;
+        assert_eq!(sessions.list()[0].model.as_deref(), Some("fake-1"));
     }
 }

@@ -4,8 +4,8 @@
 use h7_protocol::PROTOCOL_VERSION;
 use h7_protocol::methods::{
     Empty, HelloParams, HelloResult, ServerStatusResult, SessionCreateParams, SessionCreateResult,
-    SessionEventParams, SessionIdParams, SessionListResult, SessionSendParams, SessionStateParams,
-    SessionSubscribeParams, SessionSubscribeResult, method,
+    SessionEventParams, SessionIdParams, SessionListResult, SessionSendParams, SessionSendResult,
+    SessionStateParams, SessionSubscribeParams, SessionSubscribeResult, capability, method,
 };
 use h7_protocol::rpc::{Message, Notification, Request, Response, RpcError, code};
 use serde::Serialize;
@@ -103,22 +103,22 @@ fn session_error(error: SessionError) -> RpcError {
 
 async fn session_create(state: &ServerState, params: Value) -> Result<Value, RpcError> {
     let params: SessionCreateParams = parse(params)?;
-    let session_id = state
+    let created: SessionCreateResult = state
         .sessions()
         .create(params)
         .await
         .map_err(session_error)?;
-    to_value(SessionCreateResult { session_id })
+    to_value(created)
 }
 
 async fn session_send(state: &ServerState, params: Value) -> Result<Value, RpcError> {
     let params: SessionSendParams = parse(params)?;
-    state
+    let turn = state
         .sessions()
         .send(&params.session_id, params.text)
         .await
         .map_err(session_error)?;
-    to_value(Empty {})
+    to_value(SessionSendResult { turn: Some(turn) })
 }
 
 async fn session_interrupt(state: &ServerState, params: Value) -> Result<Value, RpcError> {
@@ -311,7 +311,7 @@ fn hello(client: &ClientHandle, params: Value) -> Result<Value, RpcError> {
         protocol_version: PROTOCOL_VERSION,
         server_version: SERVER_VERSION.to_string(),
         client_id: client.id,
-        capabilities: Vec::new(),
+        capabilities: vec![capability::TURNS.to_string()],
     })
 }
 
@@ -400,7 +400,8 @@ mod tests {
                 permission_mode: None,
             })
             .await
-            .unwrap();
+            .unwrap()
+            .session_id;
         let subscribe = Request::new(
             1,
             method::SESSION_SUBSCRIBE,
@@ -445,7 +446,8 @@ mod tests {
                 permission_mode: None,
             })
             .await
-            .unwrap();
+            .unwrap()
+            .session_id;
         let subscribe = Request::new(
             1,
             method::SESSION_SUBSCRIBE,

@@ -12,10 +12,17 @@ pub fn render(event: &AgentEvent, out: &mut impl Write, err: &mut impl Write) ->
             text,
             partial: false,
         } => writeln!(out, "{text}"),
-        AgentEvent::UserMessage { text } => writeln!(out, "> {text}"),
+        AgentEvent::UserMessage { text, .. } => writeln!(out, "> {text}"),
         AgentEvent::ToolCall { name, .. } => writeln!(out, "[tool] {name}"),
         AgentEvent::ToolResult { is_error: true, .. } => writeln!(out, "[tool error]"),
         AgentEvent::BackendError { message } => writeln!(err, "[error] {message}"),
+        // Why a turn failed, when the turn says: a message dropped before it
+        // reached the backend, a session that exited mid-turn.
+        AgentEvent::TurnCompleted {
+            is_error: true,
+            result: Some(result),
+            ..
+        } => writeln!(err, "[error] {result}"),
         AgentEvent::SessionExited { code: Some(code) } => writeln!(out, "[exited {code}]"),
         AgentEvent::SessionExited { code: None } => writeln!(out, "[exited]"),
         // Partial chunks are ignored in M1; the final text carries the whole message.
@@ -72,7 +79,10 @@ mod tests {
 
     #[test]
     fn user_message_is_prefixed() {
-        let event = AgentEvent::UserMessage { text: "ask".into() };
+        let event = AgentEvent::UserMessage {
+            text: "ask".into(),
+            turn: Some(1),
+        };
         assert_eq!(rendered(&event), ("> ask\n".into(), String::new()));
     }
 
@@ -106,6 +116,30 @@ mod tests {
             message: "boom".into(),
         };
         assert_eq!(rendered(&event), (String::new(), "[error] boom\n".into()));
+    }
+
+    #[test]
+    fn a_failed_turn_with_a_reason_prints_it_to_stderr() {
+        let failed = AgentEvent::TurnCompleted {
+            is_error: true,
+            result: Some("session exited".into()),
+            turn: Some(2),
+        };
+        assert_eq!(
+            rendered(&failed),
+            (
+                String::new(),
+                "[error] session exited
+"
+                .into()
+            )
+        );
+        let interrupted = AgentEvent::TurnCompleted {
+            is_error: true,
+            result: None,
+            turn: Some(2),
+        };
+        assert_eq!(rendered(&interrupted), (String::new(), String::new()));
     }
 
     #[test]
@@ -149,7 +183,8 @@ mod tests {
             },
             AgentEvent::TurnCompleted {
                 is_error: false,
-                result: None,
+                result: Some("the final text, already printed".into()),
+                turn: Some(1),
             },
             AgentEvent::Raw {
                 backend: "fake".into(),

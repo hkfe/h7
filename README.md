@@ -40,8 +40,11 @@ h7 screensaver [--print] [--rows N] [--aspect R] [--hour H] [--no-color]
   exits or Ctrl+C. Without an id it picks the most recently created session.
   `--no-follow` exits after the replay.
 - `h7 send` sends a follow-up message to a session and prints the reply.
-  It refuses (exit 1) a session that is still in the middle of a turn: wait
-  for that turn to finish, then send again.
+  Sends queue: a message sent while the session is mid-turn waits on the
+  server until the turns ahead of it finish, and `send` prints only its own
+  turn (exit 1 if that turn ends in error). Ctrl+C interrupts the turn once it
+  is running; while it is still queued, Ctrl+C stops waiting and leaves the
+  message queued.
 - `h7 ls` lists sessions: id, backend, state, working directory.
 - `h7 close` shuts a session's backend down.
 - `h7 server run` runs the server in the foreground (this is what auto-start

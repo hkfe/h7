@@ -8,8 +8,8 @@ use h7_protocol::codec::{MessageReader, write_message};
 use h7_protocol::event::{AgentEvent, SessionState};
 use h7_protocol::methods::{
     ClientInfo, ClientKind, Empty, HelloParams, HelloResult, ServerStatusResult,
-    SessionCreateResult, SessionEventParams, SessionInfo, SessionListResult, SessionStateParams,
-    SessionSubscribeResult, method,
+    SessionCreateResult, SessionEventParams, SessionInfo, SessionListResult, SessionSendResult,
+    SessionStateParams, SessionSubscribeResult, capability, method,
 };
 use h7_protocol::rpc::{Message, Notification, Outcome, Request, Response, code};
 use h7_protocol::test_support::TempHome;
@@ -110,9 +110,10 @@ impl Conn {
         ok(self.request(method::SESSION_SUBSCRIBE, params).await)
     }
 
-    async fn send_text(&mut self, id: &str, text: &str) {
+    async fn send_text(&mut self, id: &str, text: &str) -> u64 {
         let params = json!({"session_id": id, "text": text});
-        let _: Empty = ok(self.request(method::SESSION_SEND, params).await);
+        let result: SessionSendResult = ok(self.request(method::SESSION_SEND, params).await);
+        result.turn.expect("session.send must return the turn")
     }
 
     /// Collects events and states until `done` accepts the stream so far.
@@ -426,7 +427,8 @@ async fn create_subscribe_receives_all_events() {
     assert_eq!(
         events[1].1,
         AgentEvent::UserMessage {
-            text: "hello".into()
+            text: "hello".into(),
+            turn: Some(1),
         }
     );
     assert_eq!(states.last(), Some(&SessionState::Idle));
@@ -729,12 +731,21 @@ async fn backend_crash_mid_turn() {
                     .any(|(_, e)| matches!(e, AgentEvent::SessionExited { .. }))
         })
         .await;
-    let tail: Vec<&AgentEvent> = events.iter().rev().take(2).rev().map(|(_, e)| e).collect();
+    let tail: Vec<&AgentEvent> = events.iter().rev().take(3).rev().map(|(_, e)| e).collect();
     assert!(
         matches!(tail[0], AgentEvent::BackendError { .. }),
         "{events:?}"
     );
-    assert_eq!(*tail[1], AgentEvent::SessionExited { code: Some(1) });
+    // The turn the crash interrupted ends before the session does.
+    assert_eq!(
+        *tail[1],
+        AgentEvent::TurnCompleted {
+            is_error: true,
+            result: Some("session exited".into()),
+            turn: Some(1),
+        }
+    );
+    assert_eq!(*tail[2], AgentEvent::SessionExited { code: Some(1) });
     assert_eq!(states.last(), Some(&SessionState::Exited));
     let list: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
     assert_eq!(list.sessions[0].state, SessionState::Exited);
@@ -839,5 +850,70 @@ async fn disconnected_subscriber_does_not_stall_shutdown() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     b.shutdown().await;
+    stop(server).await;
+}
+
+#[tokio::test]
+async fn hello_advertises_turns() {
+    let _home = TempHome::new();
+    let server = start();
+    let mut c = Conn::open().await;
+    let hello = c.hello().await;
+    assert!(
+        hello.capabilities.iter().any(|c| c == capability::TURNS),
+        "{:?}",
+        hello.capabilities
+    );
+    c.shutdown().await;
+    stop(server).await;
+}
+
+/// Over a real connection: the prompt's turn comes back from `session.create`,
+/// a send during a slow turn is queued and answered in its own turn, and the
+/// session list shows the queue and the model.
+#[tokio::test]
+async fn sends_are_queued_and_answered_in_turn() {
+    let _home = TempHome::new();
+    let server = start_fake();
+    let mut c = Conn::open().await;
+    c.hello().await;
+    let params = json!({"backend": "fake", "cwd": std::env::temp_dir(), "prompt": "slow"});
+    let created: SessionCreateResult = ok(c.request(method::SESSION_CREATE, params).await);
+    assert_eq!(created.turn, Some(1));
+    let id = created.session_id;
+    let none: SessionCreateResult = ok(c
+        .request(
+            method::SESSION_CREATE,
+            json!({"backend": "fake", "cwd": std::env::temp_dir()}),
+        )
+        .await);
+    assert_eq!(none.turn, None);
+
+    assert_eq!(c.send_text(&id, "hi").await, 2);
+    let list: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
+    let info = &list.sessions[0];
+    assert_eq!(info.state, SessionState::Running);
+    assert_eq!(info.queued, 1);
+    assert_eq!(info.model.as_deref(), Some("fake-1"));
+
+    c.subscribe(&id, 0).await;
+    let (events, _) = c.collect_until(turns_done(2)).await;
+    let ends: Vec<_> = events
+        .iter()
+        .filter_map(|(_, e)| match e {
+            AgentEvent::TurnCompleted { result, turn, .. } => Some((turn.unwrap(), result.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        vec![
+            (1, Some("echo: slow".to_string())),
+            (2, Some("echo: hi".to_string()))
+        ]
+    );
+    let list: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
+    assert_eq!(list.sessions[0].queued, 0);
+    c.shutdown().await;
     stop(server).await;
 }

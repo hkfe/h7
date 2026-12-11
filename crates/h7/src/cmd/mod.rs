@@ -13,7 +13,9 @@ use std::process::ExitCode;
 use anyhow::{Context, bail};
 use h7_client::{Client, ConnectOptions};
 use h7_protocol::event::AgentEvent;
-use h7_protocol::methods::{ClientKind, Empty, SessionEventParams, SessionIdParams, method};
+use h7_protocol::methods::{
+    ClientKind, Empty, SessionEventParams, SessionIdParams, capability, method,
+};
 use tokio::signal::ctrl_c;
 
 use crate::render::render;
@@ -41,21 +43,38 @@ pub async fn connect(autostart: bool) -> anyhow::Result<Client> {
 /// When `follow` stops reading events.
 pub enum Stop {
     /// After the first turn that completes following a user message (the one
-    /// in the replay counts), or when the session exits.
+    /// in the replay counts), or when the session exits. The fallback for a
+    /// server without turns.
     TurnCompleted,
-    /// Skips everything before the user message with this text, then stops
-    /// after the first turn that completes following it, or when the session
-    /// exits. For `send`, whose subscription may see other clients' turns first.
-    TurnOf(String),
+    /// Skips every event before this turn's user message (other turns, queued
+    /// ahead of it), then stops when this turn completes or the session exits.
+    /// A turn whose message never reached the backend has no user message:
+    /// its `TurnCompleted` is shown and ends the stream.
+    Turn(u64),
     /// When the session exits.
     SessionExited,
     /// After the event with this seq (at once if it is 0): the end of a replay.
     UpTo(u64),
 }
 
+/// Follow turn `turn` if the server tracks turns and gave one; otherwise
+/// (a server without `"turns"`) stop at the next completed turn.
+pub fn stop_for(client: &Client, turn: Option<u64>) -> Stop {
+    let turns = client
+        .hello()
+        .capabilities
+        .iter()
+        .any(|c| c == capability::TURNS);
+    match turn {
+        Some(turn) if turns => Stop::Turn(turn),
+        _ => Stop::TurnCompleted,
+    }
+}
+
 /// What Ctrl+C does while following.
 pub enum OnCtrlC {
-    /// Ask the session to interrupt its turn; a second Ctrl+C gives up.
+    /// Ask the session to interrupt its turn; a second Ctrl+C gives up. While
+    /// a followed turn is still queued, the first Ctrl+C gives up at once.
     InterruptThenExit,
     /// Stop following.
     Exit,
@@ -106,6 +125,15 @@ pub async fn follow(
                 result.context("cannot listen for Ctrl+C")?;
                 signal = Box::pin(ctrl_c());
                 interrupts += 1;
+                // While our turn is still queued, the turn in flight is someone
+                // else's: stop following instead of interrupting it.
+                if let Stop::Turn(turn) = stop
+                    && !seen_user_message
+                {
+                    eprintln!("turn {turn} had not started; it stays queued on the server");
+                    followed.interrupted = true;
+                    return Ok(followed);
+                }
                 if interrupts == 1 && matches!(on_ctrl_c, OnCtrlC::InterruptThenExit) {
                     let params = SessionIdParams { session_id: session_id.to_string() };
                     let _: Empty = client.request(method::SESSION_INTERRUPT, params).await?;
@@ -127,13 +155,14 @@ pub async fn follow(
             continue;
         }
         let event = params.event;
-        if let Stop::TurnOf(sent) = &stop
+        if let Stop::Turn(ours) = stop
             && !seen_user_message
         {
             match &event {
-                AgentEvent::UserMessage { text } if text == sent => {}
+                AgentEvent::UserMessage { turn, .. } | AgentEvent::TurnCompleted { turn, .. }
+                    if *turn == Some(ours) => {}
                 AgentEvent::SessionExited { .. } => {}
-                // Not ours yet: someone else's turn, or the tail of one.
+                // Not ours yet: an earlier turn, or the tail of one.
                 _ => continue,
             }
         }
@@ -147,9 +176,8 @@ pub async fn follow(
         }
         let done = match (&stop, &event) {
             (_, AgentEvent::SessionExited { .. }) => true,
-            (Stop::TurnCompleted | Stop::TurnOf(_), AgentEvent::TurnCompleted { .. }) => {
-                seen_user_message
-            }
+            (Stop::TurnCompleted, AgentEvent::TurnCompleted { .. }) => seen_user_message,
+            (Stop::Turn(ours), AgentEvent::TurnCompleted { turn, .. }) => *turn == Some(*ours),
             (Stop::UpTo(last), _) => params.seq >= *last,
             _ => false,
         };
@@ -172,7 +200,9 @@ mod tests {
 
     use std::time::Duration;
 
-    use h7_protocol::methods::{SessionCreateResult, SessionListResult, SessionSubscribeResult};
+    use h7_protocol::methods::{
+        SessionCreateResult, SessionListResult, SessionSendResult, SessionSubscribeResult,
+    };
     use h7_protocol::test_support::TempHome;
     use h7_server::{ServerConfig, run};
     use serde_json::{Value, json};
@@ -202,17 +232,19 @@ mod tests {
         events
     }
 
-    /// A newer server may send event types this client does not know: they
-    /// are skipped, and following goes on to the events after them.
-    #[tokio::test]
-    async fn follow_skips_an_unknown_event_type() {
+    /// A scripted server: answers hello with `capabilities`, sends `events` as
+    /// `session.event` notifications for session `s1` (seq from 1), then stays
+    /// connected until the client goes.
+    fn scripted_server(
+        capabilities: Vec<&'static str>,
+        events: Vec<Value>,
+    ) -> tokio::task::JoinHandle<()> {
         use h7_protocol::codec::{MessageReader, write_message};
         use h7_protocol::rpc::{Message, Notification, Response};
         use h7_protocol::transport;
 
-        let _home = TempHome::new();
         let listener = transport::bind().unwrap();
-        let server = tokio::spawn(async move {
+        tokio::spawn(async move {
             let stream = listener.accept().await.unwrap();
             let (read, mut write) = tokio::io::split(stream);
             let mut reader = MessageReader::new(read);
@@ -221,9 +253,9 @@ mod tests {
             };
             let result = json!({
                 "protocol_version": h7_protocol::PROTOCOL_VERSION,
-                "server_version": "newer",
+                "server_version": "scripted",
                 "client_id": 1,
-                "capabilities": [],
+                "capabilities": capabilities,
             });
             write_message(
                 &mut write,
@@ -231,10 +263,6 @@ mod tests {
             )
             .await
             .unwrap();
-            let events = [
-                json!({"type": "plan_updated", "steps": ["a"]}),
-                json!({"type": "user_message", "text": "q"}),
-            ];
             for (seq, event) in (1..).zip(events) {
                 let params = json!({"session_id": "s1", "seq": seq, "event": event});
                 let n = Notification::new(method::SESSION_EVENT, params);
@@ -244,8 +272,21 @@ mod tests {
             }
             // Stay connected until the client is done.
             while let Ok(Some(_)) = reader.next().await {}
-        });
+        })
+    }
 
+    /// A newer server may send event types this client does not know: they
+    /// are skipped, and following goes on to the events after them.
+    #[tokio::test]
+    async fn follow_skips_an_unknown_event_type() {
+        let _home = TempHome::new();
+        let server = scripted_server(
+            vec![],
+            vec![
+                json!({"type": "plan_updated", "steps": ["a"]}),
+                json!({"type": "user_message", "text": "q"}),
+            ],
+        );
         let mut client = connect(false).await.unwrap();
         let followed = tokio::time::timeout(
             Duration::from_secs(5),
@@ -259,9 +300,65 @@ mod tests {
         server.abort();
     }
 
-    /// `h7 send` subscribes before it sends; another client's whole turn can
-    /// land in between. It must be skipped, and following must end at the
-    /// turn that answers our own message.
+    /// A turn whose message never reached the backend has no user message,
+    /// only its `TurnCompleted`; following it must still end there, and skip
+    /// the turn queued ahead of it.
+    #[tokio::test]
+    async fn follow_by_turn_ends_at_a_turn_without_a_user_message() {
+        let _home = TempHome::new();
+        let server = scripted_server(
+            vec![capability::TURNS],
+            vec![
+                json!({"type": "user_message", "text": "first", "turn": 1}),
+                json!({"type": "turn_completed", "is_error": false, "result": "ok", "turn": 1}),
+                json!({"type": "turn_completed", "is_error": true, "result": "dropped", "turn": 2}),
+            ],
+        );
+        let mut client = connect(false).await.unwrap();
+        assert!(matches!(stop_for(&client, Some(2)), Stop::Turn(2)));
+        let followed = tokio::time::timeout(
+            Duration::from_secs(5),
+            follow(&mut client, "s1", Stop::Turn(2), OnCtrlC::Exit),
+        )
+        .await
+        .expect("follow never saw its turn end")
+        .unwrap();
+        // Turn 1 succeeded, so the failure is turn 2's own.
+        assert!(followed.failed && !followed.interrupted);
+        drop(client);
+        server.abort();
+    }
+
+    /// Against a server without turns, following falls back to the next
+    /// completed turn, even when given a turn id.
+    #[tokio::test]
+    async fn without_turns_follow_falls_back_to_the_next_turn() {
+        let _home = TempHome::new();
+        let server = scripted_server(
+            vec![],
+            vec![
+                json!({"type": "user_message", "text": "q"}),
+                json!({"type": "turn_completed", "is_error": false, "result": null}),
+            ],
+        );
+        let mut client = connect(false).await.unwrap();
+        let stop = stop_for(&client, Some(7));
+        assert!(matches!(stop, Stop::TurnCompleted));
+        let followed = tokio::time::timeout(
+            Duration::from_secs(5),
+            follow(&mut client, "s1", stop, OnCtrlC::Exit),
+        )
+        .await
+        .expect("follow never stopped")
+        .unwrap();
+        assert!(!followed.failed && !followed.interrupted);
+        drop(client);
+        server.abort();
+    }
+
+    /// `h7 send` subscribes before it sends; another client's whole turn, with
+    /// the same text, can land in between. It must be skipped, and following
+    /// must end at the turn that answers our own message.
     #[tokio::test]
     async fn send_follows_its_own_turn_not_an_earlier_one() {
         let _home = TempHome::new();
@@ -295,7 +392,7 @@ mod tests {
         let _: Value = other
             .request(
                 method::SESSION_SEND,
-                json!({"session_id": id, "text": "other"}),
+                json!({"session_id": id, "text": "same"}),
             )
             .await
             .unwrap();
@@ -314,16 +411,17 @@ mod tests {
             .await
             .expect("the other turn never completed");
 
-        let _: Value = me
+        let sent: SessionSendResult = me
             .request(
                 method::SESSION_SEND,
-                json!({"session_id": id, "text": "mine"}),
+                json!({"session_id": id, "text": "same"}),
             )
             .await
             .unwrap();
+        assert_eq!(sent.turn, Some(2));
         let followed = tokio::time::timeout(
             Duration::from_secs(5),
-            follow(&mut me, &id, Stop::TurnOf("mine".into()), OnCtrlC::Exit),
+            follow(&mut me, &id, Stop::Turn(2), OnCtrlC::Exit),
         )
         .await
         .expect("follow never stopped")

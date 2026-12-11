@@ -10,7 +10,7 @@ use h7_protocol::methods::{
     method,
 };
 
-use super::{OnCtrlC, Stop, connect, follow};
+use super::{OnCtrlC, connect, follow};
 
 #[derive(Debug, Args)]
 pub struct RunArgs {
@@ -50,6 +50,7 @@ pub fn run(args: RunArgs) -> anyhow::Result<ExitCode> {
             .await?;
         let session_id = created.session_id;
         eprintln!("session {session_id}");
+        let stop = super::stop_for(&client, created.turn);
 
         let _: SessionSubscribeResult = client
             .request(
@@ -60,13 +61,7 @@ pub fn run(args: RunArgs) -> anyhow::Result<ExitCode> {
                 },
             )
             .await?;
-        let followed = follow(
-            &mut client,
-            &session_id,
-            Stop::TurnCompleted,
-            OnCtrlC::InterruptThenExit,
-        )
-        .await?;
+        let followed = follow(&mut client, &session_id, stop, OnCtrlC::InterruptThenExit).await?;
         Ok(followed.exit_code())
     })
 }

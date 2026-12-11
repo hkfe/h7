@@ -404,18 +404,14 @@ fn autostarted_server_does_not_hold_the_client_cwd() {
     assert!(status.status.success(), "{}", describe(&status));
 }
 
-/// `h7 send` to a session that is mid-turn is refused: following would
-/// otherwise print the running turn's answer as the reply.
-#[test]
-fn send_refuses_a_busy_session() {
+/// Starts `h7 run --backend fake slow` and returns it with its session id,
+/// read from the `session <id>` line it prints once the session exists. The
+/// fake's `slow` turn then runs for another 500 ms.
+fn start_slow_run(home: &Path) -> (ChildGuard, String) {
     use std::io::{BufRead, BufReader};
 
-    let home = tempfile::tempdir().unwrap();
-    let _guard = ServerGuard::new(home.path());
-
-    // The fake's `slow` turn runs for 500 ms after `session <id>` is printed.
     let mut run = ChildGuard(
-        h7(home.path())
+        h7(home)
             .args(["run", "--backend", "fake", "slow"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -430,24 +426,17 @@ fn send_refuses_a_busy_session() {
         .strip_prefix("session ")
         .unwrap_or_else(|| panic!("no session line: {line:?}"))
         .to_string();
+    (run, id)
+}
 
-    let send = h7(home.path())
-        .args(["send", &id, "again"])
-        .output()
-        .unwrap();
-    assert_eq!(send.status.code(), Some(1), "{}", describe(&send));
-    assert!(
-        stderr(&send).contains(&format!(
-            "session {id} is busy; wait for the current turn to finish"
-        )),
-        "{}",
-        describe(&send)
-    );
-    assert_eq!(stdout(&send), "", "{}", describe(&send));
+/// `h7 send` to a session that is mid-turn is queued by the server; it prints
+/// only its own turn, not the one running when it was sent.
+#[test]
+fn send_during_a_turn_prints_only_its_own_turn() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
 
-    // The slow turn is unaffected and the session takes messages again after it.
-    let status = run.0.wait().unwrap();
-    assert!(status.success(), "run exited with {status}");
+    let (mut run, id) = start_slow_run(home.path());
     let send = h7(home.path())
         .args(["send", &id, "again"])
         .output()
@@ -455,9 +444,81 @@ fn send_refuses_a_busy_session() {
     assert!(send.status.success(), "{}", describe(&send));
     assert_eq!(
         stdout(&send),
-        "> again\necho: again\n",
+        "> again
+echo: again
+",
         "{}",
         describe(&send)
+    );
+
+    // The slow turn is unaffected.
+    let status = run.0.wait().unwrap();
+    assert!(status.success(), "run exited with {status}");
+    let mut out = String::new();
+    run.0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert_eq!(
+        out,
+        "> slow
+echo: slow
+"
+    );
+}
+
+/// Two `h7 send` with the same text at the same moment: each follows its own
+/// turn. One stopping at the other's turn would exit while its own was still
+/// running, leaving the session busy after both have exited.
+#[test]
+fn concurrent_sends_with_identical_text_each_get_their_own_answer() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let (run, id) = run_fake(home.path(), "hello");
+    assert!(run.status.success(), "{}", describe(&run));
+    let senders: Vec<_> = (0..2)
+        .map(|_| {
+            ChildGuard(
+                h7(home.path())
+                    .args(["send", &id, "slow"])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            )
+        })
+        .collect();
+    for mut sender in senders {
+        let status = sender.0.wait().unwrap();
+        let mut out = String::new();
+        sender
+            .0
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut out)
+            .unwrap();
+        assert!(status.success(), "send exited with {status}: {out}");
+        assert_eq!(
+            out,
+            "> slow
+echo: slow
+"
+        );
+    }
+    let ls = h7(home.path()).arg("ls").output().unwrap();
+    assert!(ls.status.success(), "{}", describe(&ls));
+    let row = stdout(&ls)
+        .lines()
+        .find(|line| line.contains(&id))
+        .map(str::to_string)
+        .unwrap_or_else(|| panic!("session missing: {}", describe(&ls)));
+    assert!(
+        row.contains("idle"),
+        "a send exited before its turn ended: {row}"
     );
 }
 

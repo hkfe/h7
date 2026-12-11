@@ -13,6 +13,9 @@ pub enum AgentEvent {
     },
     UserMessage {
         text: String,
+        /// The turn this message starts; absent from servers without turns.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<u64>,
     },
     AssistantText {
         text: String,
@@ -45,6 +48,10 @@ pub enum AgentEvent {
     TurnCompleted {
         is_error: bool,
         result: Option<String>,
+        /// The turn this ends; absent for a turn the server did not start
+        /// (and from servers without turns).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<u64>,
     },
     BackendError {
         message: String,
@@ -86,7 +93,10 @@ mod tests {
                 model: Some("m".into()),
                 backend_session_id: None,
             },
-            AgentEvent::UserMessage { text: "q".into() },
+            AgentEvent::UserMessage {
+                text: "q".into(),
+                turn: None,
+            },
             AgentEvent::AssistantText {
                 text: "a".into(),
                 partial: true,
@@ -118,6 +128,7 @@ mod tests {
             AgentEvent::TurnCompleted {
                 is_error: false,
                 result: Some("done".into()),
+                turn: Some(2),
             },
             AgentEvent::BackendError {
                 message: "boom".into(),
@@ -158,13 +169,17 @@ mod tests {
                 json!({"type": "session_started", "backend": "claude", "model": null, "backend_session_id": "b"}),
             ),
             (
-                AgentEvent::UserMessage { text: "q".into() },
+                AgentEvent::UserMessage {
+                    text: "q".into(),
+                    turn: None,
+                },
                 json!({"type": "user_message", "text": "q"}),
             ),
             (
                 AgentEvent::TurnCompleted {
                     is_error: false,
                     result: None,
+                    turn: None,
                 },
                 json!({"type": "turn_completed", "is_error": false, "result": null}),
             ),
@@ -186,6 +201,77 @@ mod tests {
         }
         // A known type with a malformed body is still an error, not `Unknown`.
         assert!(serde_json::from_value::<AgentEvent>(json!({"type": "user_message"})).is_err());
+    }
+
+    /// Without a turn, the two events are byte-for-byte what Milestone 1 sent.
+    #[test]
+    fn turnless_events_keep_their_milestone_1_bytes() {
+        let user = AgentEvent::UserMessage {
+            text: "q".into(),
+            turn: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&user).unwrap(),
+            r#"{"type":"user_message","text":"q"}"#
+        );
+        let done = AgentEvent::TurnCompleted {
+            is_error: false,
+            result: Some("r".into()),
+            turn: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&done).unwrap(),
+            r#"{"type":"turn_completed","is_error":false,"result":"r"}"#
+        );
+    }
+
+    #[test]
+    fn events_with_a_turn_carry_it() {
+        let user = AgentEvent::UserMessage {
+            text: "q".into(),
+            turn: Some(3),
+        };
+        assert_eq!(
+            serde_json::to_string(&user).unwrap(),
+            r#"{"type":"user_message","text":"q","turn":3}"#
+        );
+        let done = AgentEvent::TurnCompleted {
+            is_error: true,
+            result: None,
+            turn: Some(3),
+        };
+        assert_eq!(
+            serde_json::to_string(&done).unwrap(),
+            r#"{"type":"turn_completed","is_error":true,"result":null,"turn":3}"#
+        );
+        for event in [user, done] {
+            let text = serde_json::to_string(&event).unwrap();
+            assert_eq!(serde_json::from_str::<AgentEvent>(&text).unwrap(), event);
+        }
+    }
+
+    #[test]
+    fn milestone_1_events_without_a_turn_still_parse() {
+        let user: AgentEvent =
+            serde_json::from_str(r#"{"type":"user_message","text":"q"}"#).unwrap();
+        assert_eq!(
+            user,
+            AgentEvent::UserMessage {
+                text: "q".into(),
+                turn: None
+            }
+        );
+        let done: AgentEvent =
+            serde_json::from_str(r#"{"type":"turn_completed","is_error":false,"result":null}"#)
+                .unwrap();
+        assert_eq!(
+            done,
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: None,
+                turn: None
+            }
+        );
     }
 
     #[test]

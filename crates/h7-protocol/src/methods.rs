@@ -21,6 +21,12 @@ pub mod method {
     pub const SESSION_STATE: &str = "session.state";
 }
 
+/// Optional features a server advertises in `HelloResult.capabilities`.
+pub mod capability {
+    /// Turn ids on `UserMessage`/`TurnCompleted` and a server-side send queue.
+    pub const TURNS: &str = "turns";
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientKind {
@@ -75,6 +81,9 @@ pub struct SessionCreateParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionCreateResult {
     pub session_id: String,
+    /// The turn of the prompt, if one was given and the server tracks turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85,6 +94,12 @@ pub struct SessionInfo {
     pub state: SessionState,
     pub created_at_ms: u64,
     pub last_seq: u64,
+    /// Messages waiting behind the turn in flight.
+    #[serde(default)]
+    pub queued: u32,
+    /// The model the backend reported in `SessionStarted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114,7 +129,15 @@ pub struct SessionIdParams {
     pub session_id: String,
 }
 
-/// Result of send, interrupt, close and shutdown.
+/// Result of `session.send`: the turn the message was given. A Milestone 1
+/// server answers `{}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionSendResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u64>,
+}
+
+/// Result of interrupt, close and shutdown (and of send on a Milestone 1 server).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Empty {}
 
@@ -161,5 +184,78 @@ mod tests {
     #[test]
     fn empty_is_an_object() {
         assert_eq!(serde_json::to_string(&Empty {}).unwrap(), "{}");
+    }
+
+    #[test]
+    fn capability_names() {
+        assert_eq!(capability::TURNS, "turns");
+    }
+
+    #[test]
+    fn send_result_carries_the_turn() {
+        let result = SessionSendResult { turn: Some(4) };
+        assert_eq!(serde_json::to_string(&result).unwrap(), r#"{"turn":4}"#);
+        // A Milestone 1 server answers `session.send` with `{}`.
+        let old: SessionSendResult = serde_json::from_str("{}").unwrap();
+        assert_eq!(old, SessionSendResult { turn: None });
+    }
+
+    #[test]
+    fn create_result_carries_the_turn() {
+        let result = SessionCreateResult {
+            session_id: "s".into(),
+            turn: Some(1),
+        };
+        assert_eq!(
+            serde_json::to_string(&result).unwrap(),
+            r#"{"session_id":"s","turn":1}"#
+        );
+        let none = SessionCreateResult {
+            session_id: "s".into(),
+            turn: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&none).unwrap(),
+            r#"{"session_id":"s"}"#
+        );
+        let old: SessionCreateResult = serde_json::from_str(r#"{"session_id":"s"}"#).unwrap();
+        assert_eq!(old, none);
+    }
+
+    #[test]
+    fn milestone_1_session_info_still_parses() {
+        let old = r#"{"id":"a","backend":"fake","cwd":"w","state":"idle","created_at_ms":5,"last_seq":7}"#;
+        let info: SessionInfo = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            info,
+            SessionInfo {
+                id: "a".into(),
+                backend: "fake".into(),
+                cwd: PathBuf::from("w"),
+                state: SessionState::Idle,
+                created_at_ms: 5,
+                last_seq: 7,
+                queued: 0,
+                model: None,
+            }
+        );
+    }
+
+    #[test]
+    fn session_info_carries_queue_and_model() {
+        let info = SessionInfo {
+            id: "a".into(),
+            backend: "fake".into(),
+            cwd: PathBuf::from("w"),
+            state: SessionState::Running,
+            created_at_ms: 5,
+            last_seq: 7,
+            queued: 2,
+            model: Some("m".into()),
+        };
+        let value = serde_json::to_value(&info).unwrap();
+        assert_eq!(value["queued"], 2);
+        assert_eq!(value["model"], "m");
+        assert_eq!(serde_json::from_value::<SessionInfo>(value).unwrap(), info);
     }
 }

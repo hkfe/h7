@@ -70,6 +70,7 @@ async fn script(mut commands: mpsc::Receiver<BackendCommand>, events: mpsc::Send
                         .send(AgentEvent::TurnCompleted {
                             is_error: true,
                             result: None,
+                            turn: None,
                         })
                         .await;
                     continue;
@@ -91,6 +92,7 @@ async fn script(mut commands: mpsc::Receiver<BackendCommand>, events: mpsc::Send
             AgentEvent::TurnCompleted {
                 is_error: false,
                 result: Some(reply),
+                turn: None,
             },
         ] {
             let _ = events.send(event).await;
@@ -189,7 +191,8 @@ mod tests {
                 },
                 AgentEvent::TurnCompleted {
                     is_error: false,
-                    result: Some("echo: hi".into())
+                    result: Some("echo: hi".into()),
+                    turn: None,
                 },
             ]
         );
@@ -208,7 +211,8 @@ mod tests {
             next(&mut h).await,
             Some(AgentEvent::TurnCompleted {
                 is_error: true,
-                result: None
+                result: None,
+                turn: None,
             })
         );
         // The session survives the interrupt.
@@ -225,7 +229,8 @@ mod tests {
             events[4],
             AgentEvent::TurnCompleted {
                 is_error: false,
-                result: Some("echo: slow".into())
+                result: Some("echo: slow".into()),
+                turn: None,
             }
         );
     }

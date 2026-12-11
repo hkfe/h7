@@ -206,6 +206,7 @@ fn result_events(value: &Value) -> Vec<AgentEvent> {
         AgentEvent::TurnCompleted {
             is_error: value["is_error"].as_bool().unwrap_or(true),
             result: string(&value["result"]),
+            turn: None,
         },
     ]
 }
@@ -321,7 +322,8 @@ mod tests {
             events.last(),
             Some(&AgentEvent::TurnCompleted {
                 is_error: false,
-                result: Some("pong".into())
+                result: Some("pong".into()),
+                turn: None,
             })
         );
         let usage = events
@@ -456,7 +458,8 @@ mod tests {
             events.last(),
             Some(&AgentEvent::TurnCompleted {
                 is_error: true,
-                result: None
+                result: None,
+                turn: None,
             })
         );
     }
