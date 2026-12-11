@@ -4,6 +4,7 @@
 pub mod claude;
 pub mod fake;
 pub mod process;
+mod tree;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

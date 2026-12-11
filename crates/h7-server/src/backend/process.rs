@@ -2,7 +2,8 @@
 //! It knows nothing about any particular CLI: a [`ProcessSpec`] says what to
 //! run and how to translate lines in both directions.
 //!
-//! The child runs with piped stdio and `kill_on_drop`. Four tasks:
+//! The child runs with piped stdio and `kill_on_drop`, at the root of a
+//! [`ProcessTree`]: every kill below reaches its descendants too. Four tasks:
 //!
 //! - the stdout reader translates each line with `parse` and forwards the
 //!   events;
@@ -49,6 +50,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::instrument::WithSubscriber;
 
+use super::tree::ProcessTree;
 use super::{BackendCommand, BackendHandle};
 
 const CHANNEL_CAPACITY: usize = 256;
@@ -87,15 +89,19 @@ pub struct ProcessSpec {
 pub fn spawn_json_lines(spec: ProcessSpec) -> anyhow::Result<BackendHandle> {
     // On Windows, std runs `.bat`/`.cmd` programs through `cmd.exe /c` with
     // arguments escaped for cmd, and refuses arguments it cannot escape.
-    let mut child = Command::new(&spec.program)
+    let mut command = Command::new(&spec.program);
+    command
         .args(&spec.args)
         .current_dir(&spec.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    ProcessTree::prepare(&mut command);
+    let mut child = command
         .spawn()
         .with_context(|| format!("start {} ({})", spec.backend, spec.program.display()))?;
+    let tree = ProcessTree::attach(&child, spec.backend);
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
@@ -132,6 +138,7 @@ pub fn spawn_json_lines(spec: ProcessSpec) -> anyhow::Result<BackendHandle> {
         backend: spec.backend,
         encode_user_message: spec.encode_user_message,
         encode_interrupt: spec.encode_interrupt,
+        tree,
         child,
         stdin: Some(stdin_tx),
         events: event_tx,
@@ -162,6 +169,9 @@ struct Driver {
     backend: &'static str,
     encode_user_message: fn(&str) -> String,
     encode_interrupt: Option<fn() -> String>,
+    /// Declared before `child` so it is dropped first: on Unix, dropping it
+    /// kills the process group while the child is not yet reaped.
+    tree: ProcessTree,
     child: Child,
     /// Lines for the stdin writer. `None` once stdin is being closed, or
     /// once the child was found not reading it.
@@ -224,6 +234,7 @@ impl Driver {
                     // Nobody reads the events any more: nothing to keep it for.
                     self.kill();
                     let _ = self.child.wait().await;
+                    self.tree.child_reaped();
                     stdout_task.abort();
                     stderr_task.abort();
                     writer_task.abort();
@@ -231,6 +242,7 @@ impl Driver {
                 }
             }
         };
+        self.tree.child_reaped();
         // Lines still queued for an exited child cannot be delivered.
         writer_task.abort();
         self.stdin = None;
@@ -299,7 +311,12 @@ impl Driver {
                 // have cleared `stdin` already, so only the child's state
                 // decides.
                 self.stdin = None;
-                if !matches!(self.child.try_wait(), Ok(None)) {
+                let running = self.child.try_wait();
+                if matches!(running, Ok(Some(_))) {
+                    // Reaped here; the loop reports the exit next.
+                    self.tree.child_reaped();
+                }
+                if !matches!(running, Ok(None)) {
                     tracing::warn!(
                         backend = self.backend,
                         "stdin is closed; dropping the {what}"
@@ -322,11 +339,13 @@ impl Driver {
         self.kill();
     }
 
+    /// Kills the child and its descendants. Only called before the child is
+    /// reaped.
     fn kill(&mut self) {
-        // Known limit: this kills only the direct child. A script shim's real
-        // process (e.g. the program a `.cmd` runs through `cmd.exe`) or the
-        // CLI's own subprocesses can outlive it. Planned fix: run the child
-        // in a Windows job object / a Unix process group and kill that.
+        self.tree.kill();
+        // The tree normally includes the child, but the child is killed
+        // directly as well: the tree may have failed to set up, or (on Unix)
+        // the child may have left its process group.
         if let Err(error) = self.child.start_kill() {
             // Already exited: `wait` will report it.
             tracing::debug!(backend = self.backend, %error, "kill failed");
@@ -1126,6 +1145,167 @@ mod tests {
             start.elapsed()
         );
         drop(commands);
+    }
+
+    /// A process started by the child, watched by pid. Killed on drop if it
+    /// is still alive, so a failing test does not leave it behind.
+    struct Grandchild {
+        pid: u32,
+        #[cfg(windows)]
+        handle: std::os::windows::io::OwnedHandle,
+    }
+
+    #[cfg(windows)]
+    impl Grandchild {
+        fn watch(pid: u32) -> Self {
+            use std::os::windows::io::FromRawHandle;
+            use windows_sys::Win32::System::Threading::{
+                OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+            };
+            // SAFETY: OpenProcess takes no pointers; it returns a new handle
+            // or null.
+            let raw = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+                    0,
+                    pid,
+                )
+            };
+            assert!(!raw.is_null(), "cannot open the grandchild {pid}");
+            // SAFETY: `raw` is a valid process handle owned by nothing else.
+            let handle = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) };
+            Self { pid, handle }
+        }
+
+        fn alive(&self) -> bool {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Foundation::STILL_ACTIVE;
+            use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+            let mut code = 0u32;
+            // SAFETY: the handle is open for the life of `self`, and `code`
+            // is a valid place for the exit code.
+            let ok = unsafe { GetExitCodeProcess(self.handle.as_raw_handle(), &mut code) };
+            assert_ne!(ok, 0, "cannot query the grandchild {}", self.pid);
+            code == STILL_ACTIVE as u32
+        }
+
+        fn kill(&self) {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::Threading::TerminateProcess;
+            // SAFETY: the handle is open for the life of `self` and grants
+            // PROCESS_TERMINATE.
+            unsafe { TerminateProcess(self.handle.as_raw_handle(), 1) };
+        }
+    }
+
+    #[cfg(unix)]
+    impl Grandchild {
+        fn watch(pid: u32) -> Self {
+            Self { pid }
+        }
+
+        fn alive(&self) -> bool {
+            let pid = libc::pid_t::try_from(self.pid).unwrap();
+            // SAFETY: signal 0 only checks that the process exists.
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return false;
+            }
+            // A zombie has exited; only its parent's reaping is missing.
+            #[cfg(target_os = "linux")]
+            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                let state = stat.rsplit(')').next().unwrap_or("").trim_start();
+                if state.starts_with('Z') {
+                    return false;
+                }
+            }
+            true
+        }
+
+        fn kill(&self) {
+            let pid = libc::pid_t::try_from(self.pid).unwrap();
+            // SAFETY: kill takes no pointers. Only called right after
+            // `alive` saw the process, so the pid is still ours.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+
+    impl Drop for Grandchild {
+        fn drop(&mut self) {
+            if self.alive() {
+                self.kill();
+            }
+        }
+    }
+
+    /// Spawns `echo_lines`, has it start a grandchild that sleeps for a
+    /// minute, and keeps the child running after its stdin closes.
+    async fn spawn_with_grandchild() -> (BackendHandle, Grandchild) {
+        spawn_with_grandchild_using(Some(|| "interrupt".to_string())).await
+    }
+
+    async fn spawn_with_grandchild_using(
+        encode_interrupt: Option<fn() -> String>,
+    ) -> (BackendHandle, Grandchild) {
+        let mut h = spawn_with(ProcessSpec {
+            encode_user_message: |text| text.to_string(),
+            encode_interrupt,
+            ..spec(echo_lines(), &[])
+        });
+        send(&h, message("spawn-child")).await;
+        assert_eq!(next(&mut h).await, Some(started()));
+        assert_eq!(next(&mut h).await, Some(text("spawn-child")));
+        let Some(AgentEvent::AssistantText { text: line, .. }) = next(&mut h).await else {
+            panic!("no pid line");
+        };
+        let pid: Value = serde_json::from_str(&line).unwrap();
+        let pid = u32::try_from(pid["child_pid"].as_u64().unwrap()).unwrap();
+        let grandchild = Grandchild::watch(pid);
+        assert!(grandchild.alive(), "the grandchild {pid} is not running");
+        (h, grandchild)
+    }
+
+    /// Fails unless the grandchild is gone within 5 s.
+    async fn assert_gone(grandchild: &Grandchild) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while grandchild.alive() {
+            assert!(
+                Instant::now() < deadline,
+                "the grandchild {} is still running",
+                grandchild.pid
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_the_handle_kills_the_grandchild() {
+        let (h, grandchild) = spawn_with_grandchild().await;
+        drop(h);
+        assert_gone(&grandchild).await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_kills_the_grandchild_after_the_grace_period() {
+        let (mut h, grandchild) = spawn_with_grandchild().await;
+        send(&h, BackendCommand::Shutdown).await;
+        let events = rest(&mut h).await;
+        assert!(
+            matches!(events.last(), Some(AgentEvent::SessionExited { code }) if *code != Some(0)),
+            "{events:?}"
+        );
+        assert_gone(&grandchild).await;
+    }
+
+    #[tokio::test]
+    async fn interrupt_without_an_encoding_kills_the_grandchild() {
+        let (mut h, grandchild) = spawn_with_grandchild_using(None).await;
+        send(&h, BackendCommand::Interrupt).await;
+        let events = rest(&mut h).await;
+        assert!(
+            matches!(events.as_slice(), [AgentEvent::SessionExited { code }] if *code != Some(0)),
+            "{events:?}"
+        );
+        assert_gone(&grandchild).await;
     }
 
     /// A script shim (`.cmd` on Windows, a shell script elsewhere) runs like a program.
