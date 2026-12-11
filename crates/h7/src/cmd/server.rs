@@ -36,7 +36,7 @@ pub fn run(command: ServerCommand) -> anyhow::Result<ExitCode> {
             ServerCommand::Status => status().await,
             ServerCommand::Stop => stop().await,
             ServerCommand::Restart => {
-                stop().await?;
+                let _stopped = stop().await?;
                 start().await
             }
         }
