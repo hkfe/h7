@@ -35,6 +35,13 @@ pub fn run(args: RunArgs) -> anyhow::Result<ExitCode> {
         };
         let cwd = std::path::absolute(&cwd)
             .with_context(|| format!("cannot resolve {}", cwd.display()))?;
+        // The protocol carries paths as JSON strings. Fail here, by name,
+        // rather than with a serialisation error from the request.
+        anyhow::ensure!(
+            cwd.to_str().is_some(),
+            "the working directory {} is not valid Unicode, which H7 cannot pass to the server",
+            cwd.display()
+        );
 
         let mut client = connect(true).await?;
         let created: SessionCreateResult = client

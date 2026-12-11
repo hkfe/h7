@@ -22,10 +22,10 @@ pub fn run() -> anyhow::Result<ExitCode> {
             .iter()
             .map(|s| {
                 [
-                    s.id.clone(),
-                    s.backend.clone(),
+                    printable(&s.id),
+                    printable(&s.backend),
                     state_name(s.state).to_string(),
-                    s.cwd.display().to_string(),
+                    printable(&s.cwd.display().to_string()),
                 ]
             })
             .collect();
@@ -43,12 +43,29 @@ fn state_name(state: SessionState) -> &'static str {
     }
 }
 
+/// `text` with its control characters written as escapes (`\n`, `\u{1b}`).
+/// These values come from the server and from directory names: printed as
+/// they are, a newline would break the table and an escape sequence would be
+/// carried out by the terminal.
+fn printable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Left-aligned columns separated by two spaces; the last column is not padded.
 fn table(header: [&str; 4], rows: &[[String; 4]]) -> String {
-    let mut widths = header.map(str::len);
+    // In characters, which is what the padding below counts.
+    let mut widths = header.map(|cell| cell.chars().count());
     for row in rows {
         for (width, cell) in widths.iter_mut().zip(row) {
-            *width = (*width).max(cell.len());
+            *width = (*width).max(cell.chars().count());
         }
     }
     let line = |cells: [&str; 4]| {
@@ -70,6 +87,40 @@ fn table(header: [&str; 4], rows: &[[String; 4]]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A newline would break a row in two and an escape sequence would be
+    /// obeyed by the terminal.
+    #[test]
+    fn control_characters_are_escaped() {
+        assert_eq!(
+            printable("/tmp/a\nb\x1b[31m\tc\u{7f}\u{9b}"),
+            "/tmp/a\\nb\\u{1b}[31m\\tc\\u{7f}\\u{9b}"
+        );
+        assert_eq!(
+            printable("C:\\caf\u{e9} \u{65e5}"),
+            "C:\\caf\u{e9} \u{65e5}"
+        );
+    }
+
+    #[test]
+    fn columns_align_by_characters_not_bytes() {
+        let rows = [
+            [
+                "\u{e9}\u{e9}".to_string(),
+                "b".into(),
+                "idle".into(),
+                "/x".into(),
+            ],
+            ["abc".to_string(), "b".into(), "idle".into(), "/y".into()],
+        ];
+        let text = table(["ID", "BACKEND", "STATE", "CWD"], &rows);
+        assert_eq!(
+            text,
+            "ID   BACKEND  STATE  CWD\n\
+             \u{e9}\u{e9}   b        idle   /x\n\
+             abc  b        idle   /y\n"
+        );
+    }
 
     #[test]
     fn table_aligns_columns() {

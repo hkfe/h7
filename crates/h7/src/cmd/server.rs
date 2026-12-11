@@ -114,23 +114,44 @@ async fn stop() -> anyhow::Result<ExitCode> {
     // Close our own connection so the server's drain does not wait on it.
     drop(client);
 
-    let deadline = tokio::time::Instant::now() + STOP_TIMEOUT;
-    while transport::connect().await.is_ok() {
+    wait_stopped(transport::connect, STOP_TIMEOUT).await?;
+    println!("server stopped");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Calls `probe` (a connect) until it fails the way it does when no server
+/// is listening. Only that counts as stopped. Any other failure (a
+/// permission error, a pipe that is busy while the server closes, ...) says
+/// nothing either way, so the probe is tried again; if the last try before
+/// the deadline still failed like that, its error is returned.
+async fn wait_stopped<T, F>(mut probe: impl FnMut() -> F, timeout: Duration) -> anyhow::Result<()>
+where
+    F: Future<Output = std::io::Result<T>>,
+{
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let unclear = match probe().await {
+            Ok(_) => None,
+            Err(error) if h7_client::means_not_running(&error) => return Ok(()),
+            Err(error) => Some(error),
+        };
         if tokio::time::Instant::now() >= deadline {
-            anyhow::bail!(
-                "the server did not stop within {} s",
-                STOP_TIMEOUT.as_secs()
-            );
+            return Err(match unclear {
+                None => anyhow::anyhow!("the server did not stop within {timeout:?}"),
+                Some(error) => {
+                    anyhow::Error::new(error).context("cannot tell whether the server has stopped")
+                }
+            });
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    println!("server stopped");
-    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use std::io::{Error, ErrorKind};
 
     use h7_protocol::PROTOCOL_VERSION;
     use h7_protocol::codec::{MessageReader, write_message};
@@ -139,6 +160,59 @@ mod tests {
     use h7_protocol::test_support::TempHome;
 
     use super::*;
+
+    fn failing(kind: ErrorKind) -> impl FnMut() -> std::future::Ready<std::io::Result<()>> {
+        move || std::future::ready(Err(Error::from(kind)))
+    }
+
+    const SHORT: Duration = Duration::from_millis(120);
+
+    #[tokio::test]
+    async fn a_missing_or_refusing_socket_means_stopped() {
+        wait_stopped(failing(ErrorKind::NotFound), SHORT)
+            .await
+            .unwrap();
+        wait_stopped(failing(ErrorKind::ConnectionRefused), SHORT)
+            .await
+            .unwrap();
+    }
+
+    /// An error that says nothing about whether a server is listening must
+    /// not be reported as "stopped".
+    #[tokio::test]
+    async fn another_probe_error_is_not_taken_for_stopped() {
+        let error = wait_stopped(failing(ErrorKind::PermissionDenied), SHORT)
+            .await
+            .expect_err("a permission error is not a stopped server");
+        let io = error
+            .downcast_ref::<Error>()
+            .expect("the probe error is not in the chain");
+        assert_eq!(io.kind(), ErrorKind::PermissionDenied);
+    }
+
+    /// Such an error can be passing (a busy pipe while the server closes).
+    #[tokio::test]
+    async fn a_passing_probe_error_does_not_fail_the_stop() {
+        let mut calls = 0;
+        let probe = move || {
+            calls += 1;
+            let kind = if calls == 1 {
+                ErrorKind::PermissionDenied
+            } else {
+                ErrorKind::NotFound
+            };
+            std::future::ready(Err::<(), _>(Error::from(kind)))
+        };
+        wait_stopped(probe, Duration::from_secs(5)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_server_that_keeps_accepting_is_a_timeout() {
+        let error = wait_stopped(|| std::future::ready(Ok(())), SHORT)
+            .await
+            .expect_err("the server never stopped");
+        assert!(error.to_string().contains("did not stop"), "{error}");
+    }
 
     /// A server that goes away before its reply to `server.shutdown` reaches
     /// us has still stopped: `stop` must report success.

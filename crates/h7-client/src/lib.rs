@@ -4,6 +4,7 @@
 pub mod autostart;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -189,17 +190,7 @@ async fn handshake(
     writer: &mut WriteHalf<Stream>,
     kind: ClientKind,
 ) -> Result<HelloResult, ClientError> {
-    let params = HelloParams {
-        protocol_version: PROTOCOL_VERSION,
-        client: ClientInfo {
-            name: "h7-client".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            kind,
-            pid: std::process::id(),
-            cwd: std::env::current_dir().unwrap_or_default(),
-        },
-        capabilities: vec![],
-    };
+    let params = hello_params(kind, std::env::current_dir().unwrap_or_default());
     let params = serde_json::to_value(params)
         .map_err(|e| ClientError::Protocol(format!("cannot serialise hello: {e}")))?;
     write_message(
@@ -220,6 +211,27 @@ async fn handshake(
             Some(_) => {} // nothing else is expected before the hello result
             None => return Err(ClientError::Closed),
         }
+    }
+}
+
+/// `cwd` is only informational (the server logs who connected), and JSON
+/// cannot carry a path that is not valid Unicode: such a path is sent with
+/// the offending parts replaced rather than failing the handshake.
+fn hello_params(kind: ClientKind, cwd: PathBuf) -> HelloParams {
+    let cwd = match cwd.to_str() {
+        Some(_) => cwd,
+        None => PathBuf::from(cwd.to_string_lossy().into_owned()),
+    };
+    HelloParams {
+        protocol_version: PROTOCOL_VERSION,
+        client: ClientInfo {
+            name: "h7-client".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            kind,
+            pid: std::process::id(),
+            cwd,
+        },
+        capabilities: vec![],
     }
 }
 
@@ -309,7 +321,7 @@ fn version_is_older(server: &str, client: &str) -> bool {
 /// reports a non-socket file at the socket path, `ENOTSOCK` on macOS, as
 /// `ConnectionRefused`). Anything else (permissions,
 /// resource limits, ...) is a real error and must not trigger auto-start.
-fn means_not_running(error: &std::io::Error) -> bool {
+pub fn means_not_running(error: &std::io::Error) -> bool {
     matches!(
         error.kind(),
         std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
@@ -354,6 +366,38 @@ mod tests {
         )));
         assert!(!means_not_running(&Error::from(ErrorKind::WouldBlock)));
         assert!(!means_not_running(&Error::other("boom")));
+    }
+
+    /// A path that is not valid Unicode, which JSON cannot carry as it is.
+    #[cfg(unix)]
+    fn non_unicode_path() -> PathBuf {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(b"/tmp/caf\xe9"))
+    }
+
+    #[cfg(windows)]
+    fn non_unicode_path() -> PathBuf {
+        use std::os::windows::ffi::OsStringExt;
+        // Ends in an unpaired surrogate.
+        let wide: Vec<u16> = "C:\\caf".encode_utf16().chain([0xd800]).collect();
+        PathBuf::from(std::ffi::OsString::from_wide(&wide))
+    }
+
+    /// The hello's `cwd` is informational: a working directory whose name is
+    /// not valid Unicode must not fail the handshake.
+    #[test]
+    fn hello_is_serialisable_from_a_non_unicode_cwd() {
+        let cwd = non_unicode_path();
+        assert!(cwd.to_str().is_none(), "the path is valid Unicode");
+        let params = hello_params(ClientKind::Other, cwd);
+        let value = serde_json::to_value(&params).expect("hello cannot be serialised");
+        let sent = value["client"]["cwd"].as_str().unwrap();
+        assert!(sent.contains("caf"), "{sent}");
+
+        // A path that is valid Unicode is sent as it is.
+        let plain = std::env::temp_dir();
+        let params = hello_params(ClientKind::Other, plain.clone());
+        assert_eq!(params.client.cwd, plain);
     }
 
     /// Accepts one connection, answers its `hello`, then reads every later
