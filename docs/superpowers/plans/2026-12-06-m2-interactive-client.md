@@ -139,9 +139,10 @@ pub struct App { /* sessions, active session id, per-session transcript + scroll
                     mode, status message, last activity instant, capabilities */ }
 pub enum Mode { Normal, Switcher { selected: usize }, Approval { approval_id: String }, Help, Screensaver }
 pub enum Action {
-    Key(crossterm::event::KeyEvent), Paste(String), Resize(u16, u16), Mouse, FocusGained, Tick(std::time::Instant),
+    Key(crossterm::event::KeyEvent), Paste(String), Resize(u16, u16), Mouse(crossterm::event::MouseEvent), FocusGained, Tick(std::time::Instant),
     Sessions(Vec<SessionInfo>), Event { session_id: String, seq: u64, event: AgentEvent },
-    State { session_id: String, state: SessionState }, RequestFailed(String), Disconnected,
+    State { session_id: String, state: SessionState }, Created { session_id: String },
+    RequestFailed { effect: Effect, message: String }, Disconnected,
 }
 pub enum Effect {
     Send { session_id: String, text: String }, Create { text: Option<String> }, Interrupt { session_id: String },
@@ -154,7 +155,9 @@ impl App {
 }
 ```
 
-`update` is the only way state changes. The runtime turns `Effect`s into client requests and feeds results back as `Action`s.
+`update` is the only way state changes. The runtime turns `Effect`s into client requests and feeds results back as `Action`s: a successful `Create` comes back as `Created` with the id from `SessionCreateResult` (the model switches to it; it never guesses a new session from the list), and a failed request comes back as `RequestFailed` carrying the effect that failed, so the model undoes only that (a failed `Approve` restores that one prompt; a failed `Create` clears the pending-create state). Every mouse event counts as activity; wheel up/down scrolls the transcript by 3 wrapped lines with the same follow and clamp rules as paging. The runtime ticks at least 4 times a second.
+
+The model owns layout arithmetic and the view takes every area from it: `transcript_width(columns)`, `transcript_height()`, and `input_layout(width) -> (rows, cursor_row, cursor_col)` which accounts for wrapping of long input lines (1–8 rows, then the input scrolls). The transcript has no side borders and no separator rows. The approval bar is one row; `v` opens the full pretty-printed input as an overlay above the bar, not inside it.
 
 ### Keys
 
