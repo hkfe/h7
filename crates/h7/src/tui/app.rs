@@ -774,6 +774,7 @@ impl App {
                 created_at_ms: 0,
                 last_seq: 0,
                 queued: 0,
+                pending_approvals: 0,
                 model: None,
             }));
             self.unlisted = Some(id.clone());
@@ -1721,6 +1722,7 @@ mod model_tests {
             created_at_ms,
             last_seq: 0,
             queued: 0,
+            pending_approvals: 0,
             model: None,
         }
     }
