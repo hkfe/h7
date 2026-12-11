@@ -1,0 +1,421 @@
+//! Local-socket transport: a named pipe on Windows, a Unix socket elsewhere.
+
+use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+#[cfg(unix)]
+use interprocess::local_socket::GenericFilePath;
+#[cfg(windows)]
+use interprocess::local_socket::GenericNamespaced;
+use interprocess::local_socket::tokio::prelude::*;
+use interprocess::local_socket::{ListenerOptions, Name};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+type RawStream = interprocess::local_socket::tokio::Stream;
+type RawListener = interprocess::local_socket::tokio::Listener;
+
+/// A connected local socket. Reads and writes go straight to the underlying
+/// `interprocess` stream; the wrapper exists for what happens on drop.
+///
+/// On Windows, `interprocess` marks a named-pipe stream "needs flush" on every
+/// write, and its `poll_flush` here is a no-op, so the mark is never cleared.
+/// Dropping a marked stream hands it to a process-wide "linger" queue whose
+/// thread calls `FlushFileBuffers` (which blocks until the peer has read
+/// everything or closed) before closing the handle, one stream at a time
+/// (extra threads start only past a 64-entry backlog). If the peer
+/// never reads, or its own close is queued behind on that same thread, the
+/// thread blocks for good and no pipe dropped later in the process is ever
+/// closed: peers stop seeing end of stream. `Drop` below opts out of that.
+#[derive(Debug)]
+pub struct Stream(RawStream);
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // Closing a named-pipe handle does not discard what has already been
+        // written into the pipe: the peer can still read it before it sees end
+        // of stream (mio, under tokio, also lets a write still in flight
+        // complete rather than cancelling it). So the linger only bought
+        // waiting for the peer to read, which we neither need nor can afford.
+        // `assume_flushed` clears the mark so the handle closes right here.
+        #[cfg(windows)]
+        {
+            let RawStream::NamedPipe(pipe) = &self.0;
+            pipe.inner().assume_flushed();
+        }
+    }
+}
+
+impl AsyncRead for Stream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Stream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+/// Listens for local-socket connections; see [`bind`].
+#[derive(Debug)]
+pub struct Listener(RawListener);
+
+impl Listener {
+    pub async fn accept(&self) -> io::Result<Stream> {
+        self.0.accept().await.map(Stream)
+    }
+}
+
+/// FNV-1a, 64 bit.
+#[cfg(any(windows, test))]
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Pipe name without the `\.\pipe\` prefix: `h7-<username>`, plus a hash of
+/// `H7_HOME` when it is set so every test home gets its own pipe.
+#[cfg(any(windows, test))]
+fn pipe_name(username: &str, h7_home: Option<&std::ffi::OsStr>) -> String {
+    let user: String = username
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    match h7_home {
+        None => format!("h7-{user}"),
+        Some(home) => format!(
+            "h7-{user}-{:016x}",
+            fnv1a(home.to_string_lossy().as_bytes())
+        ),
+    }
+}
+
+#[cfg(windows)]
+fn socket_name() -> io::Result<Name<'static>> {
+    let username = std::env::var("USERNAME").unwrap_or_else(|_| "user".to_string());
+    let name = pipe_name(&username, std::env::var_os("H7_HOME").as_deref());
+    name.to_ns_name::<GenericNamespaced>()
+}
+
+#[cfg(unix)]
+fn socket_path() -> std::path::PathBuf {
+    crate::paths::home_dir().join("h7.sock")
+}
+
+#[cfg(unix)]
+fn socket_name() -> io::Result<Name<'static>> {
+    socket_path().to_fs_name::<GenericFilePath>()
+}
+
+/// Creates the home directory if needed and starts listening.
+///
+/// Fails with `ErrorKind::AddrInUse` if a live server already owns the name.
+pub fn bind() -> io::Result<Listener> {
+    std::fs::create_dir_all(crate::paths::home_dir())?;
+    #[cfg(unix)]
+    restrict_home_permissions()?;
+    #[cfg(unix)]
+    remove_stale_socket()?;
+    let listener = ListenerOptions::new()
+        .name(socket_name()?)
+        .create_tokio()
+        .map_err(map_bind_error)?;
+    #[cfg(unix)]
+    restrict_socket_permissions()?;
+    Ok(Listener(listener))
+}
+
+/// Windows reports a second listener on a live pipe name as `ERROR_ACCESS_DENIED`
+/// (the first instance was created with `FILE_FLAG_FIRST_PIPE_INSTANCE`); report
+/// it as `AddrInUse` like Unix does.
+fn map_bind_error(err: io::Error) -> io::Error {
+    #[cfg(windows)]
+    if err.raw_os_error() == Some(5) {
+        return io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "an H7 server is already listening",
+        );
+    }
+    err
+}
+
+/// Home directory is owner-only so no other user can reach the socket inside it,
+/// whatever the umask was when the socket was created.
+#[cfg(unix)]
+fn restrict_home_permissions() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        crate::paths::home_dir(),
+        std::fs::Permissions::from_mode(0o700),
+    )
+}
+
+/// Clears the socket path for `bind`:
+/// - nothing there: nothing to remove;
+/// - something that is not a socket (say a regular file): removed without
+///   probing, because `connect` to it fails with an errno that varies by
+///   platform (`ECONNREFUSED` on Linux, `ENOTSOCK` on macOS/BSD). A
+///   directory is not removed: `remove_file` fails and the error is returned;
+/// - a socket: probed with a connect. Success means a live server owns it
+///   (`AddrInUse`) and it is never removed; `ConnectionRefused` means it is
+///   stale and is deleted; anything else (`EACCES`, `WouldBlock` on a full
+///   backlog, `EINTR`, ...) says nothing about staleness, so it is returned
+///   and nothing is deleted.
+///
+/// This check-delete-bind sequence is not race-free between two servers
+/// starting at once. The server itself takes no lock: only the client
+/// auto-start code serialises starts, by holding the `server.lock` file lock
+/// (see `paths::lock_file`) while it spawns a server and waits for it. Two
+/// servers started by hand at the same moment can still race here.
+#[cfg(unix)]
+fn remove_stale_socket() -> io::Result<()> {
+    remove_stale_socket_at(&socket_path())
+}
+
+#[cfg(unix)]
+fn remove_stale_socket_at(path: &std::path::Path) -> io::Result<()> {
+    use interprocess::local_socket::traits::Stream as _;
+    use std::os::unix::fs::FileTypeExt;
+
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if !metadata.file_type().is_socket() {
+        return remove_if_present(path);
+    }
+    let name = path.to_fs_name::<GenericFilePath>()?;
+    match interprocess::local_socket::Stream::connect(name).map_err(map_connect_error) {
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "an H7 server is already listening",
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => remove_if_present(path),
+        Err(e) => Err(e),
+    }
+}
+
+/// Deletes `path`; already gone counts as success.
+#[cfg(unix)]
+fn remove_if_present(path: &std::path::Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// `ENOTSOCK` from `connect` means the socket path holds something that is
+/// not a socket, so no server can be listening there: report it as
+/// `ConnectionRefused`, which is what Linux returns in that case and what
+/// callers treat as "not running". `std` has no `ErrorKind` for it and its
+/// value differs by platform (and by Linux architecture), so it comes from
+/// `libc`.
+#[cfg(unix)]
+fn map_connect_error(err: io::Error) -> io::Error {
+    if err.raw_os_error() == Some(libc::ENOTSOCK) {
+        return io::Error::new(io::ErrorKind::ConnectionRefused, err);
+    }
+    err
+}
+
+/// Owner-only access. Done with `chmod` after `bind` rather than
+/// `ListenerOptionsExt::mode`, which returns `Unsupported` on macOS.
+#[cfg(unix)]
+fn restrict_socket_permissions() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(socket_path(), std::fs::Permissions::from_mode(0o600))
+}
+
+pub async fn connect() -> io::Result<Stream> {
+    let result = RawStream::connect(socket_name()?).await;
+    #[cfg(unix)]
+    let result = result.map_err(map_connect_error);
+    result.map(Stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::{MessageReader, write_message};
+    use crate::rpc::{Message, Request};
+    use crate::test_support::TempHome;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn echo_round_trip() {
+        let _home = TempHome::new();
+        let listener = bind().unwrap();
+        let server = tokio::spawn(async move {
+            let stream = listener.accept().await.unwrap();
+            let (r, mut w) = tokio::io::split(stream);
+            let mut reader = MessageReader::new(r);
+            let msg = reader.next().await.unwrap().unwrap();
+            write_message(&mut w, &msg).await.unwrap();
+        });
+
+        let stream = connect().await.unwrap();
+        let (r, mut w) = tokio::io::split(stream);
+        let mut reader = MessageReader::new(r);
+        let sent = Message::Request(Request::new(1, "ping", json!({"a": 1})));
+        write_message(&mut w, &sent).await.unwrap();
+        assert_eq!(reader.next().await.unwrap(), Some(sent));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn second_bind_is_addr_in_use() {
+        let _home = TempHome::new();
+        let _first = bind().unwrap();
+        let err = bind().expect_err("second bind must fail");
+        assert_eq!(err.kind(), io::ErrorKind::AddrInUse, "{err:?}");
+    }
+
+    /// "Fast" means it fails instead of waiting for a server to appear (as a
+    /// named-pipe wait would). The bound is generous so a loaded CI machine
+    /// does not trip it; a hang would still blow through it.
+    #[tokio::test]
+    async fn connect_without_listener_fails_fast() {
+        let _home = TempHome::new();
+        let result = tokio::time::timeout(Duration::from_secs(5), connect())
+            .await
+            .expect("connect must not hang");
+        let err = result.expect_err("no listener, so connect must fail");
+        assert_ne!(err.kind(), io::ErrorKind::Unsupported, "{err:?}");
+    }
+
+    /// Regression: on Windows, dropping a pipe end whose peer still had unread
+    /// data used to block `interprocess`'s process-wide close thread, so no
+    /// pipe dropped later in the process ever closed its handle.
+    #[tokio::test]
+    async fn dropping_a_stream_with_unread_data_does_not_wedge_later_closes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const LIMIT: Duration = Duration::from_secs(2);
+        let _home = TempHome::new();
+        let listener = bind().unwrap();
+
+        let (a, server_a) =
+            tokio::time::timeout(LIMIT, async { tokio::join!(connect(), listener.accept()) })
+                .await
+                .expect("connect A timed out");
+        let (mut a, mut server_a) = (a.unwrap(), server_a.unwrap());
+        // Both ends write, so both have something to flush when dropped. The
+        // server side offers more than A's background read (64 KiB in mio) and
+        // the pipe buffer can absorb, so A really has unread data. One `write`,
+        // not `write_all`: a Unix socket takes only what fits in its buffer.
+        a.write_all(b"from a\n").await.unwrap();
+        let unread = vec![b'x'; 1 << 20];
+        let written = tokio::time::timeout(LIMIT, server_a.write(&unread))
+            .await
+            .expect("write to A timed out")
+            .unwrap();
+        assert!(written > 0);
+        let mut buf = [0u8; 7];
+        tokio::time::timeout(LIMIT, server_a.read_exact(&mut buf))
+            .await
+            .expect("read from A timed out")
+            .unwrap();
+        // The server side goes first while A, still open, has unread data.
+        drop(server_a);
+        drop(a);
+
+        let (b, server_b) =
+            tokio::time::timeout(LIMIT, async { tokio::join!(connect(), listener.accept()) })
+                .await
+                .expect("connect B timed out");
+        let (mut b, mut server_b) = (b.unwrap(), server_b.unwrap());
+        b.write_all(b"from b\n").await.unwrap();
+        tokio::time::timeout(LIMIT, server_b.read_exact(&mut buf))
+            .await
+            .expect("read from B timed out")
+            .unwrap();
+        drop(b);
+        let n = tokio::time::timeout(LIMIT, server_b.read(&mut buf))
+            .await
+            .expect("the server side of B never saw end of stream")
+            .unwrap();
+        assert_eq!(n, 0, "expected end of stream");
+    }
+
+    #[test]
+    fn pipe_name_is_stable_and_distinct_per_home() {
+        use std::ffi::OsStr;
+        assert_eq!(pipe_name("al ice", None), "h7-al_ice");
+        let a = pipe_name("u", Some(OsStr::new("/tmp/a")));
+        assert_eq!(a, pipe_name("u", Some(OsStr::new("/tmp/a"))));
+        assert_ne!(a, pipe_name("u", Some(OsStr::new("/tmp/b"))));
+        assert_eq!(a.len(), "h7-u-".len() + 16);
+        // Known FNV-1a vector: hash of "a".
+        assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stale_socket_file_is_replaced_and_mode_is_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = TempHome::new();
+        let path = home.path().join("h7.sock");
+        std::fs::write(&path, b"stale").unwrap();
+        let _listener = bind().unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let home_mode = std::fs::metadata(home.path()).unwrap().permissions().mode();
+        assert_eq!(home_mode & 0o777, 0o700);
+        connect().await.unwrap();
+    }
+
+    /// Covers the "not a socket" branch directly: the file goes without a
+    /// connect probe, whatever errno this kernel would have given.
+    #[cfg(unix)]
+    #[test]
+    fn a_regular_file_at_the_socket_path_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("h7.sock");
+        std::fs::write(&path, b"stale").unwrap();
+        remove_stale_socket_at(&path).unwrap();
+        assert!(!path.exists(), "the regular file was left in place");
+        // Nothing there is fine too.
+        remove_stale_socket_at(&path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_live_socket_is_never_removed() {
+        let home = TempHome::new();
+        let _listener = bind().unwrap();
+        let path = home.path().join("h7.sock");
+        let err = remove_stale_socket_at(&path).expect_err("a live socket must not be cleared");
+        assert_eq!(err.kind(), io::ErrorKind::AddrInUse, "{err:?}");
+        assert!(path.exists(), "the live socket was removed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enotsock_from_connect_means_refused() {
+        let err = map_connect_error(io::Error::from_raw_os_error(libc::ENOTSOCK));
+        assert_eq!(err.kind(), io::ErrorKind::ConnectionRefused, "{err:?}");
+        let other = map_connect_error(io::Error::from_raw_os_error(libc::EACCES));
+        assert_eq!(other.kind(), io::ErrorKind::PermissionDenied, "{other:?}");
+    }
+}
