@@ -397,6 +397,52 @@ fn autostarted_server_does_not_hold_the_client_cwd() {
     assert!(status.status.success(), "{}", describe(&status));
 }
 
+/// A relative `H7_HOME` names one directory for the client and the server it
+/// starts, although the server runs in another working directory.
+#[test]
+fn a_relative_home_is_the_same_for_the_autostarted_server() {
+    /// `h7` as a user would run it: from `cwd`, with `H7_HOME=home`.
+    fn h7_in(cwd: &Path) -> Command {
+        let mut command = h7(Path::new("home"));
+        command.current_dir(cwd);
+        command
+    }
+    struct Stop<'a>(&'a Path);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            let _ = h7_in(self.0).args(["server", "stop"]).output();
+        }
+    }
+
+    let cwd = tempfile::tempdir().unwrap();
+    let _stop = Stop(cwd.path());
+
+    let start = h7_in(cwd.path())
+        .args(["server", "start"])
+        .output()
+        .unwrap();
+    assert!(start.status.success(), "{}", describe(&start));
+    let status = h7_in(cwd.path())
+        .args(["server", "status"])
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{}", describe(&status));
+
+    let home = cwd.path().join("home");
+    assert!(
+        home.join("server.lock").exists(),
+        "no lock file in the home"
+    );
+    assert!(
+        home.join("logs").join("server.log").exists(),
+        "the server did not log into the client's home"
+    );
+    assert!(
+        !home.join("home").exists(),
+        "the server resolved the home against its own working directory"
+    );
+}
+
 /// Starts `h7 run --backend fake slow` and returns it with its session id,
 /// read from the `session <id>` line it prints once the session exists. The
 /// fake's `slow` turn then runs for another 500 ms.

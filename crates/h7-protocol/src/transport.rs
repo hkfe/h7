@@ -92,18 +92,30 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     })
 }
 
-/// Pipe name without the `\.\pipe\` prefix: `h7-<username>`, plus a hash of
-/// `H7_HOME` when it is set so every test home gets its own pipe.
+/// Pipe name without the `\.\pipe\` prefix: `h7-<username>-<hash>`, plus a
+/// hash of the home when `H7_HOME` is set so every home gets its own pipe.
+///
+/// `<username>` is only there to be readable: it has every character other
+/// than an ASCII letter or digit replaced, so two user names can look the
+/// same in it (`j.smith` and `j_smith`). `<hash>` is of the exact user name
+/// and keeps their pipes apart.
+///
+/// Client and server must derive the same name. Builds from before the user
+/// name hash was added used `h7-<username>` (and hashed `H7_HOME` as written,
+/// not made absolute), so a server started by such a build is not found by a
+/// newer client, and the other way round: stop the old server with the old
+/// build.
 #[cfg(any(windows, test))]
 fn pipe_name(username: &str, h7_home: Option<&std::ffi::OsStr>) -> String {
     let user: String = username
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
+    let user_hash = fnv1a(username.as_bytes());
     match h7_home {
-        None => format!("h7-{user}"),
+        None => format!("h7-{user}-{user_hash:016x}"),
         Some(home) => format!(
-            "h7-{user}-{:016x}",
+            "h7-{user}-{user_hash:016x}-{:016x}",
             fnv1a(home.to_string_lossy().as_bytes())
         ),
     }
@@ -112,7 +124,11 @@ fn pipe_name(username: &str, h7_home: Option<&std::ffi::OsStr>) -> String {
 #[cfg(windows)]
 fn socket_name() -> io::Result<Name<'static>> {
     let username = std::env::var("USERNAME").unwrap_or_else(|_| "user".to_string());
-    let name = pipe_name(&username, std::env::var_os("H7_HOME").as_deref());
+    // The absolute home, as in `paths::home_dir`: the auto-started server is
+    // handed it in that form, and a relative one means a different home in
+    // each working directory.
+    let home = crate::paths::explicit_home();
+    let name = pipe_name(&username, home.as_deref().map(std::path::Path::as_os_str));
     name.to_ns_name::<GenericNamespaced>()
 }
 
@@ -361,13 +377,28 @@ mod tests {
     #[test]
     fn pipe_name_is_stable_and_distinct_per_home() {
         use std::ffi::OsStr;
-        assert_eq!(pipe_name("al ice", None), "h7-al_ice");
+        assert_eq!(
+            pipe_name("al ice", None),
+            format!("h7-al_ice-{:016x}", fnv1a(b"al ice"))
+        );
         let a = pipe_name("u", Some(OsStr::new("/tmp/a")));
         assert_eq!(a, pipe_name("u", Some(OsStr::new("/tmp/a"))));
         assert_ne!(a, pipe_name("u", Some(OsStr::new("/tmp/b"))));
-        assert_eq!(a.len(), "h7-u-".len() + 16);
+        assert_eq!(a.len(), "h7-u-".len() + 16 + 1 + 16);
         // Known FNV-1a vector: hash of "a".
         assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
+    }
+
+    /// User names that differ only in characters the pipe name cannot carry
+    /// must not share a pipe.
+    #[test]
+    fn pipe_names_differ_for_users_that_sanitise_alike() {
+        use std::ffi::OsStr;
+        assert_ne!(pipe_name("j.smith", None), pipe_name("j_smith", None));
+        assert_ne!(pipe_name("j smith", None), pipe_name("j-smith", None));
+        let home = Some(OsStr::new("/tmp/a"));
+        assert_ne!(pipe_name("j.smith", home), pipe_name("j_smith", home));
+        assert_eq!(pipe_name("j.smith", None), pipe_name("j.smith", None));
     }
 
     #[cfg(unix)]

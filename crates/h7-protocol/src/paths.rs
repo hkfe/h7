@@ -4,14 +4,29 @@ use std::path::PathBuf;
 
 const HOME_ENV: &str = "H7_HOME";
 
-/// `$H7_HOME` if set, otherwise `<user home>/.h7`.
+/// `$H7_HOME` if set, otherwise `<user home>/.h7`. Always absolute: the
+/// auto-started server runs in another working directory than the client
+/// that starts it, and both must mean the same home.
 pub fn home_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os(HOME_ENV) {
-        return PathBuf::from(dir);
+    if let Some(dir) = explicit_home() {
+        return dir;
     }
     // `std::env::home_dir` only returns None when no home can be determined;
-    // fall back to a relative `.h7` rather than failing.
-    std::env::home_dir().unwrap_or_default().join(".h7")
+    // fall back to `.h7` in the working directory rather than failing.
+    absolute(std::env::home_dir().unwrap_or_default().join(".h7"))
+}
+
+/// `$H7_HOME` as an absolute path, or `None` if it is unset or empty (an
+/// empty value would otherwise put every file in the working directory).
+pub fn explicit_home() -> Option<PathBuf> {
+    let dir = std::env::var_os(HOME_ENV).filter(|dir| !dir.is_empty())?;
+    Some(absolute(PathBuf::from(dir)))
+}
+
+/// `dir` resolved against the working directory, without touching the file
+/// system. Left as given if the working directory cannot be read.
+fn absolute(dir: PathBuf) -> PathBuf {
+    std::path::absolute(&dir).unwrap_or(dir)
 }
 
 pub fn logs_dir() -> PathBuf {
@@ -46,5 +61,32 @@ mod tests {
         // SAFETY: the env lock is held.
         unsafe { std::env::remove_var("H7_HOME") };
         assert!(home_dir().ends_with(".h7"));
+    }
+
+    /// The auto-started server runs in another working directory, so a
+    /// relative home must not depend on where it is resolved.
+    #[test]
+    fn a_relative_h7_home_is_made_absolute() {
+        let _lock = env_lock();
+        // SAFETY: the env lock is held.
+        unsafe { std::env::set_var("H7_HOME", "rel-home") };
+        let (home, explicit) = (home_dir(), explicit_home());
+        // SAFETY: the env lock is held.
+        unsafe { std::env::remove_var("H7_HOME") };
+        assert!(home.is_absolute(), "{home:?}");
+        assert_eq!(home, std::env::current_dir().unwrap().join("rel-home"));
+        assert_eq!(explicit, Some(home));
+    }
+
+    #[test]
+    fn an_empty_h7_home_counts_as_unset() {
+        let _lock = env_lock();
+        // SAFETY: the env lock is held.
+        unsafe { std::env::set_var("H7_HOME", "") };
+        let (home, explicit) = (home_dir(), explicit_home());
+        // SAFETY: the env lock is held.
+        unsafe { std::env::remove_var("H7_HOME") };
+        assert!(home.ends_with(".h7"), "{home:?}");
+        assert_eq!(explicit, None);
     }
 }

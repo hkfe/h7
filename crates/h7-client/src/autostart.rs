@@ -132,6 +132,11 @@ fn spawn_server() -> Result<std::process::Child, ClientError> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // The server resolves a relative `H7_HOME` against its own working
+    // directory, which the line above just changed: hand it the absolute one.
+    if let Some(home) = paths::explicit_home() {
+        command.env("H7_HOME", home);
+    }
     detach(&mut command);
     #[cfg(windows)]
     let _inherit = windows_inherit::StdHandlesNotInherited::new();

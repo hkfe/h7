@@ -97,8 +97,9 @@ Everything lives in the H7 home: `$H7_HOME` if set, otherwise `~/.h7`.
 - `server.lock`: taken by clients while they start the server, so that
   concurrent commands start exactly one.
 - `h7.sock` (Unix): the server's socket. On Windows the server listens on the
-  named pipe `\\.\pipe\h7-<username>` instead (with a hash of the path appended
-  when `H7_HOME` is set, so every home gets its own pipe).
+  named pipe `\\.\pipe\h7-<username>-<hash of the user name>` instead (with
+  a hash of the home's path appended when `H7_HOME` is set, so every home gets
+  its own pipe).
 - `logs/server.log`: the server's log.
 - `sessions/<id>.jsonl`: one file per session, one `{"seq": N, "event": ...}`
   line per event.
