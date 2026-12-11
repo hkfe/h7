@@ -16,6 +16,15 @@ pub fn render(event: &AgentEvent, out: &mut impl Write, err: &mut impl Write) ->
         AgentEvent::ToolCall { name, .. } => writeln!(out, "[tool] {name}"),
         AgentEvent::ToolResult { is_error: true, .. } => writeln!(out, "[tool error]"),
         AgentEvent::BackendError { message } => writeln!(err, "[error] {message}"),
+        // The input as compact JSON, so a script can answer with `h7 approve`.
+        AgentEvent::ApprovalRequested { id, tool, input } => {
+            writeln!(out, "[approval {id}] {tool} {input}")
+        }
+        AgentEvent::ApprovalResolved { id, approved: true } => writeln!(out, "[approved {id}]"),
+        AgentEvent::ApprovalResolved {
+            id,
+            approved: false,
+        } => writeln!(out, "[denied {id}]"),
         // Why a turn failed, when the turn says: a message dropped before it
         // reached the backend, a session that exited mid-turn.
         AgentEvent::TurnCompleted {
@@ -31,8 +40,6 @@ pub fn render(event: &AgentEvent, out: &mut impl Write, err: &mut impl Write) ->
             is_error: false, ..
         }
         | AgentEvent::SessionStarted { .. }
-        | AgentEvent::ApprovalRequested { .. }
-        | AgentEvent::ApprovalResolved { .. }
         | AgentEvent::Usage { .. }
         | AgentEvent::TurnCompleted { .. }
         | AgentEvent::Raw { .. }
@@ -155,21 +162,40 @@ mod tests {
     }
 
     #[test]
+    fn approvals_print_their_id_tool_input_and_answer() {
+        let requested = AgentEvent::ApprovalRequested {
+            id: "a1".into(),
+            tool: "shell".into(),
+            input: json!({"command": "echo hi"}),
+        };
+        assert_eq!(
+            rendered(&requested),
+            (
+                "[approval a1] shell {\"command\":\"echo hi\"}\n".into(),
+                String::new()
+            )
+        );
+        let resolved = |approved| AgentEvent::ApprovalResolved {
+            id: "a1".into(),
+            approved,
+        };
+        assert_eq!(
+            rendered(&resolved(true)),
+            ("[approved a1]\n".into(), String::new())
+        );
+        assert_eq!(
+            rendered(&resolved(false)),
+            ("[denied a1]\n".into(), String::new())
+        );
+    }
+
+    #[test]
     fn everything_else_prints_nothing() {
         let silent = [
             AgentEvent::SessionStarted {
                 backend: "fake".into(),
                 model: None,
                 backend_session_id: None,
-            },
-            AgentEvent::ApprovalRequested {
-                id: "1".into(),
-                tool: "Bash".into(),
-                input: json!({}),
-            },
-            AgentEvent::ApprovalResolved {
-                id: "1".into(),
-                approved: true,
             },
             AgentEvent::Usage {
                 input_tokens: 1,

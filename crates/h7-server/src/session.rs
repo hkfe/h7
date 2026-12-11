@@ -23,6 +23,30 @@
 //! always runs in a task of its own, so dropping a `send` future cannot leave
 //! a turn current that nothing will ever finish.
 //!
+//! # Approvals
+//!
+//! Approval events pass through the bus like any other. What is pending is
+//! what was recorded: a recorded `ApprovalRequested` adds its id to the
+//! session's pending set, a recorded `ApprovalResolved` removes it, and a
+//! resolution of an id that is not pending (one a backend resolves after a
+//! client already did, say) is not recorded at all, so each request is
+//! resolved at most once in the log. `approve` reserves a slot in the command
+//! channel first, then, under the lock, checks that the approval is pending,
+//! records `ApprovalResolved` and sends `BackendCommand::Approval` on the
+//! slot: the check-and-remove is atomic, so the first answer wins and later
+//! ones get `ApprovalNotPending`. A backend's own `ApprovalResolved` clears
+//! the entry too, with nothing sent back.
+//!
+//! Pending approvals are cancelled (recorded as `ApprovalResolved { approved:
+//! false }`, oldest first, bypassing the bus, with nothing sent to the
+//! backend) in two cases. An accepted `interrupt`: the cancellations are
+//! recorded in the same critical section that hands the backend the
+//! interrupt, so they precede the backend's reply. An exit: on every exit
+//! path the order is `ApprovalResolved`s, then the outstanding turns'
+//! `TurnCompleted`s, then `SessionExited` (after a failure, the
+//! `BackendError` comes first). An answer still waiting for a channel slot
+//! when the session exits loses to the exit's cancellation.
+//!
 //! # Locking
 //!
 //! Each session has one `std::sync::Mutex<Log>`. It guards the session state,
@@ -140,6 +164,8 @@ pub enum SessionError {
     Exited(String),
     #[error("the server is shutting down")]
     ShuttingDown,
+    #[error("approval {0} is not pending: it is unknown or was already answered")]
+    ApprovalNotPending(String),
 }
 
 /// What the session list mutex guards.
@@ -342,8 +368,23 @@ impl SessionManager {
     /// message has not yet been handed to the backend (the dispatch is still
     /// in the bus or waiting for channel capacity) reaches a backend that has
     /// nothing to interrupt, so it has no effect and the turn then runs.
+    ///
+    /// Once the interrupt is accepted, every pending approval is cancelled
+    /// (see "Approvals" in the module docs).
     pub async fn interrupt(&self, id: &str) -> Result<(), SessionError> {
-        self.get(id)?.command(BackendCommand::Interrupt).await
+        self.get(id)?.interrupt().await
+    }
+
+    /// Answers pending approval `approval_id`: the first answer wins, later
+    /// ones (and answers to unknown ids) fail with
+    /// [`SessionError::ApprovalNotPending`]. See "Approvals" in the module docs.
+    pub async fn approve(
+        &self,
+        id: &str,
+        approval_id: String,
+        approved: bool,
+    ) -> Result<(), SessionError> {
+        self.get(id)?.approve(approval_id, approved).await
     }
 
     /// Asks the backend to shut down and waits for it to exit. Closing an
@@ -427,6 +468,8 @@ struct Log {
     queue: VecDeque<(u64, String)>,
     /// From the last recorded `SessionStarted`.
     model: Option<String>,
+    /// Ids of the recorded `ApprovalRequested`s not yet resolved, oldest first.
+    pending: Vec<String>,
 }
 
 impl Log {
@@ -434,9 +477,25 @@ impl Log {
         self.events.last().map_or(0, |(seq, _)| *seq)
     }
 
+    /// Records `event`, keeping the pending approvals in step with the log:
+    /// a recorded `ApprovalRequested` becomes pending, a recorded
+    /// `ApprovalResolved` resolves it. A resolution of an approval that is not
+    /// pending is not recorded, so each request is resolved at most once.
     fn append(&mut self, event: AgentEvent) {
-        if let AgentEvent::SessionStarted { model, .. } = &event {
-            self.model.clone_from(model);
+        match &event {
+            AgentEvent::SessionStarted { model, .. } => self.model.clone_from(model),
+            // A repeated request for an id already pending stays one entry.
+            AgentEvent::ApprovalRequested { id, .. } if !self.pending.contains(id) => {
+                self.pending.push(id.clone());
+            }
+            AgentEvent::ApprovalResolved { id, .. } => {
+                let Some(index) = self.pending.iter().position(|p| p == id) else {
+                    tracing::debug!(approval_id = %id, "resolution of an approval that is not pending; not recorded");
+                    return;
+                };
+                self.pending.remove(index);
+            }
+            _ => {}
         }
         let seq = self.last_seq() + 1;
         if let Some(disk) = &self.disk {
@@ -461,6 +520,26 @@ impl Log {
         let _ = self.live.send(SessionUpdate::State(state));
         if state == SessionState::Exited {
             self.disk = None;
+            // Already cancelled on every exit path; nothing can answer them now.
+            self.pending.clear();
+        }
+    }
+
+    /// True if approval `id` can still be answered.
+    fn is_pending(&self, id: &str) -> bool {
+        self.state != SessionState::Exited && self.pending.iter().any(|p| p == id)
+    }
+
+    /// Records every pending approval as denied, oldest first, bypassing the
+    /// bus. The backend is not told: the interrupt or exit that cancels them
+    /// is answer enough.
+    fn cancel_approvals(&mut self) {
+        while let Some(id) = self.pending.first().cloned() {
+            // `append` removes it from `pending`.
+            self.append(AgentEvent::ApprovalResolved {
+                id,
+                approved: false,
+            });
         }
     }
 
@@ -531,6 +610,7 @@ impl Session {
                 current: None,
                 queue: VecDeque::new(),
                 model: None,
+                pending: Vec::new(),
             }),
             state,
             disk_done,
@@ -555,6 +635,7 @@ impl Session {
             created_at_ms: self.created_at_ms,
             last_seq: log.last_seq(),
             queued: u32::try_from(log.queue.len()).unwrap_or(u32::MAX),
+            pending_approvals: u32::try_from(log.pending.len()).unwrap_or(u32::MAX),
             model: log.model.clone(),
         }
     }
@@ -610,6 +691,7 @@ impl Session {
             return Ingested::Exited;
         }
         if exits {
+            log.cancel_approvals();
             log.fail_all_turns(EXITED);
         }
         for event in events {
@@ -668,6 +750,7 @@ impl Session {
         let mut log = self.lock();
         if log.state != SessionState::Exited {
             log.append(AgentEvent::BackendError { message });
+            log.cancel_approvals();
             log.fail_all_turns(EXITED);
             log.append(AgentEvent::SessionExited { code: None });
             log.set_state(SessionState::Exited);
@@ -839,14 +922,67 @@ impl Session {
         }
     }
 
-    async fn command(&self, command: BackendCommand) -> Result<(), SessionError> {
-        if self.is_exited() {
-            return Err(SessionError::Exited(self.id.clone()));
+    /// Waits for a slot in the backend's command channel, without the lock;
+    /// `None` if the session exits first. An exited backend may never free a
+    /// slot, so the exit ends the wait.
+    async fn reserve(&self) -> Option<Result<mpsc::Permit<'_, BackendCommand>, SessionError>> {
+        let mut state = self.state.clone();
+        tokio::select! {
+            reserved = self.commands.reserve() => Some(reserved.map_err(|_| self.closed_error())),
+            _ = state.wait_for(|s| *s == SessionState::Exited) => None,
         }
-        self.commands
-            .send(command)
-            .await
-            .map_err(|_| self.closed_error())
+    }
+
+    /// Interrupts the turn in flight. Accepting the interrupt (sending it on a
+    /// reserved slot) and cancelling the pending approvals happen in one
+    /// critical section, so the backend's reply to the interrupt is recorded
+    /// after the cancellations.
+    async fn interrupt(&self) -> Result<(), SessionError> {
+        let exited = || SessionError::Exited(self.id.clone());
+        if self.is_exited() {
+            return Err(exited());
+        }
+        let permit = self.reserve().await.ok_or_else(exited)??;
+        let mut log = self.lock();
+        if log.state == SessionState::Exited {
+            return Err(exited());
+        }
+        log.cancel_approvals();
+        permit.send(BackendCommand::Interrupt);
+        Ok(())
+    }
+
+    /// Answers approval `approval_id` if it is pending. The slot for the
+    /// answer is reserved first, without the lock; then, under the lock, the
+    /// approval is checked, `ApprovalResolved` recorded (which removes it from
+    /// the pending set) and the answer sent on the slot. So exactly one answer
+    /// wins, every subscriber sees one resolution, and the backend gets the
+    /// answers in log order. An exit while waiting for the slot cancels the
+    /// approval itself, so this answer then loses.
+    async fn approve(&self, approval_id: String, approved: bool) -> Result<(), SessionError> {
+        // Fails fast on unknown or answered ids, without waiting for a slot.
+        if !self.lock().is_pending(&approval_id) {
+            return Err(SessionError::ApprovalNotPending(approval_id));
+        }
+        let Some(permit) = self.reserve().await else {
+            return Err(SessionError::ApprovalNotPending(approval_id));
+        };
+        let permit = permit?;
+        let mut log = self.lock();
+        if !log.is_pending(&approval_id) {
+            // Another answer won, or the approval was cancelled, meanwhile.
+            return Err(SessionError::ApprovalNotPending(approval_id));
+        }
+        log.append(AgentEvent::ApprovalResolved {
+            id: approval_id.clone(),
+            approved,
+        });
+        // Milestone 3: the answer will pass through the bus (to-backend direction) here.
+        permit.send(BackendCommand::Approval {
+            id: approval_id,
+            approved,
+        });
+        Ok(())
     }
 
     async fn close(&self) -> Result<(), SessionError> {
@@ -1389,6 +1525,7 @@ mod tests {
         assert_send(&sessions.create(params(None)));
         assert_send(&sessions.send("x", String::new()));
         assert_send(&sessions.interrupt("x"));
+        assert_send(&sessions.approve("x", String::new(), true));
         assert_send(&sessions.close("x"));
         assert_send(&sessions.close_all());
     }
@@ -1943,7 +2080,7 @@ mod tests {
                                 break;
                             }
                         }
-                        BackendCommand::Interrupt => {}
+                        BackendCommand::Interrupt | BackendCommand::Approval { .. } => {}
                         BackendCommand::Shutdown => break,
                     }
                 }
@@ -2557,5 +2694,482 @@ mod tests {
         let sessions = manager();
         create(&sessions, params(None)).await;
         assert_eq!(sessions.list()[0].model.as_deref(), Some("fake-1"));
+    }
+
+    // ---- Approvals ----
+
+    fn requested(id: &str) -> AgentEvent {
+        AgentEvent::ApprovalRequested {
+            id: id.into(),
+            tool: "shell".into(),
+            input: serde_json::json!({"command": "echo hi"}),
+        }
+    }
+
+    fn resolved(id: &str, approved: bool) -> AgentEvent {
+        AgentEvent::ApprovalResolved {
+            id: id.into(),
+            approved,
+        }
+    }
+
+    fn is_requested(event: &AgentEvent) -> bool {
+        matches!(event, AgentEvent::ApprovalRequested { .. })
+    }
+
+    fn resolutions(events: &[(u64, AgentEvent)]) -> Vec<AgentEvent> {
+        events
+            .iter()
+            .filter(|(_, e)| matches!(e, AgentEvent::ApprovalResolved { .. }))
+            .map(|(_, e)| e.clone())
+            .collect()
+    }
+
+    fn assert_not_pending(result: Result<(), SessionError>, id: &str) {
+        match result {
+            Err(SessionError::ApprovalNotPending(ref a)) if a == id => {}
+            other => panic!("expected approval {id} not pending, got {other:?}"),
+        }
+    }
+
+    async fn wait_pending(sessions: &SessionManager, n: u32) {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let pending = sessions.list()[0].pending_approvals;
+            if pending == n {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{pending} approvals pending, expected {n}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Asks for approval of each comma-separated id in a message, records
+    /// every command it gets, and ends the turn in error on `Interrupt`. It
+    /// never ends a turn otherwise. The test can emit events of its own.
+    #[derive(Default)]
+    struct Asker {
+        commands: Arc<Mutex<Vec<BackendCommand>>>,
+        events: Mutex<Option<mpsc::Sender<AgentEvent>>>,
+    }
+
+    impl Asker {
+        fn approvals(&self) -> Vec<BackendCommand> {
+            self.commands
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| matches!(c, BackendCommand::Approval { .. }))
+                .cloned()
+                .collect()
+        }
+
+        fn events(&self) -> mpsc::Sender<AgentEvent> {
+            self.events.lock().unwrap().clone().unwrap()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::backend::Backend for Asker {
+        fn name(&self) -> &'static str {
+            "asker"
+        }
+
+        async fn spawn(&self, _: SessionConfig) -> anyhow::Result<BackendHandle> {
+            let (commands, mut command_rx) = mpsc::channel::<BackendCommand>(64);
+            let (event_tx, events) = mpsc::channel(64);
+            *self.events.lock().unwrap() = Some(event_tx.clone());
+            let received = self.commands.clone();
+            tokio::spawn(async move {
+                while let Some(command) = command_rx.recv().await {
+                    received.lock().unwrap().push(command.clone());
+                    let replies = match command {
+                        BackendCommand::UserMessage(text) => {
+                            text.split(',').map(requested).collect()
+                        }
+                        BackendCommand::Interrupt => vec![AgentEvent::TurnCompleted {
+                            is_error: true,
+                            result: None,
+                            turn: None,
+                        }],
+                        BackendCommand::Approval { .. } => vec![],
+                        BackendCommand::Shutdown => break,
+                    };
+                    for reply in replies {
+                        let _ = event_tx.send(reply).await;
+                    }
+                }
+                let _ = event_tx
+                    .send(AgentEvent::SessionExited { code: Some(0) })
+                    .await;
+            });
+            Ok(BackendHandle { commands, events })
+        }
+    }
+
+    fn asker_manager(bus: EventBus) -> (SessionManager, Arc<Asker>) {
+        let backend = Arc::new(Asker::default());
+        let mut registry = BackendRegistry::new();
+        registry.register(backend.clone());
+        (SessionManager::new(registry, bus), backend)
+    }
+
+    fn asker_params() -> SessionCreateParams {
+        let mut p = params(None);
+        p.backend = "asker".into();
+        p
+    }
+
+    async fn wait_approvals_received(backend: &Asker, n: usize) {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while backend.approvals().len() < n {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the backend got {:?}",
+                backend.approvals()
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn approving_resolves_the_approval_and_the_backend_goes_on() {
+        for (approved, reply) in [(true, "approved"), (false, "denied")] {
+            let _home = TempHome::new();
+            let sessions = manager();
+            let id = create(&sessions, params(Some("approve"))).await;
+            events_until(&sessions, &id, is_requested).await;
+            assert_eq!(sessions.list()[0].pending_approvals, 1);
+
+            sessions.approve(&id, "a1".into(), approved).await.unwrap();
+            assert_eq!(sessions.list()[0].pending_approvals, 0);
+            let events = events_until(&sessions, &id, is_turn_end).await;
+            let asked = position(&events, |e| *e == requested("a1"));
+            let answer = position(&events, |e| *e == resolved("a1", approved));
+            let replied = position(&events, |e| *e == text(reply, false));
+            let end = position(&events, is_turn_end_of(1));
+            assert!(
+                asked < answer && answer < replied && replied < end,
+                "{events:?}"
+            );
+            assert_eq!(resolutions(&events).len(), 1, "{events:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn answers_reach_the_backend() {
+        let _home = TempHome::new();
+        let (sessions, backend) = asker_manager(EventBus::new());
+        let id = create(&sessions, asker_params()).await;
+        sessions.send(&id, "x,y".into()).await.unwrap();
+        wait_pending(&sessions, 2).await;
+        sessions.approve(&id, "x".into(), true).await.unwrap();
+        assert_eq!(sessions.list()[0].pending_approvals, 1);
+        sessions.approve(&id, "y".into(), false).await.unwrap();
+        assert_eq!(sessions.list()[0].pending_approvals, 0);
+
+        wait_approvals_received(&backend, 2).await;
+        assert_eq!(
+            backend.approvals(),
+            vec![
+                BackendCommand::Approval {
+                    id: "x".into(),
+                    approved: true
+                },
+                BackendCommand::Approval {
+                    id: "y".into(),
+                    approved: false
+                },
+            ]
+        );
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(
+            resolutions(&events),
+            vec![resolved("x", true), resolved("y", false)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_answer_is_not_pending() {
+        let _home = TempHome::new();
+        let (sessions, backend) = asker_manager(EventBus::new());
+        let id = create(&sessions, asker_params()).await;
+        sessions.send(&id, "x".into()).await.unwrap();
+        wait_pending(&sessions, 1).await;
+        sessions.approve(&id, "x".into(), true).await.unwrap();
+        assert_not_pending(sessions.approve(&id, "x".into(), false).await, "x");
+
+        wait_approvals_received(&backend, 1).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(backend.approvals().len(), 1);
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(resolutions(&events), vec![resolved("x", true)]);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_approval_is_not_pending() {
+        let _home = TempHome::new();
+        let (sessions, backend) = asker_manager(EventBus::new());
+        let id = create(&sessions, asker_params()).await;
+        assert_not_pending(sessions.approve(&id, "nope".into(), true).await, "nope");
+        sessions.send(&id, "x".into()).await.unwrap();
+        wait_pending(&sessions, 1).await;
+        assert_not_pending(sessions.approve(&id, "nope".into(), true).await, "nope");
+        assert_eq!(sessions.list()[0].pending_approvals, 1);
+        assert!(backend.approvals().is_empty());
+        let err = sessions
+            .approve("nope", "x".into(), true)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SessionError::NotFound(_)), "{err:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn of_concurrent_answers_exactly_one_wins() {
+        const ANSWERS: usize = 20;
+        let _home = TempHome::new();
+        let (sessions, backend) = asker_manager(EventBus::new());
+        let sessions = Arc::new(sessions);
+        let id = create(&sessions, asker_params()).await;
+        sessions.send(&id, "x".into()).await.unwrap();
+        wait_pending(&sessions, 1).await;
+
+        let mut answers = JoinSet::new();
+        for i in 0..ANSWERS {
+            let sessions = sessions.clone();
+            let id = id.clone();
+            let approved = i % 2 == 0;
+            answers.spawn(
+                async move { (approved, sessions.approve(&id, "x".into(), approved).await) },
+            );
+        }
+        let mut winners = Vec::new();
+        while let Some(answer) = answers.join_next().await {
+            let (approved, result) = answer.unwrap();
+            match result {
+                Ok(()) => winners.push(approved),
+                Err(error) => assert_not_pending(Err(error), "x"),
+            }
+        }
+        assert_eq!(winners.len(), 1, "{winners:?}");
+        let approved = winners[0];
+
+        wait_approvals_received(&backend, 1).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            backend.approvals(),
+            vec![BackendCommand::Approval {
+                id: "x".into(),
+                approved
+            }]
+        );
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(resolutions(&events), vec![resolved("x", approved)]);
+        assert_eq!(sessions.list()[0].pending_approvals, 0);
+    }
+
+    #[tokio::test]
+    async fn interrupt_cancels_pending_approvals() {
+        let _home = TempHome::new();
+        let (sessions, backend) = asker_manager(EventBus::new());
+        let id = create(&sessions, asker_params()).await;
+        sessions.send(&id, "x,y".into()).await.unwrap();
+        wait_pending(&sessions, 2).await;
+        sessions.interrupt(&id).await.unwrap();
+        assert_eq!(sessions.list()[0].pending_approvals, 0);
+
+        let events = turns(&sessions, &id, 1).await;
+        let tail: Vec<_> = events[events.len() - 3..]
+            .iter()
+            .map(|(_, e)| e.clone())
+            .collect();
+        assert_eq!(
+            tail,
+            vec![
+                resolved("x", false),
+                resolved("y", false),
+                AgentEvent::TurnCompleted {
+                    is_error: true,
+                    result: None,
+                    turn: Some(1),
+                },
+            ]
+        );
+        assert_not_pending(sessions.approve(&id, "x".into(), true).await, "x");
+        // Cancelling sends the backend no answer: the interrupt is enough.
+        assert!(backend.approvals().is_empty());
+    }
+
+    #[tokio::test]
+    async fn interrupt_cancels_the_fake_approval() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(Some("approve"))).await;
+        events_until(&sessions, &id, is_requested).await;
+        sessions.interrupt(&id).await.unwrap();
+        let events = events_until(&sessions, &id, is_turn_end).await;
+        let n = events.len();
+        assert_eq!(events[n - 2].1, resolved("a1", false), "{events:?}");
+        assert_not_pending(sessions.approve(&id, "a1".into(), true).await, "a1");
+        wait_idle(&sessions).await;
+    }
+
+    /// The order on exit: cancelled approvals, then the turns ended in error,
+    /// then `SessionExited`.
+    #[tokio::test]
+    async fn exit_cancels_pending_approvals_before_the_turns_and_session_exited() {
+        let _home = TempHome::new();
+        let (sessions, _backend) = asker_manager(EventBus::new());
+        let id = create(&sessions, asker_params()).await;
+        sessions.send(&id, "x,y".into()).await.unwrap();
+        // Queued behind turn 1, which waits for its approvals.
+        sessions.send(&id, "z".into()).await.unwrap();
+        wait_pending(&sessions, 2).await;
+        sessions.close(&id).await.unwrap();
+
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        let tail: Vec<_> = events[events.len() - 5..]
+            .iter()
+            .map(|(_, e)| e.clone())
+            .collect();
+        assert_eq!(
+            tail,
+            vec![
+                resolved("x", false),
+                resolved("y", false),
+                exited_turn(1),
+                exited_turn(2),
+                AgentEvent::SessionExited { code: Some(0) },
+            ]
+        );
+        assert_eq!(sessions.list()[0].pending_approvals, 0);
+        assert_not_pending(sessions.approve(&id, "x".into(), true).await, "x");
+    }
+
+    /// The same order when the session ends after a panic.
+    #[tokio::test]
+    async fn a_failed_session_cancels_pending_approvals_too() {
+        let _home = TempHome::new();
+        let (sessions, backend) = stuck_manager(EventBus::new());
+        let id = create(&sessions, stuck_params()).await;
+        sessions.send(&id, "first".into()).await.unwrap();
+        backend.events().send(requested("x")).await.unwrap();
+        wait_pending(&sessions, 1).await;
+        let session = sessions.get(&id).unwrap();
+        session.exit_after_failure("broken".into());
+
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        let tail: Vec<_> = events[events.len() - 4..]
+            .iter()
+            .map(|(_, e)| e.clone())
+            .collect();
+        assert_eq!(
+            tail,
+            vec![
+                AgentEvent::BackendError {
+                    message: "broken".into()
+                },
+                resolved("x", false),
+                exited_turn(1),
+                AgentEvent::SessionExited { code: None },
+            ]
+        );
+    }
+
+    /// Some backends resolve an approval themselves: that clears it, and no
+    /// answer is sent back. A resolution of an approval no longer pending
+    /// (here, one a client already answered) is not recorded a second time.
+    #[tokio::test]
+    async fn a_backend_resolution_clears_the_pending_approval() {
+        let _home = TempHome::new();
+        let (sessions, backend) = asker_manager(EventBus::new());
+        let id = create(&sessions, asker_params()).await;
+        sessions.send(&id, "x,y".into()).await.unwrap();
+        wait_pending(&sessions, 2).await;
+        backend.events().send(resolved("x", true)).await.unwrap();
+        wait_pending(&sessions, 1).await;
+        assert_not_pending(sessions.approve(&id, "x".into(), false).await, "x");
+
+        sessions.approve(&id, "y".into(), false).await.unwrap();
+        backend.events().send(resolved("y", true)).await.unwrap();
+        backend.events().send(text("marker", false)).await.unwrap();
+        let events = events_until(&sessions, &id, |e| *e == text("marker", false)).await;
+        assert_eq!(
+            resolutions(&events),
+            vec![resolved("x", true), resolved("y", false)]
+        );
+        wait_approvals_received(&backend, 1).await;
+        assert_eq!(
+            backend.approvals(),
+            vec![BackendCommand::Approval {
+                id: "y".into(),
+                approved: false
+            }]
+        );
+    }
+
+    /// Drops every `ApprovalRequested`.
+    struct DropRequests;
+    impl Interceptor for DropRequests {
+        fn intercept(&self, _: &str, event: AgentEvent) -> Vec<AgentEvent> {
+            if is_requested(&event) {
+                vec![]
+            } else {
+                vec![event]
+            }
+        }
+    }
+
+    /// What is pending is what was recorded: a request the bus dropped is not.
+    #[tokio::test]
+    async fn a_dropped_request_is_not_pending() {
+        let _home = TempHome::new();
+        let mut bus = EventBus::new();
+        bus.add(Arc::new(DropRequests));
+        let (sessions, backend) = asker_manager(bus);
+        let id = create(&sessions, asker_params()).await;
+        sessions.send(&id, "x".into()).await.unwrap();
+        backend.events().send(text("marker", false)).await.unwrap();
+        events_until(&sessions, &id, |e| *e == text("marker", false)).await;
+        assert_eq!(sessions.list()[0].pending_approvals, 0);
+        assert_not_pending(sessions.approve(&id, "x".into(), true).await, "x");
+    }
+
+    /// An answer waiting for room in the backend's command channel when the
+    /// session exits loses to the exit: the approval is resolved once, as
+    /// cancelled, and the answer is told it is no longer pending.
+    #[tokio::test]
+    async fn an_answer_overtaken_by_the_exit_is_not_recorded_twice() {
+        let _home = TempHome::new();
+        let (sessions, backend) = stuck_manager(EventBus::new());
+        let sessions = Arc::new(sessions);
+        let id = create(&sessions, stuck_params()).await;
+        // Fills the only slot.
+        sessions.send(&id, "first".into()).await.unwrap();
+        backend.events().send(requested("x")).await.unwrap();
+        wait_pending(&sessions, 1).await;
+        let answer = tokio::spawn({
+            let sessions = sessions.clone();
+            let id = id.clone();
+            async move { sessions.approve(&id, "x".into(), true).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!answer.is_finished(), "the channel should have been full");
+        backend
+            .events()
+            .send(AgentEvent::SessionExited { code: Some(0) })
+            .await
+            .unwrap();
+
+        let result = tokio::time::timeout(WAIT, answer)
+            .await
+            .expect("the answer waited on after the exit")
+            .unwrap();
+        assert_not_pending(result, "x");
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(resolutions(&events), vec![resolved("x", false)]);
     }
 }

@@ -3,9 +3,10 @@
 
 use h7_protocol::PROTOCOL_VERSION;
 use h7_protocol::methods::{
-    Empty, HelloParams, HelloResult, ServerStatusResult, SessionCreateParams, SessionCreateResult,
-    SessionEventParams, SessionIdParams, SessionListResult, SessionSendParams, SessionSendResult,
-    SessionStateParams, SessionSubscribeParams, SessionSubscribeResult, capability, method,
+    Empty, HelloParams, HelloResult, ServerStatusResult, SessionApproveParams, SessionCreateParams,
+    SessionCreateResult, SessionEventParams, SessionIdParams, SessionListResult, SessionSendParams,
+    SessionSendResult, SessionStateParams, SessionSubscribeParams, SessionSubscribeResult,
+    capability, method,
 };
 use h7_protocol::rpc::{Message, Notification, Request, Response, RpcError, code};
 use serde::Serialize;
@@ -115,6 +116,7 @@ pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Reque
         method::SESSION_UNSUBSCRIBE => session_unsubscribe(client, request.params).await,
         method::SESSION_SEND => session_send(state, request.params).await,
         method::SESSION_INTERRUPT => session_interrupt(state, request.params).await,
+        method::SESSION_APPROVE => session_approve(state, request.params).await,
         other => Err(RpcError::new(
             code::METHOD_NOT_FOUND,
             format!("unknown method: {other}"),
@@ -141,6 +143,7 @@ fn session_error(error: SessionError) -> RpcError {
         SessionError::UnknownBackend(_) => code::UNKNOWN_BACKEND,
         SessionError::Backend(_) | SessionError::Exited(_) => code::BACKEND_FAILED,
         SessionError::ShuttingDown => code::SHUTTING_DOWN,
+        SessionError::ApprovalNotPending(_) => code::APPROVAL_NOT_PENDING,
     };
     RpcError::new(code, error.to_string())
 }
@@ -175,6 +178,16 @@ async fn session_interrupt(state: &ServerState, params: Value) -> Result<Value, 
     state
         .sessions()
         .interrupt(&params.session_id)
+        .await
+        .map_err(session_error)?;
+    to_value(Empty {})
+}
+
+async fn session_approve(state: &ServerState, params: Value) -> Result<Value, RpcError> {
+    let params: SessionApproveParams = parse(params)?;
+    state
+        .sessions()
+        .approve(&params.session_id, params.approval_id, params.approved)
         .await
         .map_err(session_error)?;
     to_value(Empty {})
@@ -374,6 +387,7 @@ fn hello(client: &ClientHandle, params: Value) -> Result<Value, RpcError> {
         client_id: client.id,
         capabilities: vec![
             capability::TURNS.to_string(),
+            capability::APPROVALS.to_string(),
             capability::UNSUBSCRIBE.to_string(),
         ],
     })

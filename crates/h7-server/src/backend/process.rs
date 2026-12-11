@@ -208,6 +208,9 @@ impl Driver {
                         Some(encode) => self.write_line(encode(), "interrupt"),
                         None => self.kill(),
                     },
+                    Some(BackendCommand::Approval { id, approved }) => {
+                        tracing::debug!(backend = self.backend, approval_id = %id, approved, "approval answers are not passed to process backends yet; ignored");
+                    }
                     Some(BackendCommand::Shutdown) | None => {
                         if command.is_none() {
                             commands_open = false;

@@ -29,6 +29,7 @@ h7 attach [SESSION_ID] [--no-follow]
 h7 send <SESSION_ID> <TEXT>
 h7 ls
 h7 close <SESSION_ID>
+h7 approve <SESSION_ID> <APPROVAL_ID> [--deny]
 h7 server run|start|status|stop|restart
 h7 screensaver [--print] [--rows N] [--aspect R] [--hour H] [--no-color]
 ```
@@ -47,6 +48,9 @@ h7 screensaver [--print] [--rows N] [--aspect R] [--hour H] [--no-color]
   interrupting anything, and the message stays queued (or its turn runs).
 - `h7 ls` lists sessions: id, backend, state, working directory.
 - `h7 close` shuts a session's backend down.
+- `h7 approve` answers a pending approval (see below): it approves, or denies
+  with `--deny`. Exit 0 once the answer is recorded; 1 if the approval is not
+  pending (unknown, or already answered) or the session does not exist.
 - `h7 server run` runs the server in the foreground (this is what auto-start
   spawns); `start` starts it in the background if needed, `status` reports on
   it, `stop` shuts it down (closing every session), `restart` does both.
@@ -58,6 +62,19 @@ h7 screensaver [--print] [--rows N] [--aspect R] [--hour H] [--no-color]
   directory is the H7 home.
 - `h7 screensaver` runs the animated H7 logo full-screen; any key exits.
   `--print` prints a single frame.
+
+### Approvals
+
+A backend can ask permission before it acts. The request reaches every client
+attached to the session; `run`, `attach` and `send` print it as
+`[approval <id>] <tool> <input as JSON>`, for example
+`[approval a1] shell {"command":"echo hi"}`. Any client can answer it with
+`h7 approve <session> <id> [--deny]`. The first answer wins: the server
+records it as `[approved <id>]` or `[denied <id>]`, which every client sees
+exactly once, passes it to the backend, and refuses later answers. Interrupting
+the turn, or the session exiting, denies every approval still pending. `ls`
+does not show pending approvals yet; `session.list` reports how many each
+session has (`pending_approvals`).
 
 If the server stops while `run`, `attach` or `send` is following a session,
 the command exits with status 1 and reports `server connection closed`.
@@ -96,8 +113,9 @@ Linux and macOS.
 This is milestone 1, the core slice:
 
 - One real backend: Claude Code.
-- Tool approvals are not routed to clients; the backend's own permission mode
-  (`--permission-mode`) decides.
+- The Claude Code backend does not ask for approvals yet: its own permission
+  mode (`--permission-mode`) decides. Only the test backend `fake` asks (its
+  prompt `approve`).
 - No interactive UI yet: commands print plain text.
 - No plugins yet.
 - Every session keeps its backend process running until `h7 close <id>` or

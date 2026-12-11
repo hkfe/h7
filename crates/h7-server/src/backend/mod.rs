@@ -24,6 +24,11 @@ pub struct SessionConfig {
 pub enum BackendCommand {
     UserMessage(String),
     Interrupt,
+    /// A client's answer to the backend's `ApprovalRequested { id, .. }`.
+    Approval {
+        id: String,
+        approved: bool,
+    },
     Shutdown,
 }
 

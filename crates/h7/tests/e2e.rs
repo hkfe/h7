@@ -580,3 +580,82 @@ fn unknown_backend_message() {
     assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
     assert!(stderr(&output).contains("nope"), "{}", describe(&output));
 }
+
+/// `h7 run approve` waits on the fake's approval; `h7 approve` from another
+/// process answers it, and the run prints the answer and exits 0. Answering
+/// again, or answering in an unknown session, fails with exit code 1.
+#[test]
+fn approve_answers_a_pending_approval() {
+    use std::io::{BufRead, BufReader};
+
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let mut run = ChildGuard(
+        h7(home.path())
+            .args(["run", "--backend", "fake", "approve"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut run_stderr = BufReader::new(run.0.stderr.take().unwrap());
+    let mut line = String::new();
+    run_stderr.read_line(&mut line).unwrap();
+    let id = line
+        .trim()
+        .strip_prefix("session ")
+        .unwrap_or_else(|| panic!("no session line: {line:?}"))
+        .to_string();
+
+    // Poll until the approval is pending: until then `h7 approve` fails.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let approve = loop {
+        let approve = h7(home.path())
+            .args(["approve", &id, "a1"])
+            .output()
+            .unwrap();
+        if approve.status.success() || Instant::now() >= deadline {
+            break approve;
+        }
+        assert_eq!(approve.status.code(), Some(1), "{}", describe(&approve));
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(approve.status.success(), "{}", describe(&approve));
+
+    let status = run.0.wait().unwrap();
+    let mut out = String::new();
+    run.0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert!(status.success(), "run exited with {status}: {out}");
+    assert_eq!(
+        out,
+        "> approve\n[approval a1] shell {\"command\":\"echo hi\"}\n[approved a1]\napproved\n"
+    );
+
+    let again = h7(home.path())
+        .args(["approve", &id, "a1", "--deny"])
+        .output()
+        .unwrap();
+    assert_eq!(again.status.code(), Some(1), "{}", describe(&again));
+    assert!(
+        stderr(&again).contains("approval a1 is not pending"),
+        "{}",
+        describe(&again)
+    );
+
+    let unknown = h7(home.path())
+        .args(["approve", "nosuchid", "a1"])
+        .output()
+        .unwrap();
+    assert_eq!(unknown.status.code(), Some(1), "{}", describe(&unknown));
+    assert!(
+        stderr(&unknown).contains("session nosuchid not found"),
+        "{}",
+        describe(&unknown)
+    );
+}
