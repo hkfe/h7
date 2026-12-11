@@ -24,10 +24,11 @@ const DEFAULT_PRINT_ROWS: usize = 40;
 /// Cell height over width when the terminal will not say: Windows Terminal's
 /// default font is 8x15 pixels, most other terminals are close to 1:2.
 const DEFAULT_ASPECT: f64 = if cfg!(windows) { 1.875 } else { 2.0 };
-const FRAME_TIME: Duration = Duration::from_micros(16_667);
+/// Time between two frames of the animation: 60 a second.
+pub const FRAME_TIME: Duration = Duration::from_micros(16_667);
 const BLANK: Px = (b' ', [0; 3]);
 /// Length of the closing animation.
-const EXIT_TIME: Duration = Duration::from_millis(280);
+pub const EXIT_TIME: Duration = Duration::from_millis(280);
 /// Mouse reports are ignored for this long after start-up.
 const MOUSE_GRACE: Duration = Duration::from_millis(500);
 
@@ -136,10 +137,7 @@ fn screensaver(aspect: Option<f64>, hour: Option<f64>, color: bool) -> io::Resul
     terminal::enable_raw_mode()?;
     execute!(out, terminal::EnterAlternateScreen, cursor::Hide)?;
 
-    let aspect = aspect
-        .or_else(detect_aspect)
-        .or_else(|| query_aspect(&mut out))
-        .unwrap_or(DEFAULT_ASPECT);
+    let aspect = aspect.unwrap_or_else(|| cell_aspect(&mut out));
     // Mouse and focus reports count as activity that ends the screensaver.
     execute!(out, EnableMouseCapture, EnableFocusChange)?;
     let result = animate(&mut out, aspect, hour, color);
@@ -156,41 +154,108 @@ fn screensaver(aspect: Option<f64>, hour: Option<f64>, color: bool) -> io::Resul
     result
 }
 
+/// Height of a character cell over its width: what the terminal reports,
+/// else what it answers when asked (see `query_aspect`; needs raw mode and
+/// reads terminal events, so nothing else may be reading them), else the
+/// platform's usual.
+pub fn cell_aspect(out: &mut impl Write) -> f64 {
+    detect_aspect()
+        .or_else(|| query_aspect(out))
+        .unwrap_or(DEFAULT_ASPECT)
+}
+
+/// The animation, frame by frame, for whoever owns the screen: `h7
+/// screensaver` writes the frames itself, the TUI draws them while it is
+/// idle.
+pub struct Animation {
+    aspect: f64,
+    /// Terminal (columns, rows) the scene is laid out for.
+    size: (u16, u16),
+    scene: Scene,
+    frame: Vec<Px>,
+}
+
+impl Animation {
+    /// An animation for a terminal whose cells are `aspect` times as tall as
+    /// they are wide. It has no size until `resize`.
+    pub fn new(aspect: f64) -> Self {
+        Animation {
+            aspect,
+            size: (0, 0),
+            scene: Scene::new(0, 0, DEFAULT_ASPECT),
+            frame: Vec::new(),
+        }
+    }
+
+    /// Lays the scene out for a `columns` x `rows` terminal. Returns whether
+    /// that is a new size.
+    pub fn resize(&mut self, columns: u16, rows: u16) -> bool {
+        if self.size == (columns, rows) {
+            return false;
+        }
+        self.size = (columns, rows);
+        self.scene = Scene::new(usize::from(columns), usize::from(rows), self.aspect);
+        true
+    }
+
+    /// Cells in a row of `paint`'s frame.
+    pub fn width(&self) -> usize {
+        self.scene.width()
+    }
+
+    /// The frame `running` after the animation started, row by row, in the
+    /// colours of `hour` (every cell black without `color`). `exit` is the
+    /// progress (0..1) of the closing animation, once it has started.
+    pub fn paint(&mut self, running: Duration, hour: f64, exit: Option<f64>, color: bool) -> &[Px] {
+        let colors = logo::palette_at(hour);
+        self.scene
+            .paint(running.as_secs_f64(), &colors, exit, &mut self.frame);
+        if !color {
+            self.frame.iter_mut().for_each(|px| px.1 = [0; 3]);
+        }
+        &self.frame
+    }
+}
+
+/// How far the closing animation is, `since` it began: 1 or more when over.
+pub fn exit_progress(since: Duration) -> f64 {
+    since.as_secs_f64() / EXIT_TIME.as_secs_f64()
+}
+
 fn animate(out: &mut impl Write, aspect: f64, hour: Option<f64>, color: bool) -> io::Result<()> {
     let start = Instant::now();
     let mut next_frame = start;
-    let mut size = (0, 0);
-    let mut scene = Scene::new(0, 0, DEFAULT_ASPECT);
-    // What is on screen now, and what should be: only the difference is sent.
+    let mut animation = Animation::new(aspect);
+    // What is on screen now: only the difference to the next frame is sent.
     let mut shown: Vec<Px> = Vec::new();
-    let mut frame: Vec<Px> = Vec::new();
     let mut output = String::new();
     // When activity was seen and the closing animation began.
     let mut exiting: Option<Instant> = None;
 
     loop {
-        let exit = exiting.map(|at| at.elapsed().as_secs_f64() / EXIT_TIME.as_secs_f64());
+        let exit = exiting.map(|at: Instant| exit_progress(at.elapsed()));
         if exit.is_some_and(|p| p >= 1.0) {
             return Ok(());
         }
 
-        let now = terminal::size()?;
-        if now != size {
-            size = now;
-            scene = Scene::new(size.0 as usize, size.1 as usize, aspect);
+        let (columns, rows) = terminal::size()?;
+        if animation.resize(columns, rows) {
             queue!(out, Clear(ClearType::All))?;
             shown.clear();
-            shown.resize(size.0 as usize * size.1 as usize, BLANK);
+            shown.resize(usize::from(columns) * usize::from(rows), BLANK);
         }
 
-        let colors = logo::palette_at(hour.unwrap_or_else(local_hour));
-        scene.paint(start.elapsed().as_secs_f64(), &colors, exit, &mut frame);
-        if !color {
-            frame.iter_mut().for_each(|px| px.1 = [0; 3]);
-        }
+        let width = animation.width();
+        let frame = animation.paint(
+            start.elapsed(),
+            hour.unwrap_or_else(local_hour),
+            exit,
+            color,
+        );
         output.clear();
-        diff(&shown, &frame, scene.width(), color, &mut output);
-        std::mem::swap(&mut shown, &mut frame);
+        diff(&shown, frame, width, color, &mut output);
+        shown.clear();
+        shown.extend_from_slice(frame);
         if !output.is_empty() {
             queue!(out, terminal::BeginSynchronizedUpdate)?;
             out.write_all(output.as_bytes())?;
@@ -282,7 +347,7 @@ fn query_aspect(out: &mut impl Write) -> Option<f64> {
 }
 
 /// Local time of day in hours, 0..24.
-fn local_hour() -> f64 {
+pub fn local_hour() -> f64 {
     let now = chrono::Local::now();
     f64::from(now.hour()) + f64::from(now.minute()) / 60.0 + f64::from(now.second()) / 3600.0
 }
@@ -321,5 +386,29 @@ mod tests {
         for row in [0, mark.len() - 1] {
             assert!(mark[row].iter().any(|&(glyph, _)| glyph != b' '));
         }
+    }
+
+    #[test]
+    fn an_animation_is_laid_out_for_the_size_it_is_given() {
+        let mut animation = Animation::new(2.0);
+        assert!(animation.resize(80, 24));
+        assert!(!animation.resize(80, 24));
+        assert_eq!(animation.width(), 80);
+        let frame = animation.paint(Duration::from_secs(1), 12.0, None, true);
+        assert_eq!(frame.len(), 80 * 24);
+        assert!(frame.iter().any(|&(glyph, _)| glyph != b' '));
+        assert!(frame.iter().any(|&(_, rgb)| rgb != [0; 3]));
+
+        assert!(animation.resize(40, 12));
+        let frame = animation.paint(Duration::from_secs(1), 12.0, None, false);
+        assert_eq!(frame.len(), 40 * 12);
+        assert!(frame.iter().all(|&(_, rgb)| rgb == [0; 3]));
+    }
+
+    #[test]
+    fn the_closing_animation_takes_its_time() {
+        assert_eq!(exit_progress(Duration::ZERO), 0.0);
+        assert!(exit_progress(EXIT_TIME / 2) < 1.0);
+        assert!(exit_progress(EXIT_TIME) >= 1.0);
     }
 }

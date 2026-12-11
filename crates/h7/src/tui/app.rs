@@ -1049,17 +1049,22 @@ impl App {
         self.active_entry().is_none_or(|s| s.follow)
     }
 
-    /// The input's lines (at least one).
+    /// The input's lines (at least one). For the tests: the view draws
+    /// `input_rows`, which are wrapped.
+    #[cfg(test)]
     pub fn input_lines(&self) -> Vec<&str> {
         self.input.lines()
     }
 
-    /// The input's whole text.
+    /// The input's whole text. For the tests: the view draws `input_rows`.
+    #[cfg(test)]
     pub fn input_text(&self) -> &str {
         self.input.text()
     }
 
-    /// The input cursor: (line, column in display cells).
+    /// The input cursor: (line, column in display cells). For the tests: the
+    /// view takes the cursor of the wrapped input from `input_layout`.
+    #[cfg(test)]
     pub fn cursor(&self) -> (usize, usize) {
         self.input.cursor()
     }
@@ -1101,7 +1106,9 @@ impl App {
         self.status.as_ref().map(|s| s.text.as_str())
     }
 
-    /// Whether Ctrl+W is waiting for y/n.
+    /// Whether Ctrl+W is waiting for y/n. For the tests: on screen the
+    /// question is the status message.
+    #[cfg(test)]
     pub fn confirming_close(&self) -> bool {
         self.confirm_close.is_some()
     }
@@ -1116,7 +1123,9 @@ impl App {
         self.size
     }
 
-    /// Rows of the input box now, at the last known width (1–8).
+    /// Rows of the input box now, at the last known width (1–8). For the
+    /// tests: the view asks `input_layout` at the width it draws.
+    #[cfg(test)]
     pub fn input_height(&self) -> u16 {
         self.input_layout(input_width(self.size.0)).0
     }
@@ -1214,6 +1223,7 @@ impl Input {
     }
 
     /// The lines of the input; an empty input has one empty line.
+    #[cfg(test)]
     fn lines(&self) -> Vec<&str> {
         self.text.split('\n').collect()
     }

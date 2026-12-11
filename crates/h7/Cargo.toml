@@ -7,7 +7,8 @@ edition.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 clap.workspace = true
-crossterm.workspace = true
+crossterm = { workspace = true, features = ["event-stream"] }
+futures-core.workspace = true
 h7-client = { path = "../h7-client" }
 h7-protocol = { path = "../h7-protocol" }
 h7-server = { path = "../h7-server" }

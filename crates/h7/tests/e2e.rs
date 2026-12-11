@@ -705,3 +705,61 @@ fn approve_answers_a_pending_approval() {
         describe(&unknown)
     );
 }
+
+/// Bare `h7` opens the interactive UI, which needs a terminal: with its
+/// output piped it says so, points at `h7 run` and exits 2 without starting
+/// a server.
+#[test]
+fn bare_h7_without_a_terminal_points_at_run_and_exits_2() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    for flags in [
+        &[][..],
+        &["--idle-secs", "0", "--no-color", "--session", "abc"],
+    ] {
+        let output = h7(home.path()).args(flags).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{}", describe(&output));
+        assert!(stdout(&output).is_empty(), "{}", describe(&output));
+        let hint = stderr(&output);
+        assert_eq!(hint.lines().count(), 1, "{}", describe(&output));
+        assert!(hint.contains("h7 run"), "{}", describe(&output));
+        assert!(hint.contains("terminal"), "{}", describe(&output));
+    }
+
+    let status = h7(home.path()).args(["server", "status"]).output().unwrap();
+    assert_eq!(status.status.code(), Some(1), "{}", describe(&status));
+}
+
+#[test]
+fn help_lists_the_flags_of_the_interactive_ui() {
+    let home = tempfile::tempdir().unwrap();
+    let output = h7(home.path()).arg("--help").output().unwrap();
+    assert!(output.status.success(), "{}", describe(&output));
+    let help = stdout(&output);
+    for flag in ["--idle-secs <N>", "--no-color", "--session <ID>"] {
+        assert!(help.contains(flag), "no {flag} in:\n{help}");
+    }
+    assert!(help.contains("default: 300"), "{help}");
+    // The subcommands are still listed.
+    for command in ["screensaver", "run", "attach", "send", "ls", "approve"] {
+        assert!(help.contains(command), "no {command} in:\n{help}");
+    }
+}
+
+/// The UI's flags belong to bare `h7`: with a subcommand they are refused
+/// rather than silently ignored.
+#[test]
+fn the_ui_flags_are_refused_with_a_subcommand() {
+    let home = tempfile::tempdir().unwrap();
+    let output = h7(home.path())
+        .args(["--idle-secs", "5", "ls"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", describe(&output));
+    assert!(
+        stderr(&output).contains("--idle-secs"),
+        "{}",
+        describe(&output)
+    );
+}

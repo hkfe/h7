@@ -4,9 +4,10 @@ mod render;
 mod screensaver;
 mod tui;
 
+use std::io::IsTerminal;
 use std::process::ExitCode;
 
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 
 use cmd::approve::ApproveArgs;
 use cmd::attach::AttachArgs;
@@ -15,11 +16,18 @@ use cmd::run::RunArgs;
 use cmd::send::SendArgs;
 use cmd::server::ServerCommand;
 use screensaver::ScreensaverArgs;
+use tui::TuiArgs;
 
-/// H7: a coding-agent CLI.
+/// Exit status of bare `h7` when there is no terminal to open the UI on.
+const EXIT_NO_TERMINAL: u8 = 2;
+
+/// H7: a coding-agent CLI. Without a command it opens the interactive UI.
 #[derive(Debug, Parser)]
-#[command(version, about)]
+#[command(version, about, args_conflicts_with_subcommands = true)]
 struct Cli {
+    #[command(flatten)]
+    tui: TuiArgs,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -56,10 +64,13 @@ fn main() -> ExitCode {
         Some(Command::Close(args)) => cmd::close::run(args),
         Some(Command::Approve(args)) => cmd::approve::run(args),
         Some(Command::Server(command)) => cmd::server::run(command),
-        None => Cli::command()
-            .print_help()
-            .map(|()| ExitCode::SUCCESS)
-            .map_err(Into::into),
+        None if !std::io::stdout().is_terminal() => {
+            eprintln!(
+                "h7: the interactive UI needs a terminal; use `h7 run <PROMPT>` to run a prompt without one"
+            );
+            Ok(ExitCode::from(EXIT_NO_TERMINAL))
+        }
+        None => tui::run(cli.tui).map(|()| ExitCode::SUCCESS),
     };
 
     result.unwrap_or_else(|err| {
@@ -70,6 +81,8 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use clap::CommandFactory;
+
     use super::*;
 
     #[test]
