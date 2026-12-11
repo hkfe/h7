@@ -4,9 +4,13 @@
 pub mod autostart;
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::marker::PhantomData;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll};
 
 use h7_protocol::PROTOCOL_VERSION;
 use h7_protocol::codec::{CodecError, MessageReader, write_message};
@@ -33,6 +37,10 @@ pub enum ClientError {
     Protocol(String),
     #[error("connection closed")]
     Closed,
+    /// `Client::start_request` found the write queue full: the server is
+    /// not reading as fast as requests are started.
+    #[error("too many requests are waiting to be sent")]
+    Busy,
 }
 
 #[derive(Debug, Clone)]
@@ -52,9 +60,10 @@ const WRITE_QUEUE: usize = 64;
 const NOTIFICATION_QUEUE: usize = 256;
 
 pub struct Client {
-    /// Complete, newline-terminated lines for the writer task. A line is
-    /// either queued whole or not at all, and the writer task writes every
-    /// queued line whole, so cancelling a request never tears a line.
+    /// Complete, newline-terminated lines for the writer task, which writes
+    /// them in the order they were queued. A line is either queued whole or
+    /// not at all, and the writer task writes every queued line whole, so
+    /// cancelling a request never tears a line.
     lines: mpsc::Sender<Vec<u8>>,
     pending: Arc<Pending>,
     next_id: AtomicU64,
@@ -122,42 +131,91 @@ impl Client {
         version_is_older(&self.hello.server_version, env!("CARGO_PKG_VERSION"))
     }
 
+    /// Makes a request and waits for its response.
+    ///
+    /// The request is queued for writing when this future is first polled,
+    /// after waiting for room if the write queue is full; requests waiting
+    /// for room are served first come, first served. Use `start_request`
+    /// where the order of requests must not depend on how their futures are
+    /// polled. Cancelling (dropping) the future is safe at any point: the
+    /// request is sent whole or not at all, and a response to a request
+    /// nobody waits for is discarded.
     pub async fn request<P: Serialize, R: DeserializeOwned>(
         &self,
         method: &str,
         params: P,
     ) -> Result<R, ClientError> {
-        let params = serde_json::to_value(params)
-            .map_err(|e| ClientError::Protocol(format!("cannot serialise params: {e}")))?;
+        let params = to_params(params)?;
+        // `reserve` is cancel-safe: dropped while waiting for room, nothing
+        // is queued. It fails only once the writer task has stopped.
+        let room = self
+            .lines
+            .reserve()
+            .await
+            .map_err(|_| ClientError::Closed)?;
+        ResponseFuture::new(self.queue(room, method, params)).await
+    }
+
+    /// Queues a request for writing before returning, and returns the future
+    /// of its response. Requests started from one task reach the server in
+    /// the order of the calls, whenever, wherever and in whatever order the
+    /// returned futures are polled (or if they never are).
+    ///
+    /// It never waits: if the write queue is full (`WRITE_QUEUE` lines the
+    /// writer task has not taken yet, which means the server is not
+    /// reading), or requests made with `request` are already waiting for
+    /// room in it, nothing is queued and the future resolves to
+    /// `ClientError::Busy`. Like any other failure to start (params that
+    /// cannot be serialised, a closed connection), that is reported by the
+    /// future, not here.
+    ///
+    /// Dropping the future abandons the response, not the request: its line
+    /// is already queued and is written whole; the response is discarded.
+    pub fn start_request<P: Serialize, R: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: P,
+    ) -> ResponseFuture<R> {
+        let queued = to_params(params).and_then(|params| {
+            let room = self.lines.try_reserve().map_err(|e| match e {
+                mpsc::error::TrySendError::Full(()) => ClientError::Busy,
+                mpsc::error::TrySendError::Closed(()) => ClientError::Closed,
+            })?;
+            self.queue(room, method, params)
+        });
+        ResponseFuture::new(queued)
+    }
+
+    /// Puts a request's line in the place `room` holds in the write queue
+    /// and registers who waits for its response. Does not wait.
+    fn queue(
+        &self,
+        room: mpsc::Permit<'_, Vec<u8>>,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<Waiting, ClientError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut line = serde_json::to_vec(&Message::Request(Request::new(id, method, params)))
             .map_err(|e| ClientError::Protocol(format!("cannot serialise request: {e}")))?;
         line.push(b'\n');
-        let (tx, rx) = oneshot::channel();
+        let (tx, answer) = oneshot::channel();
+        // Registered before the line is queued, so that the response cannot
+        // arrive first.
         match lock(&self.pending).as_mut() {
             Some(map) => map.insert(id, tx),
             None => return Err(ClientError::Closed),
         };
-        // From here on, every way out (a write error, cancellation, the
-        // response) leaves the map without this entry.
-        let _entry = PendingEntry {
-            pending: &self.pending,
+        // From here on, every way out (cancellation, the response, a closed
+        // connection) leaves the map without this entry.
+        let entry = PendingEntry {
+            pending: self.pending.clone(),
             id,
         };
-
-        // `send` is cancel-safe: dropped while waiting for room, nothing is
-        // queued. It fails only once the writer task has stopped.
-        self.lines
-            .send(line)
-            .await
-            .map_err(|_| ClientError::Closed)?;
-
-        match rx.await {
-            Ok(Outcome::Ok(value)) => serde_json::from_value(value)
-                .map_err(|e| ClientError::Protocol(format!("unexpected result: {e}"))),
-            Ok(Outcome::Err(e)) => Err(ClientError::Rpc(e)),
-            Err(_) => Err(ClientError::Closed),
-        }
+        room.send(line);
+        Ok(Waiting {
+            answer,
+            _entry: entry,
+        })
     }
 
     /// Next server-to-client notification; `None` when the connection closes
@@ -182,6 +240,69 @@ impl Drop for Client {
         self.reader_task.abort();
         self.writer_task.abort();
         self.forward_task.abort();
+    }
+}
+
+fn to_params<P: Serialize>(params: P) -> Result<serde_json::Value, ClientError> {
+    serde_json::to_value(params)
+        .map_err(|e| ClientError::Protocol(format!("cannot serialise params: {e}")))
+}
+
+/// A queued request: where its response arrives, and its entry in the
+/// pending map for as long as somebody waits.
+struct Waiting {
+    answer: oneshot::Receiver<Outcome>,
+    _entry: PendingEntry,
+}
+
+/// The response to a request made with `Client::start_request`: resolves to
+/// the result, or to the error that kept the request from being queued.
+/// It borrows nothing from the client, so it can be awaited on another task.
+#[must_use = "the request is already queued; this future is its response"]
+pub struct ResponseFuture<R> {
+    /// `None` once the future has resolved.
+    state: Option<Result<Waiting, ClientError>>,
+    result: PhantomData<fn() -> R>,
+}
+
+impl<R> ResponseFuture<R> {
+    fn new(queued: Result<Waiting, ClientError>) -> Self {
+        ResponseFuture {
+            state: Some(queued),
+            result: PhantomData,
+        }
+    }
+}
+
+impl<R: DeserializeOwned> Future for ResponseFuture<R> {
+    type Output = Result<R, ClientError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        // Nothing in it is pinned in place: the receiver is `Unpin`.
+        let this = self.get_mut();
+        let outcome = match &mut this.state {
+            Some(Ok(waiting)) => match Pin::new(&mut waiting.answer).poll(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(outcome) => outcome,
+            },
+            Some(Err(_)) | None => {
+                return Poll::Ready(match this.state.take() {
+                    Some(Err(error)) => Err(error),
+                    // Polled again after it resolved: there is no second
+                    // response.
+                    _ => Err(ClientError::Closed),
+                });
+            }
+        };
+        // Resolved: the pending entry goes with the state.
+        this.state = None;
+        Poll::Ready(match outcome {
+            Ok(Outcome::Ok(value)) => serde_json::from_value(value)
+                .map_err(|e| ClientError::Protocol(format!("unexpected result: {e}"))),
+            Ok(Outcome::Err(e)) => Err(ClientError::Rpc(e)),
+            // The connection closed before the response.
+            Err(_) => Err(ClientError::Closed),
+        })
     }
 }
 
@@ -330,14 +451,14 @@ pub fn means_not_running(error: &std::io::Error) -> bool {
 
 /// Removes a request's entry from the pending map when dropped, so a request
 /// future that is cancelled (dropped before its response) leaves nothing behind.
-struct PendingEntry<'a> {
-    pending: &'a Pending,
+struct PendingEntry {
+    pending: Arc<Pending>,
     id: u64,
 }
 
-impl Drop for PendingEntry<'_> {
+impl Drop for PendingEntry {
     fn drop(&mut self) {
-        if let Some(map) = lock(self.pending).as_mut() {
+        if let Some(map) = lock(&self.pending).as_mut() {
             map.remove(&self.id);
         }
     }
@@ -508,6 +629,197 @@ mod tests {
             "unexpected requests {methods:?}"
         );
         assert_eq!(second.unwrap().unwrap(), "ok");
+    }
+
+    /// Answers the `hello`, collects `count` requests, hands their params
+    /// back in the order they arrived and answers each with its own params.
+    fn echo_server(
+        listener: transport::Listener,
+        count: usize,
+    ) -> JoinHandle<Vec<serde_json::Value>> {
+        tokio::spawn(async move {
+            let (mut reader, mut write) = accept_hello(listener, "test", &[]).await;
+            let mut requests = Vec::new();
+            while requests.len() < count {
+                let Ok(Some(Message::Request(req))) = reader.next().await else {
+                    panic!("expected a request");
+                };
+                requests.push(req);
+            }
+            let arrived = requests.iter().map(|req| req.params.clone()).collect();
+            for req in requests {
+                let response = Response::ok(req.id, req.params);
+                write_message(&mut write, &Message::Response(response))
+                    .await
+                    .unwrap();
+            }
+            arrived
+        })
+    }
+
+    /// Polls `future` once without a task to wake.
+    fn poll_once<F: Future + Unpin>(future: &mut F) -> std::task::Poll<F::Output> {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        std::pin::Pin::new(future).poll(&mut cx)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn started_requests_reach_the_server_in_call_order_however_they_are_polled() {
+        const COUNT: u64 = 40;
+        let _home = TempHome::new();
+        let listener = transport::bind().unwrap();
+        let server = echo_server(listener, COUNT as usize);
+        let client = connect().await;
+
+        // Started in order, none polled yet.
+        let mut started: Vec<(u64, ResponseFuture<u64>)> = (0..COUNT)
+            .map(|n| (n, client.start_request("echo", n)))
+            .collect();
+        // The second half is polled here, last first; the first half is
+        // awaited on tasks of its own, spawned last first.
+        let mut here = started.split_off(COUNT as usize / 2);
+        for (_, response) in here.iter_mut().rev() {
+            assert!(poll_once(response).is_pending());
+        }
+        let tasks: Vec<_> = started
+            .into_iter()
+            .rev()
+            .map(|(n, response)| tokio::spawn(async move { (n, response.await) }))
+            .collect();
+
+        let arrived = tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("the requests did not all arrive")
+            .unwrap();
+        let expected: Vec<serde_json::Value> = (0..COUNT).map(serde_json::Value::from).collect();
+        assert_eq!(arrived, expected);
+
+        // And each gets its own answer.
+        for (n, response) in here.into_iter().rev() {
+            let answer = tokio::time::timeout(Duration::from_secs(10), response)
+                .await
+                .unwrap();
+            assert_eq!(answer.unwrap(), n);
+        }
+        for task in tasks {
+            let (n, answer) = tokio::time::timeout(Duration::from_secs(10), task)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(answer.unwrap(), n);
+        }
+    }
+
+    #[tokio::test]
+    async fn requests_made_with_request_and_start_request_keep_their_order() {
+        let _home = TempHome::new();
+        let listener = transport::bind().unwrap();
+        let server = echo_server(listener, 3);
+        let client = connect().await;
+
+        let first = client.start_request::<_, u64>("echo", 0u64);
+        let second: u64 = tokio::time::timeout(Duration::from_secs(10), async {
+            // Queued behind `first`, which nothing has polled.
+            let second = client.request("echo", 1u64);
+            let third = client.start_request::<_, u64>("echo", 2u64);
+            let (second, third) = tokio::join!(second, third);
+            assert_eq!(third.unwrap(), 2);
+            second.unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(second, 1);
+        // `request` queues when it is first polled: after `third` here.
+        let arrived = server.await.unwrap();
+        assert_eq!(arrived, [0, 2, 1].map(serde_json::Value::from));
+        assert_eq!(first.await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_started_request_that_is_dropped_is_still_sent_whole_and_its_answer_discarded() {
+        let _home = TempHome::new();
+        let listener = transport::bind().unwrap();
+        let server = echo_server(listener, 2);
+        let client = connect().await;
+
+        let big = "x".repeat(1024 * 1024);
+        drop(client.start_request::<_, serde_json::Value>("echo", big.clone()));
+        let left = lock(&client.pending).as_ref().map(HashMap::len);
+        assert_eq!(left, Some(0), "the dropped request is still pending");
+
+        let second = tokio::time::timeout(
+            Duration::from_secs(10),
+            client.request::<_, String>("echo", "second"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.unwrap(), "second");
+        let arrived = server.await.unwrap();
+        assert_eq!(
+            arrived,
+            [serde_json::json!(big), serde_json::json!("second")]
+        );
+    }
+
+    #[tokio::test]
+    async fn with_the_write_queue_full_start_request_fails_and_request_waits() {
+        let _home = TempHome::new();
+        let listener = transport::bind().unwrap();
+        // Reads nothing until told to, then answers every request.
+        let (read_on, told) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (mut reader, mut write) = accept_hello(listener, "test", &[]).await;
+            told.await.unwrap();
+            while let Ok(Some(Message::Request(req))) = reader.next().await {
+                let response = Response::ok(req.id, serde_json::json!(req.method));
+                if write_message(&mut write, &Message::Response(response))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        let client = connect().await;
+
+        // Lines large enough to fill the transport's buffers: it takes a
+        // few at most, the writer task holds one, the queue fills behind it.
+        let big = serde_json::json!("x".repeat(1024 * 1024));
+        let mut queued = Vec::new();
+        let refused = loop {
+            assert!(queued.len() <= WRITE_QUEUE * 2, "the queue never filled");
+            let mut response = client.start_request::<_, String>("big", &big);
+            match poll_once(&mut response) {
+                std::task::Poll::Pending => queued.push(response),
+                std::task::Poll::Ready(refused) => break refused,
+            }
+            // Lets the writer task take what it can.
+            tokio::task::yield_now().await;
+        };
+        assert!(matches!(refused, Err(ClientError::Busy)), "{refused:?}");
+        assert!(queued.len() >= WRITE_QUEUE, "{} queued", queued.len());
+        // The refused request left nothing behind.
+        let left = lock(&client.pending).as_ref().map(HashMap::len);
+        assert_eq!(left, Some(queued.len()));
+
+        // `request` waits for room instead.
+        let mut waiting = Box::pin(client.request::<_, String>("patient", ()));
+        let early = tokio::time::timeout(Duration::from_millis(50), &mut waiting).await;
+        assert!(early.is_err(), "the request did not wait: {early:?}");
+
+        read_on.send(()).unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(30), waiting)
+            .await
+            .expect("the waiting request was never answered");
+        assert_eq!(answer.unwrap(), "patient");
+        for response in queued {
+            let answer = tokio::time::timeout(Duration::from_secs(30), response)
+                .await
+                .unwrap();
+            assert_eq!(answer.unwrap(), "big");
+        }
+        drop(client);
+        server.abort();
     }
 
     #[tokio::test]
