@@ -17,7 +17,8 @@ use crossterm::{
 
 use chrono::Timelike;
 use clap::Args;
-use logo::{Px, Scene};
+use logo::Scene;
+pub use logo::{Palette, Px};
 
 const DEFAULT_PRINT_ROWS: usize = 40;
 /// Cell height over width when the terminal will not say: Windows Terminal's
@@ -284,4 +285,41 @@ fn query_aspect(out: &mut impl Write) -> Option<f64> {
 fn local_hour() -> f64 {
     let now = chrono::Local::now();
     f64::from(now.hour()) + f64::from(now.minute()) / 60.0 + f64::from(now.second()) / 3600.0
+}
+
+/// The most rows `mark` returns.
+pub const MARK_ROWS: usize = 9;
+
+/// A small still of the logo for the TUI's empty state: at most `MARK_ROWS`
+/// rows of equal width, each cell a glyph and its colour in `palette`.
+pub fn mark(palette: &Palette) -> Vec<Vec<Px>> {
+    // The scene leaves a margin row above and below the logo.
+    const ROWS: usize = MARK_ROWS + 2;
+    const ASPECT: f64 = 2.0;
+    let scene = Scene::new((ROWS as f64 * ASPECT * 1.25) as usize, ROWS, ASPECT);
+    let mut frame = Vec::new();
+    scene.paint(0.0, palette, None, &mut frame);
+    frame
+        .chunks(scene.width().max(1))
+        .skip(1)
+        .take(MARK_ROWS)
+        .map(<[Px]>::to_vec)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mark_is_small_rectangular_and_not_blank() {
+        let mark = mark(&logo::palette_at(12.0));
+        assert!((1..=MARK_ROWS).contains(&mark.len()));
+        let width = mark[0].len();
+        assert!((1..=40).contains(&width));
+        assert!(mark.iter().all(|row| row.len() == width));
+        for row in [0, mark.len() - 1] {
+            assert!(mark[row].iter().any(|&(glyph, _)| glyph != b' '));
+        }
+    }
 }

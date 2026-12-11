@@ -1,4 +1,5 @@
 mod cmd;
+mod palette;
 mod render;
 mod screensaver;
 mod tui;
