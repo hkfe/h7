@@ -34,7 +34,8 @@ pub fn run() -> anyhow::Result<ExitCode> {
     })
 }
 
-fn state_name(state: SessionState) -> &'static str {
+/// The name a session state is shown by.
+pub(crate) fn state_name(state: SessionState) -> &'static str {
     match state {
         SessionState::Starting => "starting",
         SessionState::Running => "running",

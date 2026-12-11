@@ -8,6 +8,9 @@
 
 use std::f64::consts::TAU;
 
+use crate::palette::smoothstep;
+pub use crate::palette::{Palette, palette_at};
+
 /// Glyphs for the flowing disc fill, sparse to dense.
 const FILL_RAMP: &[u8] = b":-=+*%#@";
 /// Glyphs for the orbit ring, from the faint tail to the comet head.
@@ -44,53 +47,6 @@ const SQUEEZE_SHARE: f64 = 0.55;
 /// One terminal cell: its glyph and foreground colour.
 pub type Px = (u8, [u8; 3]);
 
-/// Colour stops the scene drifts back and forth through.
-pub type Palette = [[f64; 3]; 5];
-
-/// Palettes for midnight, 6am, noon and 6pm; the hours between are blends.
-const DAY_CYCLE: [Palette; 4] = [
-    // Night: indigo, violet, blue, teal, ice.
-    [
-        [70.0, 60.0, 200.0],
-        [120.0, 90.0, 255.0],
-        [50.0, 110.0, 255.0],
-        [0.0, 170.0, 220.0],
-        [150.0, 220.0, 255.0],
-    ],
-    // Dawn: rose, peach, gold, lilac, sky.
-    [
-        [255.0, 120.0, 150.0],
-        [255.0, 160.0, 110.0],
-        [255.0, 205.0, 120.0],
-        [190.0, 150.0, 255.0],
-        [110.0, 170.0, 255.0],
-    ],
-    // Day: azure, cyan, mint, lime, sunlight.
-    [
-        [0.0, 150.0, 255.0],
-        [0.0, 212.0, 255.0],
-        [94.0, 255.0, 196.0],
-        [170.0, 255.0, 140.0],
-        [255.0, 240.0, 150.0],
-    ],
-    // Dusk: pink, coral, amber, violet, blue.
-    [
-        [255.0, 92.0, 205.0],
-        [255.0, 120.0, 90.0],
-        [255.0, 180.0, 80.0],
-        [168.0, 110.0, 255.0],
-        [64.0, 92.0, 255.0],
-    ],
-];
-
-/// The palette for a local time of day, `hour` in 0..24.
-pub fn palette_at(hour: f64) -> Palette {
-    let p = hour.rem_euclid(24.0) / 6.0;
-    let from = &DAY_CYCLE[p as usize % 4];
-    let to = &DAY_CYCLE[(p as usize + 1) % 4];
-    let f = smoothstep(0.0, 1.0, p.fract());
-    std::array::from_fn(|i| std::array::from_fn(|c| from[i][c] + (to[i][c] - from[i][c]) * f))
-}
 const STAR_COLOR: [f64; 3] = [150.0, 170.0, 220.0];
 
 #[derive(Clone, Copy)]
@@ -323,11 +279,6 @@ fn palette(colors: &Palette, v: f64) -> [f64; 3] {
 /// share escape codes more often.
 fn tint(rgb: [f64; 3], brightness: f64) -> [u8; 3] {
     rgb.map(|c| (c * brightness).round().clamp(0.0, 255.0) as u8 & 0xFC)
-}
-
-fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// Signed distance to an axis-aligned box (centre `c`, half-size `b`).
