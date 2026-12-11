@@ -532,7 +532,12 @@ impl Log {
 
     /// Records every pending approval as denied, oldest first, bypassing the
     /// bus. The backend is not told: the interrupt or exit that cancels them
-    /// is answer enough.
+    /// is answer enough. On exit the backend is gone (or being shut down).
+    /// On interrupt, the Claude Code CLI (2.1.346, recorded in
+    /// `tests/fixtures/claude/approval_interrupt.jsonl`) withdraws its open
+    /// permission request itself: it emits `control_cancel_request` for it,
+    /// rejects the tool use and ends the turn, without waiting for an answer.
+    /// An answer sent after that would name a request it no longer has.
     fn cancel_approvals(&mut self) {
         while let Some(id) = self.pending.first().cloned() {
             // `append` removes it from `pending`.

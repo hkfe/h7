@@ -76,6 +76,16 @@ the turn, or the session exiting, denies every approval still pending. `ls`
 does not show pending approvals yet; `session.list` reports how many each
 session has (`pending_approvals`).
 
+With the Claude Code backend, every permission prompt the CLI would show in a
+terminal becomes an approval, for example
+`[approval <id>] Write {"content":"hi","file_path":"...\\probe.txt"}`: by
+default (no `--permission-mode`) Claude Code asks before editing files or
+running commands, and reads in the working directory need no answer. The turn
+waits until someone answers; a denial is passed to Claude as "denied by user".
+`--permission-mode` changes what Claude Code asks about (`acceptEdits`,
+`plan`, ...); `bypassPermissions` and `dontAsk` never ask, so no approval
+appears in those modes.
+
 If the server stops while `run`, `attach` or `send` is following a session,
 the command exits with status 1 and reports `server connection closed`.
 
@@ -113,9 +123,6 @@ Linux and macOS.
 This is milestone 1, the core slice:
 
 - One real backend: Claude Code.
-- The Claude Code backend does not ask for approvals yet: its own permission
-  mode (`--permission-mode`) decides. Only the test backend `fake` asks (its
-  prompt `approve`).
 - No interactive UI yet: commands print plain text.
 - No plugins yet.
 - Every session keeps its backend process running until `h7 close <id>` or

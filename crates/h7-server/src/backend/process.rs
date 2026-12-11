@@ -82,6 +82,9 @@ pub struct ProcessSpec {
     pub encode_user_message: fn(&str) -> String,
     /// One stdin line that interrupts the running turn. `None`: kill the process instead.
     pub encode_interrupt: Option<fn() -> String>,
+    /// One stdin line that answers approval `id` (allowed if the flag is
+    /// true). `None`: the backend never asks, and answers are dropped.
+    pub encode_approval: Option<fn(&str, bool) -> String>,
 }
 
 /// Starts the child and the tasks that drive it. Must be called within a
@@ -138,6 +141,7 @@ pub fn spawn_json_lines(spec: ProcessSpec) -> anyhow::Result<BackendHandle> {
         backend: spec.backend,
         encode_user_message: spec.encode_user_message,
         encode_interrupt: spec.encode_interrupt,
+        encode_approval: spec.encode_approval,
         tree,
         child,
         stdin: Some(stdin_tx),
@@ -169,6 +173,7 @@ struct Driver {
     backend: &'static str,
     encode_user_message: fn(&str) -> String,
     encode_interrupt: Option<fn() -> String>,
+    encode_approval: Option<fn(&str, bool) -> String>,
     /// Declared before `child` so it is dropped first: on Unix, dropping it
     /// kills the process group while the child is not yet reaped.
     tree: ProcessTree,
@@ -208,9 +213,12 @@ impl Driver {
                         Some(encode) => self.write_line(encode(), "interrupt"),
                         None => self.kill(),
                     },
-                    Some(BackendCommand::Approval { id, approved }) => {
-                        tracing::debug!(backend = self.backend, approval_id = %id, approved, "approval answers are not passed to process backends yet; ignored");
-                    }
+                    Some(BackendCommand::Approval { id, approved }) => match self.encode_approval {
+                        Some(encode) => self.write_line(encode(&id, approved), "approval answer"),
+                        None => {
+                            tracing::debug!(backend = self.backend, approval_id = %id, approved, "this backend takes no approval answers; ignored");
+                        }
+                    },
                     Some(BackendCommand::Shutdown) | None => {
                         if command.is_none() {
                             commands_open = false;
@@ -666,6 +674,7 @@ mod tests {
             parse,
             encode_user_message: |text| format!("msg {text}"),
             encode_interrupt: Some(|| "interrupt".to_string()),
+            encode_approval: Some(|id, approved| format!("approval {id} {approved}")),
         }
     }
 
@@ -1060,6 +1069,48 @@ mod tests {
         let mut h = spawn_echo().await;
         send(&h, BackendCommand::Interrupt).await;
         assert_eq!(next(&mut h).await, Some(text("interrupt")));
+    }
+
+    #[tokio::test]
+    async fn approval_writes_the_encoded_line() {
+        let mut h = spawn_echo().await;
+        send(
+            &h,
+            BackendCommand::Approval {
+                id: "a1".into(),
+                approved: true,
+            },
+        )
+        .await;
+        assert_eq!(next(&mut h).await, Some(text("approval a1 true")));
+        send(
+            &h,
+            BackendCommand::Approval {
+                id: "a2".into(),
+                approved: false,
+            },
+        )
+        .await;
+        assert_eq!(next(&mut h).await, Some(text("approval a2 false")));
+    }
+
+    #[tokio::test]
+    async fn approval_without_an_encoding_is_dropped() {
+        let mut h = spawn_with(ProcessSpec {
+            encode_approval: None,
+            ..spec(echo_lines(), &[])
+        });
+        assert_eq!(next(&mut h).await, Some(started()));
+        send(
+            &h,
+            BackendCommand::Approval {
+                id: "a1".into(),
+                approved: true,
+            },
+        )
+        .await;
+        send(&h, message("after")).await;
+        assert_eq!(next(&mut h).await, Some(text("msg after")));
     }
 
     #[tokio::test]
