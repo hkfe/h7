@@ -1,6 +1,7 @@
 mod cmd;
 mod render;
 mod screensaver;
+mod tui;
 
 use std::process::ExitCode;
 
