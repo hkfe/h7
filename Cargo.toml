@@ -23,6 +23,8 @@ tempfile = "3"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+unicode-segmentation = "1.12"
+unicode-width = "0.2"
 which = "8.0"
 
 [workspace.lints.clippy]
