@@ -65,6 +65,15 @@
 //! subscribing again with `from_seq` set to the last seq it delivered, since the
 //! log still holds everything.
 //!
+//! # Exited sessions
+//!
+//! At most [`MAX_EXITED`] exited sessions stay in memory. A watcher task per
+//! session notes its exit in the session list (as does `close`); once more
+//! than that many have exited, the one that exited first is forgotten. Its
+//! log stays on disk, but it is no longer listed and asking for it gives
+//! `NotFound`. A session that has not exited is never forgotten. `close_all`
+//! marks the list closing: from then on `create` is refused.
+//!
 //! Disk writes happen in a per-session writer task fed through an unbounded
 //! queue filled under the lock, so the file is in seq order but no file I/O
 //! runs under the lock. A failed write is logged with `tracing::warn!` and the
@@ -93,6 +102,9 @@ use crate::bus::EventBus;
 
 /// Live updates a subscriber may fall behind by before it starts losing them.
 pub const LIVE_CAPACITY: usize = 1024;
+/// How many exited sessions stay in memory (and listed); older ones are
+/// forgotten, oldest exit first. Their logs stay on disk.
+const MAX_EXITED: usize = 20;
 /// How long `close` waits for the backend to exit and the log to be written.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The result of a turn whose message an interceptor dropped.
@@ -126,30 +138,101 @@ pub enum SessionError {
     Backend(String),
     #[error("session {0} has exited")]
     Exited(String),
+    #[error("the server is shutting down")]
+    ShuttingDown,
+}
+
+/// What the session list mutex guards.
+#[derive(Default)]
+struct Registry {
+    /// Oldest first. Sessions stay listed after they exit, until evicted.
+    all: Vec<Arc<Session>>,
+    /// The ids of the exited sessions in `all`, in the order they exited.
+    exited: VecDeque<String>,
+    /// Set by `close_all`; no session is added from then on.
+    closing: bool,
+}
+
+impl Registry {
+    /// Notes that session `id` has exited, then forgets the oldest exited
+    /// sessions beyond `max_exited`. Only sessions noted here are forgotten,
+    /// and only exited ones are noted, so a live session is never evicted.
+    /// Noting a session twice, or one already forgotten, does nothing.
+    fn note_exit(&mut self, id: &str, max_exited: usize) {
+        if !self.all.iter().any(|s| s.id == id) || self.exited.iter().any(|e| e == id) {
+            return;
+        }
+        self.exited.push_back(id.to_string());
+        while self.exited.len() > max_exited {
+            let Some(oldest) = self.exited.pop_front() else {
+                break;
+            };
+            self.all.retain(|s| s.id != oldest);
+            tracing::debug!(session_id = %oldest, "exited session evicted from memory");
+        }
+    }
+}
+
+fn lock_registry(registry: &Mutex<Registry>) -> MutexGuard<'_, Registry> {
+    registry.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub struct SessionManager {
     registry: BackendRegistry,
     bus: Arc<EventBus>,
-    /// Oldest first. Sessions stay listed after they exit.
-    sessions: Mutex<Vec<Arc<Session>>>,
+    /// Shared (weakly) with each session's exit watcher.
+    sessions: Arc<Mutex<Registry>>,
+    /// How many exited sessions stay in memory.
+    max_exited: usize,
 }
 
 impl SessionManager {
     pub fn new(registry: BackendRegistry, bus: EventBus) -> Self {
+        Self::with_max_exited(registry, bus, MAX_EXITED)
+    }
+
+    /// [`Self::new`], keeping at most `max_exited` exited sessions in memory.
+    pub(crate) fn with_max_exited(
+        registry: BackendRegistry,
+        bus: EventBus,
+        max_exited: usize,
+    ) -> Self {
         Self {
             registry,
             bus: Arc::new(bus),
-            sessions: Mutex::new(Vec::new()),
+            sessions: Arc::new(Mutex::new(Registry::default())),
+            max_exited,
         }
     }
 
-    fn sessions(&self) -> MutexGuard<'_, Vec<Arc<Session>>> {
-        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    fn sessions(&self) -> MutexGuard<'_, Registry> {
+        lock_registry(&self.sessions)
+    }
+
+    /// Notes the session's exit as soon as it happens, so that exited
+    /// sessions are evicted promptly, oldest exit first.
+    fn watch_exit(&self, session: &Session) {
+        let mut state = session.state.clone();
+        let registry = Arc::downgrade(&self.sessions);
+        let id = session.id.clone();
+        let max_exited = self.max_exited;
+        tokio::spawn(
+            async move {
+                // Fails only if the session was dropped, which it is not
+                // before it has exited and been evicted. (The value's read
+                // guard is dropped at the end of this statement.)
+                let exited = state.wait_for(|s| *s == SessionState::Exited).await.is_ok();
+                if exited && let Some(registry) = registry.upgrade() {
+                    lock_registry(&registry).note_exit(&id, max_exited);
+                }
+            }
+            .with_current_subscriber(),
+        );
     }
 
     fn get(&self, id: &str) -> Result<Arc<Session>, SessionError> {
         self.sessions()
+            .all
             .iter()
             .find(|s| s.id == id)
             .cloned()
@@ -158,10 +241,15 @@ impl SessionManager {
 
     /// Starts a backend session and, if `params.prompt` is set, sends it as the
     /// first message. Returns the new session's id and the prompt's turn.
+    /// Fails with [`SessionError::ShuttingDown`] once `close_all` has begun,
+    /// even if the backend was already starting: it is then shut down again.
     pub async fn create(
         &self,
         params: SessionCreateParams,
     ) -> Result<SessionCreateResult, SessionError> {
+        if self.sessions().closing {
+            return Err(SessionError::ShuttingDown);
+        }
         let backend = self
             .registry
             .get(&params.backend)
@@ -181,7 +269,14 @@ impl SessionManager {
         let dir = paths::sessions_dir();
         let session = {
             let mut sessions = self.sessions();
-            let id = unique_id(&sessions, &dir, random_id);
+            // Checked again under the lock `close_all` sets it under, so a
+            // session either is refused or is among those it closes.
+            if sessions.closing {
+                drop(sessions);
+                abandon(commands, events);
+                return Err(SessionError::ShuttingDown);
+            }
+            let id = unique_id(&sessions.all, &dir, random_id);
             let session = Arc::new(Session::start(
                 id,
                 params.backend,
@@ -189,9 +284,10 @@ impl SessionManager {
                 commands,
                 self.bus.clone(),
             ));
-            sessions.push(session.clone());
+            sessions.all.push(session.clone());
             session
         };
+        self.watch_exit(&session);
         tracing::info!(session_id = %session.id, backend = %session.backend, "session created");
 
         // Record what the backend emitted while starting before anything else,
@@ -221,9 +317,10 @@ impl SessionManager {
         })
     }
 
-    /// Every session, oldest first.
+    /// Every session still in memory (see "Exited sessions" in the module
+    /// docs), oldest first.
     pub fn list(&self) -> Vec<SessionInfo> {
-        let sessions = self.sessions().clone();
+        let sessions = self.sessions().all.clone();
         sessions.iter().map(|s| s.info()).collect()
     }
 
@@ -250,14 +347,22 @@ impl SessionManager {
     }
 
     /// Asks the backend to shut down and waits for it to exit. Closing an
-    /// exited session succeeds at once.
+    /// exited session succeeds at once. The exit is noted at once too (rather
+    /// than when the exit watcher gets to it), so closes evict in their order.
     pub async fn close(&self, id: &str) -> Result<(), SessionError> {
-        self.get(id)?.close().await
+        self.get(id)?.close().await?;
+        self.sessions().note_exit(id, self.max_exited);
+        Ok(())
     }
 
-    /// Closes every session concurrently. Failures are logged.
+    /// Closes every session concurrently, and refuses new ones from now on.
+    /// Failures are logged.
     pub async fn close_all(&self) {
-        let sessions = self.sessions().clone();
+        let sessions = {
+            let mut sessions = self.sessions();
+            sessions.closing = true;
+            sessions.all.clone()
+        };
         let mut closing = JoinSet::new();
         for session in sessions {
             closing.spawn(
@@ -769,6 +874,26 @@ impl Session {
         tracing::info!(session_id = %self.id, "session closed");
         Ok(())
     }
+}
+
+/// Shuts down a backend started for a session that was then refused. Its
+/// events are read (and dropped) until it is gone, so it never blocks on a
+/// full event channel, for at most [`CLOSE_TIMEOUT`].
+fn abandon(commands: mpsc::Sender<BackendCommand>, mut events: mpsc::Receiver<AgentEvent>) {
+    tokio::spawn(
+        async move {
+            let stop = async {
+                // A closed channel means the backend is already going away.
+                let _ = commands.send(BackendCommand::Shutdown).await;
+                drop(commands);
+                while events.recv().await.is_some() {}
+            };
+            if tokio::time::timeout(CLOSE_TIMEOUT, stop).await.is_err() {
+                tracing::warn!("a backend started during shutdown did not stop in time");
+            }
+        }
+        .with_current_subscriber(),
+    );
 }
 
 /// The message of a caught panic.
@@ -2298,6 +2423,132 @@ mod tests {
             "{events:?}"
         );
         wait_idle(&sessions).await;
+    }
+
+    /// Starts sessions only once released, and reports whether the backend
+    /// it started was asked to shut down.
+    #[derive(Default)]
+    struct GatedBackend {
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        shut_down: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::backend::Backend for GatedBackend {
+        fn name(&self) -> &'static str {
+            "gated"
+        }
+
+        async fn spawn(&self, _: SessionConfig) -> anyhow::Result<BackendHandle> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            let (commands, mut command_rx) = mpsc::channel(8);
+            let (event_tx, events) = mpsc::channel(8);
+            let shut_down = self.shut_down.clone();
+            tokio::spawn(async move {
+                while let Some(command) = command_rx.recv().await {
+                    if matches!(command, BackendCommand::Shutdown) {
+                        shut_down.notify_one();
+                        break;
+                    }
+                }
+                let _ = event_tx
+                    .send(AgentEvent::SessionExited { code: Some(0) })
+                    .await;
+            });
+            Ok(BackendHandle { commands, events })
+        }
+    }
+
+    /// A create still starting its backend when `close_all` begins is refused
+    /// and its backend shut down, rather than slipping past the close.
+    #[tokio::test]
+    async fn a_create_overtaken_by_close_all_is_refused() {
+        let _home = TempHome::new();
+        let backend = Arc::new(GatedBackend::default());
+        let mut registry = BackendRegistry::new();
+        registry.register(backend.clone());
+        let sessions = Arc::new(SessionManager::new(registry, EventBus::new()));
+        let mut p = params(None);
+        p.backend = "gated".into();
+        let creating = tokio::spawn({
+            let sessions = sessions.clone();
+            async move { sessions.create(p).await }
+        });
+        backend.entered.notified().await;
+        sessions.close_all().await;
+        backend.release.notify_one();
+
+        let refused = creating.await.unwrap().unwrap_err();
+        assert!(matches!(refused, SessionError::ShuttingDown), "{refused:?}");
+        assert!(sessions.list().is_empty());
+        tokio::time::timeout(WAIT, backend.shut_down.notified())
+            .await
+            .expect("the refused session's backend was never shut down");
+        // And from then on, refused at once.
+        let again = sessions.create(params(None)).await.unwrap_err();
+        assert!(matches!(again, SessionError::ShuttingDown), "{again:?}");
+    }
+
+    /// Polls until the listed ids are `expected`.
+    async fn wait_listed(sessions: &SessionManager, expected: &[&str]) {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let listed: Vec<String> = sessions.list().into_iter().map(|s| s.id).collect();
+            if listed == expected {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "listed {listed:?}, expected {expected:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_most_recently_exited_sessions_stay_in_memory() {
+        let home = TempHome::new();
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(FakeBackend));
+        let sessions = SessionManager::with_max_exited(registry, EventBus::new(), 2);
+        let running = create(&sessions, params(None)).await;
+        let mut ids = Vec::new();
+        for _ in 0..4 {
+            ids.push(create(&sessions, params(None)).await);
+        }
+        // Exit order, not creation order, decides: 2, 0, 3, 1.
+        for i in [2, 0, 3, 1] {
+            sessions.close(&ids[i]).await.unwrap();
+        }
+        // The running session is never evicted; the list stays oldest first.
+        wait_listed(&sessions, &[&running, &ids[1], &ids[3]]).await;
+        assert_ne!(sessions.list()[0].state, SessionState::Exited);
+
+        for evicted in [&ids[0], &ids[2]] {
+            let err = sessions.subscribe(evicted, 0).err().unwrap();
+            assert!(matches!(err, SessionError::NotFound(_)), "{err:?}");
+            let log = home
+                .path()
+                .join("sessions")
+                .join(format!("{evicted}.jsonl"));
+            assert!(log.exists(), "the log of {evicted} was removed");
+        }
+    }
+
+    /// Sessions that exit on their own (not through `close`) are evicted too.
+    #[tokio::test]
+    async fn a_crashed_session_is_evicted_by_its_watcher() {
+        let _home = TempHome::new();
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(FakeBackend));
+        let sessions = SessionManager::with_max_exited(registry, EventBus::new(), 1);
+        let first = create(&sessions, params(Some("crash"))).await;
+        events_until(&sessions, &first, is_exit).await;
+        let second = create(&sessions, params(Some("crash"))).await;
+        wait_listed(&sessions, &[&second]).await;
+        assert_eq!(sessions.list()[0].state, SessionState::Exited);
     }
 
     #[tokio::test]

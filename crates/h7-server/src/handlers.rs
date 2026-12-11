@@ -36,10 +36,63 @@ impl Dispatched {
     }
 }
 
+/// True for the requests that can wait a long time, for a backend to start
+/// or to stop. A connection runs them off its read loop (see
+/// [`dispatch_long`]) so that its other requests are not held up.
+pub fn is_long_running(method: &str) -> bool {
+    matches!(
+        method,
+        method::SESSION_CREATE | method::SESSION_CLOSE | method::SERVER_SHUTDOWN
+    )
+}
+
+/// Handles a request for which [`is_long_running`] is true. It takes no
+/// `ClientHandle`, so a task running it holds nothing of the connection and
+/// can finish after the client has gone.
+pub async fn dispatch_long(state: ServerState, client_id: u64, request: Request) -> Response {
+    match long_running(&state, client_id, &request.method, request.params).await {
+        Ok(value) => Response::ok(request.id, value),
+        Err(error) => Response::err(request.id, error),
+    }
+}
+
+async fn long_running(
+    state: &ServerState,
+    client_id: u64,
+    name: &str,
+    params: Value,
+) -> Result<Value, RpcError> {
+    match name {
+        method::SERVER_SHUTDOWN => {
+            tracing::info!(client_id, "shutdown requested");
+            shut_down(state).await;
+            to_value(Empty {})
+        }
+        method::SESSION_CREATE => session_create(state, params).await,
+        method::SESSION_CLOSE => session_close(state, params).await,
+        other => Err(RpcError::new(
+            code::INTERNAL_ERROR,
+            format!("{other} is not a long-running request"),
+        )),
+    }
+}
+
+/// Shuts the server down: what `server.shutdown` does, and what a signal
+/// does. New sessions are refused from the start; forwarders stop before
+/// sessions are closed, so subscribers see their connection close, not their
+/// sessions exit (the session logs still record the exit); then connections
+/// and the accept loop stop.
+pub async fn shut_down(state: &ServerState) {
+    state.begin_shutdown();
+    state.sessions().close_all().await;
+    state.request_shutdown();
+}
+
 pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Request) -> Dispatched {
     let id = request.id;
     let mut after_response = None;
     let result = match request.method.as_str() {
+        long if is_long_running(long) => long_running(state, client.id, long, request.params).await,
         method::HELLO => hello(client, request.params),
         method::SERVER_STATUS => to_value(ServerStatusResult {
             server_version: SERVER_VERSION.to_string(),
@@ -49,29 +102,19 @@ pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Reque
             clients: state.client_count(),
             sessions: u32::try_from(state.sessions().list().len()).unwrap_or(u32::MAX),
         }),
-        method::SERVER_SHUTDOWN => {
-            tracing::info!(client_id = client.id, "shutdown requested");
-            // Forwarders stop first: subscribers see their connection close,
-            // not their sessions exit (the session logs still record the exit).
-            state.begin_shutdown();
-            state.sessions().close_all().await;
-            state.request_shutdown();
-            to_value(Empty {})
-        }
-        method::SESSION_CREATE => session_create(state, request.params).await,
         method::SESSION_LIST => to_value(SessionListResult {
             sessions: state.sessions().list(),
         }),
-        method::SESSION_SUBSCRIBE => match session_subscribe(state, client, request.params) {
+        method::SESSION_SUBSCRIBE => match session_subscribe(state, client, request.params).await {
             Ok((result, go)) => {
                 after_response = Some(go);
                 Ok(result)
             }
             Err(error) => Err(error),
         },
+        method::SESSION_UNSUBSCRIBE => session_unsubscribe(client, request.params).await,
         method::SESSION_SEND => session_send(state, request.params).await,
         method::SESSION_INTERRUPT => session_interrupt(state, request.params).await,
-        method::SESSION_CLOSE => session_close(state, request.params).await,
         other => Err(RpcError::new(
             code::METHOD_NOT_FOUND,
             format!("unknown method: {other}"),
@@ -97,12 +140,18 @@ fn session_error(error: SessionError) -> RpcError {
         SessionError::NotFound(_) => code::SESSION_NOT_FOUND,
         SessionError::UnknownBackend(_) => code::UNKNOWN_BACKEND,
         SessionError::Backend(_) | SessionError::Exited(_) => code::BACKEND_FAILED,
+        SessionError::ShuttingDown => code::SHUTTING_DOWN,
     };
     RpcError::new(code, error.to_string())
 }
 
+/// Refused once shutdown has begun. The session manager checks again when it
+/// registers the session, for a create that was already under way.
 async fn session_create(state: &ServerState, params: Value) -> Result<Value, RpcError> {
     let params: SessionCreateParams = parse(params)?;
+    if state.is_closing() {
+        return Err(session_error(SessionError::ShuttingDown));
+    }
     let created: SessionCreateResult = state
         .sessions()
         .create(params)
@@ -142,8 +191,10 @@ async fn session_close(state: &ServerState, params: Value) -> Result<Value, RpcE
 }
 
 /// Subscribes and starts the forwarder, which waits on the returned signal
-/// before it queues anything, so the response goes out first.
-fn session_subscribe(
+/// before it queues anything, so the response goes out first. A forwarder
+/// this client already has for the session is stopped first: the new one
+/// replaces it, replaying from the new `from_seq`.
+async fn session_subscribe(
     state: &ServerState,
     client: &ClientHandle,
     params: Value,
@@ -156,19 +207,19 @@ fn session_subscribe(
     let result = to_value(SessionSubscribeResult {
         last_seq: subscription.last_seq,
     })?;
+    client.stop_forwarder(&params.session_id).await;
 
     let (go, go_rx) = oneshot::channel();
     let forwarder = forward(
         state.clone(),
         client.clone(),
-        params.session_id,
+        params.session_id.clone(),
         params.from_seq,
         subscription,
         go_rx,
     );
-    let client = client.clone();
-    let state = state.clone();
-    tokio::spawn(
+    let (task_state, task_client) = (state.clone(), client.clone());
+    let task = tokio::spawn(
         async move {
             // Dropping `forwarder` on disconnect releases its `ClientHandle`
             // clone, without which the client's writer would never finish.
@@ -177,14 +228,24 @@ fn session_subscribe(
             // produces) must not be pushed.
             tokio::select! {
                 biased;
-                () = state.wait_closing() => {}
-                () = client.wait_disconnected() => {}
+                () = task_state.wait_closing() => {}
+                () = task_client.wait_disconnected() => {}
                 () = forwarder => {}
             }
         }
         .with_current_subscriber(),
     );
+    client.add_forwarder(params.session_id, task);
     Ok((result, go))
+}
+
+/// Stops this client's forwarder for the session, if it has one. Succeeds
+/// either way; once the response is queued, no further notification for the
+/// session follows it.
+async fn session_unsubscribe(client: &ClientHandle, params: Value) -> Result<Value, RpcError> {
+    let params: SessionIdParams = parse(params)?;
+    client.stop_forwarder(&params.session_id).await;
+    to_value(Empty {})
 }
 
 /// Queues a notification; false if the client's writer is gone, if the client
@@ -311,7 +372,10 @@ fn hello(client: &ClientHandle, params: Value) -> Result<Value, RpcError> {
         protocol_version: PROTOCOL_VERSION,
         server_version: SERVER_VERSION.to_string(),
         client_id: client.id,
-        capabilities: vec![capability::TURNS.to_string()],
+        capabilities: vec![
+            capability::TURNS.to_string(),
+            capability::UNSUBSCRIBE.to_string(),
+        ],
     })
 }
 
@@ -435,8 +499,10 @@ mod tests {
         let state = ServerState::new(SessionManager::new(registry, EventBus::new()));
         // A queue of one that nobody reads stalls the forwarder at once, so the
         // broadcast receiver falls far behind while the session keeps producing.
+        // Nothing reads it until the session is idle, which on a slow machine
+        // may take longer than the default slow-client timeout.
         let (outbound, mut queue) = mpsc::channel(1);
-        let client = state.register_client(outbound);
+        let client = state.register_client_with(outbound, std::time::Duration::from_secs(600));
         let id = state
             .sessions()
             .create(SessionCreateParams {

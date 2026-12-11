@@ -1,5 +1,7 @@
 //! An in-process scripted backend for tests. It echoes every message back;
 //! the messages `slow` and `crash` trigger the interrupt and crash scripts.
+//! After the message `stubborn` it takes [`STUBBORN_DELAY`] to obey
+//! `Shutdown`, ignoring every command meanwhile, so closing it takes time.
 
 use std::time::Duration;
 
@@ -12,6 +14,9 @@ use super::{Backend, BackendCommand, BackendHandle, SessionConfig};
 const CHANNEL_CAPACITY: usize = 64;
 /// How long a `slow` turn waits between its partial and final text.
 const SLOW_DELAY: Duration = Duration::from_millis(500);
+/// How long a session told `stubborn` waits before it obeys `Shutdown`.
+/// Shorter than the session close timeout, so the close still succeeds.
+pub const STUBBORN_DELAY: Duration = Duration::from_secs(2);
 
 pub struct FakeBackend;
 
@@ -38,14 +43,21 @@ impl Backend for FakeBackend {
 /// Runs until `Shutdown`, `crash`, or the command channel closes, then emits
 /// `SessionExited` and drops `events`, which closes the stream.
 async fn script(mut commands: mpsc::Receiver<BackendCommand>, events: mpsc::Sender<AgentEvent>) {
+    let mut stubborn = false;
     let code = loop {
         let text = match commands.recv().await {
             Some(BackendCommand::UserMessage(text)) => text,
             // Nothing to interrupt between turns.
             Some(BackendCommand::Interrupt) => continue,
-            Some(BackendCommand::Shutdown) => break Some(0),
+            Some(BackendCommand::Shutdown) => {
+                if stubborn {
+                    tokio::time::sleep(STUBBORN_DELAY).await;
+                }
+                break Some(0);
+            }
             None => break None,
         };
+        stubborn |= text == "stubborn";
         if text == "crash" {
             let _ = events
                 .send(AgentEvent::BackendError {
@@ -249,6 +261,21 @@ mod tests {
             ]
         );
         assert_eq!(next(&mut h).await, None, "the event channel must close");
+    }
+
+    #[tokio::test]
+    async fn stubborn_takes_its_time_to_shut_down() {
+        let mut h = spawn().await;
+        send(&h, BackendCommand::UserMessage("stubborn".into())).await;
+        let turn = next_n(&mut h, 5).await;
+        assert!(matches!(turn[4], AgentEvent::TurnCompleted { .. }));
+        let asked = tokio::time::Instant::now();
+        send(&h, BackendCommand::Shutdown).await;
+        assert_eq!(
+            next(&mut h).await,
+            Some(AgentEvent::SessionExited { code: Some(0) })
+        );
+        assert!(asked.elapsed() >= STUBBORN_DELAY, "{:?}", asked.elapsed());
     }
 
     #[tokio::test]

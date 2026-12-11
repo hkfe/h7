@@ -503,6 +503,58 @@ fn concurrent_sends_with_identical_text_each_get_their_own_answer() {
     );
 }
 
+/// SIGTERM stops `h7 server run` by the same path as `server.shutdown`: its
+/// sessions are closed (each log ends with `session_exited`) and it exits
+/// cleanly. Unix only: Windows has no SIGTERM, and a test cannot send Ctrl+C
+/// to just one process there.
+#[cfg(unix)]
+#[test]
+fn sigterm_shuts_the_server_down() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    let mut server = ChildGuard(
+        h7(home.path())
+            .args(["server", "run"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !h7(home.path())
+        .args(["server", "status"])
+        .output()
+        .unwrap()
+        .status
+        .success()
+    {
+        assert!(Instant::now() < deadline, "the server never started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (run, id) = run_fake(home.path(), "hello");
+    assert!(run.status.success(), "{}", describe(&run));
+
+    let kill = Command::new("kill")
+        .args(["-TERM", &server.0.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(kill.success());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = server.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the server ignored SIGTERM");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "the server exited with {status}");
+
+    let log =
+        std::fs::read_to_string(home.path().join("sessions").join(format!("{id}.jsonl"))).unwrap();
+    let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(last["event"]["type"], "session_exited", "{log}");
+}
+
 #[test]
 fn version_flag() {
     let home = tempfile::tempdir().unwrap();

@@ -4,11 +4,12 @@ use std::time::Duration;
 
 use h7_protocol::codec::{CodecError, MessageReader, write_message};
 use h7_protocol::methods::method;
-use h7_protocol::rpc::{Message, Outcome, Response, RpcError, code};
+use h7_protocol::rpc::{Message, Outcome, Request, Response, RpcError, code};
 use h7_protocol::transport::Stream;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
-use tokio::task::AbortHandle;
+use tokio::task::{AbortHandle, JoinSet};
+use tracing::instrument::WithSubscriber;
 
 use crate::handlers::{self, Dispatched};
 use crate::state::{ClientHandle, ServerState};
@@ -20,6 +21,9 @@ const OUTBOUND_QUEUE: usize = 256;
 const WRITER_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a new connection may take to complete the `hello` handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a connection closing at shutdown waits for its long-running
+/// requests to queue their responses.
+const LONG_REQUEST_GRACE: Duration = Duration::from_secs(1);
 
 /// Serves one client until it disconnects, fails the handshake gate (or does
 /// not say `hello` within `HANDSHAKE_TIMEOUT`), stalls, or the server shuts
@@ -93,6 +97,19 @@ async fn write_loop<W: AsyncWrite + Unpin>(mut writer: W, mut queue: mpsc::Recei
     }
 }
 
+/// Reads and answers requests until the client goes, is evicted, misses the
+/// handshake deadline, or the server shuts down.
+///
+/// Requests are answered in order, except the long-running ones
+/// (`handlers::is_long_running`): each of those runs in a task of its own and
+/// its response is queued whenever it is ready, so it may overtake or be
+/// overtaken by others (ids correlate them). Its effect runs detached, so it
+/// completes even if the client disconnects: a close or a shutdown is not cut
+/// short and a backend is not abandoned half started. Only the delivery of
+/// the response is tied to the connection: those tasks are aborted when this
+/// returns (after a short grace on shutdown, so the reply to
+/// `server.shutdown` still goes out), which releases their `ClientHandle`
+/// clones and lets the writer finish.
 async fn read_loop<R: AsyncRead + Unpin>(
     state: &ServerState,
     client: &ClientHandle,
@@ -102,14 +119,26 @@ async fn read_loop<R: AsyncRead + Unpin>(
     let mut reader = MessageReader::new(reader);
     let mut greeted = false;
     let handshake_deadline = tokio::time::Instant::now() + handshake_timeout;
+    // Dropping the set aborts whatever is still in it.
+    let mut long_running = JoinSet::new();
+    let mut shutting_down = false;
     loop {
         let next = tokio::select! {
             next = reader.next() => next,
-            () = state.wait_shutdown() => break,
+            () = state.wait_shutdown() => {
+                shutting_down = true;
+                break;
+            }
             () = client.wait_evicted() => break,
             () = tokio::time::sleep_until(handshake_deadline), if !greeted => {
                 tracing::warn!(client_id = client.id, "no hello in time; disconnecting");
                 break;
+            }
+            Some(joined) = long_running.join_next(), if !long_running.is_empty() => {
+                if let Err(error) = joined {
+                    tracing::error!(client_id = client.id, %error, "a long-running request task failed");
+                }
+                continue;
             }
         };
         match next {
@@ -123,6 +152,11 @@ async fn read_loop<R: AsyncRead + Unpin>(
                     );
                     send(state, client, Response::err(request.id, error)).await;
                     break;
+                }
+                // Greeted by now: `hello` is not long-running.
+                if handlers::is_long_running(&request.method) {
+                    spawn_long_running(&mut long_running, state, client, request);
+                    continue;
                 }
                 let dispatched = if greeted && is_hello {
                     let error = RpcError::new(code::INVALID_REQUEST, "already initialized");
@@ -150,6 +184,51 @@ async fn read_loop<R: AsyncRead + Unpin>(
             }
         }
     }
+    if shutting_down {
+        // The shutdown is done, so whatever is still running is close to
+        // done too; this mainly lets the reply to `server.shutdown` out.
+        let drain = async { while long_running.join_next().await.is_some() {} };
+        if tokio::time::timeout(LONG_REQUEST_GRACE, drain)
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                client_id = client.id,
+                "long-running requests still unanswered at shutdown"
+            );
+        }
+    }
+}
+
+/// Runs a long-running request: its effect in a detached task, and in a task
+/// of `set` the wait for it and the queueing of its response.
+fn spawn_long_running(
+    set: &mut JoinSet<()>,
+    state: &ServerState,
+    client: &ClientHandle,
+    request: Request,
+) {
+    let id = request.id;
+    let effect = tokio::spawn(
+        handlers::dispatch_long(state.clone(), client.id, request).with_current_subscriber(),
+    );
+    let (state, client) = (state.clone(), client.clone());
+    set.spawn(
+        async move {
+            let response = match effect.await {
+                Ok(response) => response,
+                Err(error) => {
+                    tracing::error!(client_id = client.id, id, %error, "a request handler failed");
+                    let error = RpcError::new(code::INTERNAL_ERROR, "the request handler failed");
+                    Response::err(id, error)
+                }
+            };
+            // False only if the client is gone or stalled; the read loop
+            // notices that by itself.
+            send(&state, &client, response).await;
+        }
+        .with_current_subscriber(),
+    );
 }
 
 /// False if the client's writer is gone, if the queue stays full long enough
@@ -238,7 +317,7 @@ mod tests {
         let (outbound, _queue) = mpsc::channel(1);
         let client = state.register_client(outbound);
         client
-            .outbound
+            .outbound()
             .send(Message::Notification(Notification::new(
                 "filler",
                 json!({}),

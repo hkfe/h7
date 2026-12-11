@@ -47,6 +47,7 @@ async fn run_foreground() -> anyhow::Result<ExitCode> {
     let enable_fake_backend = std::env::var("H7_ENABLE_FAKE_BACKEND").is_ok_and(|v| v == "1");
     h7_server::run(ServerConfig {
         enable_fake_backend,
+        handle_signals: true,
     })
     .await?;
     Ok(ExitCode::SUCCESS)

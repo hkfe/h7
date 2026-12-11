@@ -618,6 +618,7 @@ mod tests {
         let _home = TempHome::new();
         let server = tokio::spawn(run(ServerConfig {
             enable_fake_backend: true,
+            handle_signals: false,
         }));
         let mut me = connect_retry().await;
         let mut other = connect_retry().await;

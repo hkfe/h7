@@ -14,6 +14,7 @@ type ServerTask = JoinHandle<anyhow::Result<()>>;
 fn start() -> ServerTask {
     tokio::spawn(run(ServerConfig {
         enable_fake_backend: false,
+        handle_signals: false,
     }))
 }
 

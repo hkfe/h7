@@ -16,6 +16,9 @@ pub mod method {
     pub const SESSION_SEND: &str = "session.send";
     pub const SESSION_INTERRUPT: &str = "session.interrupt";
     pub const SESSION_CLOSE: &str = "session.close";
+    /// Stops this client's stream for a session. Params `SessionIdParams`,
+    /// result `Empty`, whether or not the client was subscribed.
+    pub const SESSION_UNSUBSCRIBE: &str = "session.unsubscribe";
     // server -> client notifications
     pub const SESSION_EVENT: &str = "session.event";
     pub const SESSION_STATE: &str = "session.state";
@@ -25,6 +28,9 @@ pub mod method {
 pub mod capability {
     /// Turn ids on `UserMessage`/`TurnCompleted` and a server-side send queue.
     pub const TURNS: &str = "turns";
+    /// `session.unsubscribe`, and `session.subscribe` replacing rather than
+    /// duplicating an existing subscription.
+    pub const UNSUBSCRIBE: &str = "unsubscribe";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +195,9 @@ mod tests {
     #[test]
     fn capability_names() {
         assert_eq!(capability::TURNS, "turns");
+        assert_eq!(capability::UNSUBSCRIBE, "unsubscribe");
+        assert_eq!(method::SESSION_UNSUBSCRIBE, "session.unsubscribe");
+        assert_eq!(crate::rpc::code::SHUTTING_DOWN, -32006);
     }
 
     #[test]
