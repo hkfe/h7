@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use h7_protocol::codec::{CodecError, MessageReader, write_message};
 use h7_protocol::methods::method;
-use h7_protocol::rpc::{Message, Outcome, Request, Response, RpcError, code};
+use h7_protocol::rpc::{JSONRPC, Message, Outcome, Request, Response, RpcError, code};
 use h7_protocol::transport::Stream;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
@@ -144,6 +144,16 @@ async fn read_loop<R: AsyncRead + Unpin>(
         match next {
             Ok(None) | Err(CodecError::Io(_)) => break,
             Ok(Some(Message::Request(request))) => {
+                if request.jsonrpc != JSONRPC {
+                    let error = RpcError::new(
+                        code::INVALID_REQUEST,
+                        format!("`jsonrpc` must be \"{JSONRPC}\""),
+                    );
+                    if !send(state, client, Response::err(request.id, error)).await {
+                        break;
+                    }
+                    continue;
+                }
                 let is_hello = request.method == method::HELLO;
                 if !greeted && !is_hello {
                     let error = RpcError::new(
@@ -305,6 +315,72 @@ mod tests {
             .expect("the connection task did not finish")
             .unwrap();
         assert_eq!(state.client_count(), 0);
+    }
+
+    /// A request that does not claim JSON-RPC 2.0 is answered with Invalid
+    /// Request and never dispatched; the connection stays usable.
+    #[tokio::test]
+    async fn a_request_with_another_jsonrpc_version_is_rejected() {
+        let _home = TempHome::new();
+        let state = ServerState::new(SessionManager::new(BackendRegistry::new(), EventBus::new()));
+        let (outbound, mut queue) = mpsc::channel(8);
+        let client = state.register_client(outbound);
+        let hello = HelloParams {
+            protocol_version: PROTOCOL_VERSION,
+            client: ClientInfo {
+                name: "test".into(),
+                version: "0".into(),
+                kind: ClientKind::Other,
+                pid: std::process::id(),
+                cwd: std::env::temp_dir(),
+            },
+            capabilities: vec![],
+        };
+        let hello = serde_json::to_value(hello).unwrap();
+        let mut old_hello = Request::new(1, method::HELLO, hello.clone());
+        old_hello.jsonrpc = "1.0".into();
+        let mut old_status = Request::new(3, method::SERVER_STATUS, json!({}));
+        old_status.jsonrpc = "1.0".into();
+        let (mut input, reader) = tokio::io::duplex(16 * 1024);
+        for request in [
+            old_hello,
+            Request::new(2, method::HELLO, hello),
+            old_status,
+            Request::new(4, method::SERVER_STATUS, json!({})),
+        ] {
+            write_message(&mut input, &Message::Request(request))
+                .await
+                .unwrap();
+        }
+        // End of input ends the loop once all four are answered.
+        drop(input);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            read_loop(&state, &client, reader, HANDSHAKE_TIMEOUT),
+        )
+        .await
+        .expect("the read loop did not finish");
+
+        let mut codes = Vec::new();
+        while let Ok(message) = queue.try_recv() {
+            let Message::Response(response) = message else {
+                panic!("unexpected {message:?}");
+            };
+            let code = match response.outcome {
+                Outcome::Ok(_) => None,
+                Outcome::Err(error) => Some(error.code),
+            };
+            codes.push((response.id, code));
+        }
+        assert_eq!(
+            codes,
+            [
+                (1, Some(code::INVALID_REQUEST)),
+                (2, None),
+                (3, Some(code::INVALID_REQUEST)),
+                (4, None),
+            ]
+        );
     }
 
     /// A client that stops reading lets its outbound queue fill up; a request

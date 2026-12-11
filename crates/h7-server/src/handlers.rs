@@ -319,7 +319,10 @@ async fn forward(
     if go.await.is_err() {
         return;
     }
-    let mut last_seq = from_seq;
+    // Never past the session's last seq: a `from_seq` from the future would
+    // otherwise be the cursor of a resubscription that happens before any
+    // live event arrives, and everything up to it would be skipped.
+    let mut last_seq = from_seq.min(subscription.last_seq);
     loop {
         for (seq, event) in std::mem::take(&mut subscription.replay) {
             if !push_event(&client, &session_id, seq, event).await {
@@ -500,6 +503,89 @@ mod tests {
         tokio::time::timeout(WAIT, closed)
             .await
             .expect("a forwarder kept the disconnected client's queue open");
+    }
+
+    /// A `from_seq` past the session's last seq must not become the cursor a
+    /// lagging forwarder resubscribes from: nothing has that seq yet, so
+    /// every event up to it would be skipped.
+    #[tokio::test]
+    async fn a_from_seq_past_the_end_skips_nothing_when_the_subscriber_lags() {
+        use h7_protocol::methods::{SessionEventParams, SessionSubscribeResult};
+        use h7_protocol::rpc::Message;
+
+        let _home = TempHome::new();
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(FakeBackend));
+        let state = ServerState::new(SessionManager::new(registry, EventBus::new()));
+        // A full queue of one: the forwarder stalls on its very first push,
+        // before it has received a single live update.
+        let (outbound, mut queue) = mpsc::channel(1);
+        let client = state.register_client_with(outbound, std::time::Duration::from_secs(600));
+        client
+            .outbound()
+            .send(Message::Notification(Notification::new(
+                "filler",
+                json!({}),
+            )))
+            .await
+            .unwrap();
+        let id = state
+            .sessions()
+            .create(SessionCreateParams {
+                backend: "fake".into(),
+                cwd: std::env::temp_dir(),
+                prompt: None,
+                permission_mode: None,
+            })
+            .await
+            .unwrap()
+            .session_id;
+        let subscribe = Request::new(
+            1,
+            method::SESSION_SUBSCRIBE,
+            json!({"session_id": id, "from_seq": 1_000_000_000u64}),
+        );
+        let dispatched = dispatch(&state, &client, subscribe).await;
+        let Outcome::Ok(result) = dispatched.response.outcome else {
+            panic!("subscribe failed");
+        };
+        let subscribed: SessionSubscribeResult = serde_json::from_value(result).unwrap();
+        dispatched.after_response.unwrap().send(()).unwrap();
+
+        let turns = crate::session::LIVE_CAPACITY / 6 + 100;
+        for _ in 0..turns {
+            state.sessions().send(&id, "x".into()).await.unwrap();
+        }
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let last_seq = loop {
+            let info = state.sessions().list().remove(0);
+            if info.state == SessionState::Idle
+                && info.last_seq > crate::session::LIVE_CAPACITY as u64
+            {
+                break info.last_seq;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "session never went idle"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        };
+
+        let mut seqs = Vec::new();
+        while seqs.last() != Some(&last_seq) {
+            let message = tokio::time::timeout(WAIT, queue.recv())
+                .await
+                .unwrap_or_else(|_| panic!("events were skipped: got {} of them", seqs.len()))
+                .expect("queue closed");
+            if let Message::Notification(n) = message
+                && n.method == method::SESSION_EVENT
+            {
+                let p: SessionEventParams = serde_json::from_value(n.params).unwrap();
+                seqs.push(p.seq);
+            }
+        }
+        let expected: Vec<u64> = (subscribed.last_seq + 1..=last_seq).collect();
+        assert_eq!(seqs, expected);
     }
 
     #[tokio::test]

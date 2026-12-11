@@ -181,14 +181,37 @@ pub fn claude_args(config: &SessionConfig) -> Vec<String> {
     args
 }
 
+/// How much of a line that is not JSON is quoted in the `BackendError` for
+/// it. A line can be megabytes long, and JSON escaping can make it several
+/// times longer still (six bytes for a control byte), past what one protocol
+/// frame may carry.
+const UNPARSEABLE_ECHO_LIMIT: usize = 1024;
+
+/// The start of `line`: at most `UNPARSEABLE_ECHO_LIMIT` bytes, cut between
+/// characters.
+fn echo_prefix(line: &str) -> &str {
+    let mut end = line.len().min(UNPARSEABLE_ECHO_LIMIT);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    &line[..end]
+}
+
 /// Maps one line of `claude` stdout to events.
 pub fn parse_line(line: &str) -> Vec<AgentEvent> {
     let value: Value = match serde_json::from_str(line.trim()) {
         Ok(value) => value,
         Err(error) => {
-            return vec![AgentEvent::BackendError {
-                message: format!("unparseable claude output ({error}): {line}"),
-            }];
+            let shown = echo_prefix(line);
+            let message = if shown.len() == line.len() {
+                format!("unparseable claude output ({error}): {line}")
+            } else {
+                format!(
+                    "unparseable claude output ({error}): {shown}... ({} bytes in all)",
+                    line.len()
+                )
+            };
+            return vec![AgentEvent::BackendError { message }];
         }
     };
     // `complete`: every part of the line is represented by `events`.
@@ -480,6 +503,25 @@ mod tests {
         for line in TEXT.lines().chain(TOOL.lines()) {
             assert!(!parse_line(line).is_empty(), "{line}");
         }
+    }
+
+    /// The whole line must not be echoed: escaped as JSON, a long line of
+    /// control bytes could outgrow a protocol frame.
+    #[test]
+    fn a_long_unparseable_line_is_echoed_only_in_part() {
+        // Two-byte characters at an odd offset: the cut cannot land mid-character.
+        let line = format!("x{}", "\u{e9}".repeat(1024 * 1024));
+        let events = parse_line(&line);
+        assert_eq!(events.len(), 1, "{} events", events.len());
+        let AgentEvent::BackendError { message } = &events[0] else {
+            panic!("not a backend error");
+        };
+        assert!(message.len() < 2048, "{} bytes echoed", message.len());
+        assert!(message.contains("x\u{e9}\u{e9}"), "the start is gone");
+        assert!(
+            message.contains(&format!("{} bytes", line.len())),
+            "the full length is not reported"
+        );
     }
 
     #[test]

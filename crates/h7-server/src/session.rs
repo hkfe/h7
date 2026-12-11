@@ -316,8 +316,12 @@ impl SessionManager {
         self.watch_exit(&session);
         tracing::info!(session_id = %session.id, backend = %session.backend, "session created");
 
-        // Record what the backend emitted while starting before anything else,
-        // so its `SessionStarted` precedes the prompt in the log.
+        // Record what the backend has emitted so far before the prompt. Best
+        // effort: `spawn` returns before the backend has said anything, so
+        // its `SessionStarted` can come later, through the pump, and
+        // may follow the prompt in the log. Waiting for it here is not safe:
+        // nothing guarantees that a backend emits it before it has read its
+        // first message.
         let mut healthy = true;
         while healthy && let Ok(event) = events.try_recv() {
             healthy = session.ingest_guarded(event);
