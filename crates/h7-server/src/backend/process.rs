@@ -691,6 +691,33 @@ mod tests {
         spawn_json_lines(spec).unwrap()
     }
 
+    /// Spawns a script the test has just written.
+    ///
+    /// On Unix a process forked by another test at the wrong moment briefly
+    /// holds the script open for writing, and running it then fails with
+    /// "Text file busy" (ETXTBSY, 26). That clears as soon as the other
+    /// process execs, so the spawn is retried for a short while.
+    async fn spawn_script(spec: impl Fn() -> ProcessSpec) -> BackendHandle {
+        const ETXTBSY: i32 = 26;
+        let mut attempts = 0;
+        loop {
+            match spawn_json_lines(spec()) {
+                Ok(handle) => return handle,
+                Err(e)
+                    if attempts < 100
+                        && e.chain().any(|cause| {
+                            cause
+                                .downcast_ref::<std::io::Error>()
+                                .is_some_and(|io| io.raw_os_error() == Some(ETXTBSY))
+                        }) =>
+                {
+                    attempts += 1;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(e) => panic!("{e:#}"),
+            }
+        }
+    }
     async fn spawn_echo() -> BackendHandle {
         let mut handle = spawn_with(spec(echo_lines(), &[]));
         assert_eq!(next(&mut handle).await, Some(started()));
@@ -1390,7 +1417,7 @@ mod tests {
             path
         };
         let beat = dir.path().join("beat file");
-        let mut h = spawn_with(spec(&script, &[beat.display().to_string()]));
+        let mut h = spawn_script(|| spec(&script, &[beat.display().to_string()])).await;
         assert_eq!(next(&mut h).await, Some(started()));
         send(&h, message("through the shim")).await;
         assert_eq!(next(&mut h).await, Some(text("msg through the shim")));
