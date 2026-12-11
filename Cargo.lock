@@ -401,6 +401,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "h7-protocol",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
@@ -410,6 +411,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "which",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
