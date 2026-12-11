@@ -173,12 +173,7 @@ fn run_prints_echo() {
 
     let (output, id) = run_fake(home.path(), "hello");
     assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
-    assert_eq!(
-        stdout(&output),
-        "> hello
-echo: hello
-"
-    );
+    assert_eq!(stdout(&output), "> hello\necho: hello\n");
     assert!(
         stderr(&output).contains("session "),
         "{}",
@@ -245,9 +240,7 @@ fn attach_follows_live() {
     assert!(send.status.success(), "{}", describe(&send));
     assert_eq!(
         stdout(&send),
-        "> again
-echo: again
-",
+        "> again\necho: again\n",
         "{}",
         describe(&send)
     );
@@ -444,9 +437,7 @@ fn send_during_a_turn_prints_only_its_own_turn() {
     assert!(send.status.success(), "{}", describe(&send));
     assert_eq!(
         stdout(&send),
-        "> again
-echo: again
-",
+        "> again\necho: again\n",
         "{}",
         describe(&send)
     );
@@ -461,12 +452,7 @@ echo: again
         .unwrap()
         .read_to_string(&mut out)
         .unwrap();
-    assert_eq!(
-        out,
-        "> slow
-echo: slow
-"
-    );
+    assert_eq!(out, "> slow\necho: slow\n");
 }
 
 /// Two `h7 send` with the same text at the same moment: each follows its own
@@ -502,12 +488,7 @@ fn concurrent_sends_with_identical_text_each_get_their_own_answer() {
             .read_to_string(&mut out)
             .unwrap();
         assert!(status.success(), "send exited with {status}: {out}");
-        assert_eq!(
-            out,
-            "> slow
-echo: slow
-"
-        );
+        assert_eq!(out, "> slow\necho: slow\n");
     }
     let ls = h7(home.path()).arg("ls").output().unwrap();
     assert!(ls.status.success(), "{}", describe(&ls));

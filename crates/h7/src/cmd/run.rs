@@ -50,7 +50,7 @@ pub fn run(args: RunArgs) -> anyhow::Result<ExitCode> {
             .await?;
         let session_id = created.session_id;
         eprintln!("session {session_id}");
-        let stop = super::stop_for(&client, created.turn);
+        let stop = super::stop_for_run(super::has_turns(&client), created.turn);
 
         let _: SessionSubscribeResult = client
             .request(

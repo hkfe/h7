@@ -127,12 +127,7 @@ mod tests {
         };
         assert_eq!(
             rendered(&failed),
-            (
-                String::new(),
-                "[error] session exited
-"
-                .into()
-            )
+            (String::new(), "[error] session exited\n".into())
         );
         let interrupted = AgentEvent::TurnCompleted {
             is_error: true,
