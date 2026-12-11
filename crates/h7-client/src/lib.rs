@@ -44,13 +44,25 @@ pub struct ConnectOptions {
 /// Requests waiting for a response. `None` once the connection is closed.
 type Pending = Mutex<Option<HashMap<u64, oneshot::Sender<Outcome>>>>;
 
+/// Serialised lines waiting for the writer task.
+const WRITE_QUEUE: usize = 64;
+/// Notifications buffered in the receiver handed out by `take_notifications`.
+/// More wait, unbounded, behind it (see `forward_notifications`).
+const NOTIFICATION_QUEUE: usize = 256;
+
 pub struct Client {
-    writer: tokio::sync::Mutex<WriteHalf<Stream>>,
+    /// Complete, newline-terminated lines for the writer task. A line is
+    /// either queued whole or not at all, and the writer task writes every
+    /// queued line whole, so cancelling a request never tears a line.
+    lines: mpsc::Sender<Vec<u8>>,
     pending: Arc<Pending>,
     next_id: AtomicU64,
-    notifications: mpsc::UnboundedReceiver<Notification>,
+    /// `None` once `take_notifications` has handed it out.
+    notifications: Option<mpsc::Receiver<Notification>>,
     hello: HelloResult,
     reader_task: JoinHandle<()>,
+    writer_task: JoinHandle<()>,
+    forward_task: JoinHandle<()>,
 }
 
 fn lock(pending: &Pending) -> MutexGuard<'_, Option<HashMap<u64, oneshot::Sender<Outcome>>>> {
@@ -76,20 +88,37 @@ impl Client {
         let hello = handshake(&mut reader, &mut write, options.kind).await?;
 
         let pending: Arc<Pending> = Arc::new(Mutex::new(Some(HashMap::new())));
-        let (tx, notifications) = mpsc::unbounded_channel();
+        let (tx, unbounded) = mpsc::unbounded_channel();
         let reader_task = tokio::spawn(read_loop(reader, pending.clone(), tx));
+        let (bounded, notifications) = mpsc::channel(NOTIFICATION_QUEUE);
+        let forward_task = tokio::spawn(forward_notifications(unbounded, bounded));
+        let (lines, queued) = mpsc::channel(WRITE_QUEUE);
+        let writer_task = tokio::spawn(write_loop(write, queued, pending.clone()));
         Ok(Client {
-            writer: tokio::sync::Mutex::new(write),
+            lines,
             pending,
             next_id: AtomicU64::new(2), // id 1 was the hello
-            notifications,
+            notifications: Some(notifications),
             hello,
             reader_task,
+            writer_task,
+            forward_task,
         })
     }
 
     pub fn hello(&self) -> &HelloResult {
         &self.hello
+    }
+
+    /// Whether the server advertised the capability `name` in its hello.
+    pub fn has_capability(&self, name: &str) -> bool {
+        self.hello.capabilities.iter().any(|c| c == name)
+    }
+
+    /// Whether the server is older than this client (a hint that
+    /// `h7 server restart` would pick up the new version).
+    pub fn server_is_older(&self) -> bool {
+        version_is_older(&self.hello.server_version, env!("CARGO_PKG_VERSION"))
     }
 
     pub async fn request<P: Serialize, R: DeserializeOwned>(
@@ -100,6 +129,9 @@ impl Client {
         let params = serde_json::to_value(params)
             .map_err(|e| ClientError::Protocol(format!("cannot serialise params: {e}")))?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut line = serde_json::to_vec(&Message::Request(Request::new(id, method, params)))
+            .map_err(|e| ClientError::Protocol(format!("cannot serialise request: {e}")))?;
+        line.push(b'\n');
         let (tx, rx) = oneshot::channel();
         match lock(&self.pending).as_mut() {
             Some(map) => map.insert(id, tx),
@@ -112,15 +144,12 @@ impl Client {
             id,
         };
 
-        let sent = {
-            let mut writer = self.writer.lock().await;
-            write_message(
-                &mut *writer,
-                &Message::Request(Request::new(id, method, params)),
-            )
+        // `send` is cancel-safe: dropped while waiting for room, nothing is
+        // queued. It fails only once the writer task has stopped.
+        self.lines
+            .send(line)
             .await
-        };
-        sent?;
+            .map_err(|_| ClientError::Closed)?;
 
         match rx.await {
             Ok(Outcome::Ok(value)) => serde_json::from_value(value)
@@ -130,15 +159,28 @@ impl Client {
         }
     }
 
-    /// Next server-to-client notification; `None` when the connection closes.
+    /// Next server-to-client notification; `None` when the connection closes
+    /// or after `take_notifications`.
     pub async fn next_notification(&mut self) -> Option<Notification> {
-        self.notifications.recv().await
+        match &mut self.notifications {
+            Some(notifications) => notifications.recv().await,
+            None => None,
+        }
+    }
+
+    /// Splits the notification stream off so requests and notifications can
+    /// be driven from different tasks. `None` if it was already taken. The
+    /// receiver ends when the connection closes or the client is dropped.
+    pub fn take_notifications(&mut self) -> Option<mpsc::Receiver<Notification>> {
+        self.notifications.take()
     }
 }
 
 impl Drop for Client {
     fn drop(&mut self) {
         self.reader_task.abort();
+        self.writer_task.abort();
+        self.forward_task.abort();
     }
 }
 
@@ -212,6 +254,54 @@ async fn read_loop(
     }
     // Dropping the senders wakes every waiter with an error.
     lock(&pending).take();
+}
+
+/// Moves notifications from the reader's unbounded channel into the bounded
+/// one the caller reads. The reader never waits on a slow notification
+/// consumer, so responses keep flowing to requests (a caller may await a
+/// request without draining notifications); the bounded receiver is what the
+/// public API hands out. Ends when either side closes.
+async fn forward_notifications(
+    mut from: mpsc::UnboundedReceiver<Notification>,
+    to: mpsc::Sender<Notification>,
+) {
+    while let Some(notification) = from.recv().await {
+        if to.send(notification).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Writes queued lines, each whole, until the client drops (closing the
+/// queue) or a write fails. On a write failure, fails every waiting and
+/// future request with `Closed`.
+async fn write_loop(
+    mut writer: WriteHalf<Stream>,
+    mut lines: mpsc::Receiver<Vec<u8>>,
+    pending: Arc<Pending>,
+) {
+    while let Some(line) = lines.recv().await {
+        let written = async {
+            writer.write_all(&line).await?;
+            writer.flush().await
+        };
+        if written.await.is_err() {
+            lock(&pending).take();
+            return;
+        }
+    }
+}
+
+/// Compares dotted numeric versions (`0.9.0` < `0.10.0`); if either is not
+/// one, any difference counts as older.
+fn version_is_older(server: &str, client: &str) -> bool {
+    fn parse(v: &str) -> Option<Vec<u64>> {
+        v.split('.').map(|part| part.parse().ok()).collect()
+    }
+    match (parse(server), parse(client)) {
+        (Some(server), Some(client)) => server < client,
+        _ => server != client,
+    }
 }
 
 /// Whether a failed connect means that no server is listening: the socket (or
@@ -289,6 +379,297 @@ mod tests {
                 .unwrap();
             while let Ok(Some(_)) = reader.next().await {}
         })
+    }
+
+    /// Accepts one connection and answers its `hello` with `server_version` and
+    /// `capabilities`; hands back the two halves for the test to script.
+    async fn accept_hello(
+        listener: transport::Listener,
+        server_version: &str,
+        capabilities: &[&str],
+    ) -> (MessageReader<ReadHalf<Stream>>, WriteHalf<Stream>) {
+        let stream = listener.accept().await.unwrap();
+        let (read, mut write) = tokio::io::split(stream);
+        let mut reader = MessageReader::new(read);
+        let Ok(Some(Message::Request(hello))) = reader.next().await else {
+            panic!("expected hello");
+        };
+        let result = HelloResult {
+            protocol_version: PROTOCOL_VERSION,
+            server_version: server_version.into(),
+            client_id: 1,
+            capabilities: capabilities.iter().map(|c| c.to_string()).collect(),
+        };
+        let response = Response::ok(hello.id, serde_json::to_value(result).unwrap());
+        write_message(&mut write, &Message::Response(response))
+            .await
+            .unwrap();
+        (reader, write)
+    }
+
+    async fn connect() -> Client {
+        Client::connect(ConnectOptions {
+            autostart: false,
+            kind: ClientKind::Other,
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_large_request_never_tears_a_line() {
+        let _home = TempHome::new();
+        let listener = transport::bind().unwrap();
+        // Reads nothing for a while, so the 1 MiB line cannot be written in
+        // one go, then parses every line until the second request arrives.
+        let server = tokio::spawn(async move {
+            let (mut reader, mut write) = accept_hello(listener, "test", &[]).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let mut methods = Vec::new();
+            loop {
+                match reader.next().await {
+                    Ok(Some(Message::Request(req))) => {
+                        methods.push(req.method.clone());
+                        if req.method == "second" {
+                            let response = Response::ok(req.id, serde_json::json!("ok"));
+                            write_message(&mut write, &Message::Response(response))
+                                .await
+                                .unwrap();
+                            return Ok(methods);
+                        }
+                    }
+                    Ok(Some(other)) => return Err(format!("unexpected message {other:?}")),
+                    Ok(None) => return Err(format!("end of stream after {methods:?}")),
+                    Err(e) => return Err(format!("torn or invalid line after {methods:?}: {e}")),
+                }
+            }
+        });
+        let client = connect().await;
+
+        let big = "x".repeat(1024 * 1024);
+        let first =
+            client.request::<_, serde_json::Value>("first", serde_json::json!({ "big": big }));
+        let dropped = tokio::time::timeout(Duration::from_millis(10), first).await;
+        assert!(dropped.is_err(), "the first request was answered");
+
+        let second = tokio::time::timeout(
+            Duration::from_secs(10),
+            client.request::<_, String>("second", serde_json::json!({})),
+        )
+        .await;
+        let methods = server.await.unwrap();
+        let methods = methods.unwrap();
+        assert!(
+            methods == ["first", "second"] || methods == ["second"],
+            "unexpected requests {methods:?}"
+        );
+        assert_eq!(second.unwrap().unwrap(), "ok");
+    }
+
+    #[tokio::test]
+    async fn fifty_concurrent_requests_each_get_their_own_response() {
+        let _home = TempHome::new();
+        let listener = transport::bind().unwrap();
+        // Collects all 50 requests, then answers them in reverse order with
+        // their own params.
+        let server = tokio::spawn(async move {
+            let (mut reader, mut write) = accept_hello(listener, "test", &[]).await;
+            let mut requests = Vec::new();
+            while requests.len() < 50 {
+                let Ok(Some(Message::Request(req))) = reader.next().await else {
+                    panic!("expected a request");
+                };
+                requests.push(req);
+            }
+            for req in requests.into_iter().rev() {
+                let response = Response::ok(req.id, req.params);
+                write_message(&mut write, &Message::Response(response))
+                    .await
+                    .unwrap();
+            }
+            while let Ok(Some(_)) = reader.next().await {}
+        });
+        let client = Arc::new(connect().await);
+
+        let tasks: Vec<_> = (0..50u64)
+            .map(|n| {
+                let client = client.clone();
+                tokio::spawn(async move {
+                    let answer: u64 = client.request("echo", n).await.unwrap();
+                    (n, answer)
+                })
+            })
+            .collect();
+        for task in tasks {
+            let (n, answer) = tokio::time::timeout(Duration::from_secs(10), task)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(n, answer);
+        }
+        drop(client);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_dropped_connection_fails_pending_requests_and_ends_notifications() {
+        let _home = TempHome::new();
+        let listener = transport::bind().unwrap();
+        // Sends one notification, waits for three requests, then hangs up.
+        let server = tokio::spawn(async move {
+            let (mut reader, mut write) = accept_hello(listener, "test", &[]).await;
+            let n = Notification::new("hi", serde_json::json!(null));
+            write_message(&mut write, &Message::Notification(n))
+                .await
+                .unwrap();
+            for _ in 0..3 {
+                let Ok(Some(Message::Request(_))) = reader.next().await else {
+                    panic!("expected a request");
+                };
+            }
+        });
+        let mut client = connect().await;
+        let mut notifications = client.take_notifications().unwrap();
+
+        let (a, b, c) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                client.request::<_, serde_json::Value>("a", ()),
+                client.request::<_, serde_json::Value>("b", ()),
+                client.request::<_, serde_json::Value>("c", ()),
+            )
+        })
+        .await
+        .unwrap();
+        for result in [a, b, c] {
+            assert!(matches!(result, Err(ClientError::Closed)), "{result:?}");
+        }
+
+        let first = notifications.recv().await.unwrap();
+        assert_eq!(first.method, "hi");
+        let end = tokio::time::timeout(Duration::from_secs(10), notifications.recv()).await;
+        assert!(
+            end.unwrap().is_none(),
+            "the notification stream did not end"
+        );
+
+        let later = client.request::<_, serde_json::Value>("d", ()).await;
+        assert!(matches!(later, Err(ClientError::Closed)), "{later:?}");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_request_completes_while_notifications_pile_up_unread() {
+        let _home = TempHome::new();
+        let listener = transport::bind().unwrap();
+        // Floods far more notifications than the bounded queue holds, then
+        // answers the request.
+        let server = tokio::spawn(async move {
+            let (mut reader, mut write) = accept_hello(listener, "test", &[]).await;
+            let Ok(Some(Message::Request(req))) = reader.next().await else {
+                panic!("expected a request");
+            };
+            for i in 0..(NOTIFICATION_QUEUE * 4) {
+                let n = Notification::new("tick", serde_json::json!(i));
+                write_message(&mut write, &Message::Notification(n))
+                    .await
+                    .unwrap();
+            }
+            let response = Response::ok(req.id, serde_json::json!("done"));
+            write_message(&mut write, &Message::Response(response))
+                .await
+                .unwrap();
+            while let Ok(Some(_)) = reader.next().await {}
+        });
+        let mut client = connect().await;
+
+        let answer = tokio::time::timeout(
+            Duration::from_secs(10),
+            client.request::<_, String>("slow", ()),
+        )
+        .await
+        .expect("the request waited on unread notifications");
+        assert_eq!(answer.unwrap(), "done");
+        for i in 0..(NOTIFICATION_QUEUE * 4) {
+            let n = client.next_notification().await.unwrap();
+            assert_eq!(n.params, serde_json::json!(i));
+        }
+        drop(client);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn dropping_the_client_closes_the_connection() {
+        let _home = TempHome::new();
+        let listener = transport::bind().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut reader, _write) = accept_hello(listener, "test", &[]).await;
+            tokio::time::timeout(Duration::from_secs(10), reader.next()).await
+        });
+        let client = connect().await;
+        drop(client);
+        let next = server.await.unwrap();
+        assert!(
+            matches!(next, Ok(Ok(None)) | Ok(Err(_))),
+            "the connection stayed open: {next:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn capabilities_and_server_version_come_from_hello() {
+        let _home = TempHome::new();
+        let listener = transport::bind().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut reader, _write) =
+                accept_hello(listener, "0.0.1", &["turns", "approvals"]).await;
+            while let Ok(Some(_)) = reader.next().await {}
+        });
+        let client = connect().await;
+        assert!(client.has_capability("turns"));
+        assert!(client.has_capability("approvals"));
+        assert!(!client.has_capability("unsubscribe"));
+        assert!(!client.has_capability("turn"));
+        assert!(client.server_is_older());
+        drop(client);
+        server.abort();
+    }
+
+    #[test]
+    fn version_comparison() {
+        assert!(version_is_older("0.0.9", "0.1.0"));
+        assert!(version_is_older("0.9.0", "0.10.0"));
+        assert!(!version_is_older("0.1.0", "0.1.0"));
+        assert!(!version_is_older("0.2.0", "0.1.0"));
+        assert!(!version_is_older("0.10.0", "0.9.0"));
+        // Unparsable versions fall back to plain inequality.
+        assert!(version_is_older("dev", "0.1.0"));
+        assert!(!version_is_older("dev", "dev"));
+    }
+
+    #[tokio::test]
+    async fn after_take_notifications_next_notification_is_none() {
+        let _home = TempHome::new();
+        let listener = transport::bind().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut reader, mut write) =
+                accept_hello(listener, env!("CARGO_PKG_VERSION"), &[]).await;
+            let n = Notification::new("hi", serde_json::json!(null));
+            write_message(&mut write, &Message::Notification(n))
+                .await
+                .unwrap();
+            while let Ok(Some(_)) = reader.next().await {}
+        });
+        let mut client = connect().await;
+        assert!(!client.server_is_older());
+        let mut taken = client.take_notifications().unwrap();
+        assert!(client.take_notifications().is_none());
+        assert!(client.next_notification().await.is_none());
+        assert_eq!(taken.recv().await.unwrap().method, "hi");
+        drop(client);
+        assert!(
+            taken.recv().await.is_none(),
+            "dropping the client ends the stream"
+        );
+        server.abort();
     }
 
     #[tokio::test]
