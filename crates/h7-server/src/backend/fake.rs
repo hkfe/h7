@@ -1,5 +1,9 @@
 //! An in-process scripted backend for tests. It echoes every message back;
 //! the messages `slow` and `crash` trigger the interrupt and crash scripts.
+//! The message `approve` asks for approval [`APPROVAL_ID`] (tool `shell`,
+//! input `{"command":"echo hi"}`), waits for the answer, then replies
+//! `approved` or `denied` and ends the turn; an interrupt ends the turn in
+//! error instead.
 //! After the message `stubborn` it takes [`STUBBORN_DELAY`] to obey
 //! `Shutdown`, ignoring every command meanwhile, so closing it takes time.
 
@@ -17,6 +21,8 @@ const SLOW_DELAY: Duration = Duration::from_millis(500);
 /// How long a session told `stubborn` waits before it obeys `Shutdown`.
 /// Shorter than the session close timeout, so the close still succeeds.
 pub const STUBBORN_DELAY: Duration = Duration::from_secs(2);
+/// The id of the approval the `approve` script asks for.
+pub const APPROVAL_ID: &str = "a1";
 
 pub struct FakeBackend;
 
@@ -49,6 +55,8 @@ async fn script(mut commands: mpsc::Receiver<BackendCommand>, events: mpsc::Send
             Some(BackendCommand::UserMessage(text)) => text,
             // Nothing to interrupt between turns.
             Some(BackendCommand::Interrupt) => continue,
+            // Nothing pending between turns.
+            Some(BackendCommand::Approval { .. }) => continue,
             Some(BackendCommand::Shutdown) => {
                 if stubborn {
                     tokio::time::sleep(STUBBORN_DELAY).await;
@@ -65,6 +73,44 @@ async fn script(mut commands: mpsc::Receiver<BackendCommand>, events: mpsc::Send
                 })
                 .await;
             break Some(1);
+        }
+        if text == "approve" {
+            let _ = events
+                .send(AgentEvent::ApprovalRequested {
+                    id: APPROVAL_ID.into(),
+                    tool: "shell".into(),
+                    input: serde_json::json!({"command": "echo hi"}),
+                })
+                .await;
+            let reply = match wait_approval(&mut commands).await {
+                ApprovalOutcome::Answered(true) => "approved",
+                ApprovalOutcome::Answered(false) => "denied",
+                ApprovalOutcome::Interrupted => {
+                    let _ = events
+                        .send(AgentEvent::TurnCompleted {
+                            is_error: true,
+                            result: None,
+                            turn: None,
+                        })
+                        .await;
+                    continue;
+                }
+                ApprovalOutcome::Exit(code) => break code,
+            };
+            for event in [
+                AgentEvent::AssistantText {
+                    text: reply.into(),
+                    partial: false,
+                },
+                AgentEvent::TurnCompleted {
+                    is_error: false,
+                    result: Some(reply.into()),
+                    turn: None,
+                },
+            ] {
+                let _ = events.send(event).await;
+            }
+            continue;
         }
         for chunk in ["echo: ", text.as_str()] {
             let _ = events
@@ -130,9 +176,31 @@ async fn wait_slow(commands: &mut mpsc::Receiver<BackendCommand>) -> SlowOutcome
             command = commands.recv() => match command {
                 Some(BackendCommand::Interrupt) => return SlowOutcome::Interrupted,
                 Some(BackendCommand::Shutdown) => return SlowOutcome::Exit(Some(0)),
-                Some(BackendCommand::UserMessage(_)) => {}
+                Some(BackendCommand::UserMessage(_) | BackendCommand::Approval { .. }) => {}
                 None => return SlowOutcome::Exit(None),
             },
+        }
+    }
+}
+
+enum ApprovalOutcome {
+    Answered(bool),
+    Interrupted,
+    Exit(Option<i32>),
+}
+
+/// Waits for the answer to approval [`APPROVAL_ID`]. Answers to other ids
+/// and messages that arrive meanwhile are dropped.
+async fn wait_approval(commands: &mut mpsc::Receiver<BackendCommand>) -> ApprovalOutcome {
+    loop {
+        match commands.recv().await {
+            Some(BackendCommand::Approval { id, approved }) if id == APPROVAL_ID => {
+                return ApprovalOutcome::Answered(approved);
+            }
+            Some(BackendCommand::Approval { .. } | BackendCommand::UserMessage(_)) => {}
+            Some(BackendCommand::Interrupt) => return ApprovalOutcome::Interrupted,
+            Some(BackendCommand::Shutdown) => return ApprovalOutcome::Exit(Some(0)),
+            None => return ApprovalOutcome::Exit(None),
         }
     }
 }
@@ -276,6 +344,82 @@ mod tests {
             Some(AgentEvent::SessionExited { code: Some(0) })
         );
         assert!(asked.elapsed() >= STUBBORN_DELAY, "{:?}", asked.elapsed());
+    }
+
+    fn approval_requested() -> AgentEvent {
+        AgentEvent::ApprovalRequested {
+            id: "a1".into(),
+            tool: "shell".into(),
+            input: serde_json::json!({"command": "echo hi"}),
+        }
+    }
+
+    fn answered(text: &str) -> Vec<AgentEvent> {
+        vec![
+            AgentEvent::AssistantText {
+                text: text.into(),
+                partial: false,
+            },
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: Some(text.into()),
+                turn: None,
+            },
+        ]
+    }
+
+    fn approval(id: &str, approved: bool) -> BackendCommand {
+        BackendCommand::Approval {
+            id: id.into(),
+            approved,
+        }
+    }
+
+    #[tokio::test]
+    async fn approve_waits_for_the_answer() {
+        for (approved, reply) in [(true, "approved"), (false, "denied")] {
+            let mut h = spawn().await;
+            send(&h, BackendCommand::UserMessage("approve".into())).await;
+            assert_eq!(next(&mut h).await, Some(approval_requested()));
+            // Nothing more until the answer; another id is not the answer.
+            send(&h, approval("other", true)).await;
+            let early = tokio::time::timeout(Duration::from_millis(100), h.events.recv()).await;
+            assert!(early.is_err(), "emitted before the answer: {early:?}");
+            send(&h, approval("a1", approved)).await;
+            assert_eq!(next_n(&mut h, 2).await, answered(reply));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pending_approval_can_be_interrupted() {
+        let mut h = spawn().await;
+        send(&h, BackendCommand::UserMessage("approve".into())).await;
+        assert_eq!(next(&mut h).await, Some(approval_requested()));
+        send(&h, BackendCommand::Interrupt).await;
+        assert_eq!(
+            next(&mut h).await,
+            Some(AgentEvent::TurnCompleted {
+                is_error: true,
+                result: None,
+                turn: None,
+            })
+        );
+        // A late answer is ignored; the session goes on.
+        send(&h, approval("a1", true)).await;
+        send(&h, BackendCommand::UserMessage("again".into())).await;
+        assert_eq!(next(&mut h).await, Some(partial("echo: ")));
+    }
+
+    #[tokio::test]
+    async fn a_pending_approval_ends_at_shutdown() {
+        let mut h = spawn().await;
+        send(&h, BackendCommand::UserMessage("approve".into())).await;
+        assert_eq!(next(&mut h).await, Some(approval_requested()));
+        send(&h, BackendCommand::Shutdown).await;
+        assert_eq!(
+            next(&mut h).await,
+            Some(AgentEvent::SessionExited { code: Some(0) })
+        );
     }
 
     #[tokio::test]

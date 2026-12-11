@@ -19,6 +19,9 @@ pub mod method {
     /// Stops this client's stream for a session. Params `SessionIdParams`,
     /// result `Empty`, whether or not the client was subscribed.
     pub const SESSION_UNSUBSCRIBE: &str = "session.unsubscribe";
+    /// Answers a pending approval. Params `SessionApproveParams`, result
+    /// `Empty`; the first answer wins, later ones get `APPROVAL_NOT_PENDING`.
+    pub const SESSION_APPROVE: &str = "session.approve";
     // server -> client notifications
     pub const SESSION_EVENT: &str = "session.event";
     pub const SESSION_STATE: &str = "session.state";
@@ -28,6 +31,8 @@ pub mod method {
 pub mod capability {
     /// Turn ids on `UserMessage`/`TurnCompleted` and a server-side send queue.
     pub const TURNS: &str = "turns";
+    /// `session.approve`, and `SessionInfo.pending_approvals`.
+    pub const APPROVALS: &str = "approvals";
     /// `session.unsubscribe`, and `session.subscribe` replacing rather than
     /// duplicating an existing subscription.
     pub const UNSUBSCRIBE: &str = "unsubscribe";
@@ -103,6 +108,9 @@ pub struct SessionInfo {
     /// Messages waiting behind the turn in flight.
     #[serde(default)]
     pub queued: u32,
+    /// Approval requests no client has answered yet.
+    #[serde(default)]
+    pub pending_approvals: u32,
     /// The model the backend reported in `SessionStarted`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -133,6 +141,13 @@ pub struct SessionSendParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionIdParams {
     pub session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionApproveParams {
+    pub session_id: String,
+    pub approval_id: String,
+    pub approved: bool,
 }
 
 /// Result of `session.send`: the turn the message was given. A Milestone 1
@@ -198,6 +213,22 @@ mod tests {
         assert_eq!(capability::UNSUBSCRIBE, "unsubscribe");
         assert_eq!(method::SESSION_UNSUBSCRIBE, "session.unsubscribe");
         assert_eq!(crate::rpc::code::SHUTTING_DOWN, -32006);
+        assert_eq!(capability::APPROVALS, "approvals");
+        assert_eq!(method::SESSION_APPROVE, "session.approve");
+        assert_eq!(crate::rpc::code::APPROVAL_NOT_PENDING, -32005);
+    }
+
+    #[test]
+    fn approve_params_shape() {
+        let params = SessionApproveParams {
+            session_id: "s".into(),
+            approval_id: "a1".into(),
+            approved: true,
+        };
+        assert_eq!(
+            serde_json::to_string(&params).unwrap(),
+            r#"{"session_id":"s","approval_id":"a1","approved":true}"#
+        );
     }
 
     #[test]
@@ -245,6 +276,7 @@ mod tests {
                 created_at_ms: 5,
                 last_seq: 7,
                 queued: 0,
+                pending_approvals: 0,
                 model: None,
             }
         );
@@ -260,10 +292,12 @@ mod tests {
             created_at_ms: 5,
             last_seq: 7,
             queued: 2,
+            pending_approvals: 1,
             model: Some("m".into()),
         };
         let value = serde_json::to_value(&info).unwrap();
         assert_eq!(value["queued"], 2);
+        assert_eq!(value["pending_approvals"], 1);
         assert_eq!(value["model"], "m");
         assert_eq!(serde_json::from_value::<SessionInfo>(value).unwrap(), info);
     }

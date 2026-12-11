@@ -875,12 +875,16 @@ async fn disconnected_subscriber_does_not_stall_shutdown() {
 }
 
 #[tokio::test]
-async fn hello_advertises_turns_and_unsubscribe() {
+async fn hello_advertises_turns_approvals_and_unsubscribe() {
     let _home = TempHome::new();
     let server = start();
     let mut c = Conn::open().await;
     let hello = c.hello().await;
-    for name in [capability::TURNS, capability::UNSUBSCRIBE] {
+    for name in [
+        capability::TURNS,
+        capability::APPROVALS,
+        capability::UNSUBSCRIBE,
+    ] {
         assert!(
             hello.capabilities.iter().any(|c| c == name),
             "{name} missing from {:?}",
@@ -1144,5 +1148,85 @@ async fn sends_are_queued_and_answered_in_turn() {
     let list: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
     assert_eq!(list.sessions[0].queued, 0);
     c.shutdown().await;
+    stop(server).await;
+}
+
+fn approval_requested() -> AgentEvent {
+    AgentEvent::ApprovalRequested {
+        id: "a1".into(),
+        tool: "shell".into(),
+        input: json!({"command": "echo hi"}),
+    }
+}
+
+fn approve_params(id: &str, approved: bool) -> Value {
+    json!({"session_id": id, "approval_id": "a1", "approved": approved})
+}
+
+/// Both subscribers see the request; B's answer wins; both see one
+/// resolution, then the turn's text; A's late answer is refused.
+#[tokio::test]
+async fn the_first_answer_to_an_approval_wins() {
+    let _home = TempHome::new();
+    let server = start_fake();
+    let mut a = Conn::open().await;
+    a.hello().await;
+    let mut b = Conn::open().await;
+    b.hello().await;
+    let id = a.create(None).await;
+    a.subscribe(&id, 0).await;
+    b.subscribe(&id, 0).await;
+    a.send_text(&id, "approve").await;
+
+    let asked = |events: &[(u64, AgentEvent)], _: &[SessionState]| {
+        events.iter().any(|(_, e)| *e == approval_requested())
+    };
+    let (a_asked, _) = a.collect_until(asked).await;
+    let (b_asked, _) = b.collect_until(asked).await;
+    assert_eq!(a_asked, b_asked);
+    let list: SessionListResult = ok(a.request(method::SESSION_LIST, json!({})).await);
+    assert_eq!(list.sessions[0].pending_approvals, 1);
+
+    let _: Empty = ok(b
+        .request(method::SESSION_APPROVE, approve_params(&id, true))
+        .await);
+    let late = a
+        .request(method::SESSION_APPROVE, approve_params(&id, false))
+        .await;
+    assert_eq!(err_code(late), code::APPROVAL_NOT_PENDING);
+
+    let (a_rest, _) = a.collect_until(turns_done(1)).await;
+    let (b_rest, _) = b.collect_until(turns_done(1)).await;
+    assert_eq!(a_rest, b_rest);
+    let rest: Vec<AgentEvent> = a_rest.into_iter().map(|(_, e)| e).collect();
+    assert_eq!(
+        rest,
+        vec![
+            AgentEvent::ApprovalResolved {
+                id: "a1".into(),
+                approved: true,
+            },
+            AgentEvent::AssistantText {
+                text: "approved".into(),
+                partial: false,
+            },
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: Some("approved".into()),
+                turn: Some(1),
+            },
+        ]
+    );
+    let list: SessionListResult = ok(a.request(method::SESSION_LIST, json!({})).await);
+    assert_eq!(list.sessions[0].pending_approvals, 0);
+
+    let unknown = a
+        .request(
+            method::SESSION_APPROVE,
+            json!({"session_id": "nope", "approval_id": "a1", "approved": true}),
+        )
+        .await;
+    assert_eq!(err_code(unknown), code::SESSION_NOT_FOUND);
+    a.shutdown().await;
     stop(server).await;
 }

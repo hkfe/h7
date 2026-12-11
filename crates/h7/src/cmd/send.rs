@@ -100,6 +100,7 @@ mod tests {
             created_at_ms: 0,
             last_seq: 0,
             queued: 0,
+            pending_approvals: 0,
             model: None,
         }
     }

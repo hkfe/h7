@@ -1,5 +1,6 @@
 //! Subcommand implementations that talk to the server.
 
+pub mod approve;
 pub mod attach;
 pub mod close;
 pub mod ls;

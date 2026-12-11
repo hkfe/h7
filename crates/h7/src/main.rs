@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
 
+use cmd::approve::ApproveArgs;
 use cmd::attach::AttachArgs;
 use cmd::close::CloseArgs;
 use cmd::run::RunArgs;
@@ -35,6 +36,8 @@ enum Command {
     Ls,
     /// Close a session.
     Close(CloseArgs),
+    /// Answer a session's pending approval (approve, or deny with --deny).
+    Approve(ApproveArgs),
     /// Manage the H7 server.
     #[command(subcommand)]
     Server(ServerCommand),
@@ -49,6 +52,7 @@ fn main() -> ExitCode {
         Some(Command::Send(args)) => cmd::send::run(args),
         Some(Command::Ls) => cmd::ls::run(),
         Some(Command::Close(args)) => cmd::close::run(args),
+        Some(Command::Approve(args)) => cmd::approve::run(args),
         Some(Command::Server(command)) => cmd::server::run(command),
         None => Cli::command()
             .print_help()
