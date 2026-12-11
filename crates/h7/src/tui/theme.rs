@@ -13,8 +13,17 @@ const ERROR: Color = Color::Rgb(255, 96, 96);
 /// Text drawn on a palette colour (the approval bar, the selected row).
 const ON_ACCENT: Color = Color::Rgb(0, 0, 0);
 
-/// How much of a palette colour secondary text keeps.
+/// How much of a palette colour secondary text keeps, before it is lifted
+/// to `MIN_CONTRAST`.
 const DIM: f64 = 0.7;
+
+/// The least contrast ratio (WCAG 2) of any text colour against a black
+/// terminal background, and of the black text on an accent background. A
+/// little over the 4.5:1 of body text, to leave room for rounding.
+const MIN_CONTRAST: f64 = 4.6;
+
+/// What a colour too dark to read is blended towards.
+const LIGHT: [f64; 3] = [225.0, 225.0, 235.0];
 
 /// The style of everything the view draws. Without colour every style is
 /// `Style::default()`: no colours and no modifiers, so the view never relies
@@ -61,6 +70,8 @@ impl Theme {
         }
         let [first, second, third, fourth, fifth] = palette;
         let fg = |stop| Style::new().fg(rgb(stop, 1.0));
+        // The night's indigo at 70% is close to black: `rgb` lifts it just
+        // far enough to read, which still leaves it well under ordinary text.
         let dim = Style::new().fg(rgb(first, DIM));
         Theme {
             palette,
@@ -159,10 +170,37 @@ impl Theme {
     }
 }
 
-/// A palette colour stop scaled by `brightness`.
+/// A palette colour stop scaled by `brightness`, then blended towards
+/// `LIGHT` by the least amount (if any) that makes it readable on black:
+/// a contrast ratio of at least `MIN_CONTRAST`. The same holds for black
+/// text on it, the ratio being symmetric.
 fn rgb(stop: [f64; 3], brightness: f64) -> Color {
-    let [r, g, b] = stop.map(|c| (c * brightness).round().clamp(0.0, 255.0) as u8);
+    const STEPS: u32 = 32;
+    let scaled = stop.map(|c| (c * brightness).clamp(0.0, 255.0));
+    let mut bytes = scaled.map(|c| c.round() as u8);
+    for step in 1..=STEPS {
+        if contrast_on_black(bytes) >= MIN_CONTRAST {
+            break;
+        }
+        let t = f64::from(step) / f64::from(STEPS);
+        bytes = [0, 1, 2].map(|i| (scaled[i] + (LIGHT[i] - scaled[i]) * t).round() as u8);
+    }
+    let [r, g, b] = bytes;
     Color::Rgb(r, g, b)
+}
+
+/// The WCAG 2 contrast ratio of an sRGB colour against black.
+fn contrast_on_black(rgb: [u8; 3]) -> f64 {
+    let [r, g, b] = rgb.map(|c| {
+        let c = f64::from(c) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    (luminance + 0.05) / 0.05
 }
 
 #[cfg(test)]
@@ -275,5 +313,114 @@ mod tests {
             assert_eq!(theme.line(kind).fg, Some(ERROR));
         }
         assert_eq!(theme.line(LineKind::Assistant), Style::default());
+    }
+
+    /// Relative luminance of an sRGB colour (WCAG 2).
+    fn luminance(color: Color) -> f64 {
+        let Color::Rgb(r, g, b) = color else {
+            panic!("not an RGB colour: {color:?}");
+        };
+        let linear = |c: u8| {
+            let c = f64::from(c) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
+
+    /// WCAG contrast ratio between two colours.
+    fn contrast(a: Color, b: Color) -> f64 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// Every style of a theme that text is drawn in, by name.
+    fn text_styles(theme: &Theme) -> Vec<(&'static str, Style)> {
+        // Destructured so that a new field cannot be left out.
+        let Theme {
+            palette: _,
+            color: _,
+            user,
+            assistant,
+            code,
+            tool_running,
+            tool_done,
+            approval_pending,
+            approval_approved,
+            error,
+            dim,
+            prompt,
+            approval_bar,
+            selection,
+            border,
+            title,
+            status,
+            message,
+            state_starting,
+            state_running,
+            state_idle,
+            state_exited,
+        } = theme.clone();
+        vec![
+            ("user", user),
+            ("assistant", assistant),
+            ("code", code),
+            ("tool_running", tool_running),
+            ("tool_done", tool_done),
+            ("approval_pending", approval_pending),
+            ("approval_approved", approval_approved),
+            ("error", error),
+            ("dim", dim),
+            ("prompt", prompt),
+            ("approval_bar", approval_bar),
+            ("selection", selection),
+            ("border", border),
+            ("title", title),
+            ("status", status),
+            ("message", message),
+            ("state_starting", state_starting),
+            ("state_running", state_running),
+            ("state_idle", state_idle),
+            ("state_exited", state_exited),
+        ]
+    }
+
+    #[test]
+    fn every_text_colour_is_readable_on_black_at_every_hour() {
+        const BLACK: Color = Color::Rgb(0, 0, 0);
+        // Every quarter of an hour of the day.
+        for quarter in 0..=96 {
+            let hour = f64::from(quarter) / 4.0;
+            let theme = Theme::for_hour(hour, false);
+            for (name, style) in text_styles(&theme) {
+                // A style without a foreground is the terminal's own text
+                // colour: plain, and not ours to check.
+                let Some(fg) = style.fg else { continue };
+                let ratio = contrast(fg, style.bg.unwrap_or(BLACK));
+                assert!(
+                    ratio >= 4.5,
+                    "{name} at {hour}h: contrast {ratio:.2} of {fg:?} on {:?}",
+                    style.bg
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dim_stays_dimmer_than_ordinary_text() {
+        // What terminals draw ordinary text in, give or take.
+        let ordinary = luminance(Color::Rgb(204, 204, 204));
+        for quarter in 0..=96 {
+            let hour = f64::from(quarter) / 4.0;
+            let theme = Theme::for_hour(hour, false);
+            let dim = luminance(theme.dim.fg.unwrap());
+            assert!(dim < ordinary * 0.75, "dim at {hour}h: {dim:.3}");
+            assert_eq!(theme.border, theme.dim);
+            assert_eq!(theme.status, theme.dim);
+            assert_eq!(theme.state_exited, theme.dim);
+        }
     }
 }
