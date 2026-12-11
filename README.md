@@ -1,8 +1,9 @@
 # H7
 
 H7 is a coding-agent CLI written in Rust. It does not talk to model APIs
-itself: it wraps existing agent CLIs (Claude Code first) and puts one server,
-a common client protocol and a plugin host on top of them.
+itself: it wraps existing agent CLIs (Claude Code first) and puts one server
+and a common client protocol on top of them. A plugin host is planned on top
+of those; it does not exist yet.
 
 One H7 server runs per machine (per H7 home). It owns the sessions and the
 backend processes; `h7` commands are thin clients that talk to it over a local
