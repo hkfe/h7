@@ -72,8 +72,34 @@ pub enum Command {
     Dismiss,
 }
 
-/// The keys of Normal mode, for the help overlay: (keys, what they do).
-pub const HELP: &[(&str, &str)] = &[
+/// The help overlay, one section per mode: (title, rows of (keys, what they
+/// do)). The view renders every section from here.
+pub const HELP: &[(&str, &[(&str, &str)])] = &[
+    ("Normal", NORMAL_HELP),
+    ("Session switcher", SWITCHER_HELP),
+    ("Approval", APPROVAL_HELP),
+];
+
+/// The keys of the session switcher (Ctrl+S).
+const SWITCHER_HELP: &[(&str, &str)] = &[
+    ("Up, Down, k, j", "move the selection"),
+    ("Enter", "switch to the selected session"),
+    ("n", "new session in this directory"),
+    ("x", "close the selected session"),
+    ("Esc", "back"),
+];
+
+/// The keys of the approval bar.
+const APPROVAL_HELP: &[(&str, &str)] = &[
+    ("y, Enter", "allow"),
+    ("n, Esc", "deny"),
+    ("v", "show or hide the full input"),
+    ("Ctrl+S", "switch session"),
+    ("PageUp, PageDown", "scroll the transcript"),
+];
+
+/// The keys of Normal mode.
+const NORMAL_HELP: &[(&str, &str)] = &[
     ("Enter", "send (starts a session if there is none)"),
     ("Shift+Enter, Alt+Enter, Ctrl+J", "new line"),
     (
@@ -85,7 +111,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Ctrl+N", "new session in this directory"),
     ("Ctrl+S", "switch session"),
     ("Ctrl+W", "close this session (asks y/n)"),
-    ("PageUp, PageDown", "scroll the transcript"),
+    ("PageUp, PageDown, mouse wheel", "scroll the transcript"),
     ("End, Ctrl+End", "back to the bottom"),
     ("Up, Down", "input history"),
     ("Ctrl+Left, Ctrl+Right", "move by word"),
@@ -334,26 +360,61 @@ mod tests {
         }
     }
 
-    #[test]
-    fn help_lists_every_normal_mode_key() {
-        let keys: Vec<&str> = HELP.iter().map(|(keys, _)| *keys).collect();
-        for expected in [
-            "Enter",
-            "Shift+Enter",
-            "Esc",
-            "Ctrl+C",
-            "Ctrl+D",
-            "Ctrl+N",
-            "Ctrl+S",
-            "Ctrl+W",
-            "PageUp",
-            "Up",
-            "F1",
-        ] {
+    /// The (keys, description) rows of the help section titled `title`.
+    fn section(title: &str) -> Vec<&'static str> {
+        HELP.iter()
+            .find(|(t, _)| *t == title)
+            .map(|(_, rows)| rows.iter().map(|(keys, _)| *keys).collect())
+            .unwrap_or_default()
+    }
+
+    fn assert_lists(title: &str, expected: &[&str]) {
+        let keys = section(title);
+        assert!(!keys.is_empty(), "no {title} section");
+        for expected in expected {
             assert!(
                 keys.iter().any(|k| k.contains(expected)),
-                "{expected} missing"
+                "{expected} missing from {title}"
             );
+        }
+    }
+
+    #[test]
+    fn help_lists_every_normal_mode_key() {
+        assert_lists(
+            "Normal",
+            &[
+                "Enter",
+                "Shift+Enter",
+                "Esc",
+                "Ctrl+C",
+                "Ctrl+D",
+                "Ctrl+N",
+                "Ctrl+S",
+                "Ctrl+W",
+                "PageUp",
+                "mouse wheel",
+                "Up",
+                "F1",
+            ],
+        );
+    }
+
+    #[test]
+    fn help_lists_the_switcher_and_approval_keys_in_their_own_sections() {
+        assert_eq!(
+            HELP.iter().map(|(title, _)| *title).collect::<Vec<_>>(),
+            ["Normal", "Session switcher", "Approval"]
+        );
+        assert_lists(
+            "Session switcher",
+            &["Up", "j", "k", "Enter", "n", "x", "Esc"],
+        );
+        assert_lists("Approval", &["y", "Enter", "n", "Esc", "v"]);
+        for (title, rows) in HELP {
+            for (keys, what) in *rows {
+                assert!(!keys.is_empty() && !what.is_empty(), "{title}");
+            }
         }
     }
 }

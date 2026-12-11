@@ -53,11 +53,16 @@ pub enum Item {
     Notice(String),
 }
 
-/// A session's transcript: its items and the seq of the last event applied.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// A session's transcript: its items, the seq of the last event applied, and
+/// how many lines each item wraps to.
+#[derive(Debug, Clone, Default)]
 pub struct Transcript {
     items: Vec<Item>,
     last_seq: u64,
+    /// Wrapped lines of each item at `counted_width`; None when the item
+    /// changed since it was last counted. Parallel to `items`.
+    line_counts: Vec<Option<usize>>,
+    counted_width: u16,
 }
 
 impl Transcript {
@@ -74,10 +79,46 @@ impl Transcript {
     /// Appends an item that did not come from the event stream.
     pub fn push(&mut self, item: Item) {
         self.items.push(item);
+        self.line_counts.push(None);
+    }
+
+    /// Wrapped lines of all the items at `width`, the same as
+    /// `wrap(items, width).len()`. Only items that changed since the last
+    /// call are wrapped again, unless the width changed.
+    pub fn line_count(&mut self, width: u16) -> usize {
+        if width != self.counted_width {
+            self.line_counts.iter_mut().for_each(|count| *count = None);
+            self.counted_width = width;
+        }
+        self.line_counts.resize(self.items.len(), None);
+        let wrap_width = usize::from(width.max(1));
+        let mut scratch = Vec::new();
+        let mut total = 0usize;
+        for (index, (item, count)) in self.items.iter().zip(&mut self.line_counts).enumerate() {
+            let lines = match *count {
+                Some(lines) => lines,
+                None => {
+                    scratch.clear();
+                    wrap_item(index == 0, item, wrap_width, &mut scratch);
+                    *count = Some(scratch.len());
+                    scratch.len()
+                }
+            };
+            total = total.saturating_add(lines);
+        }
+        total
+    }
+
+    /// Marks item `index` as changed, so its lines are counted again.
+    fn touch(&mut self, index: usize) {
+        if let Some(count) = self.line_counts.get_mut(index) {
+            *count = None;
+        }
     }
 
     /// Applies one event. Returns false, changing nothing, when `seq` is not
     /// greater than the last seq applied (a replayed or duplicated event).
+    /// Text from the event is sanitised (see `sanitize`).
     pub fn apply(&mut self, seq: u64, event: &AgentEvent) -> bool {
         if seq <= self.last_seq {
             return false;
@@ -89,18 +130,18 @@ impl Transcript {
                     Some(model) => format!("session started: {backend} · {model}"),
                     None => format!("session started: {backend}"),
                 };
-                self.items.push(Item::Notice(text));
+                self.push(Item::Notice(sanitize(&text)));
             }
             AgentEvent::UserMessage { text, .. } => {
                 self.close_partial();
-                self.items.push(Item::User(text.clone()));
+                self.push(Item::User(sanitize(text)));
             }
             AgentEvent::AssistantText { text, partial } => self.assistant_text(text, *partial),
             AgentEvent::ToolCall { id, name, input } => {
                 self.close_partial();
-                self.items.push(Item::Tool {
+                self.push(Item::Tool {
                     id: id.clone(),
-                    name: name.clone(),
+                    name: sanitize(name),
                     summary: summarize(input),
                     status: ToolStatus::Running,
                 });
@@ -110,44 +151,43 @@ impl Transcript {
                 output,
                 is_error,
             } => {
-                let found = self.items.iter_mut().rev().find_map(|item| match item {
-                    Item::Tool {
-                        id: call, status, ..
-                    } if call == id => Some(status),
-                    _ => None,
-                });
-                if let Some(status) = found {
-                    *status = if *is_error {
-                        ToolStatus::Failed(first_line(output))
-                    } else {
-                        ToolStatus::Done
-                    };
+                let found = self
+                    .items
+                    .iter()
+                    .rposition(|item| matches!(item, Item::Tool { id: call, .. } if call == id));
+                if let Some(index) = found {
+                    if let Some(Item::Tool { status, .. }) = self.items.get_mut(index) {
+                        *status = if *is_error {
+                            ToolStatus::Failed(first_line(output))
+                        } else {
+                            ToolStatus::Done
+                        };
+                    }
+                    self.touch(index);
                 }
             }
             AgentEvent::ApprovalRequested { id, tool, input } => {
                 self.close_partial();
-                self.items.push(Item::Approval {
+                self.push(Item::Approval {
                     id: id.clone(),
-                    tool: tool.clone(),
+                    tool: sanitize(tool),
                     summary: summarize(input),
                     outcome: ApprovalOutcome::Pending,
                 });
             }
             AgentEvent::ApprovalResolved { id, approved } => {
-                let found = self.items.iter_mut().rev().find_map(|item| match item {
-                    Item::Approval {
-                        id: request,
-                        outcome,
-                        ..
-                    } if request == id => Some(outcome),
-                    _ => None,
-                });
-                if let Some(outcome) = found {
-                    *outcome = if *approved {
-                        ApprovalOutcome::Approved
-                    } else {
-                        ApprovalOutcome::Denied
-                    };
+                let found = self.items.iter().rposition(
+                    |item| matches!(item, Item::Approval { id: request, .. } if request == id),
+                );
+                if let Some(index) = found {
+                    if let Some(Item::Approval { outcome, .. }) = self.items.get_mut(index) {
+                        *outcome = if *approved {
+                            ApprovalOutcome::Approved
+                        } else {
+                            ApprovalOutcome::Denied
+                        };
+                    }
+                    self.touch(index);
                 }
             }
             AgentEvent::TurnCompleted {
@@ -157,16 +197,16 @@ impl Transcript {
                 // final chunk; it is all there will be.
                 self.close_partial();
                 if let (true, Some(result)) = (is_error, result) {
-                    self.items.push(Item::Error(result.clone()));
+                    self.push(Item::Error(sanitize(result)));
                 }
             }
             AgentEvent::BackendError { message } => {
                 self.close_partial();
-                self.items.push(Item::Error(message.clone()));
+                self.push(Item::Error(sanitize(message)));
             }
             AgentEvent::SessionExited { code } => {
                 self.close_partial();
-                self.items.push(Item::Exited(*code));
+                self.push(Item::Exited(*code));
             }
             AgentEvent::Usage { .. } | AgentEvent::Raw { .. } | AgentEvent::Unknown => {}
         }
@@ -174,22 +214,24 @@ impl Transcript {
     }
 
     fn assistant_text(&mut self, chunk: &str, partial: bool) {
+        let chunk = sanitize(chunk);
         if let Some(Item::Assistant {
             text,
             partial: open @ true,
         }) = self.items.last_mut()
         {
             if partial {
-                text.push_str(chunk);
+                text.push_str(&chunk);
             } else {
                 // The final text carries the whole message.
-                *text = chunk.to_owned();
+                *text = chunk;
                 *open = false;
             }
+            self.touch(self.items.len() - 1);
             return;
         }
-        self.items.push(Item::Assistant {
-            text: chunk.to_owned(),
+        self.push(Item::Assistant {
+            text: chunk,
             partial,
         });
     }
@@ -216,7 +258,30 @@ pub fn summarize(input: &Value) -> String {
             .map_or_else(|| input.to_string(), str::to_owned),
         other => other.to_string(),
     };
-    one_line(&text)
+    sanitize(&one_line(&text))
+}
+
+/// Makes text safe to put on a terminal: a tab becomes four spaces, `\r\n`
+/// becomes `\n`, and every other control character (C0, DEL, C1) except
+/// `\n` becomes U+FFFD. A `\r` at the very end is dropped rather than
+/// replaced: in a streamed chunk it may be the first half of a `\r\n`
+/// split across chunks.
+pub fn sanitize(text: &str) -> String {
+    if !text.chars().any(char::is_control) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\n' => out.push('\n'),
+            '\t' => out.push_str("    "),
+            '\r' if matches!(chars.peek(), Some('\n') | None) => {}
+            c if c.is_control() => out.push('\u{FFFD}'),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Joins the non-empty lines of `text` with single spaces.
@@ -233,11 +298,12 @@ fn first_line(output: &Value) -> String {
         Value::String(text) => text.clone(),
         other => other.to_string(),
     };
-    text.lines()
+    let line = text
+        .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
-        .unwrap_or("")
-        .to_owned()
+        .unwrap_or("");
+    sanitize(line)
 }
 
 /// What a wrapped line shows, so the view can style it.
@@ -270,91 +336,116 @@ pub struct Line {
     pub text: String,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Items wrapped on this thread, so tests can prove the line-count
+    /// cache is used.
+    static WRAP_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub fn wrap_calls() -> usize {
+    WRAP_CALLS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub fn reset_wrap_calls() {
+    WRAP_CALLS.with(|calls| calls.set(0));
+}
+
 /// Wraps the items to `width` display cells (0 counts as 1).
 pub fn wrap(items: &[Item], width: u16) -> Vec<Line> {
     let width = usize::from(width.max(1));
     let mut lines = Vec::new();
-    let mut push = |kind, text: String| lines.push(Line { kind, text });
     for (index, item) in items.iter().enumerate() {
-        match item {
-            Item::User(text) => {
-                if index > 0 {
-                    push(LineKind::Blank, String::new());
-                }
-                for line in prefixed(text, "> ", width) {
-                    push(LineKind::User, line);
-                }
+        wrap_item(index == 0, item, width, &mut lines);
+    }
+    lines
+}
+
+/// Appends the lines of one item wrapped to `width` (at least 1) cells. A
+/// user message that is not the `first` item gets a blank line above it.
+fn wrap_item(first: bool, item: &Item, width: usize, lines: &mut Vec<Line>) {
+    #[cfg(test)]
+    WRAP_CALLS.with(|calls| calls.set(calls.get() + 1));
+    let mut push = |kind, text: String| lines.push(Line { kind, text });
+    match item {
+        Item::User(text) => {
+            if !first {
+                push(LineKind::Blank, String::new());
             }
-            Item::Assistant { text, .. } => {
-                for (code, line) in wrap_marked(text, width) {
-                    let kind = if code {
-                        LineKind::Code
-                    } else {
-                        LineKind::Assistant
-                    };
-                    push(kind, line);
-                }
+            for line in prefixed(text, "> ", width) {
+                push(LineKind::User, line);
             }
-            Item::Tool {
-                name,
-                summary,
-                status,
-                ..
-            } => {
-                let kind = match status {
-                    ToolStatus::Running => LineKind::ToolRunning,
-                    ToolStatus::Done => LineKind::ToolDone,
-                    ToolStatus::Failed(_) => LineKind::ToolFailed,
+        }
+        Item::Assistant { text, .. } => {
+            for (code, line) in wrap_marked(text, width) {
+                let kind = if code {
+                    LineKind::Code
+                } else {
+                    LineKind::Assistant
                 };
-                push(kind, truncate(&format!("⏵ {name}  {summary}"), width));
-                if let ToolStatus::Failed(error) = status {
-                    push(LineKind::ToolError, truncate(&format!("✗ {error}"), width));
-                }
+                push(kind, line);
             }
-            Item::Approval {
-                tool,
-                summary,
-                outcome,
-                ..
-            } => {
-                let (kind, text) = match outcome {
-                    ApprovalOutcome::Pending => (
-                        LineKind::ApprovalPending,
-                        format!("? Allow {tool}: {summary}"),
-                    ),
-                    ApprovalOutcome::Approved => (
-                        LineKind::ApprovalApproved,
-                        format!("✓ Allowed {tool}: {summary}"),
-                    ),
-                    ApprovalOutcome::Denied => (
-                        LineKind::ApprovalDenied,
-                        format!("✗ Denied {tool}: {summary}"),
-                    ),
-                };
-                push(kind, truncate(&text, width));
+        }
+        Item::Tool {
+            name,
+            summary,
+            status,
+            ..
+        } => {
+            let kind = match status {
+                ToolStatus::Running => LineKind::ToolRunning,
+                ToolStatus::Done => LineKind::ToolDone,
+                ToolStatus::Failed(_) => LineKind::ToolFailed,
+            };
+            push(kind, truncate(&format!("⏵ {name}  {summary}"), width));
+            if let ToolStatus::Failed(error) = status {
+                push(LineKind::ToolError, truncate(&format!("✗ {error}"), width));
             }
-            Item::Error(message) => {
-                for line in prefixed(message, "✗ ", width) {
-                    push(LineKind::Error, line);
-                }
+        }
+        Item::Approval {
+            tool,
+            summary,
+            outcome,
+            ..
+        } => {
+            let (kind, text) = match outcome {
+                ApprovalOutcome::Pending => (
+                    LineKind::ApprovalPending,
+                    format!("? Allow {tool}: {summary}"),
+                ),
+                ApprovalOutcome::Approved => (
+                    LineKind::ApprovalApproved,
+                    format!("✓ Allowed {tool}: {summary}"),
+                ),
+                ApprovalOutcome::Denied => (
+                    LineKind::ApprovalDenied,
+                    format!("✗ Denied {tool}: {summary}"),
+                ),
+            };
+            push(kind, truncate(&text, width));
+        }
+        Item::Error(message) => {
+            for line in prefixed(message, "✗ ", width) {
+                push(LineKind::Error, line);
             }
-            Item::Exited(code) => {
-                let text = match code {
-                    Some(code) => format!("session exited (code {code})"),
-                    None => "session exited".to_owned(),
-                };
-                for line in wrap_text(&text, width) {
-                    push(LineKind::Exited, line);
-                }
+        }
+        Item::Exited(code) => {
+            let text = match code {
+                Some(code) => format!("session exited (code {code})"),
+                None => "session exited".to_owned(),
+            };
+            for line in wrap_text(&text, width) {
+                push(LineKind::Exited, line);
             }
-            Item::Notice(text) => {
-                for line in prefixed(text, "· ", width) {
-                    push(LineKind::Notice, line);
-                }
+        }
+        Item::Notice(text) => {
+            for line in prefixed(text, "· ", width) {
+                push(LineKind::Notice, line);
             }
         }
     }
-    lines
 }
 
 /// Wraps `text` behind `prefix`, indenting continuation lines to match; when
@@ -984,6 +1075,152 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_expands_tabs_and_replaces_control_characters() {
+        assert_eq!(sanitize("plain text"), "plain text");
+        assert_eq!(sanitize("a\tb"), "a    b");
+        assert_eq!(sanitize("a\r\nb\nc"), "a\nb\nc");
+        assert_eq!(
+            sanitize("\u{1b}[31mred\u{7}\u{0}\u{7f}\u{85}\u{9b}x"),
+            "\u{FFFD}[31mred\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}x"
+        );
+        // A lone carriage return would move the terminal cursor.
+        assert_eq!(sanitize("a\rb"), "a\u{FFFD}b");
+        // At the very end it may be the first half of a CRLF split across
+        // streamed chunks: it is dropped.
+        assert_eq!(sanitize("a\r"), "a");
+        assert_eq!(sanitize("你好 👍🏽 e\u{301}"), "你好 👍🏽 e\u{301}");
+    }
+
+    #[test]
+    fn text_entering_the_transcript_is_sanitised() {
+        let t = applied(&[
+            AgentEvent::UserMessage {
+                text: "a\tb\u{1b}".into(),
+                turn: None,
+            },
+            text("x\r", true),
+            text("\ny\u{7}", true),
+            AgentEvent::ToolCall {
+                id: "t1".into(),
+                name: "Ba\u{1b}sh".into(),
+                input: json!({"command": "ls\t-la\u{0}"}),
+            },
+            AgentEvent::ToolResult {
+                id: "t1".into(),
+                output: json!("bad\u{1b}[0m"),
+                is_error: true,
+            },
+            AgentEvent::BackendError {
+                message: "boom\r\n\u{9b}".into(),
+            },
+        ]);
+        assert_eq!(
+            t.items(),
+            [
+                Item::User("a    b\u{FFFD}".into()),
+                assistant("x\ny\u{FFFD}", false),
+                Item::Tool {
+                    id: "t1".into(),
+                    name: "Ba\u{FFFD}sh".into(),
+                    summary: "ls    -la\u{FFFD}".into(),
+                    status: ToolStatus::Failed("bad\u{FFFD}[0m".into()),
+                },
+                Item::Error("boom\n\u{FFFD}".into()),
+            ]
+        );
+    }
+
+    /// Every line of `lines` holds whole graphemes of `text`, in order.
+    fn assert_whole_graphemes(text: &str, lines: &[String]) {
+        let original: Vec<&str> = text.graphemes(true).collect();
+        let rejoined: Vec<&str> = lines.iter().flat_map(|l| l.graphemes(true)).collect();
+        assert_eq!(rejoined, original, "{lines:?}");
+    }
+
+    #[test]
+    fn a_zwj_emoji_sequence_is_two_cells_and_never_split() {
+        let family = "👨\u{200d}👩\u{200d}👧";
+        assert_eq!(display_width(family), 2);
+        let text = format!("a{family}b");
+        for width in 1..=4 {
+            let lines = wrapped(&text, width);
+            assert_whole_graphemes(&text, &lines);
+            assert!(lines.iter().any(|l| l.contains(family)), "{lines:?}");
+        }
+        assert_eq!(wrapped(&text, 2), ["a", family, "b"]);
+        assert_eq!(wrapped(&text, 3), [format!("a{family}"), "b".to_owned()]);
+    }
+
+    #[test]
+    fn a_vs16_emoji_is_two_cells_and_never_split() {
+        let heart = "\u{2764}\u{fe0f}";
+        assert_eq!(display_width(heart), 2);
+        let text = format!("ab{heart}c");
+        for width in 1..=5 {
+            let lines = wrapped(&text, width);
+            assert_whole_graphemes(&text, &lines);
+            assert!(lines.iter().any(|l| l.contains(heart)), "{lines:?}");
+        }
+        assert_eq!(wrapped(&text, 3), ["ab".to_owned(), format!("{heart}c")]);
+        assert_eq!(truncate(&format!("{heart}{heart}"), 3), format!("{heart}…"));
+    }
+
+    #[test]
+    fn the_line_count_matches_wrap_at_every_width() {
+        let mut t = applied(&[
+            AgentEvent::UserMessage {
+                text: "the quick brown fox jumps over".into(),
+                turn: None,
+            },
+            text("one two ", true),
+            text("three four five six", true),
+            AgentEvent::ToolCall {
+                id: "t1".into(),
+                name: "Bash".into(),
+                input: json!({"command": "ls"}),
+            },
+            AgentEvent::ToolResult {
+                id: "t1".into(),
+                output: json!("failed"),
+                is_error: true,
+            },
+            AgentEvent::UserMessage {
+                text: "again".into(),
+                turn: None,
+            },
+        ]);
+        for width in [0, 1, 5, 12, 40, 5] {
+            assert_eq!(t.line_count(width), wrap(t.items(), width).len(), "{width}");
+        }
+        t.push(Item::Notice("a notice that wraps".into()));
+        assert_eq!(t.line_count(5), wrap(t.items(), 5).len());
+    }
+
+    #[test]
+    fn the_line_count_rewraps_only_what_changed() {
+        let mut t = Transcript::default();
+        let user = |text: &str| AgentEvent::UserMessage {
+            text: text.into(),
+            turn: None,
+        };
+        for seq in 1..=1_000 {
+            t.apply(seq, &user(&format!("message {seq}")));
+        }
+        reset_wrap_calls();
+        assert_eq!(t.line_count(30), wrap(t.items(), 30).len());
+        assert_eq!(wrap_calls(), 1_000 + 1_000, "first count, then wrap()");
+        reset_wrap_calls();
+        t.line_count(30);
+        assert_eq!(wrap_calls(), 0, "nothing changed");
+        t.apply(1_001, &text("chunk", true));
+        t.line_count(30);
+        assert_eq!(wrap_calls(), 1, "only the new item");
+        reset_wrap_calls();
+        t.line_count(31);
+        assert_eq!(wrap_calls(), 1_001, "a new width wraps everything once");
+    }
+
+    #[test]
     fn summaries_prefer_well_known_fields() {
         assert_eq!(summarize(&json!({"command": "ls\n-la", "x": 1})), "ls -la");
         assert_eq!(
@@ -1005,5 +1242,6 @@ mod tests {
         assert_eq!(summarize(&json!("multi\nline\r\ntext")), "multi line text");
         assert_eq!(summarize(&json!([1, 2])), "[1,2]");
         assert_eq!(summarize(&json!({"a": "x\ny"})), r#"{"a":"x\ny"}"#);
+        assert_eq!(summarize(&json!("a\tb\u{1b}")), "a    b\u{FFFD}");
     }
 }

@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use h7_protocol::event::{AgentEvent, SessionState};
 use h7_protocol::methods::SessionInfo;
 use serde_json::Value;
@@ -27,6 +27,18 @@ const FAILURE_SHOWN_FOR: Duration = Duration::from_secs(5);
 
 /// Two Ctrl+C presses this close together quit.
 const DOUBLE_CTRL_C: Duration = Duration::from_secs(2);
+
+/// Wrapped lines one mouse-wheel step scrolls the transcript.
+const WHEEL_LINES: usize = 3;
+
+/// The most sent inputs the history keeps; older ones are dropped.
+const MAX_HISTORY: usize = 1_000;
+
+/// The status shown while a `Create` is in flight.
+const STARTING_MESSAGE: &str = "starting a session…";
+
+/// The status shown when Enter is pressed in a session that has exited.
+pub const EXITED_MESSAGE: &str = "session has exited — Ctrl+N starts a new one";
 
 /// The most lines the input box grows to.
 pub const MAX_INPUT_LINES: u16 = 8;
@@ -55,7 +67,7 @@ pub enum Action {
     Paste(String),
     /// New terminal size: (columns, rows).
     Resize(u16, u16),
-    Mouse,
+    Mouse(MouseEvent),
     FocusGained,
     Tick(Instant),
     Sessions(Vec<SessionInfo>),
@@ -68,14 +80,22 @@ pub enum Action {
         session_id: String,
         state: SessionState,
     },
-    RequestFailed(String),
+    /// A `Create` succeeded: the id from `SessionCreateResult`.
+    Created {
+        session_id: String,
+    },
+    /// A request failed; `effect` is the one that asked for it.
+    RequestFailed {
+        effect: Effect,
+        message: String,
+    },
     Disconnected,
 }
 
-/// What the runtime must do. After `Create` and `Close` it fetches the
-/// session list again and feeds it back as `Action::Sessions`: that is how
-/// the model learns the new session's id (the first session for this working
-/// directory that was not in the previous list becomes active).
+/// What the runtime must do. A successful `Create` comes back as
+/// `Action::Created`, any failed request as `Action::RequestFailed` carrying
+/// the effect. After `Close` the runtime fetches the session list again and
+/// feeds it back as `Action::Sessions`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     Send {
@@ -153,6 +173,16 @@ pub fn transcript_width(columns: u16) -> u16 {
     columns
 }
 
+/// Columns of the input prompt (`› `) drawn left of the input text.
+pub const INPUT_PROMPT_WIDTH: u16 = 2;
+
+/// Columns the input text is wrapped to in a terminal of `columns` columns:
+/// all but the prompt, at least 1. The view passes this to
+/// `App::input_layout` and `App::input_rows`.
+pub fn input_width(columns: u16) -> u16 {
+    columns.saturating_sub(INPUT_PROMPT_WIDTH).max(1)
+}
+
 /// Rows left for the transcript in a terminal of `rows` rows: everything but
 /// the input box, the status line and the approval bar (when shown). The view
 /// lays out exactly these heights; the model pages by this many lines.
@@ -221,8 +251,12 @@ pub struct App {
     active: Option<String>,
     /// Whether the first session list has been seen.
     picked: bool,
-    /// A `Create` was emitted; the next list's new session becomes active.
+    /// A `Create` is in flight (until `Created` or its failure). The first
+    /// session list does not pick a session meanwhile.
     awaiting_create: bool,
+    /// A session from `Created` that no list has shown yet: kept (and its
+    /// events applied) until a list shows it.
+    unlisted: Option<String>,
     input: Input,
     mode: Mode,
     /// The mode to return to when the screensaver ends.
@@ -234,8 +268,9 @@ pub struct App {
     last_ctrl_c: Option<Instant>,
     /// The session Ctrl+W asked to close, awaiting y/n.
     confirm_close: Option<String>,
-    /// Approvals answered here whose resolution has not arrived yet.
-    answered: HashSet<String>,
+    /// Approvals answered here whose resolution has not arrived yet, as
+    /// (session id, approval id).
+    answered: HashSet<(String, String)>,
     show_full_input: bool,
     disconnected: bool,
     /// (columns, rows) from the last `Resize`.
@@ -258,6 +293,7 @@ impl App {
             active: None,
             picked: false,
             awaiting_create: false,
+            unlisted: None,
             input: Input::default(),
             mode: Mode::Normal,
             before_screensaver: Mode::Normal,
@@ -294,10 +330,21 @@ impl App {
                 self.clamp_scroll();
                 Vec::new()
             }
-            Action::Mouse | Action::FocusGained => {
+            Action::Mouse(mouse) => {
+                if self.activity() {
+                    match mouse.kind {
+                        MouseEventKind::ScrollUp => self.scroll_by(true, WHEEL_LINES),
+                        MouseEventKind::ScrollDown => self.scroll_by(false, WHEEL_LINES),
+                        _ => {}
+                    }
+                }
+                Vec::new()
+            }
+            Action::FocusGained => {
                 self.activity();
                 Vec::new()
             }
+            Action::Created { session_id } => self.created(session_id),
             Action::Tick(now) => {
                 self.tick(now);
                 Vec::new()
@@ -312,19 +359,30 @@ impl App {
                 Vec::new()
             }
             Action::State { session_id, state } => self.state(&session_id, state),
-            Action::RequestFailed(message) => {
-                // The failure may be an answer to an approval (say, another
-                // client answered first): show the prompt again rather than
-                // hide it until a resolution that might not come.
-                self.answered.clear();
+            Action::RequestFailed { effect, message } => {
+                // Only the failed request is undone.
+                match effect {
+                    // Say another client answered first: show that prompt
+                    // again rather than hide it until a resolution that
+                    // might not come.
+                    Effect::Approve {
+                        session_id,
+                        approval_id,
+                        ..
+                    } => {
+                        self.answered.remove(&(session_id, approval_id));
+                    }
+                    Effect::Create { .. } => self.awaiting_create = false,
+                    _ => {}
+                }
                 let until = self.now + FAILURE_SHOWN_FOR;
                 self.set_status(&message, Some(until));
                 Vec::new()
             }
             Action::Disconnected => {
+                self.cancel_close();
                 self.set_status(DISCONNECTED_MESSAGE, None);
                 self.disconnected = true;
-                self.confirm_close = None;
                 if self.mode == Mode::Screensaver {
                     self.leave_screensaver();
                 }
@@ -389,9 +447,9 @@ impl App {
             return Vec::new();
         }
         if self.mode == Mode::Normal
-            && let Some(session_id) = self.confirm_close.take()
+            && let Some(session_id) = self.confirm_close.clone()
         {
-            self.status = None;
+            self.cancel_close();
             let yes = matches!(key.code, KeyCode::Char('y' | 'Y'))
                 && !key.modifiers.contains(KeyModifiers::CONTROL);
             return if yes {
@@ -465,13 +523,20 @@ impl App {
                 self.input.down();
                 Vec::new()
             }
-            Command::Escape => match self.running_session() {
-                Some(session_id) => vec![Effect::Interrupt { session_id }],
-                None => {
-                    self.input.clear();
-                    Vec::new()
+            Command::Escape => {
+                if let Some(session_id) = self.running_session() {
+                    return vec![Effect::Interrupt { session_id }];
                 }
-            },
+                // A session still starting has nothing to interrupt yet; the
+                // input is kept rather than cleared by an early Esc.
+                let starting = self
+                    .active_entry()
+                    .is_some_and(|s| s.info.state == SessionState::Starting);
+                if !starting {
+                    self.input.clear();
+                }
+                Vec::new()
+            }
             Command::CtrlC => self.ctrl_c(),
             Command::CtrlD => {
                 if self.input.is_empty() {
@@ -482,17 +547,17 @@ impl App {
             }
             Command::CloseSession => {
                 if let Some(id) = self.active.clone() {
-                    self.set_status(&format!("close session {id}? y/n"), None);
+                    self.set_status(&close_question(&id), None);
                     self.confirm_close = Some(id);
                 }
                 Vec::new()
             }
             Command::PageUp => {
-                self.scroll_page(true);
+                self.scroll_by(true, self.page());
                 Vec::new()
             }
             Command::PageDown => {
-                self.scroll_page(false);
+                self.scroll_by(false, self.page());
                 Vec::new()
             }
             Command::Help => {
@@ -587,7 +652,8 @@ impl App {
             return Vec::new();
         };
         let approval_id = approval_id.clone();
-        self.answered.insert(approval_id.clone());
+        self.answered
+            .insert((session_id.clone(), approval_id.clone()));
         self.show_full_input = false;
         self.mode = Mode::Normal;
         vec![Effect::Approve {
@@ -604,19 +670,23 @@ impl App {
             .map(|s| s.info.id.clone())
     }
 
-    /// Scrolls the active transcript one page (the transcript's height) up
-    /// or down. Scrolled up, the view stops following; back at the bottom,
-    /// it follows again.
-    fn scroll_page(&mut self, up: bool) {
-        let page = usize::from(self.transcript_height().max(1));
+    /// Wrapped lines in one page: the transcript's height.
+    fn page(&self) -> usize {
+        usize::from(self.transcript_height().max(1))
+    }
+
+    /// Scrolls the active transcript `lines` wrapped lines up or down (a
+    /// page, or a mouse-wheel step), never past the top. Scrolled up, the
+    /// view stops following; back at the bottom, it follows again.
+    fn scroll_by(&mut self, up: bool, lines: usize) {
         let max = self.max_scroll();
         let Some(session) = self.active_entry_mut() else {
             return;
         };
         if up {
-            session.scroll = (session.scroll + page).min(max);
+            session.scroll = session.scroll.saturating_add(lines).min(max);
         } else {
-            session.scroll = session.scroll.saturating_sub(page);
+            session.scroll = session.scroll.saturating_sub(lines);
         }
         session.follow = session.scroll == 0;
     }
@@ -641,14 +711,26 @@ impl App {
 
     /// The furthest the active transcript scrolls up: its wrapped lines
     /// beyond one screenful.
-    fn max_scroll(&self) -> usize {
-        let lines = transcript::wrap(self.transcript(), transcript_width(self.size.0)).len();
-        lines.saturating_sub(usize::from(self.transcript_height()))
+    fn max_scroll(&mut self) -> usize {
+        let width = transcript_width(self.size.0);
+        let height = usize::from(self.transcript_height());
+        self.active_entry_mut()
+            .map_or(0, |s| s.transcript.line_count(width))
+            .saturating_sub(height)
     }
 
     /// Sends the input, or creates a session with it when there is none.
     fn submit(&mut self) -> Vec<Effect> {
         if self.input.text().trim().is_empty() {
+            return Vec::new();
+        }
+        if self
+            .active_entry()
+            .is_some_and(|s| s.info.state == SessionState::Exited)
+        {
+            // Nothing would answer; the input stays for a new session.
+            let until = self.now + FAILURE_SHOWN_FOR;
+            self.set_status(EXITED_MESSAGE, Some(until));
             return Vec::new();
         }
         let text = self.input.take();
@@ -666,15 +748,49 @@ impl App {
 
     fn create(&mut self, text: Option<String>) -> Vec<Effect> {
         self.awaiting_create = true;
-        self.set_status("starting a session…", None);
+        self.set_status(STARTING_MESSAGE, None);
         vec![Effect::Create { text }]
     }
 
+    /// A `Create` succeeded: switches to the new session. A session no list
+    /// has shown yet gets a placeholder entry (so its events are kept) and
+    /// the list is fetched again.
+    fn created(&mut self, id: String) -> Vec<Effect> {
+        self.awaiting_create = false;
+        if self
+            .status
+            .as_ref()
+            .is_some_and(|s| s.text == STARTING_MESSAGE)
+        {
+            self.status = None;
+        }
+        let listed = self.sessions.iter().any(|s| s.info.id == id);
+        if !listed {
+            self.sessions.push(Session::new(SessionInfo {
+                id: id.clone(),
+                backend: String::new(),
+                cwd: self.cwd.clone(),
+                state: SessionState::Starting,
+                created_at_ms: 0,
+                last_seq: 0,
+                queued: 0,
+                model: None,
+            }));
+            self.unlisted = Some(id.clone());
+        }
+        let mut effects = self.switch_to(&id);
+        if !listed {
+            effects.push(Effect::RefreshSessions);
+        }
+        effects
+    }
+
     /// Takes a fresh session list: keeps what is known about sessions still
-    /// listed, drops the rest, and picks the session to attach to.
+    /// listed, drops the rest, and on the first list picks the session to
+    /// attach to. A list never switches to a new session by itself: a
+    /// created session arrives as `Action::Created`.
     fn sessions_listed(&mut self, list: Vec<SessionInfo>) -> Vec<Effect> {
         let mut known: Vec<Session> = std::mem::take(&mut self.sessions);
-        let previous: HashSet<String> = known.iter().map(|s| s.info.id.clone()).collect();
         self.sessions = list
             .into_iter()
             .map(
@@ -692,35 +808,39 @@ impl App {
                 },
             )
             .collect();
+        // A created session missing from a list fetched before it existed
+        // stays, at the end, until a list shows it.
+        if let Some(id) = self.unlisted.take()
+            && !self.sessions.iter().any(|s| s.info.id == id)
+            && let Some(index) = known.iter().position(|s| s.info.id == id)
+        {
+            self.sessions.push(known.swap_remove(index));
+            self.unlisted = Some(id);
+        }
         if let Some(active) = &self.active
             && !self.sessions.iter().any(|s| &s.info.id == active)
         {
             self.active = None;
         }
+        if let Some(closing) = &self.confirm_close
+            && !self.sessions.iter().any(|s| &s.info.id == closing)
+        {
+            self.cancel_close();
+        }
         if let Mode::Switcher { selected } = &mut self.mode {
             *selected = (*selected).min(self.sessions.len().saturating_sub(1));
         }
 
-        let mut target = None;
-        if self.awaiting_create {
-            target = self
-                .sessions
-                .iter()
-                .filter(|s| s.info.cwd == self.cwd && !previous.contains(&s.info.id))
-                .max_by_key(|s| s.info.created_at_ms)
-                .map(|s| s.info.id.clone());
-            if target.is_some() {
-                self.awaiting_create = false;
-                self.status = None;
-            }
+        if self.picked {
+            return Vec::new();
         }
-        if !self.picked {
-            self.picked = true;
-            if target.is_none() {
-                target = self.initial_session();
-            }
+        self.picked = true;
+        // Enter (or Ctrl+N) before the first list: the created session will
+        // be the one, not an older one from this list.
+        if self.active.is_some() || self.awaiting_create {
+            return Vec::new();
         }
-        match target {
+        match self.initial_session() {
             Some(id) => self.switch_to(&id),
             None => Vec::new(),
         }
@@ -778,14 +898,15 @@ impl App {
         };
         // A scrolled-up view keeps showing the same lines: it moves up by
         // as many lines as the event adds.
-        let before =
-            (!session.follow).then(|| transcript::wrap(session.transcript.items(), width).len());
+        // Only items that changed are wrapped again (see
+        // `Transcript::line_count`).
+        let before = (!session.follow).then(|| session.transcript.line_count(width));
         if !session.transcript.apply(seq, event) {
             return;
         }
         if let Some(before) = before {
-            let after = transcript::wrap(session.transcript.items(), width).len();
-            session.scroll = (session.scroll + after).saturating_sub(before);
+            let after = session.transcript.line_count(width);
+            session.scroll = session.scroll.saturating_add(after).saturating_sub(before);
         }
         match event {
             AgentEvent::SessionStarted {
@@ -796,8 +917,8 @@ impl App {
                 output_tokens,
                 cost_usd,
             } => {
-                session.input_tokens += input_tokens;
-                session.output_tokens += output_tokens;
+                session.input_tokens = session.input_tokens.saturating_add(*input_tokens);
+                session.output_tokens = session.output_tokens.saturating_add(*output_tokens);
                 if let Some(cost) = cost_usd {
                     *session.cost_usd.get_or_insert(0.0) += cost;
                 }
@@ -805,18 +926,18 @@ impl App {
             AgentEvent::ApprovalRequested { id, tool, input } => {
                 session.approvals.push(PendingApproval {
                     id: id.clone(),
-                    tool: tool.clone(),
+                    tool: transcript::sanitize(tool),
                     input: input.clone(),
                 });
             }
             AgentEvent::ApprovalResolved { id, .. } => {
                 session.approvals.retain(|a| &a.id != id);
-                self.answered.remove(id);
+                self.answered.remove(&(session_id.to_owned(), id.clone()));
             }
             AgentEvent::SessionExited { .. } => {
                 session.info.state = SessionState::Exited;
                 for approval in session.approvals.drain(..) {
-                    self.answered.remove(&approval.id);
+                    self.answered.remove(&(session_id.to_owned(), approval.id));
                 }
             }
             _ => {}
@@ -856,9 +977,19 @@ impl App {
             // A different approval: its input starts folded, and a pending
             // Ctrl+W question gives way to it.
             self.show_full_input = false;
-            if self.confirm_close.take().is_some() {
-                self.status = None;
-            }
+            self.cancel_close();
+        }
+    }
+
+    /// Drops a pending Ctrl+W question, and its status line if still shown.
+    fn cancel_close(&mut self) {
+        if let Some(id) = self.confirm_close.take()
+            && self
+                .status
+                .as_ref()
+                .is_some_and(|s| s.text == close_question(&id))
+        {
+            self.status = None;
         }
     }
 
@@ -949,7 +1080,9 @@ impl App {
         }
     }
 
-    /// The first unanswered approval of the active session.
+    /// The first unanswered approval of the active session. The approval bar
+    /// is one row (`summary`); when `show_full` is set (`v`), the view draws
+    /// `full_input` as an overlay above the bar, not inside it.
     pub fn pending_approval(&self) -> Option<ApprovalPrompt<'_>> {
         let approval = self.active_pending()?;
         Some(ApprovalPrompt {
@@ -982,18 +1115,44 @@ impl App {
         self.size
     }
 
-    /// Rows of the input box now.
+    /// Rows of the input box now, at the last known width (1–8).
     pub fn input_height(&self) -> u16 {
-        input_height(self.input.lines().len())
+        self.input_layout(input_width(self.size.0)).0
     }
 
-    /// Rows of the transcript now (see `transcript_height`).
+    /// Rows of the transcript now (see `transcript_height`), counting the
+    /// input's wrapped rows at the last known width.
     pub fn transcript_height(&self) -> u16 {
-        transcript_height(
-            self.size.1,
-            self.input.lines().len(),
-            self.active_pending().is_some(),
-        )
+        let (rows, _) = self.input.wrapped(input_width(self.size.0));
+        transcript_height(self.size.1, rows.len(), self.active_pending().is_some())
+    }
+
+    /// The input box laid out in `width` cells (pass
+    /// `input_width(columns)`): (rows, cursor row, cursor column). Lines
+    /// longer than `width` wrap by display cells, never inside a grapheme;
+    /// a cursor at the end of a full row sits at the start of the next.
+    /// Rows are 1 to `MAX_INPUT_LINES`; beyond that the input scrolls so the
+    /// cursor row is visible, and the cursor row is counted from the first
+    /// visible row. `input_rows(width)` gives the text of those rows.
+    pub fn input_layout(&self, width: u16) -> (u16, u16, u16) {
+        let (rows, (row, column)) = self.input.wrapped(width);
+        let height = input_height(rows.len());
+        let top = input_top(row, height);
+        let cursor_row = u16::try_from(row - top).unwrap_or(height - 1);
+        let cursor_column = u16::try_from(column).unwrap_or(u16::MAX);
+        (height, cursor_row, cursor_column)
+    }
+
+    /// The visible rows of the input box in `width` cells, as many as
+    /// `input_layout(width).0`.
+    pub fn input_rows(&self, width: u16) -> Vec<String> {
+        let (rows, (row, _)) = self.input.wrapped(width);
+        let height = input_height(rows.len());
+        let top = input_top(row, height);
+        rows.into_iter()
+            .skip(top)
+            .take(usize::from(height))
+            .collect()
     }
 
     /// Whether the server advertised `name`.
@@ -1009,11 +1168,25 @@ impl App {
     }
 
     fn active_pending(&self) -> Option<&PendingApproval> {
-        self.active_entry()?
-            .approvals
-            .iter()
-            .find(|a| !self.answered.contains(&a.id))
+        let session = self.active_entry()?;
+        session.approvals.iter().find(|a| {
+            !self
+                .answered
+                .iter()
+                .any(|(s, id)| s == &session.info.id && id == &a.id)
+        })
     }
+}
+
+/// The Ctrl+W question for session `id`.
+fn close_question(id: &str) -> String {
+    format!("close session {id}? y/n")
+}
+
+/// The first visible input row: the fewest rows scrolled so that `cursor_row`
+/// is among the `height` visible ones.
+fn input_top(cursor_row: usize, height: u16) -> usize {
+    cursor_row.saturating_sub(usize::from(height).saturating_sub(1))
 }
 
 /// The input box: a text buffer with a cursor and a history of sent inputs.
@@ -1052,9 +1225,11 @@ impl Input {
         (line, display_width(&before[line_start..]))
     }
 
-    /// Inserts text at the cursor; `\r\n` and `\r` become `\n`.
+    /// Inserts text at the cursor; `\r\n` and `\r` become `\n` (terminals
+    /// paste line breaks as `\r`), and the rest is sanitised
+    /// (`transcript::sanitize`).
     fn insert_str(&mut self, text: &str) {
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let text = transcript::sanitize(&text.replace("\r\n", "\n").replace('\r', "\n"));
         self.text.insert_str(self.cursor, &text);
         // A combining mark typed after a letter joins its grapheme: the
         // cursor goes to the end of that grapheme.
@@ -1176,8 +1351,49 @@ impl Input {
         self.clear();
         if !text.trim().is_empty() && self.history.last() != Some(&text) {
             self.history.push(text.clone());
+            if self.history.len() > MAX_HISTORY {
+                let excess = self.history.len() - MAX_HISTORY;
+                self.history.drain(..excess);
+            }
         }
         text
+    }
+
+    /// The input wrapped to `width` cells (0 counts as 1): every row, and the
+    /// cursor's (row, column in cells). Rows break between graphemes; a
+    /// grapheme wider than `width` gets a row of its own.
+    fn wrapped(&self, width: u16) -> (Vec<String>, (usize, usize)) {
+        let width = usize::from(width.max(1));
+        let mut rows = Vec::new();
+        let mut cursor = (0, 0);
+        let mut line_start = 0;
+        for line in self.text.split('\n') {
+            let mut row = String::new();
+            let mut used = 0;
+            for (offset, grapheme) in line.grapheme_indices(true) {
+                let w = display_width(grapheme);
+                if used + w > width && used > 0 {
+                    rows.push(std::mem::take(&mut row));
+                    used = 0;
+                }
+                if line_start + offset == self.cursor {
+                    cursor = (rows.len(), used);
+                }
+                row.push_str(grapheme);
+                used += w;
+            }
+            if line_start + line.len() == self.cursor {
+                if used >= width {
+                    // At the end of a full row: the next row, which is empty.
+                    rows.push(std::mem::take(&mut row));
+                    used = 0;
+                }
+                cursor = (rows.len(), used);
+            }
+            rows.push(row);
+            line_start += line.len() + 1;
+        }
+        (rows, cursor)
     }
 
     fn show(&mut self, index: usize) {
@@ -1489,6 +1705,7 @@ mod tests {
 
 #[cfg(test)]
 mod model_tests {
+    use crossterm::event::{MouseButton, MouseEventKind};
     use serde_json::json;
 
     use super::*;
@@ -1799,8 +2016,27 @@ mod model_tests {
         assert_eq!(app.mode(), &Mode::Normal);
     }
 
+    fn created(id: &str) -> Action {
+        Action::Created {
+            session_id: id.into(),
+        }
+    }
+
+    fn failed(effect: Effect, message: &str) -> Action {
+        Action::RequestFailed {
+            effect,
+            message: message.into(),
+        }
+    }
+
+    fn unsubscribe(id: &str) -> Effect {
+        Effect::Unsubscribe {
+            session_id: id.into(),
+        }
+    }
+
     #[test]
-    fn a_created_session_becomes_active_when_the_list_shows_it() {
+    fn a_created_session_becomes_active() {
         let (mut app, _) = app();
         app.update(Action::Sessions(vec![]));
         typed(&mut app, "hello");
@@ -1811,36 +2047,143 @@ mod model_tests {
             }]
         );
         assert_eq!(app.input_text(), "");
-        let effects = app.update(Action::Sessions(vec![
-            info("other", "/elsewhere", 7, SessionState::Running),
-            info("mine", CWD, 5, SessionState::Running),
-        ]));
-        assert_eq!(effects, [subscribe("mine", 0)]);
+        assert!(app.status_message().is_some(), "starting…");
+        let effects = app.update(created("mine"));
+        assert_eq!(effects, [subscribe("mine", 0), Effect::RefreshSessions]);
+        assert_eq!(app.status_facts().session_id, Some("mine"));
+        assert_eq!(app.status_message(), None);
     }
 
     #[test]
-    fn a_new_session_replaces_the_active_one_when_listed() {
+    fn a_new_session_replaces_the_active_one_when_created() {
         let (mut app, _) = attached();
         assert_eq!(app.update(ctrl('n')), [Effect::Create { text: None }]);
-        // A refresh before the session exists changes nothing.
+        // A list never picks a new session by itself, even one for this cwd.
+        assert_eq!(
+            app.update(Action::Sessions(vec![
+                idle("s1", 2),
+                idle("s2", 1),
+                idle("s3", 3)
+            ])),
+            []
+        );
+        assert_eq!(app.status_facts().session_id, Some("s1"));
+        assert_eq!(
+            app.update(created("s3")),
+            [unsubscribe("s1"), subscribe("s3", 0)],
+            "already listed: no refresh needed"
+        );
+        assert_eq!(app.status_facts().session_id, Some("s3"));
+        assert_eq!(app.status_message(), None);
+    }
+
+    #[test]
+    fn a_created_session_not_yet_listed_still_works() {
+        let (mut app, _) = attached();
+        app.update(ctrl('n'));
+        assert_eq!(
+            app.update(created("s3")),
+            [
+                unsubscribe("s1"),
+                subscribe("s3", 0),
+                Effect::RefreshSessions
+            ]
+        );
+        assert_eq!(app.status_facts().session_id, Some("s3"));
+        // Its events are kept before the list shows it ...
+        app.update(event("s3", 1, user("first")));
+        assert_eq!(app.transcript(), [Item::User("first".into())]);
+        // ... a list fetched before it existed does not drop it ...
         assert_eq!(
             app.update(Action::Sessions(vec![idle("s1", 2), idle("s2", 1)])),
             []
         );
+        assert_eq!(app.status_facts().session_id, Some("s3"));
+        assert_eq!(app.transcript(), [Item::User("first".into())]);
+        // ... and the list that shows it takes over its info.
+        app.update(Action::Sessions(vec![
+            idle("s1", 2),
+            idle("s2", 1),
+            info("s3", CWD, 3, SessionState::Running),
+        ]));
+        assert_eq!(app.status_facts().session_id, Some("s3"));
+        assert_eq!(app.status_facts().state, Some(SessionState::Running));
+        assert_eq!(app.status_facts().session_count, 3);
+        assert_eq!(app.transcript(), [Item::User("first".into())]);
+        // Once listed, it leaves with the list like any other.
+        app.update(Action::Sessions(vec![idle("s1", 2)]));
+        assert_eq!(app.active_session(), None);
+    }
+
+    #[test]
+    fn enter_before_any_list_then_created_attaches_to_the_created_session() {
+        let (mut app, _) = app();
+        typed(&mut app, "hi");
+        assert_eq!(
+            app.update(key(KeyCode::Enter)),
+            [Effect::Create {
+                text: Some("hi".into())
+            }]
+        );
+        assert_eq!(
+            app.update(created("new")),
+            [subscribe("new", 0), Effect::RefreshSessions]
+        );
+        // The first list arrives later and has an older session for this
+        // cwd: the created session stays active.
+        let effects = app.update(Action::Sessions(vec![
+            idle("existing", 9),
+            info("new", CWD, 5, SessionState::Starting),
+        ]));
+        assert_eq!(effects, []);
+        assert_eq!(app.status_facts().session_id, Some("new"));
+    }
+
+    #[test]
+    fn the_first_list_does_not_pick_while_a_create_is_pending() {
+        let (mut app, _) = app();
+        typed(&mut app, "hi");
+        app.update(key(KeyCode::Enter));
+        assert_eq!(app.update(Action::Sessions(vec![idle("existing", 9)])), []);
+        assert_eq!(app.active_session(), None);
+        assert_eq!(
+            app.update(created("new")),
+            [subscribe("new", 0), Effect::RefreshSessions]
+        );
+    }
+
+    #[test]
+    fn a_failed_create_then_a_list_with_a_new_session_does_not_switch() {
+        let (mut app, t0) = attached();
+        app.update(ctrl('n'));
+        tick(&mut app, t0, 1_000);
+        assert_eq!(
+            app.update(failed(Effect::Create { text: None }, "spawn failed")),
+            []
+        );
+        assert_eq!(app.status_message(), Some("spawn failed"));
         let effects = app.update(Action::Sessions(vec![
             idle("s1", 2),
             idle("s2", 1),
-            idle("s3", 3),
+            idle("s9", 9),
         ]));
-        assert_eq!(
-            effects,
-            [
-                Effect::Unsubscribe {
-                    session_id: "s1".into()
-                },
-                subscribe("s3", 0)
-            ]
-        );
+        assert_eq!(effects, []);
+        assert_eq!(app.status_facts().session_id, Some("s1"));
+        tick(&mut app, t0, 6_000);
+        assert_eq!(app.status_message(), None, "the starting status is gone");
+        // Without a session, the next Enter creates again.
+        let (mut fresh, _) = self::app();
+        fresh.update(Action::Sessions(vec![]));
+        typed(&mut fresh, "x");
+        fresh.update(key(KeyCode::Enter));
+        fresh.update(failed(
+            Effect::Create {
+                text: Some("x".into()),
+            },
+            "no",
+        ));
+        assert_eq!(fresh.update(Action::Sessions(vec![idle("other", 1)])), []);
+        assert_eq!(fresh.active_session(), None);
     }
 
     #[test]
@@ -2237,19 +2580,97 @@ mod model_tests {
         assert_eq!(app.input_text(), "");
     }
 
+    fn approve(session_id: &str, approval_id: &str, approved: bool) -> Effect {
+        Effect::Approve {
+            session_id: session_id.into(),
+            approval_id: approval_id.into(),
+            approved,
+        }
+    }
+
+    fn approval_mode(id: &str) -> Mode {
+        Mode::Approval {
+            approval_id: id.into(),
+        }
+    }
+
     #[test]
     fn a_failed_answer_brings_the_prompt_back() {
         let (mut app, _) = attached();
         app.update(event("s1", 1, request("a1")));
         app.update(key(KeyCode::Char('y')));
         assert_eq!(app.mode(), &Mode::Normal);
-        app.update(Action::RequestFailed("approval not pending".into()));
+        app.update(failed(approve("s1", "a1", true), "approval not pending"));
+        assert_eq!(app.mode(), &approval_mode("a1"));
+        assert_eq!(app.status_message(), Some("approval not pending"));
+    }
+
+    #[test]
+    fn a_failed_answer_restores_only_that_prompt() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        app.update(event("s1", 2, request("a2")));
         assert_eq!(
-            app.mode(),
-            &Mode::Approval {
-                approval_id: "a1".into()
-            }
+            app.update(key(KeyCode::Char('y'))),
+            [approve("s1", "a1", true)]
         );
+        assert_eq!(
+            app.update(key(KeyCode::Char('n'))),
+            [approve("s1", "a2", false)]
+        );
+        assert_eq!(app.mode(), &Mode::Normal);
+        // Some other request failing restores nothing.
+        app.update(failed(send("s1", "hi"), "send failed"));
+        assert_eq!(app.mode(), &Mode::Normal);
+        assert_eq!(app.status_message(), Some("send failed"));
+        // The second answer failing brings back the second prompt only.
+        app.update(failed(approve("s1", "a2", false), "busy"));
+        assert_eq!(app.mode(), &approval_mode("a2"));
+        app.update(key(KeyCode::Char('y')));
+        assert_eq!(app.mode(), &Mode::Normal);
+    }
+
+    #[test]
+    fn the_same_approval_id_in_two_sessions_is_answered_separately() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        app.update(event("s2", 1, request("a1")));
+        assert_eq!(
+            app.update(key(KeyCode::Char('y'))),
+            [approve("s1", "a1", true)]
+        );
+        assert_eq!(app.mode(), &Mode::Normal);
+        app.update(ctrl('s'));
+        app.update(key(KeyCode::Down));
+        app.update(key(KeyCode::Enter));
+        assert_eq!(app.status_facts().session_id, Some("s2"));
+        assert_eq!(app.mode(), &approval_mode("a1"), "s2's a1 is unanswered");
+        assert_eq!(
+            app.update(key(KeyCode::Char('n'))),
+            [approve("s2", "a1", false)]
+        );
+        // Resolving s2's a1 does not bring back s1's.
+        app.update(event("s2", 2, resolved("a1", false)));
+        app.update(ctrl('s'));
+        app.update(key(KeyCode::Up));
+        app.update(key(KeyCode::Enter));
+        assert_eq!(app.status_facts().session_id, Some("s1"));
+        assert_eq!(app.mode(), &Mode::Normal, "s1's a1 is still answered");
+    }
+
+    #[test]
+    fn ctrl_s_from_approval_mode_opens_the_switcher_and_esc_returns() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        assert_eq!(app.update(ctrl('s')), []);
+        assert_eq!(app.mode(), &Mode::Switcher { selected: 0 });
+        assert_eq!(app.update(key(KeyCode::Esc)), []);
+        assert_eq!(app.mode(), &approval_mode("a1"));
+        // Switching to a session without an approval leaves Approval mode.
+        app.update(ctrl('s'));
+        app.update(key(KeyCode::Down));
+        app.update(key(KeyCode::Enter));
+        assert_eq!(app.mode(), &Mode::Normal);
     }
 
     // ----- Step 6: idle -----
@@ -2296,10 +2717,12 @@ mod model_tests {
             key(KeyCode::Char('x')),
             ctrl('c'),
             Action::Paste("pasted".into()),
-            Action::Mouse,
+            mouse(MouseEventKind::Moved),
+            mouse(MouseEventKind::Down(MouseButton::Left)),
+            mouse(MouseEventKind::ScrollUp),
             Action::FocusGained,
         ] {
-            let (mut app, t0) = attached();
+            let (mut app, t0) = scrollable();
             typed(&mut app, "draft");
             tick(&mut app, t0, 300_000);
             assert_eq!(app.mode(), &Mode::Screensaver);
@@ -2307,6 +2730,7 @@ mod model_tests {
             assert_eq!(app.update(leave), [], "{label}");
             assert_eq!(app.mode(), &Mode::Normal, "{label}");
             assert_eq!(app.input_text(), "draft", "{label}");
+            assert_eq!(app.scroll_offset(), 0, "{label}");
             // The idle timer starts again from the last tick.
             tick(&mut app, t0, 599_999);
             assert_eq!(app.mode(), &Mode::Normal, "{label}");
@@ -2328,7 +2752,8 @@ mod model_tests {
         for activity in [
             key(KeyCode::Char('a')),
             Action::Paste("p".into()),
-            Action::Mouse,
+            mouse(MouseEventKind::Moved),
+            mouse(MouseEventKind::ScrollDown),
             Action::FocusGained,
         ] {
             let (mut app, t0) = attached();
@@ -2379,7 +2804,7 @@ mod model_tests {
         assert_eq!(app.status_message(), Some(DISCONNECTED_MESSAGE));
         tick(&mut app, t0, 3_600_000);
         assert_eq!(app.mode(), &Mode::Normal, "no screensaver over it");
-        app.update(Action::RequestFailed("late failure".into()));
+        app.update(failed(Effect::RefreshSessions, "late failure"));
         assert_eq!(app.status_message(), Some(DISCONNECTED_MESSAGE));
         assert_eq!(app.update(released(KeyCode::Char('a'))), []);
         assert_eq!(app.update(key(KeyCode::Char('a'))), [Effect::Quit]);
@@ -2401,14 +2826,279 @@ mod model_tests {
     fn a_failed_request_is_shown_for_five_seconds() {
         let (mut app, t0) = attached();
         tick(&mut app, t0, 1_000);
-        assert_eq!(
-            app.update(Action::RequestFailed("no such session".into())),
-            []
-        );
+        assert_eq!(app.update(failed(send("s1", "x"), "no such session")), []);
         assert_eq!(app.status_message(), Some("no such session"));
         tick(&mut app, t0, 5_999);
         assert_eq!(app.status_message(), Some("no such session"));
         tick(&mut app, t0, 6_000);
         assert_eq!(app.status_message(), None);
+    }
+
+    // ----- Fix round 1 -----
+
+    fn mouse(kind: MouseEventKind) -> Action {
+        Action::Mouse(MouseEvent {
+            kind,
+            column: 3,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        })
+    }
+
+    #[test]
+    fn the_mouse_wheel_scrolls_three_lines() {
+        let (mut app, _) = scrollable();
+        assert_eq!(app.update(mouse(MouseEventKind::ScrollUp)), []);
+        assert_eq!(app.scroll_offset(), 3);
+        assert!(!app.following());
+        app.update(mouse(MouseEventKind::ScrollUp));
+        assert_eq!(app.scroll_offset(), 6);
+        // Other mouse events do not scroll.
+        for kind in [
+            MouseEventKind::Moved,
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+            MouseEventKind::Drag(MouseButton::Left),
+            MouseEventKind::ScrollLeft,
+            MouseEventKind::ScrollRight,
+        ] {
+            assert_eq!(app.update(mouse(kind)), [], "{kind:?}");
+            assert_eq!(app.scroll_offset(), 6, "{kind:?}");
+        }
+        app.update(mouse(MouseEventKind::ScrollDown));
+        assert_eq!(app.scroll_offset(), 3);
+        assert!(!app.following());
+        app.update(mouse(MouseEventKind::ScrollDown));
+        assert_eq!(app.scroll_offset(), 0);
+        assert!(app.following());
+        app.update(mouse(MouseEventKind::ScrollDown));
+        assert_eq!(app.scroll_offset(), 0);
+        // Stops at the top, like paging.
+        for _ in 0..10 {
+            app.update(mouse(MouseEventKind::ScrollUp));
+        }
+        assert_eq!(app.scroll_offset(), 15);
+        assert_eq!(app.input_text(), "");
+    }
+
+    #[test]
+    fn enter_on_an_exited_session_keeps_the_input() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, AgentEvent::SessionExited { code: Some(0) }));
+        typed(&mut app, "hello");
+        assert_eq!(app.update(key(KeyCode::Enter)), []);
+        assert_eq!(app.input_text(), "hello");
+        assert_eq!(
+            app.status_message(),
+            Some("session has exited — Ctrl+N starts a new one")
+        );
+        assert_eq!(app.update(ctrl('n')), [Effect::Create { text: None }]);
+    }
+
+    #[test]
+    fn esc_while_the_session_is_starting_does_nothing() {
+        let (mut app, _) = app();
+        app.update(Action::Sessions(vec![info(
+            "s1",
+            CWD,
+            1,
+            SessionState::Starting,
+        )]));
+        typed(&mut app, "draft");
+        assert_eq!(app.update(key(KeyCode::Esc)), []);
+        assert_eq!(app.input_text(), "draft");
+    }
+
+    #[test]
+    fn a_pending_ctrl_w_is_cancelled_by_an_arriving_approval() {
+        let (mut app, _) = attached();
+        app.update(ctrl('w'));
+        assert!(app.confirming_close());
+        app.update(event("s1", 1, request("a1")));
+        assert!(!app.confirming_close());
+        assert_eq!(app.status_message(), None);
+        assert_eq!(app.mode(), &approval_mode("a1"));
+        // The y answers the approval, not the close question.
+        assert_eq!(
+            app.update(key(KeyCode::Char('y'))),
+            [approve("s1", "a1", true)]
+        );
+    }
+
+    #[test]
+    fn disconnection_cancels_a_pending_ctrl_w() {
+        let (mut app, _) = attached();
+        app.update(ctrl('w'));
+        app.update(Action::Disconnected);
+        assert!(!app.confirming_close());
+        assert_eq!(app.status_message(), Some(DISCONNECTED_MESSAGE));
+        assert_eq!(app.update(key(KeyCode::Char('y'))), [Effect::Quit]);
+    }
+
+    #[test]
+    fn a_pending_ctrl_w_is_cancelled_when_its_session_leaves_the_list() {
+        let (mut app, _) = attached();
+        app.update(ctrl('w'));
+        assert!(app.confirming_close());
+        app.update(Action::Sessions(vec![idle("s1", 2), idle("s2", 1)]));
+        assert!(app.confirming_close(), "still listed");
+        app.update(Action::Sessions(vec![idle("s2", 1)]));
+        assert!(!app.confirming_close());
+        assert_eq!(app.status_message(), None);
+        typed(&mut app, "y");
+        assert_eq!(app.input_text(), "y", "the y is typed, not an answer");
+    }
+
+    #[test]
+    fn the_switcher_selection_is_clamped_when_the_list_shrinks() {
+        let (mut app, _) = app();
+        app.update(Action::Sessions(vec![
+            idle("s1", 3),
+            idle("s2", 2),
+            idle("s3", 1),
+        ]));
+        app.update(ctrl('s'));
+        app.update(key(KeyCode::Down));
+        app.update(key(KeyCode::Down));
+        assert_eq!(app.mode(), &Mode::Switcher { selected: 2 });
+        app.update(Action::Sessions(vec![idle("s1", 3), idle("s2", 2)]));
+        assert_eq!(app.mode(), &Mode::Switcher { selected: 1 });
+        app.update(Action::Sessions(vec![]));
+        assert_eq!(app.mode(), &Mode::Switcher { selected: 0 });
+        assert_eq!(app.update(key(KeyCode::Enter)), []);
+        assert_eq!(app.update(key(KeyCode::Char('x'))), []);
+    }
+
+    #[test]
+    fn token_totals_saturate() {
+        let (mut app, _) = attached();
+        let usage = AgentEvent::Usage {
+            input_tokens: u64::MAX,
+            output_tokens: u64::MAX - 1,
+            cost_usd: None,
+        };
+        app.update(event("s1", 1, usage.clone()));
+        app.update(event("s1", 2, usage));
+        let facts = app.status_facts();
+        assert_eq!(
+            (facts.input_tokens, facts.output_tokens),
+            (u64::MAX, u64::MAX)
+        );
+    }
+
+    #[test]
+    fn text_typed_or_pasted_is_sanitised() {
+        let (mut app, _) = attached();
+        app.update(Action::Paste("a\tb\u{1b}[0m\r\nc\rd\u{85}".into()));
+        assert_eq!(app.input_text(), "a    b\u{FFFD}[0m\nc\nd\u{FFFD}");
+        app.update(key(KeyCode::Char('\u{7}')));
+        assert_eq!(app.input_text(), "a    b\u{FFFD}[0m\nc\nd\u{FFFD}\u{FFFD}");
+        assert_eq!(app.cursor(), (2, 3));
+    }
+
+    #[test]
+    fn input_layout_wraps_long_lines_by_display_cells() {
+        let (mut app, _) = attached();
+        assert_eq!(app.input_layout(10), (1, 0, 0));
+        assert_eq!(app.input_rows(10), [""]);
+        typed(&mut app, "abcdefghijkl");
+        assert_eq!(app.input_layout(10), (2, 1, 2));
+        assert_eq!(app.input_rows(10), ["abcdefghij", "kl"]);
+        app.update(key(KeyCode::Home));
+        assert_eq!(app.input_layout(10), (2, 0, 0));
+        // A full row with the cursor at its end puts the cursor on a new row.
+        let (mut app, _) = attached();
+        typed(&mut app, "abcdefghij");
+        assert_eq!(app.input_layout(10), (2, 1, 0));
+        assert_eq!(app.input_rows(10), ["abcdefghij", ""]);
+        app.update(key(KeyCode::Left));
+        assert_eq!(app.input_layout(10), (1, 0, 9));
+        // Wide characters are not split across rows.
+        let (mut app, _) = attached();
+        typed(&mut app, "你好世界你");
+        assert_eq!(app.input_layout(5), (3, 2, 2));
+        assert_eq!(app.input_rows(5), ["你好", "世界", "你"]);
+        app.update(key(KeyCode::Left));
+        assert_eq!(app.input_layout(5), (3, 2, 0));
+        // Newlines and wrapping together.
+        let (mut app, _) = attached();
+        app.update(Action::Paste("abcdef\nxy".into()));
+        assert_eq!(app.input_layout(4), (3, 2, 2));
+        assert_eq!(app.input_rows(4), ["abcd", "ef", "xy"]);
+    }
+
+    #[test]
+    fn input_layout_scrolls_to_keep_the_cursor_visible() {
+        let (mut app, _) = attached();
+        app.update(Action::Paste("0\n1\n2\n3\n4\n5\n6\n7\n8\n9".into()));
+        assert_eq!(app.input_layout(20), (MAX_INPUT_LINES, 7, 1));
+        assert_eq!(app.input_rows(20), ["2", "3", "4", "5", "6", "7", "8", "9"]);
+        for _ in 0..9 {
+            app.update(key(KeyCode::Up));
+        }
+        assert_eq!(app.cursor(), (0, 1));
+        assert_eq!(app.input_layout(20), (MAX_INPUT_LINES, 0, 1));
+        assert_eq!(app.input_rows(20)[0], "0");
+        assert_eq!(app.input_rows(20).len(), 8);
+    }
+
+    #[test]
+    fn the_transcript_height_counts_wrapped_input_rows() {
+        let (mut app, _) = attached();
+        app.update(Action::Resize(20, 10));
+        assert_eq!(app.transcript_height(), 8);
+        // 30 cells in an 18-cell input (20 columns less the prompt).
+        typed(&mut app, &"x".repeat(30));
+        assert_eq!(app.input_height(), 2);
+        assert_eq!(app.transcript_height(), 7);
+        app.update(event("s1", 1, request("a1")));
+        assert_eq!(app.transcript_height(), 6, "the approval bar is one row");
+        assert_eq!(input_width(20), 18);
+        assert_eq!(input_width(1), 1);
+    }
+
+    #[test]
+    fn streaming_while_scrolled_up_rewraps_only_the_changed_item() {
+        let (mut app, _) = attached();
+        app.update(Action::Resize(40, 12));
+        for seq in 1..=1_000 {
+            app.update(event("s1", seq, user(&format!("message {seq}"))));
+        }
+        app.update(key(KeyCode::PageUp));
+        let offset = app.scroll_offset();
+        assert!(offset > 0 && !app.following());
+        let before = transcript::wrap(app.transcript(), 40).len();
+        transcript::reset_wrap_calls();
+        for seq in 1_001..=1_100 {
+            app.update(event(
+                "s1",
+                seq,
+                AgentEvent::AssistantText {
+                    text: format!("word{seq} "),
+                    partial: true,
+                },
+            ));
+            app.update(key(KeyCode::PageUp));
+            app.update(key(KeyCode::PageDown));
+        }
+        let calls = transcript::wrap_calls();
+        assert!(calls <= 200, "{calls} items wrapped for 100 chunks");
+        // The view still stays on the same lines as they arrive.
+        let after = transcript::wrap(app.transcript(), 40).len();
+        assert!(after > before + 1, "the streamed text wraps");
+        assert_eq!(app.scroll_offset(), offset + after - before);
+        assert!(!app.following());
+    }
+
+    #[test]
+    fn history_keeps_the_newest_thousand_entries() {
+        let mut input = Input::default();
+        for n in 0..1_005 {
+            input.insert_str(&format!("entry {n}"));
+            input.take();
+        }
+        assert_eq!(input.history.len(), 1_000);
+        assert_eq!(input.history.first().map(String::as_str), Some("entry 5"));
+        assert_eq!(input.history.last().map(String::as_str), Some("entry 1004"));
     }
 }
