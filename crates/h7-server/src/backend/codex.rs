@@ -11,9 +11,10 @@
 //!
 //! # Tool kinds
 //!
-//! `commandExecution` items are `Shell` unless Codex's own classification of
-//! the whole command (`commandActions`) says it only reads (`Read`) or
-//! searches (`Search`); the tool name stays `commandExecution`. `fileChange`
+//! `commandExecution` items are always `Shell`, whatever Codex's own
+//! classification (`commandActions`) says: a command Codex labels a read can
+//! still be `cat x; rm -rf y`, so it is never downgraded to `Read` or
+//! `Search`. The tool name is `commandExecution`. `fileChange`
 //! is `Edit`, `webSearch` `Web`, `imageView` `Read`, an `mcpToolCall` to H7's
 //! own server (`H7_MCP_SERVER`) `Plugin` and to any other server `Other`
 //! (named `<server>.<tool>`), `dynamicToolCall` `Other`. Messages, reasoning,
@@ -161,12 +162,11 @@ pub struct CodexOptions {
     pub program: String,
 }
 
-/// The kind of a Codex thread item that is a tool use, by its type (and, for
-/// a command, Codex's own classification of it); `None` for items that are
-/// not tool uses (messages, reasoning, plans, ...).
+/// The kind of a Codex thread item that is a tool use, by its type; `None`
+/// for items that are not tool uses (messages, reasoning, plans, ...).
 pub fn item_kind(item: &Value) -> Option<ToolKind> {
     match item.get("type").and_then(Value::as_str)? {
-        "commandExecution" => Some(command_kind(&item["commandActions"])),
+        "commandExecution" => Some(ToolKind::Shell),
         "fileChange" => Some(ToolKind::Edit),
         "mcpToolCall" if item.get("server").and_then(Value::as_str) == Some(H7_MCP_SERVER) => {
             Some(ToolKind::Plugin)
@@ -175,27 +175,6 @@ pub fn item_kind(item: &Value) -> Option<ToolKind> {
         "webSearch" => Some(ToolKind::Web),
         "imageView" => Some(ToolKind::Read),
         _ => None,
-    }
-}
-
-/// The kind of a command from its `commandActions`: weaker than `Shell` only
-/// when Codex itself parsed every part of the command as a read or a search.
-pub fn command_kind(actions: &Value) -> ToolKind {
-    let Some(actions) = actions.as_array().filter(|a| !a.is_empty()) else {
-        return ToolKind::Shell;
-    };
-    let mut searches = false;
-    for action in actions {
-        match action.get("type").and_then(Value::as_str) {
-            Some("read" | "listFiles") => {}
-            Some("search") => searches = true,
-            _ => return ToolKind::Shell,
-        }
-    }
-    if searches {
-        ToolKind::Search
-    } else {
-        ToolKind::Read
     }
 }
 
@@ -566,11 +545,9 @@ impl CodexCodec {
     fn server_request(&mut self, method: &str, id: Value, message: Value) -> CodecOutput {
         let params = message["params"].clone();
         let (tool, kind, input) = match method {
-            "item/commandExecution/requestApproval" => (
-                "commandExecution",
-                command_kind(&params["commandActions"]),
-                params,
-            ),
+            "item/commandExecution/requestApproval" => {
+                ("commandExecution", ToolKind::Shell, params)
+            }
             "item/fileChange/requestApproval" => {
                 let mut input = params;
                 let changes = input["itemId"]
@@ -1347,38 +1324,11 @@ mod tests {
     // ---- kinds ----
 
     #[test]
-    fn command_kinds() {
-        let cases = [
-            (json!([{"type": "read"}]), ToolKind::Read),
-            (
-                json!([{"type": "listFiles"}, {"type": "read"}]),
-                ToolKind::Read,
-            ),
-            (json!([{"type": "search"}]), ToolKind::Search),
-            (
-                json!([{"type": "read"}, {"type": "search"}]),
-                ToolKind::Search,
-            ),
-            (json!([]), ToolKind::Shell),
-            (json!(null), ToolKind::Shell),
-            (json!([{"type": "unknown"}]), ToolKind::Shell),
-            (
-                json!([{"type": "read"}, {"type": "unknown"}]),
-                ToolKind::Shell,
-            ),
-            (json!([{"type": "rename"}]), ToolKind::Shell),
-        ];
-        for (actions, kind) in cases {
-            assert_eq!(command_kind(&actions), kind, "{actions}");
-        }
-    }
-
-    #[test]
     fn item_kinds() {
         let cases = [
             (
                 json!({"type": "commandExecution", "commandActions": [{"type": "read"}]}),
-                Some(ToolKind::Read),
+                Some(ToolKind::Shell),
             ),
             (
                 json!({"type": "commandExecution", "commandActions": [{"type": "unknown"}]}),
@@ -1494,7 +1444,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_read_is_a_read_tool_error() {
+    fn a_failed_read_is_a_shell_tool_error() {
         let events = events(MULTI);
         let (index, id, input) = events
             .iter()
@@ -1503,7 +1453,7 @@ mod tests {
                 E::ToolCall {
                     id,
                     name,
-                    kind: ToolKind::Read,
+                    kind: ToolKind::Shell,
                     input,
                 } if name == "commandExecution" => Some((i, id.clone(), input.clone())),
                 _ => None,
@@ -2456,10 +2406,13 @@ mod tests {
     }
 
     #[test]
-    fn a_command_approval_carries_codex_s_classification() {
+    fn a_command_approval_is_always_shell() {
         let cases = [
-            (Some(json!([{"type": "read", "name": "a"}])), ToolKind::Read),
-            (Some(json!([{"type": "search"}])), ToolKind::Search),
+            (
+                Some(json!([{"type": "read", "name": "a"}])),
+                ToolKind::Shell,
+            ),
+            (Some(json!([{"type": "search"}])), ToolKind::Shell),
             (None, ToolKind::Shell),
         ];
         for (actions, expected) in cases {
@@ -3074,7 +3027,7 @@ mod backend_tests {
             assert_eq!(call_id, result_id, "{script}");
             seen.push((script, name.clone(), *kind));
         }
-        assert_eq!(seen[0].2, ToolKind::Read);
+        assert_eq!(seen[0].2, ToolKind::Shell);
         assert_eq!(
             (seen[1].1.as_str(), seen[1].2),
             ("h7.note_add", ToolKind::Plugin)

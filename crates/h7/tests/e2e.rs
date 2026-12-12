@@ -1074,7 +1074,7 @@ fn codex_tool_calls_carry_their_kind() {
         .lines()
         .find(|line| line.contains("\"tool_call\""))
         .unwrap_or_else(|| panic!("no tool_call in {log}"));
-    assert!(call.contains("\"kind\":\"read\""), "{call}");
+    assert!(call.contains("\"kind\":\"shell\""), "{call}");
 
     let warn = h7_codex(home.path())
         .args(["run", "--backend", "codex", "warn"])
