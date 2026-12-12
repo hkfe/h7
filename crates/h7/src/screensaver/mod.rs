@@ -353,10 +353,12 @@ pub fn local_hour() -> f64 {
 }
 
 /// The most rows `mark` returns.
+#[cfg_attr(not(test), allow(dead_code))] // the first-run card is text; the still is unused for now
 pub const MARK_ROWS: usize = 9;
 
 /// A small still of the logo for the TUI's empty state: at most `MARK_ROWS`
 /// rows of equal width, each cell a glyph and its colour in `palette`.
+#[cfg_attr(not(test), allow(dead_code))] // the first-run card is text; the still is unused for now
 pub fn mark(palette: &Palette) -> Vec<Vec<Px>> {
     // The scene leaves a margin row above and below the logo.
     const ROWS: usize = MARK_ROWS + 2;

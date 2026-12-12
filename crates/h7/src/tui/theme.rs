@@ -171,25 +171,17 @@ pub struct Theme {
     tones: [Option<Color>; 10],
     line: Option<Color>,
     swatches: [Option<Color>; 6],
-    pub user: Style,
     pub assistant: Style,
-    pub code: Style,
-    pub tool_running: Style,
-    pub tool_done: Style,
     pub approval_pending: Style,
-    pub approval_approved: Style,
     pub error: Style,
     /// Notices, the exit line and other secondary text.
     pub dim: Style,
-    /// The `›` before the input.
-    pub prompt: Style,
     pub approval_bar: Style,
     /// The selected row of a list: bold in the accent, never a background.
     pub selection: Style,
     pub border: Style,
     /// Overlay titles and the section titles of the help.
     pub title: Style,
-    pub status: Style,
     /// A message in the status line.
     pub message: Style,
     pub state_starting: Style,
@@ -275,21 +267,14 @@ impl Theme {
             tones,
             line,
             swatches,
-            user: bold(fg(Tone::Accent)),
             assistant: fg(Tone::Text),
-            code: fg(Tone::Code),
-            tool_running: fg(Tone::Accent),
-            tool_done: fg(Tone::Ok),
             approval_pending: bold(fg(Tone::Warn)),
-            approval_approved: fg(Tone::Ok),
             error: fg(Tone::Err),
             dim: fg(Tone::Dim),
-            prompt: bold(fg(Tone::Accent)),
             approval_bar: bold(fg(Tone::Warn)),
             selection: bold(fg(Tone::Accent)),
             border: rule,
             title: bold(fg(Tone::Text)),
-            status: fg(Tone::Muted),
             message: fg(Tone::Accent),
             state_starting: fg(Tone::Warn),
             state_running: fg(Tone::Accent),
@@ -341,6 +326,7 @@ impl Theme {
     }
 
     /// The palette the H7 mark is painted in.
+    #[allow(dead_code)] // the card colours its H7 from it later
     pub fn palette(&self) -> &Palette {
         &self.palette
     }
@@ -371,6 +357,7 @@ impl Theme {
     }
 
     /// The style of a cell of the H7 mark painted in `rgb`.
+    #[cfg_attr(not(test), allow(dead_code))] // the still of the H7 mark
     pub fn mark(&self, rgb: [u8; 3]) -> Style {
         if self.color {
             Style::new().fg(Color::Rgb(rgb[0], rgb[1], rgb[2]))
@@ -450,8 +437,7 @@ mod tests {
                 assert!(TEXT_TONES.iter().all(|t| theme.fg(*t) == Style::default()));
                 assert!(STATES.iter().all(|s| theme.state(*s) == Style::default()));
                 for style in [
-                    theme.user,
-                    theme.prompt,
+                    theme.message,
                     theme.selection,
                     theme.approval_bar,
                     theme.title,
@@ -493,12 +479,7 @@ mod tests {
             }
             assert_eq!(theme.rule().bg, None);
             assert_eq!(theme.swatch("a1b2c3").bg, None);
-            for style in [
-                theme.selection,
-                theme.approval_bar,
-                theme.user,
-                theme.border,
-            ] {
+            for style in [theme.selection, theme.approval_bar, theme.border] {
                 assert_eq!(style.bg, None);
             }
         }
@@ -586,7 +567,7 @@ mod tests {
     #[test]
     fn the_accent_comes_from_the_palette_of_the_hour() {
         let noon = Theme::for_hour(12.0, false);
-        assert_eq!(noon.user.fg, noon.fg(Tone::Accent).fg);
+        assert_eq!(noon.selection.fg, noon.fg(Tone::Accent).fg);
         assert_eq!(noon.mark([1, 2, 3]).fg, Some(Color::Rgb(1, 2, 3)));
         assert_ne!(noon, Theme::for_hour(0.0, false));
         assert_eq!(Theme::for_hour(0.0, false), Theme::for_hour(24.0, false));

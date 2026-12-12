@@ -6,7 +6,7 @@
 //! and feeds what comes back in as `Action`s.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
@@ -1006,7 +1006,7 @@ impl App {
         let width = self.transcript_columns();
         let height = usize::from(self.transcript_height());
         self.active_entry_mut()
-            .map_or(0, |s| s.transcript.line_count(width))
+            .map_or(0, |s| s.transcript.scroll_rows(width))
             .saturating_sub(height)
     }
 
@@ -1413,13 +1413,20 @@ impl App {
         // as many lines as the event adds.
         // Only items that changed are wrapped again (see
         // `Transcript::line_count`).
-        let before = (!session.follow).then(|| session.transcript.line_count(width));
+        let before = (!session.follow).then(|| session.transcript.scroll_rows(width));
         let dropped = session.transcript.dropped();
-        if !session.transcript.apply(seq, event) {
+        // What the session listing already counted is a replay: it has no
+        // duration to time.
+        let applied = if seq > session.info.last_seq {
+            session.transcript.apply_live(seq, event, self.now)
+        } else {
+            session.transcript.apply(seq, event)
+        };
+        if !applied {
             return;
         }
         if let Some(before) = before {
-            let after = session.transcript.line_count(width);
+            let after = session.transcript.scroll_rows(width);
             if session.transcript.dropped() == dropped {
                 session.scroll = session.scroll.saturating_add(after).saturating_sub(before);
             } else {
@@ -1593,6 +1600,11 @@ impl App {
     #[cfg(test)]
     pub fn cursor(&self) -> (usize, usize) {
         self.input.cursor()
+    }
+
+    /// The directory this client runs in.
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
     }
 
     /// What the status line shows.
@@ -2565,7 +2577,13 @@ mod model_tests {
         assert_eq!(app.update(event("s1", 1, user("mine"))), []);
         assert_eq!(app.update(event("s2", 1, user("theirs"))), []);
         assert_eq!(app.update(event("nope", 1, user("lost"))), []);
-        assert_eq!(app.transcript(), [Item::User("mine".into())]);
+        assert_eq!(
+            app.transcript(),
+            [Item::User {
+                text: "mine".into(),
+                turn: None
+            }]
+        );
         assert_eq!(app.update(ctrl('s')), [Effect::RefreshSessions]);
         assert_eq!(app.update(key(KeyCode::Down)), []);
         assert_eq!(
@@ -2577,7 +2595,13 @@ mod model_tests {
                 subscribe("s2", 1)
             ]
         );
-        assert_eq!(app.transcript(), [Item::User("theirs".into())]);
+        assert_eq!(
+            app.transcript(),
+            [Item::User {
+                text: "theirs".into(),
+                turn: None
+            }]
+        );
     }
 
     #[test]
@@ -2798,14 +2822,26 @@ mod model_tests {
         assert_eq!(app.status_facts().session_id, Some("s3"));
         // Its events are kept before the list shows it ...
         app.update(event("s3", 1, user("first")));
-        assert_eq!(app.transcript(), [Item::User("first".into())]);
+        assert_eq!(
+            app.transcript(),
+            [Item::User {
+                text: "first".into(),
+                turn: None
+            }]
+        );
         // ... a list fetched before it existed does not drop it ...
         assert_eq!(
             app.update(Action::Sessions(vec![idle("s1", 2), idle("s2", 1)])),
             []
         );
         assert_eq!(app.status_facts().session_id, Some("s3"));
-        assert_eq!(app.transcript(), [Item::User("first".into())]);
+        assert_eq!(
+            app.transcript(),
+            [Item::User {
+                text: "first".into(),
+                turn: None
+            }]
+        );
         // ... and the list that shows it takes over its info.
         app.update(Action::Sessions(vec![
             idle("s1", 2),
@@ -2815,7 +2851,13 @@ mod model_tests {
         assert_eq!(app.status_facts().session_id, Some("s3"));
         assert_eq!(app.status_facts().state, Some(SessionState::Running));
         assert_eq!(app.status_facts().session_count, 3);
-        assert_eq!(app.transcript(), [Item::User("first".into())]);
+        assert_eq!(
+            app.transcript(),
+            [Item::User {
+                text: "first".into(),
+                turn: None
+            }]
+        );
         // Once listed, it leaves with the list like any other.
         app.update(Action::Sessions(vec![idle("s1", 2)]));
         assert_eq!(app.active_session(), None);
@@ -3162,7 +3204,16 @@ mod model_tests {
                 app.update(key(KeyCode::PageUp));
             }
             let before = app.scroll_offset();
-            assert_eq!(before, if at_the_top { lines - height } else { height });
+            // The card above the first item (3 rows and a blank) scrolls too.
+            let card = 4;
+            assert_eq!(
+                before,
+                if at_the_top {
+                    lines + card - height
+                } else {
+                    height
+                }
+            );
 
             // The item that makes the transcript drop its oldest ones.
             app.update(event("s1", MAX_ITEMS as u64 + 1, user("m")));
@@ -3170,7 +3221,7 @@ mod model_tests {
             assert!(app.transcript().len() < MAX_ITEMS);
             assert!(!app.following(), "top: {at_the_top}");
             if at_the_top {
-                assert_eq!(app.scroll_offset(), lines - height);
+                assert_eq!(app.scroll_offset(), lines + card - height);
             } else {
                 // Still the same lines, give or take the new item's two.
                 let offset = app.scroll_offset();
@@ -3185,10 +3236,10 @@ mod model_tests {
         for _ in 0..10 {
             app.update(key(KeyCode::PageUp));
         }
-        assert_eq!(app.scroll_offset(), 15);
+        assert_eq!(app.scroll_offset(), 19);
         // A taller terminal shows more, so the top is nearer.
         app.update(Action::Resize(20, 13));
-        assert_eq!(app.scroll_offset(), 9);
+        assert_eq!(app.scroll_offset(), 13);
         app.update(Action::Resize(20, 40));
         assert_eq!(app.scroll_offset(), 0);
         assert!(app.following());
@@ -3651,7 +3702,13 @@ mod model_tests {
         tick(&mut app, t0, 300_000);
         app.update(event("s1", 1, user("while away")));
         assert_eq!(app.mode(), &Mode::Screensaver);
-        assert_eq!(app.transcript(), [Item::User("while away".into())]);
+        assert_eq!(
+            app.transcript(),
+            [Item::User {
+                text: "while away".into(),
+                turn: None
+            }]
+        );
         // An approval for the active session ends it.
         app.update(event("s1", 2, request("a1")));
         assert_eq!(
@@ -3755,7 +3812,7 @@ mod model_tests {
         for _ in 0..10 {
             app.update(mouse(MouseEventKind::ScrollUp));
         }
-        assert_eq!(app.scroll_offset(), 15);
+        assert_eq!(app.scroll_offset(), 19);
         assert_eq!(app.input_text(), "");
     }
 

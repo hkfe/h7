@@ -469,11 +469,11 @@ async fn typing_a_message_with_no_session_creates_one() {
 
     ui.say("hello");
     let rows = ui
-        .wait_for(&["> hello", "echo: hello", "1/1 sessions", "idle"])
+        .wait_for(&["▎ hello", "echo: hello", "1/1 sessions", "idle"])
         .await;
     assert_eq!(count(&rows, "echo: hello"), 1, "{rows:#?}");
     // The message went with the session's creation, not a second time.
-    assert_eq!(count(&rows, "> hello"), 1, "{rows:#?}");
+    assert_eq!(count(&rows, "▎ hello"), 1, "{rows:#?}");
     // The input is empty again.
     assert!(
         rows[rows.len() - 2].starts_with(" › ask anything"),
@@ -494,14 +494,29 @@ async fn a_second_ui_attached_to_the_session_shows_the_same_transcript() {
     // It attaches to the most recent session of its working directory.
     let mut second = Ui::open(server.cwd()).await;
     let seen = second.wait_for(&["echo: hello", "idle"]).await;
-    assert_eq!(transcript(&seen), transcript(&first.rows()), "{seen:#?}");
+    // A replay has no duration: the first UI timed its turn live and shows
+    // it (`0.3s`); the second cannot. Blank rows differ with it.
+    let shown = |rows: &[String]| -> Vec<String> {
+        transcript(rows)
+            .iter()
+            .map(|row| row.trim_end().to_owned())
+            .filter(|row| {
+                let word = row.trim();
+                let timing = word.ends_with('s')
+                    && word.starts_with(|c: char| c.is_ascii_digit() || c == '<')
+                    && !word.contains(' ');
+                !row.is_empty() && !timing
+            })
+            .collect()
+    };
+    assert_eq!(shown(&seen), shown(&first.rows()), "{seen:#?}");
 
     // What one says, both show, once.
     second.say("again");
     let theirs = first.wait_for(&["echo: again", "idle"]).await;
     let ours = second.wait_for(&["echo: again", "idle"]).await;
-    assert_eq!(transcript(&ours), transcript(&theirs));
-    assert_eq!(count(&ours, "> again"), 1, "{ours:#?}");
+    assert_eq!(shown(&ours), shown(&theirs), "{ours:#?}");
+    assert_eq!(count(&ours, "▎ again"), 1, "{ours:#?}");
     assert_eq!(count(&ours, "echo: hello"), 1, "{ours:#?}");
 
     // A session one starts shows in the other's switcher when it opens.
@@ -603,7 +618,7 @@ async fn the_switcher_lists_both_sessions_and_switching_repeats_nothing() {
         })
         .await;
     assert!(!has(&rows, "second"), "{rows:#?}");
-    for line in ["session started", "> hello", "echo: hello"] {
+    for line in ["session started", "▎ hello", "echo: hello"] {
         assert_eq!(count(&rows, line), 1, "{line}: {rows:#?}");
     }
 
@@ -618,14 +633,14 @@ async fn the_switcher_lists_both_sessions_and_switching_repeats_nothing() {
         })
         .await;
     assert!(!has(&rows, "hello"), "{rows:#?}");
-    for line in ["session started", "> second", "echo: second"] {
+    for line in ["session started", "▎ second", "echo: second"] {
         assert_eq!(count(&rows, line), 1, "{line}: {rows:#?}");
     }
 
     // A message sent now is answered here: the session is followed again.
     ui.say("third");
     let rows = ui.wait_for(&["echo: third", "idle"]).await;
-    assert_eq!(count(&rows, "> third"), 1, "{rows:#?}");
+    assert_eq!(count(&rows, "▎ third"), 1, "{rows:#?}");
 
     ui.quit().await;
     server.stop().await;
@@ -648,9 +663,20 @@ async fn a_turn_of_20_000_events_is_followed_to_its_end_and_the_oldest_lines_are
         .await
         .unwrap_or_else(|| panic!("the turn was not followed to its end: {:#?}", ui.rows()));
     // Following: the newest lines, in order, fill the transcript.
+    // The turn ends with its timing, a blank row under the last line.
     let shown = transcript(&rows);
-    assert_eq!(shown.last().unwrap(), &format!("   {last}"), "{rows:#?}");
-    assert_eq!(shown[0], format!("   line {}", TEXTS + 1 - shown.len()));
+    let (timing, body) = shown.split_last().unwrap();
+    assert!(timing.trim().ends_with('s'), "{rows:#?}");
+    assert_eq!(body.last().unwrap(), "", "{rows:#?}");
+    assert_eq!(body[body.len() - 2], format!(" ◆ {last}"), "{rows:#?}");
+    // The lines on screen are the newest, in order.
+    let numbers: Vec<usize> = body
+        .iter()
+        .filter_map(|row| row.trim().strip_prefix("◆ line ")?.parse().ok())
+        .collect();
+    assert!(numbers.len() >= 8, "{rows:#?}");
+    assert!(numbers.windows(2).all(|w| w[1] == w[0] + 1), "{rows:#?}");
+    assert_eq!(numbers.last(), Some(&TEXTS));
 
     // To the top of what is kept, on a taller screen so that a few pages
     // get there. The session's start, the message and the 20 000 lines are
@@ -658,20 +684,26 @@ async fn a_turn_of_20_000_events_is_followed_to_its_end_and_the_oldest_lines_are
     // and 1 000 more for every 1 000 after that: 11 000, the first 10 998
     // lines among them.
     ui.resize(COLUMNS, 1_000);
-    for _ in 0..12 {
+    // Two rows an item now: more pages to the top.
+    for _ in 0..30 {
         ui.key(KeyCode::PageUp);
     }
     let rows = ui
         .wait("the top of the transcript", |rows| {
-            rows.len() == 1_000 && rows[0].contains("older items dropped")
+            rows.len() == 1_000 && rows[4].contains("older items dropped")
         })
         .await;
+    // The session card is still above what was dropped.
+    assert!(
+        rows[0].starts_with(" ╭") && rows[1].contains("H7"),
+        "{rows:#?}"
+    );
     assert_eq!(
-        rows[..3],
+        rows[4..7],
         [
             " · 11000 older items dropped: a transcript keeps at most 10000",
-            "   line 10999",
-            "   line 11000",
+            "",
+            " ◆ line 10999",
         ]
     );
 
@@ -679,7 +711,7 @@ async fn a_turn_of_20_000_events_is_followed_to_its_end_and_the_oldest_lines_are
     ui.resize(COLUMNS, ROWS);
     ui.press(KeyCode::End, KeyModifiers::CONTROL);
     ui.say("hello");
-    let rows = ui.wait_for(&["> hello", "echo: hello", "idle"]).await;
+    let rows = ui.wait_for(&["▎ hello", "echo: hello", "idle"]).await;
     assert_eq!(rows.len(), usize::from(ROWS));
 
     ui.quit().await;
@@ -944,7 +976,7 @@ async fn input_during_the_closing_animation_is_dropped() {
         rows[rows.len() - 2].starts_with(" › ask anything"),
         "{rows:#?}"
     );
-    assert_eq!(count(&rows, ">"), 1, "something was sent: {rows:#?}");
+    assert_eq!(count(&rows, "▎"), 1, "something was sent: {rows:#?}");
 
     // Once the transcript is back, input counts again.
     ui.key(KeyCode::Char('z'));

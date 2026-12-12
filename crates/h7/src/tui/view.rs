@@ -5,6 +5,8 @@
 //! cursor of the input all come from the model (`app`, `transcript`), so what
 //! is drawn always agrees with what the model scrolls and pages by.
 
+use std::path::{Path, PathBuf};
+
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -21,12 +23,12 @@ use h7_protocol::methods::ROLE_LABEL;
 use h7_protocol::plugin::{CommandInfo, KeyBinding};
 
 use super::bottom::{self, RuleLabel};
+use super::glyphs::Glyphs;
 use super::keys;
 use super::rows;
 use super::theme::Theme;
 use super::transcript::{self, display_width, truncate, wrap_text};
 use crate::cmd::ls::state_name;
-use crate::screensaver;
 
 /// Below this many columns or rows only `TOO_SMALL` is drawn.
 pub const MIN_COLUMNS: u16 = 40;
@@ -35,8 +37,9 @@ pub const MIN_ROWS: u16 = 8;
 /// All a terminal smaller than `MIN_COLUMNS` x `MIN_ROWS` shows.
 pub const TOO_SMALL: &str = "terminal too small";
 
-/// Shown under the H7 mark while there is no session.
-pub const EMPTY_HINT: &str = "Type a message and press Enter to start a session";
+/// What the first-run card says typing does, before the directory.
+#[cfg_attr(not(test), allow(dead_code))] // the end-to-end tests wait for it
+pub const EMPTY_HINT: &str = "Type a message below to start a session in";
 
 /// The keys named at the right of the approval bar, and their short form
 /// for where the long one would leave the question under
@@ -174,53 +177,214 @@ fn draw_transcript(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
         return;
     }
     if app.active_session().is_none() {
-        draw_empty_state(buf, area, theme);
+        draw_first_run(buf, area, app, theme);
         return;
     }
+    let g = app.glyphs();
     let height = usize::from(area.height);
     // The lines down from the top of the view, which is all the view needs:
     // the whole transcript is wrapped only when it is scrolled to the top.
     let shown = app.scroll_offset().saturating_add(height);
-    let lines = transcript::wrap_tail(app.transcript(), transcript_width(area.width), shown);
-    // The model does not promise an offset within the transcript. Fewer
-    // lines than asked for are the whole transcript.
+    let width = transcript_width(area.width);
+    let mut lines = transcript::wrap_tail(app.transcript(), width, shown, g);
+    // Fewer lines than asked for are the whole transcript: the session card
+    // goes above it (and a blank row between them), and counts as rows.
+    if lines.len() < shown {
+        let facts = app.status_facts();
+        let cwd = tilde(app.cwd());
+        let mut top = session_card(
+            env!("CARGO_PKG_VERSION"),
+            &facts,
+            &cwd,
+            usize::from(width),
+            g,
+        );
+        if !lines.is_empty() {
+            top.push(rows::Row::blank(usize::MAX));
+        }
+        top.append(&mut lines);
+        lines = top;
+    }
+    // The model does not promise an offset within the transcript.
     let offset = app.scroll_offset().min(lines.len().saturating_sub(height));
     let end = lines.len() - offset;
     let start = end.saturating_sub(height);
-    for (y, row) in (area.y..area.bottom()).zip(&lines[start..end]) {
+    let visible = &lines[start..end];
+    // A short transcript sits at the bottom, one blank row above the rule.
+    let top = if visible.len() < height {
+        area.bottom() - cells(visible.len()) - 1
+    } else {
+        area.y
+    };
+    for (y, row) in (top..area.bottom()).zip(visible) {
         rows::draw_row(buf, area, y, row, theme);
     }
 }
 
-/// The H7 mark over `EMPTY_HINT`, centred; the hint alone where the mark does
-/// not fit.
-fn draw_empty_state(buf: &mut Buffer, area: Rect, theme: &Theme) {
-    let hint = wrap_text(EMPTY_HINT, usize::from(area.width));
-    let mark = screensaver::mark(theme.palette());
-    let mark_width = mark.first().map_or(0, Vec::len);
-    let with_mark = mark.len() + 1 + hint.len();
-    let show_mark = with_mark <= usize::from(area.height) && mark_width <= usize::from(area.width);
-    let height = if show_mark { with_mark } else { hint.len() };
-    let mut y = area.y + area.height.saturating_sub(cells(height)) / 2;
+/// The widest the session card grows, borders included.
+const CARD_WIDTH: usize = 64;
 
-    if show_mark {
-        let left = area.x + (area.width - cells(mark_width)) / 2;
-        for row in &mark {
-            for (x, &(glyph, rgb)) in (left..area.right()).zip(row) {
-                if glyph != b' ' {
-                    let mut utf8 = [0; 4];
-                    let glyph = char::from(glyph).encode_utf8(&mut utf8);
-                    put(buf, area, x, y, glyph, theme.mark(rgb));
-                }
-            }
-            y = y.saturating_add(1);
-        }
-        y = y.saturating_add(1);
+/// The session card (spec §4.12): one line inside a rounded border at the
+/// top of the transcript, `width` being the content width the rows are
+/// drawn at. Its rows belong to no item (`usize::MAX`).
+pub fn session_card(
+    version: &str,
+    facts: &StatusFacts,
+    cwd: &str,
+    width: usize,
+    g: &Glyphs,
+) -> Vec<rows::Row> {
+    use super::theme::Tone;
+    use rows::{Row, Seg};
+    // The box starts in the gutter column and takes two more than the rows.
+    let total = (width + 2).clamp(6, CARD_WIDTH);
+    let inner = total - 4;
+    let border = |left: &str, right: &str| {
+        let corner = format!("{left}{}", g.h);
+        let rest = format!("{}{right}", g.h.repeat(total - 3));
+        Row::new(
+            usize::MAX,
+            Some(Seg::new(corner, Tone::Dim)),
+            vec![Seg::new(rest, Tone::Dim)],
+        )
+    };
+
+    let backend = facts.backend.map(one_line).filter(|b| !b.is_empty());
+    let model = facts.model.map(one_line).filter(|m| !m.is_empty());
+    let agent = match (backend, model) {
+        (Some(backend), Some(model)) => format!("{backend} {} {model}", g.sep),
+        (Some(only), None) | (None, Some(only)) => only,
+        (None, None) => String::new(),
+    };
+    let mut segs = vec![
+        Seg::new("H7", Tone::Accent).bold(),
+        Seg::new("  ", Tone::Text),
+        Seg::new(version, Tone::Dim),
+    ];
+    let mut used = display_width(version) + 4;
+    if !agent.is_empty() && used + 3 < inner {
+        let agent = truncate(&agent, inner - used - 3);
+        used += 3 + display_width(&agent);
+        segs.push(Seg::new(format!("   {agent}"), Tone::Text));
     }
-    for line in &hint {
-        let indent = area.width.saturating_sub(cells(display_width(line))) / 2;
-        put(buf, area, area.x + indent, y, line, theme.dim);
-        y = y.saturating_add(1);
+    // The directory takes what is left, at least two cells away.
+    let room = inner.saturating_sub(used + 2);
+    let cwd = one_line(cwd);
+    if room >= 8 && !cwd.is_empty() {
+        let cwd = truncate(&cwd, room);
+        let gap = inner - used - display_width(&cwd);
+        segs.push(Seg::new(" ".repeat(gap), Tone::Text));
+        segs.push(Seg::new(cwd, Tone::Dim));
+    } else {
+        segs.push(Seg::new(" ".repeat(inner.saturating_sub(used)), Tone::Text));
+    }
+    segs.push(Seg::new(" ", Tone::Text));
+    segs.push(Seg::new(g.v, Tone::Dim));
+    vec![
+        border(g.tl, g.tr),
+        Row::new(usize::MAX, Some(Seg::new(g.v, Tone::Dim)), segs),
+        border(g.bl, g.br),
+    ]
+}
+
+/// What the first-run screen shows under "Three things to try": the key, the
+/// example, and a note.
+const STARTER_HINTS: [(&str, &str, &str); 3] = [
+    ("›", "explain how this repository is organised", "just ask"),
+    ("/", "commands", "/model, /permissions, /help"),
+    ("f1", "every key", "ctrl+s switches sessions"),
+];
+
+/// The first-run card (no session): the mark and version, what typing does
+/// and where, the agent and permissions a session will get, and three
+/// starter hints. Rows are plain text from column 3, left aligned; the view
+/// centres them.
+pub fn first_run_card(version: &str, facts: &StatusFacts, cwd: &str, g: &Glyphs) -> Vec<rows::Row> {
+    use super::modes;
+    use super::theme::Tone;
+    use rows::{Row, Seg};
+    let row = |segs: Vec<Seg>| Row::new(usize::MAX, None, segs);
+    let blank = || Row::blank(usize::MAX);
+    let agent = match (facts.backend, facts.model) {
+        (Some(backend), Some(model)) => {
+            format!("{} {} {}", one_line(backend), g.sep, one_line(model))
+        }
+        (Some(only), None) | (None, Some(only)) => one_line(only),
+        (None, None) => "your default agent".to_owned(),
+    };
+    let mode = modes::label(facts.mode.unwrap_or("default")).to_owned();
+    let text_width = STARTER_HINTS
+        .iter()
+        .map(|(_, text, _)| display_width(text))
+        .max()
+        .unwrap_or(0);
+    let mut out = vec![
+        row(vec![
+            Seg::new("H7", Tone::Accent).bold(),
+            Seg::new("  ", Tone::Text),
+            Seg::new(version, Tone::Dim),
+        ]),
+        blank(),
+        row(vec![Seg::new(
+            "Type a message below to start a session in",
+            Tone::Text,
+        )]),
+        row(vec![Seg::new(one_line(cwd), Tone::Text).bold()]),
+        row(vec![
+            Seg::new(agent, Tone::Muted),
+            Seg::new(format!("  {}  ", g.sep), Tone::Dim),
+            Seg::new("permissions: ", Tone::Dim),
+            Seg::new(mode, Tone::Muted),
+        ]),
+        blank(),
+        row(vec![Seg::new("Three things to try", Tone::Text).bold()]),
+        blank(),
+    ];
+    for (key, text, note) in STARTER_HINTS {
+        let key = if key == "›" { g.prompt } else { key };
+        out.push(row(vec![
+            Seg::new(format!("{key:<3}"), Tone::Accent),
+            Seg::new(format!("{text:<text_width$}     "), Tone::Text),
+            Seg::new(note, Tone::Dim),
+        ]));
+    }
+    out
+}
+
+/// The first-run card, centred in the transcript area.
+fn draw_first_run(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
+    let facts = app.status_facts();
+    let cwd = tilde(app.cwd());
+    let card = first_run_card(env!("CARGO_PKG_VERSION"), &facts, &cwd, app.glyphs());
+    let widest = card.iter().map(rows::Row::width).max().unwrap_or(0);
+    // Rows are drawn from column 3 of a rectangle with 4 columns to spare.
+    let wide = cells(widest.saturating_add(4)).min(area.width);
+    let left = area.x + (area.width - wide) / 2;
+    let high = cells(card.len()).min(area.height);
+    let top = area.y + (area.height - high) / 2;
+    for (y, row) in (top..).zip(card.iter().take(usize::from(high))) {
+        rows::draw_row(
+            buf,
+            Rect::new(left, area.y, wide, area.height),
+            y,
+            row,
+            theme,
+        );
+    }
+}
+
+/// `path` with the home directory written as `~`.
+fn tilde(path: &Path) -> String {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    match home
+        .as_deref()
+        .and_then(|home| path.strip_prefix(home).ok())
+    {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.to_string_lossy().replace('\\', "/")),
+        None => path.to_string_lossy().into_owned(),
     }
 }
 
@@ -629,6 +793,7 @@ fn keep_end(text: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::tui::glyphs::ASCII;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
@@ -1037,12 +1202,21 @@ mod tests {
             ],
         );
         let screen = resized(&mut app, 80, 24);
+        let at = screen.row_with("⏵ Read (read)");
         assert_eq!(
-            screen.rows[..3],
+            [
+                &screen.rows[at],
+                &screen.rows[at + 1],
+                &screen.rows[at + 2],
+                &screen.rows[at + 3],
+                &screen.rows[at + 4],
+            ],
             [
                 " ⏵ Read (read)  src/main.rs",
+                "",
                 " ⏵ Frobnicate  x",
-                " · warning: plugin slow",
+                "",
+                " ! plugin slow",
             ]
         );
     }
@@ -1078,15 +1252,21 @@ mod tests {
             ],
         );
         let screen = resized(&mut app, 80, 24);
+        let at = screen.row_with("▎ hello");
         assert_eq!(
-            screen.rows[..6],
+            screen.rows[at..at + 11],
             [
-                " > hello",
-                "   hi there",
+                " ▎ hello",
+                "",
+                " ◆ hi there",
+                "",
                 " ⏵ shell  ls -la",
+                "",
                 " ⏵ read  missing.txt",
                 " ✗ no such file",
+                "",
                 " ✗ backend fell over",
+                "",
             ]
         );
     }
@@ -1100,7 +1280,10 @@ mod tests {
             let screen = resized(&mut app, columns, 24);
             let lines = transcript::wrap(app.transcript(), transcript_width(columns));
             assert!(lines.len() >= 4 && lines.len() < 22);
-            for (row, line) in screen.rows.iter().zip(&lines) {
+            // The card is above the first item; the rows from there on are the
+            // wrapped items.
+            let first = screen.row_with("▎ the quick");
+            for (row, line) in screen.rows[first..].iter().zip(&lines) {
                 let text = line.text();
                 let drawn = if text.is_empty() {
                     text
@@ -1110,7 +1293,6 @@ mod tests {
                 assert_eq!(*row, drawn);
                 assert!(display_width(row) <= usize::from(columns));
             }
-            assert_eq!(screen.rows[lines.len()], "");
         }
     }
 
@@ -1128,7 +1310,8 @@ mod tests {
 
         events(&mut app, vec![assistant("the newest line")]);
         let screen = render(&app, 80, 24);
-        assert_eq!(screen.rows[height - 1], "   the newest line");
+        assert_eq!(screen.rows[height - 1], " ◆ the newest line");
+        assert_eq!(screen.rows[height - 2], "");
     }
 
     #[test]
@@ -1148,10 +1331,13 @@ mod tests {
         );
 
         app.update(key(KeyCode::PageUp));
-        assert_eq!(app.scroll_offset(), 29);
+        // The 50 lines and the 4 rows of the card above them.
+        assert_eq!(app.scroll_offset(), 33);
         let screen = render(&app, 80, 24);
-        assert_eq!(screen.rows[0], "   line 1");
-        assert_eq!(screen.rows[20], "   line 21");
+        assert!(screen.rows[0].starts_with(" ╭"), "the card");
+        assert_eq!(screen.rows[3], "");
+        assert_eq!(screen.rows[4], " ◆ line 1");
+        assert_eq!(screen.rows[20], "   line 17");
     }
 
     #[test]
@@ -1161,17 +1347,19 @@ mod tests {
         app.update(Action::Resize(80, 24));
         app.update(key(KeyCode::PageUp));
         app.update(key(KeyCode::PageUp));
-        assert_eq!(app.scroll_offset(), 29);
+        assert_eq!(app.scroll_offset(), 33);
         // A taller screen than the model was told of: 37 transcript rows, so
-        // the furthest the 50 lines scroll is 13.
+        // the furthest the card and 50 lines scroll is 17.
         let screen = render(&app, 80, 40);
-        assert_eq!(screen.rows[0], "   line 1");
-        assert_eq!(screen.rows[36], "   line 37");
-        // And one that holds the whole transcript.
+        assert!(screen.rows[0].starts_with(" ╭"), "the card");
+        assert_eq!(screen.rows[4], " ◆ line 1");
+        assert_eq!(screen.rows[36], "   line 33");
+        // And one that holds the whole transcript, a blank row above the rule.
         let screen = render(&app, 80, 60);
-        assert_eq!(screen.rows[0], "   line 1");
-        assert_eq!(screen.rows[49], "   line 50");
-        assert_eq!(screen.rows[50], "");
+        assert!(screen.rows[2].starts_with(" ╭"), "the card");
+        assert_eq!(screen.rows[6], " ◆ line 1");
+        assert_eq!(screen.rows[55], "   line 50");
+        assert_eq!(screen.rows[56], "");
     }
 
     // ----- input -----
@@ -1451,7 +1639,7 @@ mod tests {
         assert_eq!(screen.rows[18], inside("}"));
         assert!(screen.rows[19].starts_with("└ v closes ─"));
         assert!(screen.rows[20].starts_with("Allow shell: echo hi ?"));
-        assert_eq!(screen.rows[13], "   line 45");
+        assert_eq!(screen.rows[13], "   line 46");
 
         app.update(key(KeyCode::Char('v')));
         let screen = render(&app, 80, 24);
@@ -1750,63 +1938,113 @@ mod tests {
         assert_eq!(resized(&mut fixtures[0], 7, 1).rows, ["termina"]);
     }
 
-    // ----- empty state -----
+    // ----- session card and first-run screen -----
 
     #[test]
-    fn with_no_session_the_transcript_shows_the_mark_and_a_hint() {
-        let mut app = app();
-        let screen = resized(&mut app, 80, 24);
-        let hint = screen.row_with(EMPTY_HINT);
-        // Centred, under a blank row under the mark.
-        let indent = screen.rows[hint].len() - screen.rows[hint].trim_start().len();
-        assert_eq!(indent, (80 - EMPTY_HINT.len()) / 2);
-        assert_eq!(screen.rows[hint - 1], "");
-        let mark: Vec<&String> = screen.rows[..hint - 1]
-            .iter()
-            .filter(|row| !row.is_empty())
-            .collect();
-        assert!((3..=screensaver::MARK_ROWS).contains(&mark.len()));
-        let expected = screensaver::mark(Theme::for_hour(12.0, true).palette());
-        for (row, cells) in mark.iter().zip(&expected) {
-            let glyphs: String = cells.iter().map(|&(glyph, _)| char::from(glyph)).collect();
-            assert_eq!(row.trim(), glyphs.trim());
-        }
-        assert_eq!(screen.rows[22], " › type a message to start a session here");
-        assert!(screen.rows[hint + 1..21].iter().all(String::is_empty));
-    }
-
-    #[test]
-    fn the_mark_is_coloured_unless_colour_is_off() {
-        let app = app();
-        let colours = |theme: &Theme| {
-            let screen = render_with(&app, 80, 24, theme);
-            let mut fgs = std::collections::HashSet::new();
-            for y in 0..12 {
-                for x in 0..80 {
-                    fgs.insert(screen.buffer[(x, y)].fg);
-                }
-            }
-            fgs.len()
-        };
-        assert!(colours(&Theme::for_hour(12.0, false)) > 2);
-        assert_eq!(colours(&Theme::for_hour(12.0, true)), 1);
-    }
-
-    #[test]
-    fn where_the_mark_does_not_fit_the_hint_stands_alone() {
-        let mut app = app();
-        let screen = resized(&mut app, 40, 8);
-        // Five transcript rows; the hint wraps to two, centred.
+    fn a_short_transcript_starts_with_the_card_and_sits_against_the_rule() {
+        let mut app = attached();
+        let s = resized(&mut app, 100, 30);
+        let top = s.row_with("H7  ");
+        assert!(s.rows[top - 1].starts_with(" ╭") && s.rows[top + 1].starts_with(" ╰"));
+        assert!(s.rows[top].contains("claude"), "{}", s.rows[top]);
+        assert!(s.rows[top].contains("/work/project"), "{}", s.rows[top]);
         assert_eq!(
-            screen.rows[..5],
-            [
-                "",
-                "Type a message and press Enter to start",
-                &format!("{:>24}", "a session"),
-                "",
-                "",
-            ]
+            top + 1,
+            25,
+            "the card's last row is right above the blank row over the rule"
         );
+    }
+
+    #[test]
+    fn the_card_is_one_box_of_equal_rows_and_at_most_64_columns() {
+        let mut app = attached();
+        app.update(Action::Event {
+            session_id: "s1".into(),
+            seq: 1,
+            event: AgentEvent::SessionStarted {
+                backend: "claude".into(),
+                model: Some("opus".into()),
+                backend_session_id: None,
+            },
+        });
+        let s = resized(&mut app, 100, 30);
+        let top = s.row_with("H7  ");
+        assert!(s.rows[top].contains("claude · opus"), "{}", s.rows[top]);
+        let widths: Vec<usize> = s.rows[top - 1..=top + 1]
+            .iter()
+            .map(|r| display_width(r))
+            .collect();
+        assert_eq!(widths, [65, 65, 65], "64 and the inset");
+        assert!(s.rows[top].ends_with(" │") && s.rows[top - 1].ends_with('╮'));
+        // At 80 columns it is as wide as the transcript allows.
+        let s = resized(&mut app, 80, 24);
+        let top = s.row_with("H7  ");
+        assert_eq!(display_width(&s.rows[top]), 65);
+    }
+
+    #[test]
+    fn the_card_scrolls_away_with_the_transcript() {
+        let mut app = attached();
+        events(
+            &mut app,
+            (0..30).map(|n| assistant(&format!("line {n}"))).collect(),
+        );
+        let s = resized(&mut app, 100, 30);
+        assert!(!s.has("H7  "));
+        app.update(Action::Key(KeyEvent::new(
+            KeyCode::End,
+            KeyModifiers::CONTROL,
+        )));
+        app.update(Action::Key(KeyEvent::new(
+            KeyCode::PageUp,
+            KeyModifiers::NONE,
+        )));
+        for _ in 0..10 {
+            app.update(Action::Key(KeyEvent::new(
+                KeyCode::PageUp,
+                KeyModifiers::NONE,
+            )));
+        }
+        let s = render(&app, 100, 30);
+        assert!(s.has("H7  "), "{}", s.text());
+    }
+
+    #[test]
+    fn with_no_session_the_card_is_centred_with_three_starter_hints() {
+        let mut a = app();
+        let s = resized(&mut a, 80, 24);
+        assert!(s.has("Type a message below to start a session in"));
+        assert!(s.has("Three things to try"));
+        for hint in [
+            "explain how this repository is organised",
+            "/model, /permissions, /help",
+            "every key",
+        ] {
+            assert!(s.has(hint), "{hint}");
+        }
+        // Centred: the same room on both sides of the widest row.
+        let widest = s.rows.iter().map(|r| display_width(r)).max().unwrap();
+        let hint = &s.rows[s.row_with("explain how")];
+        let left = hint.len() - hint.trim_start().len();
+        assert!(left > 0 && widest <= 80, "{left} {widest}");
+        // Vertically too: blank rows above and below the card.
+        assert!(s.rows[0].is_empty() && s.rows[1].is_empty());
+    }
+
+    #[test]
+    fn first_run_says_the_agent_and_permissions_and_ascii_keys() {
+        let a = app();
+        let rows = first_run_card("0.5.0", &a.status_facts(), "~/p", &ASCII);
+        let text: Vec<String> = rows.iter().map(rows::Row::text).collect();
+        assert!(
+            text.iter().any(|t| t.contains("permissions: ask first")),
+            "{text:?}"
+        );
+        assert!(
+            text.iter()
+                .any(|t| t.contains("> ") && t.contains("just ask"))
+        );
+        assert!(text.iter().all(|t| t.is_ascii()), "{text:?}");
     }
 
     #[test]
@@ -1814,7 +2052,6 @@ mod tests {
         let mut app = attached();
         let screen = resized(&mut app, 80, 24);
         assert!(!screen.has("Type a message"));
-        assert!(screen.rows[..21].iter().all(String::is_empty));
     }
 
     // ----- any size -----

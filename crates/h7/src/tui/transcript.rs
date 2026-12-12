@@ -2,10 +2,13 @@
 
 use h7_protocol::event::{AgentEvent, NoticeLevel, ToolKind};
 use h7_protocol::ui::{Span, StyleToken};
+use std::time::{Duration, Instant};
+
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use super::glyphs::{Glyphs, UNICODE};
 use super::rows::{Row, Seg};
 use super::theme::Tone;
 
@@ -31,8 +34,8 @@ pub enum ApprovalOutcome {
 /// One entry of a session's transcript.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
-    /// A message the user sent.
-    User(String),
+    /// A message the user sent; `turn` is the server's number for the turn it starts.
+    User { text: String, turn: Option<u64> },
     /// Assistant text; `partial` while streamed chunks are still arriving.
     Assistant { text: String, partial: bool },
     /// A tool call with a one-line summary of its input.
@@ -56,7 +59,7 @@ pub enum Item {
     /// The session's backend exited, with its exit code if known.
     Exited(Option<i32>),
     /// Something worth a line that is not part of the conversation.
-    Notice(String),
+    Notice(NoticeLevel, String),
     /// Context a plugin attached to a message: `⊕ context from <from>: <first line>`.
     Context(String),
     /// A message relayed between sessions: `⇄ <from> → <to> (hop <n>): <first line>`.
@@ -66,6 +69,14 @@ pub enum Item {
         plugin: String,
         name: String,
         lines: Vec<Span>,
+    },
+    /// After a turn completes: what the client knows of it.
+    TurnEnd {
+        took: Option<Duration>,
+        tools: usize,
+        tokens: Option<(u64, u64)>,
+        cost: Option<f64>,
+        failed: bool,
     },
 }
 
@@ -99,6 +110,12 @@ pub struct Transcript {
     /// changed since it was last counted. Parallel to `items`.
     line_counts: Vec<Option<usize>>,
     counted_width: u16,
+    /// Of the turn in progress: tools called, tokens and cost reported, and
+    /// when this client saw it begin live (None while replaying).
+    turn_tools: usize,
+    turn_tokens: Option<(u64, u64)>,
+    turn_cost: Option<f64>,
+    started: Option<Instant>,
 }
 
 impl Transcript {
@@ -137,7 +154,7 @@ impl Transcript {
         self.items.drain(first..end);
         self.line_counts.drain(first..end);
         self.dropped += end - first;
-        let notice = Item::Notice(dropped_notice(self.dropped));
+        let notice = Item::Notice(NoticeLevel::Info, dropped_notice(self.dropped));
         if first == 0 {
             self.items.insert(0, notice);
             self.line_counts.insert(0, None);
@@ -164,7 +181,7 @@ impl Transcript {
                 Some(lines) => lines,
                 None => {
                     scratch.clear();
-                    wrap_item(index, item, wrap_width, &mut scratch);
+                    wrap_item(index, item, wrap_width, &mut scratch, &UNICODE);
                     *count = Some(scratch.len());
                     scratch.len()
                 }
@@ -185,6 +202,16 @@ impl Transcript {
     /// greater than the last seq applied (a replayed or duplicated event).
     /// Text from the event is sanitised (see `sanitize`).
     pub fn apply(&mut self, seq: u64, event: &AgentEvent) -> bool {
+        self.apply_at(seq, event, None)
+    }
+
+    /// `apply` for an event that arrives now rather than from a replay: a
+    /// turn begun by it is timed, so its turn end can say how long it took.
+    pub fn apply_live(&mut self, seq: u64, event: &AgentEvent, now: Instant) -> bool {
+        self.apply_at(seq, event, Some(now))
+    }
+
+    fn apply_at(&mut self, seq: u64, event: &AgentEvent, now: Option<Instant>) -> bool {
         if seq <= self.last_seq {
             return false;
         }
@@ -195,11 +222,18 @@ impl Transcript {
                     Some(model) => format!("session started: {backend} · {model}"),
                     None => format!("session started: {backend}"),
                 };
-                self.push(Item::Notice(sanitize(&text)));
+                self.push(Item::Notice(NoticeLevel::Info, sanitize(&text)));
             }
-            AgentEvent::UserMessage { text, .. } => {
+            AgentEvent::UserMessage { text, turn } => {
                 self.close_partial();
-                self.push(Item::User(sanitize(text)));
+                self.turn_tools = 0;
+                self.turn_tokens = None;
+                self.turn_cost = None;
+                self.started = now;
+                self.push(Item::User {
+                    text: sanitize(text),
+                    turn: *turn,
+                });
             }
             AgentEvent::AssistantText { text, partial } => self.assistant_text(text, *partial),
             AgentEvent::ToolCall {
@@ -209,6 +243,7 @@ impl Transcript {
                 input,
             } => {
                 self.close_partial();
+                self.turn_tools += 1;
                 self.push(Item::Tool {
                     id: id.clone(),
                     name: sanitize(name),
@@ -272,6 +307,25 @@ impl Transcript {
                 if let (true, Some(result)) = (is_error, result) {
                     self.push(Item::Error(sanitize(result)));
                 }
+                let took = self
+                    .started
+                    .take()
+                    .zip(now)
+                    .map(|(start, now)| now.saturating_duration_since(start));
+                let (tools, tokens, cost) = (
+                    std::mem::take(&mut self.turn_tools),
+                    self.turn_tokens.take(),
+                    self.turn_cost.take(),
+                );
+                if took.is_some() || tools > 0 || tokens.is_some() || cost.is_some() {
+                    self.push(Item::TurnEnd {
+                        took,
+                        tools,
+                        tokens,
+                        cost,
+                        failed: *is_error,
+                    });
+                }
             }
             AgentEvent::BackendError { message } => {
                 self.close_partial();
@@ -284,9 +338,8 @@ impl Transcript {
             AgentEvent::Notice { level, text } => {
                 self.close_partial();
                 self.push(match level {
-                    NoticeLevel::Info => Item::Notice(sanitize(text)),
-                    NoticeLevel::Warn => Item::Notice(sanitize(&format!("warning: {text}"))),
                     NoticeLevel::Error => Item::Error(sanitize(text)),
+                    level => Item::Notice(*level, sanitize(text)),
                 });
             }
             AgentEvent::Context { text, from } => {
@@ -320,7 +373,21 @@ impl Transcript {
                     lines,
                 });
             }
-            AgentEvent::Usage { .. } | AgentEvent::Raw { .. } | AgentEvent::Unknown => {}
+            AgentEvent::Usage {
+                input_tokens,
+                output_tokens,
+                cost_usd,
+            } => {
+                let (input, output) = self.turn_tokens.unwrap_or_default();
+                self.turn_tokens = Some((
+                    input.saturating_add(*input_tokens),
+                    output.saturating_add(*output_tokens),
+                ));
+                if let Some(cost) = cost_usd {
+                    *self.turn_cost.get_or_insert(0.0) += cost;
+                }
+            }
+            AgentEvent::Raw { .. } | AgentEvent::Unknown => {}
         }
         true
     }
@@ -442,7 +509,7 @@ pub fn wrap(items: &[Item], width: u16) -> Vec<Row> {
     let width = usize::from(width.max(1));
     let mut rows = Vec::new();
     for (index, item) in items.iter().enumerate() {
-        wrap_item(index, item, width, &mut rows);
+        wrap_item(index, item, width, &mut rows, &UNICODE);
     }
     rows
 }
@@ -451,7 +518,7 @@ pub fn wrap(items: &[Item], width: u16) -> Vec<Row> {
 /// the last `at_least` rows or more, all of them if there are fewer. Only
 /// the items those rows come from are wrapped, so drawing the bottom of a
 /// long transcript does not cost its length.
-pub fn wrap_tail(items: &[Item], width: u16, at_least: usize) -> Vec<Row> {
+pub fn wrap_tail(items: &[Item], width: u16, at_least: usize, g: &Glyphs) -> Vec<Row> {
     let width = usize::from(width.max(1));
     // The rows of each item wrapped, newest item first.
     let mut wrapped = Vec::new();
@@ -461,11 +528,103 @@ pub fn wrap_tail(items: &[Item], width: u16, at_least: usize) -> Vec<Row> {
             break;
         }
         let mut rows = Vec::new();
-        wrap_item(index, item, width, &mut rows);
+        wrap_item(index, item, width, &mut rows, g);
         count += rows.len();
         wrapped.push(rows);
     }
     wrapped.into_iter().rev().flatten().collect()
+}
+
+/// Rows of the session card above the first item (spec §4.12).
+pub const CARD_ROWS: usize = 3;
+
+impl Transcript {
+    /// Rows the scroll offset counts: the card above the items, and the items.
+    pub fn scroll_rows(&mut self, width: u16) -> usize {
+        self.line_count(width) + self.card_rows(width)
+    }
+}
+
+impl Transcript {
+    /// Rows the session card takes at the top, counted in the scroll range:
+    /// the card and, once there are items, the blank row under it.
+    pub fn card_rows(&self, _width: u16) -> usize {
+        CARD_ROWS + usize::from(self.items.iter().any(has_rows))
+    }
+}
+
+/// Whether an item draws any row. A turn end with nothing to say (a replay
+/// without tools or cost) draws none, and no blank row goes with it.
+fn has_rows(item: &Item) -> bool {
+    match item {
+        Item::TurnEnd {
+            took, tools, cost, ..
+        } => took.is_some() || *tools > 0 || cost.is_some(),
+        _ => true,
+    }
+}
+
+/// How long a turn took, as `4.2s`, `13s`, `2m 13s` or `1h 02m`.
+fn duration_text(took: Duration) -> String {
+    let secs = took.as_secs();
+    if took < Duration::from_secs(1) {
+        "<1s".to_owned()
+    } else if secs < 10 {
+        format!("{:.1}s", took.as_secs_f64())
+    } else if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {:02}m", secs / 3600, secs % 3600 / 60)
+    }
+}
+
+/// A token count in few cells: `412`, `3.1k`, `1.2M`.
+fn tokens_text(count: u64) -> String {
+    match count {
+        0..1_000 => count.to_string(),
+        1_000..1_000_000 => format!("{}.{}k", count / 1_000, count % 1_000 / 100),
+        _ => format!("{}.{}M", count / 1_000_000, count % 1_000_000 / 100_000),
+    }
+}
+
+/// The turn-end line: the parts the client knows, joined by ` · `. Tokens
+/// show only when `expanded`.
+fn turn_end_text(item: &Item, expanded: bool, g: &Glyphs) -> String {
+    let Item::TurnEnd {
+        took,
+        tools,
+        tokens,
+        cost,
+        ..
+    } = item
+    else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    if let Some(took) = took {
+        parts.push(duration_text(*took));
+    }
+    if *tools > 0 {
+        parts.push(format!(
+            "{tools} tool{}",
+            if *tools == 1 { "" } else { "s" }
+        ));
+    }
+    if let Some(cost) = cost {
+        parts.push(format!("${cost:.2}"));
+    }
+    if let (true, Some((input, output))) = (expanded, tokens) {
+        parts.push(format!(
+            "{}{} {}{}",
+            g.up,
+            tokens_text(*input),
+            g.down,
+            tokens_text(*output)
+        ));
+    }
+    parts.join(&format!(" {} ", g.sep))
 }
 
 /// The tone a plugin's style token is drawn in, and whether it is bold.
@@ -483,39 +642,47 @@ fn token_tone(token: StyleToken) -> (Tone, bool) {
 }
 
 /// Appends the rows of item `index` wrapped to `width` (at least 1) content
-/// cells. A user message that is not the first item gets a blank row above
-/// it.
-fn wrap_item(index: usize, item: &Item, width: usize, rows: &mut Vec<Row>) {
+/// cells, behind exactly one blank row unless it is the first item (an item
+/// that draws nothing adds nothing).
+fn wrap_item(index: usize, item: &Item, width: usize, rows: &mut Vec<Row>, g: &Glyphs) {
     #[cfg(test)]
     WRAP_CALLS.with(|calls| calls.set(calls.get() + 1));
-    // Text wrapped to the width, the first row behind `gutter`.
-    let gutterd = |rows: &mut Vec<Row>, gutter: Seg, text: &str, tone: Tone, bold: bool| {
+    if !has_rows(item) {
+        return;
+    }
+    if index != 0 {
+        rows.push(Row::blank(index));
+    }
+    // Text wrapped to the width, the first row behind `gutter`, the rest
+    // behind a blank gutter; `first_bold` makes the first row bold.
+    let gutterd = |rows: &mut Vec<Row>, gutter: Seg, text: &str, tone: Tone, first_bold: bool| {
         for (i, line) in wrap_text(text, width).into_iter().enumerate() {
             let mut seg = Seg::new(line, tone);
-            if bold {
+            if first_bold && i == 0 {
                 seg = seg.bold();
             }
-            let g = (i == 0).then(|| gutter.clone());
-            rows.push(Row::new(index, g, vec![seg]));
+            let gutter = (i == 0).then(|| gutter.clone());
+            rows.push(Row::new(index, gutter, vec![seg]));
         }
     };
     match item {
-        Item::User(text) => {
-            if index != 0 {
-                rows.push(Row::blank(index));
+        Item::User { text, .. } => {
+            // The bar is on every row, so a long message reads as one turn.
+            let bar = Seg::new(g.bar, Tone::Accent);
+            for line in wrap_text(text, width) {
+                rows.push(Row::new(
+                    index,
+                    Some(bar.clone()),
+                    vec![Seg::new(line, Tone::Text)],
+                ));
             }
-            gutterd(
-                rows,
-                Seg::new(">", Tone::Accent).bold(),
-                text,
-                Tone::Accent,
-                true,
-            );
         }
         Item::Assistant { text, .. } => {
-            for (code, line) in wrap_marked(text, width) {
+            let diamond = Seg::new(g.assistant, Tone::Accent);
+            for (i, (code, line)) in wrap_marked(text, width).into_iter().enumerate() {
                 let tone = if code { Tone::Code } else { Tone::Text };
-                rows.push(Row::new(index, None, vec![Seg::new(line, tone)]));
+                let gutter = (i == 0).then(|| diamond.clone());
+                rows.push(Row::new(index, gutter, vec![Seg::new(line, tone)]));
             }
         }
         Item::Tool {
@@ -546,7 +713,7 @@ fn wrap_item(index: usize, item: &Item, width: usize, rows: &mut Vec<Row>) {
             if let ToolStatus::Failed(error) = status {
                 rows.push(Row::new(
                     index,
-                    Some(Seg::new("✗", Tone::Err)),
+                    Some(Seg::new(g.failed, Tone::Err)),
                     vec![Seg::new(truncate(error, width), Tone::Err)],
                 ));
             }
@@ -558,38 +725,65 @@ fn wrap_item(index: usize, item: &Item, width: usize, rows: &mut Vec<Row>) {
             ..
         } => {
             let (gutter, tone, bold, text) = match outcome {
-                ApprovalOutcome::Pending => {
-                    ("?", Tone::Warn, true, format!("Allow {tool}: {summary}"))
-                }
-                ApprovalOutcome::Approved => {
-                    ("✓", Tone::Ok, false, format!("Allowed {tool}: {summary}"))
-                }
-                ApprovalOutcome::Denied => {
-                    ("✗", Tone::Err, false, format!("Denied {tool}: {summary}"))
-                }
+                ApprovalOutcome::Pending => (
+                    g.pending,
+                    Tone::Warn,
+                    true,
+                    format!("Allow {tool}: {summary}"),
+                ),
+                ApprovalOutcome::Approved => (
+                    g.done,
+                    Tone::Ok,
+                    false,
+                    format!("Allowed {tool}: {summary}"),
+                ),
+                ApprovalOutcome::Denied => (
+                    g.failed,
+                    Tone::Err,
+                    false,
+                    format!("Denied {tool}: {summary}"),
+                ),
             };
-            let mut g = Seg::new(gutter, tone);
+            let mut gutter = Seg::new(gutter, tone);
             let mut seg = Seg::new(truncate(&text, width), tone);
             if bold {
-                g = g.bold();
+                gutter = gutter.bold();
                 seg = seg.bold();
             }
-            rows.push(Row::new(index, Some(g), vec![seg]));
+            rows.push(Row::new(index, Some(gutter), vec![seg]));
         }
         Item::Error(message) => {
-            gutterd(rows, Seg::new("✗", Tone::Err), message, Tone::Err, false);
+            gutterd(
+                rows,
+                Seg::new(g.failed, Tone::Err),
+                message,
+                Tone::Err,
+                true,
+            );
         }
         Item::Exited(code) => {
             let text = match code {
                 Some(code) => format!("session exited (code {code})"),
                 None => "session exited".to_owned(),
             };
-            for line in wrap_text(&text, width) {
-                rows.push(Row::new(index, None, vec![Seg::new(line, Tone::Dim)]));
-            }
+            // `── session exited (code 1) ───────` across the width.
+            let lead = g.h.repeat(2);
+            let label = truncate(&text, width.saturating_sub(5).max(1));
+            let used = 2 + 1 + display_width(&label) + 1;
+            let fill = g.h.repeat(width.saturating_sub(used));
+            rows.push(Row::new(
+                index,
+                None,
+                vec![Seg::new(format!("{lead} {label} {fill}"), Tone::Dim)],
+            ));
         }
-        Item::Notice(text) => {
-            gutterd(rows, Seg::new("·", Tone::Dim), text, Tone::Dim, false);
+        Item::Notice(level, text) => {
+            let (glyph, tone) = match level {
+                NoticeLevel::Info => (g.info, Tone::Dim),
+                NoticeLevel::Warn => (g.warn, Tone::Warn),
+                NoticeLevel::Error => (g.failed, Tone::Err),
+            };
+            gutterd(rows, Seg::new(glyph, tone), text, tone, false);
         }
         // One dim row each; the rest of the text is in the session's log.
         Item::Context(text) | Item::Relay(text) => {
@@ -625,6 +819,11 @@ fn wrap_item(index: usize, item: &Item, width: usize, rows: &mut Vec<Row>) {
                     ));
                 }
             }
+        }
+        Item::TurnEnd { failed, .. } => {
+            let tone = if *failed { Tone::Err } else { Tone::Dim };
+            let text = truncate(&turn_end_text(item, false, g), width);
+            rows.push(Row::new(index, None, vec![Seg::new(text, tone)]));
         }
     }
 }
@@ -883,7 +1082,10 @@ mod tests {
     #[test]
     fn items_wrap_with_their_prefixes_and_kinds() {
         let items = [
-            Item::User("hello there friend".into()),
+            Item::User {
+                text: "hello there friend".into(),
+                turn: None,
+            },
             assistant("one two three", false),
             Item::Tool {
                 id: "t".into(),
@@ -892,19 +1094,24 @@ mod tests {
                 summary: "ls -la /a/very/long/path/that/does/not/fit".into(),
                 status: ToolStatus::Failed("permission denied for everything".into()),
             },
-            Item::User("again".into()),
+            Item::User {
+                text: "again".into(),
+                turn: None,
+            },
         ];
         let lines = wrap(&items, 14);
         assert_eq!(
             texts(&lines),
             [
-                "> hello there",
-                "  friend",
-                "  one two three",
+                "▎ hello there",
+                "▎ friend",
+                "",
+                "◆ one two three",
+                "",
                 "⏵ Bash  ls -la…",
                 "✗ permission de…",
                 "",
-                "> again",
+                "▎ again",
             ]
         );
         for line in &lines {
@@ -950,11 +1157,19 @@ mod tests {
             Item::Error("boom".into()),
             Item::Exited(Some(2)),
             Item::Exited(None),
-            Item::Notice("note".into()),
+            Item::Notice(NoticeLevel::Info, "note".into()),
             assistant("```\ncode\n```", false),
         ];
+        // One blank row between items; the rows without them:
+        let rows = texts(&wrap(&items, 40));
+        let lines: Vec<&str> = rows
+            .iter()
+            .map(String::as_str)
+            .filter(|t| !t.is_empty())
+            .collect();
+        let rule = |text: &str| format!("  ── {text} {}", "─".repeat(40 - 4 - text.len()));
         assert_eq!(
-            texts(&wrap(&items, 40)),
+            lines,
             [
                 "⏵ Read  src/main.rs",
                 "⏵ Read  b",
@@ -962,10 +1177,10 @@ mod tests {
                 "✓ Allowed shell: rm",
                 "✗ Denied shell: rm",
                 "✗ boom",
-                "  session exited (code 2)",
-                "  session exited",
+                &rule("session exited (code 2)"),
+                &rule("session exited"),
                 "· note",
-                "  ```",
+                "◆ ```",
                 "  code",
                 "  ```",
             ]
@@ -975,7 +1190,10 @@ mod tests {
     #[test]
     fn items_wrap_at_width_one_and_zero() {
         let items = [
-            Item::User("ab".into()),
+            Item::User {
+                text: "ab".into(),
+                turn: None,
+            },
             Item::Tool {
                 id: "t".into(),
                 name: "Bash".into(),
@@ -986,7 +1204,7 @@ mod tests {
         ];
         for width in [0, 1] {
             let lines = wrap(&items, width);
-            assert_eq!(texts(&lines), ["> a", "  b", "⏵ …"]);
+            assert_eq!(texts(&lines), ["▎ a", "▎ b", "", "⏵ …"]);
         }
     }
 
@@ -1104,7 +1322,13 @@ mod tests {
             text: "hi".into(),
             turn: Some(1),
         }]);
-        assert_eq!(t.items(), [Item::User("hi".into())]);
+        assert_eq!(
+            t.items(),
+            [Item::User {
+                text: "hi".into(),
+                turn: Some(1)
+            }]
+        );
         assert_eq!(t.last_seq(), 1);
     }
 
@@ -1257,7 +1481,7 @@ mod tests {
         assert_eq!(
             t.items(),
             [
-                Item::Notice("session started: claude · opus".into()),
+                Item::Notice(NoticeLevel::Info, "session started: claude · opus".into()),
                 Item::Error("boom".into()),
                 Item::Error("session exited".into()),
                 Item::Exited(Some(3)),
@@ -1329,7 +1553,19 @@ mod tests {
         assert!(!t.apply(3, &user("older")));
         assert!(!t.apply(0, &user("zero")));
         assert!(t.apply(6, &user("b")));
-        assert_eq!(t.items(), [Item::User("a".into()), Item::User("b".into())]);
+        assert_eq!(
+            t.items(),
+            [
+                Item::User {
+                    text: "a".into(),
+                    turn: None
+                },
+                Item::User {
+                    text: "b".into(),
+                    turn: None
+                }
+            ]
+        );
         assert_eq!(t.last_seq(), 6);
     }
 
@@ -1377,7 +1613,10 @@ mod tests {
         assert_eq!(
             t.items(),
             [
-                Item::User("a    b\u{FFFD}".into()),
+                Item::User {
+                    text: "a    b\u{FFFD}".into(),
+                    turn: None
+                },
                 assistant("x\ny\u{FFFD}", false),
                 Item::Tool {
                     id: "t1".into(),
@@ -1454,7 +1693,10 @@ mod tests {
         for width in [0, 1, 5, 12, 40, 5] {
             assert_eq!(t.line_count(width), wrap(t.items(), width).len(), "{width}");
         }
-        t.push(Item::Notice("a notice that wraps".into()));
+        t.push(Item::Notice(
+            NoticeLevel::Info,
+            "a notice that wraps".into(),
+        ));
         assert_eq!(t.line_count(5), wrap(t.items(), 5).len());
     }
 
@@ -1477,7 +1719,10 @@ mod tests {
         add(&mut t, MAX_ITEMS + 1);
         assert_eq!(t.dropped(), DROP_BATCH);
         assert_eq!(t.items().len(), MAX_ITEMS + 1 - DROP_BATCH + 1);
-        assert_eq!(t.items()[0], Item::Notice(dropped_notice(DROP_BATCH)));
+        assert_eq!(
+            t.items()[0],
+            Item::Notice(NoticeLevel::Info, dropped_notice(DROP_BATCH))
+        );
         assert_eq!(t.items()[1], line(DROP_BATCH + 1));
         assert_eq!(t.items().last(), Some(&line(MAX_ITEMS + 1)));
 
@@ -1491,8 +1736,11 @@ mod tests {
         let kept = t.items().len() - 1;
         assert!(kept > MAX_ITEMS - DROP_BATCH - 1, "{kept}");
         assert_eq!(t.dropped(), total - kept);
-        assert_eq!(t.items()[0], Item::Notice(dropped_notice(total - kept)));
-        let notices = t.items().iter().filter(|i| matches!(i, Item::Notice(_)));
+        assert_eq!(
+            t.items()[0],
+            Item::Notice(NoticeLevel::Info, dropped_notice(total - kept))
+        );
+        let notices = t.items().iter().filter(|i| matches!(i, Item::Notice(..)));
         assert_eq!(notices.count(), 1);
         for (item, n) in t.items()[1..].iter().zip(total - kept + 1..) {
             assert_eq!(item, &line(n));
@@ -1542,9 +1790,15 @@ mod tests {
 
     #[test]
     fn the_tail_is_the_end_of_the_whole_wrap() {
-        let mut items = vec![Item::Notice("session started: fake".into())];
+        let mut items = vec![Item::Notice(
+            NoticeLevel::Info,
+            "session started: fake".into(),
+        )];
         for n in 0..12 {
-            items.push(Item::User(format!("message number {n} of them")));
+            items.push(Item::User {
+                text: format!("message number {n} of them"),
+                turn: None,
+            });
             items.push(assistant(
                 "a reply that is long enough to wrap twice",
                 false,
@@ -1560,7 +1814,7 @@ mod tests {
         for width in [1, 12, 30] {
             let all = wrap(&items, width);
             for at_least in 0..all.len() + 3 {
-                let tail = wrap_tail(&items, width, at_least);
+                let tail = wrap_tail(&items, width, at_least, &UNICODE);
                 assert!(tail.len() >= at_least.min(all.len()), "{width} {at_least}");
                 assert_eq!(
                     tail[..],
@@ -1575,9 +1829,10 @@ mod tests {
             .map(|n| assistant(&format!("line {n}"), false))
             .collect();
         reset_wrap_calls();
-        assert_eq!(wrap_tail(&many, 30, 5).len(), 5);
-        assert_eq!(wrap_calls(), 5);
-        assert_eq!(wrap_tail(&[], 30, 5), []);
+        // Every item is its text and a blank row above it.
+        assert_eq!(wrap_tail(&many, 30, 5, &UNICODE).len(), 6);
+        assert_eq!(wrap_calls(), 3);
+        assert_eq!(wrap_tail(&[], 30, 5, &UNICODE), []);
     }
 
     #[test]
@@ -1668,8 +1923,11 @@ mod tests {
             texts(&wrap(&items, 60)),
             [
                 "⏵ Read (read)  x",
+                "",
                 "⏵ Write (edit)  x",
+                "",
                 "⏵ mcp__h7__note_add (plugin)  x",
+                "",
                 "⏵ Task  x",
             ]
         );
@@ -1691,8 +1949,8 @@ mod tests {
             t.items(),
             [
                 assistant("cut sh", false),
-                Item::Notice("plugin loaded".into()),
-                Item::Notice("warning: plugin slow\u{FFFD}".into()),
+                Item::Notice(NoticeLevel::Info, "plugin loaded".into()),
+                Item::Notice(NoticeLevel::Warn, "plugin slow\u{FFFD}".into()),
                 Item::Error("plugin failed".into()),
             ]
         );
@@ -1717,13 +1975,274 @@ mod tests {
                 text: "hi\nthere".into(),
             },
         );
-        let lines = texts(&wrap_tail(t.items(), 80, 10));
+        let lines = texts(&wrap_tail(t.items(), 80, 10, &UNICODE));
         assert_eq!(
             lines,
             [
                 "  ⊕ context from notes: first",
+                "",
                 "  ⇄ abcdefgh → s2 (hop 1): hi",
             ]
         );
+    }
+
+    fn tool_call(id: &str, name: &str, kind: ToolKind, input: Value) -> AgentEvent {
+        AgentEvent::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            input,
+        }
+    }
+
+    fn glyph_texts(rows: &[Row]) -> Vec<String> {
+        rows.iter().map(Row::text).collect()
+    }
+
+    #[test]
+    fn user_turns_carry_an_accent_bar_on_every_row() {
+        let t = applied(&[AgentEvent::UserMessage {
+            text: "fix the flaky test and explain it".into(),
+            turn: Some(3),
+        }]);
+        let rows = wrap_tail(t.items(), 20, 10, &UNICODE);
+        assert_eq!(
+            glyph_texts(&rows),
+            ["▎ fix the flaky test", "▎ and explain it"]
+        );
+        assert!(
+            rows.iter()
+                .all(|r| r.gutter.as_ref().is_some_and(|g| g.tone == Tone::Accent))
+        );
+        // No fill: the text is in the plain tone, and the turn is kept.
+        assert!(rows.iter().all(|r| r.segs[0].tone == Tone::Text));
+        assert_eq!(
+            t.items()[0],
+            Item::User {
+                text: "fix the flaky test and explain it".into(),
+                turn: Some(3)
+            }
+        );
+    }
+
+    #[test]
+    fn assistant_blocks_get_a_diamond_and_hang() {
+        let t = applied(&[AgentEvent::AssistantText {
+            text: "one two three four five".into(),
+            partial: false,
+        }]);
+        let rows = wrap_tail(t.items(), 12, 10, &UNICODE);
+        assert_eq!(glyph_texts(&rows), ["◆ one two", "  three four", "  five"]);
+    }
+
+    #[test]
+    fn exactly_one_blank_row_separates_every_item() {
+        let t = applied(&[
+            AgentEvent::UserMessage {
+                text: "go".into(),
+                turn: Some(1),
+            },
+            AgentEvent::AssistantText {
+                text: "ok".into(),
+                partial: false,
+            },
+            tool_call("t1", "Read", ToolKind::Read, json!({"file_path": "a.rs"})),
+            tool_call("t2", "Read", ToolKind::Read, json!({"file_path": "b.rs"})),
+            AgentEvent::AssistantText {
+                text: "done".into(),
+                partial: false,
+            },
+        ]);
+        let rows = wrap_tail(t.items(), 60, 50, &UNICODE);
+        let shape: Vec<bool> = rows.iter().map(|r| r.text().is_empty()).collect();
+        // user, blank, prose, blank, tool, blank, tool, blank, prose
+        assert_eq!(
+            shape,
+            [false, true, false, true, false, true, false, true, false]
+        );
+    }
+
+    #[test]
+    fn notices_errors_and_exits_have_their_glyphs() {
+        let t = applied(&[
+            AgentEvent::Notice {
+                level: NoticeLevel::Info,
+                text: "loaded".into(),
+            },
+            AgentEvent::Notice {
+                level: NoticeLevel::Warn,
+                text: "slow".into(),
+            },
+            AgentEvent::BackendError {
+                message: "boom".into(),
+            },
+            AgentEvent::SessionExited { code: Some(1) },
+        ]);
+        let rows = wrap_tail(t.items(), 40, 20, &UNICODE);
+        let texts = glyph_texts(&rows);
+        assert!(texts.contains(&"· loaded".to_owned()));
+        assert!(texts.contains(&"! slow".to_owned()));
+        assert!(texts.contains(&"✗ boom".to_owned()));
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("── session exited (code 1) ──"))
+        );
+        // Tones: warn is warn, the error's first row is bold, exit is dim.
+        let tone = |text: &str| {
+            let row = rows.iter().find(|r| r.text() == text).unwrap();
+            (
+                row.gutter.as_ref().unwrap().tone,
+                row.segs[0].tone,
+                row.segs[0].bold,
+            )
+        };
+        assert_eq!(tone("! slow"), (Tone::Warn, Tone::Warn, false));
+        assert_eq!(tone("✗ boom"), (Tone::Err, Tone::Err, true));
+        assert_eq!(tone("· loaded"), (Tone::Dim, Tone::Dim, false));
+        let exit = rows.iter().find(|r| r.text().contains("exited")).unwrap();
+        assert_eq!(exit.segs[0].tone, Tone::Dim);
+    }
+
+    #[test]
+    fn an_ascii_set_has_ascii_gutters() {
+        let t = applied(&[
+            AgentEvent::UserMessage {
+                text: "hi".into(),
+                turn: None,
+            },
+            AgentEvent::AssistantText {
+                text: "yo".into(),
+                partial: false,
+            },
+            AgentEvent::SessionExited { code: None },
+        ]);
+        let texts = glyph_texts(&wrap_tail(t.items(), 40, 20, &crate::tui::glyphs::ASCII));
+        assert_eq!(texts[0], "| hi");
+        assert_eq!(texts[2], "* yo");
+        assert!(texts[4].starts_with("  -- session exited -"), "{texts:?}");
+        assert!(texts.iter().all(|t| t.is_ascii()), "{texts:?}");
+    }
+
+    fn turn() -> Vec<AgentEvent> {
+        vec![
+            AgentEvent::UserMessage {
+                text: "go".into(),
+                turn: Some(1),
+            },
+            tool_call("t1", "Bash", ToolKind::Shell, json!({"command": "ls"})),
+            AgentEvent::ToolResult {
+                id: "t1".into(),
+                output: json!("a"),
+                is_error: false,
+            },
+            AgentEvent::Usage {
+                input_tokens: 3100,
+                output_tokens: 412,
+                cost_usd: Some(0.01),
+            },
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: None,
+                turn: Some(1),
+            },
+        ]
+    }
+
+    #[test]
+    fn a_turn_end_row_shows_tools_tokens_and_cost() {
+        let t = applied(&turn());
+        let last = wrap_tail(t.items(), 60, 1, &UNICODE).pop().unwrap();
+        // Replayed: no duration; tokens only when expanded.
+        assert_eq!(last.text(), "  1 tool · $0.01");
+        assert_eq!(last.segs[0].tone, Tone::Dim);
+        assert_eq!(
+            t.items().last(),
+            Some(&Item::TurnEnd {
+                took: None,
+                tools: 1,
+                tokens: Some((3100, 412)),
+                cost: Some(0.01),
+                failed: false,
+            })
+        );
+        assert_eq!(
+            turn_end_text(t.items().last().unwrap(), true, &UNICODE),
+            "1 tool · $0.01 · ↑3.1k ↓412"
+        );
+    }
+
+    #[test]
+    fn a_live_turn_is_timed_from_its_user_message() {
+        let t0 = Instant::now();
+        let mut t = Transcript::default();
+        for (i, event) in turn().iter().enumerate() {
+            let at = t0 + Duration::from_secs(if i == 4 { 133 } else { 0 });
+            assert!(t.apply_live(i as u64 + 1, event, at));
+        }
+        let last = wrap_tail(t.items(), 60, 1, &UNICODE).pop().unwrap();
+        assert_eq!(last.text(), "  2m 13s · 1 tool · $0.01");
+        // A turn whose message was replayed has no duration, live or not.
+        let mut t = Transcript::default();
+        for (i, event) in turn().iter().enumerate() {
+            if i == 0 {
+                t.apply(1, event);
+            } else {
+                t.apply_live(i as u64 + 1, event, t0);
+            }
+        }
+        let last = wrap_tail(t.items(), 60, 1, &UNICODE).pop().unwrap();
+        assert_eq!(last.text(), "  1 tool · $0.01");
+    }
+
+    #[test]
+    fn a_failed_turn_end_is_drawn_in_the_error_tone_and_an_empty_one_not_at_all() {
+        let mut events = turn();
+        events[4] = AgentEvent::TurnCompleted {
+            is_error: true,
+            result: Some("denied".into()),
+            turn: Some(1),
+        };
+        let t = applied(&events);
+        let last = wrap_tail(t.items(), 60, 1, &UNICODE).pop().unwrap();
+        assert_eq!(last.segs[0].tone, Tone::Err);
+        // Counters reset: a second turn starts from zero.
+        let t = applied(&[
+            AgentEvent::UserMessage {
+                text: "a".into(),
+                turn: None,
+            },
+            AgentEvent::AssistantText {
+                text: "b".into(),
+                partial: false,
+            },
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: None,
+                turn: None,
+            },
+        ]);
+        assert_eq!(t.items().len(), 2, "nothing to say, nothing added");
+    }
+
+    #[test]
+    fn durations_read_like_a_stopwatch() {
+        for (ms, text) in [
+            (300, "<1s"),
+            (4_200, "4.2s"),
+            (13_000, "13s"),
+            (133_000, "2m 13s"),
+            (3_720_000, "1h 02m"),
+        ] {
+            assert_eq!(duration_text(Duration::from_millis(ms)), text);
+        }
+    }
+
+    #[test]
+    fn the_card_rows_count_for_scrolling() {
+        let mut t = Transcript::default();
+        assert_eq!(t.card_rows(80), 3);
+        t.push(assistant("x", false));
+        assert_eq!(t.card_rows(80), 4);
     }
 }
