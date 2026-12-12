@@ -35,6 +35,7 @@ pub mod register;
 pub mod sessions;
 pub mod settings;
 pub mod system;
+pub mod task;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -62,6 +63,8 @@ pub struct ApiContext {
     pub sends: Rc<RefCell<VecDeque<Instant>>>,
     /// What `h7.fs`, `h7.exec`, the timers and `h7.status_changed` keep.
     pub system: system::SystemState,
+    /// The plugin's tasks (`h7.task`).
+    pub tasks: RefCell<task::Tasks>,
 }
 
 /// What a plugin sees of a failed core action. The message is the error's `Display`.
@@ -100,6 +103,7 @@ pub fn install(lua: &Lua, cx: Rc<ApiContext>) -> mlua::Result<Prelude> {
     memory::install(lua, &raw, &cx)?;
     settings::install(lua, &raw, &cx)?;
     system::install(lua, &raw, &cx)?;
+    task::install(lua, &raw, &cx)?;
     let prelude = prelude::load(lua, raw)?;
     system::set_shim(&cx, prelude.invoke.clone());
     let log: Table = prelude.h7.get("log")?;

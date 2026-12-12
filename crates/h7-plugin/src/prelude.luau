@@ -94,6 +94,61 @@ local h7 = {
     },
 }
 
+-- Task handles: `t:join()`, `t:cancel()`, `t:status()`; the functions ignore the `self` the colon passes.
+local task_join, task_cancel, task_status = wrap(raw.task_join), wrap(raw.task_cancel), wrap(raw.task_status)
+local task_spawn, task_any = wrap(raw.task_spawn), wrap(raw.task_any)
+
+local function task_handle(id)
+    return table.freeze({
+        id = id,
+        join = function() return task_join(id) end,
+        cancel = function() task_cancel(id) end,
+        status = function() return task_status(id) end,
+    })
+end
+
+h7.task = {
+    spawn = function(fn, opts)
+        if type(fn) ~= "function" then
+            error({ code = "invalid_argument", message = "h7.task.spawn(fn, opts?): fn must be a function" }, 2)
+        end
+        local raw_opts = nil
+        if opts ~= nil then
+            if type(opts) ~= "table" then
+                error({ code = "invalid_argument", message = "h7.task.spawn(fn, opts?): opts must be a table" }, 2)
+            end
+            local parent = opts.parent
+            if parent ~= nil and (type(parent) ~= "table" or type(parent.id) ~= "number") then
+                error({ code = "invalid_argument", message = "h7.task.spawn: parent must be a task" }, 2)
+            end
+            raw_opts = { timeout = opts.timeout, finally = opts.finally, parent = parent and parent.id }
+        end
+        local handle
+        -- The task starts only once this caller yields, so `handle` is set before `fn` runs.
+        local id = task_spawn(function() return fn(handle) end, raw_opts)
+        handle = task_handle(id)
+        return handle
+    end,
+    any = function(list)
+        if type(list) ~= "table" then
+            error({ code = "invalid_argument", message = "h7.task.any(tasks): an array of tasks" }, 2)
+        end
+        local ids = {}
+        for i, t in list do
+            if type(t) ~= "table" or type(t.id) ~= "number" then
+                error({ code = "invalid_argument", message = "h7.task.any: every element must be a task" }, 2)
+            end
+            ids[i] = t.id
+        end
+        local id = task_any(ids)
+        for _, t in list do
+            if t.id == id then
+                return t
+            end
+        end
+    end,
+}
+
 -- h7.memory.update runs plugin code between a read and a compare-and-set: no lock is held meanwhile.
 local function update(scope, key, fn, opts)
     for _ = 1, raw.memory_update_retries do

@@ -107,3 +107,14 @@ pub const MIN_AFTER: Duration = Duration::from_millis(1);
 pub const MIN_EVERY: Duration = Duration::from_millis(100);
 /// One timer callback.
 pub const TIMER_BUDGET: Duration = Duration::from_secs(10);
+
+/// Tasks running at once, per plugin.
+pub const MAX_TASKS: usize = 64;
+/// A task's budget when it asks for none.
+pub const TASK_BUDGET: Duration = Duration::from_secs(30 * 60);
+/// The most a task may ask for (`timeout`).
+pub const MAX_TASK_BUDGET: Duration = Duration::from_secs(4 * 60 * 60);
+/// One run of a task's `finally`.
+pub const FINALLY_BUDGET: Duration = Duration::from_secs(10);
+/// Finished tasks whose outcome is kept for `join` and `status`; older ones are forgotten.
+pub const FINISHED_TASKS_KEPT: usize = 256;

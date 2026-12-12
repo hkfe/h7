@@ -5,7 +5,7 @@
 
 use std::ops::Deref;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use h7_plugin::instance::{Budgets, Health, InstanceConfig, PluginHandle};
@@ -575,4 +575,34 @@ async fn status_results() {
     let plain = start("").await.unwrap();
     assert_eq!(plain.status(&status_cx("a")).await, None);
     assert_eq!(plain.queued_jobs(), 0);
+}
+
+static TICKS: AtomicU32 = AtomicU32::new(0);
+
+/// `tick()`: counts in `TICKS`. Installed through `InstanceConfig.test_globals`.
+fn tick_global(lua: &mlua::Lua) -> mlua::Result<()> {
+    let tick = h7_plugin::api::host_fn(lua, |_, ()| {
+        TICKS.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    })?;
+    lua.globals().set("tick", tick)
+}
+
+#[tokio::test]
+async fn tasks_end_with_the_plugin() {
+    let p = start_with(
+        r#"h7.command("bg", function()
+               h7.task.spawn(function() while true do h7.sleep(20) tick() end end)
+           end)"#,
+        |c| c.test_globals = Some(tick_global),
+    )
+    .await
+    .unwrap();
+    p.command("s1", "bg", "").await.unwrap();
+    tokio::time::sleep(ms(200)).await;
+    assert!(TICKS.load(Ordering::SeqCst) > 0);
+    p.stop().await;
+    let stopped = TICKS.load(Ordering::SeqCst);
+    tokio::time::sleep(ms(200)).await;
+    assert_eq!(TICKS.load(Ordering::SeqCst), stopped);
 }

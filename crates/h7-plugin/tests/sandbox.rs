@@ -380,6 +380,7 @@ fn plugin(plugin_dir: &Path, memory_bytes: usize) -> Plugin {
         registry: Default::default(),
         link: None,
         sends: Default::default(),
+        tasks: Default::default(),
         system: Default::default(),
         grants: Rc::new(h7_plugin::permissions::Grants::none(
             "test-plugin",

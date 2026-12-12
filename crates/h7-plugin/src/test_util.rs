@@ -152,6 +152,7 @@ impl TestState {
             registry: Rc::clone(&registry),
             link,
             sends: Default::default(),
+            tasks: Default::default(),
             system: Default::default(),
             grants: Rc::new(grants.unwrap_or_else(|| Grants::none("test-plugin", dir.path()))),
         });

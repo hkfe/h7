@@ -778,6 +778,7 @@ async fn load(
         registry: Rc::clone(&registry),
         link: link.clone(),
         sends: Default::default(),
+        tasks: Default::default(),
         grants: Rc::new(grants),
         log: Box::new(move |level, line| log_line(&plugin, level, line)),
         system: SystemState::new(faults, status_dirty),
