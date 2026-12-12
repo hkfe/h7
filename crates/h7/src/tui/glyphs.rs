@@ -40,8 +40,7 @@ pub struct Glyphs {
     pub context: &'static str,
     pub relay: &'static str,
     pub custom: &'static str,
-    /// A call inside an exploring group (drawn once Task 9 expands it).
-    #[allow(dead_code)]
+    /// A call inside an expanded exploring group.
     pub tool: &'static str,
     pub dot_on: &'static str,
     pub dot_start: &'static str,

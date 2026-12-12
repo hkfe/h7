@@ -502,6 +502,12 @@ enum Slot<'a> {
     },
 }
 
+/// The lines of a file's hunks, changed and kept, which `rows` counts
+/// against its limit.
+pub fn body_lines(file: &FileDiff) -> usize {
+    file.hunks.iter().map(|h| h.lines.len()).sum()
+}
+
 /// Rows for one file's hunks, at most `limit` diff rows (None = all; the
 /// first and last halves around `⋮ N more` past 200).
 pub fn rows(

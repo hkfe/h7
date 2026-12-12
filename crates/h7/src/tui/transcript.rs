@@ -2,6 +2,7 @@
 
 use h7_protocol::event::{AgentEvent, NoticeLevel, ToolKind};
 use h7_protocol::ui::{Span, StyleToken};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -109,6 +110,48 @@ fn dropped_notice(dropped: usize) -> String {
     format!("{dropped} older items dropped: a transcript keeps at most {MAX_ITEMS}")
 }
 
+/// Which items show their hidden rows (Ctrl+O, browse mode), and which one
+/// the browse cursor is on.
+#[derive(Debug, Clone, Copy)]
+pub struct Expansion<'a> {
+    /// Every item is open, except the ones in `items`.
+    pub all: bool,
+    /// The items opened one by one (closed one by one when `all`).
+    pub items: &'a HashSet<usize>,
+    /// The item browse mode has selected.
+    pub selected: Option<usize>,
+}
+
+impl Expansion<'_> {
+    /// Whether item `item` shows its hidden rows.
+    pub fn is_open(&self, item: usize) -> bool {
+        self.items.contains(&item) != self.all
+    }
+}
+
+#[cfg(test)]
+impl Expansion<'static> {
+    /// Nothing open, nothing selected.
+    pub fn none() -> Expansion<'static> {
+        static EMPTY: std::sync::LazyLock<HashSet<usize>> = std::sync::LazyLock::new(HashSet::new);
+        Expansion {
+            all: false,
+            items: &EMPTY,
+            selected: None,
+        }
+    }
+}
+
+/// An expanded output shows at most this many rows: the first and last
+/// halves around `⋮ N more`.
+const OUTPUT_EXPANDED_MAX: usize = 200;
+
+/// A plugin's event shows this many of its lines until expanded.
+const CUSTOM_PREVIEW: usize = 8;
+
+/// Context and relay rows longer than this many cells can be expanded.
+const LONG_ROW: usize = 40;
+
 /// A session's transcript: its items, the seq of the last event applied, and
 /// how many lines each item wraps to.
 ///
@@ -127,6 +170,10 @@ pub struct Transcript {
     /// changed since it was last counted. Parallel to `items`.
     line_counts: Vec<Option<usize>>,
     counted_width: u16,
+    /// Items opened one by one (closed one by one while `all_expanded`).
+    /// Indexes into `items`; every change touches the line counts it moves.
+    expanded: HashSet<usize>,
+    all_expanded: bool,
     /// Of the turn in progress: tools called, tokens and cost reported, and
     /// when this client saw it begin live (None while replaying).
     turn_tools: usize,
@@ -178,6 +225,16 @@ impl Transcript {
         let end = (first + DROP_BATCH).min(self.items.len());
         self.items.drain(first..end);
         self.line_counts.drain(first..end);
+        // What was open moves with its item: up by what went, and down by
+        // the notice that is put at the top when there was none.
+        let gone = end - first;
+        let notice_added = usize::from(first == 0);
+        self.expanded = self
+            .expanded
+            .iter()
+            .filter(|&&i| i < first || i >= end)
+            .map(|&i| if i >= end { i - gone + notice_added } else { i })
+            .collect();
         self.dropped += end - first;
         let notice = Item::Notice(NoticeLevel::Info, dropped_notice(self.dropped));
         if first == 0 {
@@ -201,6 +258,11 @@ impl Transcript {
         }
         self.line_counts.resize(self.items.len(), None);
         let wrap_width = usize::from(width.max(1));
+        let open = Expansion {
+            all: self.all_expanded,
+            items: &self.expanded,
+            selected: None,
+        };
         let mut scratch = Vec::new();
         let mut total = 0usize;
         for (index, count) in self.line_counts.iter_mut().enumerate() {
@@ -208,7 +270,14 @@ impl Transcript {
                 Some(lines) => lines,
                 None => {
                     scratch.clear();
-                    wrap_item(&self.items, index, wrap_width, &mut scratch, &UNICODE);
+                    wrap_item(
+                        &self.items,
+                        index,
+                        wrap_width,
+                        &mut scratch,
+                        &open,
+                        &UNICODE,
+                    );
                     *count = Some(scratch.len());
                     scratch.len()
                 }
@@ -216,6 +285,65 @@ impl Transcript {
             total = total.saturating_add(lines);
         }
         total
+    }
+
+    /// What is open, for drawing; `selected` is the browse cursor.
+    pub fn expansion(&self, selected: Option<usize>) -> Expansion<'_> {
+        Expansion {
+            all: self.all_expanded,
+            items: &self.expanded,
+            selected,
+        }
+    }
+
+    /// Ctrl+O: opens every item, or closes them all again. Items opened one
+    /// by one are forgotten.
+    pub fn toggle_all(&mut self) {
+        self.all_expanded = !self.all_expanded;
+        self.expanded.clear();
+        self.line_counts.iter_mut().for_each(|count| *count = None);
+    }
+
+    /// Opens item `index`, or closes it.
+    pub fn toggle(&mut self, index: usize) {
+        if index < self.items.len() && !self.expanded.remove(&index) {
+            self.expanded.insert(index);
+        }
+        self.touch(index);
+    }
+
+    /// The newest item that can be opened, or the closest one before (`before`)
+    /// or after (`after`) `from`.
+    pub fn newest_collapsible(&self) -> Option<usize> {
+        (0..self.items.len())
+            .rev()
+            .find(|&i| collapsible(&self.items, i))
+    }
+
+    pub fn collapsible_before(&self, from: usize) -> Option<usize> {
+        (0..from.min(self.items.len()))
+            .rev()
+            .find(|&i| collapsible(&self.items, i))
+    }
+
+    pub fn collapsible_after(&self, from: usize) -> Option<usize> {
+        (from.saturating_add(1)..self.items.len()).find(|&i| collapsible(&self.items, i))
+    }
+
+    /// Where each item's rows start and how many there are, counted in the
+    /// scroll range (from the top, the session card above them included).
+    pub fn item_spans(&mut self, width: u16) -> Vec<(usize, usize)> {
+        self.line_count(width);
+        let mut at = self.card_rows(width);
+        self.line_counts
+            .iter()
+            .map(|count| {
+                let len = count.unwrap_or(0);
+                let span = (at, len);
+                at += len;
+                span
+            })
+            .collect()
     }
 
     /// Marks item `index` as changed, so its lines are counted again.
@@ -589,10 +717,16 @@ pub fn reset_wrap_calls() {
 /// from `wrap_tail`; this is what the tests hold it and the line count to.
 #[cfg(test)]
 pub fn wrap(items: &[Item], width: u16) -> Vec<Row> {
+    wrap_open(items, width, &Expansion::none())
+}
+
+/// `wrap` with some items open.
+#[cfg(test)]
+pub fn wrap_open(items: &[Item], width: u16, open: &Expansion) -> Vec<Row> {
     let width = usize::from(width.max(1));
     let mut rows = Vec::new();
     for index in 0..items.len() {
-        wrap_item(items, index, width, &mut rows, &UNICODE);
+        wrap_item(items, index, width, &mut rows, open, &UNICODE);
     }
     rows
 }
@@ -601,7 +735,13 @@ pub fn wrap(items: &[Item], width: u16) -> Vec<Row> {
 /// the last `at_least` rows or more, all of them if there are fewer. Only
 /// the items those rows come from are wrapped, so drawing the bottom of a
 /// long transcript does not cost its length.
-pub fn wrap_tail(items: &[Item], width: u16, at_least: usize, g: &Glyphs) -> Vec<Row> {
+pub fn wrap_tail(
+    items: &[Item],
+    width: u16,
+    at_least: usize,
+    open: &Expansion,
+    g: &Glyphs,
+) -> Vec<Row> {
     let width = usize::from(width.max(1));
     // The rows of each item wrapped, newest item first.
     let mut wrapped = Vec::new();
@@ -611,7 +751,7 @@ pub fn wrap_tail(items: &[Item], width: u16, at_least: usize, g: &Glyphs) -> Vec
             break;
         }
         let mut rows = Vec::new();
-        wrap_item(items, index, width, &mut rows, g);
+        wrap_item(items, index, width, &mut rows, open, g);
         count += rows.len();
         wrapped.push(rows);
     }
@@ -725,7 +865,14 @@ fn token_tone(token: StyleToken) -> (Tone, bool) {
 /// Appends the rows of item `index` wrapped to `width` (at least 1) content
 /// cells, behind exactly one blank row unless it is the first item (an item
 /// that draws nothing adds nothing).
-fn wrap_item(items: &[Item], index: usize, width: usize, rows: &mut Vec<Row>, g: &Glyphs) {
+fn wrap_item(
+    items: &[Item],
+    index: usize,
+    width: usize,
+    rows: &mut Vec<Row>,
+    open: &Expansion,
+    g: &Glyphs,
+) {
     #[cfg(test)]
     WRAP_CALLS.with(|calls| calls.set(calls.get() + 1));
     let item = &items[index];
@@ -737,6 +884,8 @@ fn wrap_item(items: &[Item], index: usize, width: usize, rows: &mut Vec<Row>, g:
     if index != 0 {
         rows.push(Row::blank(index));
     }
+    let first = rows.len();
+    let opened = open.is_open(index);
     // Text wrapped to the width, the first row behind `gutter`, the rest
     // behind a blank gutter; `first_bold` makes the first row bold.
     let gutterd = |rows: &mut Vec<Row>, gutter: Seg, text: &str, tone: Tone, first_bold: bool| {
@@ -771,7 +920,7 @@ fn wrap_item(items: &[Item], index: usize, width: usize, rows: &mut Vec<Row>, g:
                 rows.push(Row::new(index, gutter, segs));
             }
         }
-        Item::Tool { .. } => tool_rows(item, fold, index, width, rows, g),
+        Item::Tool { .. } => tool_rows(items, fold, index, opened, width, rows, g),
         Item::Approval {
             tool,
             summary,
@@ -846,11 +995,20 @@ fn wrap_item(items: &[Item], index: usize, width: usize, rows: &mut Vec<Row>, g:
             } else {
                 g.relay
             };
-            rows.push(Row::new(
-                index,
-                Some(Seg::new(glyph, Tone::Dim)),
-                vec![Seg::new(truncate(text, width), Tone::Dim)],
-            ));
+            let glyph = Seg::new(glyph, Tone::Dim);
+            if opened {
+                // Expanded, the whole line wraps.
+                for (i, line) in wrap_text(text, width).into_iter().enumerate() {
+                    let gutter = (i == 0).then(|| glyph.clone());
+                    rows.push(Row::new(index, gutter, vec![Seg::new(line, Tone::Dim)]));
+                }
+            } else {
+                rows.push(Row::new(
+                    index,
+                    Some(glyph),
+                    vec![Seg::new(truncate(text, width), Tone::Dim)],
+                ));
+            }
         }
         Item::Custom {
             plugin,
@@ -864,7 +1022,8 @@ fn wrap_item(items: &[Item], index: usize, width: usize, rows: &mut Vec<Row>, g:
             for line in wrap_text(&header, width) {
                 rows.push(Row::new(index, None, vec![Seg::new(line, Tone::Dim)]));
             }
-            for span in view {
+            let shown = if opened { view.len() } else { CUSTOM_PREVIEW };
+            for span in view.iter().take(shown) {
                 let (tone, bold) = token_tone(span.style);
                 for line in wrap_text(&sanitize(&span.text), width) {
                     let mut seg = Seg::new(line, tone);
@@ -878,12 +1037,71 @@ fn wrap_item(items: &[Item], index: usize, width: usize, rows: &mut Vec<Row>, g:
                     ));
                 }
             }
+            if view.len() > shown {
+                let hidden = view.len() - shown;
+                let text = format!(
+                    "{} {hidden} more line{}",
+                    g.fold,
+                    if hidden == 1 { "" } else { "s" }
+                );
+                rows.push(Row::new(
+                    index,
+                    Some(Seg::new(g.custom, Tone::Dim)),
+                    vec![Seg::new(text, Tone::Dim)],
+                ));
+            }
         }
         Item::TurnEnd { failed, .. } => {
             let tone = if *failed { Tone::Err } else { Tone::Dim };
-            let text = truncate(&turn_end_text(item, false, g), width);
+            let text = truncate(&turn_end_text(item, opened, g), width);
             rows.push(Row::new(index, None, vec![Seg::new(text, tone)]));
         }
+    }
+    // The browse cursor: `›` in the inset and the first row bold. No fill.
+    if open.selected == Some(index)
+        && let Some(row) = rows.get_mut(first)
+    {
+        row.mark = Some(Seg::new(g.prompt, Tone::Accent).bold());
+        for seg in &mut row.segs {
+            seg.bold = true;
+        }
+        if let Some(gutter) = &mut row.gutter {
+            gutter.bold = true;
+        }
+    }
+}
+
+/// Whether item `index` hides rows that opening it shows: a tool with
+/// output or diff rows past its preview or the calls of an exploring group,
+/// a turn end with its tokens, a long context or relay line, a plugin event
+/// with more than `CUSTOM_PREVIEW` lines.
+pub fn collapsible(items: &[Item], index: usize) -> bool {
+    let Some(item) = items.get(index) else {
+        return false;
+    };
+    match item {
+        Item::Tool {
+            kind,
+            diff,
+            status,
+            output,
+            ..
+        } => match explored(items, index) {
+            Fold::Start { .. } => true,
+            Fold::Inside => false,
+            Fold::No => match diff.as_slice() {
+                [] => {
+                    matches!((status, output), (ToolStatus::Done, Some(output))
+                        if tools::preview(*kind, output).1 > 0)
+                }
+                [one] => diff::body_lines(one) > diff::PREVIEW_ROWS,
+                _ => true,
+            },
+        },
+        Item::Context(text) | Item::Relay(text) => display_width(text) > LONG_ROW,
+        Item::Custom { lines, .. } => lines.len() > CUSTOM_PREVIEW,
+        Item::TurnEnd { tokens, .. } => tokens.is_some() && has_rows(item),
+        _ => false,
     }
 }
 
@@ -984,7 +1202,16 @@ pub(super) fn fit_segs(segs: Vec<Seg>, width: usize, g: &Glyphs) -> Vec<Seg> {
 
 /// The rows of a tool call: the state glyph, the verb and the subject, then
 /// the failure reason or the preview of the output behind an elbow.
-fn tool_rows(item: &Item, fold: Fold, index: usize, width: usize, rows: &mut Vec<Row>, g: &Glyphs) {
+fn tool_rows(
+    items: &[Item],
+    fold: Fold,
+    index: usize,
+    opened: bool,
+    width: usize,
+    rows: &mut Vec<Row>,
+    g: &Glyphs,
+) {
+    let item = &items[index];
     let Item::Tool {
         name,
         kind,
@@ -1008,6 +1235,32 @@ fn tool_rows(item: &Item, fold: Fold, index: usize, width: usize, rows: &mut Vec
             Some(Seg::new(g.done, Tone::Ok)),
             fit_segs(segs, width, g),
         ));
+        if opened {
+            // Each call of the group, one row each.
+            for call in items[index..].iter().take_while(|item| explorable(item)) {
+                let Item::Tool {
+                    name,
+                    kind,
+                    subject,
+                    ..
+                } = call
+                else {
+                    continue;
+                };
+                let mut segs = vec![
+                    Seg::new(format!("  {} ", g.tool), Tone::Dim),
+                    Seg::new(tools::verb(*kind, name, false), Tone::Text).bold(),
+                ];
+                for (i, seg) in subject.iter().enumerate() {
+                    let mut seg = seg.clone();
+                    if i == 0 {
+                        seg.text.insert(0, ' ');
+                    }
+                    segs.push(seg);
+                }
+                rows.push(Row::new(index, None, fit_segs(segs, width, g)));
+            }
+        }
         return;
     }
     let running = *status == ToolStatus::Running;
@@ -1060,10 +1313,11 @@ fn tool_rows(item: &Item, fold: Fold, index: usize, width: usize, rows: &mut Vec
     };
     let room = width.saturating_sub(2);
     let indent = || Seg::new("  ", Tone::Dim);
+    let limit = (!opened).then_some(diff::PREVIEW_ROWS);
     match diff.as_slice() {
         [] => {}
         [one] => {
-            for mut row in diff::rows(one, room, Some(diff::PREVIEW_ROWS), index, g) {
+            for mut row in diff::rows(one, room, limit, index, g) {
                 row.segs.insert(0, indent());
                 rows.push(row);
             }
@@ -1072,12 +1326,12 @@ fn tool_rows(item: &Item, fold: Fold, index: usize, width: usize, rows: &mut Vec
             for (i, file) in files.iter().enumerate() {
                 let mut segs = vec![elbow(true), Seg::new(sanitize(&file.path), Tone::Text)];
                 segs.extend(counts(file.added, file.removed, "  ", g));
-                if i > 0 {
+                if i > 0 && !opened {
                     segs.push(Seg::new(format!("   {} folded", g.fold), Tone::Dim));
                 }
                 rows.push(Row::new(index, None, fit_segs(segs, width, g)));
-                if i == 0 {
-                    for mut row in diff::rows(file, room, Some(diff::PREVIEW_ROWS), index, g) {
+                if i == 0 || opened {
+                    for mut row in diff::rows(file, room, limit, index, g) {
                         row.segs.insert(0, indent());
                         rows.push(row);
                     }
@@ -1094,6 +1348,39 @@ fn tool_rows(item: &Item, fold: Fold, index: usize, width: usize, rows: &mut Vec
                 None,
                 vec![elbow(true), Seg::new(reason, Tone::Err)],
             ));
+        }
+        (ToolStatus::Done, Some(output)) if opened && tools::preview(*kind, output).1 > 0 => {
+            // Every line between the first and last that is not blank.
+            let first = output.lines.iter().position(|l| !l.trim().is_empty());
+            let last = output.lines.iter().rposition(|l| !l.trim().is_empty());
+            let lines = match (first, last) {
+                (Some(first), Some(last)) => &output.lines[first..=last],
+                _ => &[],
+            };
+            let line_row = |i: usize, line: &String| {
+                let mut segs = vec![elbow(i == 0)];
+                segs.push(Seg::new(truncate(&sanitize(line), room), Tone::Muted));
+                Row::new(index, None, fit_segs(segs, width, g))
+            };
+            if lines.len() > OUTPUT_EXPANDED_MAX {
+                let half = OUTPUT_EXPANDED_MAX / 2;
+                for (i, line) in lines[..half].iter().enumerate() {
+                    rows.push(line_row(i, line));
+                }
+                let hidden = lines.len() - OUTPUT_EXPANDED_MAX;
+                rows.push(Row::new(
+                    index,
+                    None,
+                    vec![Seg::new(format!("  {} {hidden} more", g.gap), Tone::Dim)],
+                ));
+                for line in &lines[lines.len() - half..] {
+                    rows.push(line_row(1, line));
+                }
+            } else {
+                for (i, line) in lines.iter().enumerate() {
+                    rows.push(line_row(i, line));
+                }
+            }
         }
         (ToolStatus::Done, Some(output)) => {
             let (shown, hidden) = tools::preview(*kind, output);
@@ -2144,7 +2431,7 @@ mod tests {
         for width in [1, 12, 30] {
             let all = wrap(&items, width);
             for at_least in 0..all.len() + 3 {
-                let tail = wrap_tail(&items, width, at_least, &UNICODE);
+                let tail = wrap_tail(&items, width, at_least, &Expansion::none(), &UNICODE);
                 assert!(tail.len() >= at_least.min(all.len()), "{width} {at_least}");
                 assert_eq!(
                     tail[..],
@@ -2160,9 +2447,12 @@ mod tests {
             .collect();
         reset_wrap_calls();
         // Every item is its text and a blank row above it.
-        assert_eq!(wrap_tail(&many, 30, 5, &UNICODE).len(), 6);
+        assert_eq!(
+            wrap_tail(&many, 30, 5, &Expansion::none(), &UNICODE).len(),
+            6
+        );
         assert_eq!(wrap_calls(), 3);
-        assert_eq!(wrap_tail(&[], 30, 5, &UNICODE), []);
+        assert_eq!(wrap_tail(&[], 30, 5, &Expansion::none(), &UNICODE), []);
     }
 
     #[test]
@@ -2301,7 +2591,7 @@ mod tests {
                 text: "hi\nthere".into(),
             },
         );
-        let lines = texts(&wrap_tail(t.items(), 80, 10, &UNICODE));
+        let lines = texts(&wrap_tail(t.items(), 80, 10, &Expansion::none(), &UNICODE));
         assert_eq!(
             lines,
             [
@@ -2330,7 +2620,7 @@ mod tests {
             json!({"command": "cargo test"}),
         )]);
         assert_eq!(
-            texts(&wrap_tail(t.items(), 60, 5, &UNICODE)),
+            texts(&wrap_tail(t.items(), 60, 5, &Expansion::none(), &UNICODE)),
             ["⠋ Running cargo test"]
         );
         t.apply(
@@ -2342,7 +2632,7 @@ mod tests {
             },
         );
         assert_eq!(
-            texts(&wrap_tail(t.items(), 60, 5, &UNICODE)),
+            texts(&wrap_tail(t.items(), 60, 5, &Expansion::none(), &UNICODE)),
             ["✓ Ran cargo test", "  ╰ test result: ok   ⋯ 2 more lines"]
         );
     }
@@ -2359,7 +2649,7 @@ mod tests {
                 json!({"file_path": "/work/project/a.rs", "old_string": "x = 1", "new_string": "x = 2"}),
             ),
         );
-        let rows = texts(&wrap_tail(t.items(), 60, 10, &UNICODE));
+        let rows = texts(&wrap_tail(t.items(), 60, 10, &Expansion::none(), &UNICODE));
         assert_eq!(rows[0], "⠋ Editing a.rs  +1 −1");
         assert!(rows[1].ends_with("− x = 1"), "{rows:?}");
         assert!(rows[2].ends_with("+ x = 2"), "{rows:?}");
@@ -2371,7 +2661,7 @@ mod tests {
                 is_error: false,
             },
         );
-        let rows = texts(&wrap_tail(t.items(), 60, 10, &UNICODE));
+        let rows = texts(&wrap_tail(t.items(), 60, 10, &Expansion::none(), &UNICODE));
         assert_eq!(rows.len(), 3, "no output preview under a diff: {rows:?}");
     }
 
@@ -2383,7 +2673,7 @@ mod tests {
             1,
             &tool_call("t1", "apply_patch", ToolKind::Edit, json!({"input": patch})),
         );
-        let rows = texts(&wrap_tail(t.items(), 60, 10, &UNICODE));
+        let rows = texts(&wrap_tail(t.items(), 60, 10, &Expansion::none(), &UNICODE));
         assert_eq!(rows[1], "  ╰ src/a.rs  +1 −1");
         assert_eq!(rows[4], "  ╰ b.rs  +1 −1   ⋯ folded");
     }
@@ -2407,7 +2697,7 @@ mod tests {
             ToolKind::Edit,
             json!({"input": patch}),
         )]);
-        let rows = texts(&wrap_tail(t.items(), 60, 10, &UNICODE));
+        let rows = texts(&wrap_tail(t.items(), 60, 10, &Expansion::none(), &UNICODE));
         assert_eq!(rows[0], "⠋ Editing 2 files  +2 −2");
         assert_eq!(rows[1], "  ╰ a.rs  +1 −1");
         assert!(
@@ -2416,6 +2706,57 @@ mod tests {
         );
         assert_eq!(rows[4], "  ╰ b.rs  +1 −1   ⋯ folded");
         assert_eq!(rows.len(), 5);
+    }
+
+    #[test]
+    fn opening_an_edit_shows_every_file_and_the_whole_diff() {
+        let patch = "*** Begin Patch\n*** Update File: a.rs\n@@\n-1\n+2\n*** Update File: b.rs\n@@\n-3\n+4\n*** End Patch";
+        let mut t = applied(&[tool_call(
+            "t1",
+            "apply_patch",
+            ToolKind::Edit,
+            json!({"input": patch}),
+        )]);
+        assert!(collapsible(t.items(), 0));
+        t.toggle(0);
+        let rows = texts(&wrap_tail(t.items(), 60, 20, &t.expansion(None), &UNICODE));
+        assert_eq!(rows[1], "  ╰ a.rs  +1 −1");
+        assert_eq!(rows[4], "  ╰ b.rs  +1 −1");
+        assert!(
+            rows[5].ends_with("− 3") && rows[6].ends_with("+ 4"),
+            "{rows:?}"
+        );
+        assert_eq!(rows.len(), 7);
+        assert_eq!(t.line_count(60), 7);
+
+        // One long diff: 12 changed lines show 8 and `ctrl+o shows them`.
+        let old: String = (1..=12).map(|n| format!("old {n}\n")).collect();
+        let new: String = (1..=12).map(|n| format!("new {n}\n")).collect();
+        let mut t = applied(&[tool_call(
+            "t1",
+            "Edit",
+            ToolKind::Edit,
+            json!({"file_path": "a.rs", "old_string": old, "new_string": new}),
+        )]);
+        assert!(collapsible(t.items(), 0));
+        let closed = texts(&wrap_tail(t.items(), 60, 40, &t.expansion(None), &UNICODE));
+        assert!(
+            closed.iter().any(|r| r.contains("ctrl+o shows them")),
+            "{closed:?}"
+        );
+        t.toggle(0);
+        let open = texts(&wrap_tail(t.items(), 60, 40, &t.expansion(None), &UNICODE));
+        assert!(!open.iter().any(|r| r.contains("shows them")), "{open:?}");
+        assert!(open.iter().any(|r| r.ends_with("+ new 12")), "{open:?}");
+        assert_eq!(t.line_count(60), open.len());
+        // A short diff is not collapsible.
+        let short = applied(&[tool_call(
+            "t1",
+            "Edit",
+            ToolKind::Edit,
+            json!({"file_path": "a.rs", "old_string": "x", "new_string": "y"}),
+        )]);
+        assert!(!collapsible(short.items(), 0));
     }
 
     #[test]
@@ -2434,7 +2775,7 @@ mod tests {
                 is_error: true,
             },
         );
-        let rows = texts(&wrap_tail(t.items(), 60, 5, &UNICODE));
+        let rows = texts(&wrap_tail(t.items(), 60, 5, &Expansion::none(), &UNICODE));
         assert_eq!(rows[0], "✗ Ran cargo build");
         assert_eq!(rows[1], "  ╰ error[E0425]: cannot find value");
         assert_eq!(rows.len(), 2);
@@ -2454,7 +2795,7 @@ mod tests {
                 turn: None,
             },
         ]);
-        let rows = texts(&wrap_tail(t.items(), 60, 9, &UNICODE));
+        let rows = texts(&wrap_tail(t.items(), 60, 9, &Expansion::none(), &UNICODE));
         assert!(rows.contains(&"■ Ran sleep 9".to_owned()), "{rows:?}");
     }
 
@@ -2476,7 +2817,7 @@ mod tests {
             },
             now + Duration::from_millis(12_300),
         );
-        let rows = wrap_tail(t.items(), 60, 5, &UNICODE);
+        let rows = wrap_tail(t.items(), 60, 5, &Expansion::none(), &UNICODE);
         assert_eq!(rows[0].text(), "✓ Ran make  12s");
         assert_eq!(rows[0].meta.as_ref().map(|m| m.tone), Some(Tone::Warn));
     }
@@ -2512,7 +2853,7 @@ mod tests {
             is_error: false,
         });
         let mut t = applied(&events);
-        let rows = texts(&wrap_tail(t.items(), 60, 10, &UNICODE));
+        let rows = texts(&wrap_tail(t.items(), 60, 10, &Expansion::none(), &UNICODE));
         assert_eq!(
             &rows[2..],
             ["✓ Explored 2 files, 1 search"],
@@ -2524,7 +2865,7 @@ mod tests {
             100,
             &tool_call("t4", "Read", ToolKind::Read, json!({"file_path": "c.rs"})),
         );
-        let rows = texts(&wrap_tail(t.items(), 60, 10, &UNICODE));
+        let rows = texts(&wrap_tail(t.items(), 60, 10, &Expansion::none(), &UNICODE));
         assert_eq!(rows[rows.len() - 1], "⠋ Reading c.rs");
         assert_eq!(t.line_count(60), wrap(t.items(), 60).len());
         t.apply(
@@ -2535,7 +2876,7 @@ mod tests {
                 is_error: false,
             },
         );
-        let rows = texts(&wrap_tail(t.items(), 60, 10, &UNICODE));
+        let rows = texts(&wrap_tail(t.items(), 60, 10, &Expansion::none(), &UNICODE));
         assert_eq!(&rows[2..], ["✓ Explored 3 files, 1 search"]);
         assert_eq!(t.line_count(60), wrap(t.items(), 60).len());
     }
@@ -2602,7 +2943,7 @@ mod tests {
             ok("t1"),
         ]);
         assert_eq!(
-            texts(&wrap_tail(t.items(), 60, 5, &UNICODE)),
+            texts(&wrap_tail(t.items(), 60, 5, &Expansion::none(), &UNICODE)),
             ["✓ Read a.rs"]
         );
         let t = applied(&[
@@ -2615,7 +2956,7 @@ mod tests {
                 is_error: true,
             },
         ]);
-        let rows = texts(&wrap_tail(t.items(), 60, 9, &UNICODE));
+        let rows = texts(&wrap_tail(t.items(), 60, 9, &Expansion::none(), &UNICODE));
         assert_eq!(rows[0], "✓ Read a.rs");
         assert!(rows.contains(&"✗ Read b.rs".to_owned()), "{rows:?}");
     }
@@ -2636,7 +2977,13 @@ mod tests {
                 json!({"command": "a very long command that will not fit in the row"}),
             ),
         ]);
-        let rows = wrap_tail(t.items(), 24, 9, &crate::tui::glyphs::ASCII);
+        let rows = wrap_tail(
+            t.items(),
+            24,
+            9,
+            &Expansion::none(),
+            &crate::tui::glyphs::ASCII,
+        );
         let texts = texts(&rows);
         assert_eq!(texts[0], "+ Ran ls -la");
         assert_eq!(texts[1], "  ` b   ... 1 more line");
@@ -2656,7 +3003,7 @@ mod tests {
             text: "fix the flaky test and explain it".into(),
             turn: Some(3),
         }]);
-        let rows = wrap_tail(t.items(), 20, 10, &UNICODE);
+        let rows = wrap_tail(t.items(), 20, 10, &Expansion::none(), &UNICODE);
         assert_eq!(
             glyph_texts(&rows),
             ["▎ fix the flaky test", "▎ and explain it"]
@@ -2682,7 +3029,7 @@ mod tests {
             text: "one two three four five".into(),
             partial: false,
         }]);
-        let rows = wrap_tail(t.items(), 12, 10, &UNICODE);
+        let rows = wrap_tail(t.items(), 12, 10, &Expansion::none(), &UNICODE);
         assert_eq!(glyph_texts(&rows), ["◆ one two", "  three four", "  five"]);
     }
 
@@ -2704,7 +3051,7 @@ mod tests {
                 partial: false,
             },
         ]);
-        let rows = wrap_tail(t.items(), 60, 50, &UNICODE);
+        let rows = wrap_tail(t.items(), 60, 50, &Expansion::none(), &UNICODE);
         let shape: Vec<bool> = rows.iter().map(|r| r.text().is_empty()).collect();
         // user, blank, prose, blank, tool, blank, tool, blank, prose
         assert_eq!(
@@ -2729,7 +3076,7 @@ mod tests {
             },
             AgentEvent::SessionExited { code: Some(1) },
         ]);
-        let rows = wrap_tail(t.items(), 40, 20, &UNICODE);
+        let rows = wrap_tail(t.items(), 40, 20, &Expansion::none(), &UNICODE);
         let texts = glyph_texts(&rows);
         assert!(texts.contains(&"· loaded".to_owned()));
         assert!(texts.contains(&"! slow".to_owned()));
@@ -2779,7 +3126,13 @@ mod tests {
             custom(Some(vec![Span::plain("built")])),
             AgentEvent::SessionExited { code: None },
         ]);
-        let texts = glyph_texts(&wrap_tail(t.items(), 40, 30, &crate::tui::glyphs::ASCII));
+        let texts = glyph_texts(&wrap_tail(
+            t.items(),
+            40,
+            30,
+            &Expansion::none(),
+            &crate::tui::glyphs::ASCII,
+        ));
         assert!(
             texts.iter().any(|t| t.starts_with("+ context from n")),
             "{texts:?}"
@@ -2826,7 +3179,9 @@ mod tests {
     #[test]
     fn a_turn_end_row_shows_tools_tokens_and_cost() {
         let t = applied(&turn());
-        let last = wrap_tail(t.items(), 60, 1, &UNICODE).pop().unwrap();
+        let last = wrap_tail(t.items(), 60, 1, &Expansion::none(), &UNICODE)
+            .pop()
+            .unwrap();
         // Replayed: no duration; tokens only when expanded.
         assert_eq!(last.text(), "  1 tool · $0.01");
         assert_eq!(last.segs[0].tone, Tone::Dim);
@@ -2854,7 +3209,9 @@ mod tests {
             let at = t0 + Duration::from_secs(if i == 4 { 133 } else { 0 });
             assert!(t.apply_live(i as u64 + 1, event, at));
         }
-        let last = wrap_tail(t.items(), 60, 1, &UNICODE).pop().unwrap();
+        let last = wrap_tail(t.items(), 60, 1, &Expansion::none(), &UNICODE)
+            .pop()
+            .unwrap();
         assert_eq!(last.text(), "  2m 13s · 1 tool · $0.01");
         // A turn whose message was replayed has no duration, live or not.
         let mut t = Transcript::default();
@@ -2865,7 +3222,9 @@ mod tests {
                 t.apply_live(i as u64 + 1, event, t0);
             }
         }
-        let last = wrap_tail(t.items(), 60, 1, &UNICODE).pop().unwrap();
+        let last = wrap_tail(t.items(), 60, 1, &Expansion::none(), &UNICODE)
+            .pop()
+            .unwrap();
         assert_eq!(last.text(), "  1 tool · $0.01");
     }
 
@@ -2878,7 +3237,9 @@ mod tests {
             turn: Some(1),
         };
         let t = applied(&events);
-        let last = wrap_tail(t.items(), 60, 1, &UNICODE).pop().unwrap();
+        let last = wrap_tail(t.items(), 60, 1, &Expansion::none(), &UNICODE)
+            .pop()
+            .unwrap();
         assert_eq!(last.segs[0].tone, Tone::Err);
         // Counters reset: a second turn starts from zero.
         let t = applied(&[
@@ -2910,6 +3271,330 @@ mod tests {
         ] {
             assert_eq!(duration_text(Duration::from_millis(ms)), text);
         }
+    }
+
+    /// A finished call with the given output (one string).
+    fn finished(id: &str, kind: ToolKind, input: Value, output: &str) -> Vec<AgentEvent> {
+        vec![
+            tool_call(id, "T", kind, input),
+            AgentEvent::ToolResult {
+                id: id.into(),
+                output: json!(output),
+                is_error: false,
+            },
+        ]
+    }
+
+    fn numbered_lines(count: usize) -> String {
+        (1..=count)
+            .map(|n| format!("out {n}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn open_of<'a>(t: &'a Transcript, selected: Option<usize>) -> Expansion<'a> {
+        t.expansion(selected)
+    }
+
+    #[test]
+    fn the_line_count_follows_expansion() {
+        let mut events = vec![AgentEvent::UserMessage {
+            text: "go".into(),
+            turn: Some(1),
+        }];
+        events.extend(finished(
+            "a",
+            ToolKind::Shell,
+            json!({"command": "seq"}),
+            &numbered_lines(30),
+        ));
+        for (id, path) in [("r1", "a.rs"), ("r2", "b.rs")] {
+            events.extend(finished(
+                id,
+                ToolKind::Read,
+                json!({"file_path": path}),
+                "x",
+            ));
+        }
+        events.extend(finished(
+            "b",
+            ToolKind::Other,
+            json!({"path": "x"}),
+            &numbered_lines(12),
+        ));
+        let mut t = applied(&events);
+        for width in [20u16, 40, 80] {
+            let closed = t.line_count(width);
+            assert_eq!(closed, wrap(t.items(), width).len());
+            t.toggle(1);
+            let one = t.line_count(width);
+            assert_eq!(one, wrap_open(t.items(), width, &open_of(&t, None)).len());
+            assert_eq!(one - closed, 29, "30 lines instead of 1 ({width})");
+            t.toggle_all();
+            let all = t.line_count(width);
+            assert_eq!(all, wrap_open(t.items(), width, &open_of(&t, None)).len());
+            assert!(all > one);
+            // Toggling inside `all` closes just that one.
+            t.toggle(1);
+            let rest = t.line_count(width);
+            assert_eq!(rest, wrap_open(t.items(), width, &open_of(&t, None)).len());
+            assert_eq!(all - rest, 29);
+            t.toggle_all();
+            assert_eq!(t.line_count(width), closed);
+        }
+    }
+
+    #[test]
+    fn expanded_output_shows_every_line_and_a_long_one_folds_its_middle() {
+        let mut events = finished(
+            "a",
+            ToolKind::Shell,
+            json!({"command": "seq"}),
+            &numbered_lines(5),
+        );
+        events.extend(finished(
+            "b",
+            ToolKind::Other,
+            json!({"path": "x"}),
+            &numbered_lines(300),
+        ));
+        let mut t = applied(&events);
+        assert_eq!(
+            texts(&wrap_tail(t.items(), 60, 4, &t.expansion(None), &UNICODE))[0],
+            "✓ Ran seq"
+        );
+        t.toggle(0);
+        let rows = texts(&wrap_tail(t.items(), 60, 99, &t.expansion(None), &UNICODE));
+        assert_eq!(
+            rows[..6],
+            [
+                "✓ Ran seq",
+                "  ╰ out 1",
+                "    out 2",
+                "    out 3",
+                "    out 4",
+                "    out 5"
+            ]
+        );
+        t.toggle(1);
+        let rows = texts(&wrap_tail(t.items(), 60, 999, &t.expansion(None), &UNICODE));
+        assert!(rows.iter().any(|r| r == "    ⋮ 100 more"), "{rows:?}");
+        assert!(
+            rows.contains(&"    out 100".to_owned()) && rows.contains(&"    out 201".to_owned())
+        );
+        assert!(!rows.contains(&"    out 101".to_owned()));
+        assert_eq!(
+            t.line_count(60),
+            wrap_open(t.items(), 60, &t.expansion(None)).len()
+        );
+    }
+
+    #[test]
+    fn an_opened_exploring_group_lists_its_calls() {
+        let mut events = Vec::new();
+        for (id, path) in [("r1", "a.rs"), ("r2", "b.rs")] {
+            events.extend(finished(
+                id,
+                ToolKind::Read,
+                json!({"file_path": path}),
+                "x",
+            ));
+        }
+        events.extend(finished(
+            "s",
+            ToolKind::Search,
+            json!({"pattern": "Theme", "path": "src"}),
+            "hit",
+        ));
+        let mut t = applied(&events);
+        assert!(collapsible(t.items(), 0));
+        assert!(!collapsible(t.items(), 1), "inside the group");
+        t.toggle(0);
+        let rows = texts(&wrap_tail(t.items(), 60, 9, &t.expansion(None), &UNICODE));
+        assert_eq!(
+            rows,
+            [
+                "✓ Explored 2 files, 1 search",
+                "    ⏵ Read a.rs",
+                "    ⏵ Read b.rs",
+                "    ⏵ Searched \"Theme\" in src",
+            ]
+        );
+        let ascii = texts(&wrap_tail(
+            t.items(),
+            60,
+            9,
+            &t.expansion(None),
+            &crate::tui::glyphs::ASCII,
+        ));
+        assert_eq!(ascii[1], "    > Read a.rs");
+        assert_eq!(t.line_count(60), 4);
+    }
+
+    #[test]
+    fn what_can_be_opened() {
+        let mut events = finished("a", ToolKind::Shell, json!({"command": "ls"}), "one");
+        events.extend(finished(
+            "b",
+            ToolKind::Shell,
+            json!({"command": "ls"}),
+            "one\ntwo",
+        ));
+        events.extend(finished(
+            "c",
+            ToolKind::Read,
+            json!({"file_path": "a"}),
+            "x",
+        ));
+        events.push(tool_call(
+            "d",
+            "T",
+            ToolKind::Shell,
+            json!({"command": "x"}),
+        ));
+        events.push(AgentEvent::Context {
+            text: "short".into(),
+            from: "a".into(),
+        });
+        events.push(AgentEvent::Context {
+            text: "a long first line of context that goes on and on and on".into(),
+            from: "a".into(),
+        });
+        events.push(AgentEvent::Usage {
+            input_tokens: 5,
+            output_tokens: 6,
+            cost_usd: None,
+        });
+        events.push(AgentEvent::TurnCompleted {
+            is_error: false,
+            result: None,
+            turn: None,
+        });
+        let t = applied(&events);
+        let found: Vec<bool> = (0..t.items().len())
+            .map(|i| collapsible(t.items(), i))
+            .collect();
+        // a: one line, nothing hidden; b: two lines; c: a lone read; d:
+        // running; the two context lines; the turn end with tokens (it also
+        // has a duration or tool count only because the tool ran).
+        assert_eq!(found[..6], [false, true, false, false, false, true]);
+        assert_eq!(
+            t.newest_collapsible(),
+            t.items()
+                .len()
+                .checked_sub(1)
+                .filter(|&i| found[i])
+                .or(Some(5))
+        );
+        assert_eq!(t.collapsible_before(5), Some(1));
+        assert_eq!(t.collapsible_after(1), Some(5));
+        assert_eq!(
+            t.collapsible_after(5),
+            found[6..].iter().position(|&f| f).map(|i| i + 6)
+        );
+    }
+
+    #[test]
+    fn an_opened_turn_end_shows_tokens_and_a_long_context_line_wraps() {
+        let mut events = vec![AgentEvent::Context {
+            text: "word ".repeat(12),
+            from: "a".into(),
+        }];
+        events.push(AgentEvent::Usage {
+            input_tokens: 3100,
+            output_tokens: 412,
+            cost_usd: Some(0.01),
+        });
+        events.push(AgentEvent::TurnCompleted {
+            is_error: false,
+            result: None,
+            turn: None,
+        });
+        let mut t = applied(&events);
+        let last = t.items().len() - 1;
+        assert!(collapsible(t.items(), 0) && collapsible(t.items(), last));
+        t.toggle(0);
+        t.toggle(last);
+        let rows = texts(&wrap_tail(t.items(), 30, 20, &t.expansion(None), &UNICODE));
+        assert!(rows.len() > 3, "{rows:?}");
+        assert!(
+            rows.last().is_some_and(|r| r.ends_with("↑3.1k ↓412")),
+            "{rows:?}"
+        );
+        assert_eq!(
+            t.line_count(30),
+            wrap_open(t.items(), 30, &t.expansion(None)).len()
+        );
+    }
+
+    #[test]
+    fn the_selected_item_gets_the_cursor_and_a_bold_first_row() {
+        let mut events = finished(
+            "a",
+            ToolKind::Shell,
+            json!({"command": "seq"}),
+            &numbered_lines(5),
+        );
+        events.extend(finished(
+            "b",
+            ToolKind::Shell,
+            json!({"command": "seq"}),
+            &numbered_lines(5),
+        ));
+        let t = applied(&events);
+        let rows = wrap_tail(t.items(), 60, 99, &t.expansion(Some(1)), &UNICODE);
+        let marked: Vec<usize> = (0..rows.len())
+            .filter(|&i| rows[i].mark.is_some())
+            .collect();
+        assert_eq!(marked.len(), 1, "one row carries the cursor");
+        let row = &rows[marked[0]];
+        assert_eq!(row.item, 1);
+        assert_eq!(row.text(), "✓ Ran seq");
+        assert!(row.segs.iter().all(|s| s.bold));
+        assert_eq!(row.mark.as_ref().map(|m| m.text.as_str()), Some("›"));
+        // The blank row above it is not the cursor row, and no row sets a fill.
+        assert!(rows[marked[0] - 1].mark.is_none());
+        let ascii = wrap_tail(
+            t.items(),
+            60,
+            99,
+            &t.expansion(Some(1)),
+            &crate::tui::glyphs::ASCII,
+        );
+        assert!(
+            ascii
+                .iter()
+                .any(|r| r.mark.as_ref().is_some_and(|m| m.text == ">"))
+        );
+        // The line count does not depend on the cursor.
+        assert_eq!(
+            wrap_open(t.items(), 60, &t.expansion(Some(1))).len(),
+            wrap(t.items(), 60).len()
+        );
+    }
+
+    #[test]
+    fn what_is_open_moves_up_with_its_item_when_the_oldest_are_dropped() {
+        let mut t = Transcript::default();
+        for n in 0..MAX_ITEMS {
+            t.push(Item::Notice(NoticeLevel::Info, format!("n{n}")));
+        }
+        t.toggle(MAX_ITEMS - 1);
+        t.toggle(5);
+        t.line_count(40);
+        t.push(Item::Notice(NoticeLevel::Info, "one more".into()));
+        // 1000 went, one notice was added at the top: the item that was last
+        // is now at MAX_ITEMS - 1 - 1000 + 1 - ... whatever it was, it stays
+        // open and the dropped one is forgotten.
+        let open: Vec<usize> = (0..t.items().len())
+            .filter(|&i| t.expansion(None).is_open(i))
+            .collect();
+        assert_eq!(open.len(), 1);
+        assert!(matches!(&t.items()[open[0]], Item::Notice(_, text) if text == "n9999"));
+        assert_eq!(
+            t.line_count(40),
+            wrap_open(t.items(), 40, &t.expansion(None)).len()
+        );
     }
 
     #[test]

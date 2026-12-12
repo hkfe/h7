@@ -24,7 +24,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::glyphs::{Caps, Glyphs};
 use super::keys::{self, Command};
 use super::layout::{self, Bottom, Layout};
-use super::transcript::{self, Item, Transcript, display_width};
+use super::transcript::{self, Expansion, Item, Transcript, display_width};
 use super::ui::{UiKey, UiState};
 
 /// The capability a server advertises when it supports `session.unsubscribe`.
@@ -90,8 +90,16 @@ pub const DISCONNECTED_MESSAGE: &str = "server connection closed — press any k
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
     Normal,
-    Switcher { selected: usize },
-    Approval { approval_id: String },
+    Switcher {
+        selected: usize,
+    },
+    Approval {
+        approval_id: String,
+    },
+    /// Ctrl+Up: `item` is the transcript item the cursor is on.
+    Browse {
+        item: usize,
+    },
     Help,
     Screensaver,
 }
@@ -756,6 +764,9 @@ impl App {
             Command::Complete => self.complete(),
             Command::Bound(name) => self.bound(&name),
             Command::Insert(c) => {
+                if matches!(self.mode, Mode::Browse { .. }) {
+                    self.mode = Mode::Normal;
+                }
                 self.input.insert_char(c);
                 self.typed_during_approval();
                 Vec::new()
@@ -854,6 +865,41 @@ impl App {
                 self.mode = Mode::Help;
                 Vec::new()
             }
+            Command::ExpandAll => {
+                if let Some(session) = self.active_entry_mut() {
+                    session.transcript.toggle_all();
+                }
+                self.clamp_scroll();
+                Vec::new()
+            }
+            Command::Browse => {
+                let newest = self
+                    .active_entry()
+                    .and_then(|s| s.transcript.newest_collapsible());
+                if let Some(item) = newest {
+                    self.mode = Mode::Browse { item };
+                    self.reveal(item);
+                }
+                Vec::new()
+            }
+            Command::Toggle => {
+                if let Mode::Browse { item } = self.mode {
+                    if let Some(session) = self.active_entry_mut() {
+                        session.transcript.toggle(item);
+                    }
+                    self.clamp_scroll();
+                    self.reveal(item);
+                }
+                Vec::new()
+            }
+            Command::PrevPrompt => {
+                self.jump_to_prompt(true);
+                Vec::new()
+            }
+            Command::NextPrompt => {
+                self.jump_to_prompt(false);
+                Vec::new()
+            }
             Command::FocusPanels => {
                 self.ui.focus_next(self.active.as_deref());
                 Vec::new()
@@ -893,13 +939,29 @@ impl App {
                 vec![Effect::RefreshSessions]
             }
             Command::SelectPrev | Command::SelectNext => {
-                if let Mode::Switcher { selected } = &mut self.mode {
-                    let last = self.sessions.len().saturating_sub(1);
-                    *selected = if command == Command::SelectPrev {
-                        selected.saturating_sub(1)
-                    } else {
-                        (*selected + 1).min(last)
-                    };
+                match self.mode {
+                    Mode::Switcher { ref mut selected } => {
+                        let last = self.sessions.len().saturating_sub(1);
+                        *selected = if command == Command::SelectPrev {
+                            selected.saturating_sub(1)
+                        } else {
+                            (*selected + 1).min(last)
+                        };
+                    }
+                    Mode::Browse { item } => {
+                        let next = self.active_entry().and_then(|s| {
+                            if command == Command::SelectPrev {
+                                s.transcript.collapsible_before(item)
+                            } else {
+                                s.transcript.collapsible_after(item)
+                            }
+                        });
+                        if let Some(next) = next {
+                            self.mode = Mode::Browse { item: next };
+                            self.reveal(next);
+                        }
+                    }
+                    _ => {}
                 }
                 Vec::new()
             }
@@ -985,6 +1047,75 @@ impl App {
             session.scroll = session.scroll.saturating_sub(lines);
         }
         session.follow = session.scroll == 0;
+    }
+
+    /// Scrolls the least that shows item `index` whole (or its start, when it
+    /// is taller than the view), a row clear of the pinned prompt at the top.
+    fn reveal(&mut self, index: usize) {
+        let width = self.transcript_columns();
+        let height = usize::from(self.transcript_height());
+        let Some(session) = self.active_entry_mut() else {
+            return;
+        };
+        let spans = session.transcript.item_spans(width);
+        let Some(&(start, len)) = spans.get(index) else {
+            return;
+        };
+        let total = session.transcript.scroll_rows(width);
+        let max = total.saturating_sub(height);
+        // The view shows rows `top..top + height` from the top of the range.
+        let top = max.saturating_sub(session.scroll);
+        let end = start + len;
+        let want = if start < top + 2 || len + 2 > height {
+            Some(start.saturating_sub(1))
+        } else if end > top + height {
+            Some(end - height)
+        } else {
+            None
+        };
+        if let Some(want) = want {
+            session.scroll = max.saturating_sub(want.min(max));
+            session.follow = session.scroll == 0;
+        }
+    }
+
+    /// Alt+Up / Alt+Down: scrolls so the previous or next user prompt is the
+    /// top row of the view; past the last one, to the bottom.
+    fn jump_to_prompt(&mut self, previous: bool) {
+        let width = self.transcript_columns();
+        let height = usize::from(self.transcript_height());
+        let Some(session) = self.active_entry_mut() else {
+            return;
+        };
+        let spans = session.transcript.item_spans(width);
+        let total = session.transcript.scroll_rows(width);
+        let max = total.saturating_sub(height);
+        let top = max.saturating_sub(session.scroll);
+        // The row of each prompt's text: its item starts with a blank row
+        // unless it is the first.
+        let mut prompts = session
+            .transcript
+            .items()
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| matches!(item, Item::User { .. }))
+            .map(|(i, _)| spans[i].0 + usize::from(i != 0));
+        let target = if previous {
+            prompts.rfind(|&row| row < top)
+        } else {
+            prompts.find(|&row| row > top)
+        };
+        match target {
+            Some(row) => {
+                session.scroll = max.saturating_sub(row.min(max));
+                session.follow = session.scroll == 0;
+            }
+            None if !previous => {
+                session.scroll = 0;
+                session.follow = true;
+            }
+            None => {}
+        }
     }
 
     fn jump_to_bottom(&mut self) {
@@ -1501,7 +1632,7 @@ impl App {
         let pending = self.active_pending().map(|a| a.id.clone());
         let before = self.mode.clone();
         match (&self.mode, pending) {
-            (Mode::Normal | Mode::Approval { .. }, Some(approval_id)) => {
+            (Mode::Normal | Mode::Approval { .. } | Mode::Browse { .. }, Some(approval_id)) => {
                 self.mode = Mode::Approval { approval_id };
             }
             (Mode::Screensaver, Some(approval_id)) => {
@@ -1576,6 +1707,26 @@ impl App {
     /// The active session's transcript items (empty without one).
     pub fn transcript(&self) -> &[Item] {
         self.active_entry().map_or(&[], |s| s.transcript.items())
+    }
+
+    /// What the active transcript shows open, and the browse cursor.
+    pub fn expansion(&self) -> Expansion<'_> {
+        let selected = match self.mode {
+            Mode::Browse { item } => Some(item),
+            _ => None,
+        };
+        match self.active_entry() {
+            Some(session) => session.transcript.expansion(selected),
+            None => {
+                static EMPTY: std::sync::LazyLock<HashSet<usize>> =
+                    std::sync::LazyLock::new(HashSet::new);
+                Expansion {
+                    all: false,
+                    items: &EMPTY,
+                    selected: None,
+                }
+            }
+        }
     }
 
     /// Wrapped lines the transcript is scrolled up from the bottom.
@@ -1781,6 +1932,7 @@ impl App {
         let hints = match &self.mode {
             Mode::Switcher { .. } => vec![hint("↑↓", "choose"), hint("esc", "back")],
             Mode::Help => vec![hint("esc", "close")],
+            Mode::Browse { .. } => vec![hint("enter", "expand"), hint("esc", "back")],
             Mode::Screensaver => Vec::new(),
             Mode::Normal | Mode::Approval { .. } => {
                 if self.approval_bar() {
@@ -1796,7 +1948,7 @@ impl App {
                         vec![hint("enter", "send"), hint("shift+enter", "new line")]
                     }
                 } else if self.status_facts().state == Some(SessionState::Running) {
-                    vec![hint("esc", "stop")]
+                    vec![hint("esc", "stop"), hint("ctrl+o", "show details")]
                 } else {
                     vec![
                         hint("/", "commands"),
@@ -3238,6 +3390,105 @@ mod model_tests {
         assert_eq!(app.transcript_height(), 4);
         assert_eq!(transcript::wrap(app.transcript(), 20).len(), 19);
         (app, t0)
+    }
+
+    /// "s1" with a finished shell call of `lines` lines of output, in a
+    /// 40x12 terminal.
+    fn with_output(lines: usize) -> (App, Instant) {
+        let (mut app, t0) = attached();
+        app.update(Action::Resize(40, 12));
+        let out = (1..=lines)
+            .map(|n| format!("l{n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let call = AgentEvent::ToolCall {
+            id: "c1".into(),
+            name: "Bash".into(),
+            kind: h7_protocol::event::ToolKind::Shell,
+            input: serde_json::json!({"command": "x"}),
+        };
+        let result = AgentEvent::ToolResult {
+            id: "c1".into(),
+            output: serde_json::json!(out),
+            is_error: false,
+        };
+        app.update(event("s1", 1, call));
+        app.update(event("s1", 2, result));
+        (app, t0)
+    }
+
+    #[test]
+    fn browse_does_nothing_without_a_collapsible_item() {
+        let (mut app, _) = with_output(1);
+        app.update(Action::Key(KeyEvent::new(
+            KeyCode::Up,
+            KeyModifiers::CONTROL,
+        )));
+        assert_eq!(app.mode(), &Mode::Normal);
+    }
+
+    #[test]
+    fn browse_is_left_by_an_approval_and_has_two_hints() {
+        let (mut app, _) = with_output(5);
+        app.update(Action::Key(KeyEvent::new(
+            KeyCode::Up,
+            KeyModifiers::CONTROL,
+        )));
+        assert_eq!(app.mode(), &Mode::Browse { item: 0 });
+        let hints: Vec<_> = app.hints().iter().map(|h| (h.key, h.word)).collect();
+        assert_eq!(hints, [("enter", "expand"), ("esc", "back")]);
+        app.update(event(
+            "s1",
+            3,
+            AgentEvent::ApprovalRequested {
+                id: "a1".into(),
+                tool: "Bash".into(),
+                kind: h7_protocol::event::ToolKind::Shell,
+                input: serde_json::json!({"command": "y"}),
+            },
+        ));
+        assert!(
+            matches!(app.mode(), Mode::Approval { .. }),
+            "{:?}",
+            app.mode()
+        );
+    }
+
+    #[test]
+    fn expanding_keeps_the_scroll_offset_inside_the_new_range() {
+        let (mut app, _) = with_output(30);
+        app.update(Action::Key(KeyEvent::new(
+            KeyCode::Char('o'),
+            KeyModifiers::CONTROL,
+        )));
+        // Open: 30 rows plus the card.
+        let width = app.transcript_columns();
+        assert_eq!(
+            app.active_entry_mut()
+                .map(|s| s.transcript.scroll_rows(width)),
+            Some(3 + 1 + 31)
+        );
+        for _ in 0..9 {
+            app.update(Action::Key(KeyEvent::new(
+                KeyCode::PageUp,
+                KeyModifiers::NONE,
+            )));
+        }
+        let far = app.scroll_offset();
+        assert!(far > 0);
+        // Closing again shrinks the range: the offset follows it down.
+        app.update(Action::Key(KeyEvent::new(
+            KeyCode::Char('o'),
+            KeyModifiers::CONTROL,
+        )));
+        // Collapsed again it fits the view: nothing to scroll.
+        assert_eq!(app.scroll_offset(), 0);
+        assert!(app.following());
+    }
+
+    #[test]
+    fn a_plugin_cannot_bind_ctrl_o() {
+        assert!(keys::BUILTIN_KEYS.contains(&"ctrl+o"));
     }
 
     #[test]

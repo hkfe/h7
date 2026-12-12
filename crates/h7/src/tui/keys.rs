@@ -49,12 +49,22 @@ pub enum Command {
     Help,
     /// F2: focus the next plugin panel.
     FocusPanels,
+    /// Ctrl+O: show or hide the hidden rows of every item.
+    ExpandAll,
+    /// Ctrl+Up: select items one by one (browse mode).
+    Browse,
+    /// Alt+Up: scroll so the previous user prompt is the top row.
+    PrevPrompt,
+    /// Alt+Down: scroll so the next user prompt is the top row.
+    NextPrompt,
+    /// Enter or Space in browse mode: open or close the selected item.
+    Toggle,
     /// Tab: complete a `/command` name or its arguments.
     Complete,
     /// A key no built-in binding uses, normalised (`ctrl+r`); Normal mode.
     /// A plugin may have bound it.
     Bound(String),
-    // Switcher.
+    // Switcher, and browse mode (Up and Down).
     /// Up or k.
     SelectPrev,
     /// Down or j.
@@ -85,6 +95,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
     ("Normal", NORMAL_HELP),
     ("Session switcher", SWITCHER_HELP),
     ("Approval", APPROVAL_HELP),
+    ("Browse", BROWSE_HELP),
     ("Panels", PANEL_HELP),
 ];
 
@@ -95,6 +106,15 @@ const SWITCHER_HELP: &[(&str, &str)] = &[
     ("n", "new session in this directory"),
     ("x", "close the selected session"),
     ("Esc", "back"),
+];
+
+/// The keys of browse mode (Ctrl+Up).
+const BROWSE_HELP: &[(&str, &str)] = &[
+    ("Ctrl+Up", "start; Up, Down pick an item"),
+    (
+        "Enter, Space, Esc",
+        "open or close it; leave (typing leaves too)",
+    ),
 ];
 
 /// The keys of the approval bar.
@@ -122,16 +142,23 @@ const NORMAL_HELP: &[(&str, &str)] = &[
         "Esc",
         "interrupt the running turn; if idle, clear the input",
     ),
-    ("Ctrl+C", "interrupt; when idle, press twice to quit"),
-    ("Ctrl+D", "quit when the input is empty"),
+    (
+        "Ctrl+C, Ctrl+D",
+        "interrupt; idle: twice quits, Ctrl+D if empty",
+    ),
     (
         "Ctrl+N, Ctrl+S, Ctrl+W",
         "new, switch, close (asks y/n) session",
     ),
-    ("PageUp, PageDown, mouse wheel", "scroll the transcript"),
-    ("End, Ctrl+End", "back to the bottom"),
-    ("Up, Down", "input history"),
-    ("Ctrl+Left, Ctrl+Right", "move by word"),
+    (
+        "PageUp, PageDown, mouse wheel",
+        "scroll (End, Ctrl+End: the bottom)",
+    ),
+    (
+        "Ctrl+O, Alt+Up, Alt+Down",
+        "hidden rows; previous, next prompt",
+    ),
+    ("Up, Down", "input history (Ctrl+Left/Right: by word)"),
     ("F1, /help", "this help, with the commands"),
     ("F2", "plugin panels"),
     ("Tab", "complete a /command"),
@@ -147,6 +174,7 @@ pub fn map(key: &KeyEvent, mode: &Mode) -> Option<Command> {
         Mode::Normal => normal(key),
         Mode::Switcher { .. } => switcher(key),
         Mode::Approval { .. } => approval(key),
+        Mode::Browse { .. } => browse(key),
         Mode::Help | Mode::Screensaver => Some(Command::Dismiss),
     }
 }
@@ -186,11 +214,15 @@ fn normal(key: &KeyEvent) -> Option<Command> {
                 'n' => NewSession,
                 's' => OpenSwitcher,
                 'w' => CloseSession,
+                'o' => ExpandAll,
                 _ => return bound(key),
             }
         }
         KeyCode::Backspace => Backspace,
         KeyCode::Delete => Delete,
+        KeyCode::Up if ctrl => Browse,
+        KeyCode::Up if key.modifiers.contains(KeyModifiers::ALT) => PrevPrompt,
+        KeyCode::Down if key.modifiers.contains(KeyModifiers::ALT) => NextPrompt,
         KeyCode::Left if ctrl => WordLeft,
         KeyCode::Right if ctrl => WordRight,
         KeyCode::Left => Left,
@@ -217,8 +249,8 @@ fn bound(key: &KeyEvent) -> Option<Command> {
 
 /// The keys with a built-in meaning in Normal mode, as binding names: a plugin
 /// binding to one never fires.
-pub const BUILTIN_KEYS: [&str; 8] = [
-    "ctrl+c", "ctrl+d", "ctrl+j", "ctrl+n", "ctrl+s", "ctrl+w", "f1", "f2",
+pub const BUILTIN_KEYS: [&str; 9] = [
+    "ctrl+c", "ctrl+d", "ctrl+j", "ctrl+n", "ctrl+o", "ctrl+s", "ctrl+w", "f1", "f2",
 ];
 
 /// The name a plugin binds `key` by (`ctrl+r`, `alt+shift+x`, `f5`), in the form
@@ -268,6 +300,23 @@ fn switcher(key: &KeyEvent) -> Option<Command> {
         (_, Some('n')) => SwitcherNew,
         (_, Some('x')) => SwitcherClose,
         (KeyCode::Esc, _) => Back,
+        _ => return None,
+    })
+}
+
+/// Browse mode: the arrows move, Enter and Space open or close the item,
+/// Esc leaves, and typing leaves and types.
+fn browse(key: &KeyEvent) -> Option<Command> {
+    use Command::*;
+    if is_ctrl_c(key) {
+        return Some(CtrlC);
+    }
+    Some(match (key.code, typed_char(key)) {
+        (KeyCode::Up, _) => SelectPrev,
+        (KeyCode::Down, _) => SelectNext,
+        (KeyCode::Enter, _) | (_, Some(' ')) => Toggle,
+        (KeyCode::Esc, _) => Back,
+        (_, Some(c)) => Insert(c),
         _ => return None,
     })
 }
@@ -416,6 +465,46 @@ mod tests {
     }
 
     #[test]
+    fn transcript_keys_map_in_normal_mode() {
+        let normal = Mode::Normal;
+        assert_eq!(map(&ctrl('o'), &normal), Some(Command::ExpandAll));
+        assert_eq!(
+            map(&press(KeyCode::Up, KeyModifiers::CONTROL), &normal),
+            Some(Command::Browse)
+        );
+        assert_eq!(
+            map(&press(KeyCode::Up, KeyModifiers::ALT), &normal),
+            Some(Command::PrevPrompt)
+        );
+        assert_eq!(
+            map(&press(KeyCode::Down, KeyModifiers::ALT), &normal),
+            Some(Command::NextPrompt)
+        );
+        // Plain arrows still walk the input history.
+        assert_eq!(map(&plain(KeyCode::Up), &normal), Some(Command::Up));
+    }
+
+    #[test]
+    fn browse_mode_moves_toggles_and_leaves() {
+        let m = Mode::Browse { item: 3 };
+        assert_eq!(map(&plain(KeyCode::Up), &m), Some(Command::SelectPrev));
+        assert_eq!(map(&plain(KeyCode::Down), &m), Some(Command::SelectNext));
+        assert_eq!(map(&plain(KeyCode::Enter), &m), Some(Command::Toggle));
+        assert_eq!(map(&plain(KeyCode::Char(' ')), &m), Some(Command::Toggle));
+        assert_eq!(map(&plain(KeyCode::Esc), &m), Some(Command::Back));
+        assert_eq!(map(&ctrl('c'), &m), Some(Command::CtrlC));
+        // Typing returns to the input and types.
+        assert_eq!(
+            map(&plain(KeyCode::Char('a')), &m),
+            Some(Command::Insert('a'))
+        );
+        assert_eq!(
+            map(&plain(KeyCode::Char('k')), &m),
+            Some(Command::Insert('k'))
+        );
+    }
+
+    #[test]
     fn f2_focuses_panels_in_approval_mode_too() {
         let mode = Mode::Approval {
             approval_id: "a".into(),
@@ -543,15 +632,19 @@ mod tests {
                 "mouse wheel",
                 "Up",
                 "F1",
+                "Ctrl+O",
+                "Alt+Up",
+                "Alt+Down",
             ],
         );
+        assert_lists("Browse", &["Ctrl+Up", "Enter", "Space", "Esc"]);
     }
 
     #[test]
     fn help_lists_the_switcher_and_approval_keys_in_their_own_sections() {
         assert_eq!(
             HELP.iter().map(|(title, _)| *title).collect::<Vec<_>>(),
-            ["Normal", "Session switcher", "Approval", "Panels"]
+            ["Normal", "Session switcher", "Approval", "Browse", "Panels"]
         );
         assert_lists(
             "Session switcher",

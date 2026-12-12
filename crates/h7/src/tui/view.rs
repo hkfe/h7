@@ -25,9 +25,9 @@ use h7_protocol::plugin::{CommandInfo, KeyBinding};
 use super::bottom::{self, RuleLabel};
 use super::glyphs::Glyphs;
 use super::keys;
-use super::rows;
-use super::theme::Theme;
-use super::transcript::{self, display_width, truncate, wrap_text};
+use super::rows::{self, Row, Seg};
+use super::theme::{Theme, Tone};
+use super::transcript::{self, Item, display_width, truncate, wrap_text};
 use crate::cmd::ls::state_name;
 
 /// Below this many columns or rows only `TOO_SMALL` is drawn.
@@ -121,7 +121,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
         Mode::Help => draw_help(buf, area, theme, app.commands(), app.keys()),
         // The screensaver itself is the runtime's; under it the screen stays
         // as it was.
-        Mode::Normal | Mode::Approval { .. } | Mode::Screensaver => {}
+        Mode::Normal | Mode::Approval { .. } | Mode::Browse { .. } | Mode::Screensaver => {}
     }
 
     if let Some(position) = cursor_position(app, area) {
@@ -186,7 +186,7 @@ fn draw_transcript(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
     // the whole transcript is wrapped only when it is scrolled to the top.
     let shown = app.scroll_offset().saturating_add(height);
     let width = transcript_width(area.width);
-    let mut lines = transcript::wrap_tail(app.transcript(), width, shown, g);
+    let mut lines = transcript::wrap_tail(app.transcript(), width, shown, &app.expansion(), g);
     // Fewer lines than asked for are the whole transcript: the session card
     // goes above it (and a blank row between them), and counts as rows.
     if lines.len() < shown {
@@ -218,6 +218,49 @@ fn draw_transcript(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
     };
     for (y, row) in (top..area.bottom()).zip(visible) {
         rows::draw_row(buf, area, y, row, theme);
+    }
+    // Scrolled up past the prompt of the turn on screen, its first row stays
+    // on the top row, with a blank row under it.
+    if app.scroll_offset() > 0
+        && height >= 3
+        && visible.len() == height
+        && let Some((turn, text)) = sticky_prompt(app.transcript(), &lines, start)
+    {
+        let bar = Seg::new(g.bar, Tone::Accent);
+        let first = wrap_text(text, usize::from(width)).swap_remove(0);
+        let mut row = Row::new(usize::MAX, Some(bar), vec![Seg::new(first, Tone::Text)]);
+        let label = match turn {
+            Some(turn) => format!("turn {turn} {} pinned", g.sep),
+            None => "pinned".to_owned(),
+        };
+        row.meta = Some(Seg::new(label, Tone::Dim));
+        rows::draw_row(buf, area, area.y, &row, theme);
+        rows::draw_row(buf, area, area.y + 1, &Row::blank(usize::MAX), theme);
+    }
+}
+
+/// The prompt to pin: the last user message at or above the top visible row
+/// (`lines[start]`) whose own first row is out of view, with its turn.
+fn sticky_prompt<'a>(
+    items: &'a [Item],
+    lines: &[Row],
+    start: usize,
+) -> Option<(Option<u64>, &'a str)> {
+    let at = lines.get(start)?.item;
+    // The session card belongs to no item.
+    let upto = items.get(..=at)?;
+    let user = upto
+        .iter()
+        .rposition(|item| matches!(item, Item::User { .. }))?;
+    // A prompt whose text row is on screen, or above the top row but still
+    // wrapped here, is out of view only if some row of it comes before `start`.
+    let out_of_view = user < at
+        || lines[..start]
+            .iter()
+            .any(|row| row.item == user && row.gutter.is_some());
+    match (out_of_view, &items[user]) {
+        (true, Item::User { text, turn }) => Some((*turn, text.as_str())),
+        _ => None,
     }
 }
 
@@ -1177,6 +1220,191 @@ mod tests {
 
     // ----- transcript -----
 
+    // ----- expanding, browsing, the sticky prompt -----
+
+    fn press(code: KeyCode, modifiers: KeyModifiers) -> Action {
+        Action::Key(KeyEvent::new(code, modifiers))
+    }
+
+    /// A finished shell call that printed `count` numbered lines.
+    fn long_shell_output(app: &mut App, count: usize) {
+        static IDS: AtomicU64 = AtomicU64::new(1);
+        let id = format!("sh{}", IDS.fetch_add(1, Ordering::Relaxed));
+        events(
+            app,
+            vec![
+                AgentEvent::ToolCall {
+                    id: id.clone(),
+                    name: "Bash".into(),
+                    kind: ToolKind::Shell,
+                    input: json!({"command": "seq 30"}),
+                },
+                AgentEvent::ToolResult {
+                    id,
+                    output: json!(numbered(count)),
+                    is_error: false,
+                },
+            ],
+        );
+    }
+
+    /// A user message of turn `turn`, then `rows` one-row paragraphs of
+    /// reply.
+    fn user_turn_with_long_reply(app: &mut App, turn: u64, rows: usize) {
+        let reply = (1..=rows)
+            .map(|n| format!("reply {n}"))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        events(
+            app,
+            vec![
+                AgentEvent::UserMessage {
+                    text: "please refactor the parser".into(),
+                    turn: Some(turn),
+                },
+                assistant(&reply),
+            ],
+        );
+    }
+
+    #[test]
+    fn ctrl_o_expands_hidden_output_and_back() {
+        let mut app = attached();
+        long_shell_output(&mut app, 30);
+        let s = resized(&mut app, 100, 40);
+        assert!(s.has("⋯ 29 more lines"));
+        app.update(ctrl('o'));
+        let s = render(&app, 100, 40);
+        assert!(s.has("line 1") && !s.has("29 more lines"));
+        app.update(ctrl('o'));
+        assert!(render(&app, 100, 40).has("29 more lines"));
+    }
+
+    #[test]
+    fn expanding_widens_the_scroll_range_by_the_rows_it_shows() {
+        let mut app = attached();
+        long_shell_output(&mut app, 30);
+        user_turn_with_long_reply(&mut app, 1, 10);
+        resized(&mut app, 100, 14);
+        let to_the_top = |app: &mut App| {
+            for _ in 0..40 {
+                app.update(key(KeyCode::PageUp));
+            }
+            app.scroll_offset()
+        };
+        let collapsed = to_the_top(&mut app);
+        app.update(key(KeyCode::End));
+        app.update(ctrl('o'));
+        let expanded = to_the_top(&mut app);
+        assert_eq!(expanded - collapsed, 29, "30 rows instead of 1");
+        assert!(render(&app, 100, 14).has("H7"), "the card is reachable");
+    }
+
+    #[test]
+    fn browse_mode_toggles_one_item() {
+        let mut app = attached();
+        long_shell_output(&mut app, 30);
+        long_shell_output(&mut app, 30);
+        app.update(press(KeyCode::Up, KeyModifiers::CONTROL)); // newest selected
+        app.update(key(KeyCode::Enter));
+        let s = resized(&mut app, 100, 60);
+        assert_eq!(
+            s.text().matches("29 more lines").count(),
+            1,
+            "only the newest opened"
+        );
+        let sel = s.row_with("›");
+        assert!(
+            s.rows[sel].starts_with("›"),
+            "the browse cursor sits in column 0"
+        );
+        assert!(s.rows[sel].contains("Ran"));
+        app.update(key(KeyCode::Esc));
+        assert_eq!(*app.mode(), Mode::Normal);
+        assert!(
+            !render(&app, 100, 60).rows[..56]
+                .iter()
+                .any(|r| r.starts_with('›'))
+        );
+    }
+
+    #[test]
+    fn browse_moves_between_collapsible_items_and_typing_leaves() {
+        let mut app = attached();
+        long_shell_output(&mut app, 30);
+        user_turn_with_long_reply(&mut app, 1, 2);
+        long_shell_output(&mut app, 30);
+        resized(&mut app, 100, 60);
+        app.update(press(KeyCode::Up, KeyModifiers::CONTROL));
+        assert!(
+            matches!(app.mode(), Mode::Browse { item: 3 }),
+            "{:?}",
+            app.mode()
+        );
+        app.update(key(KeyCode::Up));
+        assert!(
+            matches!(app.mode(), Mode::Browse { item: 0 }),
+            "{:?}",
+            app.mode()
+        );
+        app.update(key(KeyCode::Down));
+        app.update(key(KeyCode::Down));
+        assert!(
+            matches!(app.mode(), Mode::Browse { item: 3 }),
+            "stays on the newest"
+        );
+        app.update(key(KeyCode::Char('h')));
+        assert_eq!(*app.mode(), Mode::Normal);
+        assert_eq!(app.input_text(), "h");
+    }
+
+    #[test]
+    fn the_prompt_of_the_turn_on_screen_sticks_to_the_top() {
+        let mut app = attached();
+        user_turn_with_long_reply(&mut app, 7, 80); // turn 7, 80 rows of reply
+        app.update(Action::Resize(100, 30));
+        app.update(key(KeyCode::PageUp));
+        let s = render(&app, 100, 30);
+        assert!(s.rows[0].starts_with(" ▎ "), "{:?}", s.rows[0]);
+        assert!(s.rows[0].contains("turn 7 · pinned"));
+        assert!(s.rows[1].is_empty(), "one blank row under it");
+        assert!(s.rows[27].contains("lines below"));
+        assert!(s.last().contains("end jump to latest"));
+        // Back at the bottom the prompt is far above the view, still pinned.
+        app.update(key(KeyCode::End));
+        let s = render(&app, 100, 30);
+        assert!(!s.has("pinned"), "not scrolled: nothing pinned");
+    }
+
+    #[test]
+    fn a_prompt_in_view_is_not_pinned() {
+        let mut app = attached();
+        user_turn_with_long_reply(&mut app, 2, 3);
+        resized(&mut app, 100, 30);
+        app.update(key(KeyCode::PageUp));
+        assert!(!render(&app, 100, 30).has("pinned"));
+    }
+
+    #[test]
+    fn alt_arrows_jump_between_prompts() {
+        let mut app = attached();
+        user_turn_with_long_reply(&mut app, 1, 40);
+        user_turn_with_long_reply(&mut app, 2, 40);
+        resized(&mut app, 100, 30);
+        app.update(press(KeyCode::Up, KeyModifiers::ALT));
+        let s = render(&app, 100, 30);
+        assert!(s.rows[0].starts_with(" ▎ "), "{:?}", s.rows[0]);
+        assert!(s.rows[0].contains("please refactor"));
+        assert!(!s.has("pinned"), "it is the top row itself");
+        app.update(press(KeyCode::Up, KeyModifiers::ALT));
+        let s = render(&app, 100, 30);
+        assert!(s.rows[0].contains("please refactor"));
+        assert!(!s.has("pinned"));
+        app.update(press(KeyCode::Down, KeyModifiers::ALT));
+        app.update(press(KeyCode::Down, KeyModifiers::ALT));
+        assert_eq!(app.scroll_offset(), 0, "past the last prompt: the bottom");
+    }
+
     #[test]
     fn a_tool_call_shows_its_kind_and_a_notice_its_level() {
         let mut app = attached();
@@ -1497,7 +1725,11 @@ mod tests {
             "{}",
             screen.last()
         );
-        assert!(screen.last().ends_with("esc stop"), "{}", screen.last());
+        assert!(
+            screen.last().ends_with("esc stop   ctrl+o show details"),
+            "{}",
+            screen.last()
+        );
         assert!(
             screen.rows[21].ends_with(" 2/3 sessions · 2 queued ──"),
             "{}",
@@ -1889,6 +2121,7 @@ mod tests {
                 "Normal",
                 "Session switcher",
                 "Approval",
+                "Browse",
                 "Panels",
                 "Commands"
             ]
