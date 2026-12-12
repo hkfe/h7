@@ -130,7 +130,9 @@ use std::sync::{Mutex, PoisonError};
 use h7_protocol::event::{AgentEvent, ToolKind};
 use serde_json::{Value, json};
 
-use super::process::{ProcessSpec, spawn_json_lines};
+use super::process::{
+    DEFAULT_SHUTDOWN_GRACE, ProcessSpec, StatelessCodec, spawn_json_lines, unparseable_line,
+};
 use super::{Backend, BackendHandle, BackendInfo, SessionConfig};
 
 const BACKEND: &str = "claude";
@@ -212,10 +214,13 @@ impl Backend for ClaudeBackend {
             program,
             args: claude_args(&config),
             cwd: config.cwd,
-            parse: parse_line,
-            encode_user_message: user_message_line,
-            encode_interrupt: Some(interrupt_line),
-            encode_approval: Some(approval_line),
+            codec: Box::new(StatelessCodec {
+                parse: parse_line,
+                encode_user_message: user_message_line,
+                encode_interrupt: Some(interrupt_line),
+                encode_approval: Some(approval_line),
+            }),
+            shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
         })
     }
 }
@@ -245,38 +250,11 @@ pub fn claude_args(config: &SessionConfig) -> Vec<String> {
     args
 }
 
-/// How much of a line that is not JSON is quoted in the `BackendError` for
-/// it. A line can be megabytes long, and JSON escaping can make it several
-/// times longer still (six bytes for a control byte), past what one protocol
-/// frame may carry.
-const UNPARSEABLE_ECHO_LIMIT: usize = 1024;
-
-/// The start of `line`: at most `UNPARSEABLE_ECHO_LIMIT` bytes, cut between
-/// characters.
-fn echo_prefix(line: &str) -> &str {
-    let mut end = line.len().min(UNPARSEABLE_ECHO_LIMIT);
-    while !line.is_char_boundary(end) {
-        end -= 1;
-    }
-    &line[..end]
-}
-
 /// Maps one line of `claude` stdout to events.
 pub fn parse_line(line: &str) -> Vec<AgentEvent> {
     let value: Value = match serde_json::from_str(line.trim()) {
         Ok(value) => value,
-        Err(error) => {
-            let shown = echo_prefix(line);
-            let message = if shown.len() == line.len() {
-                format!("unparseable claude output ({error}): {line}")
-            } else {
-                format!(
-                    "unparseable claude output ({error}): {shown}... ({} bytes in all)",
-                    line.len()
-                )
-            };
-            return vec![AgentEvent::BackendError { message }];
-        }
+        Err(error) => return vec![unparseable_line(BACKEND, &error, line)],
     };
     // `complete`: every part of the line is represented by `events`.
     let (mut events, complete) = match value.get("type").and_then(Value::as_str) {
@@ -448,6 +426,12 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    use crate::backend::H7_MCP_SERVER;
+
+    #[test]
+    fn the_plugin_prefix_names_h7_s_server() {
+        assert_eq!(PLUGIN_TOOL_PREFIX, format!("mcp__{H7_MCP_SERVER}__"));
+    }
 
     const TEXT: &str = include_str!("../../tests/fixtures/claude/text.jsonl");
     const TOOL: &str = include_str!("../../tests/fixtures/claude/tool.jsonl");

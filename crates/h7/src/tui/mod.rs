@@ -77,9 +77,8 @@ pub struct TuiArgs {
     #[arg(long, value_name = "ID")]
     session: Option<String>,
 
-    /// Backend new sessions run on. Hidden: for trying the UI against the
-    /// scripted `fake` backend (`H7_ENABLE_FAKE_BACKEND=1`).
-    #[arg(long, default_value = "claude", hide = true)]
+    /// Backend new sessions run on (for example claude or codex).
+    #[arg(long, default_value = "claude")]
     backend: String,
 }
 

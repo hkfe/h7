@@ -2,19 +2,27 @@
 //! output arrives as `AgentEvent`s, plus the registry of available backends.
 
 pub mod claude;
+pub mod codex;
 pub mod conform;
 pub mod fake;
 #[cfg(test)]
 mod kit;
 pub mod process;
+#[cfg(test)]
+pub(crate) mod testing;
 mod tree;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use h7_protocol::event::AgentEvent;
 use tokio::sync::mpsc;
+
+/// The name H7's own MCP server (the plugin bridge) goes by in an agent's
+/// configuration; tool names and kinds derive from it.
+pub const H7_MCP_SERVER: &str = "h7";
 
 /// What a backend needs to start a session.
 #[derive(Debug, Clone)]
@@ -53,6 +61,13 @@ pub trait Backend: Send + Sync {
             name: self.name(),
             tool_injection: false,
         }
+    }
+
+    /// How long the backend's process may take to exit after `Shutdown`
+    /// before it is killed. A session waits this long, plus a margin, when
+    /// it is closed.
+    fn shutdown_grace(&self) -> Duration {
+        process::DEFAULT_SHUTDOWN_GRACE
     }
 
     async fn spawn(&self, config: SessionConfig) -> anyhow::Result<BackendHandle>;
@@ -107,6 +122,17 @@ mod tests {
             }
         );
         assert_eq!(
+            codex::CodexBackend::new().describe(),
+            BackendInfo {
+                name: "codex",
+                tool_injection: true,
+            }
+        );
+        assert_eq!(
+            codex::CodexBackend::new().shutdown_grace(),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
             fake::FakeBackend.describe(),
             BackendInfo {
                 name: "fake",
@@ -120,5 +146,12 @@ mod tests {
                 tool_injection: false,
             }
         );
+        for grace in [
+            claude::ClaudeBackend.shutdown_grace(),
+            fake::FakeBackend.shutdown_grace(),
+            Plain.shutdown_grace(),
+        ] {
+            assert_eq!(grace, process::DEFAULT_SHUTDOWN_GRACE);
+        }
     }
 }

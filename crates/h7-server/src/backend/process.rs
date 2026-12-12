@@ -1,24 +1,39 @@
 //! A generic driver for agent CLIs that speak JSON lines on stdin and stdout.
 //! It knows nothing about any particular CLI: a [`ProcessSpec`] says what to
-//! run and how to translate lines in both directions.
+//! run, and its [`LineCodec`] translates lines in both directions. A codec may
+//! keep state; [`StatelessCodec`] wraps plain functions.
 //!
 //! The child runs with piped stdio and `kill_on_drop`, at the root of a
 //! [`ProcessTree`]: every kill below reaches its descendants too. Four tasks:
 //!
-//! - the stdout reader translates each line with `parse` and forwards the
-//!   events;
+//! - the stdout reader hands each line to the codec and forwards the events
+//!   it returns;
 //! - the stderr collector keeps the tail of stderr;
 //! - the stdin writer writes the lines it is given, in order. It owns stdin,
 //!   so a child that stops reading stdin blocks only this task;
-//! - the driver handles commands, hands lines to the writer without ever
-//!   waiting for a write, and waits for the child.
+//! - the driver calls the codec for `start` and for each command, hands the
+//!   lines that come out to the writer without ever waiting for a write, and
+//!   waits for the child.
 //!
-//! `Shutdown`, or the command channel closing, closes stdin (once the lines
-//! already queued are written) and kills the child if it has not exited
-//! [`SHUTDOWN_GRACE`] later. The event receiver closing kills it at once.
-//! Once the child has exited, the stdout events are all forwarded first, then
-//! stderr as one `BackendError` if the exit code was not 0, then
-//! `SessionExited`, and then the event channel closes.
+//! The codec sits behind one lock, shared by the reader and the driver. The
+//! lock is held for a single codec call and never across an `.await`, so
+//! calls never overlap and a codec must not block. Events returned by a
+//! command (or by `start`) are queued by the driver and sent as soon as the
+//! event channel has room; they are not ordered against events the reader
+//! forwards.
+//!
+//! What the codec returns for a stdout line is applied replies first: lines to
+//! write, and a request to stop, go to the driver over their own channel
+//! before the reader forwards the events, so a slow event consumer never
+//! delays a reply. A stop does what `Shutdown` does. When the driver's loop
+//! ends it closes that channel, releasing a reader blocked on a reply.
+//!
+//! `Shutdown`, a stop from the codec, or the command channel closing, closes
+//! stdin (once the lines already queued are written) and kills the child if
+//! it has not exited the spec's `shutdown_grace` later. The event receiver
+//! closing kills it at once. Once the child has exited, the stdout events are
+//! all forwarded first, then stderr as one `BackendError` if the exit code
+//! was not 0, then `SessionExited`, and then the event channel closes.
 //!
 //! A backend may announce its session more than once; only the first
 //! `SessionStarted` is forwarded as such, later announcements are forwarded
@@ -34,8 +49,10 @@
 //! not delivered and kills the child at once; the stream ends as for any exit.
 //! Later commands are dropped with a warning only.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -54,8 +71,9 @@ use super::tree::ProcessTree;
 use super::{AgentCommand, BackendHandle};
 
 const CHANNEL_CAPACITY: usize = 256;
-/// How long the child may take to exit after its stdin is closed.
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+/// How long a child may take to exit after its stdin is closed, unless its
+/// spec says otherwise.
+pub const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 /// After the child exits, how long in total to wait on its stdout and stderr
 /// pipes for more output or end of file (a grandchild may hold them open).
 /// Time spent handing already-read stdout lines to a slow consumer does not
@@ -69,13 +87,57 @@ const STDERR_LIMIT: usize = 64 * 1024;
 /// client's frame limit, [`MAX_LINE_BYTES`]; half of it leaves that room.
 const STDOUT_LINE_LIMIT: usize = MAX_LINE_BYTES / 2;
 
-/// How to run one agent CLI and translate its lines.
-pub struct ProcessSpec {
-    /// Backend name, for logs and for `Raw` events.
-    pub backend: &'static str,
-    pub program: PathBuf,
-    pub args: Vec<String>,
-    pub cwd: PathBuf,
+/// What a codec wants done after one call.
+#[derive(Debug, Default, PartialEq)]
+pub struct CodecOutput {
+    /// Forwarded to the session, in order.
+    pub events: Vec<AgentEvent>,
+    /// Written to the child's stdin, in order. No trailing newline.
+    pub lines: Vec<String>,
+    /// End the session as `AgentCommand::Shutdown` does: close stdin once
+    /// `lines` are written, kill after the spec's grace.
+    pub stop: bool,
+}
+
+impl CodecOutput {
+    pub fn event(event: AgentEvent) -> Self {
+        Self {
+            events: vec![event],
+            ..Self::default()
+        }
+    }
+
+    pub fn line(line: String) -> Self {
+        Self {
+            lines: vec![line],
+            ..Self::default()
+        }
+    }
+}
+
+/// Translates between one agent CLI's lines and H7. One codec per child; it
+/// may keep state. Calls never overlap (the driver holds a lock around each),
+/// must not block, and must not rely on the order in which events returned by
+/// `on_stdout` and events returned by the command methods reach the session.
+pub trait LineCodec: Send + 'static {
+    /// Called once, right after the child is spawned.
+    fn start(&mut self) -> CodecOutput {
+        CodecOutput::default()
+    }
+    /// One stdout line, without its line ending, never blank.
+    fn on_stdout(&mut self, line: &str) -> CodecOutput;
+    fn user_message(&mut self, text: &str) -> CodecOutput;
+    /// `None`: this CLI has no interrupt; the driver kills the process tree.
+    fn interrupt(&mut self) -> Option<CodecOutput>;
+    /// The answer to `ApprovalRequested { id, .. }`.
+    fn approval(&mut self, _id: &str, _approved: bool) -> CodecOutput {
+        CodecOutput::default()
+    }
+}
+
+/// A codec made of pure functions.
+#[derive(Clone, Copy)]
+pub struct StatelessCodec {
     /// Maps one stdout line (without its line ending) to events.
     pub parse: fn(&str) -> Vec<AgentEvent>,
     /// One stdin line, no trailing newline.
@@ -85,6 +147,76 @@ pub struct ProcessSpec {
     /// One stdin line that answers approval `id` (allowed if the flag is
     /// true). `None`: the backend never asks, and answers are dropped.
     pub encode_approval: Option<fn(&str, bool) -> String>,
+}
+
+impl LineCodec for StatelessCodec {
+    fn on_stdout(&mut self, line: &str) -> CodecOutput {
+        CodecOutput {
+            events: (self.parse)(line),
+            ..CodecOutput::default()
+        }
+    }
+
+    fn user_message(&mut self, text: &str) -> CodecOutput {
+        CodecOutput::line((self.encode_user_message)(text))
+    }
+
+    fn interrupt(&mut self) -> Option<CodecOutput> {
+        self.encode_interrupt
+            .map(|encode| CodecOutput::line(encode()))
+    }
+
+    fn approval(&mut self, id: &str, approved: bool) -> CodecOutput {
+        match self.encode_approval {
+            Some(encode) => CodecOutput::line(encode(id, approved)),
+            None => {
+                tracing::debug!(approval_id = %id, approved, "this backend takes no approval answers; ignored");
+                CodecOutput::default()
+            }
+        }
+    }
+}
+
+/// How to run one agent CLI and translate its lines.
+pub struct ProcessSpec {
+    /// Backend name, for logs and for `Raw` events.
+    pub backend: &'static str,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub codec: Box<dyn LineCodec>,
+    /// How long the child may take to exit after its stdin is closed.
+    pub shutdown_grace: Duration,
+}
+
+/// How much of a line that is not JSON is quoted in the `BackendError` for
+/// it. A line can be megabytes long, and JSON escaping can make it several
+/// times longer still (six bytes for a control byte), past what one protocol
+/// frame may carry.
+const UNPARSEABLE_ECHO_LIMIT: usize = 1024;
+
+/// The start of `line`: at most `UNPARSEABLE_ECHO_LIMIT` bytes, cut between
+/// characters.
+fn echo_prefix(line: &str) -> &str {
+    let mut end = line.len().min(UNPARSEABLE_ECHO_LIMIT);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    &line[..end]
+}
+
+/// The `BackendError` for a stdout line of `backend` that is not JSON.
+pub(super) fn unparseable_line(backend: &str, error: &serde_json::Error, line: &str) -> AgentEvent {
+    let shown = echo_prefix(line);
+    let message = if shown.len() == line.len() {
+        format!("unparseable {backend} output ({error}): {line}")
+    } else {
+        format!(
+            "unparseable {backend} output ({error}): {shown}... ({} bytes in all)",
+            line.len()
+        )
+    };
+    AgentEvent::BackendError { message }
 }
 
 /// Starts the child and the tasks that drive it. Must be called within a
@@ -120,9 +252,12 @@ pub fn spawn_json_lines(spec: ProcessSpec) -> anyhow::Result<BackendHandle> {
     let (event_tx, events) = mpsc::channel(CHANNEL_CAPACITY);
     let (stdout_exited, stdout_exited_rx) = oneshot::channel();
     let (stderr_exited, stderr_exited_rx) = oneshot::channel();
+    let (reply_tx, replies) = mpsc::channel(CHANNEL_CAPACITY);
+    let codec: SharedCodec = Arc::new(Mutex::new(spec.codec));
     let stdout_spec = StdoutSpec {
         backend: spec.backend,
-        parse: spec.parse,
+        codec: Arc::clone(&codec),
+        replies: reply_tx,
         max_line: STDOUT_LINE_LIMIT,
     };
     let stdout_task = tokio::spawn(
@@ -139,14 +274,14 @@ pub fn spawn_json_lines(spec: ProcessSpec) -> anyhow::Result<BackendHandle> {
         tokio::spawn(write_stdin(stdin, stdin_rx, spec.backend).with_current_subscriber());
     let driver = Driver {
         backend: spec.backend,
-        encode_user_message: spec.encode_user_message,
-        encode_interrupt: spec.encode_interrupt,
-        encode_approval: spec.encode_approval,
+        codec,
+        shutdown_grace: spec.shutdown_grace,
         tree,
         child,
         stdin: Some(stdin_tx),
         events: event_tx,
-        notice: None,
+        notices: VecDeque::new(),
+        kill_at: None,
     };
     let tasks = Tasks {
         stdout: stdout_task,
@@ -155,7 +290,11 @@ pub fn spawn_json_lines(spec: ProcessSpec) -> anyhow::Result<BackendHandle> {
         stdout_exited,
         stderr_exited,
     };
-    tokio::spawn(driver.run(command_rx, tasks).with_current_subscriber());
+    tokio::spawn(
+        driver
+            .run(command_rx, replies, tasks)
+            .with_current_subscriber(),
+    );
     Ok(BackendHandle { commands, events })
 }
 
@@ -169,11 +308,24 @@ struct Tasks {
     stderr_exited: oneshot::Sender<()>,
 }
 
+/// The codec, shared by the stdout reader and the driver. The lock is held
+/// for one codec call and never across an `.await`.
+type SharedCodec = Arc<Mutex<Box<dyn LineCodec>>>;
+
+fn lock(codec: &SharedCodec) -> MutexGuard<'_, Box<dyn LineCodec>> {
+    codec.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What the stdout reader asks of the driver after one line.
+struct Reply {
+    lines: Vec<String>,
+    stop: bool,
+}
+
 struct Driver {
     backend: &'static str,
-    encode_user_message: fn(&str) -> String,
-    encode_interrupt: Option<fn() -> String>,
-    encode_approval: Option<fn(&str, bool) -> String>,
+    codec: SharedCodec,
+    shutdown_grace: Duration,
     /// Declared before `child` so it is dropped first: on Unix, dropping it
     /// kills the process group while the child is not yet reaped.
     tree: ProcessTree,
@@ -182,13 +334,21 @@ struct Driver {
     /// once the child was found not reading it.
     stdin: Option<mpsc::Sender<String>>,
     events: mpsc::Sender<AgentEvent>,
-    /// An event the driver itself must report, sent as soon as the event
-    /// channel has room so the loop never waits on the consumer.
-    notice: Option<AgentEvent>,
+    /// Events the driver itself must report (its own errors, and the events
+    /// of codec calls made by the driver), sent as soon as the event channel
+    /// has room so the loop never waits on the consumer.
+    notices: VecDeque<AgentEvent>,
+    /// When to kill the child if it has not exited; set once stdin closes.
+    kill_at: Option<Instant>,
 }
 
 impl Driver {
-    async fn run(mut self, mut commands: mpsc::Receiver<AgentCommand>, tasks: Tasks) {
+    async fn run(
+        mut self,
+        mut commands: mpsc::Receiver<AgentCommand>,
+        mut replies: mpsc::Receiver<Reply>,
+        tasks: Tasks,
+    ) {
         let Tasks {
             stdout: mut stdout_task,
             stderr: mut stderr_task,
@@ -197,47 +357,54 @@ impl Driver {
             stderr_exited,
         } = tasks;
         let mut commands_open = true;
-        let mut kill_at: Option<Instant> = None;
+        let mut replies_open = true;
         // A permit borrows its sender; reserving on a clone keeps `self`
         // free for the other branches. Dropped when `run` returns.
         let notices = self.events.clone();
+        let started = lock(&self.codec).start();
+        self.apply(started, "start line");
         let status = loop {
             tokio::select! {
                 status = self.child.wait() => break status,
                 command = commands.recv(), if commands_open => match command {
                     Some(AgentCommand::UserMessage(text)) => {
-                        let line = (self.encode_user_message)(&text);
-                        self.write_line(line, "user message");
+                        let out = lock(&self.codec).user_message(&text);
+                        self.apply(out, "user message");
                     }
-                    Some(AgentCommand::Interrupt) => match self.encode_interrupt {
-                        Some(encode) => self.write_line(encode(), "interrupt"),
-                        None => self.kill(),
-                    },
-                    Some(AgentCommand::Approval { id, approved }) => match self.encode_approval {
-                        Some(encode) => self.write_line(encode(&id, approved), "approval answer"),
-                        None => {
-                            tracing::debug!(backend = self.backend, approval_id = %id, approved, "this backend takes no approval answers; ignored");
+                    Some(AgentCommand::Interrupt) => {
+                        let out = lock(&self.codec).interrupt();
+                        match out {
+                            Some(out) => self.apply(out, "interrupt"),
+                            None => self.kill(),
                         }
-                    },
+                    }
+                    Some(AgentCommand::Approval { id, approved }) => {
+                        let out = lock(&self.codec).approval(&id, approved);
+                        self.apply(out, "approval answer");
+                    }
                     Some(AgentCommand::Shutdown) | None => {
                         if command.is_none() {
                             commands_open = false;
                         }
-                        // The writer closes stdin once it has written the
-                        // lines already queued: the child sees end of file.
-                        self.stdin = None;
-                        kill_at.get_or_insert(Instant::now() + SHUTDOWN_GRACE);
+                        self.close_stdin();
                     }
                 },
-                () = sleep_until(kill_at), if kill_at.is_some() => {
+                reply = replies.recv(), if replies_open => match reply {
+                    Some(Reply { lines, stop }) => {
+                        let out = CodecOutput { lines, stop, ..CodecOutput::default() };
+                        self.apply(out, "reply");
+                    }
+                    None => replies_open = false,
+                },
+                () = sleep_until(self.kill_at), if self.kill_at.is_some() => {
                     tracing::warn!(backend = self.backend, "backend did not exit after its stdin closed; killing it");
-                    kill_at = None;
+                    self.kill_at = None;
                     self.kill();
                 }
-                permit = notices.reserve(), if self.notice.is_some() => {
+                permit = notices.reserve(), if !self.notices.is_empty() => {
                     // An error means nobody reads the events: the branch
                     // below handles that.
-                    if let (Ok(permit), Some(notice)) = (permit, self.notice.take()) {
+                    if let (Ok(permit), Some(notice)) = (permit, self.notices.pop_front()) {
                         permit.send(notice);
                     }
                 }
@@ -253,6 +420,8 @@ impl Driver {
                 }
             }
         };
+        // A reader blocked on sending a reply must not hold up the drain.
+        replies.close();
         self.tree.child_reaped();
         // Lines still queued for an exited child cannot be delivered.
         writer_task.abort();
@@ -283,8 +452,8 @@ impl Driver {
             stderr_task.abort();
             return;
         };
-        // A notice the loop had no room to send yet.
-        if let Some(notice) = self.notice.take() {
+        // Notices the loop had no room to send yet.
+        while let Some(notice) = self.notices.pop_front() {
             let _ = self.events.send(notice).await;
         }
         let stderr = stderr.unwrap_or_default();
@@ -298,6 +467,26 @@ impl Driver {
                 .await;
         }
         let _ = self.events.send(AgentEvent::SessionExited { code }).await;
+    }
+
+    /// Applies what a codec call asked for: its lines go to the stdin
+    /// writer, its events become notices, and `stop` closes stdin.
+    fn apply(&mut self, out: CodecOutput, what: &str) {
+        for line in out.lines {
+            self.write_line(line, what);
+        }
+        self.notices.extend(out.events);
+        if out.stop {
+            self.close_stdin();
+        }
+    }
+
+    /// Closes stdin once the lines already queued are written (the child sees
+    /// end of file) and schedules the kill.
+    fn close_stdin(&mut self) {
+        self.stdin = None;
+        self.kill_at
+            .get_or_insert(Instant::now() + self.shutdown_grace);
     }
 
     /// Queues `line` (the encoded `what`) for the stdin writer, never
@@ -341,7 +530,7 @@ impl Driver {
             "the backend is not reading its stdin; dropping the {what} and stopping the backend"
         );
         self.stdin = None;
-        self.notice = Some(AgentEvent::BackendError {
+        self.notices.push_back(AgentEvent::BackendError {
             message: format!(
                 "{} is not reading its input; the {what} was not delivered. Stopping the backend.",
                 self.backend
@@ -394,7 +583,9 @@ async fn write_stdin(
 
 struct StdoutSpec {
     backend: &'static str,
-    parse: fn(&str) -> Vec<AgentEvent>,
+    codec: SharedCodec,
+    /// Where lines the codec wants written (and a stop) go: to the driver.
+    replies: mpsc::Sender<Reply>,
     /// Longest line accepted, in bytes, without its newline.
     max_line: usize,
 }
@@ -551,7 +742,17 @@ impl Lines {
         if line.trim().is_empty() {
             return true;
         }
-        for event in (self.spec.parse)(line) {
+        let out = lock(&self.spec.codec).on_stdout(line);
+        // Replies first: a slow event consumer must never delay them. The
+        // driver has gone when this fails; the events still count.
+        if !out.lines.is_empty() || out.stop {
+            let reply = Reply {
+                lines: out.lines,
+                stop: out.stop,
+            };
+            let _ = self.spec.replies.send(reply).await;
+        }
+        for event in out.events {
             let event = match event {
                 AgentEvent::SessionStarted { .. } if self.started => AgentEvent::Raw {
                     backend: self.spec.backend.into(),
@@ -609,39 +810,7 @@ mod tests {
     /// The `echo_lines` example, built once per test run.
     fn echo_lines() -> &'static Path {
         static EXE: OnceLock<PathBuf> = OnceLock::new();
-        EXE.get_or_init(|| {
-            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-            // Ask cargo where it put the example rather than guessing from the
-            // test binary's own path: the layout of the target directory
-            // differs between cargo versions.
-            let output = std::process::Command::new(cargo)
-                .args([
-                    "build",
-                    "--quiet",
-                    "-p",
-                    "h7-server",
-                    "--example",
-                    "echo_lines",
-                    "--message-format=json",
-                ])
-                .current_dir(env!("CARGO_MANIFEST_DIR"))
-                .stderr(std::process::Stdio::inherit())
-                .output()
-                .expect("run cargo build");
-            assert!(output.status.success(), "building echo_lines failed");
-            let path = String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-                .filter(|message| {
-                    message["reason"] == "compiler-artifact"
-                        && message["target"]["name"] == "echo_lines"
-                })
-                .filter_map(|message| message["executable"].as_str().map(PathBuf::from))
-                .next_back()
-                .expect("cargo reported no executable for echo_lines");
-            assert!(path.exists(), "{} missing", path.display());
-            path
-        })
+        EXE.get_or_init(|| crate::backend::testing::example("echo_lines"))
     }
 
     /// `{"ready":true}` (or the non-JSON `ready again`) is the session start;
@@ -673,17 +842,32 @@ mod tests {
         }
     }
 
-    fn spec(program: &Path, args: &[String]) -> ProcessSpec {
-        ProcessSpec {
-            backend: "test",
-            program: program.to_path_buf(),
-            args: args.to_vec(),
-            cwd: std::env::temp_dir(),
+    fn codec() -> StatelessCodec {
+        StatelessCodec {
             parse,
             encode_user_message: |text| format!("msg {text}"),
             encode_interrupt: Some(|| "interrupt".to_string()),
             encode_approval: Some(|id, approved| format!("approval {id} {approved}")),
         }
+    }
+
+    fn shared_codec() -> SharedCodec {
+        Arc::new(Mutex::new(Box::new(codec())))
+    }
+
+    fn spec_with(codec: impl LineCodec, program: &Path, args: &[String]) -> ProcessSpec {
+        ProcessSpec {
+            backend: "test",
+            program: program.to_path_buf(),
+            args: args.to_vec(),
+            cwd: std::env::temp_dir(),
+            codec: Box::new(codec),
+            shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
+        }
+    }
+
+    fn spec(program: &Path, args: &[String]) -> ProcessSpec {
+        spec_with(codec(), program, args)
     }
 
     /// Spawns `echo_lines` and checks the ready line arrives first.
@@ -758,10 +942,14 @@ mod tests {
 
     #[tokio::test]
     async fn quit_ends_the_stream_with_the_exit_code() {
-        let mut h = spawn_with(ProcessSpec {
-            encode_user_message: |text| text.to_string(),
-            ..spec(echo_lines(), &[])
-        });
+        let mut h = spawn_with(spec_with(
+            StatelessCodec {
+                encode_user_message: |text| text.to_string(),
+                ..codec()
+            },
+            echo_lines(),
+            &[],
+        ));
         send(&h, message("quit")).await;
         assert_eq!(
             rest(&mut h).await,
@@ -775,10 +963,14 @@ mod tests {
 
     #[tokio::test]
     async fn later_session_announcements_are_forwarded_as_raw() {
-        let mut h = spawn_with(ProcessSpec {
-            encode_user_message: |text| text.to_string(),
-            ..spec(echo_lines(), &[])
-        });
+        let mut h = spawn_with(spec_with(
+            StatelessCodec {
+                encode_user_message: |text| text.to_string(),
+                ..codec()
+            },
+            echo_lines(),
+            &[],
+        ));
         send(&h, message(r#"{"ready":true}"#)).await;
         send(&h, message("ready again")).await;
         send(&h, message("after")).await;
@@ -807,9 +999,11 @@ mod tests {
         let (mut w, r) = tokio::io::duplex(64);
         let (event_tx, mut events) = mpsc::channel(16);
         let (_exited_tx, exited) = tokio::sync::oneshot::channel();
+        let (replies, _replies_rx) = mpsc::channel(16);
         let stdout_spec = StdoutSpec {
             backend: "test",
-            parse,
+            codec: shared_codec(),
+            replies,
             max_line: 16,
         };
         let reader = tokio::spawn(read_stdout(Pipe::new(r, exited), stdout_spec, event_tx));
@@ -843,10 +1037,12 @@ mod tests {
     /// event it forwarded.
     async fn feed_lines(chunks: &[&[u8]]) -> Vec<AgentEvent> {
         let (event_tx, mut events) = mpsc::channel(64);
+        let (replies, _replies_rx) = mpsc::channel(64);
         let mut lines = Lines::new(
             StdoutSpec {
                 backend: "test",
-                parse,
+                codec: shared_codec(),
+                replies,
                 max_line: 16,
             },
             event_tx,
@@ -918,9 +1114,11 @@ mod tests {
 
         let (mut w, r) = tokio::io::duplex(64);
         let (event_tx, mut events) = mpsc::channel(16);
+        let (replies, _replies_rx) = mpsc::channel(16);
         let stdout_spec = StdoutSpec {
             backend: "test",
-            parse,
+            codec: shared_codec(),
+            replies,
             max_line: 16,
         };
         w.write_all(b"first\nlast").await.unwrap();
@@ -938,10 +1136,14 @@ mod tests {
     /// consumer takes to read them.
     #[tokio::test]
     async fn trailing_output_waits_for_a_slow_consumer() {
-        let mut h = spawn_with(ProcessSpec {
-            encode_user_message: |text| text.to_string(),
-            ..spec(echo_lines(), &[])
-        });
+        let mut h = spawn_with(spec_with(
+            StatelessCodec {
+                encode_user_message: |text| text.to_string(),
+                ..codec()
+            },
+            echo_lines(),
+            &[],
+        ));
         // More lines than the event channel holds, so the stdout reader is
         // blocked forwarding when the child exits.
         send(&h, message("burst 400")).await;
@@ -955,10 +1157,14 @@ mod tests {
     /// Spawns `echo_lines`, makes it stop reading stdin, then queues enough
     /// data to fill the stdin pipe several times over.
     async fn spawn_deaf(beat: &Path) -> BackendHandle {
-        let mut h = spawn_with(ProcessSpec {
-            encode_user_message: |text| text.to_string(),
-            ..spec(echo_lines(), &[beat.display().to_string()])
-        });
+        let mut h = spawn_with(spec_with(
+            StatelessCodec {
+                encode_user_message: |text| text.to_string(),
+                ..codec()
+            },
+            echo_lines(),
+            &[beat.display().to_string()],
+        ));
         send(&h, message("deaf")).await;
         assert_eq!(next(&mut h).await, Some(started()));
         assert_eq!(next(&mut h).await, Some(text("deaf")));
@@ -1017,7 +1223,7 @@ mod tests {
         let mut h = spawn_deaf(&beat).await;
         let start = Instant::now();
         send(&h, AgentCommand::Shutdown).await;
-        let exit = tokio::time::timeout(SHUTDOWN_GRACE + Duration::from_secs(3), async {
+        let exit = tokio::time::timeout(DEFAULT_SHUTDOWN_GRACE + Duration::from_secs(3), async {
             loop {
                 match h.events.recv().await {
                     Some(AgentEvent::SessionExited { code }) => break code,
@@ -1045,10 +1251,14 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_kills_a_process_that_does_not_exit_within_2_s() {
-        let mut h = spawn_with(ProcessSpec {
-            encode_user_message: |text| text.to_string(),
-            ..spec(echo_lines(), &[])
-        });
+        let mut h = spawn_with(spec_with(
+            StatelessCodec {
+                encode_user_message: |text| text.to_string(),
+                ..codec()
+            },
+            echo_lines(),
+            &[],
+        ));
         send(&h, message("linger")).await;
         let start = Instant::now();
         send(&h, AgentCommand::Shutdown).await;
@@ -1066,10 +1276,14 @@ mod tests {
 
     #[tokio::test]
     async fn stderr_is_forwarded_when_the_exit_code_is_not_zero() {
-        let mut h = spawn_with(ProcessSpec {
-            encode_user_message: |text| text.to_string(),
-            ..spec(echo_lines(), &[])
-        });
+        let mut h = spawn_with(spec_with(
+            StatelessCodec {
+                encode_user_message: |text| text.to_string(),
+                ..codec()
+            },
+            echo_lines(),
+            &[],
+        ));
         send(&h, message("stderr boom")).await;
         send(&h, message("quit")).await;
         let events = rest(&mut h).await;
@@ -1083,10 +1297,14 @@ mod tests {
 
     #[tokio::test]
     async fn stderr_is_dropped_when_the_exit_code_is_zero() {
-        let mut h = spawn_with(ProcessSpec {
-            encode_user_message: |text| text.to_string(),
-            ..spec(echo_lines(), &[])
-        });
+        let mut h = spawn_with(spec_with(
+            StatelessCodec {
+                encode_user_message: |text| text.to_string(),
+                ..codec()
+            },
+            echo_lines(),
+            &[],
+        ));
         send(&h, message("stderr quiet")).await;
         send(&h, AgentCommand::Shutdown).await;
         assert_eq!(
@@ -1131,10 +1349,14 @@ mod tests {
 
     #[tokio::test]
     async fn approval_without_an_encoding_is_dropped() {
-        let mut h = spawn_with(ProcessSpec {
-            encode_approval: None,
-            ..spec(echo_lines(), &[])
-        });
+        let mut h = spawn_with(spec_with(
+            StatelessCodec {
+                encode_approval: None,
+                ..codec()
+            },
+            echo_lines(),
+            &[],
+        ));
         assert_eq!(next(&mut h).await, Some(started()));
         send(
             &h,
@@ -1150,10 +1372,14 @@ mod tests {
 
     #[tokio::test]
     async fn interrupt_without_an_encoding_kills_the_process() {
-        let mut h = spawn_with(ProcessSpec {
-            encode_interrupt: None,
-            ..spec(echo_lines(), &[])
-        });
+        let mut h = spawn_with(spec_with(
+            StatelessCodec {
+                encode_interrupt: None,
+                ..codec()
+            },
+            echo_lines(),
+            &[],
+        ));
         assert_eq!(next(&mut h).await, Some(started()));
         let start = Instant::now();
         send(&h, AgentCommand::Interrupt).await;
@@ -1199,10 +1425,14 @@ mod tests {
     }
 
     async fn spawn_lingering(beat: &Path) -> BackendHandle {
-        let mut h = spawn_with(ProcessSpec {
-            encode_user_message: |text| text.to_string(),
-            ..spec(echo_lines(), &[beat.display().to_string()])
-        });
+        let mut h = spawn_with(spec_with(
+            StatelessCodec {
+                encode_user_message: |text| text.to_string(),
+                ..codec()
+            },
+            echo_lines(),
+            &[beat.display().to_string()],
+        ));
         send(&h, message("linger")).await;
         assert_eq!(next(&mut h).await, Some(started()));
         assert_eq!(next(&mut h).await, Some(text("linger")));
@@ -1362,11 +1592,15 @@ mod tests {
     async fn spawn_with_grandchild_using(
         encode_interrupt: Option<fn() -> String>,
     ) -> (BackendHandle, Grandchild) {
-        let mut h = spawn_with(ProcessSpec {
-            encode_user_message: |text| text.to_string(),
-            encode_interrupt,
-            ..spec(echo_lines(), &[])
-        });
+        let mut h = spawn_with(spec_with(
+            StatelessCodec {
+                encode_user_message: |text| text.to_string(),
+                encode_interrupt,
+                ..codec()
+            },
+            echo_lines(),
+            &[],
+        ));
         send(&h, message("spawn-child")).await;
         assert_eq!(next(&mut h).await, Some(started()));
         assert_eq!(next(&mut h).await, Some(text("spawn-child")));
@@ -1474,5 +1708,189 @@ mod tests {
             rest(&mut h).await,
             vec![AgentEvent::SessionExited { code: Some(0) }]
         );
+    }
+
+    /// Echo codec with scripted reactions. Stdout lines are final text unless stated.
+    #[derive(Default)]
+    struct Scripted {
+        seen: u32,
+    }
+
+    impl LineCodec for Scripted {
+        fn start(&mut self) -> CodecOutput {
+            CodecOutput::line("from-start".into())
+        }
+
+        fn on_stdout(&mut self, line: &str) -> CodecOutput {
+            self.seen += 1;
+            match line {
+                r#"{"ready":true}"# => CodecOutput::event(started()),
+                "ping" => CodecOutput {
+                    events: vec![text("ping")],
+                    lines: vec!["reply".into()],
+                    stop: false,
+                },
+                "count" => CodecOutput::event(text(&format!("seen {}", self.seen))),
+                "stop-now" => CodecOutput {
+                    stop: true,
+                    ..CodecOutput::default()
+                },
+                "flood" => CodecOutput {
+                    events: (0..300).map(|i| text(&format!("e{i}"))).collect(),
+                    lines: vec!["quit".into()],
+                    stop: false,
+                },
+                other => CodecOutput::event(text(other)),
+            }
+        }
+
+        fn user_message(&mut self, text_in: &str) -> CodecOutput {
+            match text_in {
+                "local" => CodecOutput::event(text("local only")),
+                other => CodecOutput::line(other.to_string()),
+            }
+        }
+
+        fn interrupt(&mut self) -> Option<CodecOutput> {
+            Some(CodecOutput::default())
+        }
+    }
+
+    fn spawn_scripted(args: &[String]) -> BackendHandle {
+        spawn_with(spec_with(Scripted::default(), echo_lines(), args))
+    }
+
+    #[tokio::test]
+    async fn start_lines_are_written_before_any_command() {
+        let mut h = spawn_scripted(&[]);
+        assert_eq!(next(&mut h).await, Some(started()));
+        assert_eq!(next(&mut h).await, Some(text("from-start")));
+    }
+
+    #[tokio::test]
+    async fn a_reply_to_a_stdout_line_reaches_stdin() {
+        let mut h = spawn_scripted(&[]);
+        assert_eq!(next(&mut h).await, Some(started()));
+        assert_eq!(next(&mut h).await, Some(text("from-start")));
+        send(&h, message("ping")).await;
+        assert_eq!(next(&mut h).await, Some(text("ping")));
+        assert_eq!(next(&mut h).await, Some(text("reply")));
+    }
+
+    #[tokio::test]
+    async fn a_codec_keeps_state_across_lines() {
+        let mut h = spawn_scripted(&[]);
+        assert_eq!(next(&mut h).await, Some(started()));
+        assert_eq!(next(&mut h).await, Some(text("from-start")));
+        send(&h, message("count")).await;
+        assert_eq!(next(&mut h).await, Some(text("seen 3")));
+    }
+
+    #[tokio::test]
+    async fn events_returned_by_a_command_are_forwarded() {
+        let mut h = spawn_scripted(&[]);
+        assert_eq!(next(&mut h).await, Some(started()));
+        assert_eq!(next(&mut h).await, Some(text("from-start")));
+        send(&h, message("local")).await;
+        assert_eq!(next(&mut h).await, Some(text("local only")));
+        // Nothing reached stdin: the next stdout line is still the third.
+        send(&h, message("count")).await;
+        assert_eq!(next(&mut h).await, Some(text("seen 3")));
+    }
+
+    #[tokio::test]
+    async fn a_codec_can_stop_the_session() {
+        let mut h = spawn_scripted(&[]);
+        send(&h, message("stop-now")).await;
+        let events = rest(&mut h).await;
+        assert_eq!(
+            events.last(),
+            Some(&AgentEvent::SessionExited { code: Some(0) }),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reply_is_not_held_up_by_a_slow_consumer() {
+        let dir = tempfile::tempdir().unwrap();
+        let beat = dir.path().join("beat");
+        let mut h = spawn_scripted(&[beat.display().to_string()]);
+        send(&h, message("flood")).await;
+        // No event is read: 300 events exceed the event channel, yet the
+        // reply `quit` must reach the child.
+        assert_dies(&beat).await;
+        let events = rest(&mut h).await;
+        let flood: Vec<AgentEvent> = (0..300).map(|i| text(&format!("e{i}"))).collect();
+        assert_eq!(
+            events.last(),
+            Some(&AgentEvent::SessionExited { code: Some(3) })
+        );
+        let position = events
+            .iter()
+            .position(|e| *e == text("e0"))
+            .expect("e0 missing");
+        assert_eq!(events[position..position + 300], flood[..], "{events:?}");
+    }
+
+    #[tokio::test]
+    async fn interrupt_with_nothing_to_write_does_not_kill() {
+        let mut h = spawn_scripted(&[]);
+        assert_eq!(next(&mut h).await, Some(started()));
+        assert_eq!(next(&mut h).await, Some(text("from-start")));
+        send(&h, AgentCommand::Interrupt).await;
+        send(&h, message("count")).await;
+        assert_eq!(next(&mut h).await, Some(text("seen 3")));
+    }
+
+    #[tokio::test]
+    async fn the_shutdown_grace_comes_from_the_spec() {
+        let mut h = spawn_with(ProcessSpec {
+            shutdown_grace: Duration::from_millis(300),
+            ..spec_with(
+                StatelessCodec {
+                    encode_user_message: |text| text.to_string(),
+                    ..codec()
+                },
+                echo_lines(),
+                &[],
+            )
+        });
+        send(&h, message("linger")).await;
+        let start = Instant::now();
+        send(&h, AgentCommand::Shutdown).await;
+        let events = rest(&mut h).await;
+        assert!(
+            start.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(
+            matches!(events.last(), Some(AgentEvent::SessionExited { code }) if *code != Some(0)),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_stateless_codec_calls_its_functions() {
+        let mut c = codec();
+        assert_eq!(c.on_stdout("hi"), CodecOutput::event(text("hi")));
+        assert_eq!(c.user_message("x"), CodecOutput::line("msg x".into()));
+        assert_eq!(c.interrupt(), Some(CodecOutput::line("interrupt".into())));
+        assert_eq!(
+            c.approval("a", false),
+            CodecOutput::line("approval a false".into())
+        );
+        assert_eq!(c.start(), CodecOutput::default());
+    }
+
+    #[test]
+    fn a_stateless_codec_without_functions_does_nothing() {
+        let mut c = StatelessCodec {
+            encode_interrupt: None,
+            encode_approval: None,
+            ..codec()
+        };
+        assert_eq!(c.interrupt(), None);
+        assert_eq!(c.approval("a", true), CodecOutput::default());
     }
 }

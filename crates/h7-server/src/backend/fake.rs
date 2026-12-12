@@ -27,7 +27,7 @@ const CHANNEL_CAPACITY: usize = 64;
 /// How long a `slow` turn waits between its partial and final text.
 const SLOW_DELAY: Duration = Duration::from_millis(500);
 /// How long a session told `stubborn` waits before it obeys `Shutdown`.
-/// Shorter than the session close timeout, so the close still succeeds.
+/// Shorter than the fake's close timeout of 5 s, so the close still succeeds.
 pub const STUBBORN_DELAY: Duration = Duration::from_secs(2);
 /// How many texts a `drip` turn emits between two pauses of `DRIP_PAUSE`.
 const DRIP_BATCH: u32 = 50;

@@ -33,3 +33,8 @@ tempfile.workspace = true
 [lints]
 workspace = true
 
+
+[[example]]
+name = "fake_codex"
+# Its unit tests run with `cargo test`.
+test = true
