@@ -1470,7 +1470,20 @@ async fn completion_key_bindings_and_plugin_approval_work_against_a_server() {
     // A path argument is made absolute by the server.
     wait_record(&record, "README.md bugs\"").await;
 
-    // `a` approves the plugin.
+    // An `a` typed right after the bar appeared goes to the input.
+    ui.key(KeyCode::Char('a'));
+    ui.taken_all().await;
+    ui.wait_for(&["› a"]).await;
+    assert!(
+        !record
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.starts_with("approve"))
+    );
+    ui.key(KeyCode::Backspace);
+    ui.clock.advance(Duration::from_secs(2));
+    // `a` then approves the plugin.
     ui.key(KeyCode::Char('a'));
     wait_record(&record, "approve g true").await;
 
