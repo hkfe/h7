@@ -71,6 +71,12 @@ pub mod code {
     pub const APPROVAL_NOT_PENDING: i32 = -32005;
     /// `session.create` while the server is shutting down.
     pub const SHUTTING_DOWN: i32 = -32006;
+    /// `command.run` of a name no plugin holds.
+    pub const UNKNOWN_COMMAND: i32 = -32007;
+    /// `plugin.reload`/`enable`/`disable` of an unknown name.
+    pub const PLUGIN_NOT_FOUND: i32 = -32008;
+    /// A command raised or overran; a reload or enable failed to load.
+    pub const PLUGIN_FAILED: i32 = -32009;
 }
 
 impl Request {
@@ -130,6 +136,34 @@ mod tests {
     fn round_trip(msg: Message) -> Message {
         let text = serde_json::to_string(&msg).unwrap();
         serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn plugin_codes_are_distinct() {
+        use code::*;
+        assert_eq!(
+            (UNKNOWN_COMMAND, PLUGIN_NOT_FOUND, PLUGIN_FAILED),
+            (-32007, -32008, -32009)
+        );
+        let all = [
+            PARSE_ERROR,
+            INVALID_REQUEST,
+            METHOD_NOT_FOUND,
+            INVALID_PARAMS,
+            INTERNAL_ERROR,
+            NOT_INITIALIZED,
+            VERSION_MISMATCH,
+            SESSION_NOT_FOUND,
+            BACKEND_FAILED,
+            UNKNOWN_BACKEND,
+            APPROVAL_NOT_PENDING,
+            SHUTTING_DOWN,
+            UNKNOWN_COMMAND,
+            PLUGIN_NOT_FOUND,
+            PLUGIN_FAILED,
+        ];
+        let unique: std::collections::HashSet<_> = all.iter().collect();
+        assert_eq!(unique.len(), all.len());
     }
 
     #[test]
