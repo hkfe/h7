@@ -150,7 +150,8 @@ async fn memory_tools_share_project_memory_across_sessions() {
     for _ in 0..3 {
         h.run_command(&a, "count", "").await.unwrap();
     }
-    assert_eq!(h.last_notice(&a).await, "count 3");
+    // `command.run` answers before its notice reaches this client: wait for the third one.
+    assert_eq!(h.wait_notice(&a, |text| text == "count 3").await, "count 3");
     h.finish().await;
 }
 
