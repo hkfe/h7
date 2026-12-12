@@ -1,7 +1,10 @@
 # Profiles and registry
 
-> **Coming in v0.** Nothing on this page is available yet. It describes the
-> planned design so you know where H7 is going.
+> **Mostly coming in v0.** Only the profile folder itself works today: when
+> `<home>/profile/` exists, H7 reads `config.toml` and `plugins/` from it
+> (see [The profile folder](configuration.md#the-profile-folder)). The
+> `h7 profile`, `h7 registry` and `h7 plugin install` commands, `plugins.lock`
+> and `registries.toml` below are the planned design, not merged yet.
 
 ## Profiles
 
@@ -20,7 +23,7 @@ the same setup follows you from machine to machine.
 ```
 
 - With a `profile/` directory, H7 reads `config.toml` and `plugins/` from it;
-  without one, from the home as today.
+  without one, from the home. This part works today.
 - **Machine-only state never enters the profile**: sessions, logs, memory,
   caches and, above all, plugin approvals. Every machine approves plugin
   permissions for itself.
