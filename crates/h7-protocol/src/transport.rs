@@ -646,6 +646,28 @@ mod tests {
         text
     }
 
+    /// "Owned by `user`, all access for `user` and nobody else", written the
+    /// way Windows writes it back: for a well-known account it prints an
+    /// alias (`LA` for the built-in Administrator, as on CI machines) where
+    /// the identifier was given.
+    #[cfg(windows)]
+    fn owner_only_as_windows_writes_it(user: &str) -> String {
+        use interprocess::os::windows::security_descriptor::{
+            AsSecurityDescriptorExt, SecurityDescriptor,
+        };
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION};
+
+        // `FA`, all access to a file, is what the `GA` asked for means for a pipe.
+        let sddl =
+            widestring::U16CString::from_str(format!("O:{user}D:P(A;;FA;;;{user})")).unwrap();
+        SecurityDescriptor::deserialize(&sddl)
+            .unwrap()
+            .serialize(
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                |text| text.to_string_lossy(),
+            )
+            .unwrap()
+    }
     /// The pipe is owned by the user who runs the server and lets that user
     /// in and nobody else, and that user's client connects to it.
     ///
@@ -675,10 +697,9 @@ mod tests {
             .unwrap();
         assert!(user.starts_with("S-1-"), "{user}");
         let RawStream::NamedPipe(pipe) = &client.0;
-        // `FA`, all access to a file, is what the `GA` asked for means for a pipe.
         assert_eq!(
             owner_and_access(pipe.as_handle()),
-            format!("O:{user}D:P(A;;FA;;;{user})")
+            owner_only_as_windows_writes_it(&user)
         );
 
         // Every later instance of the pipe is as closed as the first.
@@ -690,7 +711,7 @@ mod tests {
         let RawStream::NamedPipe(pipe) = &second.0;
         assert_eq!(
             owner_and_access(pipe.as_handle()),
-            format!("O:{user}D:P(A;;FA;;;{user})")
+            owner_only_as_windows_writes_it(&user)
         );
     }
 
