@@ -1,0 +1,5 @@
+[plugin]
+description = "Test-only: an agent tool that asks a helper agent"
+
+[permissions]
+sessions = "drive"

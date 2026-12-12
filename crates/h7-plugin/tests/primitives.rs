@@ -1,0 +1,508 @@
+//! The core primitives a plugin reaches through `h7.sessions`, end to end: a real (in-process)
+//! server with the fake backend, the plugin manager, and the test-only plugins of
+//! `tests/plugins/` (H7 ships none of them; the harness copies them into a temporary home).
+//!
+//! The `Harness` here is extended by the tests of later tasks.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use h7_client::{Client, ClientError, ConnectOptions};
+use h7_plugin::config::PluginsFile;
+use h7_plugin::manager::{ManagerOptions, PluginManager};
+use h7_plugin::permissions::read_manifest;
+use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState};
+use h7_protocol::methods::{
+    ClientKind, Empty, SessionApproveParams, SessionCreateParams, SessionCreateResult,
+    SessionEventParams, SessionInfo, SessionListResult, SessionSendParams, SessionSendResult,
+    SessionSubscribeParams, SessionSubscribeResult, capability, method,
+};
+use h7_protocol::plugin::CommandRunParams;
+use h7_protocol::rpc::RpcError;
+use h7_protocol::test_support::TempHome;
+use h7_server::plugins::PluginHost;
+use h7_server::{ServerConfig, run};
+use serde_json::json;
+use tokio::task::JoinHandle;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/plugins/");
+
+/// The events each subscribed session has delivered, in order.
+type Events = Arc<Mutex<HashMap<String, Vec<AgentEvent>>>>;
+
+struct Harness {
+    client: Client,
+    manager: Arc<PluginManager>,
+    events: Events,
+    collector: JoinHandle<()>,
+    server: Option<JoinHandle<()>>,
+    /// How many notices each session had when its last command was run.
+    notice_marks: Mutex<HashMap<String, usize>>,
+    /// Working directories of the sessions, kept for the life of the test.
+    dirs: Mutex<Vec<tempfile::TempDir>>,
+    // Last: the home (and the env lock) outlive everything above.
+    _home: TempHome,
+}
+
+/// Copies the named fixture plugins into the home and approves what each one's `plugin.toml` asks for.
+fn install(home: &TempHome, names: &[&str]) {
+    let options = ManagerOptions::from_home();
+    let mut file = PluginsFile::default();
+    for name in names {
+        let dir = home.path().join("plugins").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        for part in ["init.luau", "plugin.toml"] {
+            let from = PathBuf::from(format!("{FIXTURES}{name}/{part}"));
+            if from.exists() {
+                std::fs::copy(&from, dir.join(part)).unwrap();
+            }
+        }
+        if let Some(manifest) = read_manifest(&dir).unwrap() {
+            file.approved
+                .insert((*name).to_owned(), manifest.permissions);
+        }
+    }
+    file.save(&options.plugins_file).unwrap();
+}
+
+impl Harness {
+    async fn start(names: &[&str]) -> Harness {
+        let home = TempHome::new();
+        install(&home, names);
+        let manager = PluginManager::new(ManagerOptions::from_home());
+        let mut changes = PluginHost::changes(&*manager);
+        let host = Arc::clone(&manager);
+        let server = tokio::spawn(async {
+            run(ServerConfig {
+                enable_fake_backend: true,
+                take_start_lock: true,
+                plugins: Some(host),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        });
+        // The plugins have started once the manager reports its first change.
+        tokio::time::timeout(WAIT, changes.wait_for(|n| *n > 0))
+            .await
+            .expect("the plugins start")
+            .unwrap();
+        let deadline = Instant::now() + WAIT;
+        let mut client = loop {
+            let options = ConnectOptions {
+                autostart: false,
+                kind: ClientKind::Other,
+                capabilities: [
+                    capability::COMMANDS,
+                    capability::COMPLETION,
+                    capability::PLUGIN_APPROVALS,
+                ]
+                .iter()
+                .map(|c| (*c).to_owned())
+                .collect(),
+            };
+            match Client::connect(options).await {
+                Ok(client) => break client,
+                Err(error) if Instant::now() > deadline => panic!("connect: {error}"),
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        };
+        let mut notifications = client.take_notifications().unwrap();
+        let events = Events::default();
+        let sink = Arc::clone(&events);
+        let collector = tokio::spawn(async move {
+            while let Some(notification) = notifications.recv().await {
+                if notification.method == method::SESSION_EVENT {
+                    let p: SessionEventParams =
+                        serde_json::from_value(notification.params).unwrap();
+                    sink.lock()
+                        .unwrap()
+                        .entry(p.session_id)
+                        .or_default()
+                        .push(p.event);
+                }
+            }
+        });
+        Harness {
+            client,
+            manager,
+            events,
+            collector,
+            server: Some(server),
+            notice_marks: Mutex::default(),
+            dirs: Mutex::default(),
+            _home: home,
+        }
+    }
+
+    /// A fake session in a fresh temporary directory, subscribed from its start.
+    async fn session(&self) -> String {
+        let cwd = tempfile::tempdir().unwrap();
+        let created: SessionCreateResult = self
+            .client
+            .request(
+                method::SESSION_CREATE,
+                SessionCreateParams {
+                    backend: "fake".into(),
+                    cwd: cwd.path().to_path_buf(),
+                    // A session without a prompt stays `starting`: the first turn makes it idle.
+                    prompt: Some("hello".into()),
+                    permission_mode: None,
+                },
+            )
+            .await
+            .unwrap();
+        self.dirs.lock().unwrap().push(cwd);
+        let _: SessionSubscribeResult = self
+            .client
+            .request(
+                method::SESSION_SUBSCRIBE,
+                SessionSubscribeParams {
+                    session_id: created.session_id.clone(),
+                    from_seq: 0,
+                },
+            )
+            .await
+            .unwrap();
+        self.until("the first turn", || {
+            self.events
+                .lock()
+                .unwrap()
+                .get(&created.session_id)
+                .is_some_and(|events| {
+                    events
+                        .iter()
+                        .any(|e| matches!(e, AgentEvent::TurnCompleted { .. }))
+                })
+                .then_some(())
+        })
+        .await;
+        created.session_id
+    }
+
+    /// Everything the session has delivered so far.
+    async fn all_events(&self, session: &str) -> Vec<AgentEvent> {
+        self.events
+            .lock()
+            .unwrap()
+            .get(session)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn count(&self, session: &str) -> usize {
+        self.events.lock().unwrap().get(session).map_or(0, Vec::len)
+    }
+
+    /// Polls until `found` returns a value (or fails after `WAIT`).
+    async fn until<T>(&self, what: &str, mut found: impl FnMut() -> Option<T>) -> T {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            if let Some(value) = found() {
+                return value;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "waiting for {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn send(&self, session: &str, text: &str) {
+        let _: SessionSendResult = self
+            .client
+            .request(
+                method::SESSION_SEND,
+                SessionSendParams {
+                    session_id: session.into(),
+                    text: text.into(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Sends `text` and returns the events of its turn, up to `TurnCompleted`.
+    async fn turn(&self, session: &str, text: &str) -> Vec<AgentEvent> {
+        self.run_turn(session, text, false).await
+    }
+
+    /// Like `turn`, and answers every approval request with yes.
+    async fn turn_approving_tools(&self, session: &str, text: &str) -> Vec<AgentEvent> {
+        self.run_turn(session, text, true).await
+    }
+
+    async fn run_turn(&self, session: &str, text: &str, approve: bool) -> Vec<AgentEvent> {
+        let start = self.count(session);
+        self.send(session, text).await;
+        let mut answered = 0;
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let events = self.all_events(session).await[start..].to_vec();
+            if approve {
+                let asked: Vec<String> = events
+                    .iter()
+                    .filter_map(|e| match e {
+                        AgentEvent::ApprovalRequested { id, .. } => Some(id.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                for id in &asked[answered..] {
+                    let _: Empty = self
+                        .client
+                        .request(
+                            method::SESSION_APPROVE,
+                            SessionApproveParams {
+                                session_id: session.into(),
+                                approval_id: id.clone(),
+                                approved: true,
+                            },
+                        )
+                        .await
+                        .unwrap();
+                }
+                answered = asked.len();
+            }
+            if events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::TurnCompleted { .. }))
+            {
+                return events;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "waiting for the end of the turn; events: {events:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn run_command(&self, session: &str, name: &str, args: &str) -> Result<(), RpcError> {
+        let marks = self.notices(session).len();
+        self.notice_marks
+            .lock()
+            .unwrap()
+            .insert(session.to_owned(), marks);
+        let result: Result<Empty, ClientError> = self
+            .client
+            .request(
+                method::COMMAND_RUN,
+                CommandRunParams {
+                    session_id: session.into(),
+                    name: name.into(),
+                    args: args.into(),
+                },
+            )
+            .await;
+        match result {
+            Ok(_) => Ok(()),
+            Err(ClientError::Rpc(error)) => Err(error),
+            Err(other) => panic!("not an RPC error: {other:?}"),
+        }
+    }
+
+    fn notices(&self, session: &str) -> Vec<String> {
+        self.events
+            .lock()
+            .unwrap()
+            .get(session)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| match e {
+                AgentEvent::Notice {
+                    level: NoticeLevel::Info,
+                    text,
+                } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The newest info notice that arrived after the last `run_command` on the session.
+    async fn last_notice(&self, session: &str) -> String {
+        let mark = self
+            .notice_marks
+            .lock()
+            .unwrap()
+            .get(session)
+            .copied()
+            .unwrap_or(0);
+        self.until("a notice", || {
+            let notices = self.notices(session);
+            (notices.len() > mark).then(|| notices.last().cloned().unwrap())
+        })
+        .await
+    }
+
+    async fn sessions(&self) -> Vec<SessionInfo> {
+        let result: SessionListResult = self
+            .client
+            .request(method::SESSION_LIST, json!({}))
+            .await
+            .unwrap();
+        result.sessions
+    }
+
+    async fn info(&self, session: &str) -> SessionInfo {
+        self.sessions()
+            .await
+            .into_iter()
+            .find(|i| i.id == session)
+            .expect("the session is listed")
+    }
+
+    /// Waits until every session is idle with nothing queued and has stayed quiet for `quiet`.
+    async fn settle(&self, sessions: &[&str], quiet: Duration) {
+        let deadline = tokio::time::Instant::now() + 4 * WAIT;
+        loop {
+            let before = self.snapshot(sessions).await;
+            tokio::time::sleep(quiet).await;
+            let after = self.snapshot(sessions).await;
+            let idle = after
+                .iter()
+                .all(|i| i.state == SessionState::Idle && i.queued == 0);
+            let steady = before
+                .iter()
+                .zip(&after)
+                .all(|(b, a)| b.last_seq == a.last_seq);
+            if idle && steady {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the sessions did not settle: {after:?}"
+            );
+        }
+    }
+
+    async fn snapshot(&self, sessions: &[&str]) -> Vec<SessionInfo> {
+        let all = self.sessions().await;
+        sessions
+            .iter()
+            .map(|id| all.iter().find(|i| i.id == *id).cloned().unwrap())
+            .collect()
+    }
+
+    /// Shuts the server down and waits for it.
+    async fn finish(mut self) {
+        let _: Result<Empty, _> = self
+            .client
+            .request(method::SERVER_SHUTDOWN, json!({}))
+            .await;
+        if let Some(server) = self.server.take() {
+            let _ = tokio::time::timeout(WAIT, server).await;
+        }
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.collector.abort();
+        if let Some(server) = self.server.take() {
+            server.abort();
+        }
+    }
+}
+
+#[tokio::test]
+async fn ask_agent_starts_a_helper_and_returns_its_answer() {
+    let h = Harness::start(&["ask"]).await;
+    let s = h.session().await;
+    let events = h
+        .turn_approving_tools(&s, r#"call ask_agent {"question":"2+2?"}"#)
+        .await;
+    // The fake echoes: the helper answered "echo: 2+2?".
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolResult { output, is_error: false, .. } if output == "echo: 2+2?")), "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Relay { hop: 1, text, .. } if text == "2+2?")),
+        "{events:?}"
+    );
+    // The helper was closed.
+    let live = |sessions: &[SessionInfo]| {
+        sessions
+            .iter()
+            .filter(|i| i.state != SessionState::Exited)
+            .count()
+    };
+    let mut sessions = h.sessions().await;
+    for _ in 0..100 {
+        if live(&sessions) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        sessions = h.sessions().await;
+    }
+    assert_eq!(live(&sessions), 1, "{sessions:?}");
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn read_access_cannot_drive() {
+    let h = Harness::start(&["observer"]).await;
+    let s = h.session().await;
+    h.run_command(&s, "observe", "").await.unwrap();
+    let text = h.last_notice(&s).await;
+    assert!(text.contains(&format!("{s} idle")), "{text}");
+    assert!(text.contains("first: session_started"), "{text}");
+    assert!(text.ends_with("send: permission_denied"), "{text}");
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn context_model_and_mode_from_a_command() {
+    let h = Harness::start(&["observer"]).await;
+    let s = h.session().await;
+    h.run_command(&s, "context", "tabs").await.unwrap();
+    let events = h.turn(&s, "go").await;
+    assert!(events.contains(&AgentEvent::Context {
+        text: "from observer: tabs".into(),
+        from: "observer".into()
+    }));
+    h.run_command(&s, "switch", "fake-2").await.unwrap();
+    assert_eq!(h.last_notice(&s).await, "fake fake-1,fake-2 nil");
+    assert_eq!(h.info(&s).await.model.as_deref(), Some("fake-2"));
+    assert!(
+        h.run_command(&s, "switch", "gpt")
+            .await
+            .unwrap_err()
+            .message
+            .contains("no model 'gpt'")
+    );
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn a_plugin_cannot_loop_sessions_past_four_hops() {
+    let h = Harness::start(&["looper"]).await;
+    let a = h.session().await;
+    let b = h.session().await;
+    h.run_command(&a, "pair", &b).await.unwrap();
+    // Wait until both are idle and stay idle for 300 ms.
+    h.settle(&[&a, &b], Duration::from_millis(300)).await;
+    let events: Vec<AgentEvent> = h
+        .all_events(&a)
+        .await
+        .into_iter()
+        .chain(h.all_events(&b).await)
+        .collect();
+    let hops = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Relay { hop, .. } => Some(*hop),
+            _ => None,
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(hops.into_iter().collect::<Vec<_>>(), [1, 2, 3, 4]);
+    let refused = events.iter().any(|e| {
+        matches!(e, AgentEvent::Notice { level: NoticeLevel::Warn, text } if text.contains("more than 4 hops"))
+    });
+    assert!(refused, "{events:?}");
+    h.finish().await;
+}

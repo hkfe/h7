@@ -23,7 +23,7 @@ use mlua::{Function, IntoLuaMulti, Lua, MultiValue, Value};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
-use crate::api::ctx::{command_ctx, hook_ctx, status_ctx};
+use crate::api::ctx::{command_ctx, hook_ctx, status_ctx, tool_ctx};
 use crate::api::{self, ApiContext, LogLevel};
 use crate::check::{may_drop, refuse_change};
 use crate::convert::{from_lua, to_lua};
@@ -104,6 +104,8 @@ pub struct Loaded {
     /// `(name, description)`.
     pub commands: Vec<(String, String)>,
     pub tools: Vec<ToolInfo>,
+    /// The `timeout_ms` of each tool, in the order of `tools`.
+    pub tool_timeouts: Vec<Option<Duration>>,
     pub status: bool,
 }
 
@@ -117,6 +119,7 @@ impl From<&Registry> for Loaded {
                 .map(|c| (c.name.clone(), c.description.clone()))
                 .collect(),
             tools: registry.tools.iter().map(|t| t.info.clone()).collect(),
+            tool_timeouts: registry.tools.iter().map(|t| t.timeout).collect(),
             status: registry.status.is_some(),
         }
     }
@@ -198,6 +201,7 @@ pub(crate) enum Job {
         reply: oneshot::Sender<Result<(), String>>,
     },
     Tool {
+        session_id: Option<String>,
         name: String,
         input: serde_json::Value,
         deadline: Instant,
@@ -426,9 +430,20 @@ impl PluginHandle {
     }
 
     pub async fn tool(&self, name: &str, input: serde_json::Value) -> ToolCallResult {
-        if !self.loaded.tools.iter().any(|tool| tool.name == name) {
+        self.tool_for(None, name, input).await
+    }
+
+    /// `session_id`: the session whose agent made the call, when known.
+    pub async fn tool_for(
+        &self,
+        session_id: Option<&str>,
+        name: &str,
+        input: serde_json::Value,
+    ) -> ToolCallResult {
+        let Some(index) = self.loaded.tools.iter().position(|tool| tool.name == name) else {
             return tool_error(format!("unknown tool: {name}"));
-        }
+        };
+        let budget = self.loaded.tool_timeouts[index].unwrap_or(self.budgets.tool);
         if !self.is_running() {
             return tool_error(Fault::Stopped.to_string());
         }
@@ -436,9 +451,10 @@ impl PluginHandle {
             Ok(bytes) if bytes.len() <= TOOL_IO_BYTES => {}
             _ => return tool_error("the tool input is too large"),
         }
-        let deadline = Instant::now() + self.budgets.tool;
+        let deadline = Instant::now() + budget;
         let answer = self
             .submit(deadline, |reply| Job::Tool {
+                session_id: session_id.map(str::to_owned),
                 name: name.to_owned(),
                 input,
                 deadline,
@@ -605,6 +621,7 @@ async fn load(config: InstanceConfig, health: &Arc<HealthTx>) -> Result<Ready, S
         dir: dir.clone(),
         registry: Rc::clone(&registry),
         link: link.clone(),
+        sends: Default::default(),
         grants: Rc::new(grants),
         log: Box::new(move |level, line| log_line(&plugin, level, line)),
     });
@@ -745,12 +762,16 @@ impl Shared {
                 let _ = reply.send(self.command(&session_id, &name, &args, deadline).await);
             }
             Job::Tool {
+                session_id,
                 name,
                 input,
                 deadline,
                 reply,
             } => {
-                let _ = reply.send(self.tool(&name, input, deadline).await);
+                let _ = reply.send(
+                    self.tool(session_id.as_deref(), &name, input, deadline)
+                        .await,
+                );
             }
             Job::Status {
                 cx,
@@ -822,8 +843,15 @@ impl Shared {
         };
         let mut current = event;
         for handler in handlers {
-            let ctx = hook_ctx(&self.lua, &self.wrap, session_id, Rc::clone(&approvals))
-                .map_err(lua_fault)?;
+            let ctx = hook_ctx(
+                &self.lua,
+                &self.wrap,
+                &self.name,
+                session_id,
+                Rc::clone(&approvals),
+                self.link.clone(),
+            )
+            .map_err(lua_fault)?;
             let value = to_lua(&self.lua, &current).map_err(lua_fault)?;
             let out = self
                 .call(&handler, (value, ctx), deadline)
@@ -890,8 +918,14 @@ impl Shared {
             .find(|command| command.name == name)
             .map(|command| command.handler.clone())
             .ok_or_else(|| format!("unknown command: /{name}"))?;
-        let ctx = command_ctx(&self.lua, &self.wrap, session_id, self.link.clone())
-            .map_err(|error| error.to_string())?;
+        let ctx = command_ctx(
+            &self.lua,
+            &self.wrap,
+            &self.name,
+            session_id,
+            self.link.clone(),
+        )
+        .map_err(|error| error.to_string())?;
         match self.call(&handler, (args, ctx), deadline).await {
             Ok(_) => Ok(()),
             Err(HandlerError::Raised { message, .. }) => Err(message),
@@ -903,6 +937,7 @@ impl Shared {
 
     async fn tool(
         &self,
+        session_id: Option<&str>,
         name: &str,
         input: serde_json::Value,
         deadline: Instant,
@@ -924,7 +959,17 @@ impl Shared {
             Ok(value) => value,
             Err(error) => return tool_error(error.to_string()),
         };
-        match self.call(&handler, (value,), deadline).await {
+        let ctx = match tool_ctx(
+            &self.lua,
+            &self.wrap,
+            &self.name,
+            session_id,
+            self.link.clone(),
+        ) {
+            Ok(ctx) => ctx,
+            Err(error) => return tool_error(error.to_string()),
+        };
+        match self.call(&handler, (value, ctx), deadline).await {
             Ok(mut values) => self.tool_output(values.pop_front().unwrap_or(Value::Nil)),
             Err(HandlerError::Raised { message, .. }) => tool_error(message),
             Err(HandlerError::Budget) => tool_timeout(),
@@ -1081,6 +1126,7 @@ mod tests {
         p.handle
             .jobs
             .try_send(Job::Tool {
+                session_id: None,
                 name: "n".into(),
                 input: serde_json::json!({}),
                 deadline: past,

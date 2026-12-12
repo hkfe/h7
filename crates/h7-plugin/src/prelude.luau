@@ -59,6 +59,16 @@ local h7 = {
     command = wrap(raw.command),
     tool = wrap(raw.tool),
     status = wrap(raw.status),
+    sessions = {
+        list = wrap(raw.sessions_list),
+        get = wrap(raw.sessions_get),
+        history = wrap(raw.sessions_history),
+        wait = wrap(raw.sessions_wait),
+        create = wrap(raw.sessions_create),
+        send = wrap(raw.sessions_send),
+        interrupt = wrap(raw.sessions_interrupt),
+        close = wrap(raw.sessions_close),
+    },
 }
 
 return h7, invoke, wrap

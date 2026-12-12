@@ -109,6 +109,7 @@ fn main() {
             log: Box::new(|_, _| {}),
             registry: Default::default(),
             link: None,
+            sends: Default::default(),
             grants: Rc::new(h7_plugin::permissions::Grants::none("probe", &dir)),
         });
         let mut shim = None;

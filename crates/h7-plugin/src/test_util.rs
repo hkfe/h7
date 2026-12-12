@@ -15,6 +15,7 @@ use mlua::{Function, IntoLuaMulti, Lua, MultiValue};
 use crate::api::{self, ApiContext, LogLevel};
 use crate::error::HandlerError;
 use crate::gate::Gate;
+use crate::link::SessionLink;
 use crate::permissions::Grants;
 use crate::registry::Registry;
 use crate::thread::spawn_plugin_thread;
@@ -121,9 +122,23 @@ impl TestState {
         Self::with(64 * 1024 * 1024, |_| Ok(()))
     }
 
+    /// Like `new`, with the grants and server link a test of `h7.sessions` needs.
+    pub fn with_parts(grants: Grants, link: Option<SessionLink>) -> TestState {
+        Self::build(64 * 1024 * 1024, |_| Ok(()), Some(grants), link)
+    }
+
     /// `extra` runs after the API is installed and before the sandbox
     /// closes: the place for test-only globals.
     pub fn with(memory_bytes: usize, extra: impl FnOnce(&Lua) -> mlua::Result<()>) -> TestState {
+        Self::build(memory_bytes, extra, None, None)
+    }
+
+    fn build(
+        memory_bytes: usize,
+        extra: impl FnOnce(&Lua) -> mlua::Result<()>,
+        grants: Option<Grants>,
+        link: Option<SessionLink>,
+    ) -> TestState {
         let dir = tempfile::tempdir().unwrap();
         let logged = Logged::default();
         let sink = Rc::clone(&logged);
@@ -134,8 +149,9 @@ impl TestState {
             dir: dir.path().to_path_buf(),
             log: Box::new(move |level, line| sink.borrow_mut().push((level, line))),
             registry: Rc::clone(&registry),
-            link: None,
-            grants: Rc::new(Grants::none("test-plugin", dir.path())),
+            link,
+            sends: Default::default(),
+            grants: Rc::new(grants.unwrap_or_else(|| Grants::none("test-plugin", dir.path()))),
         });
         let mut shim = None;
         let mut wrap = None;
@@ -194,4 +210,224 @@ impl TestState {
 /// The first value as an integer.
 pub fn first_i64(values: &MultiValue) -> Option<i64> {
     values.front().and_then(mlua::Value::as_i64)
+}
+
+/// A tokio runtime standing in for the server's, with one worker thread named `test-server`.
+pub fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_name("test-server")
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// Sets its flag when dropped.
+pub struct SetOnDrop(pub std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// `SessionActions` over small in-memory data: two sessions, `a` and `b`, on the backend `fake`
+/// (models `fake-1`, `fake-2`). Every call records a line in `calls`. The ids `missing`, `gone`,
+/// `hops` and `slow` make the calls that take one fail with `NotFound`, `Exited`, `HopLimit` and
+/// `Timeout`.
+#[derive(Default)]
+pub struct RecordingActions {
+    pub calls: std::sync::Mutex<Vec<String>>,
+    /// The name of the thread the last `send` ran on.
+    pub thread: std::sync::Mutex<Option<String>>,
+    /// Set when a `send` of "hang" is dropped.
+    pub hung: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl RecordingActions {
+    fn note(&self, line: String) {
+        self.calls.lock().unwrap().push(line);
+    }
+
+    fn fail(id: &str) -> Result<(), h7_server::session::SessionError> {
+        use h7_server::session::SessionError;
+        match id {
+            "missing" => Err(SessionError::NotFound(id.into())),
+            "gone" => Err(SessionError::Exited(id.into())),
+            "hops" => Err(SessionError::HopLimit {
+                from: "a".into(),
+                to: id.into(),
+                hop: 5,
+            }),
+            "slow" => Err(SessionError::Timeout),
+            _ => Ok(()),
+        }
+    }
+
+    fn info(id: &str, model: Option<&str>) -> h7_protocol::methods::SessionInfo {
+        h7_protocol::methods::SessionInfo {
+            id: id.into(),
+            backend: "fake".into(),
+            cwd: std::env::temp_dir(),
+            state: h7_protocol::event::SessionState::Idle,
+            created_at_ms: 1,
+            last_seq: 7,
+            queued: 0,
+            pending_approvals: 0,
+            model: model.map(str::to_owned),
+            mode: None,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl h7_server::plugins::SessionActions for RecordingActions {
+    async fn send(
+        &self,
+        session_id: &str,
+        text: String,
+    ) -> Result<u64, h7_server::session::SessionError> {
+        if text == "hang" {
+            let _guard = SetOnDrop(Arc::clone(&self.hung));
+            std::future::pending::<()>().await;
+        }
+        Self::fail(session_id)?;
+        *self.thread.lock().unwrap() = std::thread::current().name().map(str::to_string);
+        self.note(format!("send {session_id} {text}"));
+
+        Ok(3)
+    }
+
+    fn notice(
+        &self,
+        session_id: &str,
+        level: h7_protocol::event::NoticeLevel,
+        text: String,
+    ) -> Result<(), h7_server::session::SessionError> {
+        self.note(format!("notice {session_id} {level:?} {text}"));
+        Ok(())
+    }
+
+    async fn create(
+        &self,
+        params: h7_protocol::methods::SessionCreateParams,
+    ) -> Result<String, h7_server::plugins::CoreError> {
+        self.note(format!(
+            "create {} prompt={:?} mode={:?}",
+            params.backend, params.prompt, params.permission_mode
+        ));
+        Ok("c1".into())
+    }
+
+    fn list(&self) -> Vec<h7_protocol::methods::SessionInfo> {
+        vec![Self::info("a", Some("fake-1")), Self::info("b", None)]
+    }
+
+    fn backend_info(
+        &self,
+        id: &str,
+    ) -> Result<h7_server::backend::BackendInfo, h7_server::plugins::CoreError> {
+        Self::fail(id)?;
+        Ok(h7_server::backend::BackendInfo {
+            name: "fake",
+            tool_injection: false,
+            models: &["fake-1", "fake-2"],
+            modes: &[],
+        })
+    }
+
+    async fn relay(
+        &self,
+        from: &str,
+        to: &str,
+        text: String,
+    ) -> Result<u64, h7_server::plugins::CoreError> {
+        Self::fail(to)?;
+        self.note(format!("relay {from} {to} {text}"));
+        Ok(4)
+    }
+
+    async fn interrupt(&self, id: &str) -> Result<(), h7_server::plugins::CoreError> {
+        Self::fail(id)?;
+        self.note(format!("interrupt {id}"));
+        Ok(())
+    }
+
+    async fn close(&self, id: &str) -> Result<(), h7_server::plugins::CoreError> {
+        Self::fail(id)?;
+        self.note(format!("close {id}"));
+        Ok(())
+    }
+
+    fn history(
+        &self,
+        id: &str,
+        from_seq: u64,
+        limit: usize,
+    ) -> Result<Vec<(u64, h7_protocol::event::AgentEvent)>, h7_server::plugins::CoreError> {
+        Self::fail(id)?;
+        self.note(format!("history {id} {from_seq} {limit}"));
+        Ok(vec![
+            (
+                1,
+                h7_protocol::event::AgentEvent::Notice {
+                    level: h7_protocol::event::NoticeLevel::Info,
+                    text: "one".into(),
+                },
+            ),
+            (
+                2,
+                h7_protocol::event::AgentEvent::Notice {
+                    level: h7_protocol::event::NoticeLevel::Warn,
+                    text: "two".into(),
+                },
+            ),
+        ])
+    }
+
+    async fn wait(
+        &self,
+        id: &str,
+        until: h7_server::session::WaitFor,
+        timeout: std::time::Duration,
+    ) -> Result<h7_server::session::WaitOutcome, h7_server::plugins::CoreError> {
+        Self::fail(id)?;
+        self.note(format!("wait {id} {until:?} {timeout:?}"));
+        let turn = match until {
+            h7_server::session::WaitFor::Turn(turn) => Some(h7_server::session::TurnEnd {
+                turn,
+                is_error: false,
+                result: Some("done".into()),
+            }),
+            _ => None,
+        };
+        Ok(h7_server::session::WaitOutcome {
+            state: h7_protocol::event::SessionState::Idle,
+            turn,
+        })
+    }
+
+    fn attach(
+        &self,
+        id: &str,
+        from: &str,
+        text: String,
+    ) -> Result<(), h7_server::plugins::CoreError> {
+        self.note(format!("attach {id} {from} {text}"));
+        Ok(())
+    }
+
+    async fn set_model(
+        &self,
+        id: &str,
+        model: String,
+    ) -> Result<(), h7_server::plugins::CoreError> {
+        self.note(format!("set_model {id} {model}"));
+        Ok(())
+    }
+
+    async fn set_mode(&self, id: &str, mode: String) -> Result<(), h7_server::plugins::CoreError> {
+        self.note(format!("set_mode {id} {mode}"));
+        Ok(())
+    }
 }

@@ -6,15 +6,22 @@
 //! out of the plugin's reach.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use futures_util::FutureExt;
 use mlua::{FromLuaMulti, Function, IntoLuaMulti, Lua, MultiValue, Table};
 
+use h7_server::memory::MemoryError;
+use h7_server::plugins::CoreError;
+use h7_server::session::SessionError;
+
+use crate::error::{ErrorCode, HostError};
 use crate::gate::{Gate, PANIC_MESSAGE};
 use crate::link::SessionLink;
 use crate::permissions::Grants;
@@ -24,6 +31,7 @@ use crate::registry::Registry;
 pub mod basics;
 pub(crate) mod ctx;
 pub mod register;
+pub mod sessions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -47,6 +55,27 @@ pub struct ApiContext {
     pub link: Option<SessionLink>,
     /// What the user approved; every call that reaches outside the sandbox is checked against it.
     pub grants: Rc<Grants>,
+    /// When this plugin last created or sent to a session (`h7.sessions`), for the rate limit.
+    pub sends: Rc<RefCell<VecDeque<Instant>>>,
+}
+
+/// What a plugin sees of a failed core action. The message is the error's `Display`.
+pub fn core_host_error(error: CoreError) -> HostError {
+    let code = match &error {
+        CoreError::Session(SessionError::NotFound(_)) => ErrorCode::NotFound,
+        CoreError::Session(SessionError::Exited(_)) => ErrorCode::Exited,
+        CoreError::Session(SessionError::HopLimit { .. }) => ErrorCode::Limit,
+        CoreError::Session(SessionError::Timeout) => ErrorCode::Timeout,
+        CoreError::Session(SessionError::Unsupported(_) | SessionError::TooLarge(_))
+        | CoreError::Invalid(_) => ErrorCode::InvalidArgument,
+        CoreError::Memory(MemoryError::ScopeFull(_) | MemoryError::ValueTooLarge(_)) => {
+            ErrorCode::Limit
+        }
+        CoreError::Memory(MemoryError::KeyInvalid(_)) => ErrorCode::InvalidArgument,
+        // `Memory(Conflict)` is retried by `update` and never reaches a plugin.
+        _ => ErrorCode::Internal,
+    };
+    HostError::new(code, error.to_string())
 }
 
 /// Builds `raw`, loads the prelude, sets the global `print` to `h7.log.info`, stores `cx` as app data.
@@ -57,6 +86,7 @@ pub fn install(lua: &Lua, cx: Rc<ApiContext>) -> mlua::Result<Prelude> {
     let raw = lua.create_table()?;
     basics::install(lua, &raw, &cx)?;
     register::install(lua, &raw, &cx)?;
+    sessions::install(lua, &raw, &cx)?;
     let prelude = prelude::load(lua, raw)?;
     let log: Table = prelude.h7.get("log")?;
     lua.globals().set("print", log.get::<Function>("info")?)?;

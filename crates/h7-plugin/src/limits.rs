@@ -69,6 +69,12 @@ pub const STATUS_BUDGET: Duration = Duration::from_millis(100);
 pub const COMMAND_BUDGET: Duration = Duration::from_secs(10);
 /// One call of a plugin tool.
 pub const TOOL_BUDGET: Duration = Duration::from_secs(60);
+/// A tool may ask for up to this (`timeout_ms`), e.g. to wait for another agent.
+pub const MAX_TOOL_BUDGET: Duration = Duration::from_secs(600);
+/// `h7.sessions.create` and `h7.sessions.send`, per plugin, per minute.
+pub const SESSION_SENDS_PER_MINUTE: usize = 120;
+/// `h7.sessions.wait` without a timeout: the calling job's own budget still applies.
+pub const WAIT_DEFAULT: Duration = Duration::from_secs(600);
 pub const MAX_HOOKS: usize = 64;
 pub const MAX_COMMANDS: usize = 32;
 pub const MAX_TOOLS: usize = 32;

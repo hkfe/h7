@@ -521,6 +521,29 @@ async fn tool_results() {
     assert_eq!(p.faults(), 0);
 }
 
+#[tokio::test]
+async fn a_tool_may_ask_for_a_longer_budget_and_gets_the_caller_session() {
+    let p = start_with(
+        r#"h7.tool({ name = "short", description = "s", input_schema = { type = "object" } },
+                   function() h7.sleep(300) return "late" end)
+           h7.tool({ name = "long", description = "s", input_schema = { type = "object" },
+                     timeout_ms = 5000 },
+                   function(_, ctx) h7.sleep(300) return tostring(ctx.session) end)"#,
+        |c| c.budgets.tool = ms(100),
+    )
+    .await
+    .unwrap();
+    let r = p.tool("short", json!({})).await;
+    assert_eq!(
+        (r.text.as_str(), r.is_error),
+        ("plugin tool timed out", true)
+    );
+    let r = p.tool("long", json!({})).await;
+    assert_eq!((r.text.as_str(), r.is_error), ("nil", false));
+    let r = p.tool_for(Some("s1"), "long", json!({})).await;
+    assert_eq!((r.text.as_str(), r.is_error), ("s1", false));
+}
+
 // ---- status ---------------------------------------------------------------
 
 #[tokio::test]

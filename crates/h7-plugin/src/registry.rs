@@ -18,6 +18,8 @@ pub struct CommandEntry {
 
 pub struct ToolEntry {
     pub info: ToolInfo,
+    /// What the plugin asked for with `timeout_ms`; `None`: the instance's tool budget.
+    pub timeout: Option<std::time::Duration>,
     pub handler: Function,
 }
 
