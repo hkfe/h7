@@ -503,6 +503,13 @@ async fn an_approval_is_asked_for_in_the_bar_and_y_grants_it() {
     let rows = ui.wait_for(&["[y] allow", "shell", "echo hi"]).await;
     assert!(!has(&rows, "approved"), "{rows:#?}");
 
+    // A y typed within a second of the bar appearing goes to the input.
+    ui.key(KeyCode::Char('y'));
+    ui.taken_all().await;
+    let rows = ui.wait_for(&["› y"]).await;
+    assert!(has(&rows, "[y] allow"), "{rows:#?}");
+    ui.key(KeyCode::Backspace);
+    ui.clock.advance(Duration::from_secs(1));
     ui.key(KeyCode::Char('y'));
     let rows = ui
         .wait("the approval's answer", |rows| {

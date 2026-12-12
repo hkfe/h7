@@ -599,7 +599,7 @@ fn keep_end(text: &str, width: usize) -> String {
 mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use h7_protocol::event::{AgentEvent, SessionState};
@@ -710,6 +710,13 @@ mod tests {
         ]));
         assert_eq!(app.status_facts().session_id, Some("s1"));
         app
+    }
+
+    /// Moves the model's clock past the second during which a new
+    /// approval's keys are ignored. (Its clock started at `Instant::now()`
+    /// when it was made, so two seconds after now is past that.)
+    fn past_guard(app: &mut App) {
+        app.update(Action::Tick(Instant::now() + Duration::from_secs(2)));
     }
 
     /// Feeds `events` to session "s1", each with a seq greater than any
@@ -967,6 +974,7 @@ mod tests {
         app.update(key(KeyCode::Esc));
         events(&mut app, vec![request()]);
         assert_eq!(cursor_position(&app, area), None);
+        past_guard(&mut app);
         app.update(key(KeyCode::Char('y')));
         assert!(cursor_position(&app, area).is_some());
         app.update(Action::Disconnected);
@@ -1146,6 +1154,7 @@ mod tests {
     fn v_shows_the_full_input_above_the_bar() {
         let mut app = attached();
         events(&mut app, vec![assistant(&numbered(50)), request()]);
+        past_guard(&mut app);
         app.update(key(KeyCode::Char('v')));
         let screen = resized(&mut app, 80, 24);
         // A box of the four lines of JSON, ending right above the bar.
@@ -1178,6 +1187,7 @@ mod tests {
                 input: input.into(),
             }],
         );
+        past_guard(&mut app);
         app.update(key(KeyCode::Char('v')));
         let screen = resized(&mut app, 40, 8);
         // Five transcript rows: the borders and three rows inside.

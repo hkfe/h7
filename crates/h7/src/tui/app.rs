@@ -28,6 +28,12 @@ const FAILURE_SHOWN_FOR: Duration = Duration::from_secs(5);
 /// Two Ctrl+C presses this close together quit.
 const DOUBLE_CTRL_C: Duration = Duration::from_secs(2);
 
+/// How long the approval keys (`y`, `n`, Esc, `v`) are ignored after an
+/// approval appears: keys typed ahead of the bar, meant for the input, must
+/// not answer it. Measured on the model's clock, which the runtime sets
+/// before every key and every batch of notifications.
+const APPROVAL_GUARD: Duration = Duration::from_secs(1);
+
 /// Wrapped lines one mouse-wheel step scrolls the transcript.
 const WHEEL_LINES: usize = 3;
 
@@ -266,6 +272,9 @@ pub struct App {
     now: Instant,
     last_activity: Instant,
     last_ctrl_c: Option<Instant>,
+    /// When the approval shown in Approval mode appeared (see
+    /// `APPROVAL_GUARD`).
+    approval_shown: Instant,
     /// The session Ctrl+W asked to close, awaiting y/n.
     confirm_close: Option<String>,
     /// Approvals answered here whose resolution has not arrived yet, as
@@ -301,6 +310,7 @@ impl App {
             now,
             last_activity: now,
             last_ctrl_c: None,
+            approval_shown: now,
             confirm_close: None,
             answered: HashSet::new(),
             show_full_input: false,
@@ -320,7 +330,8 @@ impl App {
         let effects = match action {
             Action::Key(key) => self.key(key),
             Action::Paste(text) => {
-                if self.activity() && self.mode == Mode::Normal {
+                let typing = matches!(self.mode, Mode::Normal | Mode::Approval { .. });
+                if self.activity() && typing {
                     self.input.insert_str(&text);
                 }
                 Vec::new()
@@ -458,10 +469,30 @@ impl App {
                 Vec::new()
             };
         }
-        match keys::map(&key, &self.mode) {
+        let command = keys::map(&key, &self.mode);
+        let answer = matches!(
+            command,
+            Some(Command::Approve | Command::Deny | Command::ToggleInput)
+        );
+        if answer && self.approval_guarded() {
+            // Typed ahead of the bar, most likely for the input: the letter
+            // goes on into it, and nothing is answered.
+            if let Some(c) = keys::typed_char(&key) {
+                self.input.insert_char(c);
+            }
+            return Vec::new();
+        }
+        match command {
             Some(command) => self.command(command),
             None => Vec::new(),
         }
+    }
+
+    /// Whether an approval is shown and appeared less than `APPROVAL_GUARD`
+    /// ago.
+    fn approval_guarded(&self) -> bool {
+        matches!(self.mode, Mode::Approval { .. })
+            && self.now.saturating_duration_since(self.approval_shown) < APPROVAL_GUARD
     }
 
     fn command(&mut self, command: Command) -> Vec<Effect> {
@@ -989,8 +1020,10 @@ impl App {
             _ => {}
         }
         if self.mode != before && matches!(self.mode, Mode::Approval { .. }) {
-            // A different approval: its input starts folded, and a pending
-            // Ctrl+W question gives way to it.
+            // A different approval: its keys wait (`APPROVAL_GUARD`), its
+            // input starts folded, and a pending Ctrl+W question gives way
+            // to it.
+            self.approval_shown = self.now;
             self.show_full_input = false;
             self.cancel_close();
         }
@@ -2616,12 +2649,12 @@ mod model_tests {
         };
         for (answer, approved) in [
             (key(KeyCode::Char('y')), true),
-            (key(KeyCode::Enter), true),
             (key(KeyCode::Char('n')), false),
             (key(KeyCode::Esc), false),
         ] {
             let (mut app, _) = attached();
             app.update(event("s1", 1, request("a1")));
+            past_guard(&mut app);
             let label = format!("{answer:?}");
             assert_eq!(app.update(answer), [approve("a1", approved)], "{label}");
             // Answered here: the prompt goes away before the resolution.
@@ -2638,6 +2671,7 @@ mod model_tests {
         let (mut app, _) = attached();
         app.update(event("s1", 1, request("a1")));
         app.update(event("s1", 2, request("a2")));
+        past_guard(&mut app);
         assert_eq!(app.update(key(KeyCode::Char('v'))), []);
         assert!(app.pending_approval().is_some_and(|p| p.show_full));
         app.update(key(KeyCode::Char('v')));
@@ -2651,8 +2685,7 @@ mod model_tests {
             }
         );
         assert!(app.pending_approval().is_some_and(|p| !p.show_full));
-        // Other keys are not typed into the input meanwhile.
-        app.update(key(KeyCode::Char('q')));
+        // The answer keys are not typed into the input.
         assert_eq!(app.input_text(), "");
     }
 
@@ -2670,10 +2703,101 @@ mod model_tests {
         }
     }
 
+    /// Moves the model's clock `millis` ms on.
+    fn later(app: &mut App, millis: u64) -> Vec<Effect> {
+        let now = app.now + Duration::from_millis(millis);
+        app.update(Action::Tick(now))
+    }
+
+    /// Moves the model's clock past the approval keys' guard.
+    fn past_guard(app: &mut App) {
+        later(app, 1_000);
+    }
+
+    #[test]
+    fn enter_never_answers_an_approval() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        past_guard(&mut app);
+        for enter in [
+            key(KeyCode::Enter),
+            with(KeyCode::Enter, KeyModifiers::SHIFT),
+            with(KeyCode::Enter, KeyModifiers::ALT),
+            with(KeyCode::Enter, KeyModifiers::CONTROL),
+        ] {
+            let label = format!("{enter:?}");
+            assert_eq!(app.update(enter), [], "{label}");
+            assert_eq!(app.mode(), &approval_mode("a1"), "{label}");
+        }
+    }
+
+    #[test]
+    fn approval_keys_do_nothing_for_a_second_after_the_bar_appears() {
+        let (mut app, _) = attached();
+        typed(&mut app, "next ");
+        app.update(event("s1", 1, request("a1")));
+        later(&mut app, 999);
+        for answer in [
+            key(KeyCode::Char('y')),
+            key(KeyCode::Char('n')),
+            key(KeyCode::Esc),
+            key(KeyCode::Char('v')),
+        ] {
+            let label = format!("{answer:?}");
+            assert_eq!(app.update(answer), [], "{label}");
+            assert_eq!(app.mode(), &approval_mode("a1"), "{label}");
+        }
+        assert!(app.pending_approval().is_some_and(|p| !p.show_full));
+        // What was typed meanwhile is kept in the input, not lost.
+        assert_eq!(app.input_text(), "next ynv");
+        later(&mut app, 1);
+        assert_eq!(
+            app.update(key(KeyCode::Char('y'))),
+            [approve("s1", "a1", true)]
+        );
+        assert_eq!(app.input_text(), "next ynv");
+    }
+
+    #[test]
+    fn the_next_approval_starts_its_own_guard() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        app.update(event("s1", 2, request("a2")));
+        past_guard(&mut app);
+        assert_eq!(
+            app.update(key(KeyCode::Char('y'))),
+            [approve("s1", "a1", true)]
+        );
+        assert_eq!(app.mode(), &approval_mode("a2"));
+        // A second y right after the first does not answer a2.
+        assert_eq!(app.update(key(KeyCode::Char('y'))), []);
+        assert_eq!(app.mode(), &approval_mode("a2"));
+        past_guard(&mut app);
+        assert_eq!(
+            app.update(key(KeyCode::Char('n'))),
+            [approve("s1", "a2", false)]
+        );
+    }
+
+    #[test]
+    fn other_keys_type_into_the_input_while_an_approval_waits() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        past_guard(&mut app);
+        typed(&mut app, "ok");
+        app.update(with(KeyCode::Enter, KeyModifiers::SHIFT));
+        typed(&mut app, "b");
+        app.update(key(KeyCode::Backspace));
+        app.update(Action::Paste("pasted".into()));
+        assert_eq!(app.input_text(), "ok\npasted");
+        assert_eq!(app.mode(), &approval_mode("a1"));
+    }
+
     #[test]
     fn a_failed_answer_brings_the_prompt_back() {
         let (mut app, _) = attached();
         app.update(event("s1", 1, request("a1")));
+        past_guard(&mut app);
         app.update(key(KeyCode::Char('y')));
         assert_eq!(app.mode(), &Mode::Normal);
         app.update(failed(approve("s1", "a1", true), "approval not pending"));
@@ -2686,10 +2810,12 @@ mod model_tests {
         let (mut app, _) = attached();
         app.update(event("s1", 1, request("a1")));
         app.update(event("s1", 2, request("a2")));
+        past_guard(&mut app);
         assert_eq!(
             app.update(key(KeyCode::Char('y'))),
             [approve("s1", "a1", true)]
         );
+        past_guard(&mut app);
         assert_eq!(
             app.update(key(KeyCode::Char('n'))),
             [approve("s1", "a2", false)]
@@ -2702,6 +2828,7 @@ mod model_tests {
         // The second answer failing brings back the second prompt only.
         app.update(failed(approve("s1", "a2", false), "busy"));
         assert_eq!(app.mode(), &approval_mode("a2"));
+        past_guard(&mut app);
         app.update(key(KeyCode::Char('y')));
         assert_eq!(app.mode(), &Mode::Normal);
     }
@@ -2711,6 +2838,7 @@ mod model_tests {
         let (mut app, _) = attached();
         app.update(event("s1", 1, request("a1")));
         app.update(event("s2", 1, request("a1")));
+        past_guard(&mut app);
         assert_eq!(
             app.update(key(KeyCode::Char('y'))),
             [approve("s1", "a1", true)]
@@ -2721,6 +2849,7 @@ mod model_tests {
         app.update(key(KeyCode::Enter));
         assert_eq!(app.status_facts().session_id, Some("s2"));
         assert_eq!(app.mode(), &approval_mode("a1"), "s2's a1 is unanswered");
+        past_guard(&mut app);
         assert_eq!(
             app.update(key(KeyCode::Char('n'))),
             [approve("s2", "a1", false)]
@@ -2995,6 +3124,7 @@ mod model_tests {
         assert_eq!(app.status_message(), None);
         assert_eq!(app.mode(), &approval_mode("a1"));
         // The y answers the approval, not the close question.
+        past_guard(&mut app);
         assert_eq!(
             app.update(key(KeyCode::Char('y'))),
             [approve("s1", "a1", true)]

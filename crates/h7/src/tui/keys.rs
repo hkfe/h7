@@ -61,7 +61,7 @@ pub enum Command {
     /// Esc.
     Back,
     // Approval.
-    /// y or Enter.
+    /// y (never Enter).
     Approve,
     /// n or Esc.
     Deny,
@@ -91,7 +91,7 @@ const SWITCHER_HELP: &[(&str, &str)] = &[
 
 /// The keys of the approval bar.
 const APPROVAL_HELP: &[(&str, &str)] = &[
-    ("y, Enter", "allow"),
+    ("y", "allow (not Enter; keys wait 1 s)"),
     ("n, Esc", "deny"),
     ("v", "show or hide the full input"),
     ("Ctrl+S", "switch session"),
@@ -142,7 +142,7 @@ fn is_ctrl_c(key: &KeyEvent) -> bool {
 
 /// A character typed without Ctrl or Alt; Ctrl+Alt together is AltGr on
 /// Windows and types a character too.
-fn typed_char(key: &KeyEvent) -> Option<char> {
+pub(super) fn typed_char(key: &KeyEvent) -> Option<char> {
     let KeyCode::Char(c) = key.code else {
         return None;
     };
@@ -205,6 +205,9 @@ fn switcher(key: &KeyEvent) -> Option<Command> {
     })
 }
 
+/// Approval mode. Only `y` allows: Enter, with any modifier, never answers,
+/// so a message being typed when the bar appears cannot allow a tool call.
+/// Other typing goes on into the input.
 fn approval(key: &KeyEvent) -> Option<Command> {
     use Command::*;
     if is_ctrl_c(key) {
@@ -213,10 +216,19 @@ fn approval(key: &KeyEvent) -> Option<Command> {
     if key.code == KeyCode::Char('s') && is_ctrl(key) {
         return Some(OpenSwitcher);
     }
+    if key.code == KeyCode::Char('j') && is_ctrl(key) && !key.modifiers.contains(KeyModifiers::ALT)
+    {
+        return Some(Newline);
+    }
+    let newline_mods = KeyModifiers::SHIFT | KeyModifiers::ALT;
     Some(match (key.code, typed_char(key)) {
-        (KeyCode::Enter, _) | (_, Some('y' | 'Y')) => Approve,
+        (KeyCode::Enter, _) if key.modifiers.intersects(newline_mods) => Newline,
+        (KeyCode::Enter, _) => return None,
+        (_, Some('y' | 'Y')) => Approve,
         (KeyCode::Esc, _) | (_, Some('n' | 'N')) => Deny,
         (_, Some('v' | 'V')) => ToggleInput,
+        (_, Some(c)) => Insert(c),
+        (KeyCode::Backspace, _) => Backspace,
         (KeyCode::PageUp, _) => PageUp,
         (KeyCode::PageDown, _) => PageDown,
         _ => return None,
@@ -316,7 +328,16 @@ mod tests {
         use Command::*;
         let table = [
             (plain(KeyCode::Char('y')), Some(Approve)),
-            (plain(KeyCode::Enter), Some(Approve)),
+            (
+                press(KeyCode::Char('Y'), KeyModifiers::SHIFT),
+                Some(Approve),
+            ),
+            // Enter never allows, whatever the modifiers.
+            (plain(KeyCode::Enter), None),
+            (press(KeyCode::Enter, KeyModifiers::CONTROL), None),
+            (press(KeyCode::Enter, KeyModifiers::SHIFT), Some(Newline)),
+            (press(KeyCode::Enter, KeyModifiers::ALT), Some(Newline)),
+            (ctrl('j'), Some(Newline)),
             (plain(KeyCode::Char('n')), Some(Deny)),
             (plain(KeyCode::Esc), Some(Deny)),
             (plain(KeyCode::Char('v')), Some(ToggleInput)),
@@ -324,7 +345,9 @@ mod tests {
             (plain(KeyCode::PageDown), Some(PageDown)),
             (ctrl('c'), Some(CtrlC)),
             (ctrl('s'), Some(OpenSwitcher)),
-            (plain(KeyCode::Char('a')), None),
+            (plain(KeyCode::Char('a')), Some(Insert('a'))),
+            (plain(KeyCode::Backspace), Some(Backspace)),
+            (ctrl('q'), None),
         ];
         for (key, expected) in table {
             assert_eq!(map(&key, &approval()), expected, "{key:?}");
@@ -350,7 +373,7 @@ mod tests {
             Mode::Screensaver,
         ];
         for mode in &modes {
-            let mut key = plain(KeyCode::Enter);
+            let mut key = plain(KeyCode::Esc);
             key.kind = KeyEventKind::Release;
             assert_eq!(map(&key, mode), None, "{mode:?}");
             key.kind = KeyEventKind::Repeat;
@@ -410,7 +433,7 @@ mod tests {
             "Session switcher",
             &["Up", "j", "k", "Enter", "n", "x", "Esc"],
         );
-        assert_lists("Approval", &["y", "Enter", "n", "Esc", "v"]);
+        assert_lists("Approval", &["y", "n", "Esc", "v"]);
         for (title, rows) in HELP {
             for (keys, what) in *rows {
                 assert!(!keys.is_empty() && !what.is_empty(), "{title}");

@@ -681,6 +681,10 @@ where
                 actions.push(Action::Disconnected);
             }
             Wake::Notification(Some(first)) => {
+                // The clock again: an approval arriving here starts the
+                // time its keys wait for (`APPROVAL_GUARD`) from now, not
+                // from the last tick.
+                actions.push(Action::Tick(clock.now()));
                 actions.extend(notified(first));
                 // A replay arrives as a burst: take what is already here
                 // before drawing.

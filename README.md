@@ -188,10 +188,14 @@ session has (`pending_approvals`).
 
 In the interactive UI a pending approval of the session on screen shows as a
 bar above the input, `Allow <tool>: <summary> ?  [y] allow  [n] deny  [v]`:
-`y` or Enter allows, `n` or Esc denies, `v` shows or hides the request's
-whole input, pretty-printed. While the bar is up the keys answer it instead
-of going to the input; Ctrl+S and PageUp/PageDown still work. An approval
-answered elsewhere (another UI, `h7 approve`) clears the bar in every UI.
+`y` allows, `n` or Esc denies, `v` shows or hides the request's whole input,
+pretty-printed. Enter never allows, so a message being typed when the bar
+appears cannot answer it; for the same reason `y`, `n`, Esc and `v` do
+nothing for one second after a request appears (and after the next one
+replaces it), and letters typed in that second go into the input. Other
+typing and pastes go on into the input while the bar is up (Enter does not
+send meanwhile); Ctrl+S and PageUp/PageDown still work. An approval answered
+elsewhere (another UI, `h7 approve`) clears the bar in every UI.
 
 With the Claude Code backend, every permission prompt the CLI would show in a
 terminal becomes an approval, for example
