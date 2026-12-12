@@ -168,8 +168,10 @@ and several clients can send to one session without their messages mixing.
 - If the session exits, the turn in progress and every queued one end in
   error with `session exited`; queued messages never reach the backend.
 - The status line's `+N queued` is the count from the last session list the
-  UI fetched (at start, and whenever the switcher is opened), so it can be
-  behind.
+  UI fetched: at start, when the switcher opens, after a session is created
+  or closed, and whenever a session's state changes. A message queued behind
+  a turn that is already running changes no state, so the count can be
+  behind until that turn ends.
 
 ### Approvals
 
@@ -193,7 +195,7 @@ answered elsewhere (another UI, `h7 approve`) clears the bar in every UI.
 
 With the Claude Code backend, every permission prompt the CLI would show in a
 terminal becomes an approval, for example
-`[approval <id>] Write {"content":"hi","file_path":"...\\probe.txt"}`: by
+`[approval <id>] Write {"content":"hi","file_path":".../probe.txt"}`: by
 default (no `--permission-mode`) Claude Code asks before editing files or
 running commands, and reads in the working directory need no answer. The turn
 waits until someone answers; a denial is passed to Claude as "denied by user".
@@ -208,8 +210,9 @@ the command exits with status 1 and reports `server connection closed`.
 
 Everything lives in the H7 home: `$H7_HOME` if set, otherwise `~/.h7`.
 
-- `server.lock`: a lock file. A client holds it while it starts the server,
-  and `h7 server run` holds it while it binds the socket, so that concurrent
+- `server.lock`: a lock file. A client holds it while it starts a server
+  automatically, until that server accepts connections; a server started by
+  hand (`h7 server run`) holds it while it binds the socket. So concurrent
   starts end with exactly one server.
 - `h7.sock` (Unix): the server's socket. On Windows the server listens on the
   named pipe `\\.\pipe\h7-<username>-<hash of the user name>` instead (with
@@ -261,8 +264,8 @@ backend and the plain-text commands. Milestone 2 adds the interactive client:
 - The server keeps at most 20 exited sessions in memory and in `h7 ls`;
   older ones are forgotten (their `.jsonl` logs stay on disk).
 - `h7 server logs [-f]`.
-- `h7 server run` takes `server.lock` while it binds, so two servers started
-  by hand at the same moment cannot both come up.
+- A server started by hand (`h7 server run`) takes `server.lock` while it
+  binds, so two servers started at the same moment cannot both come up.
 - Windows: the pipe is open to the server's user only and clients verify its
   owner. Its name now carries a hash of the user name, and `H7_HOME` is made
   absolute before it is hashed, so a server started by a milestone 1 build is

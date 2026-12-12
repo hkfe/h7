@@ -4,6 +4,8 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 
 use crate::rpc::Message;
 
+/// The longest line `MessageReader::new` accepts, in bytes, not counting its
+/// `\n`. A longer one is skipped whole and reported as `LineTooLong`.
 pub const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
