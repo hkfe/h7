@@ -479,8 +479,9 @@ fn help_lines(width: usize, height: usize, commands: &[CommandInfo]) -> Vec<(boo
         };
         (format!("/{}", one_line(&command.name)), description)
     }));
-    // After Normal: in a small terminal it is what is still shown.
-    sections.insert(1, ("Commands".to_owned(), rows));
+    // Last: in a small terminal the keys matter more, and a long list of
+    // plugin commands is what ends in the `…`.
+    sections.push(("Commands".to_owned(), rows));
 
     let mut lines: Vec<(bool, String)> = Vec::new();
     for entry in &sections {
@@ -496,7 +497,6 @@ fn help_lines(width: usize, height: usize, commands: &[CommandInfo]) -> Vec<(boo
             .first()
             .map_or_else(Vec::new, |e| section(e, width));
         for pair in sections.get(1..).unwrap_or(&[]).chunks(2) {
-            lines.push((false, String::new()));
             let left = section(&pair[0], half);
             let right = pair.get(1).map_or_else(Vec::new, |e| section(e, half));
             for row in 0..left.len().max(right.len()) {
@@ -1395,11 +1395,11 @@ mod tests {
     }
 
     #[test]
-    fn help_lists_every_key_at_80_by_34() {
+    fn help_lists_every_key_at_80_by_24() {
         let mut app = attached();
         app.update(key(KeyCode::F(1)));
         assert_eq!(*app.mode(), Mode::Help);
-        let screen = resized(&mut app, 80, 34);
+        let screen = resized(&mut app, 80, 24);
         assert!(screen.has("┌ Keys ─"));
         assert!(screen.has("any key closes"));
         for (title, rows) in keys::HELP {
@@ -1411,7 +1411,7 @@ mod tests {
         assert!(screen.has(&format!("│ Normal{}│", " ".repeat(71))));
         assert!(screen.has(&format!("  {}  send (starts a", pad("Enter", 30))));
         // Nothing is left out.
-        assert!(!screen.has("│ … "));
+        assert!(!screen.has("│ … "), "{}", screen.text());
         // The status line is still there under the overlay.
         assert!(screen.last().ends_with("F1 help"));
     }
@@ -1438,7 +1438,7 @@ mod tests {
             .collect();
         assert_eq!(
             titles,
-            ["Normal", "Commands", "Session switcher", "Approval"]
+            ["Normal", "Session switcher", "Approval", "Commands"]
         );
     }
 
