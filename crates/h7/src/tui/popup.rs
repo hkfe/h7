@@ -405,6 +405,11 @@ pub fn walk(root: &Path, limit: usize) -> Vec<String> {
         let Ok(read) = std::fs::read_dir(&dir) else {
             continue;
         };
+        // Reads no more of a huge directory than the limit still allows.
+        let room = limit.saturating_sub(found.len());
+        if room == 0 {
+            break;
+        }
         let mut children: Vec<(String, bool)> = read
             .filter_map(Result::ok)
             .filter_map(|entry| {
@@ -415,6 +420,7 @@ pub fn walk(root: &Path, limit: usize) -> Vec<String> {
                 let skip = name.starts_with('.') || (is_dir && SKIP_DIRS.contains(&name.as_str()));
                 (!skip && (is_dir || kind.is_file())).then_some((name, is_dir))
             })
+            .take(room)
             .collect();
         children.sort();
         for (name, is_dir) in children {
@@ -610,6 +616,14 @@ mod tests {
             ]
         );
         assert_eq!(walk(dir.path(), 2).len(), 2);
+    }
+
+    #[test]
+    fn walk_stops_reading_a_flat_directory_at_the_limit() {
+        let names: Vec<String> = (0..50).map(|i| format!("f{i}.txt")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let dir = tree(&refs);
+        assert_eq!(walk(dir.path(), 7).len(), 7);
     }
 
     #[test]

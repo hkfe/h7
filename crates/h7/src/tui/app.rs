@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
@@ -411,8 +412,14 @@ struct Status {
 struct WalkCache {
     root: PathBuf,
     at: Instant,
-    entries: Vec<Entry>,
+    entries: Arc<[Entry]>,
+    /// The last query ranked and its ranking: a key or a frame with the same
+    /// query does not rank the walk again.
+    memo: Arc<Mutex<Option<(String, Ranked)>>>,
 }
+
+/// What `popup::rank` returns.
+type Ranked = Vec<(usize, Vec<usize>)>;
 
 /// How long a walk is reused before the popup asks for a fresh one.
 const WALK_MAX_AGE: Duration = Duration::from_secs(10);
@@ -422,7 +429,7 @@ const WALK_MAX_AGE: Duration = Duration::from_secs(10);
 pub struct PopupModel {
     /// The card's title.
     pub title: String,
-    pub entries: Vec<Entry>,
+    pub entries: Arc<[Entry]>,
     /// From `popup::rank`; never empty.
     pub ranked: Vec<(usize, Vec<usize>)>,
     /// An index into `ranked`.
@@ -701,10 +708,12 @@ impl App {
                 Vec::new()
             }
             Action::Walked { root, paths } => {
-                if self.walk_asked.as_ref() == Some(&root) {
-                    self.walk_asked = None;
+                // Only the answer to the walk asked for.
+                if self.walk_asked.as_ref() != Some(&root) {
+                    return Vec::new();
                 }
-                let entries = paths
+                self.walk_asked = None;
+                let entries: Vec<Entry> = paths
                     .into_iter()
                     .map(|path| Entry {
                         label: path,
@@ -720,7 +729,8 @@ impl App {
                 self.walk = Some(WalkCache {
                     root,
                     at: self.now,
-                    entries,
+                    entries: entries.into(),
+                    memo: Arc::default(),
                 });
                 Vec::new()
             }
@@ -1696,9 +1706,11 @@ impl App {
         }
         let facts = self.status_facts();
         let (title, entries, query) = match &completion {
-            Completion::Commands { query } => {
-                ("Commands".to_owned(), self.command_entries(), query.clone())
-            }
+            Completion::Commands { query } => (
+                "Commands".to_owned(),
+                self.command_entries().into(),
+                query.clone(),
+            ),
             Completion::Arg {
                 command,
                 index,
@@ -1785,17 +1797,33 @@ impl App {
                     ArgKind::Path => return None,
                     ArgKind::Rest | ArgKind::String => vec![hint(spec)],
                 };
-                (title, entries, query.clone())
+                (title, entries.into(), query.clone())
             }
             Completion::Path { query } => {
                 let cache = self
                     .walk
                     .as_ref()
                     .filter(|w| w.root == self.mention_root())?;
-                ("Files".to_owned(), cache.entries.clone(), query.clone())
+                (
+                    "Files".to_owned(),
+                    Arc::clone(&cache.entries),
+                    query.clone(),
+                )
             }
         };
-        let ranked = if entries.iter().all(|e| e.disabled.is_some()) {
+        let ranked = if let Completion::Path { .. } = completion
+            && let Some(cache) = &self.walk
+        {
+            let mut memo = cache.memo.lock().unwrap_or_else(|e| e.into_inner());
+            match memo.as_ref().filter(|(q, _)| *q == query) {
+                Some((_, ranked)) => ranked.clone(),
+                None => {
+                    let ranked = popup::rank(&entries, &query);
+                    *memo = Some((query.clone(), ranked.clone()));
+                    ranked
+                }
+            }
+        } else if entries.iter().all(|e| e.disabled.is_some()) {
             (0..entries.len()).map(|i| (i, Vec::new())).collect()
         } else {
             popup::rank(&entries, &query)
@@ -7878,6 +7906,50 @@ mod mention_tests {
         let later = app.now() + Duration::from_secs(11);
         app.update(Action::Tick(later));
         let again = app.update(plain(KeyCode::Char('x')));
+        assert!(
+            matches!(again.as_slice(), [Effect::Walk { .. }]),
+            "{again:?}"
+        );
+    }
+
+    #[test]
+    fn the_popup_shares_the_walk_and_ranks_a_query_once() {
+        let (mut app, _dir) = in_dir(&["a.txt"]);
+        let effects = app.update(plain(KeyCode::Char('@')));
+        let Some(Effect::Walk { root }) = effects.into_iter().next() else {
+            panic!("no walk");
+        };
+        let paths = (0..20_000).map(|i| format!("dir/file{i}.rs")).collect();
+        app.update(Action::Walked { root, paths });
+        let first = app.popup().expect("popup");
+        let second = app.popup().expect("popup");
+        let cache = app.walk.as_ref().expect("cache");
+        assert!(Arc::ptr_eq(&first.entries, &cache.entries));
+        assert!(Arc::ptr_eq(&second.entries, &cache.entries));
+        let memo = cache.memo.lock().unwrap();
+        assert_eq!(memo.as_ref().map(|(q, _)| q.as_str()), Some(""));
+    }
+
+    #[test]
+    fn a_walk_for_another_root_is_ignored_and_a_failed_walk_is_forgotten() {
+        let (mut app, _dir) = in_dir(&["a.txt"]);
+        let effects = app.update(plain(KeyCode::Char('@')));
+        let Some(Effect::Walk { root }) = effects.into_iter().next() else {
+            panic!("no walk");
+        };
+        let other = root.join("elsewhere");
+        app.update(Action::Walked {
+            root: other,
+            paths: vec!["x".into()],
+        });
+        assert!(app.walk.is_none());
+        assert!(app.walk_asked.is_some());
+        app.update(Action::RequestFailed {
+            effect: Effect::Walk { root },
+            message: "no".into(),
+        });
+        assert!(app.walk_asked.is_none());
+        let again = app.update(plain(KeyCode::Char('a')));
         assert!(
             matches!(again.as_slice(), [Effect::Walk { .. }]),
             "{again:?}"
