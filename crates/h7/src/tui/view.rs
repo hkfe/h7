@@ -24,7 +24,7 @@ use h7_protocol::plugin::{BUILTIN_PLUGIN, CommandInfo, KeyBinding};
 
 use super::bottom::{self, RuleLabel};
 use super::card;
-use super::glyphs::{Glyphs, UNICODE};
+use super::glyphs::Glyphs;
 use super::keys;
 use super::layout::Layout;
 use super::popup;
@@ -55,6 +55,7 @@ const HELP_WIDE_WIDTH: u16 = 200;
 
 /// Draws the whole screen for `app` in the colours of `theme`.
 pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
+    let g = app.glyphs();
     let area = frame.area();
     let buf = frame.buffer_mut();
     if too_small(area) {
@@ -68,7 +69,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
     let ui = app.ui();
     let session = app.active_session().map(|s| s.id.as_str());
 
-    draw_transcript(buf, layout.transcript, app, theme);
+    draw_transcript(buf, layout.transcript, app, theme, g);
     if let Some(prompt) = approval.as_ref().filter(|p| p.show_full) {
         draw_approval_details(buf, layout.transcript, prompt, theme, app.glyphs());
     }
@@ -84,7 +85,6 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
             widgets::draw_panel(buf, *rect, &view, theme);
         }
     }
-    let g = app.glyphs();
     if let (Some(area), Some(prompt)) = (layout.card, &approval) {
         card::draw_card(buf, area, prompt, theme, g);
     }
@@ -148,7 +148,6 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
         // as it was.
         Mode::Normal | Mode::Approval { .. } | Mode::Browse { .. } | Mode::Screensaver => {}
     }
-    ascii_ellipses(frame.buffer_mut(), app.glyphs());
 
     if let Some(position) = cursor_position(app, area) {
         frame.set_cursor_position(position);
@@ -180,6 +179,7 @@ fn draw_popup(buf: &mut Buffer, layout: &Layout, app: &App, theme: &Theme) {
                 &truncate(
                     &one_line(&text),
                     usize::from(transcript.width.saturating_sub(4)),
+                    app.glyphs(),
                 ),
                 theme.fg(Tone::Dim),
             );
@@ -270,7 +270,7 @@ fn draw_no_match(buf: &mut Buffer, layout: &Layout, app: &App, theme: &Theme) {
     }
     let x = transcript.x + 2;
     let room = usize::from(transcript.width.saturating_sub(4));
-    let text = truncate(NO_MATCH, room);
+    let text = truncate(NO_MATCH, room, app.glyphs());
     // `enter` is the key: Muted bold; the rest is Dim.
     let (before, key, after) = match text.split_once("enter") {
         Some((before, after)) => (before, "enter", after),
@@ -331,12 +331,12 @@ fn cursor_position(app: &App, area: Rect) -> Option<Position> {
     Some(Position::new(x, y))
 }
 
-fn draw_transcript(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
+fn draw_transcript(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme, g: &Glyphs) {
     if area.is_empty() {
         return;
     }
     if app.active_session().is_none() {
-        draw_first_run(buf, area, app, theme);
+        draw_first_run(buf, area, app, theme, g);
         return;
     }
     let g = app.glyphs();
@@ -382,7 +382,7 @@ fn draw_transcript(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
         area.y
     };
     for (y, row) in (top..area.bottom()).zip(visible) {
-        rows::draw_row(buf, area, y, row, theme);
+        rows::draw_row(buf, area, y, row, theme, g);
     }
     // Scrolled up past the prompt of the turn on screen, its first row stays
     // on the top row, with a blank row under it.
@@ -398,11 +398,11 @@ fn draw_transcript(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
         };
         // The text gives way so the label always fits.
         let room = usize::from(width).saturating_sub(display_width(&label) + 2);
-        let first = truncate(&wrap_text(text, usize::from(width)).swap_remove(0), room);
+        let first = truncate(&wrap_text(text, usize::from(width)).swap_remove(0), room, g);
         let mut row = Row::new(usize::MAX, Some(bar), vec![Seg::new(first, Tone::Text)]);
         row.meta = Some(Seg::new(label, Tone::Dim));
-        rows::draw_row(buf, area, area.y, &row, theme);
-        rows::draw_row(buf, area, area.y + 1, &Row::blank(usize::MAX), theme);
+        rows::draw_row(buf, area, area.y, &row, theme, g);
+        rows::draw_row(buf, area, area.y + 1, &Row::blank(usize::MAX), theme, g);
     }
 }
 
@@ -473,7 +473,7 @@ pub fn session_card(
     ];
     let mut used = display_width(version) + 4;
     if !agent.is_empty() && used + 3 < inner {
-        let agent = truncate(&agent, inner - used - 3);
+        let agent = truncate(&agent, inner - used - 3, g);
         used += 3 + display_width(&agent);
         segs.push(Seg::new(format!("   {agent}"), Tone::Text));
     }
@@ -481,7 +481,7 @@ pub fn session_card(
     let room = inner.saturating_sub(used + 2);
     let cwd = one_line(cwd);
     if room >= 8 && !cwd.is_empty() {
-        let cwd = truncate(&cwd, room);
+        let cwd = truncate(&cwd, room, g);
         let gap = inner - used - display_width(&cwd);
         segs.push(Seg::new(" ".repeat(gap), Tone::Text));
         segs.push(Seg::new(cwd, Tone::Dim));
@@ -562,7 +562,7 @@ pub fn first_run_card(version: &str, facts: &StatusFacts, cwd: &str, g: &Glyphs)
 }
 
 /// The first-run card, centred in the transcript area.
-fn draw_first_run(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
+fn draw_first_run(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme, g: &Glyphs) {
     let facts = app.status_facts();
     let cwd = tilde(app.cwd());
     let card = first_run_card(env!("CARGO_PKG_VERSION"), &facts, &cwd, app.glyphs());
@@ -579,6 +579,7 @@ fn draw_first_run(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
             y,
             row,
             theme,
+            g,
         );
     }
 }
@@ -616,7 +617,7 @@ fn draw_approval_details(
     let frame = Rect::new(area.x, area.bottom() - height, area.width, height);
     let title = format!(" {} ", one_line(prompt.tool));
     let inner = draw_box(buf, frame, &title, " v closes ", theme, g);
-    draw_lines(buf, inner, &lines, theme.assistant);
+    draw_lines(buf, inner, &lines, theme.assistant, g);
 }
 
 /// Which session of how many is on screen, and the messages queued behind
@@ -710,10 +711,10 @@ fn switcher_entries(app: &App) -> Vec<popup::Entry> {
                 text.push_str(&format!(
                     " {} {}",
                     g.sep,
-                    truncate(&one_line(role), ROLE_WIDTH)
+                    truncate(&one_line(role), ROLE_WIDTH, g)
                 ));
             }
-            truncate(&text, IDENTITY_WIDTH)
+            truncate(&text, IDENTITY_WIDTH, g)
         })
         .collect();
     let width = identities
@@ -726,10 +727,11 @@ fn switcher_entries(app: &App) -> Vec<popup::Entry> {
         .zip(&identities)
         .map(|(info, identity)| {
             let (word, tone, glyph) = session_state(info, app);
-            let cwd = tools::shorten_middle(&one_line(&info.cwd.display().to_string()), 24, "…");
+            let cwd =
+                tools::shorten_middle(&one_line(&info.cwd.display().to_string()), 24, g.ellipsis);
             popup::Entry {
-                label: truncate(&one_line(&info.id), ID_WIDTH),
-                detail: format!("{}  {cwd}", pad(identity, width)),
+                label: truncate(&one_line(&info.id), ID_WIDTH, g),
+                detail: format!("{}  {cwd}", pad(identity, width, g)),
                 tag: word.to_owned(),
                 current: false,
                 disabled: None,
@@ -868,7 +870,7 @@ fn draw_switcher(
         Some(query) => {
             let text = one_line(query);
             let room = usize::from(filter_area.width).saturating_sub(4);
-            let text = keep_end(&text, room);
+            let text = keep_end(&text, room, g);
             put(
                 buf,
                 filter_area,
@@ -949,7 +951,7 @@ fn draw_preview(
         return;
     }
     let g = app.glyphs();
-    let id = truncate(&one_line(&info.id), ID_WIDTH);
+    let id = truncate(&one_line(&info.id), ID_WIDTH, g);
     put(
         buf,
         pane,
@@ -995,7 +997,7 @@ fn draw_preview(
         );
         let skip = rows.len().saturating_sub(room);
         for (y, row) in (pane.y + 2..).zip(rows.iter().skip(skip)) {
-            rows::draw_row(buf, pane, y, row, theme);
+            rows::draw_row(buf, pane, y, row, theme, g);
         }
     }
     let mut usage = format!("{} tokens", compact(tokens));
@@ -1213,7 +1215,7 @@ fn help_layout(
     commands: &[CommandInfo],
     keys: &[KeyBinding],
 ) -> Vec<HelpLine> {
-    fn section(entry: &HelpSection, width: usize) -> Vec<HelpLine> {
+    fn section(entry: &HelpSection, width: usize, g: &Glyphs) -> Vec<HelpLine> {
         let (title, rows) = entry;
         let keys_width = rows
             .iter()
@@ -1223,14 +1225,14 @@ fn help_layout(
             .min(width / 2);
         let mut lines = vec![HelpLine {
             title: true,
-            text: truncate(title, width),
+            text: truncate(title, width, g),
             keys: Vec::new(),
         }];
         lines.extend(rows.iter().map(|(keys, what)| {
-            let line = format!("  {}  {what}", pad(keys, keys_width));
+            let line = format!("  {}  {what}", pad(keys, keys_width, g));
             HelpLine {
                 title: false,
-                text: truncate(&line, width),
+                text: truncate(&line, width, g),
                 keys: vec![(2, (2 + keys_width).min(width))],
             }
         }));
@@ -1239,13 +1241,18 @@ fn help_layout(
 
     /// Two columns of lines side by side, `half` cells each; key ranges are
     /// in cells, so the right column's move by the left one's width.
-    fn side_by_side(left: &[HelpLine], right: &[HelpLine], half: usize) -> Vec<HelpLine> {
+    fn side_by_side(
+        left: &[HelpLine],
+        right: &[HelpLine],
+        half: usize,
+        g: &Glyphs,
+    ) -> Vec<HelpLine> {
         (0..left.len().max(right.len()))
             .map(|row| {
                 let blank = HelpLine::default();
                 let l = left.get(row).unwrap_or(&blank);
                 let r = right.get(row).unwrap_or(&blank);
-                let text = format!("{}  {}", pad(&l.text, half), r.text);
+                let text = format!("{}  {}", pad(&l.text, half, g), r.text);
                 let shift = half + 2;
                 let mut keys = l.keys.clone();
                 keys.extend(r.keys.iter().map(|(a, b)| (a + shift, b + shift)));
@@ -1273,32 +1280,33 @@ fn help_layout(
             if !target.is_empty() {
                 target.push(HelpLine::default());
             }
-            target.extend(section(entry, half));
+            target.extend(section(entry, half, g));
         }
-        lines = side_by_side(&left, &right, half);
+        lines = side_by_side(&left, &right, half, g);
     } else {
         for entry in &sections {
             if !lines.is_empty() {
                 lines.push(HelpLine::default());
             }
-            lines.extend(section(entry, width));
+            lines.extend(section(entry, width, g));
         }
     }
 
     if lines.len() > height {
         lines = sections
             .first()
-            .map_or_else(Vec::new, |e| section(e, width));
+            .map_or_else(Vec::new, |e| section(e, width, g));
         for pair in sections.get(1..).unwrap_or(&[]).chunks(2) {
             // A group with no partner keeps the whole width.
             if pair.len() == 1 {
-                lines.extend(section(&pair[0], width));
+                lines.extend(section(&pair[0], width, g));
                 continue;
             }
             lines.extend(side_by_side(
-                &section(&pair[0], half),
-                &section(&pair[1], half),
+                &section(&pair[0], half, g),
+                &section(&pair[1], half, g),
                 half,
+                g,
             ));
         }
     }
@@ -1307,7 +1315,7 @@ fn help_layout(
         lines.truncate(height.saturating_sub(1));
         if height > 0 {
             lines.push(HelpLine {
-                text: "…".to_owned(),
+                text: g.ellipsis.to_owned(),
                 ..HelpLine::default()
             });
         }
@@ -1346,7 +1354,7 @@ pub(super) fn draw_box(
         .title(title)
         .title_bottom(hint);
     // The Unicode box keeps ratatui's plain frame; the ASCII set draws its own.
-    let block = if g.h.is_ascii() {
+    let block = if g.is_ascii() {
         block.border_set(ratatui::symbols::border::Set {
             top_left: g.tl,
             top_right: g.tr,
@@ -1371,11 +1379,15 @@ pub(super) fn draw_box(
 
 /// Draws `lines` from the top of `area`; when there are more than fit, the
 /// last row says so with a `…`.
-fn draw_lines(buf: &mut Buffer, area: Rect, lines: &[String], style: Style) {
+fn draw_lines(buf: &mut Buffer, area: Rect, lines: &[String], style: Style, g: &Glyphs) {
     let fits = lines.len() <= usize::from(area.height);
     for (y, line) in (area.y..area.bottom()).zip(lines) {
         let last = y + 1 == area.bottom();
-        let text = if last && !fits { "…" } else { line.as_str() };
+        let text = if last && !fits {
+            g.ellipsis
+        } else {
+            line.as_str()
+        };
         put(buf, area, area.x, y, text, style);
     }
 }
@@ -1388,19 +1400,6 @@ pub(super) fn put(buf: &mut Buffer, area: Rect, x: u16, y: u16, text: &str, styl
         return;
     }
     let _ = buf.set_stringn(x, y, text, usize::from(area.right() - x), style);
-}
-
-/// Every `truncate` ends a cut text with `…`; in the ASCII set that cell
-/// becomes the set's own mark, so one pass covers every place that cuts.
-fn ascii_ellipses(buf: &mut Buffer, g: &Glyphs) {
-    if g.ellipsis == UNICODE.ellipsis {
-        return;
-    }
-    for cell in &mut buf.content {
-        if cell.symbol() == UNICODE.ellipsis {
-            cell.set_symbol(g.ellipsis);
-        }
-    }
 }
 
 /// A `width` x `height` rectangle in the middle of `area`, no larger than it.
@@ -1429,8 +1428,8 @@ pub(super) fn one_line(text: &str) -> String {
 
 /// `text` cut or padded with spaces to exactly `width` cells (one less when
 /// a wide character would straddle the edge).
-pub(super) fn pad(text: &str, width: usize) -> String {
-    let mut out = truncate(text, width);
+pub(super) fn pad(text: &str, width: usize, g: &Glyphs) -> String {
+    let mut out = truncate(text, width, g);
     let used = display_width(&out);
     out.extend(std::iter::repeat_n(' ', width.saturating_sub(used)));
     out
@@ -1438,24 +1437,26 @@ pub(super) fn pad(text: &str, width: usize) -> String {
 
 /// The end of `text` that fits `width` cells, after a `…` when cut: the end
 /// of a path says more than its start.
-fn keep_end(text: &str, width: usize) -> String {
+fn keep_end(text: &str, width: usize, g: &Glyphs) -> String {
     if display_width(text) <= width {
         return text.to_owned();
     }
-    if width == 0 {
+    let mark = g.ellipsis;
+    let mark_width = display_width(mark);
+    if width < mark_width {
         return String::new();
     }
     let mut start = text.len();
     let mut used = 0;
     for (offset, grapheme) in text.grapheme_indices(true).rev() {
         let w = display_width(grapheme);
-        if used + w > width - 1 {
+        if used + w > width - mark_width {
             break;
         }
         used += w;
         start = offset;
     }
-    format!("…{}", &text[start..])
+    format!("{mark}{}", &text[start..])
 }
 
 #[cfg(test)]
@@ -1748,13 +1749,19 @@ mod tests {
     #[test]
     fn with_colour_no_cell_has_a_background() {
         let mut app = sweep_app(Default::default());
+        let mut coloured = false;
         for s in every_state(&mut app, &draw_coloured) {
             assert!(
                 s.buffer.content().iter().all(|c| c.bg == Color::Reset),
                 "{}",
                 s.text()
             );
+            coloured |= s.buffer.content().iter().any(|c| c.fg != Color::Reset);
         }
+        assert!(
+            coloured,
+            "the walk has text colours, or this test checks nothing"
+        );
     }
 
     #[test]
@@ -1781,7 +1788,7 @@ mod tests {
             let screens = every_state(&mut sweep_app(caps), &draw_plain);
             assert!(screens[2].has("Permission needed"), "{}", screens[2].text());
             assert!(screens[3].has(" Bash "), "{}", screens[3].text());
-            assert!(screens[5].has("Permissions"), "{}", screens[4].text());
+            assert!(screens[5].has("Permissions"), "{}", screens[5].text());
         }
     }
 
@@ -3105,7 +3112,7 @@ mod tests {
             "{}",
             screen.text()
         );
-        let inside = |text: &str| format!("│ {} │", pad(text, 76));
+        let inside = |text: &str| format!("│ {} │", pad(text, 76, &crate::tui::glyphs::UNICODE));
         assert_eq!(screen.rows[15], inside("{"));
         assert_eq!(screen.rows[16], inside("  \"command\": \"echo hi\","));
         assert_eq!(screen.rows[17], inside("  \"timeout\": 5"));
@@ -3142,7 +3149,7 @@ mod tests {
         // Four transcript rows: the borders and two rows inside; the card
         // is its key row alone.
         assert!(screen.rows[0].starts_with("┌ shell ─"));
-        let inside = |text: &str| format!("│ {} │", pad(text, 36));
+        let inside = |text: &str| format!("│ {} │", pad(text, 36, &crate::tui::glyphs::UNICODE));
         assert_eq!(screen.rows[1], inside("{"));
         assert_eq!(screen.rows[2], inside("…"));
         assert!(screen.rows[3].starts_with("└ v closes ─"));
@@ -3554,7 +3561,10 @@ mod tests {
             }
         }
         assert!(screen.has(&format!("│ Input{}│", " ".repeat(72))));
-        assert!(screen.has(&format!("  {}  send (starts a", pad("enter", 30))));
+        assert!(screen.has(&format!(
+            "  {}  send (starts a",
+            pad("enter", 30, &crate::tui::glyphs::UNICODE)
+        )));
         // Nothing is left out.
         assert!(!screen.has("│ … "), "{}", screen.text());
         // The footer is still there under the overlay.
@@ -3601,7 +3611,7 @@ mod tests {
         app.update(key(KeyCode::F(1)));
         let screen = resized(&mut app, 40, 8);
         assert!(screen.rows[0].starts_with("┌ Keys ─"));
-        let inside = |text: &str| format!("│ {} │", pad(text, 36));
+        let inside = |text: &str| format!("│ {} │", pad(text, 36, &crate::tui::glyphs::UNICODE));
         assert_eq!(screen.rows[1], inside("Input"));
         assert!(screen.rows[2].starts_with("│   enter"));
         assert_eq!(screen.rows[6], inside("…"));

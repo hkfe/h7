@@ -132,7 +132,7 @@ pub fn draw_queued(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme, g: &G
             area,
             x.saturating_add(used),
             y,
-            &truncate(&first, room),
+            &truncate(&first, room, g),
             theme.fg(Tone::Muted),
         );
     }
@@ -204,7 +204,7 @@ pub fn draw_input(
             area,
             text_x,
             area.y,
-            &truncate(placeholder, room),
+            &truncate(placeholder, room, g),
             style,
         );
     } else {
@@ -394,7 +394,7 @@ pub fn draw_footer(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme, g: &G
     let right_edge = area.right().saturating_sub(1);
     if let Some(message) = message {
         let room = usize::from(right_edge.saturating_sub(left_end.saturating_add(3)));
-        let text = truncate(&message, room);
+        let text = truncate(&message, room, g);
         let w = u16::try_from(display_width(&text)).unwrap_or(0);
         put(buf, area, right_edge - w, y, &text, theme.message);
         return;
@@ -470,7 +470,7 @@ fn draw_working(
     let reserved = 5 + time_width + if has_right { 24 } else { 0 };
     let room = usize::from(area.width).saturating_sub(reserved).max(1);
     let text = one_line(&text);
-    let text = truncate(&text, room);
+    let text = truncate(&text, room, g);
     let blank = Style::new();
     put(buf, area, area.x.saturating_add(1), y, " ", blank);
     let mut x = area.x.saturating_add(2);

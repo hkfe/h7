@@ -193,7 +193,7 @@ character.
 | guard bar | `▰ ▱` | `# .` |
 | input cursor | `▍` | `_` |
 
-In the ASCII set a text that is cut ends in `.` or `...`. Without `--ascii`
+In the ASCII set a text that is cut ends in `...` (three cells) instead of `…`. Without `--ascii`
 the UI never shows an emoji.
 
 ### Colours
@@ -529,7 +529,7 @@ name of the plugin that owns it, so a panel cannot pass for part of H7.
 **Widgets.** A *line* is a string, a span `{ text, style? }`, or an array of
 either. A style is one of the tokens `text dim accent title code ok warn error`
 (never a colour; the theme chooses). With `--no-color` nothing is styled and
-the selected row is marked with `▸`.
+the selected row is marked with `›` (ASCII `>`).
 
 ```lua
 { type = "text", lines = { "hello", { { text = "ok", style = "ok" }, " done" } } }

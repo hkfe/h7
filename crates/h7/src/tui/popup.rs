@@ -314,7 +314,7 @@ pub fn draw_rows(
                     area,
                     detail_x,
                     y,
-                    &truncate(&one_line(&entry.detail), room),
+                    &truncate(&one_line(&entry.detail), room, g),
                     style,
                 );
             }
@@ -380,7 +380,7 @@ pub fn draw_list(
             card,
             left + 2,
             last - 1,
-            &truncate(&one_line(note), room),
+            &truncate(&one_line(note), room, g),
             theme.fg(Tone::Dim),
         );
     }

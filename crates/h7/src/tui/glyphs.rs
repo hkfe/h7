@@ -160,7 +160,7 @@ pub static ASCII: Glyphs = Glyphs {
     br: "+",
     cross: "+",
     bullet: "*",
-    ellipsis: ".",
+    ellipsis: "...",
     spinner: &["|", "/", "-", "\\"],
     still: "o",
     level: &[".", ":", "-", "=", "+", "*", "#", "@"],
@@ -171,6 +171,11 @@ impl Glyphs {
     pub fn for_caps(caps: Caps) -> &'static Glyphs {
         if caps.ascii { &ASCII } else { &UNICODE }
     }
+    /// Whether this is the ASCII set.
+    pub fn is_ascii(&self) -> bool {
+        self.h.is_ascii()
+    }
+
     /// Frame `tick` of the spinner, or `still` under reduced motion.
     pub fn spin(&self, tick: u64, reduced: bool) -> &'static str {
         if reduced {

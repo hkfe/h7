@@ -140,14 +140,14 @@ fn segs_width(segs: &[Seg]) -> usize {
 }
 
 /// `segs` cut to `width` cells, the last kept one ending in `…`.
-fn fit(segs: &[Seg], width: usize) -> Vec<Seg> {
+fn fit(segs: &[Seg], width: usize, g: &Glyphs) -> Vec<Seg> {
     let mut out = Vec::new();
     let mut left = width;
     for seg in segs {
         if left == 0 {
             break;
         }
-        let text = truncate(&seg.text, left);
+        let text = truncate(&seg.text, left, g);
         left = left.saturating_sub(display_width(&text));
         let cut = text != seg.text;
         out.push(Seg {
@@ -182,7 +182,7 @@ fn coded(segs: &[Seg]) -> Vec<Seg> {
 /// "Allow Claude to run cargo test?" as rows of segments in `width` cells:
 /// one row, or two when the subject does not fit: the sentence ending at
 /// `this command?` and the subject on its own row.
-pub fn question(agent: &str, prompt: &ApprovalPrompt, width: usize) -> Vec<Vec<Seg>> {
+pub fn question(agent: &str, prompt: &ApprovalPrompt, width: usize, g: &Glyphs) -> Vec<Vec<Seg>> {
     let verb = verb(prompt.kind);
     let subject = coded(&prompt.subject);
     let mut one = vec![bold(format!("Allow {agent} to {verb} "))];
@@ -200,7 +200,7 @@ pub fn question(agent: &str, prompt: &ApprovalPrompt, width: usize) -> Vec<Vec<S
     };
     vec![
         vec![bold(format!("Allow {agent} to {verb} {this}?"))],
-        fit(&subject, width),
+        fit(&subject, width, g),
     ]
 }
 
@@ -238,6 +238,7 @@ fn diff_preview(prompt: &ApprovalPrompt, width: usize, g: &Glyphs) -> Vec<Vec<Se
                     Tone::Dim,
                 )],
                 width,
+                g,
             ));
             break;
         }
@@ -273,7 +274,7 @@ fn approval_model(prompt: &ApprovalPrompt, columns: u16, g: &Glyphs) -> Model {
         "show full input"
     };
     Model {
-        question: question(&prompt.agent, prompt, inner),
+        question: question(&prompt.agent, prompt, inner, g),
         preview,
         separated,
         keys: vec![
@@ -301,7 +302,7 @@ fn plugin_model(prompt: &PluginPrompt, columns: u16, g: &Glyphs) -> Model {
     } else {
         vec![
             vec![bold("Allow this plugin these permissions?")],
-            fit(&first[1..2], inner),
+            fit(&first[1..2], inner, g),
         ]
     };
     let preview = prompt
@@ -309,7 +310,13 @@ fn plugin_model(prompt: &PluginPrompt, columns: u16, g: &Glyphs) -> Model {
         .split("; ")
         .filter(|a| !a.is_empty())
         .take(MAX_SUMMARY_ROWS)
-        .map(|a| fit(&[Seg::new(format!("{} {a}", g.bullet), Tone::Muted)], inner))
+        .map(|a| {
+            fit(
+                &[Seg::new(format!("{} {a}", g.bullet), Tone::Muted)],
+                inner,
+                g,
+            )
+        })
         .collect();
     Model {
         question,
@@ -413,7 +420,7 @@ fn draw(buf: &mut Buffer, area: Rect, m: &Model, theme: &Theme, g: &Glyphs) {
                 rows,
                 x,
                 rows.y + u16::try_from(i).unwrap_or(0),
-                &fit(row, inner),
+                &fit(row, inner, g),
                 theme,
             );
         }
@@ -558,7 +565,7 @@ fn draw_keys(
         let at = x + u16::try_from(inner - tail_width).unwrap_or(0);
         put_segs(buf, bounds, at, y, &[tail], theme);
     }
-    put_segs(buf, bounds, x, y, &fit(&segs, inner), theme);
+    put_segs(buf, bounds, x, y, &fit(&segs, inner, g), theme);
 }
 
 #[cfg(test)]
@@ -596,10 +603,10 @@ mod tests {
         let input = json!({"command": "cargo test -p h7"});
         let p = prompt(ToolKind::Shell, &input, Duration::ZERO);
         assert_eq!(
-            text(&question("Claude", &p, 60)),
+            text(&question("Claude", &p, 60, &crate::tui::glyphs::UNICODE)),
             ["Allow Claude to run cargo test -p h7?"]
         );
-        let q = question("Claude", &p, 60);
+        let q = question("Claude", &p, 60, &crate::tui::glyphs::UNICODE);
         assert!(q[0][0].bold && q[0][0].tone == Tone::Text);
         assert_eq!(q[0][1].tone, Tone::Code, "the command is in code colour");
     }
@@ -609,14 +616,14 @@ mod tests {
         let input = json!({"command": "cargo test -p h7"});
         let p = prompt(ToolKind::Shell, &input, Duration::ZERO);
         assert_eq!(
-            text(&question("Codex", &p, 30)),
+            text(&question("Codex", &p, 30, &crate::tui::glyphs::UNICODE)),
             ["Allow Codex to run this command?", "cargo test -p h7"]
         );
         let input =
             json!({"file_path": "/work/project/src/lib.rs", "old_string": "a", "new_string": "b"});
         let p = prompt(ToolKind::Edit, &input, Duration::ZERO);
         assert_eq!(
-            text(&question("Claude", &p, 20)),
+            text(&question("Claude", &p, 20, &crate::tui::glyphs::UNICODE)),
             ["Allow Claude to edit this file?", "src/lib.rs"]
         );
     }
@@ -634,7 +641,7 @@ mod tests {
         ] {
             let p = prompt(kind, &input, Duration::ZERO);
             assert!(
-                text(&question("Claude", &p, 80))[0]
+                text(&question("Claude", &p, 80, &crate::tui::glyphs::UNICODE))[0]
                     .starts_with(&format!("Allow Claude to {word} "))
             );
         }

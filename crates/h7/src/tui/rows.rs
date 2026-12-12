@@ -2,6 +2,7 @@
 //! optional right-aligned meta, drawn on the terminal's own background
 //! (spec §3).
 
+use super::glyphs::Glyphs;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -142,7 +143,7 @@ pub fn content_width(columns: u16) -> usize {
 /// column 1, content from column 3, and the meta right-aligned to the end of
 /// the reading column (`3 + content_width`), dropped when it would come
 /// within two cells of the content. Never sets a background.
-pub fn draw_row(buf: &mut Buffer, area: Rect, y: u16, row: &Row, theme: &Theme) {
+pub fn draw_row(buf: &mut Buffer, area: Rect, y: u16, row: &Row, theme: &Theme, g: &Glyphs) {
     let area = area.intersection(buf.area);
     if area.is_empty() || y < area.y || y >= area.bottom() {
         return;
@@ -175,7 +176,7 @@ pub fn draw_row(buf: &mut Buffer, area: Rect, y: u16, row: &Row, theme: &Theme) 
         if left == 0 {
             break;
         }
-        let text = truncate(&seg.text, left);
+        let text = truncate(&seg.text, left, g);
         let w = display_width(&text);
         put(buf, x, &text, seg.style(theme));
         x = x.saturating_add(u16::try_from(w).unwrap_or(u16::MAX));
@@ -253,6 +254,7 @@ mod tests {
             0,
             &row("✓", "Ran cargo test"),
             &Theme::for_hour(12.0, true),
+            &crate::tui::glyphs::UNICODE,
         );
         // Content from column 3; the meta ends at 3 + 36.
         let expected = format!(" ✓ Ran cargo test{}4.2s", " ".repeat(39 - 17 - 4));
@@ -269,6 +271,7 @@ mod tests {
             0,
             &row("✓", "Ran cargo test --all"),
             &Theme::for_hour(12.0, true),
+            &crate::tui::glyphs::UNICODE,
         );
         assert_eq!(line(&buf, 0), " ✓ Ran cargo test…");
     }
@@ -282,7 +285,7 @@ mod tests {
             ..row("✓", "Ran cargo test")
         };
         let area = buf.area;
-        draw_row(&mut buf, area, 0, &r, &theme);
+        draw_row(&mut buf, area, 0, &r, &theme, &crate::tui::glyphs::UNICODE);
         assert!(line(&buf, 0).starts_with("›✓ Ran cargo test "));
         for x in 0..40 {
             assert_eq!(buf[(x, 0)].bg, ratatui::style::Color::Reset);
@@ -299,6 +302,7 @@ mod tests {
             0,
             &row("✓", "Ran cargo test"),
             &Theme::for_hour(12.0, true),
+            &crate::tui::glyphs::UNICODE,
         );
         assert_eq!(line(&buf, 0).chars().count(), 3 + READ_WIDTH);
     }

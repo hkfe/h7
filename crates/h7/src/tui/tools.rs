@@ -107,9 +107,9 @@ fn short_url(url: &str) -> String {
     let text = match path.as_slice() {
         [] => host.to_owned(),
         [only] => format!("{host}/{only}"),
-        [.., last] => format!("{host}/…/{last}"),
+        [.., last] => format!("{host}/.../{last}"),
     };
-    shorten_middle(&text, 48, "…")
+    shorten_middle(&text, 48, "...")
 }
 
 /// What the call acts on, as segments: the path (relative to `cwd`), the
@@ -520,7 +520,7 @@ mod tests {
                 &json!({"url": "https://example.com/a/b/c/page"}),
                 cwd
             )),
-            "example.com/…/page"
+            "example.com/.../page"
         );
     }
 

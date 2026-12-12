@@ -55,7 +55,7 @@ const WHEEL_LINES: usize = 3;
 const MAX_HISTORY: usize = 1_000;
 
 /// The status shown while a `Create` is in flight.
-const STARTING_MESSAGE: &str = "starting a session…";
+const STARTING: &str = "starting a session";
 
 /// The status shown when a command is entered with no session.
 const NO_SESSION_FOR_COMMAND: &str = "no session — start one first (Ctrl+N)";
@@ -2101,7 +2101,7 @@ impl App {
                     .collect::<Vec<_>>()
                     .join(" ");
                 if candidates.len() > MAX_LISTED_CANDIDATES {
-                    listing.push_str(" …");
+                    listing.push_str(&format!(" {}", self.glyphs().ellipsis));
                 }
                 let until = self.now + FAILURE_SHOWN_FOR;
                 self.set_status(&listing, Some(until));
@@ -2197,7 +2197,8 @@ impl App {
 
     fn create(&mut self, text: Option<String>) -> Vec<Effect> {
         self.awaiting_create = true;
-        self.set_status(STARTING_MESSAGE, None);
+        let starting = self.starting_message();
+        self.set_status(&starting, None);
         vec![Effect::Create { text }]
     }
 
@@ -2209,7 +2210,7 @@ impl App {
         if self
             .status
             .as_ref()
-            .is_some_and(|s| s.text == STARTING_MESSAGE)
+            .is_some_and(|s| s.text == self.starting_message())
         {
             self.status = None;
         }
@@ -3105,6 +3106,11 @@ impl App {
     }
 
     /// Sets what the terminal can show (glyph set, colour depth, motion).
+    /// The status shown while a `Create` is in flight.
+    fn starting_message(&self) -> String {
+        format!("{STARTING}{}", self.glyphs().ellipsis)
+    }
+
     pub fn set_caps(&mut self, caps: Caps) {
         self.caps = caps;
     }

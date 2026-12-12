@@ -1042,7 +1042,7 @@ fn wrap_item(
             let segs = vec![
                 Seg::new(who, tone).bold(),
                 Seg::new(
-                    truncate(&rest, width.saturating_sub(display_width(who))),
+                    truncate(&rest, width.saturating_sub(display_width(who)), g),
                     tone,
                 ),
             ];
@@ -1064,7 +1064,7 @@ fn wrap_item(
             };
             // `── session exited (code 1) ───────` across the width.
             let lead = g.h.repeat(2);
-            let label = truncate(&text, width.saturating_sub(5).max(1));
+            let label = truncate(&text, width.saturating_sub(5).max(1), g);
             let used = 2 + 1 + display_width(&label) + 1;
             let fill = g.h.repeat(width.saturating_sub(used));
             rows.push(Row::new(
@@ -1127,7 +1127,7 @@ fn wrap_item(
                 rows.push(Row::new(
                     index,
                     Some(glyph),
-                    vec![Seg::new(truncate(text, width), Tone::Dim)],
+                    vec![Seg::new(truncate(text, width, g), Tone::Dim)],
                 ));
             }
         }
@@ -1174,7 +1174,7 @@ fn wrap_item(
         }
         Item::TurnEnd { failed, .. } => {
             let tone = if *failed { Tone::Err } else { Tone::Dim };
-            let text = truncate(&turn_end_text(item, opened, g), width);
+            let text = truncate(&turn_end_text(item, opened, g), width, g);
             rows.push(Row::new(index, None, vec![Seg::new(text, tone)]));
         }
     }
@@ -1297,20 +1297,8 @@ pub(super) fn fit_segs(segs: Vec<Seg>, width: usize, g: &Glyphs) -> Vec<Seg> {
         if left == 0 {
             break;
         }
-        if g.h.is_ascii() {
-            seg.text = seg.text.replace('…', "...");
-        }
-        let mut text = truncate(&seg.text, left);
+        let text = truncate(&seg.text, left, g);
         let cut = text != seg.text;
-        if cut && g.h.is_ascii() {
-            // In the ASCII set a cut ends with `...` (three cells).
-            text = if left > 3 {
-                let kept = truncate(&seg.text, left - 2);
-                format!("{}...", kept.trim_end_matches('…'))
-            } else {
-                ".".repeat(left)
-            };
-        }
         left = left.saturating_sub(display_width(&text));
         seg.text = text;
         out.push(seg);
@@ -1476,7 +1464,7 @@ fn tool_rows(
     match (status, output) {
         (ToolStatus::Done, _) if !diff.is_empty() => {}
         (ToolStatus::Failed(reason), _) => {
-            let reason = truncate(&one_line(reason), room);
+            let reason = truncate(&one_line(reason), room, g);
             rows.push(Row::new(
                 index,
                 None,
@@ -1493,7 +1481,7 @@ fn tool_rows(
             };
             let line_row = |i: usize, line: &String| {
                 let mut segs = vec![elbow(i == 0)];
-                segs.push(Seg::new(truncate(&sanitize(line), room), Tone::Muted));
+                segs.push(Seg::new(truncate(&sanitize(line), room, g), Tone::Muted));
                 Row::new(index, None, fit_segs(segs, width, g))
             };
             if lines.len() > OUTPUT_EXPANDED_MAX {
@@ -1534,7 +1522,7 @@ fn tool_rows(
                         segs.push(Seg::new(line, Tone::Muted));
                         segs.push(Seg::new(suffix, Tone::Dim));
                     }
-                    _ => segs.push(Seg::new(truncate(&line, room), Tone::Muted)),
+                    _ => segs.push(Seg::new(truncate(&line, room, g), Tone::Muted)),
                 }
                 rows.push(Row::new(index, None, fit_segs(segs, width, g)));
             }
@@ -1671,27 +1659,41 @@ fn words(text: &str) -> Vec<(&str, &str)> {
     out
 }
 
-/// Cuts `text` to at most `width` cells, ending it with `…` when cut.
-pub fn truncate(text: &str, width: usize) -> String {
+/// Cuts `text` to at most `width` cells, ending it with the set's ellipsis
+/// (`…`, in ASCII `...`) when cut.
+pub fn truncate(text: &str, width: usize, g: &Glyphs) -> String {
     if display_width(text) <= width {
         return text.to_owned();
     }
-    if width == 0 {
-        return String::new();
+    let mark = g.ellipsis;
+    let mark_width = display_width(mark);
+    if width < mark_width {
+        // Not even the mark fits whole: what fits of it.
+        return if g.is_ascii() {
+            mark.chars().take(width).collect()
+        } else {
+            String::new()
+        };
     }
     let mut out = String::new();
     let mut used = 0;
     for grapheme in text.graphemes(true) {
         let w = display_width(grapheme);
-        if used + w > width - 1 {
+        if used + w > width - mark_width {
             break;
         }
         out.push_str(grapheme);
         used += w;
     }
     let mut out = out.trim_end().to_owned();
-    out.push('…');
+    out.push_str(mark);
     out
+}
+
+/// `truncate` in the Unicode set, for tests.
+#[cfg(test)]
+pub fn truncate_u(text: &str, width: usize) -> String {
+    truncate(text, width, &super::glyphs::UNICODE)
 }
 
 /// Display width of `text` in terminal cells.
@@ -1773,14 +1775,14 @@ mod tests {
 
     #[test]
     fn truncation_ends_with_an_ellipsis() {
-        assert_eq!(truncate("short", 10), "short");
-        assert_eq!(truncate("exactly10!", 10), "exactly10!");
-        assert_eq!(truncate("a longer line", 6), "a lon…");
-        assert_eq!(truncate("你好世界", 6), "你好…");
-        assert_eq!(truncate("你好世界", 5), "你好…");
-        assert_eq!(truncate("abc", 1), "…");
-        assert_eq!(truncate("abc", 0), "");
-        assert_eq!(truncate("e\u{301}e\u{301}e\u{301}", 2), "e\u{301}…");
+        assert_eq!(truncate_u("short", 10), "short");
+        assert_eq!(truncate_u("exactly10!", 10), "exactly10!");
+        assert_eq!(truncate_u("a longer line", 6), "a lon…");
+        assert_eq!(truncate_u("你好世界", 6), "你好…");
+        assert_eq!(truncate_u("你好世界", 5), "你好…");
+        assert_eq!(truncate_u("abc", 1), "…");
+        assert_eq!(truncate_u("abc", 0), "");
+        assert_eq!(truncate_u("e\u{301}e\u{301}e\u{301}", 2), "e\u{301}…");
     }
 
     fn texts(rows: &[Row]) -> Vec<String> {
@@ -2441,7 +2443,10 @@ mod tests {
             assert!(lines.iter().any(|l| l.contains(heart)), "{lines:?}");
         }
         assert_eq!(wrapped(&text, 3), ["ab".to_owned(), format!("{heart}c")]);
-        assert_eq!(truncate(&format!("{heart}{heart}"), 3), format!("{heart}…"));
+        assert_eq!(
+            truncate_u(&format!("{heart}{heart}"), 3),
+            format!("{heart}…")
+        );
     }
 
     #[test]

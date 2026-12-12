@@ -63,6 +63,7 @@ fn tone_of(token: StyleToken) -> Tone {
 
 /// Writes spans from (x, y), each in its token's style, cut at `max` cells;
 /// returns the cells used.
+#[allow(clippy::too_many_arguments)]
 fn put_spans(
     buf: &mut Buffer,
     area: Rect,
@@ -71,13 +72,14 @@ fn put_spans(
     spans: &[Span],
     max: usize,
     theme: &Theme,
+    g: &Glyphs,
 ) -> usize {
     let mut used = 0;
     for span in spans {
         if used >= max {
             break;
         }
-        let text = truncate(&one_line(&span.text), max - used);
+        let text = truncate(&one_line(&span.text), max - used, g);
         put(
             buf,
             area,
@@ -136,7 +138,7 @@ pub fn draw_panel(buf: &mut Buffer, area: Rect, view: &PanelView, theme: &Theme)
             put(buf, area, area.x, y, g.v, edge);
         }
         let room = usize::from(area.width.saturating_sub(3));
-        let shown = truncate(&title, room);
+        let shown = truncate(&title, room, g);
         put(
             buf,
             area,
@@ -162,7 +164,7 @@ pub fn draw_panel(buf: &mut Buffer, area: Rect, view: &PanelView, theme: &Theme)
         }
         let text = format!(
             " {} ",
-            truncate(&title, usize::from(area.width).saturating_sub(6))
+            truncate(&title, usize::from(area.width).saturating_sub(6), g)
         );
         put(
             buf,
@@ -195,7 +197,7 @@ pub fn draw_panel(buf: &mut Buffer, area: Rect, view: &PanelView, theme: &Theme)
 
 /// An entry for the shared list: the item's spans as styled lead pieces
 /// (cut so they leave room for the hint), its hint as the tag.
-fn entry(item: &ListItem, room: usize) -> Entry {
+fn entry(item: &ListItem, room: usize, g: &Glyphs) -> Entry {
     let hint_width = spans_width(&item.hint).min(room / 3);
     let mut budget = room.saturating_sub(hint_width + if hint_width > 0 { 2 } else { 0 });
     let mut lead = Vec::new();
@@ -203,7 +205,7 @@ fn entry(item: &ListItem, room: usize) -> Entry {
         if budget == 0 {
             break;
         }
-        let text = truncate(&one_line(&span.text), budget);
+        let text = truncate(&one_line(&span.text), budget, g);
         budget -= display_width(&text).min(budget);
         lead.push(Lead {
             text,
@@ -227,7 +229,7 @@ fn entry(item: &ListItem, room: usize) -> Entry {
     Entry {
         label: String::new(),
         detail: String::new(),
-        tag: truncate(&tag, hint_width),
+        tag: truncate(&tag, hint_width, g),
         current: false,
         disabled: None,
         danger: false,
@@ -237,9 +239,9 @@ fn entry(item: &ListItem, room: usize) -> Entry {
 }
 
 /// The title of a card, written over its top border.
-fn title_on_border(buf: &mut Buffer, card: Rect, title: &str, theme: &Theme) {
+fn title_on_border(buf: &mut Buffer, card: Rect, title: &str, theme: &Theme, g: &Glyphs) {
     let room = usize::from(card.width.saturating_sub(6));
-    let text = format!(" {} ", truncate(title, room));
+    let text = format!(" {} ", truncate(title, room, g));
     put(
         buf,
         card,
@@ -289,7 +291,7 @@ pub fn draw_overlay(
                     return None;
                 }
                 popup::draw_card_frame(buf, card, theme, g);
-                title_on_border(buf, card, &title, theme);
+                title_on_border(buf, card, &title, theme, g);
                 keys_on_border(buf, card, " esc close ", theme);
                 let inner = Rect::new(
                     card.x + 2,
@@ -302,7 +304,7 @@ pub fn draw_overlay(
             }
         };
     let room = usize::from(width).saturating_sub(8);
-    let entries: Vec<Entry> = items.iter().map(|i| entry(i, room)).collect();
+    let entries: Vec<Entry> = items.iter().map(|i| entry(i, room, g)).collect();
     let ranked: Vec<(usize, Vec<usize>)> = shown.iter().map(|&i| (i, Vec::new())).collect();
     let fit = usize::from(area.height.saturating_sub(4)).max(1);
     let max_rows = items
@@ -323,7 +325,7 @@ pub fn draw_overlay(
     let card = if ranked.is_empty() {
         let card = centered(area, width, 5);
         popup::draw_card_frame(buf, card, theme, g);
-        title_on_border(buf, card, &title, theme);
+        title_on_border(buf, card, &title, theme, g);
         let text = if picker.is_some() {
             "no match"
         } else {
@@ -359,6 +361,7 @@ pub fn draw_overlay(
             &truncate(
                 &one_line(placeholder),
                 usize::from(card.width.saturating_sub(7)),
+                g,
             ),
             theme.fg(Tone::Dim),
         );
@@ -403,6 +406,7 @@ pub fn draw_toasts(buf: &mut Buffer, area: Rect, toasts: &[ShownToast], theme: &
         let body = truncate(
             &format!("{plugin} {} {}", g.sep, one_line(&toast.text)),
             max - 2,
+            g,
         );
         let width = cells(display_width(&body) + 2);
         let row = Rect::new(area.right() - width, y, width, 1);
@@ -436,6 +440,7 @@ fn draw_widget(buf: &mut Buffer, inner: Rect, view: &PanelView, theme: &Theme) {
                         line,
                         usize::from(inner.width),
                         theme,
+                        g,
                     );
                 }
             }
@@ -453,7 +458,7 @@ fn draw_widget(buf: &mut Buffer, inner: Rect, view: &PanelView, theme: &Theme) {
             } else {
                 let entries: Vec<Entry> = items
                     .iter()
-                    .map(|i| entry(i, usize::from(inner.width).saturating_sub(4)))
+                    .map(|i| entry(i, usize::from(inner.width).saturating_sub(4), g))
                     .collect();
                 let ranked: Vec<(usize, Vec<usize>)> =
                     (0..items.len()).map(|i| (i, Vec::new())).collect();
@@ -471,7 +476,7 @@ fn draw_widget(buf: &mut Buffer, inner: Rect, view: &PanelView, theme: &Theme) {
         }
         // Drawn by `draw_overlay` only.
         Widget::Picker { .. } | Widget::Unknown => {}
-        Widget::Table { columns, rows } => draw_table(buf, inner, columns, rows, view, theme),
+        Widget::Table { columns, rows } => draw_table(buf, inner, columns, rows, view, theme, g),
         Widget::Progress { value, label } => {
             let label = one_line(label);
             let accent = theme.fg(Tone::Accent);
@@ -526,6 +531,7 @@ fn draw_table(
     rows: &[TableRow],
     view: &PanelView,
     theme: &Theme,
+    g: &Glyphs,
 ) {
     if columns.is_empty() {
         return;
@@ -557,7 +563,7 @@ fn draw_table(
             inner,
             x,
             inner.y,
-            &truncate(&one_line(&column.title), *width),
+            &truncate(&one_line(&column.title), *width, g),
             theme.fg(Tone::Muted).add_modifier(Modifier::BOLD),
         );
         x = x.saturating_add(cells(width + 2));
@@ -575,7 +581,16 @@ fn draw_table(
         if view.focused && index == selected {
             let mut x = body.x + 2;
             for (cell, width) in row.cells.iter().zip(&widths) {
-                put_spans(buf, body, x, y, std::slice::from_ref(cell), *width, theme);
+                put_spans(
+                    buf,
+                    body,
+                    x,
+                    y,
+                    std::slice::from_ref(cell),
+                    *width,
+                    theme,
+                    g,
+                );
                 x = x.saturating_add(cells(width + 2));
             }
             buf.set_style(
@@ -587,7 +602,16 @@ fn draw_table(
         }
         let mut x = body.x + 2;
         for (cell, width) in row.cells.iter().zip(&widths) {
-            put_spans(buf, body, x, y, std::slice::from_ref(cell), *width, theme);
+            put_spans(
+                buf,
+                body,
+                x,
+                y,
+                std::slice::from_ref(cell),
+                *width,
+                theme,
+                g,
+            );
             x = x.saturating_add(cells(width + 2));
         }
     }
