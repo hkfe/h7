@@ -21,7 +21,7 @@ use h7_protocol::methods::{
     SessionEventParams, SessionInfo, SessionListResult, SessionSendParams, SessionSendResult,
     SessionSubscribeParams, SessionSubscribeResult, capability, method,
 };
-use h7_protocol::plugin::CommandRunParams;
+use h7_protocol::plugin::{CommandRunParams, StatusSegment, StatusUpdatedParams};
 use h7_protocol::rpc::RpcError;
 use h7_protocol::test_support::TempHome;
 use h7_server::plugins::PluginHost;
@@ -36,10 +36,14 @@ const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/plugins/");
 /// The events each subscribed session has delivered, in order.
 type Events = Arc<Mutex<HashMap<String, Vec<AgentEvent>>>>;
 
+/// The segments of the last `status.updated` of each session.
+type Statuses = Arc<Mutex<HashMap<String, Vec<StatusSegment>>>>;
+
 struct Harness {
     client: Client,
     manager: Arc<PluginManager>,
     events: Events,
+    statuses: Statuses,
     collector: JoinHandle<()>,
     server: Option<JoinHandle<()>>,
     /// How many notices each session had when its last command was run.
@@ -116,6 +120,8 @@ impl Harness {
         let mut notifications = client.take_notifications().unwrap();
         let events = Events::default();
         let sink = Arc::clone(&events);
+        let statuses = Statuses::default();
+        let status_sink = Arc::clone(&statuses);
         let collector = tokio::spawn(async move {
             while let Some(notification) = notifications.recv().await {
                 if notification.method == method::SESSION_EVENT {
@@ -126,6 +132,10 @@ impl Harness {
                         .entry(p.session_id)
                         .or_default()
                         .push(p.event);
+                } else if notification.method == method::STATUS_UPDATED {
+                    let p: StatusUpdatedParams =
+                        serde_json::from_value(notification.params).unwrap();
+                    status_sink.lock().unwrap().insert(p.session_id, p.segments);
                 }
             }
         });
@@ -133,6 +143,7 @@ impl Harness {
             client,
             manager,
             events,
+            statuses,
             collector,
             server: Some(server),
             notice_marks: Mutex::default(),
@@ -147,6 +158,74 @@ impl Harness {
         let id = self.session_in(cwd.path()).await;
         self.dirs.lock().unwrap().push(cwd);
         id
+    }
+
+    /// A git repository on `branch` with one commit, in a temporary directory kept for the life of the test.
+    fn git_repo(&self, branch: &str) -> PathBuf {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        self.dirs.lock().unwrap().push(dir);
+        self.git(&path, &["init", "-q", "-b", branch]);
+        std::fs::write(path.join("f.txt"), "x").unwrap();
+        self.git(&path, &["add", "f.txt"]);
+        self.git(
+            &path,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                "one",
+            ],
+        );
+        path
+    }
+
+    /// Runs git in `dir`; it must succeed.
+    fn git(&self, dir: &std::path::Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// The segments of the session's last `status.updated` (none yet: empty).
+    async fn status(&self, session: &str) -> Vec<StatusSegment> {
+        self.statuses
+            .lock()
+            .unwrap()
+            .get(session)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The segments, once `until` accepts them; at most 3 s.
+    async fn wait_status(
+        &self,
+        session: &str,
+        until: impl Fn(&[StatusSegment]) -> bool,
+    ) -> Vec<StatusSegment> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let segments = self.status(session).await;
+            if until(&segments) {
+                return segments;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no matching status: {segments:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// A temporary project directory (it has a `.git`), kept for the life of the test.
@@ -627,4 +706,59 @@ async fn remember_and_recall_live_only_in_the_test_plugin() {
     let error = bare.run_command(&s, "remember", "x").await.unwrap_err();
     assert_eq!(error.code, h7_protocol::rpc::code::UNKNOWN_COMMAND);
     bare.finish().await;
+}
+
+#[tokio::test]
+async fn git_status_shows_the_branch() {
+    let h = Harness::start(&["git-status"]).await;
+    let repo = h.git_repo("feature-x");
+    let s = h.session_in(&repo).await;
+    let segment = h
+        .wait_status(&s, |segments| {
+            segments.iter().any(|x| x.plugin == "git-status")
+        })
+        .await;
+    assert_eq!(segment[0].text, "\u{2387} feature-x");
+    h.git(&repo, &["checkout", "-q", "-b", "other"]);
+    let segment = h
+        .wait_status(&s, |segments| {
+            segments.iter().any(|x| x.text == "\u{2387} other")
+        })
+        .await;
+    assert_eq!(segment.len(), 1);
+    // A cwd that is not a repository has no segment.
+    let plain = h.session().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(h.status(&plain).await.is_empty());
+}
+
+#[tokio::test]
+async fn files_and_programs_stay_inside_their_grants() {
+    let h = Harness::start(&["files"]).await;
+    let project = h.project_dir();
+    std::fs::write(project.join("a.txt"), "hello").unwrap();
+    let s = h.session_in(&project).await;
+    h.run_command(&s, "files", "").await.unwrap();
+    assert_eq!(
+        h.last_notice(&s).await,
+        "exists true\nread hello\nlist .git:dir,a.txt:file\nwrite project permission_denied\ncurl permission_denied"
+    );
+    assert!(!project.join("b.txt").exists());
+}
+
+#[tokio::test]
+async fn timers_run_and_stop() {
+    let h = Harness::start(&["files"]).await;
+    let s = h.session().await;
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    h.run_command(&s, "ticks", "").await.unwrap();
+    // The timers started when the plugin loaded: `after(50)` added 100, `every(100)` ticked at least 3 times.
+    let n: u32 = h.last_notice(&s).await.parse().unwrap();
+    assert!(n >= 103, "{n}");
+    h.run_command(&s, "stop-ticks", "").await.unwrap();
+    h.run_command(&s, "ticks", "").await.unwrap();
+    let stopped: u32 = h.last_notice(&s).await.parse().unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.run_command(&s, "ticks", "").await.unwrap();
+    assert_eq!(h.last_notice(&s).await.parse::<u32>().unwrap(), stopped);
 }

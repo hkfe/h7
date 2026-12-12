@@ -35,6 +35,7 @@ fn config(dir: &tempfile::TempDir) -> InstanceConfig {
         budgets: Budgets::default(),
         link: None,
         grants: h7_plugin::permissions::Grants::none("t", dir.path()),
+        status_dirty: None,
         test_globals: None,
     }
 }

@@ -24,6 +24,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::api::ctx::{command_ctx, hook_ctx, status_ctx, tool_ctx};
+use crate::api::system::SystemState;
 use crate::api::{self, ApiContext, LogLevel};
 use crate::check::{may_drop, refuse_change};
 use crate::convert::{from_lua, to_lua};
@@ -77,6 +78,8 @@ pub struct InstanceConfig {
     pub link: Option<SessionLink>,
     /// What the plugin may use; the manager sets what the user approved.
     pub grants: Grants,
+    /// What `h7.status_changed()` calls: the manager bumps the watch the status drivers follow.
+    pub status_dirty: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Tests only: runs after the API is installed, before the sandbox closes.
     #[doc(hidden)]
     pub test_globals: Option<fn(&Lua) -> mlua::Result<()>>,
@@ -92,6 +95,7 @@ impl InstanceConfig {
             memory_bytes: DEFAULT_MEMORY_BYTES,
             budgets: Budgets::default(),
             link,
+            status_dirty: None,
             test_globals: None,
         }
     }
@@ -228,7 +232,7 @@ pub(crate) enum Job {
     Topic {
         value: serde_json::Value,
         deadline: Instant,
-        faults: Arc<AtomicU32>,
+        faults: Arc<FaultCounter>,
     },
     Stop,
 }
@@ -255,6 +259,48 @@ impl HealthTx {
     }
 }
 
+/// Faults of one plugin, counted by the caller side (hooks, status, topics) and by the
+/// plugin thread (timers). Reaching `FAULT_LIMIT` stops the plugin.
+pub struct FaultCounter {
+    count: AtomicU32,
+    health: Arc<HealthTx>,
+}
+
+impl FaultCounter {
+    fn new(health: Arc<HealthTx>) -> Self {
+        FaultCounter {
+            count: AtomicU32::new(0),
+            health,
+        }
+    }
+
+    /// Logs a fault and counts it; the plugin is stopped at `FAULT_LIMIT`.
+    pub(crate) fn fault(&self, plugin: &str, fault: &Fault) {
+        if matches!(fault, Fault::Stopped) {
+            return;
+        }
+        let traceback = match fault {
+            Fault::Raised { traceback, .. } => traceback.as_str(),
+            _ => "",
+        };
+        tracing::warn!(plugin = %plugin, fault = %fault, traceback, "plugin fault");
+        let count = self.count.fetch_add(1, Ordering::Relaxed) + 1;
+        if count >= FAULT_LIMIT {
+            self.health
+                .stop(format!("disabled after {FAULT_LIMIT} faults: {fault}"));
+        }
+    }
+
+    /// Stops the plugin for a reason that is not a count of faults.
+    pub(crate) fn stop(&self, reason: impl Into<String>) {
+        self.health.stop(reason);
+    }
+
+    pub(crate) fn count(&self) -> u32 {
+        self.count.load(Ordering::Relaxed)
+    }
+}
+
 pub struct PluginHandle {
     name: String,
     loaded: Loaded,
@@ -264,7 +310,7 @@ pub struct PluginHandle {
     mask: u32,
     jobs: mpsc::Sender<Job>,
     health: Arc<HealthTx>,
-    faults: Arc<AtomicU32>,
+    faults: Arc<FaultCounter>,
     budgets: Budgets,
     /// False once the thread has ended.
     running: watch::Receiver<bool>,
@@ -282,6 +328,7 @@ impl PluginHandle {
             stop_now: Notify::new(),
         });
         let (running_tx, running_rx) = watch::channel(true);
+        let faults = Arc::new(FaultCounter::new(Arc::clone(&health)));
         let name = config.name.clone();
         let budgets = config.budgets.clone();
         let permissions = (!config.grants.set().is_empty()).then(|| config.grants.set().clone());
@@ -292,6 +339,7 @@ impl PluginHandle {
             jobs: jobs_rx,
             ready: ready_tx,
             health: Arc::clone(&health),
+            faults: Arc::clone(&faults),
             running: running_tx,
         };
         // The thread is detached: `stop` waits on `running`, not on a join.
@@ -309,7 +357,7 @@ impl PluginHandle {
             mask,
             jobs: jobs_tx,
             health,
-            faults: Arc::new(AtomicU32::new(0)),
+            faults,
             budgets,
             running: running_rx,
             queued: AtomicUsize::new(0),
@@ -339,7 +387,7 @@ impl PluginHandle {
     }
 
     pub fn faults(&self) -> u32 {
-        self.faults.load(Ordering::Relaxed)
+        self.faults.count()
     }
 
     /// How many jobs were ever queued for the thread.
@@ -376,7 +424,7 @@ impl PluginHandle {
 
     /// Logs a fault and counts it; the plugin is stopped at `FAULT_LIMIT`.
     fn note_fault(&self, fault: &Fault) {
-        count_fault(&self.name, &self.faults, &self.health, fault);
+        self.faults.fault(&self.name, fault);
     }
 
     /// Whether some handler of this plugin takes the server topic `name`.
@@ -537,22 +585,6 @@ impl PluginHandle {
     }
 }
 
-/// Logs a fault and counts it; the plugin is stopped at `FAULT_LIMIT`.
-fn count_fault(plugin: &str, faults: &AtomicU32, health: &HealthTx, fault: &Fault) {
-    if matches!(fault, Fault::Stopped) {
-        return;
-    }
-    let traceback = match fault {
-        Fault::Raised { traceback, .. } => traceback.as_str(),
-        _ => "",
-    };
-    tracing::warn!(plugin = %plugin, fault = %fault, traceback, "plugin fault");
-    let count = faults.fetch_add(1, Ordering::Relaxed) + 1;
-    if count >= FAULT_LIMIT {
-        health.stop(format!("disabled after {FAULT_LIMIT} faults: {fault}"));
-    }
-}
-
 fn command_timeout() -> String {
     "the command exceeded its time budget".to_owned()
 }
@@ -576,6 +608,7 @@ struct ThreadArgs {
     jobs: mpsc::Receiver<Job>,
     ready: oneshot::Sender<Result<(Loaded, u32), String>>,
     health: Arc<HealthTx>,
+    faults: Arc<FaultCounter>,
     running: watch::Sender<bool>,
 }
 
@@ -610,7 +643,7 @@ fn log_line(plugin: &str, level: LogLevel, line: String) {
     }
 }
 
-fn panic_reason(payload: &(dyn std::any::Any + Send)) -> String {
+pub(crate) fn panic_reason(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(text) = payload.downcast_ref::<&str>() {
         (*text).to_owned()
     } else if let Some(text) = payload.downcast_ref::<String>() {
@@ -652,7 +685,11 @@ struct Ready {
 }
 
 /// Builds the state and runs `init.luau`.
-async fn load(config: InstanceConfig, health: &Arc<HealthTx>) -> Result<Ready, String> {
+async fn load(
+    config: InstanceConfig,
+    health: &Arc<HealthTx>,
+    faults: Arc<FaultCounter>,
+) -> Result<Ready, String> {
     let InstanceConfig {
         name,
         dir,
@@ -660,6 +697,7 @@ async fn load(config: InstanceConfig, health: &Arc<HealthTx>) -> Result<Ready, S
         budgets,
         link,
         grants,
+        status_dirty,
         test_globals,
     } = config;
     let registry = Rc::new(RefCell::new(Registry {
@@ -676,7 +714,9 @@ async fn load(config: InstanceConfig, health: &Arc<HealthTx>) -> Result<Ready, S
         sends: Default::default(),
         grants: Rc::new(grants),
         log: Box::new(move |level, line| log_line(&plugin, level, line)),
+        system: SystemState::new(faults, status_dirty),
     });
+    let timers = Rc::clone(&cx);
     let mut prelude = None;
     let (lua, gate) = sandbox::build(&dir, memory_bytes, |lua| {
         let built = api::install(lua, cx)?;
@@ -722,6 +762,8 @@ async fn load(config: InstanceConfig, health: &Arc<HealthTx>) -> Result<Ready, S
         let mask = registry.hooks.iter().fold(0, |mask, hook| mask | hook.mask);
         (Loaded::from(&*registry), mask)
     };
+    // Timers made while `init.luau` ran start now, on this thread.
+    api::system::start_pending(&timers, &lua);
     let shared = Rc::new(Shared {
         name,
         lua,
@@ -748,6 +790,7 @@ async fn plugin_main(args: ThreadArgs) {
         mut jobs,
         ready,
         health,
+        faults,
         running,
     } = args;
     // Declared first, so dropped last: `stop` returns once everything else of this function is gone.
@@ -758,7 +801,7 @@ async fn plugin_main(args: ThreadArgs) {
         loaded,
         mask,
         watch: _watch,
-    } = match load(config, &health).await {
+    } = match load(config, &health, faults).await {
         Ok(ready) => ready,
         Err(error) => {
             let _ = ready.send(Err(error));
@@ -842,7 +885,7 @@ impl Shared {
                 faults,
             } => {
                 if let Err(fault) = self.topic(&value, deadline).await {
-                    count_fault(&self.name, &faults, &self.health, &fault);
+                    faults.fault(&self.name, &fault);
                 }
             }
             Job::Stop => {}
@@ -1358,5 +1401,138 @@ mod tests {
             );
             tokio::time::sleep(ms(10)).await;
         }
+    }
+    static BUMPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// `test_globals` plus `test_bump()`, which counts in `BUMPS`.
+    fn bump_globals(lua: &Lua) -> mlua::Result<()> {
+        test_globals(lua)?;
+        lua.globals().set(
+            "test_bump",
+            host_fn(lua, |_, (): ()| {
+                BUMPS.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })?,
+        )
+    }
+
+    const READ_N: &str = r#"h7.tool({ name = "n", description = "n", input_schema = { type = "object" } },
+        function() return tostring(n) end)"#;
+
+    async fn n_of(p: &Started) -> String {
+        p.handle.tool("n", serde_json::json!({})).await.text
+    }
+
+    #[tokio::test]
+    async fn timers_fire_and_cancel() {
+        let p = start(
+            &format!(
+                r#"n = 0
+                fired = 0
+                local timer = h7.every(100, function() n = n + 1 end)
+                h7.after(20, function() fired = 1 end)
+                h7.command("cancel", function() timer:cancel() timer:cancel() end)
+                h7.tool({{ name = "fired", description = "f", input_schema = {{ type = "object" }} }},
+                    function() return tostring(fired) end)
+                {READ_N}"#
+            ),
+            None,
+            |_| {},
+        )
+        .await;
+        // `n` is a global of the plugin's state: the tool reads it.
+        tokio::time::sleep(ms(450)).await;
+        let count: u32 = n_of(&p).await.parse().unwrap();
+        assert!((4..=5).contains(&count), "{count}");
+        p.handle.command("s", "cancel", "").await.unwrap();
+        let stopped = n_of(&p).await;
+        tokio::time::sleep(ms(300)).await;
+        assert_eq!(n_of(&p).await, stopped);
+        assert_eq!(
+            p.handle.tool("fired", serde_json::json!({})).await.text,
+            "1"
+        );
+    }
+
+    #[tokio::test]
+    async fn timer_arguments_and_limit() {
+        let p = start(
+            r#"h7.tool({ name = "t", description = "t", input_schema = { type = "object" } }, function()
+                    local out = {}
+                    local function code(...) local ok, e = pcall(...) return ok and "ok" or e.code end
+                    table.insert(out, code(h7.after, 0, function() end))
+                    table.insert(out, code(h7.every, 50, function() end))
+                    table.insert(out, code(h7.after, 10, "no"))
+                    -- the one-shot above that fired is gone; fill up the rest
+                    local made = 0
+                    for _ = 1, 100 do
+                        local ok = pcall(h7.every, 100000, function() end)
+                        if not ok then break end
+                        made += 1
+                    end
+                    table.insert(out, tostring(made))
+                    table.insert(out, code(h7.every, 100000, function() end))
+                    return table.concat(out, ",")
+                end)"#,
+            None,
+            |_| {},
+        )
+        .await;
+        let out = p.handle.tool("t", serde_json::json!({})).await.text;
+        assert_eq!(
+            out,
+            "invalid_argument,invalid_argument,invalid_argument,64,limit"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_raising_timer_counts_faults_and_stops_the_plugin() {
+        let p = start(r#"h7.every(100, function() error("x") end)"#, None, |_| {}).await;
+        let mut health = p.handle.health();
+        let stopped = tokio::time::timeout(
+            Duration::from_millis(1500),
+            health.wait_for(|h| matches!(h, Health::Stopped(_))),
+        )
+        .await
+        .expect("the plugin was stopped")
+        .unwrap()
+        .clone();
+        let Health::Stopped(why) = stopped else {
+            unreachable!()
+        };
+        assert!(why.starts_with("disabled after 5 faults: "), "{why}");
+        assert_eq!(p.handle.faults(), 5);
+    }
+
+    #[tokio::test]
+    async fn timers_end_with_the_plugin() {
+        let p = start("h7.every(100, function() test_bump() end)", None, |c| {
+            c.test_globals = Some(bump_globals)
+        })
+        .await;
+        tokio::time::sleep(ms(350)).await;
+        assert!(BUMPS.load(Ordering::SeqCst) >= 2);
+        p.handle.stop().await;
+        let at_stop = BUMPS.load(Ordering::SeqCst);
+        tokio::time::sleep(ms(400)).await;
+        assert_eq!(BUMPS.load(Ordering::SeqCst), at_stop);
+    }
+
+    #[tokio::test]
+    async fn status_changed_calls_the_hook() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let p = start(
+            r#"h7.command("go", function() h7.status_changed() h7.status_changed() end)"#,
+            None,
+            move |c| {
+                c.status_dirty = Some(Arc::new(move || {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                }));
+            },
+        )
+        .await;
+        p.handle.command("s", "go", "").await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

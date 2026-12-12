@@ -50,7 +50,7 @@ pub(crate) fn no_server() -> HostError {
     HostError::new(ErrorCode::Internal, "no server to talk to")
 }
 
-fn text_arg(value: &Value, what: &str) -> Result<String, HostError> {
+pub(super) fn text_arg(value: &Value, what: &str) -> Result<String, HostError> {
     match value {
         Value::String(s) => s
             .to_str()
@@ -62,7 +62,7 @@ fn text_arg(value: &Value, what: &str) -> Result<String, HostError> {
     }
 }
 
-fn whole_number(value: &Value) -> Option<u64> {
+pub(super) fn whole_number(value: &Value) -> Option<u64> {
     match value {
         Value::Integer(n) => u64::try_from(*n).ok(),
         Value::Number(f) if f.fract() == 0.0 && *f >= 0.0 && *f < 9.0e15 => Some(*f as u64),
@@ -71,7 +71,7 @@ fn whole_number(value: &Value) -> Option<u64> {
 }
 
 /// An optional options table: nil is none, anything else but a table is an error.
-fn options(value: &Value, call: &str) -> Result<Option<Table>, HostError> {
+pub(super) fn options(value: &Value, call: &str) -> Result<Option<Table>, HostError> {
     match value {
         Value::Nil => Ok(None),
         Value::Table(table) => Ok(Some(table.clone())),
@@ -82,7 +82,7 @@ fn options(value: &Value, call: &str) -> Result<Option<Table>, HostError> {
 }
 
 /// A field of an options table; raw access, so no metamethod of the plugin runs.
-fn field(table: &Option<Table>, name: &str) -> Value {
+pub(super) fn field(table: &Option<Table>, name: &str) -> Value {
     table
         .as_ref()
         .and_then(|t| t.raw_get::<Value>(name).ok())

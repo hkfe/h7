@@ -87,3 +87,14 @@ pub const TOOL_SCHEMA_BYTES: usize = 64 * 1024;
 pub const TOOL_IO_BYTES: usize = 1024 * 1024;
 /// What a status function returns is cut to this many characters (first line only).
 pub const STATUS_CHARS: usize = 32;
+
+/// `h7.fs.read` and `h7.fs.write`.
+pub const FS_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// `h7.exec` children running at once, per plugin.
+pub const EXEC_MAX_CHILDREN: usize = 8;
+/// Timers alive at once, per plugin.
+pub const MAX_TIMERS: usize = 64;
+pub const MIN_AFTER: Duration = Duration::from_millis(1);
+pub const MIN_EVERY: Duration = Duration::from_millis(100);
+/// One timer callback.
+pub const TIMER_BUDGET: Duration = Duration::from_secs(10);
