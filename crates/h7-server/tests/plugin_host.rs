@@ -548,6 +548,7 @@ async fn hello_advertises_commands_and_plugins_only_with_a_host() {
     assert!(hello.capabilities.contains(&"commands".to_string()));
     assert!(hello.capabilities.contains(&"plugins".to_string()));
     assert!(hello.capabilities.contains(&"plugin_approvals".to_string()));
+    assert!(hello.capabilities.contains(&"bridge_token".to_string()));
     shutdown(c, server).await;
     // Dropped before the second home is made: `TempHome` holds a process-wide lock.
     drop(_home);
@@ -679,25 +680,11 @@ async fn plugin_and_tool_methods_reach_the_host() {
     let tools: ToolListResult = ok(c.request(method::TOOL_LIST, json!({})).await);
     assert_eq!(tools.tools.len(), 1);
     assert_eq!(tools.tools[0].name, "echo");
-    let id = c.create(None).await;
-    let result: ToolCallResult = ok(c
-        .request(
-            method::TOOL_CALL,
-            json!({"name": "echo", "input": {"text": "hi"}, "session_id": id}),
-        )
-        .await);
-    assert_eq!(
-        result,
-        ToolCallResult {
-            text: "hi".into(),
-            is_error: false
-        }
-    );
     shutdown(c, server).await;
 }
 
-/// A plugin tool runs only for a session's agent: a call that names no
-/// session (a bridge started outside a session, say from a shell the agent
+/// A plugin tool runs only for a session's agent: a call without a bridge
+/// token (a bridge started outside a session, say from a shell the agent
 /// runs) is refused, never run without the session's gate.
 #[tokio::test]
 async fn a_tool_call_naming_no_session_is_refused() {
@@ -718,43 +705,30 @@ async fn a_tool_call_naming_no_session_is_refused() {
     shutdown(c, server).await;
 }
 
-/// A call that names its session runs at once when the session's backend
-/// does not gate tools (the fake, like Claude Code, asks itself); a call for
-/// a session that does not exist does not run.
+/// The server never trusts a claimed session: a call that names a real
+/// session but presents no bridge token, or one that is not live, does not
+/// run, whether the tool exists or not. (A call with a live token: the
+/// handler tests, and the Codex end-to-end tests through the real bridge.)
 #[tokio::test]
-async fn a_tool_call_naming_its_session() {
+async fn a_tool_call_claiming_a_session_without_its_token_is_refused() {
     let _home = TempHome::new();
-    let server = start(Some(Arc::new(StubHost::default())));
+    let stub = Arc::new(StubHost::default());
+    let server = start(Some(stub.clone()));
     let mut c = Conn::open().await;
     c.hello(&[]).await;
+    stub.actions().await; // started
     let id = c.create(None).await;
-
-    let result: ToolCallResult = ok(c
-        .request(
-            method::TOOL_CALL,
-            json!({"name": "echo", "input": {"text": "hi"}, "session_id": id}),
-        )
-        .await);
-    assert_eq!(result.text, "hi");
-    assert!(!result.is_error);
-
-    let (code_, _) = err(c
-        .request(
-            method::TOOL_CALL,
-            json!({"name": "echo", "input": {"text": "hi"}, "session_id": "nope"}),
-        )
-        .await);
-    assert_eq!(code_, code::SESSION_NOT_FOUND);
-
-    // An unknown tool is the host's answer: there is nothing to approve.
-    let result: ToolCallResult = ok(c
-        .request(
-            method::TOOL_CALL,
-            json!({"name": "ghost", "input": {}, "session_id": "nope"}),
-        )
-        .await);
-    assert!(result.is_error);
-    assert_eq!(result.text, "unknown tool: ghost");
+    for name in ["echo", "ghost"] {
+        for call in [
+            json!({"name": name, "input": {"text": "hi"}, "session_id": id}),
+            json!({"name": name, "input": {}, "session_id": id, "bridge_token": "f".repeat(64)}),
+            json!({"name": name, "input": {}, "bridge_token": "f".repeat(64)}),
+        ] {
+            let (code_, message) = err(c.request(method::TOOL_CALL, call.clone()).await);
+            assert_eq!(code_, code::INVALID_PARAMS, "{call}: {message}");
+        }
+    }
+    assert_eq!(stub.record(), ["started".to_string()]);
     shutdown(c, server).await;
 }
 
@@ -1132,14 +1106,12 @@ async fn tool_calls_carry_their_session() {
     stub.actions().await; // started
     let id = c.create(None).await;
     let call = |session: Option<&str>| json!({"name": "echo", "input": {"text": "hi"}, "session_id": session});
-    let _: ToolCallResult = ok(c.request(method::TOOL_CALL, call(Some(&id))).await);
-    // A call for no session never reaches the host.
-    let (code, _) = err(c.request(method::TOOL_CALL, call(None)).await);
-    assert_eq!(code, code::INVALID_PARAMS);
-    assert_eq!(
-        stub.record(),
-        ["started".to_string(), format!("call Some({id:?}) echo")]
-    );
+    // A call without a bridge token never reaches the host, whatever it claims.
+    for session in [Some(id.as_str()), None] {
+        let (code, _) = err(c.request(method::TOOL_CALL, call(session)).await);
+        assert_eq!(code, code::INVALID_PARAMS);
+    }
+    assert_eq!(stub.record(), ["started".to_string()]);
 
     // A fake session making the call itself passes its own id.
     c.subscribe(&id).await;

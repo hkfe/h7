@@ -3,11 +3,12 @@
 //! on stdin/stdout) by asking the server (`tool.list`, `tool.call`). Nothing
 //! else is ever written to stdout.
 //!
-//! `H7_SESSION`, set by the server when it starts the agent, names the
-//! session the agent belongs to; every `tool.call` carries it, so the server
-//! can ask for approval in that session before it runs the tool. Without it
-//! (a bridge started by hand, or from a shell the agent runs) the bridge still
-//! lists the tools, but the server refuses every call.
+//! `H7_BRIDGE_TOKEN`, set by the server when it starts the agent, is the
+//! secret the server knows the agent's session by; every `tool.call` carries
+//! it, so the server can ask for approval in that session before it runs the
+//! tool. The server never trusts a session id a caller claims. Without a
+//! token (a bridge started by hand, or from a shell the agent runs) the
+//! bridge still lists the tools, but the server refuses every call.
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use std::sync::Arc;
 use h7_client::{Client, ConnectOptions};
 use h7_protocol::methods::{ClientKind, Empty, method};
 use h7_protocol::plugin::{ToolCallParams, ToolCallResult, ToolInfo, ToolListResult};
-use h7_server::backend::SESSION_ENV;
+use h7_server::backend::BRIDGE_TOKEN_ENV;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
@@ -24,10 +25,10 @@ use tokio::task::JoinSet;
 #[async_trait::async_trait]
 pub trait Tools: Send + Sync {
     async fn list(&self) -> anyhow::Result<Vec<ToolInfo>>;
-    /// `session` is the H7 session the calling agent belongs to, when known.
+    /// `token` is the bridge token of the calling agent's session, when known.
     async fn call(
         &self,
-        session: Option<&str>,
+        token: Option<&str>,
         name: &str,
         input: Value,
     ) -> anyhow::Result<ToolCallResult>;
@@ -37,7 +38,7 @@ const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 pub async fn relay<R, W>(
     tools: Arc<dyn Tools>,
-    session: Option<String>,
+    token: Option<String>,
     input: R,
     output: W,
 ) -> anyhow::Result<()>
@@ -76,9 +77,9 @@ where
         let Some(id) = message.get("id").cloned() else {
             continue; // a notification
         };
-        let (tools, tx, session) = (Arc::clone(&tools), tx.clone(), session.clone());
+        let (tools, tx, token) = (Arc::clone(&tools), tx.clone(), token.clone());
         tasks.spawn(async move {
-            let _ = tx.send(answer(tools.as_ref(), session.as_deref(), id, &message).await);
+            let _ = tx.send(answer(tools.as_ref(), token.as_deref(), id, &message).await);
         });
     }
     while tasks.join_next().await.is_some() {}
@@ -87,7 +88,7 @@ where
     Ok(())
 }
 
-async fn answer(tools: &dyn Tools, session: Option<&str>, id: Value, message: &Value) -> Value {
+async fn answer(tools: &dyn Tools, token: Option<&str>, id: Value, message: &Value) -> Value {
     let params = message.get("params").cloned().unwrap_or(Value::Null);
     match message.get("method").and_then(Value::as_str).unwrap_or("") {
         "initialize" => {
@@ -135,7 +136,7 @@ async fn answer(tools: &dyn Tools, session: Option<&str>, id: Value, message: &V
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match tools.call(session, &name, input).await {
+            match tools.call(token, &name, input).await {
                 Ok(result) => ok_reply(
                     id,
                     json!({"content": [{"type": "text", "text": result.text}], "isError": result.is_error}),
@@ -155,8 +156,8 @@ fn error_reply(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-/// The session named by `H7_SESSION`'s value; unset or empty: none.
-fn session_from(value: Option<std::ffi::OsString>) -> Option<String> {
+/// The token in `H7_BRIDGE_TOKEN`'s value; unset or empty: none.
+fn token_from(value: Option<std::ffi::OsString>) -> Option<String> {
     value
         .and_then(|v| v.into_string().ok())
         .filter(|v| !v.is_empty())
@@ -174,7 +175,7 @@ impl Tools for ServerTools {
     }
     async fn call(
         &self,
-        session: Option<&str>,
+        token: Option<&str>,
         name: &str,
         input: Value,
     ) -> anyhow::Result<ToolCallResult> {
@@ -185,7 +186,8 @@ impl Tools for ServerTools {
                 ToolCallParams {
                     name: name.into(),
                     input,
-                    session_id: session.map(str::to_string),
+                    session_id: None,
+                    bridge_token: token.map(str::to_string),
                 },
             )
             .await?)
@@ -208,10 +210,10 @@ pub fn run() -> anyhow::Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         };
-        let session = session_from(std::env::var_os(SESSION_ENV));
+        let token = token_from(std::env::var_os(BRIDGE_TOKEN_ENV));
         relay(
             Arc::new(ServerTools { client }),
-            session,
+            token,
             tokio::io::stdin(),
             tokio::io::stdout(),
         )
@@ -228,7 +230,7 @@ mod tests {
 
     use super::*;
 
-    /// Records the session of each call and echoes it in `session`.
+    /// Echoes the token of a `whoami` call, the text of any other.
     struct StubTools;
     #[async_trait::async_trait]
     impl Tools for StubTools {
@@ -248,7 +250,7 @@ mod tests {
         }
         async fn call(
             &self,
-            session: Option<&str>,
+            token: Option<&str>,
             name: &str,
             input: Value,
         ) -> anyhow::Result<ToolCallResult> {
@@ -256,7 +258,7 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
             let text = if name == "whoami" {
-                session.unwrap_or("none").to_string()
+                token.unwrap_or("none").to_string()
             } else {
                 input["text"].as_str().unwrap_or("").into()
             };
@@ -272,12 +274,12 @@ mod tests {
         exchange_as(None, lines).await
     }
 
-    async fn exchange_as(session: Option<&str>, lines: &[&str]) -> Vec<Value> {
+    async fn exchange_as(token: Option<&str>, lines: &[&str]) -> Vec<Value> {
         let (mut in_w, in_r) = duplex(64 * 1024);
         let (out_w, mut out_r) = duplex(64 * 1024);
         let relay = tokio::spawn(relay(
             Arc::new(StubTools),
-            session.map(str::to_string),
+            token.map(str::to_string),
             in_r,
             out_w,
         ));
@@ -364,7 +366,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_call_carries_the_session_of_the_bridge() {
+    async fn a_call_carries_the_token_of_the_bridge() {
         let call = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"whoami","arguments":{}}}"#;
         let out = exchange_as(Some("s9"), &[call]).await;
         assert_eq!(out[0]["result"]["content"][0]["text"], "s9");
@@ -404,10 +406,10 @@ mod tests {
     }
 
     #[test]
-    fn the_session_comes_from_a_non_empty_h7_session() {
-        assert_eq!(session_from(None), None);
-        assert_eq!(session_from(Some("".into())), None);
-        assert_eq!(session_from(Some("ab12".into())).as_deref(), Some("ab12"));
+    fn the_token_comes_from_a_non_empty_h7_bridge_token() {
+        assert_eq!(token_from(None), None);
+        assert_eq!(token_from(Some("".into())), None);
+        assert_eq!(token_from(Some("ab12".into())).as_deref(), Some("ab12"));
     }
 
     #[tokio::test]

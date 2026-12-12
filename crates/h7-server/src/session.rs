@@ -74,9 +74,12 @@
 //!
 //! A backend whose agent may run an MCP tool without asking first (Codex:
 //! [`crate::backend::BackendInfo::gate_tools`]) does not decide whether a
-//! plugin tool runs. The bridge its agent starts names the session
-//! (`H7_SESSION`, set when the session is created; its id is chosen before the
-//! backend is spawned), and every `tool.call` from it first goes through
+//! plugin tool runs. The bridge its agent starts presents the session's
+//! bridge token (`H7_BRIDGE_TOKEN`: 32 random bytes from the OS, made when
+//! the session is created, before its backend is spawned, kept only in
+//! memory and revoked when the session ends or fails to start). The server
+//! takes the session of a `tool.call` from its token, never from a claimed
+//! `session_id`, and every such call first goes through
 //! [`SessionManager::authorize_tool`]: the session asks for approval itself,
 //! as `ApprovalRequested { id: "h7-tool-<n>", tool: "h7.<tool>", kind: Plugin,
 //! input }`, passed through the bus and recorded like a backend's request, so
@@ -88,8 +91,8 @@
 //! waiting call; the backend is not told, since it never asked. A request the
 //! bus drops, or one made while the session exits or is interrupted, is
 //! denied. If the call's caller goes away, a still pending approval is
-//! resolved as denied. The server refuses a `tool.call` that names no
-//! session, so no call reaches a plugin tool without passing through here.
+//! resolved as denied. The server refuses a `tool.call` without a live
+//! token, so no call reaches a plugin tool without passing through here.
 //!
 //! # Locking
 //!
@@ -350,9 +353,17 @@ struct Registry {
     closing: bool,
     /// Ids chosen for sessions whose backend is still starting.
     reserved: Vec<String>,
+    /// The live bridge tokens, each with the id of its session (see "Plugin
+    /// tool gate"). Only here, in memory: never logged, never on disk.
+    tokens: Vec<(String, String)>,
 }
 
 impl Registry {
+    /// Revokes the bridge token of session `id`, if it has one.
+    fn revoke_token(&mut self, id: &str) {
+        self.tokens.retain(|(_, session)| session != id);
+    }
+
     /// Notes that session `id` has exited, then forgets the oldest exited
     /// sessions beyond `max_exited`. Only sessions noted here are forgotten,
     /// and only exited ones are noted, so a live session is never evicted.
@@ -498,7 +509,9 @@ impl SessionManager {
                 // guard is dropped at the end of this statement.)
                 let exited = state.wait_for(|s| *s == SessionState::Exited).await.is_ok();
                 if exited && let Some(registry) = registry.upgrade() {
-                    lock_registry(&registry).note_exit(&id, max_exited);
+                    let mut registry = lock_registry(&registry);
+                    registry.revoke_token(&id);
+                    registry.note_exit(&id, max_exited);
                 }
                 if exited {
                     memory.drop_session(&id);
@@ -506,6 +519,31 @@ impl SessionManager {
             }
             .with_current_subscriber(),
         );
+    }
+
+    /// The session whose bridge was given `token`, while that session is
+    /// alive. Every live token is compared in full, in constant time.
+    /// A session that has exited no longer answers to its token, even before
+    /// the token is revoked.
+    pub fn session_for_token(&self, token: &str) -> Option<String> {
+        let sessions = self.sessions();
+        let mut found = None;
+        for (live, id) in &sessions.tokens {
+            if same_secret(live.as_bytes(), token.as_bytes()) {
+                found = Some(id.clone());
+            }
+        }
+        let exited = |id: &String| sessions.all.iter().any(|s| s.id == *id && s.is_exited());
+        found.filter(|id| !exited(id))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bridge_token_of(&self, id: &str) -> Option<String> {
+        self.sessions()
+            .tokens
+            .iter()
+            .find(|(_, session)| session == id)
+            .map(|(token, _)| token.clone())
     }
 
     pub(crate) fn get(&self, id: &str) -> Result<Arc<Session>, SessionError> {
@@ -571,10 +609,22 @@ impl SessionManager {
             id: Some(id.clone()),
         };
         let tools = match &self.options.plugins {
-            Some(host) if info.tool_injection && !host.tools().is_empty() => Some(PluginTools {
-                launch: self.options.bridge.as_ref().map(|b| b.for_session(&id)),
-                host: Arc::clone(host),
-            }),
+            Some(host) if info.tool_injection && !host.tools().is_empty() => {
+                let launch = match &self.options.bridge {
+                    Some(bridge) => {
+                        // Revoked with the reservation if `create` fails.
+                        let token = bridge_token()?;
+                        let launch = bridge.for_session(&id, &token);
+                        self.sessions().tokens.push((token, id.clone()));
+                        Some(launch)
+                    }
+                    None => None,
+                };
+                Some(PluginTools {
+                    launch,
+                    host: Arc::clone(host),
+                })
+            }
             _ => None,
         };
         let config = SessionConfig {
@@ -599,6 +649,7 @@ impl SessionManager {
             // Checked again under the lock `close_all` sets it under, so a
             // session either is refused or is among those it closes.
             if sessions.closing {
+                sessions.revoke_token(&id);
                 drop(sessions);
                 abandon(commands, events, close_timeout);
                 return Err(SessionError::ShuttingDown);
@@ -2098,7 +2149,9 @@ struct Reservation<'a> {
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
         if let Some(id) = self.id.take() {
-            lock_registry(self.registry).reserved.retain(|r| *r != id);
+            let mut registry = lock_registry(self.registry);
+            registry.reserved.retain(|r| *r != id);
+            registry.revoke_token(&id);
         }
     }
 }
@@ -2273,6 +2326,19 @@ fn random_id() -> String {
             .map_or(0, |d| d.as_nanos()),
     );
     format!("{:08x}", hasher.finish() >> 32)
+}
+
+/// A new bridge token: 32 bytes from the OS's random source, as hex.
+fn bridge_token() -> Result<String, SessionError> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|e| SessionError::Backend(format!("cannot make a bridge token: {e}")))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Whether `a` and `b` are equal, in a time that depends only on their lengths.
+fn same_secret(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 fn now_ms() -> u64 {
@@ -2537,14 +2603,88 @@ mod tests {
         let a = create(&sessions, p.clone()).await;
         let b = create(&sessions, p).await;
         let launches = spy.launches.lock().unwrap().clone();
+        let mut tokens = Vec::new();
         for (launch, id) in launches.iter().zip([&a, &b]) {
             let env = &launch.as_ref().expect("a launch").env;
             assert!(
                 env.contains(&("H7_SESSION".to_string(), id.clone())),
                 "{env:?}"
             );
+            let token = env
+                .iter()
+                .find(|(k, _)| k == "H7_BRIDGE_TOKEN")
+                .map(|(_, v)| v.clone())
+                .expect("a bridge token");
+            assert_eq!(token.len(), 64);
+            assert!(token.chars().all(|c| c.is_ascii_hexdigit()), "{token}");
+            assert_eq!(sessions.session_for_token(&token).as_ref(), Some(id));
+            tokens.push(token);
         }
+        assert_ne!(tokens[0], tokens[1]);
+        assert_eq!(sessions.session_for_token(""), None);
+        assert_eq!(sessions.session_for_token(&tokens[0][..63]), None);
         assert!(sessions.sessions().reserved.is_empty());
+    }
+
+    /// A bridge token dies with its session.
+    #[tokio::test]
+    async fn a_bridge_token_is_revoked_when_its_session_ends() {
+        let _home = TempHome::new();
+        let options = SessionOptions {
+            plugins: Some(crate::backend::stub_host()),
+            bridge: Some(McpLaunch::bridge(PathBuf::from("/bin/h7"))),
+            ..SessionOptions::default()
+        };
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(crate::backend::fake::FakeBackend));
+        let sessions = SessionManager::with_options(registry, EventBus::new(), options);
+        let id = create(&sessions, params(None)).await;
+        let token = sessions.bridge_token_of(&id).expect("a token");
+        assert_eq!(sessions.session_for_token(&token), Some(id.clone()));
+        sessions.close(&id).await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while sessions.session_for_token(&token).is_some() {
+            assert!(tokio::time::Instant::now() < deadline, "token still live");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// A session that fails to start leaves no token behind.
+    #[tokio::test]
+    async fn a_failed_create_leaves_no_bridge_token() {
+        let _home = TempHome::new();
+        struct Failing;
+        #[async_trait::async_trait]
+        impl crate::backend::Backend for Failing {
+            fn name(&self) -> &'static str {
+                "failing"
+            }
+            fn describe(&self) -> crate::backend::BackendInfo {
+                crate::backend::BackendInfo {
+                    name: "failing",
+                    tool_injection: true,
+                    gate_tools: false,
+                    models: &[],
+                    modes: &[],
+                    asking_modes: &[],
+                }
+            }
+            async fn spawn(&self, _: SessionConfig) -> anyhow::Result<BackendHandle> {
+                anyhow::bail!("no")
+            }
+        }
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(Failing));
+        let options = SessionOptions {
+            plugins: Some(crate::backend::stub_host()),
+            bridge: Some(McpLaunch::bridge(PathBuf::from("/bin/h7"))),
+            ..SessionOptions::default()
+        };
+        let sessions = SessionManager::with_options(registry, EventBus::new(), options);
+        let mut p = params(None);
+        p.backend = "failing".into();
+        assert!(sessions.create(p).await.is_err());
+        assert!(sessions.sessions().tokens.is_empty());
     }
 
     #[tokio::test]

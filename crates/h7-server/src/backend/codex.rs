@@ -157,8 +157,9 @@
 //!
 //! A session with plugin tools starts Codex with H7's bridge as the MCP
 //! server `h7` (`-c mcp_servers.h7.*`, [`codex_args`]): its command, its
-//! arguments, its environment (`H7_HOME`, and `H7_SESSION` naming the
-//! session; Codex does not pass its own environment on) and a tool timeout
+//! arguments, its environment (`H7_HOME`, `H7_SESSION` naming the session
+//! and `H7_BRIDGE_TOKEN`, the session's bridge token; Codex does not pass its
+//! own environment on) and a tool timeout
 //! long enough for an approval and the tool's own budget
 //! ([`H7_TOOL_TIMEOUT_SECS`]). Codex runs MCP tool calls outside its sandbox
 //! and asks before one only when its approval policy and the tool's
@@ -3105,7 +3106,7 @@ mod backend_tests {
             args: vec!["mcp-bridge".into()],
             env: vec![("H7_HOME".into(), "/home/h".into())],
         }
-        .for_session("s1");
+        .for_session("s1", "k1");
         assert_eq!(bridge_servers(None), []);
         let tools = PluginTools {
             launch: None,
@@ -3129,6 +3130,8 @@ mod backend_tests {
                 "mcp_servers.h7.env.H7_HOME=\"/home/h\"",
                 "-c",
                 "mcp_servers.h7.env.H7_SESSION=\"s1\"",
+                "-c",
+                "mcp_servers.h7.env.H7_BRIDGE_TOKEN=\"k1\"",
                 "-c",
                 "mcp_servers.h7.tool_timeout_sec=130",
             ]

@@ -8,6 +8,8 @@ anyhow.workspace = true
 async-trait.workspace = true
 fs4.workspace = true
 futures-util.workspace = true
+# Per-session bridge tokens, from the OS. Already in the dependency tree.
+getrandom.workspace = true
 h7-protocol = { path = "../h7-protocol" }
 serde.workspace = true
 serde_json.workspace = true

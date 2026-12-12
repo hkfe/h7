@@ -69,9 +69,12 @@ becomes an error in the session instead of a broken stream.
 
 Tools that plugins add reach the agent through `h7 mcp-bridge`, a small
 process the agent CLI starts from the MCP configuration H7 passes it. The
-bridge connects back to the server and says which session it serves; the
-server refuses tool calls from a bridge that names no session. Every plugin
-tool call goes through an approval.
+bridge connects back to the server and presents its session's bridge token:
+a random secret the server makes for each session, passes only to that
+session's bridge and revokes when the session ends. The server takes the
+session of a tool call from the token, never from a session id the caller
+claims, and refuses a call without a live token. Every plugin tool call goes
+through an approval.
 
 ## Opinionated core, extensible edges
 
