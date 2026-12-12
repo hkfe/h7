@@ -455,16 +455,15 @@ impl PluginHost for PluginManager {
             .collect()
     }
 
-    // The session is not used until plugin tools get a context (a later task).
     async fn call_tool(
         &self,
-        _session_id: Option<&str>,
+        session_id: Option<&str>,
         name: &str,
         input: serde_json::Value,
     ) -> ToolCallResult {
         let chain = self.chain();
         match chain.tools.iter().find(|(t, _)| t.name == name) {
-            Some((_, plugin)) => plugin.tool(name, input).await,
+            Some((_, plugin)) => plugin.tool_for(session_id, name, input).await,
             None => ToolCallResult {
                 text: format!("unknown tool: {name}"),
                 is_error: true,

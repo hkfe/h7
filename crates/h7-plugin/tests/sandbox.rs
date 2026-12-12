@@ -379,6 +379,7 @@ fn plugin(plugin_dir: &Path, memory_bytes: usize) -> Plugin {
         log: Box::new(|_, _| {}),
         registry: Default::default(),
         link: None,
+        sends: Default::default(),
         grants: Rc::new(h7_plugin::permissions::Grants::none(
             "test-plugin",
             plugin_dir,

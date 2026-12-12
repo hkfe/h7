@@ -666,6 +666,7 @@ mod tests {
                 log: Box::new(|_, _| {}),
                 registry: Default::default(),
                 link: None,
+                sends: Default::default(),
                 grants: std::rc::Rc::new(crate::permissions::Grants::none("unwatched", dir.path())),
             });
             let mut shim = None;

@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use h7_protocol::event::NOT_HOOKABLE;
 use h7_protocol::plugin::{BUILTIN_COMMANDS, ToolInfo, is_command_name, is_tool_name};
@@ -13,8 +14,8 @@ use super::{ApiContext, host_fn};
 use crate::convert::{TOO_LARGE, from_lua};
 use crate::error::{ErrorCode, HostError};
 use crate::limits::{
-    COMMAND_DESCRIPTION_CHARS, MAX_COMMANDS, MAX_HOOKS, MAX_TOOLS, TOOL_DESCRIPTION_BYTES,
-    TOOL_SCHEMA_BYTES,
+    COMMAND_DESCRIPTION_CHARS, MAX_COMMANDS, MAX_HOOKS, MAX_TOOL_BUDGET, MAX_TOOLS,
+    TOOL_DESCRIPTION_BYTES, TOOL_SCHEMA_BYTES,
 };
 use crate::prelude::reply;
 use crate::registry::{ALL_HOOKS, CommandEntry, Hook, Registry, ToolEntry, mask_of};
@@ -241,6 +242,18 @@ fn tool(
             format!("h7.tool: input_schema is larger than {TOOL_SCHEMA_BYTES} bytes"),
         ));
     }
+    let timeout = match spec.raw_get::<Value>("timeout_ms") {
+        Ok(Value::Nil) => None,
+        Ok(Value::Integer(ms)) if ms >= 1 && (ms as u128) <= MAX_TOOL_BUDGET.as_millis() => {
+            Some(Duration::from_millis(ms as u64))
+        }
+        _ => {
+            return Err(HostError::invalid_argument(format!(
+                "h7.tool: timeout_ms must be an integer from 1 to {}",
+                MAX_TOOL_BUDGET.as_millis()
+            )));
+        }
+    };
     let Value::Function(handler) = handler else {
         return Err(HostError::invalid_argument(
             "h7.tool: the handler must be a function",
@@ -263,6 +276,7 @@ fn tool(
             description,
             input_schema,
         },
+        timeout,
         handler,
     });
     Ok(())
@@ -475,6 +489,32 @@ mod tests {
                     input_schema: json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}),
                 }
             );
+        });
+    }
+
+    #[test]
+    fn a_tool_may_ask_for_a_longer_budget() {
+        on_plugin_thread(|| async {
+            let st = TestState::new();
+            st.open_registry();
+            st.run(
+                r#"h7.tool({ name = "a", description = "d", input_schema = {} }, function() end)
+                   h7.tool({ name = "b", description = "d", input_schema = {}, timeout_ms = 600000 }, function() end)"#,
+                SECOND,
+            )
+            .await
+            .unwrap();
+            {
+                let reg = st.registry.borrow();
+                assert_eq!(reg.tools[0].timeout, None);
+                assert_eq!(reg.tools[1].timeout, Some(Duration::from_secs(600)));
+            }
+            for bad in ["0", "600001", "1.5", r#""5""#, "-1"] {
+                let body = format!(
+                    r#"h7.tool({{ name = "c", description = "d", input_schema = {{}}, timeout_ms = {bad} }}, f)"#
+                );
+                assert_eq!(code_of(&st, &body).await, "invalid_argument", "{bad}");
+            }
         });
     }
 }
