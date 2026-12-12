@@ -243,3 +243,122 @@ fn update_asks_again_for_new_permissions_and_remove_forgets_the_approval() {
         "approval forgotten: {approvals}"
     );
 }
+
+/// The milestone's proof: one profile, two machines, approvals never shared.
+#[test]
+fn a_profile_moves_to_a_second_home_and_permissions_are_asked_again() {
+    if !have_git() {
+        eprintln!("skipped: git is not installed");
+        return;
+    }
+    let (_source, registry, entry) = fixtures();
+    let (_remote_dir, remote) = h7_profile::test_support::bare_repo();
+    let remote_url = h7_profile::test_support::file_url(&remote);
+
+    // Machine A: registry, profile, install, approve, push.
+    let a_dir = tempfile::tempdir().unwrap();
+    let a = a_dir.path();
+    let _server_a = ServerGuard(a);
+    ok(a, &["registry", "remove", "default"]);
+    ok(
+        a,
+        &[
+            "registry",
+            "add",
+            "local",
+            &registry.url(),
+            "--path",
+            "h7-plugins",
+        ],
+    );
+    ok(a, &["profile", "init"]);
+    assert!(
+        a.join("profile").join("registries.toml").is_file(),
+        "migrated"
+    );
+    ok(a, &["plugin", "install", "hello"]);
+    ok(a, &["plugin", "approve", "hello", "--yes"]);
+    assert!(a.join("plugins.json").is_file());
+    let a_profile = a.join("profile");
+    let git = h7_profile::test_support::git();
+    git.run(
+        Some(&a_profile),
+        ["remote", "add", "origin", remote_url.as_str()],
+    )
+    .unwrap();
+    ok(a, &["profile", "push", "-m", "first"]);
+    let committed = git
+        .run_text(Some(&remote), ["ls-tree", "-r", "--name-only", "main"])
+        .unwrap();
+    assert!(
+        committed.lines().any(|l| l == "plugins.lock"),
+        "{committed}"
+    );
+    assert!(committed.lines().any(|l| l == ".gitignore"), "{committed}");
+    assert!(
+        !committed.contains("plugins/hello/"),
+        "installed code is fetched, not committed: {committed}"
+    );
+    assert!(
+        !committed.contains("plugins.json"),
+        "approvals never travel: {committed}"
+    );
+
+    // Machine B: clone, sync, approve again.
+    let b_dir = tempfile::tempdir().unwrap();
+    let b = b_dir.path();
+    let _server_b = ServerGuard(b);
+    let cloned = ok(b, &["profile", "clone", &remote_url]);
+    assert!(cloned.contains("h7 plugin sync"), "{cloned}");
+    let synced = ok(b, &["plugin", "sync"]);
+    assert!(synced.contains("installed hello 1.0.0"), "{synced}");
+    assert!(synced.contains("h7 plugin approve hello"), "{synced}");
+    let installed = b.join("profile").join("plugins").join("hello");
+    let marker = std::fs::read_to_string(installed.join(".h7-installed")).unwrap();
+    assert_eq!(marker.trim(), entry.versions[0].sha256);
+    assert!(
+        ok(b, &["plugin", "list"]).contains("needs_approval"),
+        "not approved on B yet"
+    );
+    let b_approvals = std::fs::read_to_string(b.join("plugins.json")).unwrap_or_default();
+    assert!(!b_approvals.contains("\"hello\":"), "{b_approvals}");
+    ok(b, &["plugin", "approve", "hello", "--yes"]);
+    let list = ok(b, &["plugin", "list"]);
+    assert!(
+        list.lines()
+            .any(|l| l.starts_with("hello") && l.contains("loaded")),
+        "{list}"
+    );
+    let status = ok(b, &["profile", "status"]);
+    assert!(status.contains("hello 1.0.0  installed"), "{status}");
+    assert!(status.contains("0 ahead, 0 behind"), "{status}");
+
+    // A removes it; B pulls, syncs, and the folder goes.
+    ok(a, &["plugin", "remove", "hello"]);
+    ok(a, &["profile", "push"]);
+    let pulled = ok(b, &["profile", "pull"]);
+    assert!(pulled.contains("removed hello"), "{pulled}");
+    let push = run(b, &["profile", "push"]);
+    assert!(
+        !push.status.success(),
+        "unlisted folder would be committed: {}",
+        text(&push)
+    );
+    let synced = ok(b, &["plugin", "sync"]);
+    assert!(synced.contains("removed hello"), "{synced}");
+    assert!(!installed.exists());
+}
+
+#[test]
+fn without_git_the_error_says_what_to_install() {
+    let home = tempfile::tempdir().unwrap();
+    let output = h7(home.path())
+        .env("H7_GIT", "h7-no-such-git-program")
+        .args(["profile", "init"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("install git"), "{err}");
+    assert!(!home.path().join("profile").exists());
+}

@@ -38,7 +38,12 @@ h7 close <SESSION_ID>
 h7 approve <SESSION_ID> <APPROVAL_ID> [--deny]
 h7 server run|start|status|stop|restart
 h7 server logs [-f]
-h7 plugin list|reload|enable|disable
+h7 plugin list|reload|enable|disable|approve|deny
+h7 plugin search <QUERY> | install [REGISTRY/]NAME[@VERSION]
+h7 plugin update [NAME[@VERSION]] [--force] | remove <NAME> | sync [--force]
+h7 profile init|status|clone <URL>|pull|push [-m MESSAGE]
+h7 registry add <NAME> <URL> [--path DIR] [--branch B] | remove <NAME> | list | update [NAME]
+h7 registry entry <NAME> <SOURCE> <COMMIT> --version V [--path DIR]
 h7 config get [key] | set <key> <value> | unset <key>
 h7 screensaver [--print] [--rows N] [--aspect R] [--hour H] [--no-color]
 ```
@@ -87,6 +92,21 @@ h7 screensaver [--print] [--rows N] [--aspect R] [--hour H] [--no-color]
   not a server is running; it exits 1 if no server has ever run for the home.
 - `h7 screensaver` runs the animated H7 logo full-screen; any key exits.
   `--print` prints a single frame.
+- `h7 profile init` makes `<home>/profile` a git repository holding
+  `config.toml`, `plugins/` and `plugins.lock`; `status` shows where H7 reads
+  its shareable files and the profile's git state; `clone <url>` fetches a
+  profile on a new machine; `pull` fetches and fast-forwards it and reports
+  `plugins.lock` changes; `push` commits every change and pushes it. See
+  Profiles.
+- `h7 registry add|remove|list|update` manage plugin registries (git
+  repositories of plugin index files) and fetch their indexes; `entry` prints
+  an index entry for a plugin at a commit, for registry maintainers. See
+  Plugin registries.
+- `h7 plugin search` searches the cached registry indexes by name and
+  description; `install` installs a plugin from a registry; `update` updates
+  installed plugins from the cached indexes (`name@version` pins a version);
+  `remove` removes a plugin installed from a registry (its data in
+  `plugin-data/` stays); `sync` makes `plugins/` match `plugins.lock`.
 
 ## The interactive UI
 
@@ -476,6 +496,81 @@ screen is unaffected. When a plugin stops, fails, is disabled or reloads, its
 panels are removed, and a plugin that stopped after faults is announced in a
 toast.
 
+## Profiles
+
+A profile is the shareable part of the H7 home, kept as a git repository so
+the same setup follows you from machine to machine.
+
+| Shareable (in the profile) | Machine-only (never shared) |
+|---|---|
+| `config.toml`, `plugins/`, `plugins.lock`, `registries.toml` | `plugins.json` (approvals and the disabled set), `sessions/`, `logs/`, `memory/`, `plugin-data/`, `cache/`, `server.lock`, `install.lock` |
+
+The rule is all or nothing: when `<home>/profile` is a directory, H7 reads
+every shareable file from it and ignores the copies directly under the home
+(`h7 profile status` names them). Without a profile folder, H7 reads them from
+the home as before.
+
+- `h7 profile init` creates the folder as a git repository and moves the
+  shareable files that exist under the home into it. Machine-only files never
+  move. It stages nothing and commits nothing: add a remote
+  (`git -C <home>/profile remote add origin <url>`) and run `h7 profile push`.
+- On a new machine: `h7 profile clone <url>`, then `h7 plugin sync` to install
+  what `plugins.lock` lists, then approve each plugin (in the UI, or with
+  `h7 plugin approve <name>`).
+- **Approvals never travel.** `plugins.json` stays outside the profile (its
+  `.gitignore` also lists it), so every plugin asks for its permissions again
+  on every machine. Nothing is ever approved because a profile says so.
+- `h7 profile push` commits everything in the profile (`git add -A`) and
+  pushes it. Installed plugin code is not committed: a block in the profile's
+  `.gitignore`, between `# >>> h7` and `# <<< h7`, lists the folders h7
+  installed and is rewritten with every `plugins.lock` change; the lock
+  travels instead and `h7 plugin sync` fetches and verifies on each machine.
+  Your own plugins (no lock entry) are committed. `push` refuses while a folder
+  h7 installed but the lock no longer lists would be committed: run
+  `h7 plugin sync` first.
+- `h7 profile pull` reports what changed in `plugins.lock` and installs
+  nothing; run `h7 plugin sync` to match it, and `h7 plugin reload` for
+  changed plugins.
+- Git is the system `git` (`$H7_GIT` names another program). H7 links no git
+  library and never stores credentials: clone, pull and push run git on your
+  terminal, so your credential helper or SSH key does the authentication.
+- The server reads the location of the shareable files once, at start. After
+  `init` or `clone`, run `h7 server restart` (H7 says so when a server is
+  running).
+
+## Plugin registries
+
+A registry is a git URL with an optional folder and branch, holding index
+files: one `plugins/<name>.toml` per plugin, each version pinned to a commit of
+the plugin's own repository and a SHA-256 checksum of its files. The index
+format is described in [`h7-plugins/README.md`](h7-plugins/README.md).
+
+- The default registry is the `h7-plugins/` folder of `hkfe/h7`, fetched from
+  the repository's default branch. The repository is private: fetching it
+  needs your normal git access to it. H7 ships no plugins, and the default
+  registry installs nothing unless you run `h7 plugin install`.
+- `registries.toml` (shareable) lists the registries; when it is absent, the
+  default registry alone is used. `h7 registry add <name> <url> [--path DIR]
+  [--branch B]` adds one and fetches its index; `remove` drops it and its
+  cached index (installed plugins stay); `list` shows when each index was
+  fetched.
+- `h7 registry update` (and `add`) are the only commands that fetch indexes.
+  `search`, `install` and `update` read the cached index and work offline;
+  they say when an index is missing or more than 7 days old. A plugin commit
+  fetched once installs again offline.
+- `h7 plugin install [registry/]name[@version]` picks the highest version this
+  H7 can run (or the pinned one), fetches that exact commit, checks the
+  files' checksum against the index and the plugin's `plugin.toml`
+  permissions against the ones the index shows, places the folder and records
+  it in `plugins.lock`. Then the server loads it, and it waits for your
+  approval like any plugin that asks for permissions.
+- `h7 plugin update` refuses a folder edited by hand unless `--force`; an
+  update whose permissions change asks again. `h7 plugin remove` deletes the
+  folder, drops it from the lock and forgets its approval.
+- `h7 registry entry <name> <source> <commit> --version V` prints an index
+  entry (with the checksum and permissions read from the plugin) for registry
+  maintainers.
+
 ## Codex backend
 
 `h7 run --backend codex ...` (or `h7 --backend codex`) drives `codex app-server`.
@@ -555,11 +650,23 @@ Everything lives in the H7 home: `$H7_HOME` if set, otherwise `~/.h7`.
 - `logs/server.log`: the server's log (`h7 server logs` prints its end).
 - `sessions/<id>.jsonl`: one file per session, one `{"seq": N, "event": ...}`
   line per event.
-- `plugins/`: the plugins, one directory each (see Plugins). Made by the
-  user, never by H7.
-- `plugins.json`: which plugins are disabled and which permission lists the
-  user approved. Written by `h7 plugin enable`, `disable`, `approve` and `deny`.
-- `config.toml`: the values of plugin settings (`[plugins.<name>]`).
+- `profile/`: the profile (see Profiles), usually a git repository. When it
+  exists, the shareable files below live in it instead of in the home.
+- `plugins/` (shareable): the plugins, one directory each (see Plugins). Your
+  own, or installed from a registry (those hold a `.h7-installed` marker).
+- `plugins.lock` (shareable): the plugins installed from registries, each
+  pinned to a commit and checksum.
+- `registries.toml` (shareable): the plugin registries; absent means the
+  default registry.
+- `config.toml` (shareable): the values of plugin settings
+  (`[plugins.<name>]`). Written with comments only on the server's first run.
+- `plugins.json` (machine-only): which plugins are disabled and which
+  permission lists the user approved. Written by `h7 plugin enable`,
+  `disable`, `approve` and `deny`. Never part of a profile.
+- `cache/` (machine-only): fetched registry indexes and plugin source
+  repositories.
+- `install.lock` (machine-only): held while `h7 plugin install`, `update`,
+  `remove` or `sync` runs, so two of them never overlap.
 - `memory/`: the memory store (`global.json`, `project/`, `session/`).
 - `plugin-data/<name>/`: a plugin's own data directory (`{data}`), created on
   first use.
@@ -902,7 +1009,25 @@ run here. Against the fake backend the same flow is covered by
 answer to an interrupt ends the implementer's turn, and that the relay text
 reaches Claude as one user message.
 
+## What changed in milestone 9
+
+- Profiles: `h7 profile init|status|clone|pull|push` keep the shareable files
+  (`config.toml`, `plugins/`, `plugins.lock`, `registries.toml`) in a git
+  repository at `<home>/profile`; machine-only state, approvals included,
+  never travels.
+- Plugin registries: `h7 registry add|remove|list|update|entry`; the default
+  registry is the `h7-plugins/` folder of this repository (index files only).
+- `h7 plugin search|install|update|remove|sync`: installs pinned to a commit
+  and verified by checksum, recorded in `plugins.lock`, and approved again on
+  every machine.
+- The server writes a commented starter `config.toml` on first run.
+
 ## Current limits
+
+- Registry indexes are not signed: trust is the registry's git host plus the
+  pinned commit and checksum of every plugin.
+- Plugin versions are `MAJOR.MINOR.PATCH` only: no pre-release versions.
+- The server reads the profile location only at start (`h7 server restart`).
 
 - Two real backends: Claude Code and Codex.
 - No network API for plugins, and path grants are prefixes, not globs.
