@@ -1478,3 +1478,83 @@ fn server_stop_with_a_loaded_plugin_is_prompt() {
     let status = h7(home.path()).args(["server", "status"]).output().unwrap();
     assert_eq!(status.status.code(), Some(1), "{}", describe(&status));
 }
+
+const NOTES: &str = r#"h7.command({ name = "notes", description = "Notes" }, function(ctx) end)"#;
+
+#[test]
+fn plugin_list_enable_disable_reload() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    plugin(home.path(), "notes", NOTES);
+
+    let list = h7(home.path()).args(["plugin", "list"]).output().unwrap();
+    assert_eq!(list.status.code(), Some(0), "{}", describe(&list));
+    let text = stdout(&list);
+    let row = text.lines().find(|l| l.starts_with("notes")).unwrap();
+    assert!(row.contains("loaded") && row.contains("/notes"), "{text}");
+
+    let json = h7(home.path())
+        .args(["plugin", "list", "--json"])
+        .output()
+        .unwrap();
+    let parsed: h7_protocol::plugin::PluginListResult =
+        serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(parsed.plugins.len(), 1);
+    assert_eq!(parsed.plugins[0].name, "notes");
+
+    let off = h7(home.path())
+        .args(["plugin", "disable", "notes"])
+        .output()
+        .unwrap();
+    assert_eq!(off.status.code(), Some(0), "{}", describe(&off));
+    assert_eq!(stdout(&off), "disabled notes\n");
+    let list = h7(home.path()).args(["plugin", "list"]).output().unwrap();
+    assert!(stdout(&list).contains("disabled"), "{}", describe(&list));
+    let saved = std::fs::read_to_string(home.path().join("plugins.json")).unwrap();
+    assert!(saved.contains("notes"), "{saved}");
+
+    let on = h7(home.path())
+        .args(["plugin", "enable", "notes"])
+        .output()
+        .unwrap();
+    assert_eq!(stdout(&on), "enabled notes (loaded)\n", "{}", describe(&on));
+
+    plugin(home.path(), "notes", "this is not luau (");
+    let reload = h7(home.path())
+        .args(["plugin", "reload", "notes"])
+        .output()
+        .unwrap();
+    assert_eq!(reload.status.code(), Some(1), "{}", describe(&reload));
+    // A single plugin that fails to load is refused by the server (PLUGIN_FAILED).
+    assert!(
+        stderr(&reload).contains("init.luau:1"),
+        "{}",
+        describe(&reload)
+    );
+}
+
+#[test]
+fn plugin_enable_of_an_unknown_name_fails() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    let out = h7(home.path())
+        .args(["plugin", "enable", "nope"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", describe(&out));
+    assert!(
+        stderr(&out).contains("no plugin named nope"),
+        "{}",
+        describe(&out)
+    );
+}
+
+#[test]
+fn plugin_help_lists_the_subcommands() {
+    let home = tempfile::tempdir().unwrap();
+    let out = h7(home.path()).args(["plugin", "--help"]).output().unwrap();
+    let text = stdout(&out);
+    for sub in ["list", "reload", "enable", "disable"] {
+        assert!(text.contains(sub), "{text}");
+    }
+}

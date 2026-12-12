@@ -5,6 +5,7 @@ pub mod attach;
 pub mod close;
 pub mod ls;
 pub mod mcp_bridge;
+pub mod plugin;
 pub mod run;
 pub mod send;
 pub mod server;

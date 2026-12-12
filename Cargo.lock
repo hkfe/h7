@@ -486,6 +486,7 @@ dependencies = [
  "h7-protocol",
  "h7-server",
  "ratatui",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
