@@ -61,6 +61,7 @@ impl Backend for FakeBackend {
         BackendInfo {
             name: "fake",
             tool_injection: true,
+            gate_tools: false,
         }
     }
 

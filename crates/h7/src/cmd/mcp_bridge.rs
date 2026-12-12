@@ -1,7 +1,13 @@
-//! `h7 mcp-bridge`: started by an agent CLI from the `--mcp-config` H7
+//! `h7 mcp-bridge`: started by an agent CLI from the MCP configuration H7
 //! passes; serves plugin tools over MCP (JSON-RPC 2.0, one message per line
 //! on stdin/stdout) by asking the server (`tool.list`, `tool.call`). Nothing
 //! else is ever written to stdout.
+//!
+//! `H7_SESSION`, set by the server when it starts the agent, names the
+//! session the agent belongs to; every `tool.call` carries it, so the server
+//! can ask for approval in that session before it runs the tool. Without it
+//! (a bridge started by hand, or from a shell the agent runs) the bridge still
+//! lists the tools, but the server refuses every call.
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -9,6 +15,7 @@ use std::sync::Arc;
 use h7_client::{Client, ConnectOptions};
 use h7_protocol::methods::{ClientKind, Empty, method};
 use h7_protocol::plugin::{ToolCallParams, ToolCallResult, ToolInfo, ToolListResult};
+use h7_server::backend::SESSION_ENV;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
@@ -137,22 +144,33 @@ fn error_reply(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-struct ServerTools(Client);
+/// The session named by `H7_SESSION`'s value; unset or empty: none.
+fn session_from(value: Option<std::ffi::OsString>) -> Option<String> {
+    value
+        .and_then(|v| v.into_string().ok())
+        .filter(|v| !v.is_empty())
+}
+
+struct ServerTools {
+    client: Client,
+    session: Option<String>,
+}
 
 #[async_trait::async_trait]
 impl Tools for ServerTools {
     async fn list(&self) -> anyhow::Result<Vec<ToolInfo>> {
-        let result: ToolListResult = self.0.request(method::TOOL_LIST, Empty {}).await?;
+        let result: ToolListResult = self.client.request(method::TOOL_LIST, Empty {}).await?;
         Ok(result.tools)
     }
     async fn call(&self, name: &str, input: Value) -> anyhow::Result<ToolCallResult> {
         Ok(self
-            .0
+            .client
             .request(
                 method::TOOL_CALL,
                 ToolCallParams {
                     name: name.into(),
                     input,
+                    session_id: self.session.clone(),
                 },
             )
             .await?)
@@ -175,8 +193,9 @@ pub fn run() -> anyhow::Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         };
+        let session = session_from(std::env::var_os(SESSION_ENV));
         relay(
-            Arc::new(ServerTools(client)),
+            Arc::new(ServerTools { client, session }),
             tokio::io::stdin(),
             tokio::io::stdout(),
         )
@@ -337,6 +356,13 @@ mod tests {
     async fn unknown_methods_are_refused() {
         let out = exchange(&[r#"{"jsonrpc":"2.0","id":5,"method":"resources/list"}"#]).await;
         assert_eq!(out[0]["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn the_session_comes_from_a_non_empty_h7_session() {
+        assert_eq!(session_from(None), None);
+        assert_eq!(session_from(Some("".into())), None);
+        assert_eq!(session_from(Some("ab12".into())).as_deref(), Some("ab12"));
     }
 
     #[tokio::test]

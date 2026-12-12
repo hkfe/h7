@@ -233,11 +233,14 @@ impl Backend for ClaudeBackend {
         BACKEND
     }
 
-    /// Claude Code takes extra tools from MCP servers (`--mcp-config`).
+    /// Claude Code takes extra tools from MCP servers (`--mcp-config`). Its
+    /// own permission prompt for a plugin tool (`can_use_tool`) is already an
+    /// H7 approval of kind `plugin`, so H7 does not ask a second time.
     fn describe(&self) -> BackendInfo {
         BackendInfo {
             name: BACKEND,
             tool_injection: true,
+            gate_tools: false,
         }
     }
 

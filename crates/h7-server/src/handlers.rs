@@ -10,7 +10,7 @@ use h7_protocol::methods::{
 };
 use h7_protocol::plugin::{
     CommandListResult, CommandRunParams, PluginListResult, PluginNameParams, PluginReloadParams,
-    StatusSegment, StatusUpdatedParams, ToolCallParams, ToolListResult,
+    StatusSegment, StatusUpdatedParams, ToolCallParams, ToolCallResult, ToolListResult,
 };
 use h7_protocol::rpc::{Message, Notification, Request, Response, RpcError, code};
 use serde::Serialize;
@@ -239,9 +239,36 @@ async fn plugin_set_enabled(
     to_value(info)
 }
 
+/// Runs a plugin tool for the agent of the session the call names (the
+/// bridge reads it from `H7_SESSION`). A call that names no session is
+/// refused: plugin tools run only for a session's agent, through its gate.
+/// A named session must exist, and the call runs only once it allows it: for
+/// a backend that gates tools, that is after an approval of kind `plugin` in
+/// the session (see "Plugin tool gate" in `session.rs`). A denied call does
+/// not run; the agent gets an error result saying so. A call for an unknown
+/// tool is answered by the host without asking.
 async fn tool_call(state: &ServerState, params: Value) -> Result<Value, RpcError> {
     let params: ToolCallParams = parse(params)?;
     let host = plugins(state)?;
+    let Some(session_id) = &params.session_id else {
+        return Err(RpcError::new(
+            code::INVALID_PARAMS,
+            "tool.call needs a session_id: plugin tools run only for a session's agent",
+        ));
+    };
+    if host.tools().iter().any(|t| t.name == params.name) {
+        let allowed = state
+            .sessions()
+            .authorize_tool(session_id, &params.name, params.input.clone())
+            .await
+            .map_err(session_error)?;
+        if !allowed {
+            return to_value(ToolCallResult {
+                text: format!("not approved: the plugin tool {} did not run", params.name),
+                is_error: true,
+            });
+        }
+    }
     to_value(host.call_tool(&params.name, params.input).await)
 }
 

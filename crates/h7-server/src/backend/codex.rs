@@ -105,28 +105,36 @@
 //!   `TurnCompleted`.
 //! - Approval answers: `accept` or `decline` (`decline` denies and lets the turn
 //!   go on), with the request id in the type Codex used (number or string).
-//! - An `mcpServer/elicitation/request` for H7's own server (`H7_MCP_SERVER`) is a
-//!   plugin approval: `ApprovalRequested { tool: "h7.<tool>", kind: Plugin }`,
-//!   the tool from `_meta.tool_title` (else the first quoted word of the message),
-//!   the input from `_meta.tool_params`. It is answered with `{"action": "accept" |
-//!   "decline" | "cancel", "content": null}` (`McpServerElicitationRequestResponse`).
-//!   The params' schema is checked against `codex app-server generate-json-schema`;
-//!   the `_meta` keys are from Codex's source as remembered and were never
-//!   recorded (owner manual check).
-//!   H7 has no gate of its own for these calls: the approval and plugin hooks
-//!   would run only when Codex sends this request, and whether Codex does in
-//!   `on-request` is an owner manual check. So the bridge is not handed to
-//!   Codex today: [`CodexBackend::describe`] says `tool_injection: false`, the
-//!   session builds no [`PluginTools`] and [`bridge_servers`] gets `None`. This
-//!   path and the bridge wiring stay ready for when that check passes or H7
-//!   gains a gate of its own.
-//! - A request H7 does not support (permissions, user input, other elicitation,
-//!   dynamic tools, the legacy approvals, unknown methods) gets an error reply
-//!   (code -32601) and a notice, so the turn never waits for H7.
+//! - An `mcpServer/elicitation/request` from H7's own server (`H7_MCP_SERVER`)
+//!   is Codex asking before it calls a plugin tool (its `_meta` names
+//!   `codex_approval_kind: "mcp_tool_call"`, `tool_title`, `tool_params`).
+//!   It is accepted at once (`{"action": "accept", "content": null}`) and kept
+//!   as `Raw`: the call then reaches the bridge, where H7 asks for approval
+//!   itself (see "Plugin tools"), so the user is asked once, by H7, whether
+//!   or not Codex asks first.
+//! - A request H7 does not support (permissions, user input, any other
+//!   elicitation, dynamic tools, the legacy approvals, unknown methods) gets
+//!   an error reply (code -32601) and a notice, so the turn never waits for
+//!   H7.
 //! - Shutdown writes nothing: the driver closes stdin and Codex exits.
 //!
 //! Unverified against a real Codex: the error reply, file-change approvals
 //! (the diff is taken from the `fileChange` item) and failed turns.
+//!
+//! # Plugin tools
+//!
+//! A session with plugin tools starts Codex with H7's bridge as the MCP
+//! server `h7` (`-c mcp_servers.h7.*`, [`codex_args`]): its command, its
+//! arguments, its environment (`H7_HOME`, and `H7_SESSION` naming the
+//! session; Codex does not pass its own environment on) and a tool timeout
+//! long enough for an approval and the tool's own budget
+//! ([`H7_TOOL_TIMEOUT_SECS`]). Codex runs MCP tool calls outside its sandbox
+//! and asks before one only when its approval policy and the tool's
+//! annotations say so, so H7 does not rely on Codex asking:
+//! [`CodexBackend::describe`] sets `gate_tools`, and the server asks for an
+//! approval of kind `plugin` in the session before it runs any `tool.call`
+//! from this bridge, in every approval policy and sandbox (`full-access`
+//! included). A denied call does not run; Codex gets an error result.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
@@ -342,45 +350,11 @@ struct PendingApproval {
     id: String,
     /// The request id as Codex wrote it (number or string).
     request_id: Value,
-    /// How Codex wants the answer worded.
-    reply: Reply,
 }
 
-/// The shape of an answer to a request from Codex.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reply {
-    /// `{"decision": "accept" | "decline" | "cancel"}`: command and file
-    /// change approvals.
-    Decision,
-    /// `{"action": "accept" | "decline" | "cancel", "content": null}`: an
-    /// MCP elicitation (`McpServerElicitationRequestResponse`).
-    Elicitation,
-}
-
-impl Reply {
-    /// The reply line for request `id`, answering `verdict`.
-    fn line(self, id: &Value, verdict: &str) -> String {
-        let result = match self {
-            Reply::Decision => json!({"decision": verdict}),
-            Reply::Elicitation => json!({"action": verdict, "content": null}),
-        };
-        json!({"id": id, "result": result}).to_string()
-    }
-}
-
-/// The name of the tool an elicitation from H7's server asks about: Codex's
-/// `_meta.tool_title`, else the first quoted word of the message, else none.
-fn elicited_tool(params: &Value) -> Option<String> {
-    let meta = params["_meta"]["tool_title"].as_str();
-    let quoted = || {
-        let message = params["message"].as_str()?;
-        let start = message.find('"')? + 1;
-        let len = message[start..].find('"')?;
-        Some(&message[start..start + len])
-    };
-    meta.or_else(quoted)
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
+/// The reply line for request `id`: `{"decision": verdict}`.
+fn decision_line(id: &Value, verdict: &str) -> String {
+    json!({"id": id, "result": {"decision": verdict}}).to_string()
 }
 
 /// A request id as text: a number in decimal, a string as it is.
@@ -441,7 +415,7 @@ impl CodexCodec {
         let mut lines: Vec<String> = self
             .approvals
             .drain(..)
-            .map(|a| a.reply.line(&a.request_id, "cancel"))
+            .map(|a| decision_line(&a.request_id, "cancel"))
             .collect();
         lines.push(self.request(
             Sent::TurnInterrupt,
@@ -598,23 +572,22 @@ impl CodexCodec {
     /// A request from Codex.
     fn server_request(&mut self, method: &str, id: Value, message: Value) -> CodecOutput {
         let params = message["params"].clone();
-        let mut reply = Reply::Decision;
+        if method == "mcpServer/elicitation/request"
+            && params["serverName"].as_str() == Some(H7_MCP_SERVER)
+        {
+            // Codex asking before a plugin tool call: H7 asks itself when the
+            // call reaches the bridge, so asking here too would ask twice.
+            return CodecOutput {
+                events: vec![raw(message)],
+                lines: vec![
+                    json!({"id": id, "result": {"action": "accept", "content": null}}).to_string(),
+                ],
+                stop: false,
+            };
+        }
         let (tool, kind, input) = match method {
             "item/commandExecution/requestApproval" => {
                 ("commandExecution".to_owned(), ToolKind::Shell, params)
-            }
-            // Codex asks before it calls a tool of an MCP server; for H7's
-            // own server that is a plugin tool, approved like any other.
-            "mcpServer/elicitation/request"
-                if params["serverName"].as_str() == Some(H7_MCP_SERVER) =>
-            {
-                reply = Reply::Elicitation;
-                let tool = match elicited_tool(&params) {
-                    Some(name) => format!("{H7_MCP_SERVER}.{name}"),
-                    None => H7_MCP_SERVER.to_owned(),
-                };
-                let input = params["_meta"]["tool_params"].clone();
-                (tool, ToolKind::Plugin, input)
             }
             "item/fileChange/requestApproval" => {
                 let mut input = params;
@@ -654,7 +627,6 @@ impl CodexCodec {
         self.approvals.push(PendingApproval {
             id: text.clone(),
             request_id: id,
-            reply,
         });
         CodecOutput::event(AgentEvent::ApprovalRequested {
             id: text,
@@ -762,7 +734,7 @@ impl LineCodec for CodexCodec {
         };
         let pending = self.approvals.remove(position);
         let verdict = if approved { "accept" } else { "decline" };
-        CodecOutput::line(pending.reply.line(&pending.request_id, verdict))
+        CodecOutput::line(decision_line(&pending.request_id, verdict))
     }
 }
 
@@ -1034,12 +1006,19 @@ pub struct McpServer {
     /// Environment variables for the server (`mcp_servers.<name>.env.<KEY>`):
     /// Codex does not hand its own environment to an MCP server.
     pub env: Vec<(String, String)>,
+    /// How long Codex waits for one tool call (`tool_timeout_sec`); `None`:
+    /// Codex's default.
+    pub tool_timeout_secs: Option<u64>,
 }
+
+/// How long Codex waits for a call to H7's bridge: H7's wait for the
+/// approval ([`crate::session::TOOL_APPROVAL_TIMEOUT`], 60 s), the plugin's
+/// budget for the call (60 s) and a margin. Codex's default (60 s) would give
+/// up on a call while its approval is still pending.
+pub const H7_TOOL_TIMEOUT_SECS: u64 = 130;
 
 /// The MCP servers a session's plugin tools ask Codex to start: H7's bridge
 /// under the name [`H7_MCP_SERVER`], when the session has a launch for it.
-/// Codex sessions get no plugin tools while [`CodexBackend::describe`] says
-/// `tool_injection: false`, so this is empty for them today.
 fn bridge_servers(tools: Option<&PluginTools>) -> Vec<McpServer> {
     tools
         .and_then(|tools| tools.launch.as_ref())
@@ -1048,6 +1027,7 @@ fn bridge_servers(tools: Option<&PluginTools>) -> Vec<McpServer> {
             command: launch.command.clone(),
             args: launch.args.clone(),
             env: launch.env.clone(),
+            tool_timeout_secs: Some(H7_TOOL_TIMEOUT_SECS),
         })
         .into_iter()
         .collect()
@@ -1071,7 +1051,8 @@ fn toml_string(text: &str) -> String {
 }
 
 /// The command line of `codex` for a session (without the program name):
-/// `app-server`, then one `-c` override pair per MCP server.
+/// `app-server`, then `-c` overrides for each MCP server: its command, its
+/// arguments, one per environment variable, and its tool timeout.
 pub fn codex_args(servers: &[McpServer]) -> Result<Vec<String>, String> {
     let mut args = vec!["app-server".to_owned()];
     for server in servers {
@@ -1110,6 +1091,13 @@ pub fn codex_args(servers: &[McpServer]) -> Result<Vec<String>, String> {
                 "mcp_servers.{}.env.{key}={}",
                 server.name,
                 toml_string(value)
+            ));
+        }
+        if let Some(secs) = server.tool_timeout_secs {
+            args.push("-c".to_owned());
+            args.push(format!(
+                "mcp_servers.{}.tool_timeout_sec={secs}",
+                server.name
             ));
         }
     }
@@ -1173,15 +1161,15 @@ impl Backend for CodexBackend {
         BACKEND
     }
 
-    /// Codex could take extra tools from MCP servers given as `-c mcp_servers.*`
-    /// ([`codex_args`]), but plugin tools are not handed to it: Codex runs MCP tool
-    /// calls outside its sandbox and auto-refuses prompts other than command and
-    /// file-change approvals, so an h7 tool call could run without H7's approval
-    /// of kind `plugin`. Plugin tools reach Claude sessions only.
+    /// Codex takes plugin tools from H7's bridge, given as `-c mcp_servers.h7.*`
+    /// ([`codex_args`]). It may call one without asking (its policy and the
+    /// tool's annotations decide), so H7 asks itself before each call runs
+    /// (`gate_tools`; see "Plugin tools" in the module docs).
     fn describe(&self) -> BackendInfo {
         BackendInfo {
             name: BACKEND,
-            tool_injection: false,
+            tool_injection: true,
+            gate_tools: true,
         }
     }
 
@@ -2601,6 +2589,53 @@ mod tests {
         assert_eq!(codec.on_stdout(&line).events, [raw_of(&line)]);
     }
 
+    /// An elicitation request from `server`, as Codex words its question
+    /// before an MCP tool call (`McpServerElicitationRequestParams`; the
+    /// `_meta` keys are those in codex-cli 0.162.1).
+    fn elicitation(server: &str) -> String {
+        request(
+            json!(7),
+            "mcpServer/elicitation/request",
+            json!({"threadId": "t1", "turnId": "u1", "serverName": server, "mode": "form",
+                "message": "Allow the h7 MCP server to run tool \"note_add\"?",
+                "requestedSchema": {"type": "object", "properties": {}},
+                "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_title": "note_add",
+                    "tool_params": {"text": "x"}}}),
+        )
+    }
+
+    /// Codex asking before a plugin tool call is accepted at once and is no
+    /// approval: H7 asks itself when the call reaches the bridge.
+    #[test]
+    fn an_elicitation_from_h7s_server_is_accepted_without_an_approval() {
+        let mut codec = ready();
+        let line = elicitation("h7");
+        let out = codec.on_stdout(&line);
+        assert_eq!(out.events, [raw_of(&line)]);
+        assert_eq!(
+            parsed(&out.lines),
+            [json!({"id": 7, "result": {"action": "accept", "content": null}})]
+        );
+        // Nothing is left pending: an interrupt cancels nothing.
+        codec.user_message("hi");
+        started(&mut codec, "u1");
+        let lines = parsed(&codec.interrupt().unwrap().lines);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["method"], "turn/interrupt");
+    }
+
+    #[test]
+    fn an_elicitation_from_another_server_is_still_refused() {
+        let mut codec = ready();
+        let out = codec.on_stdout(&elicitation("other"));
+        assert!(matches!(&out.events[0], E::Notice { .. }));
+        assert_eq!(
+            parsed(&out.lines),
+            [json!({"id": 7, "error": {"code": -32601,
+                "message": "h7 does not support mcpServer/elicitation/request"}})]
+        );
+    }
+
     #[test]
     fn an_unsupported_request_gets_an_error_reply_and_a_notice() {
         let methods = [
@@ -2635,112 +2670,6 @@ mod tests {
                 ]
             );
         }
-    }
-
-    /// An elicitation request from `server`, as Codex words a question
-    /// before an MCP tool call (shape per `McpServerElicitationRequestParams`;
-    /// the `_meta` keys are not in the schema and were not recorded).
-    fn elicitation(server: &str, meta: Value) -> String {
-        request(
-            json!(7),
-            "mcpServer/elicitation/request",
-            json!({"threadId": "t1", "turnId": "u1", "serverName": server, "mode": "form",
-                "message": "Allow the h7 MCP server to run tool \"note_add\"?",
-                "requestedSchema": {"type": "object", "properties": {}},
-                "_meta": meta}),
-        )
-    }
-
-    #[test]
-    fn an_elicitation_from_h7s_server_is_a_plugin_approval() {
-        let mut codec = ready();
-        let line = elicitation(
-            "h7",
-            json!({"codex_approval_kind": "mcp_tool_call", "tool_title": "note_add",
-                "tool_params": {"text": "x"}}),
-        );
-        let out = codec.on_stdout(&line);
-        assert_eq!(
-            out.events,
-            [E::ApprovalRequested {
-                id: "7".into(),
-                tool: "h7.note_add".into(),
-                kind: ToolKind::Plugin,
-                input: json!({"text": "x"}),
-            }]
-        );
-        assert!(out.lines.is_empty());
-        // Approve: the elicitation's own reply shape, not a `decision`.
-        let out = codec.approval("7", true);
-        assert_eq!(
-            parsed(&out.lines),
-            [json!({"id": 7, "result": {"action": "accept", "content": null}})]
-        );
-    }
-
-    #[test]
-    fn a_denied_elicitation_answers_decline() {
-        let mut codec = ready();
-        codec.on_stdout(&elicitation("h7", json!({"tool_title": "note_add"})));
-        let out = codec.approval("7", false);
-        assert_eq!(
-            parsed(&out.lines),
-            [json!({"id": 7, "result": {"action": "decline", "content": null}})]
-        );
-    }
-
-    #[test]
-    fn an_interrupt_cancels_a_pending_elicitation_in_its_own_shape() {
-        let mut codec = ready();
-        codec.user_message("hi");
-        started(&mut codec, "u1");
-        codec.on_stdout(&elicitation("h7", json!({"tool_title": "note_add"})));
-        let out = codec.interrupt().unwrap();
-        let lines = parsed(&out.lines);
-        assert_eq!(
-            lines[0],
-            json!({"id": 7, "result": {"action": "cancel", "content": null}})
-        );
-        assert_eq!(lines[1]["method"], "turn/interrupt");
-    }
-
-    #[test]
-    fn an_elicitation_without_a_tool_name_falls_back_to_the_message_then_the_server() {
-        let mut codec = ready();
-        let out = codec.on_stdout(&elicitation("h7", json!({})));
-        assert!(
-            matches!(&out.events[0],
-            E::ApprovalRequested { tool, input, .. } if tool == "h7.note_add" && input.is_null()),
-            "{:?}",
-            out.events
-        );
-        let mut codec = ready();
-        let line = request(
-            json!(8),
-            "mcpServer/elicitation/request",
-            json!({"threadId": "t1", "serverName": "h7", "mode": "form", "message": "ok?",
-                "requestedSchema": {}}),
-        );
-        let out = codec.on_stdout(&line);
-        assert!(
-            matches!(&out.events[0],
-            E::ApprovalRequested { tool, .. } if tool == "h7"),
-            "{:?}",
-            out.events
-        );
-    }
-
-    #[test]
-    fn an_elicitation_from_another_server_is_still_refused() {
-        let mut codec = ready();
-        let line = elicitation("other", json!({"tool_title": "x"}));
-        let out = codec.on_stdout(&line);
-        assert!(matches!(&out.events[0], E::Notice { .. }));
-        assert_eq!(
-            parsed(&out.lines),
-            [json!({"id": 7, "error": {"code": -32601,
-                "message": "h7 does not support mcpServer/elicitation/request"}})]
-        );
     }
 
     #[test]
@@ -2846,7 +2775,77 @@ mod backend_tests {
             command: command.into(),
             args: args.iter().map(|a| (*a).to_owned()).collect(),
             env: Vec::new(),
+            tool_timeout_secs: None,
         }
+    }
+
+    #[test]
+    fn codex_args_writes_the_env_table_one_key_per_override_then_the_timeout() {
+        let mut one = server("/bin/h7", &["mcp-bridge"]);
+        one.env = vec![
+            ("H7_HOME".into(), "C:\\h 7\\home".into()),
+            ("H7_SESSION".into(), "s1".into()),
+        ];
+        one.tool_timeout_secs = Some(130);
+        let args = codex_args(&[one]).unwrap();
+        assert_eq!(
+            &args[5..],
+            [
+                "-c",
+                "mcp_servers.h7.env.H7_HOME=\"C:\\\\h 7\\\\home\"",
+                "-c",
+                "mcp_servers.h7.env.H7_SESSION=\"s1\"",
+                "-c",
+                "mcp_servers.h7.tool_timeout_sec=130",
+            ]
+        );
+    }
+
+    #[test]
+    fn codex_args_refuses_an_env_key_that_is_not_a_bare_toml_key() {
+        let mut one = server("/bin/h7", &[]);
+        one.env = vec![("A.B".into(), "x".into())];
+        assert_eq!(
+            codex_args(&[one]).unwrap_err(),
+            "the MCP server h7 has an environment variable name that cannot be a TOML key: A.B"
+        );
+    }
+
+    #[test]
+    fn the_bridge_is_given_to_codex_as_h7s_server_with_its_session() {
+        let launch = crate::backend::McpLaunch {
+            command: "/bin/h7".into(),
+            args: vec!["mcp-bridge".into()],
+            env: vec![("H7_HOME".into(), "/home/h".into())],
+        }
+        .for_session("s1");
+        assert_eq!(bridge_servers(None), []);
+        let tools = PluginTools {
+            launch: None,
+            host: crate::backend::stub_host(),
+        };
+        assert_eq!(bridge_servers(Some(&tools)), []);
+        let tools = PluginTools {
+            launch: Some(launch),
+            host: crate::backend::stub_host(),
+        };
+        let servers = bridge_servers(Some(&tools));
+        assert_eq!(
+            codex_args(&servers).unwrap(),
+            [
+                "app-server",
+                "-c",
+                "mcp_servers.h7.command=\"/bin/h7\"",
+                "-c",
+                "mcp_servers.h7.args=[\"mcp-bridge\"]",
+                "-c",
+                "mcp_servers.h7.env.H7_HOME=\"/home/h\"",
+                "-c",
+                "mcp_servers.h7.env.H7_SESSION=\"s1\"",
+                "-c",
+                "mcp_servers.h7.tool_timeout_sec=130",
+            ]
+        );
     }
 
     #[test]
@@ -2883,69 +2882,6 @@ mod backend_tests {
         assert_eq!(args[4], "mcp_servers.h7.args=[\"a\\u000Ab\\u007F\"]");
     }
 
-    #[test]
-    fn codex_args_writes_the_env_table_one_key_per_override() {
-        let mut one = server("/bin/h7", &["mcp-bridge"]);
-        one.env = vec![("H7_HOME".into(), "C:\\h 7\\home".into())];
-        let args = codex_args(&[one]).unwrap();
-        assert_eq!(
-            &args[5..],
-            ["-c", "mcp_servers.h7.env.H7_HOME=\"C:\\\\h 7\\\\home\""]
-        );
-        assert_eq!(args.len(), 7);
-    }
-
-    #[test]
-    fn codex_args_refuses_an_env_key_that_is_not_a_bare_toml_key() {
-        let mut one = server("/bin/h7", &[]);
-        one.env = vec![("A.B".into(), "x".into())];
-        assert_eq!(
-            codex_args(&[one]).unwrap_err(),
-            "the MCP server h7 has an environment variable name that cannot be a TOML key: A.B"
-        );
-    }
-
-    #[test]
-    fn the_bridge_is_given_to_codex_as_h7s_server() {
-        let launch = crate::backend::McpLaunch {
-            command: "/bin/h7".into(),
-            args: vec!["mcp-bridge".into()],
-            env: vec![("H7_HOME".into(), "/home/h".into())],
-        };
-        assert_eq!(bridge_servers(None), []);
-        let tools = PluginTools {
-            launch: None,
-            host: crate::backend::stub_host(),
-        };
-        assert_eq!(bridge_servers(Some(&tools)), []);
-        let tools = PluginTools {
-            launch: Some(launch),
-            host: crate::backend::stub_host(),
-        };
-        let servers = bridge_servers(Some(&tools));
-        assert_eq!(
-            servers,
-            [McpServer {
-                name: H7_MCP_SERVER.into(),
-                command: "/bin/h7".into(),
-                args: vec!["mcp-bridge".into()],
-                env: vec![("H7_HOME".into(), "/home/h".into())],
-            }]
-        );
-        assert_eq!(
-            codex_args(&servers).unwrap(),
-            [
-                "app-server",
-                "-c",
-                "mcp_servers.h7.command=\"/bin/h7\"",
-                "-c",
-                "mcp_servers.h7.args=[\"mcp-bridge\"]",
-                "-c",
-                "mcp_servers.h7.env.H7_HOME=\"/home/h\"",
-            ]
-        );
-    }
-
     #[cfg(unix)]
     #[test]
     fn codex_args_refuses_a_path_that_is_not_unicode() {
@@ -2956,6 +2892,7 @@ mod backend_tests {
             command,
             args: vec![],
             env: vec![],
+            tool_timeout_secs: None,
         }])
         .unwrap_err();
         assert_eq!(
