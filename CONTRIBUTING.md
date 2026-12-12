@@ -17,7 +17,8 @@ of them only to try H7 by hand.
 ## Build, test, lint
 
 CI (`.github/workflows/ci.yml`) runs exactly these, on `ubuntu-latest`,
-`windows-latest` and `macos-latest`:
+`windows-latest` and `macos-latest`, whenever a change touches Rust (see
+[CI](#ci)):
 
 ```sh
 cargo fmt --all --check
@@ -27,6 +28,38 @@ cargo test --workspace
 
 Run all three before you push. `cargo build` gives a debug binary at
 `target/debug/h7`; use that while developing.
+
+## CI
+
+`.github/workflows/ci.yml` runs on every pull request, on pushes to `master`
+and `staging`, and when started by hand or by the release workflows. Its first
+job, `changes`, lists the files the change touches (a PR: against its base; a
+push: against the commit before it) and only the jobs those files need run:
+
+| Files changed | Jobs that run |
+| --- | --- |
+| `crates/**`, `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `rustfmt.toml`, `rust-toolchain*`, `build.rs`, `.cargo/**`, `.github/workflows/ci.yml` | `fmt and clippy` (Linux), then `test` on Linux, Windows and macOS (with clippy on Windows and macOS) |
+| `.github/**` | `actionlint` |
+| `*.md`, `docs/**` | `docs`: relative links in Markdown must resolve (`.github/scripts/check-md-links.sh`) |
+| `h7-plugins/**` | nothing yet (reserved for the plugin index) |
+| `scripts/**` | `actionlint` (tooling the workflows run; no Rust jobs) |
+| anything else | treated as Rust: the full Rust jobs run |
+
+A file can match several rows (a change to `ci.yml` runs the Rust jobs and
+`actionlint`). A docs-only PR therefore runs `changes`, `docs` and `ci-result`
+and finishes in a minute or two.
+
+Everything runs when:
+
+- the run was started from **Actions → CI → Run workflow** (or by
+  `gh workflow run ci.yml --ref <branch>`, which the release workflows use);
+- the PR has the **`ci:full`** label (adding or removing the label re-runs
+  CI);
+- a push has no usable previous commit (a new branch, a force-push).
+
+The last job, **`ci-result`**, always runs: it fails if any other job failed
+or was cancelled and passes if they passed or were skipped. It is the one
+check branch rules require, so a skipped job never leaves a PR waiting.
 
 ## Repository layout
 
