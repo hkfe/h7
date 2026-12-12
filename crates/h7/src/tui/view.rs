@@ -16,6 +16,7 @@ use super::app::{
     APPROVAL_BAR_LINES, App, ApprovalPrompt, INPUT_PROMPT_WIDTH, Mode, PluginPrompt, STATUS_LINES,
     StatusFacts, input_width, transcript_height, transcript_width,
 };
+use h7_protocol::methods::ROLE_LABEL;
 use h7_protocol::plugin::{CommandInfo, KeyBinding};
 
 use super::keys;
@@ -383,6 +384,9 @@ fn compact(count: u64) -> String {
     count.to_string()
 }
 
+/// The most cells of a role the switcher shows.
+const ROLE_WIDTH: usize = 16;
+
 fn draw_switcher(buf: &mut Buffer, area: Rect, app: &App, selected: usize, theme: &Theme) {
     let sessions = app.sessions();
     let active = app.active_index();
@@ -417,8 +421,13 @@ fn draw_switcher(buf: &mut Buffer, area: Rect, app: &App, selected: usize, theme
     for (y, (index, (info, id))) in (inner.y..inner.bottom()).zip(rows) {
         let marker = if index == selected { "▸" } else { " " };
         let star = if active == Some(index) { "*" } else { " " };
+        let role = info
+            .labels
+            .get(ROLE_LABEL)
+            .map(|role| format!("{}  ", truncate(&one_line(role), ROLE_WIDTH)))
+            .unwrap_or_default();
         let head = format!(
-            "{marker}{star} {}  {}  ",
+            "{marker}{star} {}  {}  {role}",
             pad(id, id_width),
             pad(state_name(info.state), 8)
         );
@@ -701,7 +710,7 @@ mod tests {
 
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState, ToolKind};
-    use h7_protocol::methods::SessionInfo;
+    use h7_protocol::methods::{ROLE_LABEL, SessionInfo};
     use h7_protocol::plugin::StatusSegment;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -1342,6 +1351,38 @@ mod tests {
     }
 
     // ----- overlays -----
+
+    #[test]
+    fn the_switcher_shows_a_session_role() {
+        let mut app = app();
+        let mut reviewer = info("s1", CWD, 2, SessionState::Idle);
+        reviewer.labels.insert(ROLE_LABEL.into(), "reviewer".into());
+        let mut long = info("s2", "/somewhere/else", 3, SessionState::Running);
+        long.labels
+            .insert(ROLE_LABEL.into(), "a-role-name-longer-than-sixteen".into());
+        app.update(Action::Sessions(vec![
+            info("s0", "/elsewhere", 1, SessionState::Running),
+            reviewer,
+            long,
+        ]));
+        app.update(Action::Resize(100, 24));
+        app.update(ctrl('s'));
+        let screen = render(&app, 100, 24);
+        let first = screen.row_with("s0");
+        let row = |n: usize| screen.rows[first + n].clone();
+        assert!(row(0).contains("s0  running   /elsewhere"), "{}", row(0));
+        assert!(
+            row(1).contains("s1  idle      reviewer  /work/project"),
+            "{}",
+            row(1)
+        );
+        // Cut to 16 cells, so a long role cannot push the cwd out.
+        assert!(
+            row(2).contains("a-role-name-lon…  /somewhere/else"),
+            "{}",
+            row(2)
+        );
+    }
 
     #[test]
     fn the_switcher_lists_sessions_with_state_and_cwd() {
