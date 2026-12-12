@@ -1,0 +1,85 @@
+# Backends
+
+A backend is a translator between one agent CLI and H7's shared language of
+events and commands. Nothing else in H7 knows which agent is running, which
+is why the window, the plain commands and plugins work the same with both.
+
+| | Claude Code (`claude`) | Codex (`codex`) |
+|---|---|---|
+| Needs | `claude` on `PATH`, signed in | `codex` 0.162.0 or newer, `codex login` |
+| Default | yes | `--backend codex` |
+| Approvals | every Claude Code permission prompt | command and file-change approvals |
+| Plugin tools | `mcp__h7__<name>` | `h7.<name>` |
+| Tool kinds | per tool (`Read` is `read`, `Bash` is `shell`, ...) | every command is `shell` |
+| Cost in status line | tokens and cost | tokens only (Codex reports no cost) |
+| Interrupt | yes | yes; pending approvals are cancelled first |
+
+## Claude Code
+
+`--backend claude`, the default. H7 runs the `claude` CLI found on the
+server's `PATH`.
+
+- **Approvals.** Every permission prompt Claude Code would show in a terminal
+  becomes an H7 approval, for example
+  `[approval <id>] Write {"content":"hi","file_path":".../probe.txt"}`. By
+  default Claude Code asks before editing files or running commands; reads
+  in the working directory need no answer. A denial reaches Claude as
+  "denied by user".
+- **Permission modes.** `--permission-mode` is passed to Claude Code:
+  `default`, `acceptEdits`, `plan`, `bypassPermissions`, `dontAsk`.
+  `bypassPermissions` and `dontAsk` never ask, so no approval appears. See
+  [Permissions and modes](permissions.md).
+- **Tool kinds.** `Read`, `Glob`, `LS` are `read`; `Edit`, `Write`,
+  `MultiEdit`, `NotebookEdit` are `edit`; `Bash` is `shell`; `Grep` is
+  `search`; `WebFetch`, `WebSearch` are `web`; plugin tools are `plugin`;
+  anything else is `other`.
+- **Plugin tools** reach Claude Code through the MCP configuration H7 passes
+  it (`--mcp-config`). Claude Code's own permission prompt for the tool is
+  the approval.
+
+## Codex
+
+`--backend codex`. H7 drives `codex app-server`.
+
+- **Needs** the Codex CLI 0.162.0 or newer, signed in with `codex login`. An
+  older version is refused with a message naming it. When two versions are
+  installed, the first `codex` on `PATH` is used; put the newer one first, or
+  set `H7_CODEX_BIN`.
+- **Permission modes:**
+
+  | `--permission-mode` | Codex approval policy | Codex sandbox |
+  |---|---|---|
+  | none, `default`, `acceptEdits` | `on-request` | `workspace-write` |
+  | `read-only`, `plan` | `untrusted` | `read-only` |
+  | `full-access`, `bypassPermissions` | `never` | `danger-full-access` |
+
+  Any other value is refused.
+- **Approvals.** Codex's command and file-change approvals appear as H7
+  approvals. Denying lets the turn go on: Codex is told the command was
+  declined. Any other Codex prompt (from another MCP server, say) is refused
+  automatically and H7 shows a notice.
+- **Tool kinds.** Every command Codex runs is kind `shell`, even one Codex
+  itself parses as a read or a search (its own classification stays in the
+  tool input as `commandActions`). File changes are `edit`, web searches
+  `web`, calls to Codex's own MCP servers `other`. A plugin that approves
+  `read` kinds therefore does not approve a Codex command.
+- **Plugin tools** are given to Codex as the MCP server `h7`. Codex runs MCP
+  tool calls outside its sandbox, so H7 asks for approval of every plugin
+  tool call itself, in every permission mode, `full-access` included. You are
+  asked once. Codex gives up on a tool call after 130 s for this server.
+- **Your Codex configuration applies**, including the MCP servers it lists.
+  Tool calls of those servers are not confined by the Codex sandbox.
+- **Sessions are ephemeral** Codex threads: nothing is left in the Codex
+  home, and they cannot be resumed with `codex resume`.
+- Codex warnings (configuration warnings, MCP servers that fail to start,
+  retried errors) show as notices.
+- Closing a Codex session can take up to 10 s: H7 closes Codex's input and
+  waits for it to exit before ending its process tree.
+- On Windows, a failed command with `setup refresh had errors` is a problem
+  of the Codex sandbox on that machine, fixed in Codex rather than in H7.
+
+## Model switching
+
+> **Coming in v0.** Each backend will declare the models and modes it
+> supports. `/model` and `/mode` in the window switch them for a session, and
+> plugins can do the same with `ctx.set_model` and `ctx.set_mode`.

@@ -1,0 +1,24 @@
+[book]
+title = "H7 documentation"
+description = "H7: one server, many windows, for the coding agents you already use."
+language = "en"
+src = "src"
+
+[build]
+# Built next to the landing page, so one static site serves / and /docs/.
+build-dir = "../../site/docs"
+create-missing = false
+
+[output.html]
+site-url = "/docs/"
+default-theme = "light"
+preferred-dark-theme = "navy"
+additional-css = ["theme/h7.css"]
+# The accent follows the time of day, as on the landing page and in the H7 window.
+additional-js = ["theme/hour.js"]
+no-section-label = true
+smart-punctuation = true
+
+[output.html.search]
+enable = true
+limit-results = 20

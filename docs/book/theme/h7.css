@@ -1,0 +1,111 @@
+/* H7 theme for mdBook: the landing page's palette on mdBook's light and
+   navy themes (navy is the dark default). The accent follows the time of
+   day (theme/hour.js sets data-phase on <html>). */
+
+:root {
+  --mono-font: "Cascadia Mono", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  --code-font-size: 0.875em;
+  --content-max-width: 780px;
+  --h7-accent-light: #005fa8;
+  --h7-accent-dark: #3fd6ff;
+}
+:root[data-phase="night"] { --h7-accent-light: #5040d0; --h7-accent-dark: #9b8cff; }
+:root[data-phase="dawn"]  { --h7-accent-light: #9a4216; --h7-accent-dark: #ffb07a; }
+:root[data-phase="dusk"]  { --h7-accent-light: #a63a18; --h7-accent-dark: #ff8f6b; }
+
+html { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+code, pre, kbd { font-family: var(--mono-font); }
+
+.light, html:not(.js) {
+  --bg: #ffffff;
+  --fg: #1d2030;
+  --sidebar-bg: #f6f7fa;
+  --sidebar-fg: #3a3f50;
+  --sidebar-non-existant: #6a6f80;
+  --sidebar-active: var(--h7-accent-light);
+  --sidebar-spacer: #dfe3ec;
+  --sidebar-header-border-color: #dfe3ec;
+  --icons: #5a5f70;
+  --icons-hover: #1d2030;
+  --links: var(--h7-accent-light);
+  --inline-code-color: #7b3fb8;
+  --theme-popup-bg: #ffffff;
+  --theme-popup-border: #dfe3ec;
+  --theme-hover: #eef1f7;
+  --quote-bg: #f6f7fa;
+  --quote-border: var(--h7-accent-light);
+  --table-border-color: #dfe3ec;
+  --table-header-bg: #f6f7fa;
+  --table-alternate-bg: #fbfbfd;
+  --searchbar-border-color: #c9cedb;
+  --searchbar-bg: #ffffff;
+  --searchbar-fg: #1d2030;
+  --searchresults-header-fg: #4f5466;
+  --searchresults-border-color: #dfe3ec;
+  --searchresults-li-bg: #f6f7fa;
+  --search-mark-bg: #ffe9a8;
+}
+
+.navy {
+  --bg: #0f1117;
+  --fg: #e4e6ee;
+  --sidebar-bg: #13161f;
+  --sidebar-fg: #c3c7d4;
+  --sidebar-non-existant: #868a9c;
+  --sidebar-active: var(--h7-accent-dark);
+  --sidebar-spacer: #2a3042;
+  --sidebar-header-border-color: #2a3042;
+  --scrollbar: #3d4459;
+  --icons: #a3a7b8;
+  --icons-hover: #e4e6ee;
+  --links: var(--h7-accent-dark);
+  --inline-code-color: #d9b8ff;
+  --theme-popup-bg: #171a24;
+  --theme-popup-border: #2a3042;
+  --theme-hover: #1c2030;
+  --quote-bg: #171a24;
+  --quote-border: var(--h7-accent-dark);
+  --table-border-color: #2a3042;
+  --table-header-bg: #171a24;
+  --table-alternate-bg: #12151d;
+  --searchbar-border-color: #3d4459;
+  --searchbar-bg: #171a24;
+  --searchbar-fg: #e4e6ee;
+  --searchresults-header-fg: #a3a7b8;
+  --searchresults-border-color: #2a3042;
+  --searchresults-li-bg: #171a24;
+  --search-mark-bg: #6b5a1e;
+}
+
+/* code blocks: a quiet surface, no syntax-colour carnival */
+.light pre, .light pre > code.hljs, html:not(.js) pre { background: #f6f7fa; }
+.navy pre, .navy pre > code.hljs { background: #171a24; }
+pre { border: 1px solid var(--table-border-color); border-radius: 6px; }
+pre > code { line-height: 1.5; }
+:not(pre) > code { padding: 0.1em 0.3em; border-radius: 3px; background: transparent; color: var(--inline-code-color); }
+
+/* headings and body rhythm */
+.content main { line-height: 1.65; }
+.content h1 { font-size: 2.1rem; letter-spacing: -0.01em; margin-top: 1.5rem; }
+.content h2 { border-bottom: 1px solid var(--table-border-color); padding-bottom: 0.3rem; margin-top: 2.5rem; }
+.content h1, .content h2, .content h3 { line-height: 1.25; }
+.content a:link, .content a:visited { color: var(--links); text-underline-offset: 0.18em; }
+
+/* blockquotes carry "Coming in v0" notes and example warnings */
+blockquote {
+  border-block: none;
+  border-inline-start: 3px solid var(--quote-border);
+  background: var(--quote-bg);
+  border-radius: 0 6px 6px 0;
+  padding: 0.25rem 1.1rem;
+  margin: 1.5rem 0;
+}
+
+table { border-collapse: collapse; }
+table thead th { font-weight: 600; }
+table td, table th { padding: 0.45rem 0.8rem; }
+
+/* the H7 mark in the menu title */
+.menu-title { font-family: var(--mono-font); font-weight: 700; letter-spacing: 0.01em; }
+.chapter li.chapter-item { line-height: 1.6; }
+.sidebar .sidebar-scrollbox { padding-top: 1rem; }
