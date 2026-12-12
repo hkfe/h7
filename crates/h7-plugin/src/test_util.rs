@@ -254,6 +254,10 @@ pub struct RecordingActions {
     pub store: Option<Arc<h7_server::memory::MemoryStore>>,
     /// What `setting` returns, by key.
     pub settings: std::sync::Mutex<std::collections::HashMap<String, serde_json::Value>>,
+    /// What `ui()` returns.
+    pub ui: Option<h7_server::ui::UiHub>,
+    /// Every `emit`, as (session, plugin, name, data); answered with seq 7.
+    pub emitted: std::sync::Mutex<Vec<(String, String, String, serde_json::Value)>>,
 }
 
 impl RecordingActions {
@@ -512,6 +516,25 @@ impl h7_server::plugins::SessionActions for RecordingActions {
     async fn set_mode(&self, id: &str, mode: String) -> Result<(), h7_server::plugins::CoreError> {
         self.note(format!("set_mode {id} {mode}"));
         Ok(())
+    }
+
+    fn ui(&self) -> Option<h7_server::ui::UiHub> {
+        self.ui.clone()
+    }
+
+    async fn emit(
+        &self,
+        session_id: &str,
+        plugin: &str,
+        name: &str,
+        data: serde_json::Value,
+    ) -> Result<u64, h7_server::session::SessionError> {
+        Self::fail(session_id)?;
+        self.emitted
+            .lock()
+            .unwrap()
+            .push((session_id.into(), plugin.into(), name.into(), data));
+        Ok(7)
     }
 }
 

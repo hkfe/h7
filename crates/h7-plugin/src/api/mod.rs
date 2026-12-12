@@ -36,6 +36,7 @@ pub mod sessions;
 pub mod settings;
 pub mod system;
 pub mod task;
+pub(crate) mod ui;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -99,6 +100,7 @@ pub fn install(lua: &Lua, cx: Rc<ApiContext>) -> mlua::Result<Prelude> {
     let raw = lua.create_table()?;
     basics::install(lua, &raw, &cx)?;
     register::install(lua, &raw, &cx)?;
+    ui::install(lua, &raw, &cx)?;
     sessions::install(lua, &raw, &cx)?;
     memory::install(lua, &raw, &cx)?;
     settings::install(lua, &raw, &cx)?;

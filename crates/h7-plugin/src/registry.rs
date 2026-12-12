@@ -2,7 +2,9 @@
 
 use h7_protocol::event::{EVENT_TYPES, NOT_HOOKABLE};
 use h7_protocol::plugin::{ArgSpec, KeyBinding, SettingInfo, ToolInfo};
+use h7_protocol::ui::{UiEvent, UiEventKind};
 use mlua::Function;
+use std::collections::HashMap;
 
 /// One `h7.on` registration. Bit `i` of `mask` is `EVENT_TYPES[i]`.
 pub struct Hook {
@@ -45,6 +47,45 @@ pub struct Registry {
     pub settings: Vec<SettingInfo>,
     /// `h7.key` bindings; `plugin` is filled in by the manager.
     pub keys: Vec<KeyBinding>,
+    /// Panel handlers, by local panel id (sidebar, bottom).
+    pub ui: HashMap<String, UiHandlers>,
+    /// Overlay handlers, by local overlay id.
+    pub overlays: HashMap<String, UiHandlers>,
+    /// `h7.ui.formatter` functions, by custom event name.
+    pub formatters: HashMap<String, Function>,
+}
+
+/// The widget-event handlers of one panel or overlay.
+#[derive(Clone, Default)]
+pub struct UiHandlers {
+    pub on_select: Option<Function>,
+    pub on_submit: Option<Function>,
+    pub on_cancel: Option<Function>,
+}
+
+impl UiHandlers {
+    /// The events handled, in the order Select, Submit, Cancel.
+    pub fn events(&self) -> Vec<UiEventKind> {
+        let mut events = Vec::new();
+        if self.on_select.is_some() {
+            events.push(UiEventKind::Select);
+        }
+        if self.on_submit.is_some() {
+            events.push(UiEventKind::Submit);
+        }
+        if self.on_cancel.is_some() {
+            events.push(UiEventKind::Cancel);
+        }
+        events
+    }
+
+    pub fn for_event(&self, event: &UiEvent) -> Option<Function> {
+        match event {
+            UiEvent::Select { .. } => self.on_select.clone(),
+            UiEvent::Submit { .. } => self.on_submit.clone(),
+            UiEvent::Cancel => self.on_cancel.clone(),
+        }
+    }
 }
 
 /// The bit of an event type; 0 for the `NOT_HOOKABLE` types (they never pass through
