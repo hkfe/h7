@@ -1839,7 +1839,7 @@ mod tests {
         app.update(key(KeyCode::Enter));
         let screen = draw_plain(&app, 100, 30);
         assert!(
-            screen.has("no session - start one first (Ctrl+N)"),
+            screen.has("no session - start one first (ctrl+n)"),
             "{}",
             screen.text()
         );
@@ -1853,6 +1853,27 @@ mod tests {
         for row in &screen.rows {
             assert!(row.bytes().all(|b| (0x20..=0x7e).contains(&b)), "{row:?}");
         }
+    }
+
+    #[test]
+    fn ascii_mode_shows_agent_content_as_given() {
+        let ascii = crate::tui::glyphs::Caps {
+            ascii: true,
+            ..Default::default()
+        };
+        let mut app = attached();
+        app.set_caps(ascii);
+        app.update(Action::Resize(100, 30));
+        approval(
+            &mut app,
+            "a1",
+            "Bash",
+            ToolKind::Shell,
+            json!({"command": "echo a\u{2192}b"}),
+        );
+        let screen = draw_plain(&app, 100, 30);
+        assert!(screen.has("echo a\u{2192}b"), "{}", screen.text());
+        assert!(!screen.has("a->b"), "{}", screen.text());
     }
 
     #[test]
@@ -1949,7 +1970,7 @@ mod tests {
                 screens[16].text()
             );
             assert!(
-                screens[17].has(&format!("session has exited {dash} Ctrl+N")),
+                screens[17].has(&format!("session has exited {dash} ctrl+n")),
                 "{}",
                 screens[17].text()
             );

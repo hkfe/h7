@@ -161,10 +161,14 @@ fn bold(text: impl Into<String>) -> Seg {
 }
 
 /// The subject as the question shows it: paths and URLs in the code tone.
-fn coded(segs: &[Seg], g: &Glyphs) -> Vec<Seg> {
+fn coded(segs: &[Seg], kind: ToolKind, g: &Glyphs) -> Vec<Seg> {
     segs.iter()
         .map(|s| Seg {
-            text: g.text(&s.text),
+            text: if kind == ToolKind::Edit {
+                tools::spell_move(&s.text, g)
+            } else {
+                s.text.clone()
+            },
             tone: if s.tone == Tone::Text {
                 Tone::Code
             } else {
@@ -180,7 +184,7 @@ fn coded(segs: &[Seg], g: &Glyphs) -> Vec<Seg> {
 /// `this command?` and the subject on its own row.
 pub fn question(agent: &str, prompt: &ApprovalPrompt, width: usize, g: &Glyphs) -> Vec<Vec<Seg>> {
     let verb = verb(prompt.kind);
-    let subject = coded(&prompt.subject, g);
+    let subject = coded(&prompt.subject, prompt.kind, g);
     let mut one = vec![bold(format!("Allow {agent} to {verb} "))];
     one.extend(subject.iter().cloned());
     one.push(bold("?"));

@@ -8,6 +8,7 @@ use h7_protocol::event::ToolKind;
 use serde_json::Value;
 use unicode_width::UnicodeWidthChar;
 
+use super::glyphs::Glyphs;
 use super::rows::Seg;
 use super::theme::Tone;
 use super::transcript::{display_width, sanitize, summarize};
@@ -61,6 +62,16 @@ fn str_of<'a>(input: &'a Value, keys: &[&str]) -> Option<&'a str> {
 /// parser writes it (the Unicode arrow with a space each side). Drawn
 /// through `Glyphs::text`, which spells the arrow for the terminal.
 pub const MOVE: &str = " \u{2192} ";
+
+/// `text` with the move arrow spelled in the set `g`; nothing else in it is
+/// touched (it may be agent content).
+pub fn spell_move(text: &str, g: &Glyphs) -> String {
+    if g.is_ascii() {
+        text.replace(MOVE, &format!(" {} ", g.arrow))
+    } else {
+        text.to_owned()
+    }
+}
 
 /// `path` (one path, or `old → new` for a move) with each path relative to
 /// `cwd`.

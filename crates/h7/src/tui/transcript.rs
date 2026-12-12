@@ -1027,8 +1027,12 @@ fn wrap_item(
                 ApprovalOutcome::Unanswered => (g.info, Tone::Dim, "No answer to"),
                 ApprovalOutcome::Pending => return,
             };
-            let subject: String =
-                g.text(&subject.iter().map(|s| s.text.as_str()).collect::<String>());
+            let subject: String = subject.iter().map(|s| s.text.as_str()).collect();
+            let subject = if *kind == ToolKind::Edit {
+                tools::spell_move(&subject, g)
+            } else {
+                subject
+            };
             let rest = format!(" {} {subject}", card::verb_ing(*kind));
             let segs = vec![
                 Seg::new(who, tone).bold(),
@@ -1356,7 +1360,9 @@ fn tool_rows(
                 ];
                 for (i, seg) in subject.iter().enumerate() {
                     let mut seg = seg.clone();
-                    seg.text = g.text(&seg.text);
+                    if *kind == ToolKind::Edit {
+                        seg.text = tools::spell_move(&seg.text, g);
+                    }
                     if i == 0 {
                         seg.text.insert(0, ' ');
                     }
@@ -1383,7 +1389,9 @@ fn tool_rows(
     }
     for (i, seg) in subject.iter().enumerate() {
         let mut seg = seg.clone();
-        seg.text = g.text(&seg.text);
+        if *kind == ToolKind::Edit {
+            seg.text = tools::spell_move(&seg.text, g);
+        }
         if i == 0 {
             seg.text.insert(0, ' ');
         }
@@ -1441,7 +1449,7 @@ fn tool_rows(
             for (i, file) in files.iter().enumerate() {
                 let mut segs = vec![
                     elbow(true),
-                    Seg::new(g.text(&sanitize(&file.path)), Tone::Text),
+                    Seg::new(tools::spell_move(&sanitize(&file.path), g), Tone::Text),
                 ];
                 segs.extend(counts(file.added, file.removed, "  ", g));
                 if i > 0 && !opened {

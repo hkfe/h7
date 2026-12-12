@@ -418,14 +418,14 @@ pub fn draw_footer(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme, g: &G
 }
 
 /// The words of a phase, and the tone its spinner has.
-fn phase_text(phase: &Phase, g: &Glyphs) -> (String, Tone) {
+fn phase_text(phase: &Phase) -> (String, Tone) {
     match phase {
         Phase::Idle => (String::new(), Tone::Dim),
         Phase::Starting => ("starting".to_owned(), Tone::Accent),
         Phase::Thinking => ("thinking".to_owned(), Tone::Accent),
         Phase::Writing => ("writing".to_owned(), Tone::Accent),
         Phase::Tool { verb, subject } if subject.is_empty() => (verb.clone(), Tone::Accent),
-        Phase::Tool { verb, subject } => (format!("{verb} {}", g.text(subject)), Tone::Accent),
+        Phase::Tool { verb, subject } => (format!("{verb} {subject}"), Tone::Accent),
         Phase::Waiting => ("waiting for you".to_owned(), Tone::Warn),
         Phase::Stopping => ("stopping".to_owned(), Tone::Accent),
     }
@@ -457,7 +457,7 @@ fn draw_working(
         caps,
     } = *rule;
     let y = area.y;
-    let (text, tone) = phase_text(phase, g);
+    let (text, tone) = phase_text(phase);
     let waiting = *phase == Phase::Waiting;
     let glyph = if waiting {
         g.pending

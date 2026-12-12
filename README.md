@@ -406,7 +406,8 @@ end)
 
 **`h7.command(name, fn)`** adds `/name`. Typing `/name args` in the UI calls
 `fn(args, ctx)`. `ctx.session` is the session's id, `ctx.send(text)` sends a
-user message to it and `ctx.notice(text)` puts a notice in it. A plugin cannot
+user message to it and `ctx.notice(text)` puts a notice in it, shown as
+`[plugin] text`. A plugin cannot
 register `/help`, which is built into H7 (nor any other built-in command;
 later built-ins join that list), and a name an earlier plugin holds is not
 available to a later one. Pass `{ name = ..., description = ... }` instead of

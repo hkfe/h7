@@ -58,10 +58,10 @@ const MAX_HISTORY: usize = 1_000;
 const STARTING: &str = "starting a session";
 
 /// The status shown when a command is entered with no session.
-const NO_SESSION_FOR_COMMAND: &str = "no session — start one first (Ctrl+N)";
+const NO_SESSION_FOR_COMMAND: &str = "no session — start one first (ctrl+n)";
 
 /// The status shown when Enter is pressed in a session that has exited.
-pub const EXITED_MESSAGE: &str = "session has exited — Ctrl+N starts a new one";
+pub const EXITED_MESSAGE: &str = "session has exited — ctrl+n starts a new one";
 
 /// The most lines the input box grows to.
 pub const MAX_INPUT_LINES: u16 = 8;
@@ -2681,7 +2681,14 @@ impl App {
         {
             return Phase::Tool {
                 verb: super::tools::verb(*kind, name, true),
-                subject: subject.iter().map(|seg| seg.text.as_str()).collect(),
+                subject: {
+                    let text: String = subject.iter().map(|seg| seg.text.as_str()).collect();
+                    if *kind == ToolKind::Edit {
+                        super::tools::spell_move(&text, self.glyphs())
+                    } else {
+                        text
+                    }
+                },
             };
         }
         if session.transcript.writing() {
@@ -5999,7 +6006,7 @@ mod model_tests {
         assert_eq!(app.input_text(), "hello");
         assert_eq!(
             app.status_message(),
-            Some("session has exited — Ctrl+N starts a new one")
+            Some("session has exited — ctrl+n starts a new one")
         );
         assert_eq!(app.update(ctrl('n')), [Effect::Create { text: None }]);
     }
@@ -6474,7 +6481,7 @@ mod model_tests {
         assert_eq!(app.update(key(KeyCode::Enter)), []);
         assert_eq!(
             app.status_message(),
-            Some("no session — start one first (Ctrl+N)")
+            Some("no session — start one first (ctrl+n)")
         );
         assert_eq!(app.input_text(), "/notes");
     }
