@@ -1404,6 +1404,34 @@ async fn subscribers_attaching_mid_turn_see_every_event_once_in_order() {
     stop(server).await;
 }
 
+/// The client decides what is a command; the server never reinterprets text.
+#[tokio::test]
+async fn text_starting_with_a_slash_reaches_the_backend_verbatim() {
+    let _home = TempHome::new();
+    let server = start_fake();
+    let mut c = Conn::open().await;
+    c.hello().await;
+    let id = c.create(None).await;
+    c.subscribe(&id, 0).await;
+    for text in ["/usr/bin is missing", "//notes", "/model"] {
+        c.send_text(&id, text).await;
+    }
+    let (events, _) = c.collect_until(turns_done(3)).await;
+    let ends: Vec<_> = events
+        .iter()
+        .filter_map(|(_, e)| match e {
+            AgentEvent::TurnCompleted { result, .. } => result.clone(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        ["echo: /usr/bin is missing", "echo: //notes", "echo: /model"]
+    );
+    c.shutdown().await;
+    stop(server).await;
+}
+
 #[tokio::test]
 async fn builtin_commands_work_without_plugins() {
     let _home = TempHome::new();

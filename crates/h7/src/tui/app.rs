@@ -14,7 +14,7 @@ use h7_protocol::event::{AgentEvent, SessionState, ToolKind};
 use h7_protocol::methods::{SessionInfo, capability};
 use h7_protocol::plugin::{
     ArgKind, BUILTIN_COMMANDS, BUILTIN_PLUGIN, CLIENT_COMMANDS, CommandInfo, KeyBinding,
-    PermissionSet, PluginInfo, StatusSegment, is_command_name,
+    PermissionSet, PluginInfo, StatusSegment,
 };
 use h7_protocol::ui::{UiEventParams, UiPatchParams, UiSnapshot};
 use ratatui::layout::Rect;
@@ -1318,9 +1318,12 @@ impl App {
         if full.trim().is_empty() {
             return Vec::new();
         }
-        if self.has_capability(capability::COMMANDS)
-            && let Some((name, args)) = parse_command(&full)
-        {
+        let command = if self.has_capability(capability::COMMANDS) {
+            command_of(&full, &self.known_commands())
+        } else {
+            None
+        };
+        if let Some((name, args)) = command {
             return self.command_input(name, args);
         }
         if self
@@ -1331,10 +1334,6 @@ impl App {
             let until = self.now + FAILURE_SHOWN_FOR;
             self.set_status(EXITED_MESSAGE, Some(until));
             return Vec::new();
-        }
-        if self.has_capability(capability::COMMANDS) && full.starts_with("//") {
-            let text = self.input.take();
-            return self.send_text(text[1..].to_owned());
         }
         let text = self.input.take();
         self.send_text(text)
@@ -1393,29 +1392,6 @@ impl App {
                     Vec::new()
                 })
             }
-            Command::Submit => {
-                if !matches!(popup.completion, Completion::Commands { .. })
-                    || self.exact_command()
-                    || self.input.cursor != text.len()
-                {
-                    return None;
-                }
-                // The highlighted row is explicit intent: run it, unless it
-                // needs an argument first.
-                let (entry, _) = popup.picked()?;
-                let name = entry.label.trim_start_matches('/').to_owned();
-                let needs_arg = self
-                    .commands
-                    .iter()
-                    .find(|c| c.name == name)
-                    .is_some_and(|c| c.args.iter().any(|a| !a.optional));
-                if needs_arg {
-                    self.popup_pick(popup, &entry.label);
-                    return Some(Vec::new());
-                }
-                self.input.set_text(format!("/{name}"));
-                Some(self.submit())
-            }
             _ => None,
         }
     }
@@ -1445,45 +1421,15 @@ impl App {
     /// The completion popup for the input, if one is open: the commands
     /// matching `/pre`, or the values of the argument being typed.
     pub fn popup(&self) -> Option<PopupModel> {
-        if self.mode != Mode::Normal
-            || self.search.is_some()
-            || self.disconnected
-            || !self.has_capability(capability::COMMANDS)
-            || self.ui.focus().is_some()
-            || self.ui.top_overlay(self.active.as_deref()).is_some()
-        {
+        if !self.popup_allowed() {
             return None;
         }
         let text = self.input.text();
-        if self.popup_dismissed.as_deref() == Some(text) {
-            return None;
-        }
         let completion = popup::completion_at(text, self.input.cursor)?;
         let facts = self.status_facts();
         let (title, entries, query) = match &completion {
             Completion::Commands { query } => {
-                let tag = |plugin: &str| {
-                    if plugin == BUILTIN_PLUGIN {
-                        BUILTIN_TAG.to_owned()
-                    } else {
-                        plugin.to_owned()
-                    }
-                };
-                let mut entries = vec![Entry {
-                    label: "/help".into(),
-                    detail: "show the keys and the commands".into(),
-                    tag: BUILTIN_TAG.into(),
-                    current: false,
-                    disabled: None,
-                }];
-                entries.extend(self.commands.iter().map(|c| Entry {
-                    label: format!("/{}", c.name),
-                    detail: c.description.clone(),
-                    tag: tag(&c.plugin),
-                    current: false,
-                    disabled: None,
-                }));
-                ("Commands".to_owned(), entries, query.clone())
+                ("Commands".to_owned(), self.command_entries(), query.clone())
             }
             Completion::Arg {
                 command,
@@ -1590,6 +1536,43 @@ impl App {
             completion,
             start,
         })
+    }
+
+    /// Whether a popup may open now (it still needs something to complete).
+    fn popup_allowed(&self) -> bool {
+        self.mode == Mode::Normal
+            && self.search.is_none()
+            && !self.disconnected
+            && self.has_capability(capability::COMMANDS)
+            && self.ui.focus().is_none()
+            && self.ui.top_overlay(self.active.as_deref()).is_none()
+            && self.popup_dismissed.as_deref() != Some(self.input.text())
+    }
+
+    /// The popup's rows for command names: `/help`, then the listed commands.
+    fn command_entries(&self) -> Vec<Entry> {
+        let tag = |plugin: &str| {
+            if plugin == BUILTIN_PLUGIN {
+                BUILTIN_TAG.to_owned()
+            } else {
+                plugin.to_owned()
+            }
+        };
+        let mut entries = vec![Entry {
+            label: "/help".into(),
+            detail: "show the keys and the commands".into(),
+            tag: BUILTIN_TAG.into(),
+            current: false,
+            disabled: None,
+        }];
+        entries.extend(self.commands.iter().map(|c| Entry {
+            label: format!("/{}", c.name),
+            detail: c.description.clone(),
+            tag: tag(&c.plugin),
+            current: false,
+            disabled: None,
+        }));
+        entries
     }
 
     /// Whether the view has room for the popup card above the rule.
@@ -2685,12 +2668,31 @@ impl App {
 
     /// Whether the input's first word is exactly a command H7 runs.
     pub fn exact_command(&self) -> bool {
-        let Some((name, _)) = parse_command(self.input.text()) else {
+        self.has_capability(capability::COMMANDS)
+            && command_of(self.input.text(), &self.known_commands()).is_some()
+    }
+
+    /// The names H7 runs as commands: its own, then the listed ones.
+    fn known_commands(&self) -> Vec<&str> {
+        CLIENT_COMMANDS
+            .iter()
+            .copied()
+            .chain(self.commands.iter().map(|c| c.name.as_str()))
+            .collect()
+    }
+
+    /// Whether the input is `/word` (the cursor at its end) and no command
+    /// matches it: the popup shows `NO_MATCH` and Enter sends the text.
+    pub fn no_command_match(&self) -> bool {
+        if !self.popup_allowed() || self.input.cursor != self.input.text().len() {
+            return false;
+        }
+        let Some(Completion::Commands { query }) =
+            popup::completion_at(self.input.text(), self.input.cursor)
+        else {
             return false;
         };
-        CLIENT_COMMANDS.contains(&name.as_str())
-            || BUILTIN_COMMANDS.contains(&name.as_str())
-            || self.commands.iter().any(|c| c.name == name)
+        !query.is_empty() && popup::rank(&self.command_entries(), &query).is_empty()
     }
 
     /// Footer hints for the current state, most important first (spec §6),
@@ -2710,7 +2712,11 @@ impl App {
                 } else if self.popup().is_some_and(|p| !p.is_hint()) && self.popup_fits() {
                     vec![
                         hint("tab", "complete"),
-                        hint("enter", "run"),
+                        if self.exact_command() {
+                            hint("enter", "run")
+                        } else {
+                            hint("enter", "send")
+                        },
                         hint("esc", "close"),
                     ]
                 } else if self.scroll_offset() > 0 {
@@ -2837,15 +2843,21 @@ struct Input {
     held: String,
 }
 
-/// `/name args` when `input` is a slash command: Some((name, args)), the
-/// args trimmed. `//text` is not one (it sends `/text`), nor is `/path/x`.
-pub fn parse_command(input: &str) -> Option<(String, String)> {
+/// Shown instead of the popup when `/word` matches no command.
+pub const NO_MATCH: &str = "no matching command · enter sends this as a message";
+
+/// `(name, args)` when the first word of `input` is exactly `/` + a registered command
+/// (`known`: client built-ins, then the listed commands); otherwise None and the line is text.
+/// The args are trimmed.
+pub fn command_of(input: &str, known: &[&str]) -> Option<(String, String)> {
     let rest = input.strip_prefix('/')?;
     let (name, args) = match rest.split_once(char::is_whitespace) {
         Some((name, args)) => (name, args.trim()),
         None => (rest, ""),
     };
-    is_command_name(name).then(|| (name.to_owned(), args.to_owned()))
+    known
+        .contains(&name)
+        .then(|| (name.to_owned(), args.to_owned()))
 }
 
 impl Input {
@@ -5620,21 +5632,79 @@ mod model_tests {
     }
 
     #[test]
-    fn parse_command_rules() {
-        assert_eq!(parse_command("/notes"), Some(("notes".into(), "".into())));
+    fn only_registered_commands_are_commands() {
+        let known = ["help", "model", "permissions", "notes"];
         assert_eq!(
-            parse_command("/notes  add milk "),
+            command_of("/notes add x", &known),
+            Some(("notes".into(), "add x".into()))
+        );
+        assert_eq!(
+            command_of("/notes  add milk ", &known),
             Some(("notes".into(), "add milk".into()))
         );
-        assert_eq!(parse_command("/path/to/file is broken"), None);
-        assert_eq!(parse_command("//notes"), None);
-        assert_eq!(parse_command("hello /notes"), None);
-        assert_eq!(parse_command("/Notes"), None);
+        assert_eq!(command_of("/usr/bin is missing", &known), None);
+        assert_eq!(
+            command_of("/compact", &known),
+            None,
+            "an agent's own command goes to the agent"
+        );
+        assert_eq!(command_of("//notes", &known), None);
+        assert_eq!(command_of("/", &known), None);
+        assert_eq!(command_of("/notesx", &known), None);
+        assert_eq!(command_of("hello /notes", &known), None);
+        assert_eq!(command_of("/Notes", &known), None);
+    }
+
+    #[test]
+    fn text_that_only_looks_like_a_command_is_sent_unchanged() {
+        let mut app = attached_with(&["commands"]);
+        app.update(commands_action(vec![cmd_info("notes", "list saved notes")]));
+        for line in ["/usr/bin is missing", "//notes", "/nope"] {
+            typed(&mut app, line);
+            assert_eq!(
+                app.update(key(KeyCode::Enter)),
+                vec![Effect::Send {
+                    session_id: "s1".into(),
+                    text: line.into()
+                }],
+                "{line}"
+            );
+        }
+        typed(&mut app, "/notes");
+        assert!(matches!(
+            &app.update(key(KeyCode::Enter))[..],
+            [Effect::RunCommand { name, .. }] if name == "notes"
+        ));
+    }
+
+    #[test]
+    fn before_the_list_arrives_only_built_ins_are_commands() {
+        let mut app = attached_with(&["commands"]); // the capability, no list yet
+        typed(&mut app, "/notes");
+        assert!(matches!(
+            &app.update(key(KeyCode::Enter))[..],
+            [Effect::Send { .. }]
+        ));
+        typed(&mut app, "/help");
+        app.update(key(KeyCode::Enter));
+        assert_eq!(*app.mode(), Mode::Help);
+    }
+
+    #[test]
+    fn enter_on_a_command_prefix_sends_the_text() {
+        let mut app = attached_with(&["commands"]);
+        app.update(commands_action(vec![cmd_info("review", "review")]));
+        typed(&mut app, "/rev");
+        assert!(matches!(
+            &app.update(key(KeyCode::Enter))[..],
+            [Effect::Send { text, .. }] if text == "/rev"
+        ));
     }
 
     #[test]
     fn a_slash_command_runs_in_the_active_session() {
         let mut app = attached_with(&["commands"]);
+        app.update(commands_action(vec![cmd_info("notes", "notes")]));
         typed(&mut app, "/notes all");
         assert_eq!(
             app.update(key(KeyCode::Enter)),
@@ -5649,6 +5719,7 @@ mod model_tests {
     #[test]
     fn a_slash_command_gets_the_pasted_text_not_its_token() {
         let mut app = attached_with(&["commands"]);
+        app.update(commands_action(vec![cmd_info("notes", "notes")]));
         typed(&mut app, "/notes ");
         let text: String = (0..9).map(|i| format!("l{i}\n")).collect();
         app.update(Action::Paste(text.clone()));
@@ -5679,19 +5750,6 @@ mod model_tests {
             state: SessionState::Idle,
         });
         assert_eq!(app.queued_rows(), 0, "idle with nothing pending");
-    }
-
-    #[test]
-    fn double_slash_sends_text() {
-        let mut app = attached_with(&["commands"]);
-        typed(&mut app, "//notes");
-        assert_eq!(
-            app.update(key(KeyCode::Enter)),
-            vec![Effect::Send {
-                session_id: "s1".into(),
-                text: "/notes".into()
-            }]
-        );
     }
 
     #[test]
@@ -5759,6 +5817,7 @@ mod model_tests {
     #[test]
     fn a_command_without_a_session_keeps_the_input() {
         let (mut app, _) = app_with(&["commands"]);
+        app.update(commands_action(vec![cmd_info("notes", "notes")]));
         typed(&mut app, "/notes");
         assert_eq!(app.update(key(KeyCode::Enter)), []);
         assert_eq!(
@@ -5828,12 +5887,19 @@ mod model_tests {
     }
 
     #[test]
-    fn a_command_that_needs_an_argument_is_completed_not_run_by_enter() {
+    fn a_command_that_needs_an_argument_is_completed_by_tab_not_enter() {
         let mut app = attached_with(&["commands"]);
         app.update(commands_action(vec![enum_arg("pick", &["a", "b"])]));
         typed(&mut app, "/pi");
-        assert_eq!(app.update(key(KeyCode::Enter)), Vec::new());
+        app.update(key(KeyCode::Tab));
         assert_eq!(app.input_text(), "/pick ");
+        let mut app = attached_with(&["commands"]);
+        app.update(commands_action(vec![enum_arg("pick", &["a", "b"])]));
+        typed(&mut app, "/pi");
+        assert!(matches!(
+            &app.update(key(KeyCode::Enter))[..],
+            [Effect::Send { text, .. }] if text == "/pi"
+        ));
     }
 
     #[test]

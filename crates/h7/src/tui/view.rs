@@ -15,7 +15,7 @@ use ratatui::widgets::{Block, Clear, Widget};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::app::{
-    App, ApprovalPrompt, INPUT_PROMPT_WIDTH, Mode, Phase, StatusFacts, input_width,
+    App, ApprovalPrompt, INPUT_PROMPT_WIDTH, Mode, NO_MATCH, Phase, StatusFacts, input_width,
     transcript_width,
 };
 use super::widgets::{self, PanelView};
@@ -119,6 +119,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
     bottom::draw_input(buf, layout.input, app, theme, g);
     bottom::draw_footer(buf, layout.footer, app, theme, g);
     draw_popup(buf, &layout, app, theme);
+    draw_no_match(buf, &layout, app, theme);
     widgets::draw_toasts(buf, layout.transcript, ui.toasts(), theme);
     if let Some(spec) = ui.top_overlay(session) {
         let view = PanelView {
@@ -194,6 +195,40 @@ fn draw_popup(buf: &mut Buffer, layout: &Layout, app: &App, theme: &Theme) {
     let area = Rect::new(transcript.x + 1, layout.rule.y - height, width, height);
     let title = [Seg::new(model.title.as_str(), Tone::Muted).bold()];
     popup::draw_list(buf, area, &title, &list, theme, app.glyphs());
+}
+
+/// One dim row above the rule (above the queued preview, if shown) when
+/// `/word` matches no command: Enter sends it as a message.
+fn draw_no_match(buf: &mut Buffer, layout: &Layout, app: &App, theme: &Theme) {
+    if !app.no_command_match() {
+        return;
+    }
+    let transcript = layout.transcript;
+    let top = layout.queued.map_or(layout.rule.y, |q| q.y);
+    if top <= transcript.y {
+        return;
+    }
+    let y = top - 1;
+    for x in transcript.x..transcript.right() {
+        buf[(x, y)].reset();
+    }
+    let x = transcript.x + 2;
+    let room = usize::from(transcript.width.saturating_sub(4));
+    let text = truncate(NO_MATCH, room);
+    // `enter` is the key: Muted bold; the rest is Dim.
+    let (before, key, after) = match text.split_once("enter") {
+        Some((before, after)) => (before, "enter", after),
+        None => (text.as_str(), "", ""),
+    };
+    let mut at = x;
+    for (part, style) in [
+        (before, theme.fg(Tone::Dim)),
+        (key, theme.fg(Tone::Muted).bold()),
+        (after, theme.fg(Tone::Dim)),
+    ] {
+        put(buf, transcript, at, y, part, style);
+        at = at.saturating_add(u16::try_from(display_width(part)).unwrap_or(0));
+    }
 }
 
 fn too_small(area: Rect) -> bool {
@@ -682,21 +717,19 @@ fn help_lines(
             ((*title).to_owned(), rows)
         })
         .collect();
-    // `/help` is in the Normal section already. On a server with commands
-    // every `/name` is one, so the section says how to send a slash as text.
-    let mut rows = vec![(
-        "//text".to_owned(),
-        "send /text to the agent; an unknown /name is an error".to_owned(),
-    )];
-    rows.extend(commands.iter().map(|command| {
-        let description = one_line(&command.description);
-        let description = if description.trim().is_empty() {
-            "(no description)".to_owned()
-        } else {
-            description
-        };
-        (format!("/{}", one_line(&command.name)), description)
-    }));
+    // `/help` is in the Normal section already.
+    let rows: Vec<(String, String)> = commands
+        .iter()
+        .map(|command| {
+            let description = one_line(&command.description);
+            let description = if description.trim().is_empty() {
+                "(no description)".to_owned()
+            } else {
+                description
+            };
+            (format!("/{}", one_line(&command.name)), description)
+        })
+        .collect();
     if !keys.is_empty() {
         let rows = keys
             .iter()
@@ -1229,7 +1262,7 @@ mod tests {
 
     #[test]
     fn only_an_exact_command_labels_the_rule() {
-        let mut app = attached();
+        let mut app = attached_with_commands(&[]);
         type_text(&mut app, "/hel");
         assert!(!resized(&mut app, 100, 30).rows[27].contains("command"));
         type_text(&mut app, "p");
@@ -2535,12 +2568,6 @@ mod tests {
         }
         assert!(screen.has(&format!("│ Normal{}│", " ".repeat(71))));
         assert!(screen.has(&format!("  {}  send (starts a", pad("Enter", 30))));
-        // The `//` escape is shown (truncated: Commands pairs with Panels).
-        assert!(
-            screen.has("//text  send /text to the agent;"),
-            "{}",
-            screen.text()
-        );
         // Nothing is left out.
         assert!(!screen.has("│ … "), "{}", screen.text());
         // The footer is still there under the overlay.
@@ -2551,9 +2578,9 @@ mod tests {
     fn help_is_one_column_where_that_fits() {
         let lines = help_lines(86, 60, &[], &[]);
         // The sections, their titles, the blank lines between them and the
-        // Commands section (a title and the `//` escape).
+        // Commands section (its title; no command is listed).
         let rows: usize = keys::HELP.iter().map(|(_, rows)| rows.len() + 1).sum();
-        assert_eq!(lines.len(), rows + keys::HELP.len() + 2);
+        assert_eq!(lines.len(), rows + keys::HELP.len() + 1);
         for (_, section) in keys::HELP {
             for (keys, what) in *section {
                 let found = lines
@@ -2894,22 +2921,52 @@ mod tests {
                     && line.len() >= name.len() + 2 + what.len() + 2
             })
         };
-        assert!(row("//text", "an unknown /name is an error"), "{lines:?}");
         assert!(row("/notes", "List saved notes"), "{lines:?}");
         assert!(row("/bare", "(no description)"), "{lines:?}");
     }
 
     #[test]
-    fn help_tells_how_to_send_a_slash_to_the_agent() {
-        // On a server with commands, `/word` never reaches the agent: the
-        // help says that an unknown name is an error and how to escape it.
+    fn a_slash_word_that_matches_nothing_says_enter_sends_it() {
+        let mut app = attached_with_commands(&[("model", "switch the model", "core")]);
+        type_text(&mut app, "/usr");
+        let s = resized(&mut app, 100, 30);
+        assert!(s.rows[26].contains(NO_MATCH), "{}", s.text());
+        assert!(
+            !s.rows[27].contains("command"),
+            "the rule says command only for an exact match"
+        );
+        assert!(s.last().ends_with("enter send   shift+enter new line"));
+    }
+
+    #[test]
+    fn the_no_match_row_sits_above_the_queued_preview() {
+        let mut app = attached_with_commands(&[("model", "switch the model", "core")]);
+        type_text(&mut app, "hello");
+        app.update(key(KeyCode::Enter));
+        app.update(Action::State {
+            session_id: "s1".into(),
+            state: SessionState::Running,
+        });
+        type_text(&mut app, "later");
+        app.update(key(KeyCode::Enter));
+        type_text(&mut app, "/usr");
+        let s = resized(&mut app, 100, 30);
+        let row = s.rows.iter().position(|r| r.contains(NO_MATCH));
+        let queued = s.rows.iter().position(|r| r.contains("queued"));
+        assert!(
+            matches!((row, queued), (Some(r), Some(q)) if r + 1 == q),
+            "{}",
+            s.text()
+        );
+    }
+
+    #[test]
+    fn help_no_longer_mentions_the_double_slash() {
+        let mut app = attached();
+        app.update(key(KeyCode::F(1)));
+        assert!(!resized(&mut app, 100, 30).has("//text"));
         let lines = help_lines(86, 60, &[], &[]);
-        let escape = lines
-            .iter()
-            .find(|(_, line)| line.trim_start().starts_with("//text"));
-        let (_, line) = escape.unwrap_or_else(|| panic!("{lines:?}"));
-        assert!(line.contains("send /text to the agent"), "{line}");
-        assert!(line.contains("unknown /name is an error"), "{line}");
+        assert!(lines.iter().all(|(_, l)| !l.contains("//")), "{lines:?}");
     }
 
     #[test]
@@ -3315,7 +3372,7 @@ mod tests {
         );
         assert!(s.has("/permissions") && !s.has("/notes"));
         assert!(
-            s.last().ends_with("tab complete   enter run   esc close"),
+            s.last().ends_with("tab complete   enter send   esc close"),
             "{:?}",
             s.last()
         );
@@ -3363,7 +3420,7 @@ mod tests {
     }
 
     #[test]
-    fn the_selection_moves_and_enter_runs_the_highlighted_command() {
+    fn the_selection_moves_and_tab_completes_the_highlighted_command() {
         let mut app = attached_with_commands(&[
             ("model", "switch the model", "core"),
             ("memo", "save a note", "notes"),
@@ -3374,12 +3431,26 @@ mod tests {
         app.update(key(KeyCode::Down));
         let s = resized(&mut app, 100, 30);
         assert!(s.has("› /model") && !s.has("› /memo"), "{}", s.text());
+        app.update(key(KeyCode::Tab));
+        assert_eq!(app.input_text(), "/model ");
+        // The highlighted row is not run: Enter runs what is typed.
         let effects = app.update(key(KeyCode::Enter));
         assert!(
             effects.iter().any(|e| matches!(
                 e,
                 crate::tui::app::Effect::RunCommand { name, .. } if name == "model"
             )),
+            "{effects:?}"
+        );
+    }
+
+    #[test]
+    fn enter_on_a_prefix_sends_it_as_text() {
+        let mut app = attached_with_commands(&[("model", "switch the model", "core")]);
+        type_text(&mut app, "/mo");
+        let effects = app.update(key(KeyCode::Enter));
+        assert!(
+            matches!(&effects[..], [crate::tui::app::Effect::Send { text, .. }] if text == "/mo"),
             "{effects:?}"
         );
     }

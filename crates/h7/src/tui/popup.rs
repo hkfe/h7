@@ -273,16 +273,13 @@ pub enum Completion {
 }
 
 /// What the input asks to complete at `cursor` (a byte offset), if anything.
-/// `//text` and `/path/x` are plain text.
+/// `/path/x` is plain text, and so is `//text`.
 pub fn completion_at(input: &str, cursor: usize) -> Option<Completion> {
     let mut end = cursor.min(input.len());
     while !input.is_char_boundary(end) {
         end -= 1;
     }
     let before = &input[..end];
-    if before.starts_with("//") {
-        return None;
-    }
     if let Some(rest) = before.strip_prefix('/') {
         if before.contains('\n') {
             return None;

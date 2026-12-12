@@ -1386,9 +1386,9 @@ async fn a_plugin_command_runs_and_its_status_segment_is_shown() {
         .await;
     ui.key(KeyCode::Esc);
 
-    // A failure of the command is shown with its name.
+    // A name H7 does not know is text: it reaches the agent as typed.
     ui.say("/nope");
-    ui.wait_for(&["/nope: "]).await;
+    ui.wait_for(&["echo: /nope"]).await;
 
     ui.quit().await;
     server.stop().await;
