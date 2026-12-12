@@ -69,6 +69,7 @@ fn status_cx(session: &str) -> StatusCx {
         input_tokens: 0,
         output_tokens: 0,
         cost_usd: None,
+        cwd: std::env::temp_dir(),
     }
 }
 

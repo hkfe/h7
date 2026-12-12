@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use h7_protocol::rpc::Message;
+use h7_protocol::rpc::{Message, Notification};
+use serde_json::Value;
 use tokio::sync::mpsc::error::SendTimeoutError;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -231,6 +232,26 @@ impl ServerState {
     /// A handle that does not keep the state alive.
     pub fn downgrade(&self) -> WeakState {
         WeakState(Arc::downgrade(&self.inner))
+    }
+
+    /// Sends a notification to every client whose hello listed `capability`. The
+    /// handles are cloned under the clients lock and sent to after it is released;
+    /// `ClientHandle::send` evicts a client that stays full (as for session events).
+    pub(crate) async fn notify(&self, capability: &str, method: &str, params: Value) {
+        let clients: Vec<ClientHandle> = self
+            .clients()
+            .values()
+            .filter(|(client, _)| client.has_capability(capability))
+            .map(|(client, _)| client.clone())
+            .collect();
+        for client in clients {
+            client
+                .send(Message::Notification(Notification::new(
+                    method,
+                    params.clone(),
+                )))
+                .await;
+        }
     }
 
     pub fn uptime_ms(&self) -> u64 {

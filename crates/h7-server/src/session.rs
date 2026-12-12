@@ -1278,6 +1278,7 @@ impl Session {
             input_tokens: log.input_tokens,
             output_tokens: log.output_tokens,
             cost_usd: log.cost_usd,
+            cwd: self.cwd.clone(),
         }
     }
 

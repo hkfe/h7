@@ -113,6 +113,7 @@ async fn serve(config: ServerConfig) -> anyhow::Result<()> {
         plugins.clone(),
     );
     if let Some(plugins) = plugins {
+        spawn_change_watcher(&state, plugins.changes());
         let actions: Arc<dyn SessionActions> = Arc::new(ServerActions(state.downgrade()));
         tokio::spawn(
             async move {
@@ -179,6 +180,35 @@ async fn serve(config: ServerConfig) -> anyhow::Result<()> {
     }
     tracing::info!("server stopped");
     Ok(())
+}
+
+/// Pushes `command.changed` to the clients that asked for completion whenever
+/// the plugin host's `changes` moves. Ends when the host drops its sender or
+/// the server shuts down.
+fn spawn_change_watcher(state: &ServerState, mut changes: watch::Receiver<u64>) {
+    let state = state.clone();
+    tokio::spawn(
+        async move {
+            loop {
+                tokio::select! {
+                    changed = changes.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        state
+                            .notify(
+                                h7_protocol::methods::capability::COMPLETION,
+                                h7_protocol::methods::method::COMMAND_CHANGED,
+                                serde_json::json!({}),
+                            )
+                            .await;
+                    }
+                    () = state.wait_shutdown() => return,
+                }
+            }
+        }
+        .with_current_subscriber(),
+    );
 }
 
 /// The error for a socket name that is in use, given what connecting to it

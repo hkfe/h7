@@ -84,7 +84,9 @@ impl Backend for FakeBackend {
             model: Some("fake-1".into()),
             backend_session_id: None,
         })?;
-        tokio::spawn(script(command_rx, event_tx, config.tools).with_current_subscriber());
+        tokio::spawn(
+            script(command_rx, event_tx, config.tools, config.session_id).with_current_subscriber(),
+        );
         Ok(BackendHandle { commands, events })
     }
 }
@@ -95,6 +97,7 @@ async fn script(
     mut commands: mpsc::Receiver<AgentCommand>,
     events: mpsc::Sender<AgentEvent>,
     tools: Option<PluginTools>,
+    session_id: String,
 ) {
     let mut stubborn = false;
     let mut tool_calls = 0u32;
@@ -141,7 +144,7 @@ async fn script(
             .strip_prefix("call ")
             .or((text == "call").then_some(""))
         {
-            match call_tool(spec, tools.as_ref(), &events, &mut commands).await {
+            match call_tool(spec, tools.as_ref(), &events, &mut commands, &session_id).await {
                 Flow::Next => continue,
                 Flow::Exit(code) => break code,
             }
@@ -407,6 +410,7 @@ async fn call_tool(
     tools: Option<&PluginTools>,
     events: &mpsc::Sender<AgentEvent>,
     commands: &mut mpsc::Receiver<AgentCommand>,
+    session_id: &str,
 ) -> Flow {
     let Some(tools) = tools else {
         send_all(events, [say("no tools"), turn_end(true, "no tools")]).await;
@@ -440,7 +444,7 @@ async fn call_tool(
     .await;
     match wait_answer(commands, events, CALL_ID).await {
         ApprovalOutcome::Answered(true) => {
-            let result = tools.host.call_tool(name, input).await;
+            let result = tools.host.call_tool(Some(session_id), name, input).await;
             let reply = format!("tool: {}", result.text);
             send_all(
                 events,
@@ -927,6 +931,23 @@ mod tests {
                 input,
             },
         ]
+    }
+
+    #[tokio::test]
+    async fn call_passes_the_session_id() {
+        let mut h = spawn_with(tools()).await;
+        send(&h, AgentCommand::UserMessage("call whoami".into())).await;
+        assert_eq!(next_n(&mut h, 2).await, call_events("whoami", json!({})));
+        send(&h, approval(CALL_ID, true)).await;
+        let events = next_n(&mut h, 3).await;
+        assert_eq!(
+            events[0],
+            AgentEvent::ToolResult {
+                id: CALL_ID.into(),
+                output: json!("test"),
+                is_error: false
+            }
+        );
     }
 
     #[tokio::test]

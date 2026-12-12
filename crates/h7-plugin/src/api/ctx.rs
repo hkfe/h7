@@ -333,6 +333,7 @@ mod tests {
                 input_tokens: 5,
                 output_tokens: 7,
                 cost_usd: Some(0.5),
+                cwd: std::env::temp_dir(),
             };
             let source = r#"local ctx = ...
                 return ctx.session, ctx.state, ctx.model, ctx.input_tokens, ctx.output_tokens, ctx.cost_usd"#;

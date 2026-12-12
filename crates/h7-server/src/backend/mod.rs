@@ -187,8 +187,9 @@ impl BackendRegistry {
 }
 
 /// A plugin host for backend and session tests: it offers the tools given
-/// (`stub_host`: one, `echo`) and answers calls to `echo` (the input's
-/// `text`) and `fail` (an error result); nothing else.
+/// (`stub_host`: `echo` and `whoami`) and answers calls to `echo` (the input's
+/// `text`), `whoami` (the session id the call carried) and `fail` (an error
+/// result); nothing else.
 #[cfg(test)]
 pub(crate) fn stub_host_with(tools: Vec<ToolInfo>) -> Arc<dyn PluginHost> {
     Arc::new(StubHost {
@@ -199,11 +200,18 @@ pub(crate) fn stub_host_with(tools: Vec<ToolInfo>) -> Arc<dyn PluginHost> {
 
 #[cfg(test)]
 pub(crate) fn stub_host() -> Arc<dyn PluginHost> {
-    stub_host_with(vec![ToolInfo {
-        name: "echo".into(),
-        description: "Echoes its text".into(),
-        input_schema: serde_json::json!({"type": "object"}),
-    }])
+    stub_host_with(vec![
+        ToolInfo {
+            name: "echo".into(),
+            description: "Echoes its text".into(),
+            input_schema: serde_json::json!({"type": "object"}),
+        },
+        ToolInfo {
+            name: "whoami".into(),
+            description: "Answers the session it was called from".into(),
+            input_schema: serde_json::json!({"type": "object"}),
+        },
+    ])
 }
 
 #[cfg(test)]
@@ -240,8 +248,17 @@ impl PluginHost for StubHost {
     fn tools(&self) -> Vec<ToolInfo> {
         self.tools.clone()
     }
-    async fn call_tool(&self, name: &str, input: serde_json::Value) -> ToolCallResult {
+    async fn call_tool(
+        &self,
+        session_id: Option<&str>,
+        name: &str,
+        input: serde_json::Value,
+    ) -> ToolCallResult {
         match name {
+            "whoami" => ToolCallResult {
+                text: session_id.unwrap_or("none").into(),
+                is_error: false,
+            },
             "echo" => ToolCallResult {
                 text: input["text"].as_str().unwrap_or("").into(),
                 is_error: false,
