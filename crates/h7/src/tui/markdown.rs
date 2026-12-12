@@ -421,7 +421,9 @@ fn wrap_segs(
     cont: &[Seg],
     words: bool,
 ) -> Vec<Vec<Seg>> {
-    let room = width.saturating_sub(width_of(first)).max(1);
+    let room = width
+        .saturating_sub(width_of(first).max(width_of(cont)))
+        .max(1);
     let text: String = segs.iter().map(|s| s.text.as_str()).collect();
     wrap_ranges(&text, room, words)
         .into_iter()
@@ -511,6 +513,16 @@ fn parse(s: &str, f: Flags, out: &mut Vec<Seg>) {
                     continue;
                 }
             }
+            '*' if rest.starts_with("***") => {
+                if let Some(j) = rest[3..].find("***").filter(|&j| j > 0) {
+                    let inner = Flags {
+                        bold: true,
+                        italic: true,
+                        ..f
+                    };
+                    span = Some((inner, &rest[3..3 + j], j + 6));
+                }
+            }
             '*' | '~' if rest.starts_with("**") || rest.starts_with("~~") => {
                 if let Some(j) = rest[2..].find(&rest[..2]).filter(|&j| j > 0) {
                     let mut inner = f;
@@ -531,7 +543,9 @@ fn parse(s: &str, f: Flags, out: &mut Vec<Seg>) {
                 }
             }
             '[' => {
-                if let Some(j) = rest.find("](")
+                if let Some(j) = rest.find(']')
+                    && rest[j..].starts_with("](")
+                    && !rest[1..j].contains('[')
                     && let Some(k) = rest[j + 2..].find(')')
                 {
                     let (label, url) = (&rest[1..j], &rest[j + 2..j + 2 + k]);
@@ -599,8 +613,11 @@ pub fn tint(line: &str) -> Vec<Seg> {
     while i < line.len() {
         let rest = &line[i..];
         let Some(c) = rest.chars().next() else { break };
-        let starts_comment = rest.starts_with("//")
-            || rest.starts_with("--")
+        let after_space = prev.is_none_or(char::is_whitespace);
+        let starts_comment = (rest.starts_with("//") && prev != Some(':'))
+            || (rest.starts_with("--")
+                && after_space
+                && rest[2..].chars().next().is_none_or(char::is_whitespace))
             || (c == '#' && prev.is_none_or(char::is_whitespace));
         if starts_comment {
             flush(&mut plain, &mut out);
@@ -653,6 +670,7 @@ mod tests {
     use crate::tui::glyphs::{ASCII, UNICODE};
     use crate::tui::rows::Seg;
     use crate::tui::theme::Tone;
+    use crate::tui::transcript::display_width;
 
     fn plain(rows: &[Vec<Seg>]) -> Vec<String> {
         rows.iter()
@@ -748,6 +766,57 @@ mod tests {
         assert!(rows[1].iter().any(|s| s.text == "cc" && s.bold));
         let rows = render("- x\n```\ny\n```", 20, false, &ASCII);
         assert!(plain(&rows).iter().all(|r| r.is_ascii()), "{rows:?}");
+    }
+
+    #[test]
+    fn fallback_rows_stay_within_the_width_when_they_wrap() {
+        let md = "| name | note |\n|---|---|\n| x | one two three four five |";
+        for width in 8..=14 {
+            let rows = render(md, width, false, &UNICODE);
+            for r in plain(&rows) {
+                assert!(display_width(&r) <= width, "{width}: {r:?}");
+            }
+            assert!(rows.len() > 2, "{width}: wrapped");
+        }
+    }
+
+    #[test]
+    fn only_a_real_link_is_a_link() {
+        let segs = inline("see [1] and [x](y)");
+        let text: String = segs.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(text, "see [1] and x y");
+        assert!(segs.iter().any(|s| s.text == "x" && s.underline));
+        assert!(!segs.iter().any(|s| s.text.contains("[1]") && s.underline));
+    }
+
+    #[test]
+    fn triple_stars_are_bold_italic() {
+        let segs = inline("***both*** z");
+        assert_eq!(segs[0].text, "both");
+        assert!(segs[0].bold && segs[0].italic);
+        let text: String = segs.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(text, "both z");
+    }
+
+    #[test]
+    fn tint_finds_numbers_hash_comments_and_ignores_urls_and_flags() {
+        let find =
+            |segs: &[Seg], t: &str, tone: Tone| segs.iter().any(|s| s.text == t && s.tone == tone);
+        let segs = tint("x = 0x1F + 2.5_0");
+        assert!(find(&segs, "0x1F", Tone::Warn) && find(&segs, "2.5_0", Tone::Warn));
+        let segs = tint("a # note");
+        assert!(find(&segs, "# note", Tone::Dim));
+        let segs = tint("curl http://h.test/x");
+        assert_eq!(segs.len(), 1, "{segs:?}");
+        let segs = tint("cmd --flag -- tail");
+        assert!(find(&segs, "-- tail", Tone::Dim));
+        assert!(
+            !segs
+                .iter()
+                .any(|s| s.text.contains("--flag") && s.tone == Tone::Dim)
+        );
+        let segs = tint("-- sql");
+        assert!(find(&segs, "-- sql", Tone::Dim));
     }
 
     #[test]
