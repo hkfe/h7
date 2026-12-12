@@ -433,6 +433,23 @@ impl h7_server::plugins::SessionActions for RecordingActions {
         ])
     }
 
+    fn label(
+        &self,
+        id: &str,
+        changes: h7_server::session::LabelChanges,
+    ) -> Result<std::collections::BTreeMap<String, String>, h7_server::plugins::CoreError> {
+        use h7_server::session::SessionError;
+        Self::fail(id)?;
+        self.note(format!("label {id} {changes:?}"));
+        if changes.contains_key("refused") {
+            return Err(SessionError::InvalidLabel("bad".into()).into());
+        }
+        Ok(changes
+            .into_iter()
+            .filter_map(|(key, value)| value.map(|value| (key, value)))
+            .collect())
+    }
+
     async fn wait(
         &self,
         id: &str,

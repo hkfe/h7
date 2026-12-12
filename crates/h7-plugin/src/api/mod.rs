@@ -72,7 +72,11 @@ pub fn core_host_error(error: CoreError) -> HostError {
         CoreError::Session(SessionError::Exited(_)) => ErrorCode::Exited,
         CoreError::Session(SessionError::HopLimit { .. }) => ErrorCode::Limit,
         CoreError::Session(SessionError::Timeout) => ErrorCode::Timeout,
-        CoreError::Session(SessionError::Unsupported(_) | SessionError::TooLarge(_))
+        CoreError::Session(
+            SessionError::Unsupported(_)
+            | SessionError::TooLarge(_)
+            | SessionError::InvalidLabel(_),
+        )
         | CoreError::Invalid(_) => ErrorCode::InvalidArgument,
         CoreError::Memory(MemoryError::ScopeFull(_) | MemoryError::ValueTooLarge(_)) => {
             ErrorCode::Limit
