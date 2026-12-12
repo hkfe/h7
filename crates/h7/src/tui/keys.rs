@@ -47,6 +47,8 @@ pub enum Command {
     Bottom,
     /// F1.
     Help,
+    /// F2: focus the next plugin panel.
+    FocusPanels,
     /// Tab: complete a `/command` name or its arguments.
     Complete,
     /// A key no built-in binding uses, normalised (`ctrl+r`); Normal mode.
@@ -83,6 +85,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
     ("Normal", NORMAL_HELP),
     ("Session switcher", SWITCHER_HELP),
     ("Approval", APPROVAL_HELP),
+    ("Panels", PANEL_HELP),
 ];
 
 /// The keys of the session switcher (Ctrl+S).
@@ -101,6 +104,14 @@ const APPROVAL_HELP: &[(&str, &str)] = &[
     ("v", "show or hide the full input"),
     ("Ctrl+S", "switch session"),
     ("PageUp, PageDown", "scroll the transcript"),
+];
+
+/// The keys of the plugin panels (F2).
+const PANEL_HELP: &[(&str, &str)] = &[
+    ("F2", "focus the next plugin panel"),
+    ("Up, Down, PageUp, PageDown", "move"),
+    ("Enter", "choose"),
+    ("Esc", "back to the input"),
 ];
 
 /// The keys of Normal mode.
@@ -122,6 +133,7 @@ const NORMAL_HELP: &[(&str, &str)] = &[
     ("Up, Down", "input history"),
     ("Ctrl+Left, Ctrl+Right", "move by word"),
     ("F1, /help", "this help, with the commands"),
+    ("F2", "plugin panels"),
     ("Tab", "complete a /command"),
 ];
 
@@ -192,6 +204,7 @@ fn normal(key: &KeyEvent) -> Option<Command> {
         KeyCode::PageUp => PageUp,
         KeyCode::PageDown => PageDown,
         KeyCode::F(1) => Help,
+        KeyCode::F(2) => FocusPanels,
         KeyCode::Tab => Complete,
         _ => return bound(key),
     })
@@ -204,8 +217,8 @@ fn bound(key: &KeyEvent) -> Option<Command> {
 
 /// The keys with a built-in meaning in Normal mode, as binding names: a plugin
 /// binding to one never fires.
-pub const BUILTIN_KEYS: [&str; 7] = [
-    "ctrl+c", "ctrl+d", "ctrl+j", "ctrl+n", "ctrl+s", "ctrl+w", "f1",
+pub const BUILTIN_KEYS: [&str; 8] = [
+    "ctrl+c", "ctrl+d", "ctrl+j", "ctrl+n", "ctrl+s", "ctrl+w", "f1", "f2",
 ];
 
 /// The name a plugin binds `key` by (`ctrl+r`, `alt+shift+x`, `f5`), in the form
@@ -269,6 +282,9 @@ fn approval(key: &KeyEvent) -> Option<Command> {
     }
     if key.code == KeyCode::Char('s') && is_ctrl(key) {
         return Some(OpenSwitcher);
+    }
+    if key.code == KeyCode::F(2) {
+        return Some(FocusPanels);
     }
     if key.code == KeyCode::Char('j') && is_ctrl(key) && !key.modifiers.contains(KeyModifiers::ALT)
     {
@@ -348,7 +364,7 @@ mod tests {
             (plain(KeyCode::PageUp), Some(PageUp)),
             (plain(KeyCode::PageDown), Some(PageDown)),
             (plain(KeyCode::F(1)), Some(Help)),
-            (plain(KeyCode::F(2)), Some(Bound("f2".into()))),
+            (plain(KeyCode::F(2)), Some(FocusPanels)),
             (plain(KeyCode::Tab), Some(Complete)),
             (plain(KeyCode::BackTab), None),
         ];
@@ -385,9 +401,10 @@ mod tests {
         assert_eq!(normal(ctrl('r')), Some(Command::Bound("ctrl+r".into())));
         assert_eq!(normal(ctrl('n')), Some(Command::NewSession));
         assert_eq!(normal(plain(KeyCode::F(1))), Some(Command::Help));
+        assert_eq!(normal(plain(KeyCode::F(2))), Some(Command::FocusPanels));
         assert_eq!(
-            normal(plain(KeyCode::F(2))),
-            Some(Command::Bound("f2".into()))
+            normal(plain(KeyCode::F(3))),
+            Some(Command::Bound("f3".into()))
         );
         assert_eq!(
             normal(press(KeyCode::Char('x'), KeyModifiers::ALT)),
@@ -396,6 +413,17 @@ mod tests {
         for name in BUILTIN_KEYS {
             assert!(h7_protocol::plugin::normalize_key(name).is_some());
         }
+    }
+
+    #[test]
+    fn f2_focuses_panels_in_approval_mode_too() {
+        let mode = Mode::Approval {
+            approval_id: "a".into(),
+        };
+        assert_eq!(
+            map(&plain(KeyCode::F(2)), &mode),
+            Some(Command::FocusPanels)
+        );
     }
 
     #[test]
@@ -523,13 +551,14 @@ mod tests {
     fn help_lists_the_switcher_and_approval_keys_in_their_own_sections() {
         assert_eq!(
             HELP.iter().map(|(title, _)| *title).collect::<Vec<_>>(),
-            ["Normal", "Session switcher", "Approval"]
+            ["Normal", "Session switcher", "Approval", "Panels"]
         );
         assert_lists(
             "Session switcher",
             &["Up", "j", "k", "Enter", "n", "x", "Esc"],
         );
         assert_lists("Approval", &["y", "n", "Esc", "v"]);
+        assert_lists("Panels", &["F2", "Enter", "Esc"]);
         for (title, rows) in HELP {
             for (keys, what) in *rows {
                 assert!(!keys.is_empty() && !what.is_empty(), "{title}");

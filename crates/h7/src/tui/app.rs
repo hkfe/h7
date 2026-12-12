@@ -16,11 +16,15 @@ use h7_protocol::plugin::{
     BUILTIN_COMMANDS, CLIENT_COMMANDS, CommandInfo, KeyBinding, PermissionSet, PluginInfo,
     StatusSegment, is_command_name,
 };
+use h7_protocol::ui::{UiEventParams, UiPatchParams, UiSnapshot};
+use ratatui::layout::Rect;
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::keys::{self, Command};
+use super::layout::{self, Layout};
 use super::transcript::{self, Item, Transcript, display_width};
+use super::ui::{UiKey, UiState};
 
 /// The capability a server advertises when it supports `session.unsubscribe`.
 /// (Its constant joins `h7_protocol::methods::capability` in another task.)
@@ -128,6 +132,10 @@ pub enum Action {
         session_id: String,
         segments: Vec<StatusSegment>,
     },
+    /// The panels the server shows this window (`ui.attach`).
+    UiSnapshot(UiSnapshot),
+    /// A change to the panels (`ui.patch`).
+    UiPatch(UiPatchParams),
 }
 
 /// What the runtime must do. A successful `Create` comes back as
@@ -184,6 +192,10 @@ pub enum Effect {
     },
     /// Fetch the plugins (`plugin.list`); each one waiting for approval is asked about.
     ListPlugins,
+    /// Fetch the plugin panels (`ui.attach`).
+    AttachUi,
+    /// Report what the user did in a panel (`ui.event`).
+    UiEvent(UiEventParams),
     Quit,
 }
 
@@ -342,6 +354,11 @@ pub struct App {
     idle_after: Option<Duration>,
     /// The `--session` id, tried when the first session list arrives.
     preferred: Option<String>,
+    /// A session the server asked this window to show that no list has shown
+    /// yet: switched to when one does.
+    switch_pending: Option<String>,
+    /// What plugins show: panels, overlays, focus and toasts.
+    ui: UiState,
     /// In the server's order.
     sessions: Vec<Session>,
     active: Option<String>,
@@ -395,6 +412,8 @@ impl App {
             plugin_later: HashSet::new(),
             idle_after,
             preferred: None,
+            switch_pending: None,
+            ui: UiState::default(),
             sessions: Vec::new(),
             active: None,
             picked: false,
@@ -429,7 +448,7 @@ impl App {
             Action::Key(key) => self.key(key),
             Action::Paste(text) => {
                 let typing = matches!(self.mode, Mode::Normal | Mode::Approval { .. });
-                if self.activity() && typing {
+                if self.activity() && typing && !self.ui.paste(&text, self.active.as_deref()) {
                     self.input.insert_str(&text);
                 }
                 Vec::new()
@@ -456,11 +475,35 @@ impl App {
             Action::Created { session_id } => self.created(session_id),
             Action::Tick(now) => {
                 self.tick(now);
+                self.ui.tick(now).into_iter().map(Effect::UiEvent).collect()
+            }
+            Action::UiSnapshot(snapshot) => {
+                self.ui.snapshot(snapshot);
+                self.clamp_scroll();
                 Vec::new()
+            }
+            Action::UiPatch(patch) => {
+                let switches = self.ui.patch(patch.ops, self.now);
+                self.clamp_scroll();
+                let mut effects = Vec::new();
+                for id in switches {
+                    effects.extend(self.server_switch(id));
+                }
+                effects
             }
             Action::Sessions(list) => {
                 let first = !self.picked;
                 let mut effects = self.sessions_listed(list);
+                if let Some(id) = self.switch_pending.take() {
+                    if self.sessions.iter().any(|s| s.info.id == id) {
+                        effects.extend(self.switch_to(&id));
+                    } else {
+                        self.switch_pending = Some(id);
+                    }
+                }
+                if first && self.has_capability(capability::UI) {
+                    effects.push(Effect::AttachUi);
+                }
                 if first && self.has_capability(capability::COMMANDS) {
                     effects.push(Effect::ListCommands);
                 }
@@ -632,6 +675,14 @@ impl App {
                 Vec::new()
             };
         }
+        if matches!(self.mode, Mode::Normal | Mode::Approval { .. }) {
+            // Before the approval keys and the plugin bar: an overlay takes
+            // every key, so a `y` or an `a` lands in the picker's query.
+            let session = self.active.clone();
+            if let UiKey::Handled(events) = self.ui.key(&key, session.as_deref(), self.now) {
+                return events.into_iter().map(Effect::UiEvent).collect();
+            }
+        }
         if let Some(effects) = self.plugin_key(&key) {
             return effects;
         }
@@ -773,6 +824,10 @@ impl App {
             }
             Command::Help => {
                 self.mode = Mode::Help;
+                Vec::new()
+            }
+            Command::FocusPanels => {
+                self.ui.focus_next(self.active.as_deref());
                 Vec::new()
             }
             Command::Dismiss | Command::Back => {
@@ -925,7 +980,7 @@ impl App {
     /// The furthest the active transcript scrolls up: its wrapped lines
     /// beyond one screenful.
     fn max_scroll(&mut self) -> usize {
-        let width = transcript_width(self.size.0);
+        let width = self.transcript_columns();
         let height = usize::from(self.transcript_height());
         self.active_entry_mut()
             .map_or(0, |s| s.transcript.line_count(width))
@@ -1326,7 +1381,7 @@ impl App {
 
     /// Applies an event to its session's transcript and bookkeeping.
     fn event(&mut self, session_id: &str, seq: u64, event: &AgentEvent) {
-        let width = transcript_width(self.size.0);
+        let width = self.transcript_columns();
         let height = usize::from(self.transcript_height());
         let Some(session) = self.sessions.iter_mut().find(|s| s.info.id == session_id) else {
             return;
@@ -1620,8 +1675,43 @@ impl App {
     /// Rows of the transcript now (see `transcript_height`), counting the
     /// input's wrapped rows at the last known width.
     pub fn transcript_height(&self) -> u16 {
-        let (rows, _) = self.input.wrapped(input_width(self.size.0));
-        transcript_height(self.size.1, rows.len(), self.approval_bar())
+        self.layout_in(Rect::new(0, 0, self.size.0, self.size.1))
+            .transcript
+            .height
+    }
+
+    /// Columns the transcript is wrapped to, with the panels beside it.
+    fn transcript_columns(&self) -> u16 {
+        self.layout_in(Rect::new(0, 0, self.size.0, self.size.1))
+            .transcript
+            .width
+    }
+
+    /// What plugins show: panels, overlays, focus and toasts.
+    #[allow(dead_code)] // The view and its redraw check read it in a later task.
+    pub fn ui(&self) -> &UiState {
+        &self.ui
+    }
+
+    /// The screen laid out in `area` (the view passes the frame's area; the
+    /// model uses its size).
+    pub fn layout_in(&self, area: Rect) -> Layout {
+        layout::compute(
+            area,
+            self.input_layout(input_width(area.width)).0,
+            self.approval_bar(),
+            &self.ui.demand(self.active.as_deref()),
+        )
+    }
+
+    /// The server asked this window to show `id`: now if listed, else after
+    /// the next list.
+    fn server_switch(&mut self, id: String) -> Vec<Effect> {
+        if self.sessions.iter().any(|s| s.info.id == id) {
+            return self.switch_to(&id);
+        }
+        self.switch_pending = Some(id);
+        vec![Effect::RefreshSessions]
     }
 
     /// The input box laid out in `width` cells (pass
@@ -4363,5 +4453,265 @@ mod model_tests {
         let (mut app, _) = app_with(&["commands"]);
         let effects = app.update(Action::Sessions(vec![idle("s1", 2)]));
         assert!(!effects.contains(&Effect::ListPlugins), "{effects:?}");
+    }
+
+    // ----- Task 8: plugin panels -----
+
+    mod panels {
+        use super::*;
+        use h7_protocol::event::NoticeLevel;
+        use h7_protocol::ui::{
+            ListItem, PanelSpec, Region, Span, UiEvent, UiEventKind, UiOp, Widget, panel_id,
+        };
+
+        fn list(local: &str, region: Region, n: usize, events: Vec<UiEventKind>) -> PanelSpec {
+            let client = (region == Region::Overlay).then_some(1);
+            PanelSpec {
+                id: panel_id("p", local, client),
+                plugin: "p".into(),
+                region,
+                title: String::new(),
+                order: 0,
+                width: Some(30),
+                height: None,
+                session: None,
+                client,
+                events,
+                widget: Widget::List {
+                    items: (0..n)
+                        .map(|i| ListItem {
+                            id: format!("i{i}"),
+                            text: vec![Span::plain(format!("item {i}"))],
+                            hint: vec![],
+                        })
+                        .collect(),
+                    empty: String::new(),
+                },
+            }
+        }
+
+        fn picker(n: usize) -> PanelSpec {
+            let mut p = list("pick", Region::Overlay, n, vec![UiEventKind::Submit]);
+            if let Widget::List { items, .. } = p.widget.clone() {
+                p.widget = Widget::Picker {
+                    placeholder: String::new(),
+                    items,
+                };
+            }
+            p
+        }
+
+        fn snapshot(panels: Vec<PanelSpec>) -> Action {
+            Action::UiSnapshot(UiSnapshot { rev: 1, panels })
+        }
+
+        fn patch(ops: Vec<UiOp>) -> Action {
+            Action::UiPatch(UiPatchParams { rev: 2, ops })
+        }
+
+        fn ui_app() -> (App, Instant) {
+            let (mut app, t0) = app_with(&["ui", "unsubscribe"]);
+            app.update(Action::Sessions(vec![idle("s1", 2), idle("s2", 1)]));
+            (app, t0)
+        }
+
+        fn submit(panel: &str, item: &str) -> Effect {
+            Effect::UiEvent(UiEventParams {
+                panel: panel.into(),
+                session_id: Some("s1".into()),
+                event: UiEvent::Submit {
+                    item: Some(item.into()),
+                },
+            })
+        }
+
+        #[test]
+        fn the_ui_is_attached_with_the_first_list_when_the_server_has_it() {
+            let (mut app, _) = app_with(&["ui"]);
+            let effects = app.update(Action::Sessions(vec![]));
+            assert!(effects.contains(&Effect::AttachUi), "{effects:?}");
+            let effects = app.update(Action::Sessions(vec![]));
+            assert!(!effects.contains(&Effect::AttachUi), "{effects:?}");
+            let (mut app, _) = app_with(&["commands"]);
+            let effects = app.update(Action::Sessions(vec![]));
+            assert!(!effects.contains(&Effect::AttachUi), "{effects:?}");
+        }
+
+        #[test]
+        fn panels_narrow_the_transcript_and_paging_follows() {
+            let (mut app, _) = ui_app();
+            app.update(Action::Resize(100, 30));
+            for seq in 1..=60 {
+                app.update(event("s1", seq, user(&format!("m{seq}"))));
+            }
+            assert_eq!(app.transcript_height(), 28);
+            app.update(snapshot(vec![list("a", Region::Sidebar, 3, vec![])]));
+            let layout = app.layout_in(Rect::new(0, 0, 100, 30));
+            assert_eq!(layout.transcript.width, 70);
+            assert_eq!(app.transcript_height(), 28);
+            let mut bottom = list("b", Region::Bottom, 20, vec![]);
+            bottom.height = Some(5);
+            app.update(snapshot(vec![
+                list("a", Region::Sidebar, 3, vec![]),
+                bottom,
+            ]));
+            let rows = app.layout_in(Rect::new(0, 0, 100, 30)).bottom[0].1.height;
+            assert_eq!(app.transcript_height(), 28 - rows);
+            let page = usize::from(app.transcript_height());
+            app.update(key(KeyCode::PageUp));
+            assert_eq!(app.transcript_height(), 28 - 7);
+            assert_eq!(app.scroll_offset(), page);
+        }
+
+        #[test]
+        fn a_snapshot_keeps_the_scroll_inside_the_narrower_transcript() {
+            let (mut app, _) = ui_app();
+            app.update(Action::Resize(100, 10));
+            for seq in 1..=30 {
+                app.update(event("s1", seq, user(&format!("m{seq}"))));
+            }
+            app.update(key(KeyCode::PageUp));
+            app.update(key(KeyCode::PageUp));
+            app.update(key(KeyCode::PageUp));
+            app.update(snapshot(vec![list("a", Region::Bottom, 20, vec![])]));
+            let max = {
+                let width = app.transcript_columns();
+                let lines = transcript::wrap(app.transcript(), width).len();
+                lines.saturating_sub(usize::from(app.transcript_height()))
+            };
+            assert!(app.scroll_offset() <= max);
+        }
+
+        #[test]
+        fn an_overlay_comes_before_the_approval_keys() {
+            let (mut app, _) = ui_app();
+            app.update(event("s1", 1, request("a1")));
+            wait(&mut app, 2000);
+            app.update(snapshot(vec![picker(3)]));
+            assert_eq!(app.update(key(KeyCode::Char('y'))), []);
+            assert_eq!(app.ui().query(), "y");
+            assert_eq!(app.input_text(), "");
+            let effects = app.update(key(KeyCode::Esc));
+            assert!(
+                matches!(
+                    effects.as_slice(),
+                    [Effect::UiEvent(UiEventParams {
+                        event: UiEvent::Cancel,
+                        ..
+                    })]
+                ),
+                "{effects:?}"
+            );
+            assert!(app.pending_approval().is_some());
+            assert!(app.ui().top_overlay(Some("s1")).is_none());
+        }
+
+        #[test]
+        fn f2_focuses_a_panel_and_enter_submits() {
+            let (mut app, _) = ui_app();
+            app.update(snapshot(vec![list(
+                "a",
+                Region::Sidebar,
+                3,
+                vec![UiEventKind::Submit],
+            )]));
+            assert_eq!(app.update(key(KeyCode::F(2))), []);
+            assert_eq!(app.ui().focus(), Some("p/a"));
+            assert_eq!(app.update(key(KeyCode::Down)), []);
+            assert_eq!(app.update(key(KeyCode::Enter)), [submit("p/a", "i1")]);
+            assert_eq!(app.update(key(KeyCode::Char('a'))), []);
+            assert_eq!(app.input_text(), "a");
+            assert_eq!(app.ui().focus(), None);
+        }
+
+        #[test]
+        fn a_switch_from_the_server_attaches_that_session() {
+            let (mut app, _) = ui_app();
+            let effects = app.update(patch(vec![UiOp::SwitchSession {
+                session_id: "s2".into(),
+            }]));
+            assert_eq!(
+                effects,
+                [
+                    Effect::Unsubscribe {
+                        session_id: "s1".into()
+                    },
+                    subscribe("s2", 0)
+                ]
+            );
+            let effects = app.update(patch(vec![UiOp::SwitchSession {
+                session_id: "s9".into(),
+            }]));
+            assert_eq!(effects, [Effect::RefreshSessions]);
+            let effects = app.update(Action::Sessions(vec![
+                idle("s1", 2),
+                idle("s2", 1),
+                idle("s9", 3),
+            ]));
+            assert_eq!(
+                effects,
+                [
+                    Effect::Unsubscribe {
+                        session_id: "s2".into()
+                    },
+                    subscribe("s9", 0)
+                ]
+            );
+            // Only once.
+            assert_eq!(app.update(Action::Sessions(vec![idle("s9", 3)])), []);
+        }
+
+        #[test]
+        fn ticks_release_held_back_selects() {
+            let (mut app, t0) = ui_app();
+            app.update(snapshot(vec![list(
+                "a",
+                Region::Sidebar,
+                10,
+                vec![UiEventKind::Select],
+            )]));
+            app.update(key(KeyCode::F(2)));
+            let first = app.update(key(KeyCode::Down));
+            assert_eq!(first.len(), 1, "{first:?}");
+            assert_eq!(app.update(key(KeyCode::Down)), []);
+            assert_eq!(app.update(key(KeyCode::Down)), []);
+            let at = t0 + Duration::from_millis(200);
+            let effects = app.update(Action::Tick(at));
+            assert_eq!(
+                effects,
+                [Effect::UiEvent(UiEventParams {
+                    panel: "p/a".into(),
+                    session_id: Some("s1".into()),
+                    event: UiEvent::Select { item: "i3".into() },
+                })]
+            );
+        }
+
+        #[test]
+        fn paste_goes_to_an_open_picker() {
+            let (mut app, _) = ui_app();
+            app.update(snapshot(vec![picker(3)]));
+            assert_eq!(app.update(Action::Paste("ab".into())), []);
+            assert_eq!(app.ui().query(), "ab");
+            assert_eq!(app.input_text(), "");
+            app.update(key(KeyCode::Esc));
+            app.update(Action::Paste("cd".into()));
+            assert_eq!(app.input_text(), "cd");
+        }
+
+        #[test]
+        fn a_snapshot_keeps_toasts_and_a_patch_toasts() {
+            let (mut app, _) = ui_app();
+            app.update(patch(vec![UiOp::Toast {
+                toast: h7_protocol::ui::Toast {
+                    plugin: "p".into(),
+                    text: "hi".into(),
+                    level: NoticeLevel::Info,
+                    timeout_ms: 5_000,
+                },
+            }]));
+            app.update(snapshot(vec![]));
+            assert_eq!(app.ui().toasts().len(), 1);
+        }
     }
 }
