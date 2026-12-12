@@ -364,6 +364,11 @@ impl PluginHandle {
         if !self.hooks(event.type_name()) || !self.is_running() {
             return unchanged(event);
         }
+        // Checked before the budget starts: an oversized event costs the
+        // plugin nothing and must not time out on a slow machine.
+        if serde_json::to_vec(&event).is_ok_and(|json| json.len() > MAX_EVENT_BYTES) {
+            return unchanged(event);
+        }
         let deadline = Instant::now() + self.budgets.hook;
         let answer = self
             .submit(deadline, |reply| Job::Hook {
