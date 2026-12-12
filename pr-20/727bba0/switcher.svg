@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="924" height="594" viewBox="0 0 924 594">
+<style>text{font-family:"Cascadia Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px;white-space:pre}</style>
+<rect width="100%" height="100%" rx="6" fill="#0c0c10"/>
+<text x="12" y="26.25" textLength="495" lengthAdjust="spacingAndGlyphs" fill="#dc7085" font-weight="bold">&gt; Why does the config loader ignore H7_HOME on Windows?</text>
+<text x="12" y="45.25" textLength="450" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">Let me look at how the home directory is resolved.</text>
+<text x="12" y="64.25" textLength="387" lengthAdjust="spacingAndGlyphs" fill="#7c7ef6">⏵ Read (read)  crates/h7-server/src/home.rs</text>
+<text x="12" y="83.25" textLength="207" lengthAdjust="spacingAndGlyphs" fill="#7c7ef6">⏵ Grep (search)  crates</text>
+<text x="12" y="102.25" textLength="396" lengthAdjust="spacingAndGlyphs" fill="#ff6060">⏵ Bash (shell)  cargo test -p h7-server home</text>
+<text x="12" y="121.25" textLength="450" lengthAdjust="spacingAndGlyphs" fill="#ff6060">✗ error: test failed, to rerun pass `-p h7-server`</text>
+<text x="12" y="140.25" textLength="387" lengthAdjust="spacingAndGlyphs" fill="#7c7ef6">⏵ Edit (edit)  crates/h7-server/src/home.rs</text>
+<text x="12" y="159.25" textLength="594" lengthAdjust="spacingAndGlyphs" fill="#caa27d">⏵ WebFetch (web)  https://doc.rust-lang.org/std/env/fn.var_os.html</text>
+<text x="12" y="178.25" textLength="513" lengthAdjust="spacingAndGlyphs" fill="#7c7ef6">⏵ notes.add (plugin)  {&quot;text&quot;:&quot;H7_HOME fixed on Windows&quot;}</text>
+<text x="12" y="197.25" textLength="207" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">· plugin notes reloaded</text>
+<text x="12" y="216.25" textLength="342" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">· warning: plugin git-status took 1.2s</text>
+<text x="12" y="235.25" textLength="495" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">`var_os` was read before the override was set. The fix:</text>
+<text x="21" y="254.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">┌</text>
+<text x="30" y="254.25" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#dc7085" font-weight="bold"> Sessions</text>
+<text x="120" y="254.25" textLength="783" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">──────────────────────────────────────────────────────────────────────────────────────┐</text>
+<text x="12" y="273.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#567dff">`</text>
+<text x="21" y="273.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">│</text>
+<text x="30" y="273.25" textLength="297" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">    2b81e0  running   /work/other</text>
+<text x="894" y="273.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">│</text>
+<rect x="39" y="278" width="846" height="19" fill="#dc7085"/>
+<text x="12" y="292.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#567dff">l</text>
+<text x="21" y="292.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">│</text>
+<text x="39" y="292.25" textLength="306" lengthAdjust="spacingAndGlyphs" fill="#000000">▸* 7f3a9c  idle      /work/project</text>
+<text x="894" y="292.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">│</text>
+<text x="12" y="311.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#567dff">`</text>
+<text x="21" y="311.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">│</text>
+<text x="30" y="311.25" textLength="333" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">    c05d44  exited    /home/dev/notes</text>
+<text x="894" y="311.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">│</text>
+<text x="21" y="330.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">└</text>
+<text x="30" y="330.25" textLength="378" lengthAdjust="spacingAndGlyphs" fill="#dc7085" font-weight="bold"> Enter switch · n new · x close · Esc back</text>
+<text x="417" y="330.25" textLength="486" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">─────────────────────────────────────────────────────┘</text>
+<text x="12" y="349.25" textLength="171" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">The tests pass now.</text>
+<text x="12" y="558.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc7085" font-weight="bold">›</text>
+<text x="12" y="577.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#7c7ef6">●</text>
+<text x="21" y="577.25" textLength="432" lengthAdjust="spacingAndGlyphs" fill="#a25fa3"> 7f3a9c  claude · opus  idle  48.2k↑ 3.9k↓ $0.42</text>
+<text x="714" y="577.25" textLength="198" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">2/3 sessions   F1 help</text>
+</svg>
