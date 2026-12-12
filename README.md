@@ -377,11 +377,24 @@ loading any plugin: the way out if one misbehaves.
   itself parses as a read or a search (Codex's own classification stays in the
   tool input as `commandActions`). File changes are `edit`, web searches `web`,
   calls to Codex's own MCP servers `other`.
+- Plugin tools: when a plugin provides tools, H7 starts Codex with its MCP
+  bridge as the server `h7` (`-c mcp_servers.h7.*`, with `H7_HOME` in the
+  server's environment), so the tools reach Codex sessions as they reach
+  Claude ones. A call shows as kind `plugin`, tool `h7.<name>`. Codex asks
+  before it calls an MCP tool; for the `h7` server that question appears as an
+  H7 approval (`h7 approve <session> <id>`) and goes through plugins' approval
+  hooks like any other. A plugin that approves `read` and `search` kinds does
+  not approve a Codex command (always `shell`) or a plugin tool call.
+  Not yet checked against the real CLI (owner manual check): the elicitation
+  Codex sends for a tool call of the `h7` server. H7 reads the tool's name from
+  its `_meta.tool_title` (else the first quoted word of its message) and
+  answers `{"action": "accept" | "decline" | "cancel"}` as the schema says; if
+  your Codex words it differently, the approval shows tool `h7` with no name.
 - Approvals: Codex's command and file-change approvals appear as H7 approvals
   (`h7 approve <session> <id>`, add `--deny` to refuse). Denying lets the turn
   go on: Codex is told the command was declined and carries on. Any other
-  Codex prompt (for instance an MCP elicitation) is refused automatically and
-  H7 shows a notice.
+  Codex prompt (for instance a prompt from another MCP server) is refused
+  automatically and H7 shows a notice.
 - Interrupt: Ctrl+C or an interrupt cancels pending approvals and then
   interrupts the turn; the session stays usable.
 - Usage shows token counts and no cost: Codex reports none.

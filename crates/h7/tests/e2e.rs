@@ -1677,3 +1677,118 @@ fn the_bridge_serves_a_plugin_tool() {
     assert_eq!(code, Some(1), "stderr: {err}");
     assert!(replies.is_empty());
 }
+
+// ---- plugin tools and plugins with the Codex backend ---------------------
+
+/// Starts `h7 run --backend codex <prompt>` and returns it with its session id.
+fn start_codex_run(home: &Path, prompt: &str) -> (ChildGuard, String) {
+    use std::io::{BufRead, BufReader};
+    let mut run = ChildGuard(
+        h7_codex(home)
+            .args(["run", "--backend", "codex", prompt])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut run_stderr = BufReader::new(run.0.stderr.take().unwrap());
+    let mut line = String::new();
+    run_stderr.read_line(&mut line).unwrap();
+    let id = line
+        .trim()
+        .strip_prefix("session ")
+        .unwrap_or_else(|| panic!("no session line: {line:?}"))
+        .to_string();
+    (run, id)
+}
+
+/// Answers approval `approval` of session `id` once it is pending.
+fn answer_approval(home: &Path, id: &str, approval: &str, extra: &[&str]) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let out = h7_codex(home)
+            .args(["approve", id, approval])
+            .args(extra)
+            .output()
+            .unwrap();
+        if out.status.success() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{}", describe(&out));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The text `run` printed, once it has exited.
+fn finish_run(mut run: ChildGuard) -> (std::process::ExitStatus, String) {
+    let status = exited_within(&mut run.0, Duration::from_secs(30))
+        .expect("run did not exit after the approval");
+    let mut out = String::new();
+    run.0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    (status, out)
+}
+
+#[test]
+fn a_plugin_tool_reaches_a_codex_session_through_the_bridge() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    copy_fixtures(home.path(), &["notes"]);
+
+    // The stand-in is told to start the bridge (`-c mcp_servers.h7.*`), asks
+    // before the call (an elicitation, a plugin approval for H7) and, once it
+    // is approved, makes a real MCP call to the `notes` plugin.
+    let (run, id) = start_codex_run(home.path(), "plugin note_add {\"text\":\"buy milk\"}");
+    answer_approval(home.path(), &id, "0", &[]);
+    let (status, out) = finish_run(run);
+    assert!(status.success(), "{out}");
+    assert!(out.contains("[approval 0]"), "{out}");
+    assert!(out.trim_end().ends_with("tool: saved note 1"), "{out}");
+
+    let log = session_log(home.path(), &id);
+    assert!(
+        log.contains(r#""tool":"h7.note_add""#) && log.contains(r#""kind":"plugin""#),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_denied_plugin_tool_call_in_codex_never_reaches_the_plugin() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    copy_fixtures(home.path(), &["notes"]);
+
+    let (run, id) = start_codex_run(home.path(), "plugin");
+    answer_approval(home.path(), &id, "0", &["--deny"]);
+    let (status, out) = finish_run(run);
+    assert!(status.success(), "{out}");
+    assert!(out.trim_end().ends_with("denied"), "{out}");
+
+    // The first call that is allowed is note 1: the denied one saved nothing.
+    let (run, id) = start_codex_run(home.path(), "plugin");
+    answer_approval(home.path(), &id, "0", &[]);
+    let (_, out) = finish_run(run);
+    assert!(out.trim_end().ends_with("tool: saved note 1"), "{out}");
+}
+
+#[test]
+fn auto_read_does_not_approve_a_codex_command_or_plugin_call() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    copy_fixtures(home.path(), &["auto-read", "notes"]);
+
+    // Every Codex command is `shell`, so a plugin that approves reads leaves
+    // it for the user; a plugin tool call is `plugin`, which it leaves too.
+    for prompt in ["approve", "plugin"] {
+        let (run, id) = start_codex_run(home.path(), prompt);
+        std::thread::sleep(Duration::from_millis(700));
+        answer_approval(home.path(), &id, "0", &[]);
+        let (status, out) = finish_run(run);
+        assert!(status.success(), "{out}");
+        assert!(out.contains("[approval 0]"), "{out}");
+    }
+}
