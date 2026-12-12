@@ -1046,6 +1046,81 @@ async fn plugins_cannot_pick_a_mode_that_never_asks() {
     shutdown(c, server).await;
 }
 
+/// The `fake_codex` example of this crate, built once per test run.
+fn fake_codex() -> std::path::PathBuf {
+    static EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let output = std::process::Command::new(cargo)
+            .args([
+                "build",
+                "--quiet",
+                "-p",
+                "h7-server",
+                "--example",
+                "fake_codex",
+                "--message-format=json",
+            ])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .stderr(std::process::Stdio::inherit())
+            .output()
+            .expect("run cargo build");
+        assert!(output.status.success(), "building fake_codex failed");
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == "fake_codex")
+            .filter_map(|m| m["executable"].as_str().map(std::path::PathBuf::from))
+            .next_back()
+            .expect("cargo reported no executable for fake_codex")
+    })
+    .clone()
+}
+
+#[tokio::test]
+async fn a_plugin_cannot_widen_a_codex_session() {
+    let _home = TempHome::new();
+    // SAFETY: `TempHome` holds the env lock for the whole test.
+    unsafe { std::env::set_var("H7_CODEX_BIN", fake_codex()) };
+    let stub = Arc::new(StubHost::default());
+    let server = start(Some(stub.clone()));
+    let mut c = Conn::open().await;
+    c.hello(&[]).await;
+    // The stub host holds no grant at all: what any plugin can reach.
+    let actions = stub.actions().await;
+    let id = actions
+        .create(SessionCreateParams {
+            backend: "codex".into(),
+            cwd: std::env::temp_dir(),
+            prompt: None,
+            permission_mode: None,
+        })
+        .await
+        .unwrap();
+    let error = actions
+        .set_mode(&id, "full-access".into())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, CoreError::Denied(_)), "{error}");
+    // Narrowing stays open to plugins.
+    actions.set_mode(&id, "read-only".into()).await.unwrap();
+    let turn = actions.send(&id, "settings".into()).await.unwrap();
+    let outcome = actions
+        .wait(&id, WaitFor::Turn(turn), Duration::from_secs(10))
+        .await
+        .unwrap();
+    // The turn Codex ran asked for approvals inside the read-only sandbox,
+    // never `never` with `dangerFullAccess`.
+    assert_eq!(
+        outcome.turn.unwrap().result.as_deref(),
+        Some("settings: model=- approval=untrusted sandbox=readOnly")
+    );
+    actions.close(&id).await.unwrap();
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("H7_CODEX_BIN") };
+    shutdown(c, server).await;
+}
+
 #[tokio::test]
 async fn tool_calls_carry_their_session() {
     let _home = TempHome::new();
