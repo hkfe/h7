@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="924" height="594" viewBox="0 0 924 594">
+<style>text{font-family:"Cascadia Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px;white-space:pre}</style>
+<rect width="100%" height="100%" rx="6" fill="#0c0c10"/>
+<text x="57" y="45.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">┌</text>
+<text x="66" y="45.25" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#3d4459" font-weight="bold"> Keys</text>
+<text x="120" y="45.25" textLength="747" lengthAdjust="spacingAndGlyphs" fill="#3d4459">──────────────────────────────────────────────────────────────────────────────────┐</text>
+<text x="57" y="64.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="75" y="64.25" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">Normal</text>
+<text x="858" y="64.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="83.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="83.25" textLength="675" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   Enter                           send (starts a session if there is none)</text>
+<text x="858" y="83.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="102.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="102.25" textLength="387" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   Shift+Enter, Alt+Enter, Ctrl+J  new line</text>
+<text x="858" y="102.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="121.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="121.25" textLength="783" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   Esc                             interrupt the running turn; if idle, clear the input</text>
+<text x="858" y="121.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="140.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="140.25" textLength="684" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   Ctrl+C                          interrupt; when idle, press twice to quit</text>
+<text x="858" y="140.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="159.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="159.25" textLength="567" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   Ctrl+D                          quit when the input is empty</text>
+<text x="858" y="159.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="178.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="178.25" textLength="648" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   Ctrl+N, Ctrl+S, Ctrl+W          new, switch, close (asks y/n) session</text>
+<text x="858" y="178.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="197.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="197.25" textLength="504" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   PageUp, PageDown, mouse wheel   scroll the transcript</text>
+<text x="858" y="197.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="216.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="216.25" textLength="477" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   End, Ctrl+End                   back to the bottom</text>
+<text x="858" y="216.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="235.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="235.25" textLength="432" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   Up, Down                        input history</text>
+<text x="858" y="235.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="254.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="254.25" textLength="423" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   Ctrl+Left, Ctrl+Right           move by word</text>
+<text x="858" y="254.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="273.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="273.25" textLength="567" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   F1, /help                       this help, with the commands</text>
+<text x="858" y="273.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="292.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="292.25" textLength="432" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   F2                              plugin panels</text>
+<text x="858" y="292.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="311.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="311.25" textLength="486" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   Tab                             complete a /command</text>
+<text x="858" y="311.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="330.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="75" y="330.25" textLength="468" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">Session switcher                            Approval</text>
+<text x="858" y="330.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="349.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="349.25" textLength="783" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   Up, Down, k, j  move the selection          y                 allow (not Enter; aft…</text>
+<text x="858" y="349.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="368.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="368.25" textLength="621" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   Enter           switch to the selected…     n, Esc            deny</text>
+<text x="858" y="368.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="387.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="387.25" textLength="783" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   n               new session in this dir…    v                 show or hide the full…</text>
+<text x="858" y="387.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="406.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="406.25" textLength="711" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   x               close the selected sess…    Ctrl+S            switch session</text>
+<text x="858" y="406.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="425.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="425.25" textLength="774" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   Esc             back                        PageUp, PageDown  scroll the transcript</text>
+<text x="858" y="425.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="444.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="75" y="444.25" textLength="468" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">Panels                                      Commands</text>
+<text x="858" y="444.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="463.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="463.25" textLength="774" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   F2                     focus the next p…    //text     send /text to the agent; an…</text>
+<text x="858" y="463.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="482.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="482.25" textLength="666" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   Up, Down, PageUp, Pa…  move                 /notes     List saved notes</text>
+<text x="858" y="482.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="501.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="501.25" textLength="621" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   Enter                  choose               /note-add  Save a note</text>
+<text x="858" y="501.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="520.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="66" y="520.25" textLength="693" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   Esc                    back to the input    /status    Show the git status</text>
+<text x="858" y="520.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="12" y="539.25" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#3d4459">─────└</text>
+<text x="66" y="539.25" textLength="135" lengthAdjust="spacingAndGlyphs" fill="#3d4459" font-weight="bold"> any key closes</text>
+<text x="210" y="539.25" textLength="657" lengthAdjust="spacingAndGlyphs" fill="#3d4459">────────────────────────────────────────────────────────────────────────┘</text>
+<text x="867" y="539.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#868a9c">ns</text>
+<text x="894" y="539.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3d4459">──</text>
+<text x="21" y="558.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc7085" font-weight="bold">›</text>
+<text x="39" y="558.25" textLength="324" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-style="italic">ask anything, or type / for commands</text>
+<text x="21" y="577.25" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#5ad48c">● idle</text>
+<text x="102" y="577.25" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8">claude · opus</text>
+<text x="246" y="577.25" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#868a9c">permissions:</text>
+<text x="363" y="577.25" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8">ask first</text>
+<text x="822" y="577.25" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold">esc</text>
+<text x="858" y="577.25" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#868a9c">close</text>
+</svg>

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="924" height="594" viewBox="0 0 924 594">
+<style>text{font-family:"Cascadia Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px;white-space:pre}</style>
+<rect width="100%" height="100%" rx="6" fill="#0c0c10"/>
+<text x="21" y="26.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc7085" font-weight="bold">&gt;</text>
+<text x="39" y="26.25" textLength="477" lengthAdjust="spacingAndGlyphs" fill="#dc7085" font-weight="bold">Why does the config loader ignore H7_HOME on Windows?</text>
+<text x="12" y="45.25" textLength="477" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   Let me look at how the home directory is resolved.</text>
+<text x="21" y="64.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#5ad48c">⏵</text>
+<text x="39" y="64.25" textLength="369" lengthAdjust="spacingAndGlyphs" fill="#5ad48c">Read (read)  crates/h7-server/src/home.rs</text>
+<text x="21" y="83.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#5ad48c">⏵</text>
+<text x="39" y="83.25" textLength="189" lengthAdjust="spacingAndGlyphs" fill="#5ad48c">Grep (search)  crates</text>
+<text x="21" y="102.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#ff6e6e">⏵</text>
+<text x="39" y="102.25" textLength="378" lengthAdjust="spacingAndGlyphs" fill="#ff6e6e">Bash (shell)  cargo test -p h7-server home</text>
+<text x="21" y="121.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#ff6e6e">✗</text>
+<text x="39" y="121.25" textLength="432" lengthAdjust="spacingAndGlyphs" fill="#ff6e6e">error: test failed, to rerun pass `-p h7-server`</text>
+<text x="21" y="140.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#5ad48c">⏵</text>
+<text x="39" y="140.25" textLength="369" lengthAdjust="spacingAndGlyphs" fill="#5ad48c">Edit (edit)  crates/h7-server/src/home.rs</text>
+<text x="21" y="159.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc7085">⏵</text>
+<text x="39" y="159.25" textLength="576" lengthAdjust="spacingAndGlyphs" fill="#dc7085">WebFetch (web)  https://doc.rust-lang.org/std/env/fn.var_os.html</text>
+<text x="21" y="178.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#5ad48c">⏵</text>
+<text x="39" y="178.25" textLength="495" lengthAdjust="spacingAndGlyphs" fill="#5ad48c">notes.add (plugin)  {&quot;text&quot;:&quot;H7_HOME fixed on Windows&quot;}</text>
+<text x="21" y="197.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c">·</text>
+<text x="39" y="197.25" textLength="189" lengthAdjust="spacingAndGlyphs" fill="#868a9c">plugin notes reloaded</text>
+<text x="21" y="216.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c">·</text>
+<text x="39" y="216.25" textLength="324" lengthAdjust="spacingAndGlyphs" fill="#868a9c">warning: plugin git-status took 1.2s</text>
+<text x="12" y="235.25" textLength="522" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   `var_os` was read before the override was set. The fix:</text>
+<text x="39" y="273.25" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff">```rust</text>
+<text x="39" y="292.25" textLength="477" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff">let home = env::var_os(&quot;H7_HOME&quot;).map(PathBuf::from);</text>
+<text x="39" y="311.25" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff">```</text>
+<text x="12" y="349.25" textLength="198" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   The tests pass now.</text>
+<text x="12" y="539.25" textLength="756" lengthAdjust="spacingAndGlyphs" fill="#3d4459">────────────────────────────────────────────────────────────────────────────────────</text>
+<text x="768" y="539.25" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#868a9c"> 2/3 sessions</text>
+<text x="894" y="539.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3d4459">──</text>
+<text x="21" y="558.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc7085" font-weight="bold">›</text>
+<text x="39" y="558.25" textLength="324" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-style="italic">ask anything, or type / for commands</text>
+<text x="21" y="577.25" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#5ad48c">● idle</text>
+<text x="102" y="577.25" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8">claude · opus</text>
+<text x="246" y="577.25" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#868a9c">permissions:</text>
+<text x="363" y="577.25" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8">ask first</text>
+<text x="471" y="577.25" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#868a9c">main +2</text>
+<text x="561" y="577.25" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#868a9c">3 notes</text>
+<text x="651" y="577.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold">/</text>
+<text x="669" y="577.25" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#868a9c">commands</text>
+<text x="768" y="577.25" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold">ctrl+s</text>
+<text x="831" y="577.25" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#868a9c">sessions</text>
+</svg>
