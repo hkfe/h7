@@ -159,10 +159,10 @@ behaviour or policy belongs in a plugin the user writes.
 
 ## Tooling
 
-Repository tooling is Rust (a test, an example or a small binary) or a short
-bash script that runs in Git Bash and on Linux. Do not add Python or Node
-scripts or dependencies. (`.github/scripts/release.py` predates this rule; do
-not add to it.)
+Repository tooling may be Rust (a test, an example or a small binary), bash
+that runs in Git Bash and on Linux, or Python 3 using only the standard
+library (for example `.github/scripts/release.py`). No Node. The shipped `h7`
+binary and plugins stay Rust and Luau only.
 
 ## Docs
 
