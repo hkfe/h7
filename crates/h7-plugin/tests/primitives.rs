@@ -429,6 +429,8 @@ async fn every_test_plugin_loads_together() {
         "redact",
         "notes",
         "auto-read",
+        "coop-lab",
+        "review-loop",
     ];
     let h = Harness::start(&names).await;
     let list: PluginListResult = h.request(method::PLUGIN_LIST, json!({})).await.unwrap();
