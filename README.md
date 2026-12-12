@@ -304,8 +304,9 @@ end)
 **`h7.tool(spec, fn)`** adds a tool the agent can call. `spec` is
 `{ name, description, input_schema }` (a JSON Schema). `fn(input)` returns a
 string or a table (sent as JSON), or raises an error, which the agent sees as
-the tool's error. The agent calls it as `mcp__h7__<name>`, and the call asks
-for approval like any other tool, with kind `plugin`.
+the tool's error. The agent calls it as `mcp__h7__<name>` (Claude) or
+`h7.<name>` (Codex), and the call asks for approval like any other tool, with
+kind `plugin`.
 
 ```lua
 h7.tool({
@@ -346,12 +347,22 @@ for good, until a reload starts a new one. A command's or tool's own error goes
 back to whoever asked and counts no fault. Whatever a plugin does, the server
 never waits for it longer than its budget.
 
-**Tools reach Claude through `h7 mcp-bridge`**, a process Claude Code starts
-from the `--mcp-config` H7 passes it; it connects back to the server. A
-session that was started while no plugin tool existed has none: start a new
-session after adding the first one. Plugin tools reach Claude sessions only:
-a Codex session does not get them (see Codex backend), while commands, hooks
-and status segments work with both backends.
+**Tools reach the agent through `h7 mcp-bridge`**, a process the agent CLI
+starts from the MCP configuration H7 passes it (`--mcp-config` for Claude
+Code, `-c mcp_servers.h7.*` for Codex); it connects back to the server and
+tells it which session it serves. A session that was started while no plugin
+tool existed has none: start a new session after adding the first one.
+Commands, hooks, status segments and tools work with both backends.
+
+**Every plugin tool call asks for approval first.** With Claude Code, its own
+permission prompt for the tool is the approval. Codex may call an MCP tool
+without asking (it decides from its approval policy), so for a Codex session
+H7 asks itself before it runs the tool: an approval `h7-tool-<n>` of kind
+`plugin`, for tool `h7.<name>`, in every permission mode (`full-access`
+included). If Codex asks first as well, H7 answers Codex's question itself,
+so you are asked once. Only an approval (yours or a plugin hook's) runs the
+tool; a deny, an interrupt, the session closing, or no answer within 60 s
+means the tool does not run and Codex gets an error result.
 
 `H7_DISABLE_PLUGINS=1` in the environment of a server starts it without
 loading any plugin: the way out if one misbehaves.
@@ -381,9 +392,10 @@ loading any plugin: the way out if one misbehaves.
   command: every one is `shell`.
 - Approvals: Codex's command and file-change approvals appear as H7 approvals
   (`h7 approve <session> <id>`, add `--deny` to refuse). Denying lets the turn
-  go on: Codex is told the command was declined and carries on. Any other
-  Codex prompt (for instance a prompt from an MCP server) is refused
-  automatically and H7 shows a notice.
+  go on: Codex is told the command was declined and carries on. Plugin tool
+  calls are approved by H7 itself (see Plugins). Any other Codex prompt (for
+  instance a prompt from another MCP server) is refused automatically and H7
+  shows a notice.
 - Interrupt: Ctrl+C or an interrupt cancels pending approvals and then
   interrupts the turn; the session stays usable.
 - Usage shows token counts and no cost: Codex reports none.
@@ -393,13 +405,10 @@ loading any plugin: the way out if one misbehaves.
   they cannot be resumed with `codex resume`.
 - Your Codex configuration applies, including the MCP servers it lists. Tool
   calls of those MCP servers are not confined by the Codex sandbox.
-- Plugin tools (`h7.tool`) are not given to Codex sessions: Codex would run
-  them without asking H7 for approval. They reach Claude sessions only. H7
-  has no gate of its own for an MCP tool call made by Codex, and whether Codex
-  asks before calling one in `default` mode has not been checked against the
-  real CLI, so Codex does not get H7's MCP bridge until an `h7` tool call
-  through Codex is shown to raise an H7 approval of kind `plugin` before it
-  runs.
+- Plugin tools (`h7.tool`) are given to Codex as the MCP server `h7`. Codex
+  runs MCP tool calls outside its sandbox, which is why H7 asks for approval
+  of each one itself (see Plugins). Codex gives up on a tool call after 130 s
+  for this server: room for the approval and the tool's own 60 s.
 - On Windows, a failed command with `setup refresh had errors` is a problem of
   the Codex sandbox on that machine. It is fixed in Codex, not in H7.
 - Closing a session can take up to 10 s: H7 closes Codex's input and waits for
@@ -512,7 +521,6 @@ milestone 2 client ignores `kind` and skips `notice` events.
 ## Current limits
 
 - Two real backends: Claude Code and Codex.
-- Plugin tools reach Claude sessions only, not Codex sessions.
 - No plugin UI beyond commands and status segments. The UI's command list
   refreshes on start, on `/help` and on Tab.
 - One UI theme, no configuration file: the keys and colours are fixed.
