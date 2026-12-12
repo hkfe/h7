@@ -34,12 +34,15 @@ changed. With Codex, `full-access` also turns its sandbox off
 
 In the window, `/mode` lists the modes the session's backend offers and
 `/mode <name>` switches to one, without restarting the session. With Claude
-Code the modes are `default`, `acceptEdits`, `plan` and `bypassPermissions`.
+Code the modes are `default`, `acceptEdits`, `plan` and `bypassPermissions`;
+with Codex `default`, `read-only` and `full-access`.
 See [Backends](backends.md#switching-model-and-mode).
 
 Only you can choose a mode that does not ask. A plugin's `ctx.set_mode`, or a
 session a plugin creates, is limited to modes in which the agent asks before
-it edits a file or runs a command (Claude Code `default` or `plan`).
+it edits a file or runs a command (Claude Code `default` or `plan`; Codex
+`read-only`). With Codex, `default` does not ask, so a plugin cannot choose it
+either.
 
 ## Approvals
 
