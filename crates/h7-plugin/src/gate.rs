@@ -500,7 +500,10 @@ fn run_watchdog(shared: &WatchdogShared, tick: Duration) {
         // Outside the lock: a callback may drop a `WatchGuard`. A callback
         // that panics must not end the thread that watches every plugin.
         for callback in unresponsive {
-            if std::panic::catch_unwind(AssertUnwindSafe(callback)).is_err() {
+            if let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(callback)) {
+                // Leaked, not dropped: a payload whose drop panics would end
+                // the thread after all.
+                std::mem::forget(payload);
                 tracing::error!("an on_unresponsive callback of the plugin watchdog panicked");
             }
         }
