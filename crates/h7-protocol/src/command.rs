@@ -15,4 +15,21 @@ pub enum AgentCommand {
     Approval { id: String, approved: bool },
     /// Stops the agent; its event stream then ends with `SessionExited`.
     Shutdown,
+    /// Switches the agent's model; the name is one of the backend's `BackendInfo::models`.
+    SetModel(String),
+    /// Switches the agent's mode; the name is one of the backend's `BackendInfo::modes`.
+    SetMode(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_and_mode_commands_carry_their_name() {
+        assert_ne!(
+            AgentCommand::SetModel("a".into()),
+            AgentCommand::SetMode("a".into())
+        );
+    }
 }

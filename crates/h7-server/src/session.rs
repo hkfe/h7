@@ -923,6 +923,7 @@ impl Session {
             queued: u32::try_from(log.queue.len()).unwrap_or(u32::MAX),
             pending_approvals: u32::try_from(log.pending.len()).unwrap_or(u32::MAX),
             model: log.model.clone(),
+            mode: None,
         }
     }
 
@@ -2847,7 +2848,10 @@ mod tests {
                                 break;
                             }
                         }
-                        AgentCommand::Interrupt | AgentCommand::Approval { .. } => {}
+                        AgentCommand::Interrupt
+                        | AgentCommand::Approval { .. }
+                        | AgentCommand::SetModel(_)
+                        | AgentCommand::SetMode(_) => {}
                         AgentCommand::Shutdown => break,
                     }
                 }
@@ -3644,7 +3648,9 @@ mod tests {
                             result: None,
                             turn: None,
                         }],
-                        AgentCommand::Approval { .. } => vec![],
+                        AgentCommand::Approval { .. }
+                        | AgentCommand::SetModel(_)
+                        | AgentCommand::SetMode(_) => vec![],
                         AgentCommand::Shutdown => break,
                     };
                     for reply in replies {

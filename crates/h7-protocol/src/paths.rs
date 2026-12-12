@@ -49,6 +49,18 @@ pub fn plugins_file() -> PathBuf {
     home_dir().join("plugins.json")
 }
 
+pub fn config_file() -> PathBuf {
+    home_dir().join("config.toml")
+}
+
+pub fn memory_dir() -> PathBuf {
+    home_dir().join("memory")
+}
+
+pub fn plugin_data_dir(name: &str) -> PathBuf {
+    home_dir().join("plugin-data").join(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,6 +75,12 @@ mod tests {
         assert_eq!(lock_file(), home.path().join("server.lock"));
         assert_eq!(plugins_dir(), home.path().join("plugins"));
         assert_eq!(plugins_file(), home.path().join("plugins.json"));
+        assert_eq!(config_file(), home.path().join("config.toml"));
+        assert_eq!(memory_dir(), home.path().join("memory"));
+        assert_eq!(
+            plugin_data_dir("git-status"),
+            home.path().join("plugin-data").join("git-status")
+        );
     }
 
     #[test]

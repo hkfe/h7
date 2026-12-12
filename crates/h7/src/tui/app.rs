@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use h7_protocol::event::{AgentEvent, SessionState};
 use h7_protocol::methods::{SessionInfo, capability};
-use h7_protocol::plugin::{BUILTIN_COMMANDS, CommandInfo, StatusSegment, is_command_name};
+use h7_protocol::plugin::{CLIENT_COMMANDS, CommandInfo, StatusSegment, is_command_name};
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -398,7 +398,7 @@ impl App {
             Action::Commands(list) => {
                 self.commands = list
                     .into_iter()
-                    .filter(|c| !BUILTIN_COMMANDS.contains(&c.name.as_str()))
+                    .filter(|c| !CLIENT_COMMANDS.contains(&c.name.as_str()))
                     .collect();
                 Vec::new()
             }
@@ -846,10 +846,10 @@ impl App {
         self.send_text(text)
     }
 
-    /// `/name args` typed and sent: a built-in is the TUI's own, anything
+    /// `/name args` typed and sent: `/help` is the TUI's own, anything
     /// else runs in the active session.
     fn command_input(&mut self, name: String, args: String) -> Vec<Effect> {
-        if BUILTIN_COMMANDS.contains(&name.as_str()) {
+        if CLIENT_COMMANDS.contains(&name.as_str()) {
             self.input.take();
             self.mode = Mode::Help;
             return vec![Effect::ListCommands];
@@ -884,7 +884,7 @@ impl App {
         if prefix.contains(char::is_whitespace) || prefix.starts_with('/') {
             return Vec::new();
         }
-        let names: Vec<&str> = BUILTIN_COMMANDS
+        let names: Vec<&str> = CLIENT_COMMANDS
             .iter()
             .copied()
             .chain(self.commands.iter().map(|c| c.name.as_str()))
@@ -966,6 +966,7 @@ impl App {
                 queued: 0,
                 pending_approvals: 0,
                 model: None,
+                mode: None,
             }));
             self.unlisted = Some(id.clone());
         }
@@ -1965,6 +1966,7 @@ mod model_tests {
             queued: 0,
             pending_approvals: 0,
             model: None,
+            mode: None,
         }
     }
 
@@ -3548,6 +3550,7 @@ mod model_tests {
             name: name.into(),
             description: description.into(),
             plugin: "p".into(),
+            args: vec![],
         }
     }
 
@@ -3620,12 +3623,37 @@ mod model_tests {
     }
 
     #[test]
+    fn model_and_mode_go_to_the_server() {
+        let mut app = attached_with(&["commands"]);
+        let model = CommandInfo {
+            plugin: "h7".into(),
+            ..cmd_info("model", "Switch the model")
+        };
+        let notes = cmd_info("notes", "List notes");
+        app.update(Action::Commands(vec![model.clone(), notes.clone()]));
+        assert_eq!(app.commands(), [model, notes]);
+        typed(&mut app, "/model sonnet");
+        assert_eq!(
+            app.update(key(KeyCode::Enter)),
+            vec![Effect::RunCommand {
+                session_id: "s1".into(),
+                name: "model".into(),
+                args: "sonnet".into(),
+            }]
+        );
+        typed(&mut app, "/help");
+        assert_eq!(app.update(key(KeyCode::Enter)), vec![Effect::ListCommands]);
+        assert_eq!(app.mode(), &Mode::Help);
+    }
+
+    #[test]
     fn a_listed_command_never_shadows_a_built_in() {
         let mut app = attached_with(&["commands"]);
         let help = CommandInfo {
             name: "help".into(),
             description: "not ours".into(),
             plugin: "rogue".into(),
+            args: vec![],
         };
         let notes = cmd_info("notes", "List notes");
         app.update(Action::Commands(vec![help, notes.clone()]));

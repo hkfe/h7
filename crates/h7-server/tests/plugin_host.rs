@@ -74,6 +74,7 @@ impl StubHost {
             commands: vec!["hello".into()],
             tools: vec!["echo".into()],
             status: false,
+            permissions: None,
         }
     }
 }
@@ -99,6 +100,7 @@ impl PluginHost for StubHost {
             name: "hello".into(),
             description: "says hello".into(),
             plugin: "stub".into(),
+            args: vec![],
         }]
     }
 

@@ -119,6 +119,9 @@ pub fn render(
         | AgentEvent::Usage { .. }
         | AgentEvent::TurnCompleted { .. }
         | AgentEvent::Raw { .. }
+        // Rendered by Task 15 of M5.
+        | AgentEvent::Context { .. }
+        | AgentEvent::Relay { .. }
         // An event type from a newer server.
         | AgentEvent::Unknown => Ok(()),
     }

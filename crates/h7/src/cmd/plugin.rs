@@ -146,6 +146,7 @@ fn state_name(state: PluginState) -> &'static str {
         PluginState::Loaded => "loaded",
         PluginState::Disabled => "disabled",
         PluginState::Failed => "failed",
+        PluginState::NeedsApproval => "needs_approval",
         PluginState::Unknown => "unknown",
     }
 }
@@ -230,6 +231,7 @@ mod tests {
                 commands: vec!["notes".into()],
                 tools: vec!["note_add".into()],
                 status: false,
+                permissions: None,
             },
             PluginInfo {
                 name: "broken".into(),
@@ -238,6 +240,7 @@ mod tests {
                 commands: vec![],
                 tools: vec![],
                 status: false,
+                permissions: None,
             },
         ];
         assert_eq!(

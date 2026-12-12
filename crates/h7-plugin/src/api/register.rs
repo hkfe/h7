@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use h7_protocol::event::NOT_HOOKABLE;
 use h7_protocol::plugin::{BUILTIN_COMMANDS, ToolInfo, is_command_name, is_tool_name};
 use mlua::{Lua, Table, Value};
 
@@ -73,10 +74,10 @@ fn on(registry: &RefCell<Registry>, kind: Value, handler: Value) -> Result<(), H
         ));
     };
     let kind = utf8(kind, "h7.on: the event type")?;
-    if kind == "notice" {
-        return Err(HostError::invalid_argument(
-            "h7.on: notice events do not pass through plugins",
-        ));
+    if NOT_HOOKABLE.contains(&kind.as_str()) {
+        return Err(HostError::invalid_argument(format!(
+            "h7.on: {kind} events do not pass through plugins"
+        )));
     }
     let mask = if kind == "*" {
         ALL_HOOKS
@@ -308,7 +309,9 @@ mod tests {
             assert_eq!(reg.hooks.len(), 2);
             assert_eq!(reg.hooks[0].mask, mask_of("assistant_text"));
             assert_eq!(reg.hooks[1].mask, ALL_HOOKS);
-            assert_eq!(ALL_HOOKS & mask_of("notice"), 0);
+            for name in NOT_HOOKABLE {
+                assert_eq!(ALL_HOOKS & mask_of(name), 0, "{name}");
+            }
         });
     }
 
@@ -336,10 +339,14 @@ mod tests {
             let invalid = [
                 r#"h7.on("nope", f)"#,
                 r#"h7.on("notice", f)"#,
+                r#"h7.on("relay", f)"#,
+                r#"h7.on("context", f)"#,
                 r#"h7.on("raw", 42)"#,
                 r#"h7.command("Bad Name", f)"#,
                 r#"h7.command("help", f)"#,
                 r#"h7.command({ name = "help" }, f)"#,
+                r#"h7.command("model", f)"#,
+                r#"h7.command({ name = "mode" }, f)"#,
                 r#"h7.command({ name = "a", description = string.rep("x", 121) }, f)"#,
                 r#"h7.tool({ name = "a.b", description = "", input_schema = {} }, f)"#,
                 r#"h7.tool({ name = "t", description = "d", input_schema = "x" }, f)"#,
@@ -352,6 +359,26 @@ mod tests {
                     .await
                     .contains("notice events do not pass through plugins")
             );
+            for name in ["relay", "context"] {
+                assert_eq!(
+                    message_of(&st, &format!(r#"h7.on("{name}", f)"#)).await,
+                    format!("h7.on: {name} events do not pass through plugins")
+                );
+            }
+            for body in [
+                r#"h7.command("model", f)"#,
+                r#"h7.command({ name = "mode" }, f)"#,
+            ] {
+                let name = if body.contains("model") {
+                    "model"
+                } else {
+                    "mode"
+                };
+                assert_eq!(
+                    message_of(&st, body).await,
+                    format!("h7.command: /{name} is a built-in command and cannot be replaced")
+                );
+            }
             assert_eq!(
                 message_of(&st, r#"h7.command("help", f)"#).await,
                 "h7.command: /help is a built-in command and cannot be replaced"

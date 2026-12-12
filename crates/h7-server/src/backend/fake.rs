@@ -98,6 +98,8 @@ async fn script(
             Some(AgentCommand::Interrupt) => continue,
             // Nothing pending between turns.
             Some(AgentCommand::Approval { .. }) => continue,
+            // Task 2 of M5.
+            Some(AgentCommand::SetModel(_) | AgentCommand::SetMode(_)) => continue,
             Some(AgentCommand::Shutdown) => {
                 if stubborn {
                     tokio::time::sleep(STUBBORN_DELAY).await;
@@ -325,7 +327,13 @@ async fn wait_slow(commands: &mut mpsc::Receiver<AgentCommand>) -> SlowOutcome {
             command = commands.recv() => match command {
                 Some(AgentCommand::Interrupt) => return SlowOutcome::Interrupted,
                 Some(AgentCommand::Shutdown) => return SlowOutcome::Exit(Some(0)),
-                Some(AgentCommand::UserMessage(_) | AgentCommand::Approval { .. }) => {}
+                Some(
+                    AgentCommand::UserMessage(_)
+                    | AgentCommand::Approval { .. }
+                    // Task 2 of M5.
+                    | AgentCommand::SetModel(_)
+                    | AgentCommand::SetMode(_),
+                ) => {}
                 None => return SlowOutcome::Exit(None),
             },
         }
@@ -349,7 +357,13 @@ async fn wait_answer(commands: &mut mpsc::Receiver<AgentCommand>, id: &str) -> A
             }) if answered == id => {
                 return ApprovalOutcome::Answered(approved);
             }
-            Some(AgentCommand::Approval { .. } | AgentCommand::UserMessage(_)) => {}
+            Some(
+                AgentCommand::Approval { .. }
+                | AgentCommand::UserMessage(_)
+                // Task 2 of M5.
+                | AgentCommand::SetModel(_)
+                | AgentCommand::SetMode(_),
+            ) => {}
             Some(AgentCommand::Interrupt) => return ApprovalOutcome::Interrupted,
             Some(AgentCommand::Shutdown) => return ApprovalOutcome::Exit(Some(0)),
             None => return ApprovalOutcome::Exit(None),

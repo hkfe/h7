@@ -102,6 +102,7 @@ mod tests {
             queued: 0,
             pending_approvals: 0,
             model: None,
+            mode: None,
         }
     }
 

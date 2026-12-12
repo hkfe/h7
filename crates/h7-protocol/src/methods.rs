@@ -44,6 +44,20 @@ pub mod method {
     pub const TOOL_LIST: &str = "tool.list";
     /// `ToolCallParams` -> `ToolCallResult` (long-running).
     pub const TOOL_CALL: &str = "tool.call";
+    /// `CommandCompleteParams` -> `CommandCompleteResult`.
+    pub const COMMAND_COMPLETE: &str = "command.complete";
+    /// Notification, no params: the command or key list changed; ask `command.list` again.
+    pub const COMMAND_CHANGED: &str = "command.changed";
+    /// `PluginApproveParams` -> `Empty`.
+    pub const PLUGIN_APPROVE: &str = "plugin.approve";
+    /// Notification, `PluginApprovalNeededParams`: a plugin waits for approval of its permissions.
+    pub const PLUGIN_APPROVAL_NEEDED: &str = "plugin.approval_needed";
+    /// `Empty` -> `ConfigListResult`.
+    pub const CONFIG_LIST: &str = "config.list";
+    /// `ConfigGetParams` -> `ConfigEntry`.
+    pub const CONFIG_GET: &str = "config.get";
+    /// `ConfigSetParams` -> `ConfigEntry`.
+    pub const CONFIG_SET: &str = "config.set";
 }
 
 /// Optional features a server advertises in `HelloResult.capabilities`.
@@ -59,6 +73,12 @@ pub mod capability {
     pub const COMMANDS: &str = "commands";
     /// `plugin.*` and `tool.*` (the CLI and `h7 mcp-bridge`).
     pub const PLUGINS: &str = "plugins";
+    /// `command.complete`; a client that lists it in its hello gets `command.changed`.
+    pub const COMPLETION: &str = "completion";
+    /// `plugin.approve`; a client that lists it in its hello gets `plugin.approval_needed`.
+    pub const PLUGIN_APPROVALS: &str = "plugin_approvals";
+    /// `config.list`, `config.get`, `config.set`.
+    pub const CONFIG: &str = "config";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +157,9 @@ pub struct SessionInfo {
     /// The model the backend reported in `SessionStarted`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The mode the session runs in, once it was set with `/mode` or `session.create`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -316,6 +339,7 @@ mod tests {
                 queued: 0,
                 pending_approvals: 0,
                 model: None,
+                mode: None,
             }
         );
     }
@@ -332,11 +356,46 @@ mod tests {
             queued: 2,
             pending_approvals: 1,
             model: Some("m".into()),
+            mode: None,
         };
         let value = serde_json::to_value(&info).unwrap();
         assert_eq!(value["queued"], 2);
         assert_eq!(value["pending_approvals"], 1);
         assert_eq!(value["model"], "m");
         assert_eq!(serde_json::from_value::<SessionInfo>(value).unwrap(), info);
+    }
+
+    #[test]
+    fn session_info_mode_is_optional() {
+        let info: SessionInfo = serde_json::from_value(serde_json::json!({
+            "id": "s", "backend": "fake", "cwd": "/", "state": "idle", "created_at_ms": 0, "last_seq": 0
+        }))
+        .unwrap();
+        assert_eq!(info.mode, None);
+        let with = SessionInfo {
+            mode: Some("plan".into()),
+            ..info
+        };
+        assert_eq!(serde_json::to_value(&with).unwrap()["mode"], "plan");
+    }
+
+    #[test]
+    fn m5_method_and_capability_names() {
+        assert_eq!(method::COMMAND_COMPLETE, "command.complete");
+        assert_eq!(method::COMMAND_CHANGED, "command.changed");
+        assert_eq!(method::PLUGIN_APPROVE, "plugin.approve");
+        assert_eq!(method::PLUGIN_APPROVAL_NEEDED, "plugin.approval_needed");
+        assert_eq!(
+            (method::CONFIG_LIST, method::CONFIG_GET, method::CONFIG_SET),
+            ("config.list", "config.get", "config.set")
+        );
+        assert_eq!(
+            (
+                capability::COMPLETION,
+                capability::PLUGIN_APPROVALS,
+                capability::CONFIG
+            ),
+            ("completion", "plugin_approvals", "config")
+        );
     }
 }
