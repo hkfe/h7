@@ -11,11 +11,17 @@
 use std::convert::Infallible;
 use std::path::Path;
 use std::sync::Mutex;
+use std::task::{Context, Poll};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use h7_client::ConnectOptions;
-use h7_protocol::methods::ClientKind;
+use h7_protocol::PROTOCOL_VERSION;
+use h7_protocol::codec::{MessageReader, write_message};
+use h7_protocol::event::SessionState;
+use h7_protocol::methods::{ClientKind, HelloResult, capability};
+use h7_protocol::rpc::{Message, Response, RpcError, code};
 use h7_protocol::test_support::TempHome;
+use h7_protocol::transport;
 use h7_server::ServerConfig;
 use ratatui::backend::{ClearType, TestBackend, WindowSize};
 use ratatui::buffer::Cell;
@@ -96,38 +102,58 @@ impl Backend for SharedBackend {
     }
 }
 
-/// A keyboard the test types on.
-struct Scripted(mpsc::UnboundedReceiver<TermEvent>);
+/// A keyboard the test types on. Counts and announces the events the UI
+/// has taken from it.
+struct Scripted {
+    events: mpsc::UnboundedReceiver<io::Result<TermEvent>>,
+    taken: watch::Sender<u64>,
+}
 
 impl Stream for Scripted {
-    type Item = TermEvent;
+    type Item = io::Result<TermEvent>;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<TermEvent>> {
-        self.0.poll_recv(cx)
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<io::Result<TermEvent>>> {
+        let event = self.events.poll_recv(cx);
+        if matches!(event, Poll::Ready(Some(_))) {
+            self.taken.send_modify(|count| *count += 1);
+        }
+        event
     }
 }
 
-/// A clock that stands still until the test moves it.
+/// A clock whose time stands still until the test moves it. Its time of day
+/// does not: like the real one's, it is a second later whenever it is read,
+/// starting at noon.
 #[derive(Clone)]
-struct ManualClock(Arc<Mutex<Instant>>);
+struct ManualClock {
+    now: Arc<Mutex<Instant>>,
+    hours_read: Arc<AtomicU64>,
+}
 
 impl ManualClock {
     fn new() -> Self {
-        ManualClock(Arc::new(Mutex::new(Instant::now())))
+        ManualClock {
+            now: Arc::new(Mutex::new(Instant::now())),
+            hours_read: Arc::new(AtomicU64::new(0)),
+        }
     }
 
     fn advance(&self, by: Duration) {
-        *self.0.lock().unwrap() += by;
+        *self.now.lock().unwrap() += by;
     }
 }
 
 impl Clock for ManualClock {
     fn now(&self) -> Instant {
-        *self.0.lock().unwrap()
+        *self.now.lock().unwrap()
     }
 
     fn hour(&self) -> f64 {
-        12.0
+        let seconds = self.hours_read.fetch_add(1, Ordering::SeqCst);
+        12.0 + seconds as f64 / 3600.0
     }
 }
 
@@ -194,7 +220,10 @@ async fn connect() -> Client {
 
 /// A `drive` running in a task, with its screen, keyboard and clock.
 struct Ui {
-    keyboard: mpsc::UnboundedSender<TermEvent>,
+    keyboard: mpsc::UnboundedSender<io::Result<TermEvent>>,
+    /// Events sent on `keyboard`, and how many of them the UI has taken.
+    sent: AtomicU64,
+    taken: watch::Receiver<u64>,
     screen: Arc<Mutex<TestBackend>>,
     draws: watch::Receiver<u64>,
     clock: ManualClock,
@@ -215,6 +244,7 @@ impl Ui {
             no_color: true,
             session: None,
             aspect: 2.0,
+            fault: None,
         };
         adjust(&mut options);
         let client = connect().await;
@@ -225,21 +255,21 @@ impl Ui {
             draws: draws_tx,
         };
         let (keyboard, events) = mpsc::unbounded_channel();
+        let (taken_tx, taken) = watch::channel(0);
+        let input = Scripted {
+            events,
+            taken: taken_tx,
+        };
         let clock = ManualClock::new();
         let drive_clock = clock.clone();
         let task = tokio::spawn(async move {
             let mut terminal = Terminal::new(backend).unwrap();
-            drive(
-                &mut terminal,
-                client,
-                Scripted(events),
-                options,
-                drive_clock,
-            )
-            .await
+            drive(&mut terminal, client, input, options, drive_clock).await
         });
         Ui {
             keyboard,
+            sent: AtomicU64::new(0),
+            taken,
             screen,
             draws,
             clock,
@@ -247,9 +277,23 @@ impl Ui {
         }
     }
 
+    fn event(&self, event: io::Result<TermEvent>) {
+        self.keyboard.send(event).expect("the UI has ended");
+        self.sent.fetch_add(1, Ordering::SeqCst);
+    }
+
     fn press(&self, code: KeyCode, modifiers: KeyModifiers) {
-        let key = Event::Key(KeyEvent::new(code, modifiers));
-        self.keyboard.send(key).expect("the UI has ended");
+        self.event(Ok(Event::Key(KeyEvent::new(code, modifiers))));
+    }
+
+    /// Waits until the UI has taken every event sent so far. An event is
+    /// acted on, or dropped, as it is taken.
+    async fn taken_all(&mut self) {
+        let sent = self.sent.load(Ordering::SeqCst);
+        timeout(WAIT, self.taken.wait_for(|taken| *taken >= sent))
+            .await
+            .expect("timed out waiting for the UI to take its input")
+            .expect("the UI has ended");
     }
 
     fn key(&self, code: KeyCode) {
@@ -333,6 +377,22 @@ impl Ui {
             needles.iter().all(|needle| has(rows, needle))
         })
         .await
+    }
+
+    /// Moves the clock, a little at a time, until the screen satisfies
+    /// `wanted`: at most 750 ms, which is less than the second that makes
+    /// the UIs of these tests idle. The closing animation takes 280 ms of
+    /// the clock's time, counted from when the loop saw the key, which the
+    /// test cannot see.
+    async fn advance_until(&mut self, wanted: impl Fn(&[String]) -> bool) -> Vec<String> {
+        for _ in 0..15 {
+            self.clock.advance(Duration::from_millis(50));
+            let seen = self.wait_up_to(Duration::from_millis(200), &wanted).await;
+            if let Some(rows) = seen {
+                return rows;
+            }
+        }
+        panic!("not shown as the clock moved: {:#?}", self.rows());
     }
 
     /// Waits for `drive` to return.
@@ -559,24 +619,11 @@ async fn the_screensaver_shows_when_idle_and_a_key_brings_the_transcript_back() 
     ui.clock.advance(Duration::from_millis(400));
     ui.wait("another frame", |now| now != rows.as_slice()).await;
 
-    // A key ends it. The closing animation takes 280 ms of the clock's
-    // time, counted from when the loop saw the key, which the test cannot
-    // see: the clock moves in steps until the transcript is back, well
-    // within the second that would make the UI idle again.
+    // A key ends it, after the closing animation.
     ui.key(KeyCode::Char('x'));
-    let mut back = None;
-    for _ in 0..15 {
-        ui.clock.advance(Duration::from_millis(50));
-        back = ui
-            .wait_up_to(Duration::from_millis(200), |rows| {
-                has(rows, "echo: hello") && has(rows, "1/1 sessions")
-            })
-            .await;
-        if back.is_some() {
-            break;
-        }
-    }
-    let rows = back.unwrap_or_else(|| panic!("the transcript is not back: {:#?}", ui.rows()));
+    let rows = ui
+        .advance_until(|rows| has(rows, "echo: hello") && has(rows, "1/1 sessions"))
+        .await;
     // The key was consumed: it only ended the screensaver.
     assert_eq!(rows[rows.len() - 2], "›", "{rows:#?}");
 
@@ -616,8 +663,19 @@ async fn a_failed_request_is_reported_and_the_ui_carries_on() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_is_drawn_while_nothing_changes() {
+    nothing_is_drawn_while_nothing_changes_with(true).await;
+}
+
+/// The colours follow the time of day, which moves all the time; what is on
+/// screen rarely does.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_drawn_while_no_colour_changes() {
+    nothing_is_drawn_while_nothing_changes_with(false).await;
+}
+
+async fn nothing_is_drawn_while_nothing_changes_with(no_color: bool) {
     let server = Server::start().await;
-    let mut ui = Ui::open(server.cwd()).await;
+    let mut ui = Ui::open_with(server.cwd(), |options| options.no_color = no_color).await;
     ui.say("hello");
     ui.wait_for(&["echo: hello", "idle", "1↑"]).await;
 
@@ -707,4 +765,266 @@ async fn a_session_asked_for_by_id_is_the_one_attached_to() {
     first.quit().await;
     second.quit().await;
     server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_that_cannot_be_read_ends_the_ui_with_an_error() {
+    let server = Server::start().await;
+    let mut ui = Ui::open(server.cwd()).await;
+    ui.wait_for(&["no session"]).await;
+
+    ui.event(Err(io::Error::other("the keyboard caught fire")));
+    let error = ui.ended().await.expect_err("the UI ended without an error");
+    let error = format!("{error:#}");
+    assert!(error.contains("cannot read from the terminal"), "{error}");
+    assert!(error.contains("the keyboard caught fire"), "{error}");
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panic_in_a_request_task_ends_the_ui_with_an_error() {
+    let server = Server::start().await;
+    let mut ui = Ui::open_with(server.cwd(), |options| {
+        options.fault = Some(|effect| {
+            if matches!(effect, Effect::Create { .. }) {
+                panic!("the request fell over");
+            }
+        });
+    })
+    .await;
+    ui.wait_for(&["no session"]).await;
+
+    ui.say("hello");
+    let error = ui.ended().await.expect_err("the UI ended without an error");
+    let error = format!("{error:#}");
+    assert!(error.contains("panicked"), "{error}");
+    assert!(error.contains("the request fell over"), "{error}");
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn input_during_the_closing_animation_is_dropped() {
+    let server = Server::start().await;
+    let mut ui = Ui::open_with(server.cwd(), |options| {
+        options.idle_after = Some(Duration::from_secs(1));
+    })
+    .await;
+    ui.say("hello");
+    ui.wait_for(&["echo: hello", "idle"]).await;
+    ui.clock.advance(Duration::from_secs(2));
+    ui.wait("the screensaver", |rows| !has(rows, "echo: hello"))
+        .await;
+
+    // The first key ends the screensaver. The clock stands still, so the
+    // closing animation is still on screen when the rest arrives: typed at
+    // a UI that cannot be seen.
+    ui.key(KeyCode::Char('x'));
+    ui.type_text("rm");
+    ui.event(Ok(Event::Paste("pasted".into())));
+    ui.key(KeyCode::Enter);
+    ui.taken_all().await;
+
+    let rows = ui
+        .advance_until(|rows| has(rows, "echo: hello") && has(rows, "1/1 sessions"))
+        .await;
+    assert_eq!(rows[rows.len() - 2], "›", "{rows:#?}");
+    assert_eq!(count(&rows, ">"), 1, "something was sent: {rows:#?}");
+
+    // Once the transcript is back, input counts again.
+    ui.key(KeyCode::Char('z'));
+    ui.wait("the typed letter", |rows| rows[rows.len() - 2] != "›")
+        .await;
+    assert_eq!(ui.rows()[ROWS as usize - 2], "› z");
+
+    ui.key(KeyCode::Backspace);
+    ui.quit().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_request_comes_back_with_the_effect_that_failed() {
+    let server = Server::start().await;
+    let options = Options {
+        cwd: server.cwd().to_owned(),
+        backend: "fake".into(),
+        idle_after: None,
+        no_color: true,
+        session: None,
+        aspect: 2.0,
+        fault: None,
+    };
+    let (outcomes, mut answered) = mpsc::unbounded_channel();
+    let mut requests = Requests::new(connect().await, &options, outcomes);
+
+    let nowhere = || "no-such-session".to_owned();
+    let effects = [
+        Effect::Send {
+            session_id: nowhere(),
+            text: "hello".into(),
+        },
+        Effect::Subscribe {
+            session_id: nowhere(),
+            from_seq: 7,
+        },
+        Effect::Interrupt {
+            session_id: nowhere(),
+        },
+        Effect::Approve {
+            session_id: nowhere(),
+            approval_id: "a1".into(),
+            approved: true,
+        },
+        Effect::Close {
+            session_id: nowhere(),
+        },
+    ];
+    // One at a time: each answer is the one to the effect just started.
+    for effect in effects {
+        requests.start(effect.clone());
+        let outcome = timeout(WAIT, answered.recv())
+            .await
+            .expect("timed out waiting for the request to fail")
+            .unwrap();
+        let Outcome::Action(Action::RequestFailed {
+            effect: failed,
+            message,
+        }) = outcome
+        else {
+            panic!("{effect:?} did not fail");
+        };
+        assert_eq!(failed, effect, "{message}");
+        assert!(message.starts_with("could not "), "{message}");
+    }
+    drop(requests);
+    server.stop().await;
+}
+
+/// A server that only keeps the record: it lists the sessions `a` and `b`
+/// (idle, in `cwd`), agrees to every subscribe and unsubscribe, and reports
+/// each request, as `method` or `method session-id`, in the order it arrived.
+fn recording_server(cwd: &Path) -> (mpsc::UnboundedReceiver<String>, JoinHandle<()>) {
+    let listener = transport::bind().unwrap();
+    let (record, recorded) = mpsc::unbounded_channel();
+    let session = |id: &str, created_at_ms| SessionInfo {
+        id: id.into(),
+        backend: "fake".into(),
+        cwd: cwd.to_owned(),
+        state: SessionState::Idle,
+        created_at_ms,
+        last_seq: 0,
+        queued: 0,
+        pending_approvals: 0,
+        model: None,
+    };
+    let sessions = vec![session("a", 2), session("b", 1)];
+    let task = tokio::spawn(async move {
+        let stream = listener.accept().await.unwrap();
+        let (read, mut write) = tokio::io::split(stream);
+        let mut reader = MessageReader::new(read);
+        while let Ok(Some(Message::Request(request))) = reader.next().await {
+            let result = match request.method.as_str() {
+                method::HELLO => serde_json::to_value(HelloResult {
+                    protocol_version: PROTOCOL_VERSION,
+                    server_version: env!("CARGO_PKG_VERSION").into(),
+                    client_id: 1,
+                    capabilities: vec![capability::UNSUBSCRIBE.into()],
+                }),
+                method::SESSION_LIST => serde_json::to_value(SessionListResult {
+                    sessions: sessions.clone(),
+                }),
+                method::SESSION_SUBSCRIBE => {
+                    serde_json::to_value(SessionSubscribeResult { last_seq: 0 })
+                }
+                method::SESSION_UNSUBSCRIBE => serde_json::to_value(Empty {}),
+                _ => Ok(serde_json::Value::Null),
+            };
+            let response = match (request.method.as_str(), result) {
+                (method::HELLO | method::SESSION_LIST, Ok(result))
+                | (method::SESSION_SUBSCRIBE | method::SESSION_UNSUBSCRIBE, Ok(result)) => {
+                    Response::ok(request.id, result)
+                }
+                _ => Response::err(
+                    request.id,
+                    RpcError::new(code::METHOD_NOT_FOUND, "not in this test"),
+                ),
+            };
+            let line = match request.params.get("session_id").and_then(|id| id.as_str()) {
+                Some(id) => format!("{} {id}", request.method),
+                None => request.method.clone(),
+            };
+            let _ = record.send(line);
+            if write_message(&mut write, &Message::Response(response))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    });
+    (recorded, task)
+}
+
+/// Switching from a session to another and back asks the server to stop
+/// following the first before asking to follow it again. The other way
+/// round the server would end the subscription just made, and the transcript
+/// would stop without a word.
+///
+/// The tasks that await the answers to the unsubscribes are held up here,
+/// each for a moment before it first runs: the order on the wire must be
+/// the order the requests were started in, whatever those tasks do. (The
+/// sleep only gives a runtime that orders requests by its tasks the time to
+/// get it wrong; nothing waits for it to pass.)
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_there_and_back_reaches_the_server_in_the_order_asked() {
+    const ROUNDS: usize = 8;
+    let home = TempHome::new();
+    let (mut recorded, server) = recording_server(home.path());
+    let mut ui = Ui::open_with(home.path(), |options| {
+        options.fault = Some(|effect| {
+            if matches!(effect, Effect::Unsubscribe { .. }) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+    })
+    .await;
+    ui.wait_for(&["1/2 sessions"]).await;
+
+    // All at once, so that requests are started while earlier ones are
+    // still on their way: to `b` and back to `a`, again and again.
+    for _ in 0..ROUNDS {
+        ui.ctrl('s');
+        ui.key(KeyCode::Down);
+        ui.key(KeyCode::Enter);
+        ui.ctrl('s');
+        ui.key(KeyCode::Up);
+        ui.key(KeyCode::Enter);
+    }
+    ui.taken_all().await;
+
+    let mut expected = vec!["session.subscribe a".to_owned()];
+    for _ in 0..ROUNDS {
+        expected.extend(
+            [
+                "session.unsubscribe a",
+                "session.subscribe b",
+                "session.unsubscribe b",
+                "session.subscribe a",
+            ]
+            .map(str::to_owned),
+        );
+    }
+    let mut arrived = Vec::new();
+    while arrived.len() < expected.len() {
+        let line = timeout(WAIT, recorded.recv())
+            .await
+            .unwrap_or_else(|_| panic!("timed out after {arrived:#?}"))
+            .expect("the server has gone");
+        if line.starts_with("session.subscribe") || line.starts_with("session.unsubscribe") {
+            arrived.push(line);
+        }
+    }
+    assert_eq!(arrived, expected);
+
+    ui.quit().await;
+    server.abort();
 }

@@ -14,13 +14,13 @@ pub mod theme;
 pub mod transcript;
 pub mod view;
 
+use std::any::Any;
 use std::future::{Future, poll_fn};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
@@ -44,7 +44,7 @@ use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::style::Color;
 use tokio::sync::mpsc;
-use tokio::task::JoinSet;
+use tokio::task::{JoinError, JoinSet};
 use tokio::time::MissedTickBehavior;
 
 use self::app::{Action, App, Effect, Mode};
@@ -98,6 +98,10 @@ pub struct Options {
     pub session: Option<String>,
     /// Height of a terminal cell over its width, for the screensaver.
     pub aspect: f64,
+    /// Called with each effect on the task that awaits its answer: lets a
+    /// test make that task panic.
+    #[cfg(test)]
+    pub fault: Option<fn(&Effect)>,
 }
 
 /// The time, as `drive` reads it. Tests substitute one they can move.
@@ -149,11 +153,19 @@ pub fn run(args: TuiArgs) -> anyhow::Result<()> {
             no_color: args.no_color || std::env::var_os("NO_COLOR").is_some(),
             session: args.session,
             aspect,
+            #[cfg(test)]
+            fault: None,
         };
         let mut terminal =
             Terminal::new(CrosstermBackend::new(out)).context("cannot set up the terminal")?;
-        let input = TerminalEvents(EventStream::new());
-        let result = drive(&mut terminal, client, input, options, SystemClock).await;
+        let result = drive(
+            &mut terminal,
+            client,
+            EventStream::new(),
+            options,
+            SystemClock,
+        )
+        .await;
         // Restored before the error (if any) is printed.
         drop(guard);
         result
@@ -223,20 +235,6 @@ fn restore_terminal() {
     let _ = out.flush();
 }
 
-/// The terminal's events as a stream that ends when they can no longer be
-/// read (which ends `drive`).
-struct TerminalEvents(EventStream);
-
-impl Stream for TerminalEvents {
-    type Item = TermEvent;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<TermEvent>> {
-        Pin::new(&mut self.0)
-            .poll_next(cx)
-            .map(|event| event.and_then(Result::ok))
-    }
-}
-
 /// What a finished request tells the loop.
 enum Outcome {
     Action(Action),
@@ -253,164 +251,181 @@ struct Requests {
     backend: Arc<str>,
     cwd: PathBuf,
     /// Requests whose answer is awaited. Dropping the set (when `drive`
-    /// returns) cancels them.
+    /// returns) cancels them. `drive` joins those that finish: one that
+    /// panicked ends the UI.
     tasks: JoinSet<()>,
     outcomes: mpsc::UnboundedSender<Outcome>,
     /// Session lists asked for so far.
     lists: Arc<AtomicU64>,
+    #[cfg(test)]
+    fault: Option<fn(&Effect)>,
 }
 
 impl Requests {
-    /// Sends the request `effect` asks for; its answer arrives on the
-    /// outcome channel. Never waits: a server that does not answer leaves
-    /// the request pending and the loop free.
-    fn start(&mut self, effect: Effect) {
-        let mut request = Box::pin(perform(
-            self.client.clone(),
-            effect,
-            self.backend.clone(),
-            self.cwd.clone(),
-            self.lists.clone(),
-        ));
-        // The first poll, done here, hands the request's line to the client's
-        // writer queue (or, were the queue full, takes a place in the line
-        // for it, which is first come, first served): requests reach the
-        // server in the order the model asked for them. That matters, for
-        // one, to an `Unsubscribe` followed by a `Subscribe` of the same
-        // session. The answer is awaited in a task of its own, which
-        // registers its waker when it polls again.
-        let mut first = Context::from_waker(Waker::noop());
-        match request.as_mut().poll(&mut first) {
-            Poll::Ready(outcome) => self.deliver(outcome),
-            Poll::Pending => {
-                let outcomes = self.outcomes.clone();
-                self.tasks.spawn(async move {
-                    if let Some(outcome) = request.await {
-                        // The loop has gone if this fails.
-                        let _ = outcomes.send(outcome);
-                    }
-                });
-            }
+    fn new(client: Client, options: &Options, outcomes: mpsc::UnboundedSender<Outcome>) -> Self {
+        Requests {
+            client: Arc::new(client),
+            backend: options.backend.as_str().into(),
+            cwd: options.cwd.clone(),
+            tasks: JoinSet::new(),
+            outcomes,
+            lists: Arc::new(AtomicU64::new(0)),
+            #[cfg(test)]
+            fault: options.fault,
         }
-        // Forget the tasks that have finished.
-        while self.tasks.try_join_next().is_some() {}
     }
 
-    fn deliver(&self, outcome: Option<Outcome>) {
-        if let Some(outcome) = outcome {
-            // `drive` holds the receiver for as long as it holds `self`.
-            let _ = self.outcomes.send(outcome);
+    /// Sends the request `effect` asks for; its answer arrives on the
+    /// outcome channel. The request is in the client's write queue, behind
+    /// those started before it, when this returns: requests reach the server
+    /// in the order the model asked for them. That matters, for one, to an
+    /// `Unsubscribe` followed by a `Subscribe` of the same session. Never
+    /// waits: a server that does not answer leaves the task that awaits the
+    /// answer pending and the loop free.
+    fn start(&mut self, effect: Effect) {
+        let answer = self.send(&effect);
+        let outcomes = self.outcomes.clone();
+        #[cfg(test)]
+        let fault = self.fault;
+        self.tasks.spawn(async move {
+            #[cfg(test)]
+            if let Some(fault) = fault {
+                fault(&effect);
+            }
+            let outcome = match answer.await {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    let message = failure(&effect, &error);
+                    Some(Outcome::Action(Action::RequestFailed { effect, message }))
+                }
+            };
+            if let Some(outcome) = outcome {
+                // The loop has gone if this fails.
+                let _ = outcomes.send(outcome);
+            }
+        });
+    }
+
+    /// Queues the request of one effect and returns what its answer will
+    /// tell the loop. A request that could not be queued (the write queue
+    /// is full when the server has stopped reading, or the connection has
+    /// closed) is a failed request like any other.
+    fn send(&self, effect: &Effect) -> Answer {
+        let client = &self.client;
+        let by_id = |session_id: &String| SessionIdParams {
+            session_id: session_id.clone(),
+        };
+        match effect {
+            Effect::Send { session_id, text } => {
+                let params = SessionSendParams {
+                    session_id: session_id.clone(),
+                    text: text.clone(),
+                };
+                answer(
+                    client.start_request(method::SESSION_SEND, params),
+                    |_: SessionSendResult| None,
+                )
+            }
+            Effect::Create { text } => {
+                let params = SessionCreateParams {
+                    backend: self.backend.to_string(),
+                    cwd: self.cwd.clone(),
+                    prompt: text.clone(),
+                    permission_mode: None,
+                };
+                answer(
+                    client.start_request(method::SESSION_CREATE, params),
+                    |created: SessionCreateResult| {
+                        Some(Outcome::Action(Action::Created {
+                            session_id: created.session_id,
+                        }))
+                    },
+                )
+            }
+            Effect::Interrupt { session_id } => answer(
+                client.start_request(method::SESSION_INTERRUPT, by_id(session_id)),
+                |_: Empty| None,
+            ),
+            Effect::Approve {
+                session_id,
+                approval_id,
+                approved,
+            } => {
+                let params = SessionApproveParams {
+                    session_id: session_id.clone(),
+                    approval_id: approval_id.clone(),
+                    approved: *approved,
+                };
+                answer(
+                    client.start_request(method::SESSION_APPROVE, params),
+                    |_: Empty| None,
+                )
+            }
+            Effect::Subscribe {
+                session_id,
+                from_seq,
+            } => {
+                let params = SessionSubscribeParams {
+                    session_id: session_id.clone(),
+                    from_seq: *from_seq,
+                };
+                answer(
+                    client.start_request(method::SESSION_SUBSCRIBE, params),
+                    |_: SessionSubscribeResult| None,
+                )
+            }
+            Effect::Unsubscribe { session_id } => answer(
+                client.start_request(method::SESSION_UNSUBSCRIBE, by_id(session_id)),
+                |_: Empty| None,
+            ),
+            Effect::Close { session_id } => {
+                let closed =
+                    client.start_request::<_, Empty>(method::SESSION_CLOSE, by_id(session_id));
+                let client = client.clone();
+                let lists = self.lists.clone();
+                Box::pin(async move {
+                    closed.await?;
+                    // The model drops the session when a list no longer has
+                    // it. This list follows the close; it has no place to
+                    // keep among the requests started meanwhile.
+                    let generation = lists.fetch_add(1, Ordering::SeqCst) + 1;
+                    let listed: SessionListResult =
+                        client.request(method::SESSION_LIST, Empty {}).await?;
+                    Ok(Some(Outcome::Sessions {
+                        generation,
+                        sessions: listed.sessions,
+                    }))
+                })
+            }
+            Effect::RefreshSessions => {
+                // Counted when asked, so that a list overtaken by a newer
+                // one can be told apart when it arrives.
+                let generation = self.lists.fetch_add(1, Ordering::SeqCst) + 1;
+                answer(
+                    client.start_request(method::SESSION_LIST, Empty {}),
+                    move |listed: SessionListResult| {
+                        Some(Outcome::Sessions {
+                            generation,
+                            sessions: listed.sessions,
+                        })
+                    },
+                )
+            }
+            // The loop's own: it never gets here.
+            Effect::Quit => Box::pin(std::future::ready(Ok(None))),
         }
     }
 }
 
-/// Makes the request of one effect. A failure comes back as
-/// `Action::RequestFailed` carrying the effect.
-async fn perform(
-    client: Arc<Client>,
-    effect: Effect,
-    backend: Arc<str>,
-    cwd: PathBuf,
-    lists: Arc<AtomicU64>,
-) -> Option<Outcome> {
-    let list = async || -> Result<Option<Outcome>, ClientError> {
-        // Counted when asked, so that a list overtaken by a newer one can
-        // be told apart when it arrives.
-        let generation = lists.fetch_add(1, Ordering::SeqCst) + 1;
-        let listed: SessionListResult = client.request(method::SESSION_LIST, Empty {}).await?;
-        Ok(Some(Outcome::Sessions {
-            generation,
-            sessions: listed.sessions,
-        }))
-    };
-    let by_id = |session_id: &String| SessionIdParams {
-        session_id: session_id.clone(),
-    };
-    let done = |_: Empty| -> Option<Outcome> { None };
+/// What the answer to an effect's request will tell the loop, if anything.
+type Answer = Pin<Box<dyn Future<Output = Result<Option<Outcome>, ClientError>> + Send>>;
 
-    let result: Result<Option<Outcome>, ClientError> = match &effect {
-        Effect::Send { session_id, text } => {
-            let params = SessionSendParams {
-                session_id: session_id.clone(),
-                text: text.clone(),
-            };
-            client
-                .request(method::SESSION_SEND, params)
-                .await
-                .map(|_: SessionSendResult| None)
-        }
-        Effect::Create { text } => {
-            let params = SessionCreateParams {
-                backend: backend.to_string(),
-                cwd,
-                prompt: text.clone(),
-                permission_mode: None,
-            };
-            client.request(method::SESSION_CREATE, params).await.map(
-                |created: SessionCreateResult| {
-                    Some(Outcome::Action(Action::Created {
-                        session_id: created.session_id,
-                    }))
-                },
-            )
-        }
-        Effect::Interrupt { session_id } => client
-            .request(method::SESSION_INTERRUPT, by_id(session_id))
-            .await
-            .map(done),
-        Effect::Approve {
-            session_id,
-            approval_id,
-            approved,
-        } => {
-            let params = SessionApproveParams {
-                session_id: session_id.clone(),
-                approval_id: approval_id.clone(),
-                approved: *approved,
-            };
-            client
-                .request(method::SESSION_APPROVE, params)
-                .await
-                .map(done)
-        }
-        Effect::Subscribe {
-            session_id,
-            from_seq,
-        } => {
-            let params = SessionSubscribeParams {
-                session_id: session_id.clone(),
-                from_seq: *from_seq,
-            };
-            client
-                .request(method::SESSION_SUBSCRIBE, params)
-                .await
-                .map(|_: SessionSubscribeResult| None)
-        }
-        Effect::Unsubscribe { session_id } => client
-            .request(method::SESSION_UNSUBSCRIBE, by_id(session_id))
-            .await
-            .map(done),
-        Effect::Close { session_id } => {
-            let closed: Result<Empty, ClientError> = client
-                .request(method::SESSION_CLOSE, by_id(session_id))
-                .await;
-            match closed {
-                // The model drops the session when a list no longer has it.
-                Ok(_) => list().await,
-                Err(error) => Err(error),
-            }
-        }
-        Effect::RefreshSessions => list().await,
-        // The loop's own: it never gets here.
-        Effect::Quit => Ok(None),
-    };
-    match result {
-        Ok(outcome) => outcome,
-        Err(error) => {
-            let message = failure(&effect, &error);
-            Some(Outcome::Action(Action::RequestFailed { effect, message }))
-        }
-    }
+/// The answer to a request already queued, read with `means`.
+fn answer<R>(
+    response: impl Future<Output = Result<R, ClientError>> + Send + 'static,
+    means: impl FnOnce(R) -> Option<Outcome> + Send + 'static,
+) -> Answer {
+    Box::pin(async move { response.await.map(means) })
 }
 
 /// The status-line message for a request that failed.
@@ -499,9 +514,11 @@ struct Showing {
 
 /// What woke the loop.
 enum Wake {
-    Input(Option<TermEvent>),
+    Input(Option<io::Result<TermEvent>>),
     Notification(Option<Notification>),
     Outcome(Outcome),
+    /// A request's task has ended.
+    Finished(Result<(), JoinError>),
     Tick,
     Frame,
 }
@@ -513,8 +530,9 @@ enum Wake {
 /// it draws the screensaver instead, at 60 frames a second, and its closing
 /// animation once the model has left the mode.
 ///
-/// Returns when the model asks to quit or `input` ends. Taking over and
-/// restoring the terminal is the caller's business.
+/// Returns when the model asks to quit or `input` ends; with an error when
+/// the terminal cannot be read or drawn on, or a request's task panicked.
+/// Taking over and restoring the terminal is the caller's business.
 pub async fn drive<B, S, C>(
     terminal: &mut Terminal<B>,
     mut client: Client,
@@ -525,7 +543,7 @@ pub async fn drive<B, S, C>(
 where
     B: Backend,
     B::Error: Send + Sync + 'static,
-    S: Stream<Item = TermEvent> + Unpin,
+    S: Stream<Item = io::Result<TermEvent>> + Unpin,
     C: Clock,
 {
     let mut notifications = Some(
@@ -545,14 +563,7 @@ where
     app.update(Action::Resize(size.width, size.height));
 
     let (outcomes, mut answered) = mpsc::unbounded_channel();
-    let mut requests = Requests {
-        client: Arc::new(client),
-        backend: options.backend.as_str().into(),
-        cwd: options.cwd.clone(),
-        tasks: JoinSet::new(),
-        outcomes,
-        lists: Arc::new(AtomicU64::new(0)),
-    };
+    let mut requests = Requests::new(client, &options, outcomes);
     // The newest session list the model has seen (see `Outcome::Sessions`).
     let mut listed = 0;
     // The model picks its session from the first list.
@@ -616,6 +627,7 @@ where
             event = next(&mut input) => Wake::Input(event),
             notification = notification(&mut notifications) => Wake::Notification(notification),
             Some(outcome) = answered.recv() => Wake::Outcome(outcome),
+            Some(finished) = requests.tasks.join_next() => Wake::Finished(finished),
             _ = tick.tick() => Wake::Tick,
             () = frame_due(next_frame) => Wake::Frame,
         };
@@ -624,7 +636,20 @@ where
         match wake {
             // The terminal is gone.
             Wake::Input(None) => return Ok(()),
-            Wake::Input(Some(event)) => {
+            Wake::Input(Some(Err(error))) => {
+                return Err(error).context("cannot read from the terminal");
+            }
+            Wake::Input(Some(Ok(event))) => {
+                // The screensaver is still on screen, closing, but the model
+                // is back in the mode under it: keys, pastes and the mouse
+                // would act on a UI the user cannot see yet. They are
+                // dropped. (The input that ended the screensaver went to
+                // the model, which took it for nothing more than that.)
+                let closing = showing.is_some() && *app.mode() != Mode::Screensaver;
+                let blind = matches!(event, Event::Key(_) | Event::Paste(_) | Event::Mouse(_));
+                if closing && blind {
+                    continue;
+                }
                 if let Some(action) = typed(event) {
                     // The model's clock is its last tick: bring it up to
                     // date, so that what it times from this event (idleness,
@@ -661,6 +686,17 @@ where
                     actions.push(Action::Sessions(sessions));
                 }
             }
+            Wake::Finished(Ok(())) => {}
+            Wake::Finished(Err(error)) => {
+                // A request that panicked never reports back: the model
+                // would wait for it for good, and the panic hook has put the
+                // terminal back under a UI that still draws. The panic ends
+                // the UI instead.
+                if let Ok(panic) = error.try_into_panic() {
+                    anyhow::bail!("a request's task panicked: {}", panic_message(&*panic));
+                }
+                // Otherwise it was cancelled, which only `drive` ending does.
+            }
             Wake::Tick => {
                 actions.push(Action::Tick(clock.now()));
                 let current = Theme::for_hour(clock.hour(), options.no_color);
@@ -680,15 +716,8 @@ where
         for action in actions {
             let kept = action.clone();
             let before = glance(&app);
-            let mut effects = app.update(action);
+            let effects = app.update(action);
             dirty |= shows(&kept, &before, &app);
-            // Sessions other clients started or closed are only in a fresh
-            // list: the switcher gets one as it opens.
-            if matches!(app.mode(), Mode::Switcher { .. })
-                && !matches!(before.0, Mode::Switcher { .. })
-            {
-                effects.push(Effect::RefreshSessions);
-            }
             for effect in effects {
                 if effect == Effect::Quit {
                     return Ok(());
@@ -699,8 +728,22 @@ where
     }
 }
 
+/// What a panic said, if it said it in words.
+fn panic_message(panic: &(dyn Any + Send)) -> &str {
+    if let Some(message) = panic.downcast_ref::<&str>() {
+        message
+    } else if let Some(message) = panic.downcast_ref::<String>() {
+        message
+    } else {
+        "no message"
+    }
+}
+
 /// The next terminal event; `None` when there will be no more.
-async fn next<S: Stream<Item = TermEvent> + Unpin>(input: &mut S) -> Option<TermEvent> {
+async fn next<S>(input: &mut S) -> Option<io::Result<TermEvent>>
+where
+    S: Stream<Item = io::Result<TermEvent>> + Unpin,
+{
     poll_fn(|cx| Pin::new(&mut *input).poll_next(cx)).await
 }
 
