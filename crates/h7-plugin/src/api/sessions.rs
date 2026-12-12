@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use h7_protocol::methods::{SessionCreateParams, SessionInfo};
 use h7_protocol::plugin::SessionAccess;
-use h7_server::plugins::{CoreError, SessionActions};
+use h7_server::plugins::{CoreError, SessionActions, refuse_unprompted_mode};
 use h7_server::session::{HISTORY_LIMIT, WaitFor};
 use mlua::{Lua, Table, Value};
 use serde::Serialize;
@@ -293,6 +293,9 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
                     prompt: optional("prompt")?,
                     permission_mode: optional("permission_mode")?,
                 };
+                if let Some(mode) = &params.permission_mode {
+                    refuse_unprompted_mode(mode).map_err(core_host_error)?;
+                }
                 rate_check(&log)?;
                 Ok(params)
             })();
@@ -522,6 +525,30 @@ mod tests {
                 "close c1"
             ]
         );
+    }
+
+    #[test]
+    fn create_refuses_modes_that_never_ask() {
+        let (out, calls) = run(
+            SessionAccess::Drive,
+            &format!(
+                "{CODES}{}",
+                r#"
+            local codes = {}
+            for _, mode in { "bypassPermissions", "dontAsk", "full-access" } do
+                table.insert(codes, code(h7.sessions.create,
+                    { backend = "claude", cwd = "/tmp", prompt = "hi", permission_mode = mode }))
+            end
+            table.insert(codes, code(h7.sessions.create,
+                { backend = "fake", cwd = "/tmp", permission_mode = "plan" }))
+            return table.concat(codes, ",")"#
+            ),
+        );
+        assert_eq!(
+            out,
+            "permission_denied,permission_denied,permission_denied,ok"
+        );
+        assert_eq!(calls, ["create fake prompt=None mode=Some(\"plan\")"]);
     }
 
     #[test]

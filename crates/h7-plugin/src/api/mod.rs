@@ -68,6 +68,7 @@ pub struct ApiContext {
 pub fn core_host_error(error: CoreError) -> HostError {
     let code = match &error {
         CoreError::Session(SessionError::NotFound(_)) => ErrorCode::NotFound,
+        CoreError::Denied(_) => ErrorCode::PermissionDenied,
         CoreError::Session(SessionError::Exited(_)) => ErrorCode::Exited,
         CoreError::Session(SessionError::HopLimit { .. }) => ErrorCode::Limit,
         CoreError::Session(SessionError::Timeout) => ErrorCode::Timeout,
