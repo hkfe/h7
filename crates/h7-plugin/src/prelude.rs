@@ -127,18 +127,23 @@ pub async fn invoke(
         }
         other => other,
     };
-    if full || matches!(error, HandlerError::Memory) {
+    // A job ended by its budget may have been dropped while its coroutine
+    // was yielded by the gate rather than by an async host call; mlua then
+    // leaves the coroutine, and the host future it holds (a running
+    // `h7.exec`, say), to the collector. Collect now, so that future is
+    // dropped and what it holds is released at once, not at some later GC.
+    if full || matches!(error, HandlerError::Memory | HandlerError::Budget) {
         collect(lua);
     }
     Err(error)
 }
 
-/// A state that ran out of memory stays unusable until its heap is
-/// collected. Twice: the first pass only finalizes some objects.
+/// Collects the heap: a state that ran out of memory stays unusable until
+/// it is. Twice: the first pass only finalizes some objects.
 fn collect(lua: &Lua) {
     for _ in 0..2 {
         if let Err(error) = lua.gc_collect() {
-            tracing::warn!(%error, "collecting a plugin's heap after it ran out of memory failed");
+            tracing::warn!(%error, "collecting a plugin's heap failed");
         }
     }
 }
