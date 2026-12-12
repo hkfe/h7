@@ -175,3 +175,51 @@ h7.command({ name = "note", description = "Save a project note, or list them" },
     ctx.notice(#lines > 0 and table.concat(lines, "\n") or "no notes")
 end)
 ```
+
+## review-loop: implement in one session, review in another
+
+A workflow of three steps: an implementer session does the task, a reviewer
+session gets the work as a relay and posts its findings to the implementer's
+inbox, and the findings are relayed back once. Abridged; it needs
+`sessions = "drive"` and `memory = ["project"]`.
+
+```toml
+# plugins/review-loop/plugin.toml (example)
+[permissions]
+sessions = "drive"
+memory = ["project"]
+```
+
+```lua
+-- plugins/review-loop/init.luau (example, abridged)
+h7.command({ name = "review-loop", description = "Implement, review once, apply the findings" }, function(task, ctx)
+    local me = h7.sessions.get(ctx.session)
+    local box = h7.mailbox.open("review-loop", { scope = "project", session = ctx.session })
+    local wf = h7.workflow.run({
+        name = "review-loop",
+        steps = {
+            { name = "implement", run = function(cx, input)
+                local implementer = cx.session({ backend = me.backend, cwd = me.cwd, role = "implementer" })
+                return { implementer = implementer, work = cx.ask(implementer, input) }
+            end },
+            { name = "review", run = function(cx, state)
+                local reviewer = cx.session({ backend = me.backend, cwd = me.cwd, role = "reviewer" })
+                local findings = cx.relay(state.implementer, reviewer, "Review this work:\n\n" .. state.work)
+                box:post(state.implementer, { findings = findings }, { from = reviewer })
+                return state
+            end },
+            { name = "fix", run = function(cx, state)
+                local m = box:take(state.implementer)[1]
+                return cx.relay(m.from, state.implementer, "Apply these findings:\n\n" .. m.body.findings)
+            end },
+        },
+        on_end = function(result)
+            ctx.notice("review-loop " .. result.status)
+        end,
+    }, task)
+    ctx.notice("review-loop started: " .. wf.id)
+end)
+```
+
+Both sessions show their role in the session switcher, and each relay is
+recorded in both sessions' transcripts.

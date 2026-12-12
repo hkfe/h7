@@ -34,7 +34,8 @@ code you trust.
 
 With permissions declared in `plugin.toml` and approved by you, a plugin can
 also read and write files, run programs, use a shared memory store, and look
-at or drive other sessions. Without them it has **no file or process
+at or drive other sessions, and make sessions cooperate with labels,
+background tasks, workflows and mailboxes. Without them it has **no file or process
 access**. There is no network access at all. Timers, context for the next
 turn and model or mode switching need no grant.
 

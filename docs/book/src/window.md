@@ -145,7 +145,9 @@ or `/mode`.
 
 ## Session switcher
 
-**Ctrl+S** opens the list of sessions on the server.
+**Ctrl+S** opens the list of sessions on the server. A session with a `role`
+label (set by a plugin, for example `implementer` or `reviewer`) shows it in
+the list.
 
 | Key | Effect |
 |---|---|
