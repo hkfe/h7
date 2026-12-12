@@ -58,15 +58,20 @@ send escape sequences (a title change, a clipboard write) to your terminal.
 - Each plugin has its own thread and Luau state, with memory and time limits;
   no native code, no bytecode, no `loadstring`, and `require` cannot leave
   the plugin's directory.
-- Today's API has no file, process or network access.
+- No file or process access without a grant: a plugin that needs files,
+  programs, other sessions or the memory store lists them in `plugin.toml`
+  and does not run until you approve exactly that list, on this machine. Any
+  change to the list asks again. Approvals live in `<home>/plugins.json` and
+  are never read from a repository. There is no network API.
+- No grant lets a plugin pick a permission mode that does not ask, or relay
+  messages past 4 hops.
 - A plugin hook can turn an allow into a deny, never a deny into an allow,
   and cannot drop approval requests.
 - The plugin sandbox protects the server from a buggy plugin. It is not a
   boundary against a plugin written to harm you: it runs inside your server,
   so read a plugin before you install it.
-- **Coming in v0:** `plugin.toml` permissions, approved per machine, for the
-  file, program and session APIs. See
-  [plugin.toml and permissions](plugins/manifest.md).
+- Any plugin can answer approvals through a hook, with no grant: plugins
+  are trusted code. See [plugin.toml and permissions](plugins/manifest.md).
 
 ## H7 holds no API keys
 

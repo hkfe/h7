@@ -109,14 +109,20 @@ asks about.
 
 Input that starts with `/` runs an H7 command, not a message.
 
-| Command | What it does | Status |
-|---|---|---|
-| `/help` | Shows the keys and every command available. | Available |
-| `/<name>` | A command a plugin added (see [Plugins](plugins/index.md)). | Available |
-| `/model` | Switch the session's model. | Coming in v0 |
-| `/mode` | Switch the session's permission mode. | Coming in v0 |
+| Command | What it does |
+|---|---|
+| `/help` | Shows the keys and every command available. |
+| `/model [name]` | Switches the session's model. Without a name, lists the models the backend offers. |
+| `/mode [name]` | Switches the session's permission mode. Without a name, lists the modes the backend offers. |
+| `/<name> [args]` | A command a plugin added (see [Plugins](plugins/index.md)). |
 
-Tab completes a command's name. A name that is not a command is an error
+`/help`, `/model` and `/mode` are built in; no plugin can take their names.
+A switch does not restart the session. See [Backends](backends.md#switching-model-and-mode)
+for what each backend offers, and [Permissions and modes](permissions.md)
+before choosing a mode that never asks.
+
+Tab completes a command's name, and its arguments where the command declares
+them (models and modes for `/model` and `/mode`). A name that is not a command is an error
 (`unknown command: /name`) and nothing reaches the agent, even with no
 plugin installed.
 
@@ -124,6 +130,18 @@ To send a line that starts with a slash to the agent, such as the agent's
 own `/compact`, type two: `//compact` sends `/compact` as it is. On a server
 started with `H7_DISABLE_PLUGINS=1`, input goes to the agent unchanged,
 slash and all.
+
+## Plugin approvals and keys
+
+A plugin that asks for permissions (see [plugin.toml and permissions](plugins/manifest.md))
+does not run until you approve. While one is waiting, a bar shows the
+plugin's name and what it asks for: `a` approves, `d` denies, `Esc` decides
+later (`h7 plugin approve <name>` still works).
+
+Plugins can bind keys to their own commands with `h7.key`: `ctrl+`, `alt+` or
+`shift+` before a letter or digit, or `f1` to `f12`. Bound keys work in every
+window, and the F1 help lists them. No key can be bound to `/help`, `/model`
+or `/mode`.
 
 ## Session switcher
 

@@ -76,6 +76,14 @@ h7 server stop
 H7_DISABLE_PLUGINS=1 h7 server start
 ```
 
+A plugin shows `needs_approval`: it asks for permissions in its `plugin.toml`
+and runs only once you approve them (`a` in the window's bar, or
+`h7 plugin approve <name>`). A change to that list asks again.
+
+A call fails with `permission_denied`: the plugin used something its
+`plugin.toml` does not grant, or asked for a permission mode that does not
+ask (only you can choose those).
+
 A plugin tool the agent cannot see: tools are given to a session when it
 starts. Start a new session after adding your first tool.
 

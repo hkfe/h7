@@ -87,6 +87,21 @@ Adds one segment to the status line. `fn(ctx)` returns a short string (at
 most 32 characters, first line only) or `nil` for no segment. It is called
 when the session's state or usage changes.
 
+## Permissions
+
+The four calls above need no permission. To read or write files, run
+programs, use the memory store or look at other sessions, add a
+`plugin.toml` next to `init.luau`:
+
+```toml
+[permissions]
+exec = ["git"]
+```
+
+The plugin then shows as `needs_approval` until you approve it (`a` in the
+window's bar, or `h7 plugin approve <name>`). See
+[plugin.toml and permissions](manifest.md).
+
 ## Budgets and faults
 
 | Call | Budget |

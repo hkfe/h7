@@ -12,7 +12,10 @@ set, otherwise `~/.h7` (on Windows, `.h7` in your user profile directory).
   logs/server.log      the server's log
   sessions/<id>.jsonl  one file per session, one event per line
   plugins/             your plugins, one directory each (made by you, never by H7)
-  plugins.json         which plugins are disabled (written by h7 plugin enable/disable)
+  plugins.json         disabled plugins and approved permission lists
+  config.toml          plugin settings
+  memory/              the memory store plugins use (global.json, project/, session/)
+  plugin-data/<name>/  a plugin's own data directory ({data}), created on first use
 ```
 
 - **`server.lock`**: a client holds it while it starts a server, until that
@@ -26,6 +29,10 @@ set, otherwise `~/.h7` (on Windows, `.h7` in your user profile directory).
 - **`sessions/<id>.jsonl`**: each line is `{"seq": N, "event": {...}}`. The
   log is complete even when the window has dropped old items.
 - **`plugins/`**: see [Plugins](plugins/index.md). A fresh home has none.
+- **`plugins.json`**: written by `h7 plugin enable`, `disable`, `approve` and
+  `deny`. Approvals are per machine.
+- **`memory/`**: see [Memory](plugins/api.md#memory). Session entries are
+  deleted when their session exits.
 
 On Unix the home is made `0700` and the socket `0600`. On Windows the pipe
 is owned by your user with an access list that names nobody else. See the
@@ -41,10 +48,9 @@ H7_HOME=/tmp/h7-scratch h7          # a throwaway server
 H7_HOME=/tmp/h7-scratch h7 server stop
 ```
 
-## Settings today
+## H7 settings
 
-H7 has no configuration file yet. Settings are flags and environment
-variables:
+H7's own settings are flags and environment variables:
 
 | Setting | How |
 |---|---|
@@ -61,24 +67,31 @@ these variables, run `h7 server restart`.
 
 ## config.toml
 
-> **Coming in v0.** This section describes the planned design.
-
-`<home>/config.toml` will hold H7's settings and the settings plugins
-declare, one table per plugin:
+`<home>/config.toml` holds the values of plugin settings, one table per
+plugin. A plugin declares its settings (name, type, default, description)
+while it loads; you change the values.
 
 ```toml
 # <home>/config.toml
 
-[plugins.example]
-greeting = "hello"
+[plugins.notes]
+limit = 20
+style = "short"
 ```
 
-- `h7 config get` lists every setting the loaded plugins declare;
-  `h7 config set <key> <value>` and `h7 config unset <key>` change one.
-- A plugin declares a setting with `h7.setting(key, { type, default,
-  description })` and reads its value.
-- With a [profile](profiles.md), `config.toml` moves into `<home>/profile/`
-  and travels with it; machine-only state never does.
-- Window settings from the redesign: `theme` (`dark` or `light`),
-  `accent = "fixed:#RRGGBB"` to pin the accent colour, `reduced_motion` and
-  `bell`.
+```sh
+h7 config get                            # every setting of the loaded plugins
+h7 config get plugins.notes.limit
+h7 config set plugins.notes.limit 20
+h7 config unset plugins.notes.limit      # back to the default
+```
+
+- The server reads the file again whenever it changes, so a hand edit or
+  `h7 config set` takes effect without a restart.
+- `h7 config set` rewrites the whole file and does not keep comments.
+- A `config.toml` that does not parse is never overwritten: the defaults
+  apply, and `h7 config set` refuses until the file is fixed or removed.
+- A stored value of the wrong type reads as the default.
+
+H7's own settings are still flags and environment variables (above); the
+file holds plugin settings only.

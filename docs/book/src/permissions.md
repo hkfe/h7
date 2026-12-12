@@ -8,7 +8,8 @@ Two separate things decide what happens before an agent acts:
    back to the agent.
 
 Plugin permissions, a third thing, decide what a *plugin* may touch; see
-[plugin.toml and permissions](plugins/manifest.md) (coming in v0).
+[plugin.toml and permissions](plugins/manifest.md). Plugins can only put a session in a mode that asks; see
+[What no grant allows](plugins/manifest.md#what-no-grant-allows).
 
 ## Choosing a mode
 
@@ -29,11 +30,16 @@ its own. Use them only in a directory and on a machine you are ready to have
 changed. With Codex, `full-access` also turns its sandbox off
 (`danger-full-access`); see [Backends](backends.md#codex).
 
-In the window, sessions use the backend's default mode today.
+## Switching mode in a running session
 
-> **Coming in v0:** `/mode` in the window switches a session's mode, and the
-> redesigned window shows it in the footer; Shift+Tab cycles the modes a
-> backend declares.
+In the window, `/mode` lists the modes the session's backend offers and
+`/mode <name>` switches to one, without restarting the session. With Claude
+Code the modes are `default`, `acceptEdits`, `plan` and `bypassPermissions`.
+See [Backends](backends.md#switching-model-and-mode).
+
+Only you can choose a mode that does not ask. A plugin's `ctx.set_mode`, or a
+session a plugin creates, is limited to modes in which the agent asks before
+it edits a file or runs a command (Claude Code `default` or `plan`).
 
 ## Approvals
 
