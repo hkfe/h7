@@ -48,6 +48,7 @@ use h7_protocol::plugin::{
     StatusUpdatedParams,
 };
 use h7_protocol::rpc::Notification;
+use h7_protocol::ui::{UiOp, UiPatchParams, UiSnapshot};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::style::Color;
@@ -521,6 +522,14 @@ impl Requests {
                     |_: Empty| None,
                 )
             }
+            Effect::AttachUi => answer(
+                client.start_request(method::UI_ATTACH, Empty {}),
+                |snapshot: UiSnapshot| Some(Outcome::Action(Action::UiSnapshot(snapshot))),
+            ),
+            Effect::UiEvent(params) => answer(
+                client.start_request(method::UI_EVENT, params.clone()),
+                |_: Empty| None,
+            ),
             // The loop's own: it never gets here.
             Effect::Quit => Box::pin(std::future::ready(Ok(None))),
         }
@@ -555,6 +564,9 @@ fn failure(effect: &Effect, error: &ClientError) -> String {
             return format!("could not approve plugin {name}: {error}");
         }
         Effect::ListPlugins => "could not list plugins",
+        Effect::AttachUi => "could not show plugin panels",
+        // The plugin's own toast already names what went wrong.
+        Effect::UiEvent(_) => return error.to_string(),
         // The model puts `/<name>: ` in front of the server's own words.
         Effect::RunCommand { .. } => return error.to_string(),
         Effect::Quit => "could not quit",
@@ -589,6 +601,25 @@ fn notified(notification: Notification) -> Option<Action> {
             })
         }
         method::COMMAND_CHANGED => Some(Action::CommandsChanged),
+        method::UI_PATCH => {
+            // Ops one by one: a malformed op is dropped, the rest are applied.
+            let rev = notification
+                .params
+                .get("rev")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            let ops = notification
+                .params
+                .get("ops")
+                .and_then(serde_json::Value::as_array)
+                .map(|ops| {
+                    ops.iter()
+                        .filter_map(|op| serde_json::from_value::<UiOp>(op.clone()).ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(Action::UiPatch(UiPatchParams { rev, ops }))
+        }
         method::PLUGIN_APPROVAL_NEEDED => {
             let params: PluginApprovalNeededParams =
                 serde_json::from_value(notification.params).ok()?;

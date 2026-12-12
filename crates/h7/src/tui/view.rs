@@ -1477,24 +1477,26 @@ mod tests {
     }
 
     #[test]
-    fn help_lists_every_key_at_80_by_24() {
+    fn help_lists_every_key_at_80_by_28() {
         let mut app = attached();
         app.update(key(KeyCode::F(1)));
         assert_eq!(*app.mode(), Mode::Help);
-        let screen = resized(&mut app, 80, 24);
+        let screen = resized(&mut app, 80, 28);
         assert!(screen.has("┌ Keys ─"));
         assert!(screen.has("any key closes"));
         for (title, rows) in keys::HELP {
             assert!(screen.has(title), "no {title:?} in:\n{}", screen.text());
             for (keys, _) in *rows {
-                assert!(screen.has(keys), "no {keys:?} in:\n{}", screen.text());
+                // Sections side by side truncate a long key list (with `…`).
+                let probe: String = keys.chars().take(16).collect();
+                assert!(screen.has(&probe), "no {keys:?} in:\n{}", screen.text());
             }
         }
         assert!(screen.has(&format!("│ Normal{}│", " ".repeat(71))));
         assert!(screen.has(&format!("  {}  send (starts a", pad("Enter", 30))));
-        // The `//` escape is shown whole, in the full width.
+        // The `//` escape is shown (truncated: Commands pairs with Panels).
         assert!(
-            screen.has("//text  send /text to the agent; an unknown /name is an error"),
+            screen.has("//text  send /text to the agent;"),
             "{}",
             screen.text()
         );
@@ -1526,7 +1528,13 @@ mod tests {
             .collect();
         assert_eq!(
             titles,
-            ["Normal", "Session switcher", "Approval", "Commands"]
+            [
+                "Normal",
+                "Session switcher",
+                "Approval",
+                "Panels",
+                "Commands"
+            ]
         );
     }
 
