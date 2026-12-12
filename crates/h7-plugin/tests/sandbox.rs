@@ -379,6 +379,10 @@ fn plugin(plugin_dir: &Path, memory_bytes: usize) -> Plugin {
         log: Box::new(|_, _| {}),
         registry: Default::default(),
         link: None,
+        grants: Rc::new(h7_plugin::permissions::Grants::none(
+            "test-plugin",
+            plugin_dir,
+        )),
     });
     let mut shim = None;
     let (lua, gate) = sandbox::build(plugin_dir, memory_bytes, |lua| {

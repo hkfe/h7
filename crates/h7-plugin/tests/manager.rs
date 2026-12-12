@@ -16,9 +16,9 @@ use h7_protocol::methods::{
     SessionSubscribeResult, capability, method,
 };
 use h7_protocol::plugin::{
-    CommandListResult, CommandRunParams, PluginInfo, PluginListResult, PluginNameParams,
-    PluginReloadParams, PluginState, StatusUpdatedParams, ToolCallParams, ToolCallResult,
-    ToolListResult,
+    CommandListResult, CommandRunParams, PermissionSet, PluginApprovalNeededParams,
+    PluginApproveParams, PluginInfo, PluginListResult, PluginNameParams, PluginReloadParams,
+    PluginState, StatusUpdatedParams, ToolCallParams, ToolCallResult, ToolListResult,
 };
 use h7_protocol::rpc::{Notification, code};
 use h7_protocol::test_support::TempHome;
@@ -36,6 +36,12 @@ fn place(home: &TempHome, name: &str, source: &str) {
     std::fs::write(dir.join("init.luau"), source).unwrap();
 }
 
+fn place_with_manifest(home: &TempHome, name: &str, manifest: &str, source: &str) {
+    place(home, name, source);
+    let dir = home.path().join("plugins").join(name);
+    std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
+}
+
 /// A running server, a connected client subscribed to one session, and what it has seen.
 struct Harness {
     client: Client,
@@ -46,9 +52,15 @@ struct Harness {
     /// Every event of the session with its seq and arrival time.
     log: Vec<(u64, AgentEvent, Instant)>,
     statuses: Vec<StatusUpdatedParams>,
+    /// Every notification that is neither a session event nor a status update.
+    others: Vec<Notification>,
 }
 
 async fn serve() -> Harness {
+    serve_with(&[capability::COMMANDS]).await
+}
+
+async fn serve_with(capabilities: &[&str]) -> Harness {
     let manager = PluginManager::new(ManagerOptions::from_home());
     let mut changes = PluginHost::changes(&*manager);
     let host = Arc::clone(&manager);
@@ -72,7 +84,7 @@ async fn serve() -> Harness {
         let options = ConnectOptions {
             autostart: false,
             kind: ClientKind::Other,
-            capabilities: vec![capability::COMMANDS.to_owned()],
+            capabilities: capabilities.iter().map(|c| (*c).to_owned()).collect(),
         };
         match Client::connect(options).await {
             Ok(client) => break client,
@@ -111,6 +123,7 @@ async fn serve() -> Harness {
         session: created.session_id,
         log: Vec::new(),
         statuses: Vec::new(),
+        others: Vec::new(),
     }
 }
 
@@ -127,7 +140,7 @@ impl Harness {
                 self.statuses
                     .push(serde_json::from_value(notification.params).unwrap());
             }
-            _ => {}
+            _ => self.others.push(notification),
         }
     }
 
@@ -226,6 +239,32 @@ impl Harness {
             )
             .await?;
         Ok(result.plugins)
+    }
+
+    async fn approve_plugin(
+        &self,
+        name: &str,
+        permissions: PermissionSet,
+        approved: bool,
+    ) -> Result<PluginInfo, ClientError> {
+        self.client
+            .request(
+                method::PLUGIN_APPROVE,
+                PluginApproveParams {
+                    name: name.into(),
+                    permissions,
+                    approved,
+                },
+            )
+            .await
+    }
+
+    fn approvals_needed(&self) -> Vec<PluginApprovalNeededParams> {
+        self.others
+            .iter()
+            .filter(|n| n.method == method::PLUGIN_APPROVAL_NEEDED)
+            .map(|n| serde_json::from_value(n.params.clone()).unwrap())
+            .collect()
     }
 
     async fn named(&self, method: &str, name: &str) -> Result<PluginInfo, ClientError> {
@@ -931,5 +970,169 @@ async fn twenty_reloads_during_a_turn() {
         seqs.iter().copied().eq(1..=seqs.len() as u64),
         "seqs are 1..=N: {seqs:?}"
     );
+    h.finish().await;
+}
+
+const APPROVING: &[&str] = &[capability::COMMANDS, capability::PLUGIN_APPROVALS];
+
+const G_SOURCE: &str = r#"
+    h7.command({ name = "g", description = "git thing" }, function() end)
+    h7.on("assistant_text", function(e) e.text = e.text .. "g" return e end)
+"#;
+
+fn exec(programs: &[&str]) -> PermissionSet {
+    PermissionSet {
+        exec: programs.iter().map(|p| (*p).to_owned()).collect(),
+        ..Default::default()
+    }
+}
+
+async fn command_names(h: &Harness) -> Vec<String> {
+    let list: CommandListResult = h
+        .client
+        .request(method::COMMAND_LIST, json!({}))
+        .await
+        .unwrap();
+    list.commands.into_iter().map(|c| c.name).collect()
+}
+
+#[tokio::test]
+async fn a_plugin_with_permissions_waits_for_approval() {
+    let home = TempHome::new();
+    place_with_manifest(&home, "g", "[permissions]\nexec = [\"git\"]\n", G_SOURCE);
+    let mut h = serve_with(APPROVING).await;
+    h.until("approval needed", |h| {
+        h.others
+            .iter()
+            .any(|n| n.method == method::PLUGIN_APPROVAL_NEEDED)
+    })
+    .await;
+    let asked = h.approvals_needed();
+    assert_eq!(asked[0].plugin.name, "g");
+    assert_eq!(asked[0].plugin.state, PluginState::NeedsApproval);
+    assert_eq!(asked[0].plugin.permissions, Some(exec(&["git"])));
+    assert!(!command_names(&h).await.contains(&"g".to_owned()));
+    let events = h.turn("x").await;
+    assert_eq!(Harness::last_text(&events), "echo: x", "nothing of g runs");
+
+    let info = h.approve_plugin("g", exec(&["git"]), true).await.unwrap();
+    assert_eq!(info.state, PluginState::Loaded);
+    assert!(command_names(&h).await.contains(&"g".to_owned()));
+    let events = h.turn("y").await;
+    assert_eq!(Harness::last_text(&events), "echo: yg");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.path().join("plugins.json")).unwrap()).unwrap();
+    assert_eq!(saved["approved"]["g"]["exec"], json!(["git"]));
+    h.finish().await;
+
+    // A second server on the same home loads it without asking.
+    let mut h = serve_with(APPROVING).await;
+    assert_eq!(h.info("g").await.unwrap().state, PluginState::Loaded);
+    h.settle(Duration::from_millis(200)).await;
+    assert!(h.approvals_needed().is_empty());
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn a_changed_manifest_asks_again() {
+    let home = TempHome::new();
+    place_with_manifest(&home, "g", "[permissions]\nexec = [\"git\"]\n", G_SOURCE);
+    let mut h = serve_with(APPROVING).await;
+    h.until("approval needed", |h| !h.approvals_needed().is_empty())
+        .await;
+    h.approve_plugin("g", exec(&["git"]), true).await.unwrap();
+    let events = h.turn("a").await;
+    assert_eq!(Harness::last_text(&events), "echo: ag");
+
+    let manifest = home.path().join("plugins").join("g").join("plugin.toml");
+    std::fs::write(&manifest, "[permissions]\nexec = [\"git\", \"make\"]\n").unwrap();
+    let before = h.approvals_needed().len();
+    let reloaded = h.reload(Some("g")).await.unwrap();
+    assert_eq!(reloaded[0].state, PluginState::NeedsApproval);
+    assert_eq!(reloaded[0].permissions, Some(exec(&["git", "make"])));
+    h.until("a second ask", |h| h.approvals_needed().len() > before)
+        .await;
+    let events = h.turn("b").await;
+    assert_eq!(
+        Harness::last_text(&events),
+        "echo: b",
+        "the old grant is not used"
+    );
+    // Even a narrower set is asked again.
+    std::fs::write(&manifest, "[permissions]\nexec = []\nsessions = \"read\"\n").unwrap();
+    let reloaded = h.reload(Some("g")).await.unwrap();
+    assert_eq!(reloaded[0].state, PluginState::NeedsApproval);
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn a_stale_approval_is_refused() {
+    let home = TempHome::new();
+    place_with_manifest(
+        &home,
+        "g",
+        "[permissions]\nexec = [\"git\", \"make\"]\n",
+        G_SOURCE,
+    );
+    let h = serve_with(APPROVING).await;
+    let error = h
+        .approve_plugin("g", exec(&["git"]), true)
+        .await
+        .unwrap_err();
+    assert_eq!(rpc_code(&error), code::APPROVAL_STALE);
+    assert_eq!(h.info("g").await.unwrap().state, PluginState::NeedsApproval);
+    let error = h
+        .approve_plugin("nope", exec(&["git"]), true)
+        .await
+        .unwrap_err();
+    assert_eq!(rpc_code(&error), code::PLUGIN_NOT_FOUND);
+    // The order and repeats of a set do not matter.
+    let info = h
+        .approve_plugin("g", exec(&["make", "git", "git"]), true)
+        .await
+        .unwrap();
+    assert_eq!(info.state, PluginState::Loaded);
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn denying_disables() {
+    let home = TempHome::new();
+    place_with_manifest(&home, "g", "[permissions]\nexec = [\"git\"]\n", G_SOURCE);
+    let h = serve_with(APPROVING).await;
+    h.approve_plugin("g", exec(&["git"]), true).await.unwrap();
+    let info = h.approve_plugin("g", exec(&["git"]), false).await.unwrap();
+    assert_eq!(info.state, PluginState::Disabled);
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.path().join("plugins.json")).unwrap()).unwrap();
+    assert_eq!(saved["disabled"], json!(["g"]));
+    assert!(saved.get("approved").is_none(), "{saved}");
+    let info = h.named(method::PLUGIN_ENABLE, "g").await.unwrap();
+    assert_eq!(info.state, PluginState::NeedsApproval, "asked again");
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn a_broken_manifest_fails_the_plugin() {
+    let home = TempHome::new();
+    place_with_manifest(&home, "g", "[permissions]\nnetwork = true\n", G_SOURCE);
+    let h = serve_with(APPROVING).await;
+    let info = h.info("g").await.unwrap();
+    assert_eq!(info.state, PluginState::Failed);
+    assert!(info.detail.unwrap().contains("network access is reserved"));
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn an_empty_permission_list_loads_without_asking() {
+    let home = TempHome::new();
+    place_with_manifest(
+        &home,
+        "g",
+        "[plugin]\ndescription = \"x\"\n[permissions]\n",
+        G_SOURCE,
+    );
+    let h = serve_with(APPROVING).await;
+    assert_eq!(h.info("g").await.unwrap().state, PluginState::Loaded);
     h.finish().await;
 }

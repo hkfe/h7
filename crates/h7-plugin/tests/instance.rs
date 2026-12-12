@@ -34,6 +34,7 @@ fn config(dir: &tempfile::TempDir) -> InstanceConfig {
         memory_bytes: DEFAULT_MEMORY_BYTES,
         budgets: Budgets::default(),
         link: None,
+        grants: h7_plugin::permissions::Grants::none("t", dir.path()),
         test_globals: None,
     }
 }

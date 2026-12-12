@@ -109,6 +109,7 @@ fn main() {
             log: Box::new(|_, _| {}),
             registry: Default::default(),
             link: None,
+            grants: Rc::new(h7_plugin::permissions::Grants::none("probe", &dir)),
         });
         let mut shim = None;
         let (lua, gate) = sandbox::build(&dir, MEMORY_BYTES, |lua| {

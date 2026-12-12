@@ -13,6 +13,7 @@ pub mod instance;
 pub mod limits;
 pub mod link;
 pub mod manager;
+pub mod permissions;
 pub mod prelude;
 pub mod registry;
 pub mod sandbox;

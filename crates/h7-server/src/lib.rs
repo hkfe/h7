@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use h7_protocol::plugin::{PermissionSet, PluginApprovalNeededParams, PluginInfo, PluginState};
 use h7_protocol::{paths, transport};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
@@ -113,7 +114,7 @@ async fn serve(config: ServerConfig) -> anyhow::Result<()> {
         plugins.clone(),
     );
     if let Some(plugins) = plugins {
-        spawn_change_watcher(&state, plugins.changes());
+        spawn_change_watcher(&state, Arc::clone(&plugins));
         let actions: Arc<dyn SessionActions> = Arc::new(ServerActions(state.downgrade()));
         tokio::spawn(
             async move {
@@ -183,10 +184,14 @@ async fn serve(config: ServerConfig) -> anyhow::Result<()> {
 }
 
 /// Pushes `command.changed` to the clients that asked for completion whenever
-/// the plugin host's `changes` moves. Ends when the host drops its sender or
-/// the server shuts down.
-fn spawn_change_watcher(state: &ServerState, mut changes: watch::Receiver<u64>) {
+/// the plugin host's `changes` moves, and `plugin.approval_needed` to those that asked
+/// for approvals, once for each plugin and set of permissions it waits on. Ends when
+/// the host drops its sender or the server shuts down.
+fn spawn_change_watcher(state: &ServerState, host: Arc<dyn PluginHost>) {
     let state = state.clone();
+    let mut changes = host.changes();
+    let mut announced: std::collections::HashMap<String, PermissionSet> =
+        std::collections::HashMap::new();
     tokio::spawn(
         async move {
             loop {
@@ -202,6 +207,30 @@ fn spawn_change_watcher(state: &ServerState, mut changes: watch::Receiver<u64>) 
                                 serde_json::json!({}),
                             )
                             .await;
+                        let waiting: Vec<PluginInfo> = host
+                            .list()
+                            .into_iter()
+                            .filter(|info| info.state == PluginState::NeedsApproval)
+                            .collect();
+                        announced.retain(|name, _| waiting.iter().any(|w| &w.name == name));
+                        for plugin in waiting {
+                            let asked = plugin.permissions.clone().unwrap_or_default();
+                            if announced.get(&plugin.name) == Some(&asked) {
+                                continue;
+                            }
+                            announced.insert(plugin.name.clone(), asked);
+                            if let Ok(params) =
+                                serde_json::to_value(PluginApprovalNeededParams { plugin })
+                            {
+                                state
+                                    .notify(
+                                        h7_protocol::methods::capability::PLUGIN_APPROVALS,
+                                        h7_protocol::methods::method::PLUGIN_APPROVAL_NEEDED,
+                                        params,
+                                    )
+                                    .await;
+                            }
+                        }
                     }
                     () = state.wait_shutdown() => return,
                 }

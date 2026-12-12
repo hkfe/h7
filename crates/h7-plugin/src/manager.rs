@@ -1,16 +1,35 @@
 //! The plugin manager: finds the plugin directories, starts one instance for
 //! each, chains their hooks, answers command, tool, status and list requests,
 //! and reloads, enables and disables plugins while the server runs.
+//!
+//! # Permissions
+//!
+//! At `start`, `reload` and `enable` the manager reads each plugin's
+//! `plugin.toml` with `read_manifest`.
+//!
+//! - A parse error fails the plugin (`failed`, the error in `detail`).
+//! - An empty or absent permission list loads the plugin with `Grants::none`.
+//! - Otherwise the plugin loads only if `plugins.json`'s `approved[name]`
+//!   equals the requested set (after `normalized()`). If not, it is
+//!   `needs_approval` with `permissions: Some(requested)` and nothing of it
+//!   runs.
+//! - `approve(name, permissions, true)` needs the plugin to exist
+//!   (`NotFound`) and `permissions` to equal what `plugin.toml` asks for now
+//!   (`Stale`). The set is stored, the file saved, the plugin started.
+//!   `approve(name, _, false)` disables the plugin (as `plugin.disable`) and
+//!   removes its approval.
+//! - A changed `plugin.toml` asks again at the next load (`reload` or server
+//!   start), even for a narrower set.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 
 use futures_util::future::join_all;
 use h7_protocol::event::AgentEvent;
 use h7_protocol::paths;
 use h7_protocol::plugin::{
-    CommandInfo, PluginInfo, PluginState, StatusSegment, ToolCallResult, ToolInfo,
+    CommandInfo, PermissionSet, PluginInfo, PluginState, StatusSegment, ToolCallResult, ToolInfo,
 };
 use h7_server::bus::{AfterRecord, Interceptor};
 use h7_server::plugins::{CommandArgs, PluginError, PluginHost, SessionActions, StatusCx};
@@ -21,6 +40,7 @@ use crate::config::{PluginsFile, discover};
 use crate::instance::{Budgets, Health, HookResult, InstanceConfig, PluginHandle};
 use crate::limits::DEFAULT_MEMORY_BYTES;
 use crate::link::SessionLink;
+use crate::permissions::{Grants, read_manifest};
 
 pub struct ManagerOptions {
     pub plugins_dir: PathBuf,
@@ -94,7 +114,7 @@ impl Chain {
                 commands: held_commands,
                 tools: held_tools,
                 status: loaded.status,
-                permissions: None,
+                permissions: plugin.permissions().cloned(),
             });
         }
         (
@@ -117,6 +137,37 @@ fn failed(name: &str, detail: String) -> PluginInfo {
         tools: Vec::new(),
         status: false,
         permissions: None,
+    }
+}
+
+fn needs_approval(name: &str, asked: PermissionSet) -> PluginInfo {
+    PluginInfo {
+        name: name.to_owned(),
+        state: PluginState::NeedsApproval,
+        detail: None,
+        commands: Vec::new(),
+        tools: Vec::new(),
+        status: false,
+        permissions: Some(asked),
+    }
+}
+
+/// Whether a plugin may load. (Not `Gate`: `crate::gate::Gate` is the sandbox's call gate.)
+enum Admit {
+    Load(Grants),
+    Ask(PermissionSet),
+    Fail(String),
+}
+
+fn admit(name: &str, dir: &Path, file: &PluginsFile) -> Admit {
+    match read_manifest(dir) {
+        Err(error) => Admit::Fail(error),
+        Ok(None) => Admit::Load(Grants::none(name, dir)),
+        Ok(Some(m)) if m.permissions.is_empty() => Admit::Load(Grants::none(name, dir)),
+        Ok(Some(m)) if file.approved.get(name) == Some(&m.permissions) => {
+            Admit::Load(Grants::new(name, dir, m.permissions))
+        }
+        Ok(Some(m)) => Admit::Ask(m.permissions),
     }
 }
 
@@ -196,12 +247,14 @@ impl PluginManager {
         *self.chain.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(chain);
     }
 
-    fn disabled_names(&self) -> BTreeSet<String> {
-        PluginsFile::load(&self.options.plugins_file).disabled
-    }
-
-    async fn start_one(&self, name: &str, dir: PathBuf) -> Result<Arc<PluginHandle>, String> {
+    async fn start_one(
+        &self,
+        name: &str,
+        dir: PathBuf,
+        grants: Grants,
+    ) -> Result<Arc<PluginHandle>, String> {
         let mut config = InstanceConfig::new(name, dir, self.link.get().cloned());
+        config.grants = grants;
         config.memory_bytes = self.options.memory_bytes;
         config.budgets = self.options.budgets.clone();
         PluginHandle::start(config).await.map(Arc::new)
@@ -256,17 +309,27 @@ impl PluginManager {
         &self,
         affected: &BTreeSet<String>,
         wanted: Vec<(String, PathBuf)>,
-        disabled_names: &BTreeSet<String>,
+        file: &PluginsFile,
     ) -> BTreeMap<String, Result<(), String>> {
         let (off, on): (Vec<_>, Vec<_>) = wanted
             .into_iter()
-            .partition(|(name, _)| disabled_names.contains(name));
-        let started = join_all(on.into_iter().map(|(name, dir)| async move {
-            let result = self.start_one(&name, dir).await;
+            .partition(|(name, _)| file.disabled.contains(name));
+        let mut asking = Vec::new();
+        let mut broken = Vec::new();
+        let mut to_start = Vec::new();
+        for (name, dir) in on {
+            match admit(&name, &dir, file) {
+                Admit::Load(grants) => to_start.push((name, dir, grants)),
+                Admit::Ask(asked) => asking.push((name, asked)),
+                Admit::Fail(error) => broken.push((name, error)),
+            }
+        }
+        let mut outcome = BTreeMap::new();
+        let started = join_all(to_start.into_iter().map(|(name, dir, grants)| async move {
+            let result = self.start_one(&name, dir, grants).await;
             (name, result)
         }))
         .await;
-        let mut outcome = BTreeMap::new();
         let mut fresh = Vec::new();
         {
             let mut infos = self.infos();
@@ -275,6 +338,14 @@ impl PluginManager {
             }
             for (name, _) in &off {
                 infos.insert(name.clone(), disabled(name));
+            }
+            for (name, asked) in asking {
+                infos.insert(name.clone(), needs_approval(&name, asked));
+            }
+            for (name, error) in broken {
+                tracing::warn!(plugin = %name, %error, "plugin failed to load");
+                infos.insert(name.clone(), failed(&name, error.clone()));
+                outcome.insert(name, Err(error));
             }
             for (name, result) in started {
                 match result {
@@ -327,9 +398,9 @@ impl PluginHost for PluginManager {
             actions,
         });
         let wanted = discover(&self.options.plugins_dir);
-        let disabled_names = self.disabled_names();
+        let file = PluginsFile::load(&self.options.plugins_file);
         let affected = BTreeSet::new();
-        self.reload_set(&affected, wanted, &disabled_names).await;
+        self.reload_set(&affected, wanted, &file).await;
     }
 
     async fn stop(&self) {
@@ -425,7 +496,7 @@ impl PluginHost for PluginManager {
     async fn reload(&self, name: Option<&str>) -> Result<Vec<PluginInfo>, PluginError> {
         let _control = self.control.lock().await;
         let found = discover(&self.options.plugins_dir);
-        let disabled_names = self.disabled_names();
+        let file = PluginsFile::load(&self.options.plugins_file);
         match name {
             Some(name) => {
                 let Some(dir) = found.into_iter().find(|(n, _)| n == name) else {
@@ -434,12 +505,11 @@ impl PluginHost for PluginManager {
                     }
                     // The directory is gone: the plugin goes with it.
                     let affected = BTreeSet::from([name.to_owned()]);
-                    self.reload_set(&affected, Vec::new(), &disabled_names)
-                        .await;
+                    self.reload_set(&affected, Vec::new(), &file).await;
                     return Err(PluginError::NotFound(name.to_owned()));
                 };
                 let affected = BTreeSet::from([name.to_owned()]);
-                let outcome = self.reload_set(&affected, vec![dir], &disabled_names).await;
+                let outcome = self.reload_set(&affected, vec![dir], &file).await;
                 if let Some(Err(error)) = outcome.get(name) {
                     return Err(PluginError::Failed(error.clone()));
                 }
@@ -448,7 +518,7 @@ impl PluginHost for PluginManager {
             None => {
                 let mut affected: BTreeSet<String> = self.infos().keys().cloned().collect();
                 affected.extend(found.iter().map(|(n, _)| n.clone()));
-                self.reload_set(&affected, found, &disabled_names).await;
+                self.reload_set(&affected, found, &file).await;
                 Ok(self.list())
             }
         }
@@ -479,12 +549,67 @@ impl PluginHost for PluginManager {
             } else {
                 wanted
             };
-            self.reload_set(&affected, wanted, &file.disabled).await;
+            self.reload_set(&affected, wanted, &file).await;
         } else {
-            let outcome = self.reload_set(&affected, wanted, &file.disabled).await;
+            let outcome = self.reload_set(&affected, wanted, &file).await;
             if let Some(Err(error)) = outcome.get(name) {
                 return Err(PluginError::Failed(error.clone()));
             }
+        }
+        self.info(name)
+            .ok_or_else(|| PluginError::NotFound(name.to_owned()))
+    }
+
+    async fn approve(
+        &self,
+        name: &str,
+        permissions: &PermissionSet,
+        approved: bool,
+    ) -> Result<PluginInfo, PluginError> {
+        let _control = self.control.lock().await;
+        let dir = discover(&self.options.plugins_dir)
+            .into_iter()
+            .find(|(n, _)| n == name);
+        if dir.is_none() && self.info(name).is_none() {
+            return Err(PluginError::NotFound(name.to_owned()));
+        }
+        let mut file = PluginsFile::load(&self.options.plugins_file);
+        let affected = BTreeSet::from([name.to_owned()]);
+        let save = |file: &PluginsFile| {
+            file.save(&self.options.plugins_file)
+                .map_err(|error| PluginError::Failed(format!("cannot save plugins.json: {error}")))
+        };
+        if !approved {
+            file.approved.remove(name);
+            file.disabled.insert(name.to_owned());
+            save(&file)?;
+            let wanted = vec![dir.unwrap_or_else(|| (name.to_owned(), PathBuf::new()))];
+            self.reload_set(&affected, wanted, &file).await;
+            return self
+                .info(name)
+                .ok_or_else(|| PluginError::NotFound(name.to_owned()));
+        }
+        let Some(dir) = dir else {
+            return Err(PluginError::NotFound(name.to_owned()));
+        };
+        let asked = match read_manifest(&dir.1) {
+            Ok(Some(manifest)) => manifest.permissions,
+            Ok(None) => PermissionSet::default(),
+            Err(error) => return Err(PluginError::Failed(error)),
+        };
+        if asked != permissions.clone().normalized() {
+            return Err(PluginError::Stale(
+                "plugin.toml changed since you were asked; look again".to_owned(),
+            ));
+        }
+        if !asked.is_empty() {
+            file.approved.insert(name.to_owned(), asked);
+        }
+        file.disabled.remove(name);
+        save(&file)?;
+        let outcome = self.reload_set(&affected, vec![dir], &file).await;
+        if let Some(Err(error)) = outcome.get(name) {
+            return Err(PluginError::Failed(error.clone()));
         }
         self.info(name)
             .ok_or_else(|| PluginError::NotFound(name.to_owned()))

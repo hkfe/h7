@@ -7,7 +7,8 @@ use h7_client::{Client, ClientError};
 use h7_protocol::methods::{Empty, capability, method};
 use h7_protocol::paths::plugins_dir;
 use h7_protocol::plugin::{
-    PluginInfo, PluginListResult, PluginNameParams, PluginReloadParams, PluginState,
+    PermissionSet, PluginApproveParams, PluginInfo, PluginListResult, PluginNameParams,
+    PluginReloadParams, PluginState,
 };
 use h7_protocol::rpc::code;
 use serde::Serialize;
@@ -33,6 +34,15 @@ pub enum PluginCommand {
     Enable { name: String },
     /// Stop a plugin and keep it off across restarts.
     Disable { name: String },
+    /// Approve the permissions a plugin asks for.
+    Approve {
+        name: String,
+        /// Do not ask.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Refuse a plugin's permissions; it stays disabled.
+    Deny { name: String },
 }
 
 pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
@@ -107,8 +117,86 @@ pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
                 println!("disabled {}", printable(&info.name));
                 Ok(ExitCode::SUCCESS)
             }
+            PluginCommand::Approve { name, yes } => approve(&client, &name, yes).await,
+            PluginCommand::Deny { name } => {
+                let list: PluginListResult = client.request(method::PLUGIN_LIST, Empty {}).await?;
+                let set = list
+                    .plugins
+                    .into_iter()
+                    .find(|p| p.name == name)
+                    .and_then(|p| p.permissions)
+                    .unwrap_or_default();
+                let Some(info) = answer(&client, &name, set, false).await? else {
+                    return Ok(ExitCode::FAILURE);
+                };
+                println!(
+                    "denied {} ({})",
+                    printable(&info.name),
+                    state_name(info.state)
+                );
+                Ok(ExitCode::SUCCESS)
+            }
         }
     })
+}
+
+async fn answer(
+    client: &Client,
+    name: &str,
+    permissions: PermissionSet,
+    approved: bool,
+) -> anyhow::Result<Option<PluginInfo>> {
+    let params = PluginApproveParams {
+        name: name.to_owned(),
+        permissions,
+        approved,
+    };
+    call(client, method::PLUGIN_APPROVE, params, Some(name)).await
+}
+
+async fn approve(client: &Client, name: &str, yes: bool) -> anyhow::Result<ExitCode> {
+    let list: PluginListResult = client.request(method::PLUGIN_LIST, Empty {}).await?;
+    let Some(info) = list.plugins.into_iter().find(|p| p.name == name) else {
+        eprintln!(
+            "h7: no plugin named {} in {}",
+            printable(name),
+            plugins_dir().display()
+        );
+        return Ok(ExitCode::FAILURE);
+    };
+    let asked = match (info.state, info.permissions) {
+        (PluginState::NeedsApproval, Some(asked)) => asked,
+        (state, _) => {
+            eprintln!(
+                "h7: {} is {}; nothing to approve",
+                printable(name),
+                state_name(state)
+            );
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    println!("plugin {} asks to:", printable(name));
+    for line in asked.describe() {
+        println!("  - {}", printable(&line));
+    }
+    if !yes {
+        eprint!("approve? [y/N] ");
+        let mut reply = String::new();
+        std::io::stdin().read_line(&mut reply)?;
+        if !matches!(reply.trim().to_lowercase().as_str(), "y" | "yes") {
+            println!("not approved");
+            return Ok(ExitCode::FAILURE);
+        }
+    }
+    let Some(info) = answer(client, name, asked, true).await? else {
+        return Ok(ExitCode::FAILURE);
+    };
+    println!(
+        "approved {} ({})",
+        printable(&info.name),
+        state_name(info.state)
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 /// One request. A refusal the user can act on is printed as `h7: ...` and
@@ -129,7 +217,9 @@ async fn call<P: Serialize, R: DeserializeOwned>(
             );
             Ok(None)
         }
-        Err(ClientError::Rpc(e)) if e.code == code::PLUGIN_FAILED => {
+        Err(ClientError::Rpc(e))
+            if e.code == code::PLUGIN_FAILED || e.code == code::APPROVAL_STALE =>
+        {
             eprintln!("h7: {}", printable(&e.message));
             Ok(None)
         }
@@ -201,7 +291,7 @@ pub fn list_text(infos: &[PluginInfo], dir: &Path) -> String {
         }
     }
     let mut text = String::new();
-    for row in &rows {
+    for (index, row) in rows.iter().enumerate() {
         let mut line = String::new();
         for (i, cell) in row.iter().enumerate() {
             if i > 0 {
@@ -213,6 +303,14 @@ pub fn list_text(infos: &[PluginInfo], dir: &Path) -> String {
         }
         text.push_str(line.trim_end());
         text.push('\n');
+        // The rows after the header are `infos`, in order.
+        if let Some(info) = index.checked_sub(1).and_then(|i| infos.get(i))
+            && info.state == PluginState::NeedsApproval
+            && let Some(asked) = &info.permissions
+        {
+            let lines: Vec<String> = asked.describe().iter().map(|l| printable(l)).collect();
+            text.push_str(&format!("  asks to: {}\n", lines.join("; ")));
+        }
     }
     text
 }
@@ -248,6 +346,29 @@ mod tests {
             "NAME    STATE   COMMANDS  TOOLS     DETAIL\n\
              notes   loaded  /notes    note_add\n\
              broken  failed  -         -         init.luau:1: oops\n"
+        );
+    }
+
+    #[test]
+    fn a_plugin_waiting_for_approval_shows_what_it_asks() {
+        let info = PluginInfo {
+            name: "g".into(),
+            state: PluginState::NeedsApproval,
+            detail: None,
+            commands: vec![],
+            tools: vec![],
+            status: false,
+            permissions: Some(PermissionSet {
+                exec: vec!["git".into()],
+                memory: vec![h7_protocol::plugin::MemoryScope::Global],
+                ..Default::default()
+            }),
+        };
+        assert_eq!(
+            list_text(&[info], Path::new("/h/plugins")),
+            "NAME  STATE           COMMANDS  TOOLS  DETAIL\n\
+             g     needs_approval  -         -\n  \
+             asks to: run git; use global memory\n"
         );
     }
 

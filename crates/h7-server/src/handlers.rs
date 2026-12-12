@@ -10,8 +10,9 @@ use h7_protocol::methods::{
 };
 use h7_protocol::plugin::{
     CommandCompleteParams, CommandCompleteResult, CommandListResult, CommandRunParams,
-    PluginListResult, PluginNameParams, PluginReloadParams, StatusSegment, StatusUpdatedParams,
-    ToolCallParams, ToolCallResult, ToolListResult,
+    PluginApprovalNeededParams, PluginApproveParams, PluginListResult, PluginNameParams,
+    PluginReloadParams, PluginState, StatusSegment, StatusUpdatedParams, ToolCallParams,
+    ToolCallResult, ToolListResult,
 };
 use h7_protocol::rpc::{Message, Notification, Request, Response, RpcError, code};
 use serde::Serialize;
@@ -59,6 +60,7 @@ pub fn is_long_running(method: &str) -> bool {
             | method::PLUGIN_RELOAD
             | method::PLUGIN_ENABLE
             | method::PLUGIN_DISABLE
+            | method::PLUGIN_APPROVE
             | method::TOOL_CALL
     )
 }
@@ -91,6 +93,7 @@ async fn long_running(
         method::PLUGIN_RELOAD => plugin_reload(state, params).await,
         method::PLUGIN_ENABLE => plugin_set_enabled(state, params, true).await,
         method::PLUGIN_DISABLE => plugin_set_enabled(state, params, false).await,
+        method::PLUGIN_APPROVE => plugin_approve(state, params).await,
         method::TOOL_CALL => tool_call(state, params).await,
         other => Err(RpcError::new(
             code::INTERNAL_ERROR,
@@ -118,7 +121,13 @@ pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Reque
     let mut after_response = None;
     let result = match request.method.as_str() {
         long if is_long_running(long) => long_running(state, client.id, long, request.params).await,
-        method::HELLO => hello(state, client, request.params),
+        method::HELLO => {
+            let result = hello(state, client, request.params);
+            if result.is_ok() {
+                after_response = pending_approvals(state, client);
+            }
+            result
+        }
         method::SERVER_STATUS => to_value(ServerStatusResult {
             server_version: SERVER_VERSION.to_string(),
             protocol_version: PROTOCOL_VERSION,
@@ -319,6 +328,60 @@ async fn plugin_set_enabled(
         .await
         .map_err(plugin_error)?;
     to_value(info)
+}
+
+async fn plugin_approve(state: &ServerState, params: Value) -> Result<Value, RpcError> {
+    let params: PluginApproveParams = parse(params)?;
+    let host = plugins(state)?;
+    let info = host
+        .approve(
+            &params.name,
+            &params.permissions.normalized(),
+            params.approved,
+        )
+        .await
+        .map_err(plugin_error)?;
+    to_value(info)
+}
+
+/// A client that says hello with `plugin_approvals` learns, after the response, of the plugins
+/// already waiting (it was not there when they were announced).
+fn pending_approvals(state: &ServerState, client: &ClientHandle) -> Option<oneshot::Sender<()>> {
+    if !client.has_capability(capability::PLUGIN_APPROVALS) {
+        return None;
+    }
+    let waiting: Vec<_> = state
+        .plugins()?
+        .list()
+        .into_iter()
+        .filter(|info| info.state == PluginState::NeedsApproval)
+        .collect();
+    if waiting.is_empty() {
+        return None;
+    }
+    let (go, gone) = oneshot::channel();
+    let client = client.clone();
+    tokio::spawn(
+        async move {
+            if gone.await.is_err() {
+                return;
+            }
+            for plugin in waiting {
+                let params = PluginApprovalNeededParams { plugin };
+                let Ok(params) = serde_json::to_value(params) else {
+                    continue;
+                };
+                client
+                    .send(Message::Notification(Notification::new(
+                        method::PLUGIN_APPROVAL_NEEDED,
+                        params,
+                    )))
+                    .await;
+            }
+        }
+        .with_current_subscriber(),
+    );
+    Some(go)
 }
 
 /// Runs a plugin tool for the agent of the session the call names (the
@@ -650,6 +713,7 @@ fn hello(state: &ServerState, client: &ClientHandle, params: Value) -> Result<Va
     ];
     if state.plugins().is_some() {
         capabilities.push(capability::PLUGINS.to_string());
+        capabilities.push(capability::PLUGIN_APPROVALS.to_string());
     }
     to_value(HelloResult {
         protocol_version: PROTOCOL_VERSION,

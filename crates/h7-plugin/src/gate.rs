@@ -666,6 +666,7 @@ mod tests {
                 log: Box::new(|_, _| {}),
                 registry: Default::default(),
                 link: None,
+                grants: std::rc::Rc::new(crate::permissions::Grants::none("unwatched", dir.path())),
             });
             let mut shim = None;
             let (lua, gate) = sandbox::build(dir.path(), 64 * 1024 * 1024, |lua| {

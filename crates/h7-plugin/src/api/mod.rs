@@ -17,6 +17,7 @@ use mlua::{FromLuaMulti, Function, IntoLuaMulti, Lua, MultiValue, Table};
 
 use crate::gate::{Gate, PANIC_MESSAGE};
 use crate::link::SessionLink;
+use crate::permissions::Grants;
 use crate::prelude::{self, Prelude, reply};
 use crate::registry::Registry;
 
@@ -44,6 +45,8 @@ pub struct ApiContext {
     pub registry: Rc<RefCell<Registry>>,
     /// `None` in unit tests: `ctx.send` and `ctx.notice` raise `internal`.
     pub link: Option<SessionLink>,
+    /// What the user approved; every call that reaches outside the sandbox is checked against it.
+    pub grants: Rc<Grants>,
 }
 
 /// Builds `raw`, loads the prelude, sets the global `print` to `h7.log.info`, stores `cx` as app data.

@@ -15,6 +15,7 @@ use mlua::{Function, IntoLuaMulti, Lua, MultiValue};
 use crate::api::{self, ApiContext, LogLevel};
 use crate::error::HandlerError;
 use crate::gate::Gate;
+use crate::permissions::Grants;
 use crate::registry::Registry;
 use crate::thread::spawn_plugin_thread;
 use crate::{prelude, sandbox};
@@ -134,6 +135,7 @@ impl TestState {
             log: Box::new(move |level, line| sink.borrow_mut().push((level, line))),
             registry: Rc::clone(&registry),
             link: None,
+            grants: Rc::new(Grants::none("test-plugin", dir.path())),
         });
         let mut shim = None;
         let mut wrap = None;
