@@ -15,6 +15,7 @@ fn no_plugin_source_is_embedded_or_installed() {
         "crates/h7/src",
         "crates/h7-server/src",
         "crates/h7-plugin/src",
+        "crates/h7-profile/src",
         "crates/h7-protocol/src",
         "crates/h7-client/src",
     ] {
@@ -94,4 +95,48 @@ fn rust_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         }
     }
     out
+}
+
+/// The default registry's folder holds index files only, and no crate embeds it.
+#[test]
+fn the_default_registry_folder_holds_no_plugin_code() {
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    let registry = root.join("h7-plugins");
+    assert!(registry.join("registry.toml").is_file());
+    let mut stack = vec![registry];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                assert!(
+                    matches!(ext, "toml" | "md"),
+                    "{}: not an index file",
+                    path.display()
+                );
+            }
+        }
+    }
+    for crate_dir in [
+        "crates/h7/src",
+        "crates/h7-profile/src",
+        "crates/h7-server/src",
+        "crates/h7-plugin/src",
+    ] {
+        for file in rust_files(&root.join(crate_dir)) {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for line in text
+                .lines()
+                .filter(|l| l.contains("include_str!(") || l.contains("include_bytes!("))
+            {
+                assert!(
+                    !line.contains("h7-plugins"),
+                    "{}: embeds the registry",
+                    file.display()
+                );
+            }
+        }
+    }
 }
