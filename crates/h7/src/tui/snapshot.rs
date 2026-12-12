@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState, ToolKind};
 use h7_protocol::methods::{SessionInfo, capability};
-use h7_protocol::plugin::{CommandInfo, StatusSegment};
+use h7_protocol::plugin::{ArgKind, ArgSpec, CommandInfo, StatusSegment};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::{Buffer, Cell};
@@ -99,6 +99,11 @@ pub fn scenes() -> Vec<Scene> {
             name: "switcher",
             caption: "The session switcher (Ctrl+S)",
             app: switcher(),
+        },
+        Scene {
+            name: "permissions",
+            caption: "The /permissions picker (also shift+tab): the modes this agent offers, the current one marked",
+            app: permissions(),
         },
         Scene {
             name: "completion",
@@ -366,6 +371,38 @@ fn help() -> App {
         keys: Vec::new(),
     });
     app.update(key(KeyCode::F(1)));
+    app
+}
+
+fn permissions() -> App {
+    let mut app = attached(&[capability::COMMANDS, capability::COMPLETION]);
+    feed(&mut app, conversation());
+    let mut commands = commands();
+    commands.insert(
+        0,
+        CommandInfo {
+            name: "permissions".into(),
+            description: "choose when the agent asks before acting".into(),
+            plugin: "h7".into(),
+            args: vec![ArgSpec {
+                name: "mode".into(),
+                kind: ArgKind::Enum,
+                description: "a mode of this agent".into(),
+                values: ["default", "acceptEdits", "plan", "bypassPermissions"]
+                    .map(String::from)
+                    .to_vec(),
+                optional: true,
+            }],
+        },
+    );
+    app.update(Action::Commands {
+        commands,
+        keys: Vec::new(),
+    });
+    for c in "/permissions".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    app.update(key(KeyCode::Enter));
     app
 }
 

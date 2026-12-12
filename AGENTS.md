@@ -56,7 +56,7 @@ These four do not bend:
 Also:
 
 - Core holds mechanism, storage, delivery and security; plugins hold
-  behaviour and policy. User-facing built-ins (`/help`, `/model`, `/mode`,
+  behaviour and policy. User-facing built-ins (`/help`, `/model`, `/permissions`,
   session commands) are core; plugins cannot shadow them.
 - `PROTOCOL_VERSION` stays 1. Protocol changes are additive only: new
   methods, new optional fields, new capabilities advertised in `hello`. Older

@@ -13,7 +13,7 @@ is why the window, the plain commands and plugins work the same with both.
 | Tool kinds | per tool (`Read` is `read`, `Bash` is `shell`, ...) | every command is `shell` |
 | Cost in status line | tokens and cost | tokens only (Codex reports no cost) |
 | Interrupt | yes | yes; pending approvals are cancelled first |
-| `/model`, `/mode` | `sonnet`, `opus`, `haiku`; four modes | models Codex lists; `default`, `read-only`, `full-access` |
+| `/model`, `/permissions` | `sonnet`, `opus`, `haiku`; four modes | models Codex lists; `default`, `read-only`, `full-access` |
 
 ## Claude Code
 
@@ -55,7 +55,7 @@ server's `PATH`.
   | `full-access`, `bypassPermissions` | `never` | `danger-full-access` |
 
   Any other value is refused.
-- **Switching model and mode.** `/mode` takes `default`, `read-only` or
+- **Switching model and mode.** `/permissions` takes `default`, `read-only` or
   `full-access` (the rows above; the Claude names are accepted when a
   session is created only). `/model` takes a model Codex lists: H7 asks
   Codex for its visible models when a Codex session opens its thread and
@@ -65,8 +65,8 @@ server's `PATH`.
   session). A switch is sent with the next turn: no restart, and a turn
   already running is not affected. Tab completes the same names.
 - **Only you pick `full-access` or `default`**, with `--permission-mode` or
-  `/mode`. A plugin asking for either (`ctx.set_mode`,
-  `h7.sessions.create`) is refused with `permission_denied`, whatever its
+  `/permissions`. A plugin creating a session in either
+  (`h7.sessions.create`) is refused with `permission_denied`, whatever its
   grants; `read-only` stays open to plugins.
 - **Approvals.** Codex's command and file-change approvals appear as H7
   approvals. Denying lets the turn go on: Codex is told the command was
@@ -95,9 +95,10 @@ server's `PATH`.
 ## Switching model and mode
 
 Each backend declares the models and permission modes a session can switch
-to. In the window, `/model` and `/mode` without a name list them, and
-`/model <name>` or `/mode <name>` switches; plugins can do the same with
-`ctx.set_model` and `ctx.set_mode` (modes that ask only).
+to. In the window, `/model` and `/permissions` without a name open a picker
+of them, and `/model <name>` or `/permissions <name>` switches; Shift+Tab
+moves to the next permission mode. Plugins can switch the model with
+`ctx.set_model`; only you switch the permission mode.
 
 | Backend | Models | Modes |
 |---|---|---|

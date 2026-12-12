@@ -108,29 +108,26 @@ asks about.
 
 ## Commands
 
-Input that starts with `/` runs an H7 command, not a message.
+A line is an H7 command only when its first word is a command H7 knows.
 
 | Command | What it does |
 |---|---|
 | `/help` | Shows the keys and every command available. |
 | `/model [name]` | Switches the session's model. Without a name, lists the models the backend offers. |
-| `/mode [name]` | Switches the session's permission mode. Without a name, lists the modes the backend offers. |
+| `/permissions [mode]` | Switches the session's permission mode. Without a name, opens a picker of the modes the backend offers. Shift+Tab moves to the next mode. |
 | `/<name> [args]` | A command a plugin added (see [Plugins](plugins/index.md)). |
 
-`/help`, `/model` and `/mode` are built in; no plugin can take their names.
+`/help`, `/model` and `/permissions` are built in; no plugin can take their names.
 A switch does not restart the session. See [Backends](backends.md#switching-model-and-mode)
 for what each backend offers, and [Permissions and modes](permissions.md)
 before choosing a mode that never asks.
 
 Tab completes a command's name, and its arguments where the command declares
-them (models and modes for `/model` and `/mode`). A name that is not a command is an error
-(`unknown command: /name`) and nothing reaches the agent, even with no
-plugin installed.
-
-To send a line that starts with a slash to the agent, such as the agent's
-own `/compact`, type two: `//compact` sends `/compact` as it is. On a server
-started with `H7_DISABLE_PLUGINS=1`, input goes to the agent unchanged,
-slash and all.
+them (models and modes for `/model` and `/permissions`). Enter runs a
+command only when you typed its full name. Anything else, such as
+`/usr/bin is missing` or the agent's own `/compact`, is sent to the agent
+unchanged. On a server started with `H7_DISABLE_PLUGINS=1`, input goes to
+the agent unchanged, slash and all.
 
 ## Plugin approvals and keys
 
@@ -142,7 +139,7 @@ later (`h7 plugin approve <name>` still works).
 Plugins can bind keys to their own commands with `h7.key`: `ctrl+`, `alt+` or
 `shift+` before a letter or digit, or `f1` to `f12`. Bound keys work in every
 window, and the F1 help lists them. No key can be bound to `/help`, `/model`
-or `/mode`.
+or `/permissions`.
 
 ## Plugin panels
 

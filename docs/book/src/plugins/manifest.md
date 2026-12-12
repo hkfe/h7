@@ -64,8 +64,9 @@ Some rules hold whatever a plugin's `plugin.toml` says:
   the agent asks before it edits a file or runs a command: Claude Code
   `default` or `plan`; Codex `read-only` or `plan`. Any other mode
   (`acceptEdits`, `bypassPermissions`, `dontAsk`, `full-access`, ...) raises
-  `permission_denied`, through `ctx.set_mode` or `h7.sessions.create`. Only
-  you pick those, with `/mode` or `--permission-mode`. A plugin also cannot
+  `permission_denied` from `h7.sessions.create`, and no plugin function
+  switches a session's mode. Only you pick modes, with `/permissions` or
+  `--permission-mode`. A plugin also cannot
   `send` into a session you put in such a mode.
 - **Relays** between sessions stop after 4 hops; a user's message resets the
   count. A send without `from` is limited to 120 per minute per plugin.

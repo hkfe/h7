@@ -94,6 +94,8 @@ pub enum Mode {
     /// `/permissions` without an argument: the backend's modes; Enter
     /// switches at once.
     Permissions {
+        /// The session the picker was opened for.
+        session_id: String,
         entries: Vec<Entry>,
         selected: usize,
     },
@@ -649,6 +651,11 @@ impl App {
                     && let Some((_, wanted)) = self.modes_wanted.take_if(|(s, _)| *s == session_id)
                 {
                     self.arg_values = Some((session_id.clone(), input, candidates.clone()));
+                    // A late answer must not take over another screen or
+                    // switch a session that is no longer the active one.
+                    if self.mode != Mode::Normal || self.active.as_deref() != Some(&session_id) {
+                        return Vec::new();
+                    }
                     return self.modes_known(&session_id, wanted, &candidates);
                 }
                 // Asked for the popup: its values, not an edit of the input.
@@ -1131,6 +1138,7 @@ impl App {
                     Mode::Permissions {
                         ref entries,
                         ref mut selected,
+                        ..
                     } => {
                         let count = entries.len().max(1);
                         *selected = if command == Command::SelectPrev {
@@ -1165,12 +1173,16 @@ impl App {
                 Vec::new()
             }
             Command::SwitchTo => {
-                if let Mode::Permissions { entries, selected } = &self.mode {
+                if let Mode::Permissions {
+                    session_id,
+                    entries,
+                    selected,
+                } = &self.mode
+                {
                     let effects = entries
                         .get(*selected)
-                        .zip(self.active.clone())
-                        .map(|(entry, session_id)| Effect::RunCommand {
-                            session_id,
+                        .map(|entry| Effect::RunCommand {
+                            session_id: session_id.clone(),
                             name: "permissions".into(),
                             args: entry.tag.clone(),
                         })
@@ -1495,7 +1507,11 @@ impl App {
             ModesFor::Picker => {
                 let entries = modes::entries(values, Some(current), &modes::display_name(&backend));
                 let selected = entries.iter().position(|e| e.current).unwrap_or(0);
-                self.mode = Mode::Permissions { entries, selected };
+                self.mode = Mode::Permissions {
+                    session_id: session_id.to_owned(),
+                    entries,
+                    selected,
+                };
                 Vec::new()
             }
             ModesFor::Cycle => modes::next(values, Some(current))
@@ -1611,7 +1627,7 @@ impl App {
                         };
                         let now = match spec.name.as_str() {
                             "model" => facts.model,
-                            "mode" | "permissions" => facts.mode,
+                            "mode" => facts.mode,
                             _ => None,
                         };
                         if values.is_empty() {
@@ -6393,12 +6409,12 @@ mod model_tests {
         app.update(Action::Commands {
             commands: vec![review_command()],
             keys: vec![
-                binding("ctrl+r", "mode", "bypassPermissions"),
+                binding("ctrl+q", "permissions", "bypassPermissions"),
                 binding("ctrl+t", "model", "x"),
                 binding("ctrl+g", "help", ""),
             ],
         });
-        for c in ['r', 't', 'g'] {
+        for c in ['q', 't', 'g'] {
             assert_eq!(app.update(ctrl(c)), [], "ctrl+{c}");
         }
     }
@@ -7226,7 +7242,10 @@ mod permissions_tests {
         let mut app = attached_with_permissions(&CLAUDE, "plan");
         type_text(&mut app, "/permissions");
         app.update(plain(KeyCode::Enter));
-        let Mode::Permissions { entries, selected } = app.mode().clone() else {
+        let Mode::Permissions {
+            entries, selected, ..
+        } = app.mode().clone()
+        else {
             panic!("no picker: {:?}", app.mode());
         };
         assert_eq!(selected, 2);
@@ -7323,6 +7342,25 @@ mod permissions_tests {
     }
 
     #[test]
+    fn a_late_answer_does_not_take_over_another_screen() {
+        let mut app = attached_with_permissions(&[], "default");
+        assert_eq!(
+            app.update(press(KeyCode::BackTab, KeyModifiers::SHIFT))
+                .len(),
+            1
+        );
+        app.update(plain(KeyCode::F(1)));
+        assert_eq!(*app.mode(), Mode::Help);
+        let late = Action::Completions {
+            session_id: "s1".into(),
+            input: "/permissions ".into(),
+            candidates: CLAUDE.map(String::from).to_vec(),
+        };
+        assert!(app.update(late).is_empty());
+        assert_eq!(*app.mode(), Mode::Help, "help stays, nothing is switched");
+    }
+
+    #[test]
     fn mode_is_gone() {
         let mut app = attached_with_permissions(&["default", "plan"], "default");
         type_text(&mut app, "/mode plan");
@@ -7362,13 +7400,13 @@ mod permissions_tests {
         app.update(Action::Commands {
             commands: Vec::new(),
             keys: vec![KeyBinding {
-                key: "ctrl+r".into(),
+                key: "ctrl+q".into(),
                 command: "permissions".into(),
                 args: "bypassPermissions".into(),
                 plugin: "p".into(),
             }],
         });
-        let effects = app.update(press(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        let effects = app.update(press(KeyCode::Char('q'), KeyModifiers::CONTROL));
         assert!(effects.is_empty(), "{effects:?}");
     }
 }

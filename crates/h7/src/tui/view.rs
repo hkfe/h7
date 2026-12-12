@@ -134,7 +134,9 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
 
     match app.mode() {
         Mode::Switcher { selected } => draw_switcher(buf, area, app, *selected, theme),
-        Mode::Permissions { entries, selected } => {
+        Mode::Permissions {
+            entries, selected, ..
+        } => {
             draw_permissions(buf, &layout, app, entries, *selected, theme);
         }
         Mode::Help => draw_help(buf, area, theme, app.commands(), app.keys()),

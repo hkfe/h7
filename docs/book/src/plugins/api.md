@@ -15,11 +15,11 @@ Only callable while `init.luau` runs.
 | Function | Description |
 |---|---|
 | `h7.on(event_type, fn)` | Hook `fn(event, ctx)` for one event type, or `"*"`. Return `nil`, a table or `false`. At most 64 hooks. |
-| `h7.command(name_or_spec, fn)` | Slash command; `fn(args, ctx)`. Spec: `{ name, description }`. Name: `a-z`, `0-9`, `_`, `-`, starting with a letter, at most 32. At most 32 commands. Cannot take `/help`, `/model` or `/mode`. |
+| `h7.command(name_or_spec, fn)` | Slash command; `fn(args, ctx)`. Spec: `{ name, description }`. Name: `a-z`, `0-9`, `_`, `-`, starting with a letter, at most 32. At most 32 commands. Cannot take `/help`, `/model` or `/permissions`. |
 | `h7.command(name, { description, args }, fn)` | The same with declared arguments (see below). |
 | `h7.tool(spec, fn)` | Agent tool; `spec = { name, description, input_schema, timeout_ms? }`, `fn(input, ctx)` returns a string or a table. `timeout_ms` up to 600 000 (default 60 s). Name: `a-zA-Z0-9_-`, at most 64. Description at most 2 KiB, schema at most 64 KiB, input and result at most 1 MiB. At most 32 tools. |
 | `h7.status(fn)` | Status segment; `fn(ctx)` returns a string (32 characters, first line) or `nil`. One per plugin. |
-| `h7.key(key, command, args?)` | Binds a key such as `"ctrl+r"` in every window to one of the plugin's commands, with optional arguments. Not to `/help`, `/model` or `/mode`. At most 16. |
+| `h7.key(key, command, args?)` | Binds a key such as `"ctrl+r"` in every window to one of the plugin's commands, with optional arguments. Not to `/help`, `/model` or `/permissions`. At most 16. |
 | `h7.setting(key, spec)` | Declares a setting stored in `config.toml` (see [Settings](#settings)). At most 32. |
 
 ### Declared arguments
@@ -81,7 +81,6 @@ their session.
 | `ctx.cwd`, `ctx.model`, `ctx.mode` | commands, tools | What the session runs on. |
 | `ctx.backend` | commands, tools | `{ name, models, modes }`: the backend and what it can switch to. |
 | `ctx.set_model(name)` | commands, tools | Switch the session's model; checked against `ctx.backend.models`. |
-| `ctx.set_mode(name)` | commands, tools | Switch the session's permission mode; only to a mode in which the agent asks (see [What no grant allows](manifest.md#what-no-grant-allows)). |
 | `ctx.state`, `ctx.cwd`, `ctx.model` | status | The session's state, directory and model. |
 | `ctx.input_tokens`, `ctx.output_tokens`, `ctx.cost_usd` | status | Usage so far. |
 

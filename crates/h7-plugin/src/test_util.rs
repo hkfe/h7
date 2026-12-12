@@ -513,11 +513,6 @@ impl h7_server::plugins::SessionActions for RecordingActions {
         Ok(())
     }
 
-    async fn set_mode(&self, id: &str, mode: String) -> Result<(), h7_server::plugins::CoreError> {
-        self.note(format!("set_mode {id} {mode}"));
-        Ok(())
-    }
-
     fn ui(&self) -> Option<h7_server::ui::UiHub> {
         self.ui.clone()
     }

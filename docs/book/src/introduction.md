@@ -37,7 +37,7 @@ itself. It drives the agent CLIs you already use, **Claude Code** and
 
 H7 is pre-release. The core works today: the server, the window, the plain
 commands, approvals, the Claude Code and Codex backends with `/model` and
-`/mode`, plugin settings in `config.toml`, and the plugin API described in
+`/permissions`, plugin settings in `config.toml`, and the plugin API described in
 [Plugins](plugins/index.md), with permissions you approve.
 
 Pages mark what is designed but not merged yet as **Coming in v0**. That

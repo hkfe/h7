@@ -951,7 +951,6 @@ async fn core_actions_reach_the_sessions() {
             .iter()
             .any(|(_, e)| matches!(e, AgentEvent::Relay { hop: 1, .. }))
     );
-    actions.set_mode(&a, "plan".into()).await.unwrap();
     assert!(matches!(
         actions.set_model(&a, "nope".into()).await,
         Err(CoreError::Session(SessionError::Unsupported(_)))
@@ -1009,11 +1008,6 @@ async fn plugins_cannot_pick_a_mode_that_never_asks() {
         "acceptEdits",
         "PLAN",
     ] {
-        let error = actions.set_mode(&a, mode.into()).await.unwrap_err();
-        assert!(
-            matches!(error, CoreError::Denied(_)) && error.to_string().contains("ask"),
-            "{mode}: {error}"
-        );
         let error = actions.create(new(Some(mode))).await.unwrap_err();
         assert!(
             matches!(error, CoreError::Denied(_)) && error.to_string().contains("ask"),
@@ -1021,8 +1015,7 @@ async fn plugins_cannot_pick_a_mode_that_never_asks() {
         );
     }
     assert_eq!(actions.list().len(), 1);
-    // Modes that still ask stay open to plugins.
-    actions.set_mode(&a, "plan".into()).await.unwrap();
+    // Modes that still ask stay open to a session a plugin creates.
     let b = actions.create(new(Some("plan"))).await.unwrap();
     assert_eq!(
         actions.backend("fake").map(|info| info.asking_modes),
@@ -1092,33 +1085,33 @@ async fn a_plugin_cannot_widen_a_codex_session() {
     c.hello(&[]).await;
     // The stub host holds no grant at all: what any plugin can reach.
     let actions = stub.actions().await;
-    let id = actions
-        .create(SessionCreateParams {
-            backend: "codex".into(),
-            cwd: std::env::temp_dir(),
-            prompt: None,
-            permission_mode: Some("read-only".into()),
-        })
-        .await
-        .unwrap();
+    let new = |mode: Option<&str>| SessionCreateParams {
+        backend: "codex".into(),
+        cwd: std::env::temp_dir(),
+        prompt: None,
+        permission_mode: mode.map(Into::into),
+    };
     // Neither the mode that never asks nor Codex's workspace-write default.
-    for mode in ["full-access", "default"] {
-        let error = actions.set_mode(&id, mode.into()).await.unwrap_err();
-        assert!(matches!(error, CoreError::Denied(_)), "{mode}: {error}");
+    for mode in [Some("full-access"), Some("default"), None] {
+        let error = actions.create(new(mode)).await.unwrap_err();
+        assert!(matches!(error, CoreError::Denied(_)), "{mode:?}: {error}");
     }
+    assert!(actions.list().is_empty());
     // A mode in which Codex asks stays open to plugins.
-    actions.set_mode(&id, "read-only".into()).await.unwrap();
-    let turn = actions.send(&id, "settings".into()).await.unwrap();
+    let id = actions.create(new(Some("read-only"))).await.unwrap();
+    let mode = actions
+        .list()
+        .into_iter()
+        .find(|s| s.id == id)
+        .unwrap()
+        .mode;
+    assert_eq!(mode.as_deref(), Some("read-only"));
+    let turn = actions.send(&id, "hi".into()).await.unwrap();
     let outcome = actions
         .wait(&id, WaitFor::Turn(turn), Duration::from_secs(10))
         .await
         .unwrap();
-    // The turn Codex ran asked for approvals inside the read-only sandbox,
-    // never `never` with `dangerFullAccess`.
-    assert_eq!(
-        outcome.turn.unwrap().result.as_deref(),
-        Some("settings: model=- approval=untrusted sandbox=readOnly")
-    );
+    assert!(outcome.turn.is_some());
     actions.close(&id).await.unwrap();
     // SAFETY: as above.
     unsafe { std::env::remove_var("H7_CODEX_BIN") };

@@ -54,8 +54,8 @@ pub enum CoreError {
 }
 
 /// Refuses `mode` (`None`: the session's default) unless `backend` lists it
-/// among its [`BackendInfo::asking_modes`]. A plugin can neither start a
-/// session in another mode nor switch one to it: with `send` it could then
+/// among its [`BackendInfo::asking_modes`]. A plugin cannot start a session
+/// in another mode (and cannot switch modes at all): with `send` it could then
 /// have the agent edit files or run commands without the user's approval,
 /// beyond its own grants. Only the user picks those modes, with `/permissions` or
 /// `--permission-mode`. An allow-list, compared exactly: a mode a backend adds
@@ -174,9 +174,6 @@ pub trait SessionActions: Send + Sync {
         Err(CoreError::Unavailable)
     }
     async fn set_model(&self, _id: &str, _model: String) -> Result<(), CoreError> {
-        Err(CoreError::Unavailable)
-    }
-    async fn set_mode(&self, _id: &str, _mode: String) -> Result<(), CoreError> {
         Err(CoreError::Unavailable)
     }
     fn project_root(&self, _id: &str) -> Result<PathBuf, CoreError> {
@@ -394,11 +391,6 @@ impl SessionActions for ServerActions {
 
     async fn set_model(&self, id: &str, model: String) -> Result<(), CoreError> {
         Ok(self.state()?.sessions().set_model(id, model).await?)
-    }
-
-    async fn set_mode(&self, id: &str, mode: String) -> Result<(), CoreError> {
-        refuse_unasked_mode(&self.backend_info(id)?, Some(&mode))?;
-        Ok(self.state()?.sessions().set_mode(id, mode).await?)
     }
 
     fn project_root(&self, id: &str) -> Result<PathBuf, CoreError> {

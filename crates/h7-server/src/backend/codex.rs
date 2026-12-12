@@ -99,11 +99,11 @@
 //! | `full-access` | `never`          | `danger-full-access` (`dangerFullAccess`) |
 //!
 //! Only a session that names `full-access` (as its permission mode, or with
-//! `/mode full-access`) runs without a sandbox or approvals; nothing else
+//! `/permissions full-access`) runs without a sandbox or approvals; nothing else
 //! ever widens it, and the Claude mode names are accepted at session creation
 //! only (see [`policy_for`]), not as switch targets. Only the user can name
 //! it, or `default`: plugins get only [`ASKING_MODES`] from the core actions
-//! (`plugins::refuse_unasked_mode`), for a switch and for a new session.
+//! (`plugins::refuse_unasked_mode`) for a new session, and cannot switch one.
 //!
 //! Models come from Codex's `model/list` (visible models, by `id`), asked
 //! after a thread opens while the backend has no list yet, and cached for the
@@ -3856,7 +3856,7 @@ mod backend_tests {
             "{error:?}"
         );
         // Modes do not depend on Codex's answer.
-        run_builtin(&sessions, &id, "mode", "read-only")
+        run_builtin(&sessions, &id, "permissions", "read-only")
             .await
             .unwrap();
         sessions.close(&id).await.unwrap();
@@ -3881,7 +3881,7 @@ mod backend_tests {
         assert_eq!(info.models, ["fake-codex-1", "fake-codex-2"]);
         let model = info.models[1];
         run_builtin(&sessions, &id, "model", model).await.unwrap();
-        run_builtin(&sessions, &id, "mode", "read-only")
+        run_builtin(&sessions, &id, "permissions", "read-only")
             .await
             .unwrap();
         sessions.send(&id, "settings".into()).await.unwrap();
@@ -3899,11 +3899,11 @@ mod backend_tests {
         assert_eq!(sessions.list()[0].model.as_deref(), Some(model));
         assert_eq!(sessions.list()[0].mode.as_deref(), Some("read-only"));
         assert_eq!(
-            complete_builtin(&sessions, &id, "mode", "").unwrap(),
+            complete_builtin(&sessions, &id, "permissions", "").unwrap(),
             ["default", "full-access", "read-only"]
         );
         assert_eq!(
-            complete_builtin(&sessions, &id, "mode", "f").unwrap(),
+            complete_builtin(&sessions, &id, "permissions", "f").unwrap(),
             ["full-access"]
         );
         let models = complete_builtin(&sessions, &id, "model", "").unwrap();
@@ -3948,9 +3948,9 @@ mod backend_tests {
         turns_done(&sessions, &id, 1).await;
         for (cmd, name) in [
             ("model", "no-such-model"),
-            ("mode", "bypassPermissions"),
-            ("mode", "plan"),
-            ("mode", "nope"),
+            ("permissions", "bypassPermissions"),
+            ("permissions", "plan"),
+            ("permissions", "nope"),
         ] {
             let error = run_builtin(&sessions, &id, cmd, name).await.unwrap_err();
             assert!(
@@ -3981,7 +3981,7 @@ mod backend_tests {
             |e| matches!(e, E::AssistantText { text, .. } if text == "working"),
         )
         .await;
-        run_builtin(&sessions, &id, "mode", "full-access")
+        run_builtin(&sessions, &id, "permissions", "full-access")
             .await
             .unwrap();
         run_builtin(&sessions, &id, "model", "fake-codex-1")

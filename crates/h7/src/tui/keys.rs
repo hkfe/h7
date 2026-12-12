@@ -632,6 +632,7 @@ mod tests {
     fn permissions_picker_keys() {
         use Command::*;
         let mode = Mode::Permissions {
+            session_id: "s1".into(),
             entries: Vec::new(),
             selected: 0,
         };
@@ -703,6 +704,7 @@ mod tests {
             Mode::Normal,
             Mode::Switcher { selected: 0 },
             Mode::Permissions {
+                session_id: "s1".into(),
                 entries: Vec::new(),
                 selected: 0,
             },

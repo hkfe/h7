@@ -317,13 +317,13 @@ pub fn draw_footer(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme, g: &G
     let mut hints: Vec<Hint> = if message.is_some() {
         Vec::new()
     } else {
-        let ascii = app.caps().ascii;
+        let updown = app.glyphs().updown;
         app.hints()
             .into_iter()
             .take(MAX_HINTS)
             .map(|hint| match hint.key {
-                "↑↓" if ascii => Hint {
-                    key: "up/down",
+                "↑↓" => Hint {
+                    key: updown,
                     ..hint
                 },
                 _ => hint,

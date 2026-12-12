@@ -496,10 +496,10 @@ toast.
   | `full-access`, `bypassPermissions` | `never` | `danger-full-access` |
 
   Any other value is refused.
-- `/mode` and `/model` work as with Claude. `/mode` takes `default`,
+- `/permissions` and `/model` work as with Claude. `/permissions` takes `default`,
   `read-only` or `full-access` (the rows above; the Claude names are accepted
   at session creation only). Only you select `full-access` or `default`, by
-  naming it with `--permission-mode` or `/mode`: a plugin's `ctx.set_mode` or
+  naming it with `--permission-mode` or `/permissions`: a plugin's
   `h7.sessions.create` asking for either is refused (`permission_denied`),
   whatever its grants (see Plugins); `read-only` stays open to plugins.
   `/model` takes a model Codex lists (`model/list`, visible models, asked
@@ -701,10 +701,10 @@ asks again. A call outside the grant raises `permission_denied`.
 | Call | Grant | Meaning |
 |---|---|---|
 | `ctx.attach(text)` | none | Queues `text` for the session's next user message; it is recorded as a `context` line. |
-| `ctx.set_model(name)`, `ctx.set_mode(name)` | none | Switches the plugin's own session; checked against `ctx.backend.models` / `.modes`. Only a mode in which the agent asks before it edits a file or runs a command (Claude `default`, `plan`; Codex `read-only`, `plan`): any other (`acceptEdits`, `bypassPermissions`, `dontAsk`, `full-access`, ...) raises `permission_denied`. Only you pick those, with `/permissions` or `--permission-mode`. |
+| `ctx.set_model(name)` | none | Switches the plugin's own session model; checked against `ctx.backend.models`. There is no function that changes the permission mode: only you do, with `/permissions` or `--permission-mode`. |
 | `ctx.backend`, `ctx.model`, `ctx.mode`, `ctx.cwd` | none | What the session runs on. |
 | `h7.sessions.list()`, `get(id)`, `history(id, from_seq, limit)`, `wait(id, { until, turn, timeout })` | `sessions = "read"` | Look at sessions and wait for a turn. |
-| `h7.sessions.create`, `send`, `interrupt`, `close` | `sessions = "drive"` | Run other sessions, in any folder (the `fs` grants do not limit `cwd`), and steer their agents with the plugin's own messages. Only in a mode in which the agent asks before it edits a file or runs a command, as for `ctx.set_mode`; no mode means the backend's default, which for Codex does not ask, so a Codex session needs `permission_mode = "read-only"`. Another `permission_mode` raises `permission_denied`, and so does `send` into a session you put in another mode. This does not promise that you are asked: your own allow rules still apply, and any plugin's hook can answer with `ctx.approve`. Plugins are trusted code. |
+| `h7.sessions.create`, `send`, `interrupt`, `close` | `sessions = "drive"` | Run other sessions, in any folder (the `fs` grants do not limit `cwd`), and steer their agents with the plugin's own messages. Only in a mode in which the agent asks before it edits a file or runs a command, as for the sessions a plugin may create; no mode means the backend's default, which for Codex does not ask, so a Codex session needs `permission_mode = "read-only"`. Another `permission_mode` raises `permission_denied`, and so does `send` into a session you put in another mode. This does not promise that you are asked: your own allow rules still apply, and any plugin's hook can answer with `ctx.approve`. Plugins are trusted code. |
 | `h7.memory.get / set / delete / list / update` and `ctx.memory.*` | `memory = [scopes]` | The memory store. |
 | `h7.on("memory_changed", fn)` | any memory scope | Told when a memory entry changes. |
 | `h7.fs.read / write / list / exists` | `fs.read`, `fs.write` | Files under granted prefixes. |
