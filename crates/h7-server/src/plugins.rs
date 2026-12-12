@@ -21,6 +21,7 @@ use crate::bus::{Interceptor, ServerTopic};
 use crate::memory::{MemoryError, MemoryStore};
 use crate::session::{LabelChanges, SessionError, WaitFor, WaitOutcome};
 use crate::state::WeakState;
+use crate::ui::UiHub;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PluginError {
@@ -197,6 +198,10 @@ pub trait SessionActions: Send + Sync {
     }
     /// The configured value of a plugin setting, if one is set.
     fn setting(&self, _plugin: &str, _key: &str) -> Option<Value> {
+        None
+    }
+    /// The UI hub, when the server has one.
+    fn ui(&self) -> Option<UiHub> {
         None
     }
 }
@@ -388,6 +393,10 @@ impl SessionActions for ServerActions {
 
     fn setting(&self, plugin: &str, key: &str) -> Option<Value> {
         self.0.upgrade()?.config().plugin_value(plugin, key)
+    }
+
+    fn ui(&self) -> Option<UiHub> {
+        self.0.upgrade().map(|state| state.ui().clone())
     }
 }
 

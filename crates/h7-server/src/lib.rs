@@ -15,6 +15,7 @@ pub mod session;
 pub mod state;
 pub mod status;
 mod tree;
+pub mod ui;
 
 use std::path::PathBuf;
 use std::sync::Arc;

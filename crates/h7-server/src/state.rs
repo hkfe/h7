@@ -14,6 +14,7 @@ use tokio::task::JoinHandle;
 use crate::config::ConfigStore;
 use crate::plugins::PluginHost;
 use crate::session::SessionManager;
+use crate::ui::UiHub;
 
 /// How long a client's outbound queue may stay full before the client is
 /// considered stalled and disconnected, unless registration says otherwise.
@@ -138,6 +139,7 @@ struct Inner {
     clients: Mutex<HashMap<u64, (ClientHandle, watch::Sender<bool>)>>,
     sessions: SessionManager,
     plugins: Option<Arc<dyn PluginHost>>,
+    ui: UiHub,
     config: ConfigStore,
     /// Set when shutdown begins, before sessions are closed.
     closing: watch::Sender<bool>,
@@ -174,6 +176,7 @@ impl ServerState {
                 clients: Mutex::new(HashMap::new()),
                 sessions,
                 plugins,
+                ui: UiHub::new(),
                 config: ConfigStore::new(h7_protocol::paths::config_file()),
                 closing: watch::channel(false).0,
                 shutdown: watch::channel(false).0,
@@ -226,6 +229,10 @@ impl ServerState {
 
     pub fn sessions(&self) -> &SessionManager {
         &self.inner.sessions
+    }
+
+    pub fn ui(&self) -> &UiHub {
+        &self.inner.ui
     }
 
     pub fn plugins(&self) -> Option<&Arc<dyn PluginHost>> {
