@@ -811,6 +811,7 @@ impl App {
                 Vec::new()
             }
             Command::HistorySearch => {
+                self.input.held = self.input.submit_text_raw();
                 self.search = Some(HistorySearch {
                     query: String::new(),
                     hit: None,
@@ -2431,6 +2432,8 @@ struct Input {
     /// Large pastes, as (token text in `text`, the pasted text). The token
     /// moves and deletes as one grapheme and is sent as the paste.
     pastes: Vec<(String, String)>,
+    /// The draft a Ctrl+R search will bring back on Esc (see `draft`).
+    held: String,
 }
 
 /// `/name args` when `input` is a slash command: Some((name, args)), the
@@ -2511,10 +2514,14 @@ impl Input {
         };
         // Pastes whose token was deleted are forgotten, and the number is the
         // smallest not used by a token still in the text.
-        let mut keep: Vec<usize> = self.token_ranges().iter().map(|r| r.2).collect();
-        keep.sort_unstable();
-        keep.dedup();
-        self.pastes = keep.into_iter().map(|i| self.pastes[i].clone()).collect();
+        // A saved draft (history browsing, Ctrl+R) keeps its pastes.
+        let (draft, held) = (&self.draft, &self.held);
+        let text = &self.text;
+        self.pastes.retain(|(token, _)| {
+            [text, draft, held]
+                .iter()
+                .any(|t| t.contains(token.as_str()))
+        });
         let used: Vec<usize> = self
             .pastes
             .iter()
@@ -2527,6 +2534,11 @@ impl Input {
     }
 
     /// The text with every paste token replaced by its paste.
+    /// The text as typed, tokens included.
+    fn submit_text_raw(&self) -> String {
+        self.text.clone()
+    }
+
     /// Done in one pass over the text, so a paste is never scanned for
     /// tokens. (A typed string identical to a live token still counts as it.)
     fn submit_text(&self) -> String {
@@ -2685,6 +2697,7 @@ impl Input {
         self.cursor = 0;
         self.browsing = None;
         self.pastes.clear();
+        self.held.clear();
     }
 
     /// Empties the input and returns its text, adding it to the history
@@ -2881,15 +2894,34 @@ mod tests {
         assert_eq!(input.cursor(), (0, 0), "snapped out of the token");
         input.delete();
         assert_eq!(input.text(), "\nzzzzz", "the token went whole");
+        // Down from the middle of a line onto the token's line lands inside
+        // the token's width: snapped to its start.
         let mut input = Input::default();
-        input.insert_str("abcdefghijklmnopqrstuvwxyz\n");
+        input.insert_str("abcde\n");
         input.paste(&"x\n".repeat(10));
         input.up();
+        input.home();
         input.right();
+        input.right();
+        input.right();
+        assert_eq!(input.cursor(), (0, 3));
         input.down();
-        input.backspace();
-        assert!(!input.text().contains("[paste") || input.text().contains("lines]"));
-        let _ = input.submit_text();
+        assert_eq!(input.cursor(), (1, 0));
+        input.delete();
+        assert_eq!(input.text(), "abcde\n", "the token went whole");
+    }
+
+    #[test]
+    fn a_paste_in_a_saved_draft_survives_another_paste() {
+        let mut input = Input::default();
+        input.insert_str("old");
+        assert_eq!(input.take(), "old");
+        input.paste(&"d\n".repeat(10));
+        input.up();
+        assert_eq!(input.text(), "old");
+        input.paste(&"e\n".repeat(10));
+        assert_eq!(input.text(), "old[paste 2 \u{b7} 10 lines]");
+        assert_eq!(input.pastes.len(), 2, "the draft keeps its paste");
     }
 
     #[test]
