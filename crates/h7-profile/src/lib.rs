@@ -6,7 +6,9 @@
 pub mod fsutil;
 pub mod git;
 pub mod index;
+pub mod install;
 pub mod layout;
+pub mod lock;
 pub mod profile;
 pub mod registry;
 pub mod starter;

@@ -8,6 +8,7 @@ edition.workspace = true
 test-support = ["dep:tempfile"]
 
 [dependencies]
+fs4.workspace = true
 h7-protocol = { path = "../h7-protocol" }
 serde.workspace = true
 sha2.workspace = true

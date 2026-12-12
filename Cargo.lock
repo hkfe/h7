@@ -580,6 +580,7 @@ dependencies = [
 name = "h7-profile"
 version = "0.1.0"
 dependencies = [
+ "fs4",
  "h7-protocol",
  "serde",
  "sha2",
