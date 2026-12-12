@@ -31,7 +31,22 @@ Spec: `docs/superpowers/specs/2026-12-12-h7-simple-architecture.md` §2 (the fou
 
 ## Interfaces consumed
 
-M5 starts from `main` with M3 and M4 merged. Neither is merged at the time of writing; this plan relies on exactly the names their plans give. Where the merged code differs in a name or path, adjust the `use` lines and call sites, not the design.
+M5 starts from `main` with M3 and M4 merged (origin/main at `19bba12`). This section was checked against the merged code; the names below are the merged ones. Where a later step still differs from the merged code in a name or path, adjust the `use` lines and call sites, not the design.
+
+**Merged-code facts that shape this plan** (checked 2026-12-12):
+
+- `h7_protocol::plugin::BUILTIN_COMMANDS: [&str; 1] = ["help"]` is the reserved-name list (there is no `RESERVED_COMMANDS`). `api/register.rs` refuses those names in `h7.command`, and the TUI uses the same constant both to filter `command.list` and, in `App::command_input`, to handle a built-in locally (it opens Help). M5 extends `BUILTIN_COMMANDS` to `["help", "model", "mode"]` and adds `CLIENT_COMMANDS: [&str; 1] = ["help"]` for what a client handles itself; the TUI switches to `CLIENT_COMMANDS` so `/model` and `/mode` go to the server (Task 1).
+- There are three backends: `claude`, `codex` and `fake`. Codex (`backend/codex.rs`, `CodexBackend`, `CodexCodec`) runs through the same `process.rs` driver. Process backends are driven through `ProcessSpec { backend, program, args, cwd, codec: Box<dyn LineCodec>, shutdown_grace }` and the `LineCodec` trait (`start`, `on_stdout`, `user_message`, `interrupt`, `approval`); `StatelessCodec { parse, encode_user_message, encode_interrupt, encode_approval }` is the simple codec. There are no `encode_*` fields on `ProcessSpec`.
+- `AgentCommand` is matched in `process.rs` (driver loop), `fake.rs` (`script`, `wait_slow`, `wait_answer`) and in `session.rs` tests; `codex.rs` reaches commands only through `LineCodec`.
+- `Session` already has a method `info()`; its `BackendInfo` field is added as `backend_info`. `SessionManager::notice` appends inline (there is no `Session::notice`). `SessionManager::create` picks the id with `unique_id(&sessions.all, &dir, random_id)` after the spawn.
+- `session.rs` tests: `manager()`, `manager_with(bus)`, `gated`, `create(&sessions, params) -> String`, `params(prompt)`, `events_until(sessions, id, stop)` (replays from seq 0 at every call), `is_turn_end`, `is_exit`, `seqs`, `text`, `ToolSpy`. Tests use `tokio::time::Instant`. M5 adds `follow(sub, stop)` for a subscription kept across calls (Task 2).
+- `process.rs` tests: `echo_lines()` (through `crate::backend::testing::example("echo_lines")`), `codec()`, `spec_with(codec, program, args)`, `spec(program, args)`, `spawn_with(spec)`, `spawn_echo()` (already consumes `SessionStarted`), `next`, `rest`, `send`, `message`, the `Grandchild` watcher (`watch(pid)`, `probe`, `kill`, `alive`) and `async fn assert_gone(&Grandchild)`. `fake.rs` tests: `spawn()` already consumes `SessionStarted`; `spawn_with(tools)`, `next`, `next_n`, `send`.
+- `handlers.rs`: `session_error` is private; `push(client, method, params)` is an async helper; `command_run` passes `&params.args`; `tool_call` calls `host.call_tool(&params.name, params.input)`.
+- `ServerState::clients()` returns the `MutexGuard<HashMap<u64, (ClientHandle, watch::Sender<bool>)>>`; `ClientHandle::send(&self, Message) -> bool` is async (it evicts a slow client). There is no non-blocking `push`.
+- `crates/h7-server/tests/plugin_host.rs`: `StubHost { record, actions }` (`Default`), helpers `start(host: Option<Arc<StubHost>>) -> ServerTask`, `Conn` (`open`, `request`, `hello(caps)`, `create`, `subscribe`, `notification`, `try_notification`, `methods_until_status`, `events_until`), `ok`, `err`, `shutdown(c, server)`. The test `hello_advertises_commands_and_plugins_only_with_a_host` expects `["turns", "approvals", "unsubscribe"]` without a host.
+- `h7.command(spec, fn)` takes two arguments: `spec` is a name string or a `{ name, description }` table. Task 14 adds the `(name, opts, fn)` form and `args`; before Task 14 test plugins use `h7.command({ name = …, description = … }, fn)`.
+- M4's example plugins already live under `crates/h7-plugin/tests/plugins/{auto-read,notes,redact}` (used by `tests/examples.rs` and the `FIXTURES` constant in `crates/h7/tests/e2e.rs`); `examples/plugins/` does not exist. The prelude is embedded once, in `crates/h7-plugin/src/prelude.rs` (`include_str!("prelude.luau")`).
+- `h7-plugin` tests: `tests/manager.rs` has `place(home, name, source)`, `serve() -> Harness` (client capabilities `[COMMANDS]`, one created and subscribed session) and `Harness::{until, settle, events, ends, send, turn, approve, list, info, reload, named, last_text, finish}`; `tests/examples.rs` has `install(home, names)`, `run_command`, `has_notice`, `pending`.
 
 ### From M3 (`2026-12-12-m3-shared-language.md`)
 
@@ -45,21 +60,21 @@ M5 starts from `main` with M3 and M4 merged. Neither is merged at the time of wr
 
 ### From M4 (`2026-12-12-m4-plugins.md`)
 
-- Protocol: `h7_protocol::event::{EVENT_TYPES, AgentEvent::type_name}`; `h7_protocol::plugin::{PluginState, PluginInfo, PluginListResult, PluginNameParams, PluginReloadParams, CommandInfo, CommandListResult, CommandRunParams, StatusSegment, StatusUpdatedParams, ToolInfo, ToolListResult, ToolCallParams, ToolCallResult, is_plugin_name, is_command_name, is_tool_name, RESERVED_COMMANDS}`; `methods::method::{COMMAND_LIST, COMMAND_RUN, STATUS_UPDATED, PLUGIN_LIST, PLUGIN_RELOAD, PLUGIN_ENABLE, PLUGIN_DISABLE, TOOL_LIST, TOOL_CALL}`; `methods::capability::{COMMANDS, PLUGINS}`; `rpc::code::{UNKNOWN_COMMAND, PLUGIN_NOT_FOUND, PLUGIN_FAILED}`; `paths::{plugins_dir, plugins_file}`.
+- Protocol: `h7_protocol::event::{EVENT_TYPES, AgentEvent::type_name}`; `h7_protocol::plugin::{PluginState, PluginInfo, PluginListResult, PluginNameParams, PluginReloadParams, CommandInfo, CommandListResult, CommandRunParams, StatusSegment, StatusUpdatedParams, ToolInfo, ToolListResult, ToolCallParams, ToolCallResult, is_plugin_name, is_command_name, is_tool_name, BUILTIN_COMMANDS}`; `methods::method::{COMMAND_LIST, COMMAND_RUN, STATUS_UPDATED, PLUGIN_LIST, PLUGIN_RELOAD, PLUGIN_ENABLE, PLUGIN_DISABLE, TOOL_LIST, TOOL_CALL}`; `methods::capability::{COMMANDS, PLUGINS}`; `rpc::code::{UNKNOWN_COMMAND, PLUGIN_NOT_FOUND, PLUGIN_FAILED}`; `paths::{plugins_dir, plugins_file}`.
 - Bus: `bus::{AfterRecord, Processed, Interceptor, EventBus}` (async); `session::{BUS_BACKSTOP, READY_TIMEOUT, SessionOptions { ready, plugins, bridge }}`; `SessionManager::{with_options, notice}`; `Session::{through_bus, apply_after, set_status, status_cx}`; `SessionUpdate::Status`; `Subscription.status`; `status::{STATUS_INTERVAL, drive}`.
 - Extension point `h7_server::plugins::{PluginHost, SessionActions, PluginError, StatusCx, ServerActions}`; `ServerConfig { enable_fake_backend, handle_signals, take_start_lock, plugins, bridge_exe }` (`Default`); `ServerState::{with_plugins, plugins, downgrade}`, `state::WeakState`; `ClientHandle::{set_capabilities, has_capability}`.
 - Tools: `backend::{McpLaunch { command, args, env }, McpLaunch::{bridge, config_json}, PluginTools { launch, host }}`; `SessionConfig { cwd, permission_mode, tools }`; fake scripts `call <tool> [<json>]`, `ask <kind>`; `fake::{CALL_ID, ASK_ID}`; `h7 mcp-bridge` with `relay` and the `Tools` trait; `ConnectOptions.capabilities`.
 - `h7-plugin`: `api::{ApiContext, host_fn, host_async_fn, host_async_reply, install}`, `api::register`, `api::ctx::{hook_ctx, command_ctx, status_ctx}`, `registry::{Registry, Hook, CommandEntry, ToolEntry, mask_of, ALL_HOOKS}`, `link::{SessionLink { runtime, actions }, AbortOnDrop}`, `check::{refuse_change, may_drop}`, `instance::{Budgets, InstanceConfig, Loaded, Health, HookResult, PluginHandle, Job, Fault}`, `config::{PluginsFile, discover}`, `manager::{ManagerOptions, PluginManager}`, `limits::*` as trimmed by M4 Task 9, `error::{ErrorCode, HostError, HandlerError}` (`ErrorCode::PermissionDenied` exists in the sandbox), `prelude::{Prelude { h7, invoke, wrap }, invoke}`, `test_util::{on_plugin_thread, TestState}`.
 - CLI and TUI: `crates/h7/src/cmd/plugin.rs` (`PluginCommand`, `list_text`), `cmd::connect`, `cmd::connect_with(autostart, capabilities)`; TUI `Action::{Commands, Status}`, `Effect::{ListCommands, RunCommand}`, `App::commands`, `parse_command`, `keys::Command::Complete`, help section "Commands".
 
-### Assumed (not spelled out by the M4 plan; verify on the merged code first)
+### Assumed, checked against the merged code
 
-1. **`ApiContext` fields** are `{ name, version, dir, registry, link, log }` after M4 Task 9 (it removes `data_dir`). M5 adds fields; if the merged struct differs, add the new fields beside what is there.
-2. **Fault counting in `PluginHandle`** is a counter the caller side updates. M5 needs the plugin thread (timers, topics) to count faults too: Task 12 moves it into an `Arc<FaultCounter>` shared by both sides. If M4 already shares it, reuse that.
-3. **`Job` and `Fault`** are the enums printed in M4 Task 10, and the thread runs one `spawn_local` task per job on its `LocalSet`. M5 adds variants.
-4. **M4's test stubs** implementing `SessionActions` (`RecordingActions`, `StubHost`, `stub_host()`) implement only `send` and `notice`. Every method M5 adds to `SessionActions` therefore has a default body, and every method M5 adds to `PluginHost` has a default body too, so those stubs compile unchanged.
-5. **`ServerState` keeps the connected clients** in a map it can iterate (M1/M2 `register_client`/`unregister_client`). Task 8 adds `ServerState::notify(capability, notification)` over it.
-6. **The bridge's tool list** comes from `tool.list` at every `tools/list` (M4 decision 6). M5 only adds the session id to `tool.call`.
+1. **`ApiContext` fields** are `{ name, version, dir, log, registry, link }` (confirmed). M5 adds fields beside them.
+2. **Fault counting in `PluginHandle`** is `faults: AtomicU32` updated by the caller side through `note_fault` (confirmed). M5 needs the plugin thread (timers, topics) to count faults too: Task 12 moves it into an `Arc<FaultCounter>` shared by both sides.
+3. **`Job` and `Fault`** are `pub(crate) enum Job { Hook, Command { session_id, name, args: String, .. }, Tool { name, input, deadline, reply }, Status, Stop }` and `pub(crate) enum Fault { Timeout, Raised { message, traceback }, Invalid, Memory, QueueFull, Stopped }`; the thread runs one `spawn_local` task per job on its `LocalSet` (confirmed). M5 adds variants.
+4. **M4's test stubs** implementing `SessionActions` (`RecordingActions` in `api/ctx.rs`, `StubHost` in `backend/mod.rs` tests and in `tests/plugin_host.rs`) implement only `send` and `notice` (confirmed). Every method M5 adds to `SessionActions` therefore has a default body, and every method M5 adds to `PluginHost` has a default body too. The two `PluginHost` signature changes (`call_tool`, `run_command`) do touch every stub: `backend/mod.rs` tests, `tests/plugin_host.rs`, `h7-plugin`'s `manager.rs`, and the TUI tests' stub if any.
+5. **`ServerState` keeps the connected clients** in `clients()`, a `MutexGuard<HashMap<u64, (ClientHandle, watch::Sender<bool>)>>` (confirmed). Task 8 adds `async fn notify(capability, method, params)`: it clones the matching handles under the lock, drops the lock, then awaits `ClientHandle::send` on each.
+6. **The bridge's tool list** comes from `tool.list` at every `tools/list` (confirmed: `ServerTools` in `cmd/mcp_bridge.rs`). M5 only adds the session id to `tool.call`.
 7. **Claude Code's control requests `set_model` and `set_permission_mode`** (`{"type":"control_request","request_id":…,"request":{"subtype":"set_model","model":…}}` and `{"subtype":"set_permission_mode","mode":…}`) are those the Claude Agent SDK sends; no fixture records them. Tests pin the line shape; Task 16 Step 6 checks them by hand and records what the CLI answered in `claude.rs`'s module docs.
 
 ## File Structure
@@ -89,7 +104,8 @@ crates/h7-server/
   src/handlers.rs                            command.* with built-ins, command.complete, plugin.approve,
                                              config.*, notifications command.changed / plugin.approval_needed
   src/lib.rs                                 wiring
-  src/backend/{mod,claude,fake,process}.rs   BackendInfo models/modes, SetModel/SetMode, SessionConfig.session_id
+  src/backend/{mod,claude,codex,fake,process}.rs  BackendInfo models/modes, LineCodec set_model/set_mode, SessionConfig.session_id
+  src/backend/mod.rs `testing`                     + echo_lines, Grandchild, assert_gone shared by process.rs and exec.rs tests
 crates/h7-plugin/src/
   permissions.rs               (new)         plugin.toml, Grants
   api/sessions.rs              (new)         h7.sessions.*
@@ -107,7 +123,7 @@ crates/h7/src/
   cmd/config.rs                (new)         h7 config get|set|unset
   main.rs, cmd/mod.rs                        + Config subcommand
   cmd/mcp_bridge.rs                          H7_SESSION -> ToolCallParams.session_id
-  tui/{app,keys,mod,view}.rs                 argument completion, plugin keys, plugin approval bar, command.changed
+  tui/{app,keys,mod,view}.rs                 CLIENT_COMMANDS; argument completion, plugin keys, plugin approval bar, command.changed
 README.md                                    "What changed in milestone 5"
 ```
 
@@ -195,8 +211,10 @@ pub struct ConfigSetParams { pub key: String, #[serde(default)] pub value: Optio
 
 /// `CommandInfo.plugin` of the built-in commands.
 pub const BUILTIN_PLUGIN: &str = "h7";
-/// Names no plugin may register: clients' own `help`, and the built-in commands.
-pub const RESERVED_COMMANDS: [&str; 3] = ["help", "model", "mode"];
+/// Names no plugin may register: clients' own `help`, and the built-in commands. (M4's constant, extended.)
+pub const BUILTIN_COMMANDS: [&str; 3] = ["help", "model", "mode"];
+/// The built-ins a client handles itself (M4's TUI opens its help for `/help`); the rest go to `command.run`.
+pub const CLIENT_COMMANDS: [&str; 1] = ["help"];
 /// `ctrl+r`, `alt+shift+x`, `f5`… normalised (lower case, modifiers in the order ctrl, alt, shift); None if invalid.
 pub fn normalize_key(key: &str) -> Option<String>;
 /// `^[a-z][a-z0-9_]{0,31}$`: setting keys.
@@ -363,7 +381,7 @@ network = false                                           # reserved: true fails
 ### Task 1: Protocol additions
 
 **Files:**
-- Modify: `crates/h7-protocol/src/{event.rs,command.rs,methods.rs,plugin.rs,rpc.rs,paths.rs}`
+- Modify: `crates/h7-protocol/src/{event.rs,command.rs,methods.rs,plugin.rs,rpc.rs,paths.rs}`, `crates/h7/src/tui/app.rs` (`BUILTIN_COMMANDS` → `CLIENT_COMMANDS`), `crates/h7-plugin/src/{registry.rs,api/register.rs}` (unhookable names, built-in names test)
 - Modify (compile fixes only): every exhaustive `match` on `AgentEvent` / `AgentCommand` / `PluginState` in `crates/h7-server`, `crates/h7-plugin`, `crates/h7`; every `SessionInfo { … }`, `CommandInfo { … }`, `CommandListResult { … }`, `PluginInfo { … }`, `ToolCallParams { … }` literal
 - Test: unit tests in those protocol files
 
@@ -511,7 +529,9 @@ and at the end of `mod tests`:
 
     #[test]
     fn builtin_names_are_reserved() {
-        assert_eq!(RESERVED_COMMANDS, ["help", "model", "mode"]);
+        assert_eq!(BUILTIN_COMMANDS, ["help", "model", "mode"]);
+        assert_eq!(CLIENT_COMMANDS, ["help"]);
+        assert!(CLIENT_COMMANDS.iter().all(|c| BUILTIN_COMMANDS.contains(c)));
         assert!(is_setting_key("interval_ms"));
         assert!(!is_setting_key("Interval") && !is_setting_key("1x") && !is_setting_key(""));
     }
@@ -601,7 +621,7 @@ pub fn plugin_data_dir(name: &str) -> PathBuf {
 }
 ```
 
-`plugin.rs`: the types of Shared contracts, and:
+`plugin.rs`: the types of Shared contracts; `BUILTIN_COMMANDS` becomes `[&str; 3] = ["help", "model", "mode"]` (doc: "Commands built into H7: `help` is each client's own, `model` and `mode` run in the server (`command.run`). A plugin can never register one of these names, so a built-in command is never shadowed."), plus `CLIENT_COMMANDS` as in Shared contracts; M4's `name_rules` test keeps asserting `BUILTIN_COMMANDS.iter().all(|c| is_command_name(c))`. And:
 
 ```rust
 impl PermissionSet {
@@ -699,7 +719,10 @@ Expected: PASS.
 
 Run: `cargo check --workspace --all-targets`. Fix each error mechanically:
 - Exhaustive matches on `AgentEvent`: add `AgentEvent::Context { .. } | AgentEvent::Relay { .. }` to the arm that handles `Notice` silently or the `_` arm (Task 15 renders them in the TUI and `render.rs`; until then they print nothing). In `h7-plugin/src/registry.rs` change `mask_of` so every name in `NOT_HOOKABLE` gives 0 (it gave 0 only for `"notice"`), and `ALL_HOOKS` excludes all three.
-- `AgentCommand` matches in `backend/process.rs` and `backend/fake.rs`: `AgentCommand::SetModel(_) | AgentCommand::SetMode(_) => {}` with the comment `// Task 2 of M5.`
+- `AgentCommand` matches in `backend/process.rs` (the driver loop), `backend/fake.rs` (`script`, `wait_slow`, `wait_answer`) and the exhaustive matches in `session.rs` tests: `Some(AgentCommand::SetModel(_) | AgentCommand::SetMode(_)) => {}` (or the unwrapped form where the match is on `AgentCommand`) with the comment `// Task 2 of M5.` (`codex.rs` sees commands only through `LineCodec` and needs nothing.)
+- `registry.rs`: replace the `const fn is_notice(name: &[u8])` used by `mask_of` and `ALL_HOOKS` with `const fn is_unhookable(name: &[u8])` that compares against every entry of `NOT_HOOKABLE` (a `while` loop over the array with a byte-wise compare, as `is_notice` does now), so `mask_of` gives 0 for `"notice"`, `"context"` and `"relay"` and `ALL_HOOKS` excludes all three; the existing registry test that checks `ALL_HOOKS` bit by bit then checks `NOT_HOOKABLE.contains(name)` instead of `name == "notice"`. `api/register.rs`'s `h7.on` refuses every `NOT_HOOKABLE` name (it checks `kind == "notice"` today) with the merged message's shape: `h7.on: <name> events do not pass through plugins`, so the existing `notice` assertion still holds; add `h7.on("relay", f)` and `h7.on("context", f)` to its refusal test.
+- `register.rs` already refuses `BUILTIN_COMMANDS` names in `h7.command` ("h7.command: /<name> is a built-in command and cannot be replaced"), so `model` and `mode` are refused from this task on; extend its built-in-name test (it tries `help` as a string and as a table) with `h7.command("model", f)` and `h7.command({ name = "mode" }, f)`, same message.
+- `crates/h7/src/tui/app.rs`: the TUI uses `BUILTIN_COMMANDS` at three places; all three switch to `CLIENT_COMMANDS` so `/model` and `/mode` go to the server: the `Action::Commands` filter (keeps `model` and `mode` in `self.commands`, drops only `help`), `command_input` (only `/help` opens the help overlay; `/model x` becomes `Effect::RunCommand { name: "model", args: "x", .. }`), and `complete` (chains `CLIENT_COMMANDS` before the listed commands). Add an `app.rs` test: with commands `[model (plugin "h7"), notes]` listed, `/model sonnet` + Enter gives `[Effect::RunCommand { session_id: "s1", name: "model", args: "sonnet" }]` and `/help` + Enter still opens Help with `[Effect::ListCommands]`.
 - `PluginState` matches (`cmd/plugin.rs` `list_text`): `PluginState::NeedsApproval => "needs_approval"`.
 - Struct literals: add `mode: None`, `args: vec![]`, `keys: vec![]`, `permissions: None`, `session_id: None` as the compiler asks.
 
@@ -718,12 +741,12 @@ git commit -m "Protocol: context and relay events, model and mode commands, perm
 ### Task 2: Model and mode
 
 **Files:**
-- Modify: `crates/h7-server/src/backend/{mod.rs,claude.rs,fake.rs,process.rs}`, `crates/h7-server/src/session.rs`, `crates/h7-server/src/handlers.rs` (error mapping)
+- Modify: `crates/h7-server/src/backend/{mod.rs,claude.rs,codex.rs,fake.rs,process.rs}`, `crates/h7-server/src/session.rs`, `crates/h7-server/src/handlers.rs` (error mapping)
 - Test: unit tests in those files
 
 **Interfaces:**
 - Consumes: Task 1 (`AgentCommand::{SetModel, SetMode}`, `SessionInfo.mode`); M3 `BackendInfo`, `describe`.
-- Produces: `BackendInfo { name, tool_injection, models, modes }`; `claude::{MODELS, MODES, set_model_line, set_mode_line}`; `fake::{MODELS, MODES}`; `ProcessSpec::{encode_set_model, encode_set_mode}`; `SessionError::Unsupported`; `SessionManager::{backend_info, set_model, set_mode}`; `SessionInfo.model`/`.mode` follow the switches; each switch is recorded as `Notice { Info, "model: <name>" }` / `"mode: <name>"`.
+- Produces: `BackendInfo { name, tool_injection, models, modes }`; `claude::{MODELS, MODES, set_model_line, set_mode_line}`; `fake::{MODELS, MODES}`; `LineCodec::{set_model, set_mode}` (default: dropped, logged); `StatelessCodec::{encode_set_model, encode_set_mode}`; codex declares no models or modes (`&[]`: switching is refused for codex in M5); `SessionError::Unsupported`; test helper `follow(sub, stop)` in `session.rs` tests; `SessionManager::{backend_info, set_model, set_mode}`; `SessionInfo.model`/`.mode` follow the switches; each switch is recorded as `Notice { Info, "model: <name>" }` / `"mode: <name>"`.
 
 Claude model aliases and permission modes (data in `claude.rs`, nowhere else):
 
@@ -746,6 +769,11 @@ The fake: `MODELS = &["fake-1", "fake-2"]`, `MODES = &["default", "plan"]`. On `
             BackendInfo { name: "claude", tool_injection: true, models: claude::MODELS, modes: claude::MODES }
         );
         assert_eq!(
+            codex::CodexBackend::new().describe(),
+            BackendInfo { name: "codex", tool_injection: true, models: &[], modes: &[] }
+        );
+        assert_eq!(codex::CodexBackend::new().shutdown_grace(), Duration::from_secs(10));
+        assert_eq!(
             fake::FakeBackend.describe(),
             BackendInfo { name: "fake", tool_injection: true, models: &["fake-1", "fake-2"], modes: &["default", "plan"] }
         );
@@ -753,6 +781,13 @@ The fake: `MODELS = &["fake-1", "fake-2"]`, `MODES = &["default", "plan"]`. On `
             Plain.describe(),
             BackendInfo { name: "plain", tool_injection: false, models: &[], modes: &[] }
         );
+        for grace in [
+            claude::ClaudeBackend.shutdown_grace(),
+            fake::FakeBackend.shutdown_grace(),
+            Plain.shutdown_grace(),
+        ] {
+            assert_eq!(grace, process::DEFAULT_SHUTDOWN_GRACE);
+        }
     }
 ```
 
@@ -772,6 +807,12 @@ The fake: `MODELS = &["fake-1", "fake-2"]`, `MODES = &["default", "plan"]`. On `
             serde_json::from_str::<Value>(&set_mode_line("plan")).unwrap()["request_id"],
             mode["request_id"]
         );
+        // The codec writes them.
+        let mut codec = ClaudeCodec::default();
+        let line = codec.set_model("haiku").unwrap().lines.remove(0);
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["request"]["model"], "haiku");
+        let line = codec.set_mode("plan").unwrap().lines.remove(0);
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["request"]["mode"], "plan");
     }
 
     /// A session may switch from a mode that never prompts to one that does, so
@@ -786,15 +827,15 @@ The fake: `MODELS = &["fake-1", "fake-2"]`, `MODES = &["default", "plan"]`. On `
     }
 ```
 
-Delete M2's `args_with_a_mode_that_never_prompts` (its expectation is what changes) and remove `NEVER_PROMPTING_MODES`; update the "Permission prompts" section of the module docs: the flag is always passed since M5, because a session may switch modes; the CLI simply never asks in `bypassPermissions` or `dontAsk`. Add a section "Model and mode" describing `set_model_line` / `set_mode_line` and that their `control_response` is recorded as `Raw` (unchanged parse path).
+(`config(permission_mode)` is the existing test helper, line ~753.) Delete M2's `args_with_a_mode_that_never_prompts` (its expectation is what changes) and remove `NEVER_PROMPTING_MODES`; update the "Permission prompts" section of the module docs: the flag is always passed since M5, because a session may switch modes; the CLI simply never asks in `bypassPermissions` or `dontAsk`. Add a section "Model and mode" describing `set_model_line` / `set_mode_line` and that their `control_response` is recorded as `Raw` (unchanged parse path).
 
 `fake.rs` tests:
 
 ```rust
     #[tokio::test]
     async fn set_model_and_mode_are_echoed_as_raw() {
+        // `spawn()` has already taken the `SessionStarted`.
         let mut h = spawn().await;
-        let _started = next(&mut h).await;
         send(&h, AgentCommand::SetModel("fake-2".into())).await;
         send(&h, AgentCommand::SetMode("plan".into())).await;
         assert_eq!(
@@ -807,35 +848,40 @@ Delete M2's `args_with_a_mode_that_never_prompts` (its expectation is what chang
     }
 ```
 
-`process.rs` tests (with the existing `echo_lines` helper and `spec`):
+`process.rs` tests (the existing helpers: `codec()`, `spec_with`, `spawn_with`, `echo_lines()`, `next`, `send`, `message`, `text`, `started`; `echo_lines` echoes each stdin line, which the test `parse` turns into `text(line)`):
 
 ```rust
     #[tokio::test]
     async fn set_model_and_mode_write_their_lines() {
-        fn model(m: &str) -> String { format!("model {m}") }
-        fn mode(m: &str) -> String { format!("mode {m}") }
-        let mut handle = spawn_with(ProcessSpec {
-            encode_set_model: Some(model),
-            encode_set_mode: Some(mode),
-            ..spec(echo_lines(), &[])
-        });
-        wait_ready(&mut handle).await;
-        send(&handle, AgentCommand::SetModel("x".into())).await;
-        send(&handle, AgentCommand::SetMode("y".into())).await;
-        assert_eq!(echoed_lines(&mut handle, 2).await, ["model x", "mode y"]);
+        let mut h = spawn_with(spec_with(
+            StatelessCodec {
+                encode_set_model: Some(|m| format!("model {m}")),
+                encode_set_mode: Some(|m| format!("mode {m}")),
+                ..codec()
+            },
+            echo_lines(),
+            &[],
+        ));
+        assert_eq!(next(&mut h).await, Some(started()));
+        send(&h, AgentCommand::SetModel("x".into())).await;
+        send(&h, AgentCommand::SetMode("y".into())).await;
+        assert_eq!(next(&mut h).await, Some(text("model x")));
+        assert_eq!(next(&mut h).await, Some(text("mode y")));
+        send(&h, AgentCommand::Shutdown).await;
     }
 
     #[tokio::test]
     async fn without_encoders_the_switches_are_dropped() {
-        let mut handle = spawn_with(spec(echo_lines(), &[]));
-        wait_ready(&mut handle).await;
-        send(&handle, AgentCommand::SetModel("x".into())).await;
-        send(&handle, AgentCommand::UserMessage("after".into())).await;
-        assert_eq!(echoed_lines(&mut handle, 1).await, ["after"]);
+        // `codec()` has no switch encoders.
+        let mut h = spawn_echo().await;
+        send(&h, AgentCommand::SetModel("x".into())).await;
+        send(&h, message("after")).await;
+        assert_eq!(next(&mut h).await, Some(text("msg after")));
+        send(&h, AgentCommand::Shutdown).await;
     }
 ```
 
-(`wait_ready` and `echoed_lines` are the helpers the existing echo tests use; if they are named differently there, use those.)
+`a_stateless_codec_calls_its_functions` gains `assert_eq!(c.set_model("m"), None);` (the helper `codec()` sets both encoders to `None`), and a third unit test checks that `StatelessCodec { encode_set_model: Some(|m| format!("model {m}")), ..codec() }` returns `Some(CodecOutput::line("model m".into()))` from `set_model("m")` and `None` from `set_mode("x")`.
 
 - [ ] **Step 2: Failing session tests** (`session.rs` `mod tests`, the fake backend)
 
@@ -847,7 +893,7 @@ Delete M2's `args_with_a_mode_that_never_prompts` (its expectation is what chang
         let id = create(&sessions, params(None)).await;
         let mut sub = sessions.subscribe(&id, 0).unwrap();
         sessions.set_model(&id, "fake-2".into()).await.unwrap();
-        let events = events_until(&mut sub, |e| matches!(e, AgentEvent::Raw { .. })).await;
+        let events = follow(&mut sub, |e| matches!(e, AgentEvent::Raw { .. })).await;
         assert!(events.iter().any(|(_, e)| *e == AgentEvent::Notice { level: NoticeLevel::Info, text: "model: fake-2".into() }));
         let info = sessions.list().into_iter().find(|s| s.id == id).unwrap();
         assert_eq!(info.model.as_deref(), Some("fake-2"));
@@ -889,6 +935,37 @@ Delete M2's `args_with_a_mode_that_never_prompts` (its expectation is what chang
 
 `history` is added in Task 4; until then write the third test's last assertion with `sessions.subscribe(&id, 0).unwrap().replay`. (Task 4 may switch it to `history`.)
 
+New test helper beside `events_until` (which subscribes afresh and replays from seq 0 at every call), for tests that keep one subscription across several waits:
+
+```rust
+    /// The events of `sub` (its replay first, then live ones), up to and including the first one
+    /// matching `stop`. `sub` keeps its place, so the next call continues after that event.
+    async fn follow(sub: &mut Subscription, stop: fn(&AgentEvent) -> bool) -> Vec<(u64, AgentEvent)> {
+        let mut events = Vec::new();
+        while !sub.replay.is_empty() {
+            let (seq, event) = sub.replay.remove(0);
+            let done = stop(&event);
+            events.push((seq, event));
+            if done {
+                return events;
+            }
+        }
+        loop {
+            let update = tokio::time::timeout(WAIT, sub.live.recv())
+                .await
+                .expect("timed out waiting for an event")
+                .unwrap();
+            if let SessionUpdate::Event { seq, event } = update {
+                let done = stop(&event);
+                events.push((seq, event));
+                if done {
+                    return events;
+                }
+            }
+        }
+    }
+```
+
 - [ ] **Step 3: Run them to see them fail**
 
 Run: `cargo test -p h7-server backend:: session::`
@@ -896,7 +973,7 @@ Expected: FAIL to compile.
 
 - [ ] **Step 4: Implement**
 
-`backend/mod.rs`: the two fields, the default `describe` returns `models: &[], modes: &[]`. Claude's and the fake's `describe` return their constants.
+`backend/mod.rs`: the two fields, the default `describe` returns `models: &[], modes: &[]`. Claude's and the fake's `describe` return their constants; codex's returns `models: &[], modes: &[]` (its app-server protocol is not switched in M5, so `/model` and `/mode` on a codex session are refused with `codex cannot switch models` / `codex cannot switch modes`). Every other `BackendInfo { … }` literal gains the two fields (`session.rs` tests' `ToolSpy::describe`: `models: &[], modes: &[]`).
 
 `claude.rs`:
 
@@ -919,33 +996,82 @@ pub fn set_mode_line(mode: &str) -> String {
 }
 ```
 
-`claude_args` always extends `["--permission-prompt-tool", "stdio"]`. `spawn` sets `encode_set_model: Some(set_model_line), encode_set_mode: Some(set_mode_line)`.
-
-`process.rs`: `ProcessSpec` gains
+`claude_args` always extends `["--permission-prompt-tool", "stdio"]` (drop the `NEVER_PROMPTING_MODES` check). `ClaudeCodec`'s `LineCodec` impl gains:
 
 ```rust
-    /// One stdin line that switches the model. `None`: switches are dropped (logged).
+    fn set_model(&mut self, model: &str) -> Option<CodecOutput> {
+        Some(CodecOutput::line(set_model_line(model)))
+    }
+
+    fn set_mode(&mut self, mode: &str) -> Option<CodecOutput> {
+        Some(CodecOutput::line(set_mode_line(mode)))
+    }
+```
+
+(`interrupt_line` keeps its own counter and its `h7-interrupt-<n>` ids; `control_request` may serve it too, with the prefix `interrupt`.)
+
+`process.rs`: `LineCodec` gains two methods with defaults, and `StatelessCodec` two fields:
+
+```rust
+    /// Switches the model. `None`: this CLI cannot; the driver drops the switch (logged).
+    fn set_model(&mut self, _model: &str) -> Option<CodecOutput> {
+        None
+    }
+    /// Switches the permission mode. `None`: this CLI cannot; the driver drops the switch (logged).
+    fn set_mode(&mut self, _mode: &str) -> Option<CodecOutput> {
+        None
+    }
+```
+
+```rust
+    /// One stdin line that switches the model. `None`: switches are dropped.
     pub encode_set_model: Option<fn(&str) -> String>,
-    /// One stdin line that switches the mode. `None`: switches are dropped (logged).
+    /// One stdin line that switches the mode. `None`: switches are dropped.
     pub encode_set_mode: Option<fn(&str) -> String>,
 ```
 
-and the driver's command loop:
-
 ```rust
-                    Some(AgentCommand::SetModel(model)) => match self.encode_set_model {
-                        Some(encode) => self.write(encode(&model)).await,
-                        None => tracing::debug!(backend = self.backend, "no model switch for this backend; dropped"),
-                    },
-                    Some(AgentCommand::SetMode(mode)) => match self.encode_set_mode {
-                        Some(encode) => self.write(encode(&mode)).await,
-                        None => tracing::debug!(backend = self.backend, "no mode switch for this backend; dropped"),
-                    },
+// impl LineCodec for StatelessCodec
+    fn set_model(&mut self, model: &str) -> Option<CodecOutput> {
+        self.encode_set_model.map(|encode| CodecOutput::line(encode(model)))
+    }
+
+    fn set_mode(&mut self, mode: &str) -> Option<CodecOutput> {
+        self.encode_set_mode.map(|encode| CodecOutput::line(encode(mode)))
+    }
 ```
 
-(`self.write` stands for whatever the `UserMessage` arm does to queue a stdin line; reuse it.) Every other `ProcessSpec { … }` literal (tests) gains `encode_set_model: None, encode_set_mode: None`.
+and the driver's command loop (beside the `Approval` arm; `lock` and `apply` are the driver's existing helpers):
 
-`fake.rs`: the script's command match handles the two commands by sending the `Raw` events above and continuing; inside `wait_answer` (approvals) and the `burst`/`drip` loops, a switch command that arrives is handled the same way, so it never ends a wait.
+```rust
+                    Some(AgentCommand::SetModel(model)) => {
+                        let out = lock(&self.codec).set_model(&model);
+                        match out {
+                            Some(out) => self.apply(out, "model switch"),
+                            None => tracing::debug!(%model, "this backend cannot switch models; dropped"),
+                        }
+                    }
+                    Some(AgentCommand::SetMode(mode)) => {
+                        let out = lock(&self.codec).set_mode(&mode);
+                        match out {
+                            Some(out) => self.apply(out, "mode switch"),
+                            None => tracing::debug!(%mode, "this backend cannot switch modes; dropped"),
+                        }
+                    }
+```
+
+(Add the backend-name field the driver's other `tracing` calls carry.) Every other `StatelessCodec { … }` literal gains `encode_set_model: None, encode_set_mode: None` (the test helper `codec()` included; literals written `..codec()` need nothing). `CodexCodec` keeps the defaults.
+
+`fake.rs`: the script's command match handles the two commands by sending the `Raw` events above and continuing. `wait_slow` and `wait_answer` take the events sender too (`wait_slow(&mut commands, &events)`, `wait_answer(&mut commands, &events, id)`; update their callers in `script` and the `call` and `ask` paths) and handle a switch the same way, so it never ends a wait. (The `burst`/`drip` loops do not read commands; a switch sent during them is handled when the script next reads one.) One helper keeps the three places the same:
+
+```rust
+/// The fake's answer to a model or mode switch.
+async fn echo_switch(events: &mpsc::Sender<AgentEvent>, key: &str, name: String) {
+    let mut data = serde_json::Map::new();
+    data.insert(key.to_owned(), Value::String(name));
+    let _ = events.send(AgentEvent::Raw { backend: "fake".into(), data: Value::Object(data) }).await;
+}
+```
 
 `session.rs`:
 
@@ -953,7 +1079,7 @@ and the driver's command loop:
 SessionError::Unsupported(String)   // #[error("{0}")]
 ```
 
-`Session` gains `info: BackendInfo` (from `backend.describe()` in `create`, passed to `Session::start`); `Log` gains `mode: Option<String>`, initialised from `params.permission_mode`; `Session::info()` fills `mode: log.mode.clone()`.
+`Session` gains `backend_info: BackendInfo` (from `backend.describe()` in `create`, passed to `Session::start` as a new argument; the name `info` is taken by the existing `Session::info()` method); `Log` gains `mode: Option<String>`, initialised from `params.permission_mode` (cloned before it moves into `SessionConfig`, and passed to `Session::start`); `Session::info()` fills `mode: log.mode.clone()`.
 
 ```rust
 #[derive(Clone, Copy)]
@@ -962,12 +1088,15 @@ enum Switch { Model, Mode }
 impl Session {
     async fn switch(&self, what: Switch, name: String) -> Result<(), SessionError> {
         let (allowed, noun) = match what {
-            Switch::Model => (self.info.models, "model"),
-            Switch::Mode => (self.info.modes, "mode"),
+            Switch::Model => (self.backend_info.models, "model"),
+            Switch::Mode => (self.backend_info.modes, "mode"),
         };
+        if allowed.is_empty() {
+            return Err(SessionError::Unsupported(format!("{} cannot switch {noun}s", self.backend_info.name)));
+        }
         if !allowed.contains(&name.as_str()) {
             return Err(SessionError::Unsupported(format!(
-                "{} has no {noun} '{name}' ({noun}s: {})", self.info.name, allowed.join(", ")
+                "{} has no {noun} '{name}' ({noun}s: {})", self.backend_info.name, allowed.join(", ")
             )));
         }
         let Some(permit) = self.reserve().await else { return Err(SessionError::Exited(self.id.clone())) };
@@ -990,9 +1119,9 @@ impl Session {
 }
 ```
 
-`SessionManager::{set_model, set_mode}` call `self.get(id)?.switch(…)`; `backend_info(id)` returns `self.get(id)?.info`. The notice bypasses the bus (rule 3, as M4's notices). Note in the module docs (section "Model and mode"): the switch is recorded when it is handed to the backend; a later `SessionStarted` (a backend that reports its model again) overrides `model`, which is the truth.
+`SessionManager::{set_model, set_mode}` call `self.get(id)?.switch(…)`; `backend_info(id)` returns `self.get(id)?.backend_info`. The notice bypasses the bus (rule 3, as M4's notices). Note in the module docs (section "Model and mode"): the switch is recorded when it is handed to the backend; a later `SessionStarted` (a backend that reports its model again) overrides `model`, which is the truth.
 
-`handlers.rs`: the `SessionError` → `RpcError` mapping gains `Unsupported(_) => code::INVALID_PARAMS`.
+`handlers.rs`: the private `fn session_error(SessionError) -> RpcError` gains `Unsupported(_) => code::INVALID_PARAMS`.
 
 - [ ] **Step 5: Run the tests**
 
@@ -1025,6 +1154,8 @@ Rules (module docs, new section "Context and relays"):
 
 - [ ] **Step 1: Failing tests**
 
+(`session.rs` `mod tests`; `follow` is Task 2's helper.)
+
 ```rust
     fn backend_text(events: &[(u64, AgentEvent)]) -> Vec<String> {
         // The fake echoes the text it was sent: "echo: <text>".
@@ -1043,14 +1174,14 @@ Rules (module docs, new section "Context and relays"):
         sessions.attach(&id, "h7", "fact two".into()).unwrap();
         let mut sub = sessions.subscribe(&id, 0).unwrap();
         sessions.send(&id, "hi".into()).await.unwrap();
-        let events = events_until(&mut sub, is_turn_end).await;
+        let events = follow(&mut sub, is_turn_end).await;
         let at = events.iter().position(|(_, e)| matches!(e, AgentEvent::UserMessage { .. })).unwrap();
         assert_eq!(events[at - 2].1, AgentEvent::Context { text: "fact one".into(), from: "memory".into() });
         assert_eq!(events[at - 1].1, AgentEvent::Context { text: "fact two".into(), from: "h7".into() });
         assert!(matches!(&events[at].1, AgentEvent::UserMessage { text, .. } if text == "hi"));
         assert_eq!(backend_text(&events).last().unwrap(), "fact one\n\nfact two\n\nhi");
         sessions.send(&id, "again".into()).await.unwrap();
-        let events = events_until(&mut sub, is_turn_end).await;
+        let events = follow(&mut sub, is_turn_end).await;
         assert!(!events.iter().any(|(_, e)| matches!(e, AgentEvent::Context { .. })));
         assert_eq!(backend_text(&events).last().unwrap(), "again");
     }
@@ -1079,9 +1210,9 @@ Rules (module docs, new section "Context and relays"):
         let mut sub_b = sessions.subscribe(&b, 0).unwrap();
         let turn = sessions.relay(&a, &b, "ping".into()).await.unwrap();
         let relay = AgentEvent::Relay { from: a.clone(), to: b.clone(), hop: 1, text: "ping".into() };
-        let in_a = events_until(&mut sub_a, |e| matches!(e, AgentEvent::Relay { .. })).await;
+        let in_a = follow(&mut sub_a, |e| matches!(e, AgentEvent::Relay { .. })).await;
         assert_eq!(in_a.last().unwrap().1, relay);
-        let in_b = events_until(&mut sub_b, is_turn_end).await;
+        let in_b = follow(&mut sub_b, is_turn_end).await;
         let at = in_b.iter().position(|(_, e)| *e == relay).unwrap();
         assert!(matches!(&in_b[at + 1].1, AgentEvent::UserMessage { text, turn: Some(t) } if text == "ping" && *t == turn));
     }
@@ -1099,19 +1230,19 @@ Rules (module docs, new section "Context and relays"):
             let (from, to) = ((hop as usize + 1) % 2, hop as usize % 2);
             sessions.relay(&ids[from], &ids[to], format!("hop {hop}")).await.unwrap();
             // The relayed turn must be in flight or done before the next relay reads its hop.
-            events_until(&mut subs[to], is_turn_end).await;
+            follow(&mut subs[to], is_turn_end).await;
         }
         // Hops 1 and 3 went to b, hops 2 and 4 to a: a's last delivered turn is hop 4.
         let error = sessions.relay(&a, &b, "hop 5".into()).await.unwrap_err();
         assert!(matches!(error, SessionError::HopLimit { hop: 5, .. }), "{error}");
-        let notice = events_until(&mut subs[0], |e| matches!(e, AgentEvent::Notice { .. })).await;
+        let notice = follow(&mut subs[0], |e| matches!(e, AgentEvent::Notice { .. })).await;
         assert_eq!(
             notice.last().unwrap().1,
             AgentEvent::Notice { level: NoticeLevel::Warn, text: format!("relay to {b} refused: more than 4 hops") }
         );
         // A user message resets the count: a may relay again after its own user turn.
         sessions.send(&a, "user".into()).await.unwrap();
-        events_until(&mut subs[0], is_turn_end).await;
+        follow(&mut subs[0], is_turn_end).await;
         sessions.relay(&a, &b, "fresh".into()).await.unwrap();
     }
 
@@ -1158,11 +1289,12 @@ struct Queued {
 }
 ```
 
-Every use of `queue` (push in `send`, pop in `dispatch`, `fail_all_turns`) moves to `Queued`. `Session::send(text)` becomes `send_with(text, hop: u32, relay: Option<AgentEvent>)`: under the lock it checks exited, records `relay` if any (`log.append`), assigns the turn and pushes `Queued { turn, text, hop }`; `send(text)` is `send_with(text, 0, None)`.
+Every use of `queue` (push in `send`, pop in `dispatch`, `fail_all_turns`, the `queue.len()` in `info()`, and the test that pushes `(2, "queued".into())` directly, ~line 2954) moves to `Queued`. `Session::send(self: &Arc<Self>, text)` becomes `send_with(self: &Arc<Self>, text, hop: u32, relay: Option<AgentEvent>)`: under the lock it checks exited, records `relay` if any (`log.append`), assigns the turn and pushes `Queued { turn, text, hop }`, then dispatches as `send` does now; `send(text)` is `send_with(text, 0, None)`.
 
-`dispatch`: the popped `Queued` gives `(turn, text, hop)`. In the `(Some(text), Some(permit))` branch, before appending the bus's events:
+`dispatch`: the popped `Queued` gives `(turn, text, hop)` (`let Some(Queued { turn, text, hop }) = log.queue.pop_front() else { return; };`). The `(Some(text), Some(permit))` branch becomes:
 
 ```rust
+                (Some(text), Some(permit)) => {
                     let contexts = std::mem::take(&mut log.context);
                     log.context_bytes = 0;
                     let mut delivered = String::new();
@@ -1175,11 +1307,18 @@ Every use of `queue` (push in `send`, pop in `dispatch`, `fail_all_turns`) moves
                     for event in events {
                         log.append(event);
                     }
+                    self.apply_after(after);
                     permit.send(AgentCommand::UserMessage(delivered));
                     log.hop = hop;
+                    log.current = Some(Current {
+                        turn,
+                        delivered: true,
+                    });
+                    return;
+                }
 ```
 
-(The drop branch `(None, _)` leaves `log.context` as it is.)
+(The drop branch `(None, _)` and the undeliverable branch `(Some(_), None)` leave `log.context` as it is.)
 
 ```rust
 impl Session {
@@ -1203,8 +1342,14 @@ impl Session {
         self.lock().hop
     }
 
-    fn notice(&self, level: NoticeLevel, text: String) {
-        self.lock().append(AgentEvent::Notice { level, text });
+    /// Records a notice unless the session has exited.
+    fn notice(&self, level: NoticeLevel, text: String) -> Result<(), SessionError> {
+        let mut log = self.lock();
+        if log.state == SessionState::Exited {
+            return Err(SessionError::Exited(self.id.clone()));
+        }
+        log.append(AgentEvent::Notice { level, text });
+        Ok(())
     }
 }
 
@@ -1224,7 +1369,7 @@ impl SessionManager {
         }
         let hop = source.hop() + 1;
         if hop > MAX_HOPS {
-            source.notice(NoticeLevel::Warn, format!("relay to {to} refused: more than {MAX_HOPS} hops"));
+            let _ = source.notice(NoticeLevel::Warn, format!("relay to {to} refused: more than {MAX_HOPS} hops"));
             return Err(SessionError::HopLimit { from: from.to_string(), to: to.to_string(), hop });
         }
         let relay = AgentEvent::Relay { from: from.to_string(), to: to.to_string(), hop, text: text.clone() };
@@ -1234,7 +1379,7 @@ impl SessionManager {
 }
 ```
 
-(`Session::notice` may already exist from M4 Task 4 under another name, used by `SessionManager::notice`; reuse it.) Errors: `TooLarge(String)` `#[error("{0}")]`; `HopLimit` `#[error("relay from {from} to {to} refused: hop {hop} is more than {MAX_HOPS}")]`. `handlers.rs` maps both to `INVALID_PARAMS`.
+(M4's `SessionManager::notice` appends inline; it becomes `self.get(id)?.notice(level, text)`, same behaviour.) Errors: `TooLarge(String)` `#[error("{0}")]`; `HopLimit` `#[error("relay from {from} to {to} refused: hop {hop} is more than {MAX_HOPS}")]`. `handlers.rs`'s `session_error` maps both to `INVALID_PARAMS`.
 
 - [ ] **Step 4: Run the tests**
 
@@ -1255,7 +1400,7 @@ git commit -m "Sessions: attached context, relays between sessions, hop limit 4"
 
 **Files:**
 - Create: `crates/h7-server/src/project.rs`
-- Modify: `crates/h7-server/src/{lib.rs,session.rs,handlers.rs}`, `crates/h7-server/src/backend/{mod.rs,claude.rs,fake.rs}`; every `SessionConfig { … }` literal gains `session_id`
+- Modify: `crates/h7-server/src/{lib.rs,session.rs,handlers.rs}`, `crates/h7-server/src/backend/{mod.rs,claude.rs,codex.rs,fake.rs,kit.rs}`; every `SessionConfig { … }` literal gains `session_id` (`session.rs` `create`; tests: `claude.rs` `config()`, `codex.rs` `config()`, `fake.rs` `spawn_with`, `kit.rs` three literals)
 - Test: unit tests in `project.rs`, `session.rs`, `backend/mod.rs`
 
 **Interfaces:**
@@ -1354,7 +1499,7 @@ mod tests {
         let info = sessions.list().into_iter().find(|s| s.id == id).unwrap();
         assert_eq!(info.queued, 0);
         // Already idle: at once.
-        let started = Instant::now();
+        let started = tokio::time::Instant::now();
         sessions.wait(&id, WaitFor::Idle, Duration::from_secs(5)).await.unwrap();
         assert!(started.elapsed() < Duration::from_millis(50));
     }
@@ -1383,6 +1528,7 @@ mod tests {
         let _home = TempHome::new();
         let seen = Arc::new(Mutex::new(None));
         let sessions = manager_with_backend(Arc::new(RecordConfig(seen.clone())));
+        // `manager_with_backend(b)`: like `manager_with(EventBus::new())`, with `b` registered beside the fake.
         let id = create(&sessions, SessionCreateParams { backend: "record".into(), ..params(None) }).await;
         assert_eq!(seen.lock().unwrap().as_deref(), Some(id.as_str()));
     }
@@ -1534,9 +1680,9 @@ fn turn_end(event: &AgentEvent, n: u64) -> Option<TurnEnd> {
 
 (`Session::subscribe` takes `from_seq` and returns the replay after it, as in M2; the session already holds `Idle` only when the queue is empty, so the extra check is a guard, not a change.)
 
-Reserved ids in `create`: `Registry` gains `reserved: Vec<String>`. Before `backend.spawn`, under the list lock: refuse if `closing`, choose `let id = unique_id(&sessions, &dir, random_id)` where `unique_id` now also skips ids in `reserved`, and push it to `reserved`. Build `SessionConfig { session_id: id.clone(), … }`. After the spawn (success or failure) remove it from `reserved` under the lock; on success the session is pushed with that id as before. Unit test for `unique_id` (M2 has one) gains a case: an id in `reserved` is skipped.
+Reserved ids in `create`: `Registry` gains `reserved: Vec<String>`. Before `backend.spawn`, under the list lock: refuse if `closing`, choose `let id = unique_id(&sessions.all, &sessions.reserved, &dir, random_id)` (the merged `unique_id(sessions: &[Arc<Session>], dir, candidates)` gains `reserved: &[String]` as its second parameter and also skips ids in it), and push it to `reserved`. `let dir = paths::sessions_dir();` moves up before the spawn. Build `SessionConfig { session_id: id.clone(), … }`. After the spawn (success or failure) remove it from `reserved` under the lock (on the `closing` path too, before `abandon`); on success the session is pushed with that id instead of calling `unique_id` again. The unit test `ids_with_an_existing_log_file_are_skipped` calls `unique_id(&[], &[], &dir, …)`; a new case: with `reserved = ["aaaaaaaa".into()]` and no log file, candidates `aaaaaaaa`, `bbbbbbbb` give `bbbbbbbb`.
 
-`SessionConfig.session_id: String` (every literal in tests: `session_id: "test".into()`). `McpLaunch::for_session`:
+`SessionConfig.session_id: String` (doc: "The id H7 gave the session; chosen before the spawn."), first field; every literal in tests gains `session_id: "test".into()`. `McpLaunch::for_session`:
 
 ```rust
     /// The launch for one session: the bridge tells the server which session its calls come from.
@@ -1547,7 +1693,7 @@ Reserved ids in `create`: `Registry` gains `reserved: Vec<String>`. Before `back
     }
 ```
 
-and `create` uses `launch: self.options.bridge.as_ref().map(|b| b.for_session(&id))`.
+and `create` builds `PluginTools { launch: self.options.bridge.as_ref().map(|b| b.for_session(&id)), host: Arc::clone(host) }` (the merged code clones `self.options.bridge`); this needs the id, so the `tools` computation moves after the id is reserved.
 
 - [ ] **Step 4: Run the tests**
 
@@ -1593,6 +1739,8 @@ pub const LIST_LIMIT: usize = 1000;
 Atomicity: one `std::sync::Mutex` per scope instance (an `Arc<Mutex<ScopeFile>>` in a map keyed by the scope), held for the whole operation including the file write; versions are per scope instance and grow by one per change, so `compare_and_set` is a correct compare-and-swap. The topic is published after the lock is released. Persistence: every change rewrites the scope's file (temp file in the same directory, then rename); a file that does not parse is renamed `<file>.corrupt-<ms>` and the scope starts empty (logged at `warn`), as `plugins.json` does in M4.
 
 - [ ] **Step 1: Failing tests in `bus.rs`**
+
+(`bus.rs`'s `mod tests` adds `use std::path::PathBuf; use h7_protocol::plugin::MemoryScope; use crate::memory::MemoryChange;` as needed.)
 
 ```rust
     #[tokio::test]
@@ -1808,7 +1956,7 @@ mod tests {
 }
 ```
 
-`session.rs`:
+`session.rs` (its `mod tests` adds `use crate::memory::Scope;` and `use serde_json::json;`; the module uses `serde_json::json!` by full path elsewhere):
 
 ```rust
     #[tokio::test]
@@ -1835,7 +1983,7 @@ Expected: FAIL to compile.
 
 - [ ] **Step 4: Implement**
 
-`bus.rs`:
+`bus.rs` (new imports: `serde::Serialize`, `tokio::sync::broadcast`, `crate::memory::MemoryChange`):
 
 ```rust
 /// Server-wide news for plugins, beside the per-session events. Never recorded
@@ -1874,7 +2022,7 @@ impl Default for Topics {
 }
 ```
 
-`memory.rs` (module doc: the scopes, keys, limits, versions, files and the corrupt-file rule from this task's header):
+`memory.rs` (module doc: the scopes, keys, limits, versions, files and the corrupt-file rule from this task's header; imports: `std::collections::{BTreeMap, HashMap}`, `std::path::{Path, PathBuf}`, `std::sync::{Arc, Mutex, PoisonError}`, `h7_protocol::plugin::MemoryScope`, `serde::{Deserialize, Serialize}`, `serde_json::Value`, `crate::bus::{ServerTopic, Topics}`; its tests use them through `use super::*`):
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1967,7 +2115,7 @@ impl MemoryStore {
 
 `set` = `compare_and_set` without the version check; both compute the scope's size after the change (`bytes` = sum of `key.len() + serde_json::to_vec(value).len()`), refuse a value over `VALUE_BYTES` and a total over the scope's limit (a change that does not grow the total is always allowed), set `version = next_version + 1` and store `next_version`. `delete` returns `false` and publishes nothing when the key is absent. `list` returns sorted keys with the prefix, at most `LIST_LIMIT`. `drop_session(id)` removes the scope from `open` and deletes `session/<id>.json` (errors logged). Session ids are generated by the server (`random_id`, hex), so they are safe file names.
 
-`session.rs`: `SessionManager` gains `topics: Topics` and `memory: Arc<MemoryStore>` (made in `with_options` with `paths::memory_dir()` and a clone of `topics`); accessors `memory()` and `topics()`. `watch_exit` also calls `memory.drop_session(&id)` once the session has exited (capture an `Arc` clone of the store). `lib.rs`: `pub mod memory;`.
+`session.rs`: `SessionManager` gains `topics: Topics` and `memory: Arc<MemoryStore>` (made in `with_options` with `paths::memory_dir()` and a clone of `topics`); accessors `memory()` and `topics()`. `watch_exit` (it spawns a task that waits for `Exited`, then notes the exit in the registry) also calls `memory.drop_session(&id)` once the session has exited: capture `let memory = Arc::clone(&self.memory);` next to its `registry` and `id`. `SessionManager::build` (called by `new` and `with_options`) is where the fields are set. `lib.rs`: `pub mod memory;`.
 
 - [ ] **Step 5: Run the tests**
 
@@ -1988,13 +2136,13 @@ git commit -m "Server: durable memory store with scopes and atomic updates; serv
 
 **Files:**
 - Move: `crates/h7-server/src/backend/tree.rs` → `crates/h7-server/src/tree.rs`
-- Create: `crates/h7-server/src/exec.rs`, `crates/h7-server/src/test_procs.rs` (`#[cfg(test)]`)
-- Modify: `crates/h7-server/src/{lib.rs,backend/mod.rs,backend/process.rs}`
+- Create: `crates/h7-server/src/exec.rs`
+- Modify: `crates/h7-server/src/{lib.rs,backend/mod.rs,backend/process.rs,backend/testing.rs}`
 - Test: unit tests in `exec.rs`; `process.rs` tests unchanged (they move their helpers)
 
 **Interfaces:**
 - Consumes: M1/M2 `ProcessTree` (`prepare`, `attach`, `kill`, `child_reaped`), the `echo_lines` example and the `Grandchild` watcher in `process.rs`'s tests.
-- Produces: `crate::tree::ProcessTree` (`pub(crate)`; `attach(child, label: &'static str)`); `exec::{ExecRequest, ExecOutput, resolve_program, run, EXEC_DEFAULT_TIMEOUT, EXEC_MAX_TIMEOUT, EXEC_OUTPUT_BYTES, EXEC_STDIN_BYTES}`; `test_procs::{echo_lines, Grandchild}` for tests in any module.
+- Produces: `crate::tree::ProcessTree` (`pub(crate)`; `attach(child, label: &'static str)`); `exec::{ExecRequest, ExecOutput, resolve_program, run, EXEC_DEFAULT_TIMEOUT, EXEC_MAX_TIMEOUT, EXEC_OUTPUT_BYTES, EXEC_STDIN_BYTES}`; `crate::backend::testing::{echo_lines, Grandchild, assert_gone}` (`pub(crate)`, test builds) for tests in any module; `Grandchild::try_watch(pid) -> Option<Grandchild>`.
 
 ```rust
 pub const EXEC_DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -2008,18 +2156,74 @@ Behaviour: the program runs with `cwd`, piped stdio, `kill_on_drop(true)`, in a 
 
 - [ ] **Step 1: Move the tree and the test helpers**
 
-`git mv crates/h7-server/src/backend/tree.rs crates/h7-server/src/tree.rs`; change its items from `pub(super)` to `pub(crate)`, rename the `backend` field and parameter to `label` (log field `label`); `lib.rs` gains `mod tree;`; `backend/mod.rs` loses `mod tree;`; `process.rs` imports `crate::tree::ProcessTree`. Move `echo_lines()` and the `Grandchild` watcher (with its platform code) from `process.rs`'s `mod tests` into `crates/h7-server/src/test_procs.rs` as `pub(crate)` items, declared in `lib.rs` as `#[cfg(test)] mod test_procs;`, and import them in `process.rs`'s tests.
+`git mv crates/h7-server/src/backend/tree.rs crates/h7-server/src/tree.rs`; change the `ProcessTree` items (`struct`, `prepare`, `attach`, `kill`, `child_reaped`) from `pub(super)` to `pub(crate)` (the inner `imp` module's `pub(super)` items stay as they are: `super` is now the `tree` module, which is what uses them); rename the `backend` field and parameter to `label` (log field `label`; the messages say "the process" instead of "the backend's process"/"the backend process", e.g. "cannot group the process tree; a kill reaches only the process itself"); `lib.rs` gains `mod tree;`; `backend/mod.rs` loses `mod tree;`; `process.rs` replaces `use super::tree::ProcessTree;` with `use crate::tree::ProcessTree;`.
 
-Run: `cargo test -p h7-server backend::process`
-Expected: PASS (pure move).
+Move the test helpers `echo_lines()`, the `Grandchild` watcher (struct, both platform `impl`s, `alive`, `Drop`) and `async fn assert_gone(&Grandchild)` from `process.rs`'s `mod tests` into the existing `crates/h7-server/src/backend/testing.rs` (already `#[cfg(test)] pub(crate) mod testing` in `backend/mod.rs`), each made `pub(crate)` (the struct's `pid` field too, since `assert_gone` and callers print it). `testing.rs` gains the imports they need (`std::path::{Path, PathBuf}` already partly there, `std::sync::OnceLock`, `std::time::Duration`, `tokio::time::Instant`); `echo_lines()` calls `example("echo_lines")` directly. `process.rs`'s tests import them with `use crate::backend::testing::{Grandchild, assert_gone, echo_lines};`.
+
+Add `try_watch`, for a process that may already be gone (Windows cannot open a process that has exited and been released), and make the Windows `watch` use it:
+
+```rust
+    #[cfg(windows)]
+    impl Grandchild {
+        pub(crate) fn watch(pid: u32) -> Self {
+            Self::try_watch(pid).unwrap_or_else(|| panic!("cannot open the grandchild {pid}"))
+        }
+
+        /// `None` if the process cannot be opened: it has exited and been released.
+        pub(crate) fn try_watch(pid: u32) -> Option<Self> {
+            use std::os::windows::io::FromRawHandle;
+            use windows_sys::Win32::System::Threading::{
+                OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+            };
+            // SAFETY: OpenProcess takes no pointers; it returns a new handle
+            // or null.
+            let raw = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+                    0,
+                    pid,
+                )
+            };
+            if raw.is_null() {
+                return None;
+            }
+            // SAFETY: `raw` is a valid process handle owned by nothing else.
+            let handle = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) };
+            Some(Self {
+                pid,
+                handle,
+                gone: std::cell::Cell::new(false),
+            })
+        }
+        // `probe` and `kill` unchanged.
+    }
+
+    #[cfg(unix)]
+    impl Grandchild {
+        // `watch`, `probe` and `kill` unchanged.
+
+        /// `None` if the process is already gone.
+        pub(crate) fn try_watch(pid: u32) -> Option<Self> {
+            let grandchild = Self::watch(pid);
+            grandchild.alive().then_some(grandchild)
+        }
+    }
+```
+
+Run: `cargo test -p h7-server backend::`
+Expected: PASS (a move, plus `try_watch`).
 
 - [ ] **Step 2: Failing tests in `exec.rs`**
 
 ```rust
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
+    use serde_json::Value;
+
     use super::*;
-    use crate::test_procs::{Grandchild, echo_lines};
+    use crate::backend::testing::{Grandchild, assert_gone, echo_lines};
 
     fn request(args: &[&str], stdin: Option<&str>) -> ExecRequest {
         ExecRequest {
@@ -2034,6 +2238,7 @@ mod tests {
 
     #[tokio::test]
     async fn output_and_exit_code() {
+        let _serial = test_hooks::SERIAL.lock().await;
         let out = run(request(&[], Some("hello\nstderr oops\nquit\n"))).await.unwrap();
         assert_eq!(out.code, Some(3));
         assert!(out.stdout.contains("hello"), "{}", out.stdout);
@@ -2043,6 +2248,7 @@ mod tests {
 
     #[tokio::test]
     async fn output_is_capped() {
+        let _serial = test_hooks::SERIAL.lock().await;
         let out = run(ExecRequest { output_limit: 100, ..request(&[], Some("burst 1000\n")) }).await.unwrap();
         assert_eq!(out.stdout.len(), 100);
         assert!(out.truncated);
@@ -2051,6 +2257,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_timeout_kills_the_whole_tree() {
+        let _serial = test_hooks::SERIAL.lock().await;
         let started = Instant::now();
         let out = run(ExecRequest {
             timeout: Duration::from_millis(500),
@@ -2059,26 +2266,32 @@ mod tests {
         assert!(out.timed_out);
         assert_eq!(out.code, None);
         assert!(started.elapsed() < Duration::from_secs(5));
-        let pid: u32 = out.stdout.lines()
+        let pid = out.stdout.lines()
             .find_map(|l| serde_json::from_str::<Value>(l).ok()?.get("child_pid")?.as_u64())
-            .unwrap() as u32;
-        Grandchild::watch(pid).assert_gone_within(Duration::from_secs(3));
+            .unwrap();
+        // Already gone and released is the expected outcome; otherwise it must go soon.
+        if let Some(grandchild) = Grandchild::try_watch(u32::try_from(pid).unwrap()) {
+            assert_gone(&grandchild).await;
+        }
     }
 
     /// The plugin's budget or its stop drops the `run` future: the program goes with it.
     #[tokio::test]
     async fn dropping_the_future_kills_the_program() {
+        let _serial = test_hooks::SERIAL.lock().await;
         let task = tokio::spawn(run(request(&[], Some("spawn-child\n"))));
         tokio::time::sleep(Duration::from_millis(500)).await;
+        // `run` records the pid of the child it spawned (test builds only). Watched
+        // before the abort, so the handle is open while the process still runs.
+        let child = Grandchild::watch(test_hooks::last_child_pid().unwrap());
         task.abort();
         let _ = task.await;
-        // `run` records the pid of the child it spawned (test builds only).
-        let child = test_hooks::last_child_pid().unwrap();
-        Grandchild::watch(child).assert_gone_within(Duration::from_secs(3));
+        assert_gone(&child).await;
     }
 
     #[tokio::test]
     async fn a_missing_program_or_cwd_is_an_error() {
+        let _serial = test_hooks::SERIAL.lock().await;
         assert!(run(ExecRequest { program: "/no/such/program".into(), ..request(&[], None) }).await.is_err());
         assert!(run(ExecRequest { cwd: "/no/such/dir".into(), ..request(&[], None) }).await.is_err());
     }
@@ -2093,7 +2306,7 @@ mod tests {
 }
 ```
 
-Use `Grandchild`'s own method for "is gone within" if it is named differently in `process.rs` (the backend tests assert the same thing). Simplify `dropping_the_future_kills_the_tree` to what `test_hooks` gives: drop the unused `pid_tx` lines when writing it.
+(`assert_gone` waits up to 5 s, as the backend tests do.)
 
 - [ ] **Step 3: Run them to see them fail**
 
@@ -2107,6 +2320,45 @@ Expected: FAIL to compile.
 //! timeout and when the caller stops waiting; output is capped per stream.
 //! The permission check happens in the plugin host before this is called.
 
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::process::Command;
+
+use crate::tree::ProcessTree;
+
+pub const EXEC_DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+pub const EXEC_MAX_TIMEOUT: Duration = Duration::from_secs(600);
+/// Kept per stream; the rest is read and dropped, and `truncated` is set.
+pub const EXEC_OUTPUT_BYTES: usize = 1024 * 1024;
+pub const EXEC_STDIN_BYTES: usize = 1024 * 1024;
+
+/// One program run. `program` is already resolved and allowed.
+#[derive(Debug, Clone)]
+pub struct ExecRequest {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub stdin: Option<String>,
+    pub timeout: Duration,
+    /// Bytes kept per stream.
+    pub output_limit: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecOutput {
+    /// `None` when it was killed (timeout) or ended by a signal.
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    /// Some output was dropped (over `output_limit`).
+    pub truncated: bool,
+    pub timed_out: bool,
+}
+
+/// An absolute path to an existing file, or a name found on `PATH`.
 pub fn resolve_program(program: &str) -> Option<PathBuf> {
     let path = Path::new(program);
     if path.is_absolute() {
@@ -2192,7 +2444,7 @@ pub(crate) mod test_hooks {
 }
 ```
 
-`test_hooks` also holds `pub(crate) static SERIAL: tokio::sync::Mutex<()>`; every test in `exec::tests` that calls `run` takes it for its whole body (`let _serial = test_hooks::SERIAL.lock().await;`), so no other test overwrites the recorded pid meanwhile. (A grandchild that holds a pipe open after a timeout: the kill took the whole tree, so the readers end. On the normal path `child_reaped` kills leftovers too, so the readers end.) `lib.rs`: `pub mod exec;`.
+`test_hooks` also holds `pub(crate) static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());`; every test in `exec::tests` that calls `run` takes it for its whole body (as written above), so no other test overwrites the recorded pid meanwhile. (`h7-server` already depends on `which`.) (A grandchild that holds a pipe open after a timeout: the kill took the whole tree, so the readers end. On the normal path `child_reaped` kills leftovers too, so the readers end.) `lib.rs`: `pub mod exec;`.
 
 - [ ] **Step 5: Run the tests**
 
@@ -2213,12 +2465,12 @@ git commit -m "Server: run programs in a killable process tree, output capped"
 
 **Files:**
 - Create: `crates/h7-server/src/args.rs`, `crates/h7-server/src/commands.rs`
-- Modify: `crates/h7-server/src/{lib.rs,handlers.rs,plugins.rs}`, `crates/h7-server/tests/plugin_host.rs`
+- Modify: `crates/h7-server/src/{lib.rs,handlers.rs,plugins.rs,session.rs,status.rs,backend/mod.rs}`, `crates/h7-server/tests/{plugin_host.rs,server.rs}`, `crates/h7-plugin/src/manager.rs` and `crates/h7/src/tui/tests.rs` (the `run_command` signature)
 - Test: unit tests in `args.rs`, `commands.rs`; `crates/h7-server/tests/server.rs` (built-ins without a plugin host); `tests/plugin_host.rs` (built-ins beside a host)
 
 **Interfaces:**
 - Consumes: Task 1 (`ArgSpec`, `ArgKind`, `CommandInfo.args`, `CommandComplete*`, `BUILTIN_PLUGIN`, capabilities), Task 2 (`set_model`, `set_mode`, `backend_info`); M4 handlers `command.list` / `command.run`.
-- Produces: `args::{split_words, usage, ArgCx, parse_args, Completion, complete}`; `commands::{builtin_commands, is_builtin, run_builtin, complete_builtin}`; `plugins::CommandArgs`; `PluginHost::run_command(&self, session_id, name, args: CommandArgs)`; handlers: `command.list` = built-ins then plugins' commands; `command.run` runs a built-in, or parses declared arguments then calls the host; `command.complete`; `commands` and `completion` advertised always.
+- Produces: `args::{split_words, usage, ArgCx, parse_args, Completion, complete}`; `commands::{builtin_commands, is_builtin, run_builtin, complete_builtin}`; `plugins::CommandArgs`; `PluginHost::run_command(&self, session_id, name, args: CommandArgs)`; `PluginHost::{keys, complete}` with default bodies (moved here from Task 8, which adds the rest); `handlers::session_error` made `pub(crate)`; `session::test_sessions` (test helpers shared by `session.rs` and `commands.rs` tests); handlers: `command.list` = built-ins then plugins' commands; `command.run` runs a built-in, or parses declared arguments then calls the host; `command.complete`; `commands` and `completion` advertised always.
 
 Built-in commands (spec §9.1 gave them to plugins; owner decision: core; there are exactly two):
 
@@ -2330,6 +2582,7 @@ mod tests {
 
     #[tokio::test]
     async fn model_and_mode() {
+        // `use crate::session::test_sessions::{create, manager, params}; use h7_protocol::test_support::TempHome;`
         let _home = TempHome::new();
         let sessions = manager();
         let id = create(&sessions, params(None)).await;
@@ -2346,14 +2599,14 @@ mod tests {
 
 ```
 
-(`last_notice` reads `sessions.history(id, 0, HISTORY_LIMIT)` and returns the text of the last `Notice`; `manager`, `create`, `params`, `events_until`, `is_turn_end` are copied from `session.rs`'s tests into a small `#[cfg(test)] pub(crate) mod test_sessions` in `session.rs` so both modules use them — move them there rather than duplicating.)
+(`last_notice` reads `sessions.history(id, 0, HISTORY_LIMIT)` and returns the text of the last `Notice`. Move `WAIT`, `manager_with`, `manager`, `create`, `params`, `events_until`, `follow` and `is_turn_end` out of `session.rs`'s `mod tests` into a new `#[cfg(test)] pub(crate) mod test_sessions` in `session.rs` (each `pub(crate)`; it imports `super::*`, `crate::backend::fake::FakeBackend` and `crate::bus::EventBus`), and have `mod tests` `use super::test_sessions::*;` — move them rather than duplicating.)
 
 `tests/server.rs`:
 
 ```rust
 #[tokio::test]
 async fn builtin_commands_work_without_plugins() {
-    // ServerConfig { enable_fake_backend: true, ..Default::default() }, a client with capabilities ["commands", "completion"].
+    // `start_fake()` (fake backend, no plugin host), `Conn::open()`, `hello(&["commands", "completion"])`, `create`.
     // hello lists "commands" and "completion" but not "plugins", "plugin_approvals", "config".
     // command.list -> the two built-ins, model and mode (plugin "h7"), keys empty.
     // command.run { name: "model", args: "fake-2" } -> {}; session.list shows model fake-2.
@@ -2363,7 +2616,7 @@ async fn builtin_commands_work_without_plugins() {
 }
 ```
 
-Write it in full with the `Conn` helper. In `tests/plugin_host.rs` (M4), update `hello_advertises_commands_and_plugins_only_with_a_host`: without a host the capabilities are exactly `["turns", "approvals", "unsubscribe", "commands", "completion"]` and `command.list` answers the built-ins (no longer `METHOD_NOT_FOUND`); `plugin.list` and `tool.list` still answer `METHOD_NOT_FOUND`. Add: with the `StubHost`, `command.list` lists the two built-ins first, then the stub's `hello`; a stub command named `model` (make the stub's `commands()` also return one) is not listed and `command.run model` runs the built-in.
+Write it in full with `tests/server.rs`'s `Conn` helper (`open`, `hello`, `request`, `create`, `shutdown`) and `start_fake()`. In `tests/plugin_host.rs` (M4), update `hello_advertises_commands_and_plugins_only_with_a_host` (it uses `start(None)`, `Conn::open`, `c.hello(&[])`, `err`, `shutdown(c, server)`): without a host the capabilities are exactly `["turns", "approvals", "unsubscribe", "commands", "completion"]` and `command.list` answers the built-ins (no longer `METHOD_NOT_FOUND`); `plugin.list` and `tool.list` still answer `METHOD_NOT_FOUND`. `command_run_reaches_the_host_and_its_notice_the_session` now gets three commands: `model`, `mode` (plugin `h7`), then the stub's `hello`. Add: with the `StubHost`, a stub command named `model` (make the stub's `commands()` also return one) is not listed twice and `command.run model` runs the built-in. The stub's `run_command` takes `args: CommandArgs` and formats `hello {text}` from `CommandArgs::Text(text)`.
 
 - [ ] **Step 3: Run them to see them fail**
 
@@ -2424,7 +2677,7 @@ pub fn usage(name: &str, args: &[ArgSpec]) -> String {
 ```rust
 //! The commands built into H7. They live in the server's command table next to
 //! the plugins' commands, come first in `command.list`, and no plugin can take
-//! their names (`RESERVED_COMMANDS`).
+//! their names (`BUILTIN_COMMANDS`).
 
 pub fn builtin_commands() -> Vec<CommandInfo> {
     let arg = |name: &str, kind, optional, description: &str| ArgSpec {
@@ -2487,12 +2740,12 @@ pub enum CommandArgs {
 }
 ```
 
-and `PluginHost::run_command(&self, session_id: &str, name: &str, args: CommandArgs)`; update M4's `StubHost`/`stub_host()` and `PluginManager` (`CommandArgs::Text(t)` is what M4's code received; the manager passes `Declared` through in Task 14, and until then treats it as an error `Failed("declared arguments arrive in a later task")` — it cannot occur yet because no plugin declares arguments before Task 14).
+and `PluginHost::run_command(&self, session_id: &str, name: &str, args: CommandArgs)`; update every implementer: `backend/mod.rs` tests' `StubHost` (`stub_host()`, `stub_host_with`), `status.rs` tests' `CountingHost`, `tests/plugin_host.rs`'s `StubHost`, `crates/h7/src/tui/tests.rs`'s `HelloHost`, and `h7-plugin`'s `PluginManager` (`CommandArgs::Text(t)` is what M4's code received as `&str`; the manager passes `Declared` through in Task 14, and until then answers `PluginError::Failed("declared arguments arrive in a later task")` — it cannot occur yet because no plugin declares arguments before Task 14). `PluginHost` also gains, with default bodies, `fn keys(&self) -> Vec<KeyBinding> { Vec::new() }` and `async fn complete(&self, _session_id: &str, _command: &str, _arg: &str, _prefix: &str) -> Vec<String> { Vec::new() }`, which the handlers below use (Task 14 implements them in the manager).
 
-`handlers.rs`:
+`handlers.rs` (`fn session_error` becomes `pub(crate)` for `commands.rs`):
 - `hello`: always append `capability::COMMANDS` and `capability::COMPLETION`; `PLUGINS` (and, from Tasks 9 and 13, `PLUGIN_APPROVALS`, `CONFIG`) only with a host.
-- `command.list`: `builtin_commands()` then, with a host, `host.commands()` filtered to drop any `is_builtin` name (a defence: Task 14's registration already refuses them); `keys` from `host.keys()`.
-- `command.run`: unknown session → `SESSION_NOT_FOUND`; `is_builtin(name)` → `run_builtin`; else with a host: find the `CommandInfo` in `host.commands()`; if its `args` is empty → `CommandArgs::Text(args)`; else `parse_args` (enum values from the spec; `ArgCx` from the session's cwd and the session list) → `CommandArgs::Declared` or `INVALID_PARAMS` with the usage; then `host.run_command`. Without a host and not built-in → `UNKNOWN_COMMAND`.
+- `command.list`: no longer goes through `plugins(state)?` (which answers `METHOD_NOT_FOUND` without a host): `builtin_commands()` then, with a host (`state.plugins()`), `host.commands()` filtered to drop any `is_builtin` name (a defence: `h7.command` already refuses `BUILTIN_COMMANDS`); `keys` from `host.keys()`.
+- `command.run`: unknown session → `SESSION_NOT_FOUND` (the existing `state.sessions().list()` check, moved before the host lookup); `is_builtin(name)` → `run_builtin`; else with a host: find the `CommandInfo` in `host.commands()`; if its `args` is empty → `CommandArgs::Text(args)`; else `parse_args` (enum values from the spec; `ArgCx` from the session's cwd and the session list) → `CommandArgs::Declared` or `INVALID_PARAMS` with the usage; then `host.run_command`. Without a host and not built-in → `UNKNOWN_COMMAND`.
 - `command.complete` (short; `dispatch`): unknown session → `SESSION_NOT_FOUND`; built-in → `complete_builtin`; plugin command → `args::complete` over its `args`; `Done(list)` → the list; `Ask { arg, prefix }` → `host.complete(session, name, &arg, &prefix).await` (Task 14 implements it in the manager; the default returns empty); an unknown command → empty list.
 
 - [ ] **Step 6: Run the tests**
@@ -2513,12 +2766,12 @@ git commit -m "Server: built-in /model and /mode; declared arguments and complet
 ### Task 8: Core actions for plugins, tool calls with their session, change notifications
 
 **Files:**
-- Modify: `crates/h7-server/src/{plugins.rs,state.rs,handlers.rs,status.rs,lib.rs,session.rs}`, `crates/h7-server/src/backend/fake.rs`, `crates/h7/src/cmd/mcp_bridge.rs`, `crates/h7-plugin/src/manager.rs` (signature only), `crates/h7-server/tests/plugin_host.rs`
-- Test: `tests/plugin_host.rs`; unit tests in `mcp_bridge.rs`, `fake.rs`, `status.rs`
+- Modify: `crates/h7-server/src/{plugins.rs,state.rs,handlers.rs,status.rs,lib.rs,session.rs}`, `crates/h7-server/src/backend/{mod.rs,fake.rs}`, `crates/h7/src/cmd/mcp_bridge.rs`, `crates/h7-plugin/src/manager.rs` (signature only), `crates/h7-server/tests/plugin_host.rs`
+- Test: `tests/plugin_host.rs`; unit tests in `mcp_bridge.rs`, `fake.rs`
 
 **Interfaces:**
 - Consumes: Tasks 2-7 (`SessionManager` methods, `MemoryStore`, `Topics`, `CommandArgs`); M4 `SessionActions`, `ServerActions`, `PluginHost`, `StatusCx`, `status::drive`, `relay`/`Tools` in the bridge.
-- Produces: `plugins::CoreError`; the `SessionActions` methods of Shared contracts (defaults + `ServerActions` implementation); `PluginHost::{call_tool(session_id, …), keys, settings, complete, approve, status_dirty}` (defaults); `PluginError::Stale`; `StatusCx.cwd`; `ServerState::notify(capability, method, params)`; the server pushes `command.changed` to `completion` clients when `PluginHost::changes()` moves; `status::drive` also recomputes when `status_dirty()` moves; `tool.call` and the fake's `call` script pass the session id; `h7 mcp-bridge` sends `H7_SESSION` as `ToolCallParams.session_id`.
+- Produces: `plugins::CoreError`; the `SessionActions` methods of Shared contracts (defaults + `ServerActions` implementation); `PluginHost::call_tool(session_id, …)`; `PluginHost::{settings, approve, status_dirty}` (defaults; `keys` and `complete` came in Task 7); `PluginError::Stale`; `StatusCx.cwd`; `async ServerState::notify(capability, method, params)`; the server pushes `command.changed` to `completion` clients when `PluginHost::changes()` moves; `status::drive` also recomputes when `status_dirty()` moves; `tool.call` and the fake's `call` script pass the session id; `h7 mcp-bridge` sends `H7_SESSION` as `ToolCallParams.session_id`.
 
 `CoreError`:
 
@@ -2534,13 +2787,23 @@ pub enum CoreError {
 
 - [ ] **Step 1: Failing integration tests in `tests/plugin_host.rs`**
 
-The `StubHost` (M4) keeps the `Arc<dyn SessionActions>` it gets in `start` in a `OnceLock`, exposed as `stub.actions()`; its `call_tool` records `(session_id, name)`.
+The M4 `StubHost` in this file (`record: Mutex<Vec<String>>`, `actions: Mutex<Option<Arc<dyn SessionActions>>>`, set by `start` after a 300 ms sleep, then `note("started")`) gains:
+- `async fn actions(&self) -> Arc<dyn SessionActions>`: polls (10 ms steps, at most `WAIT`) until `start` has stored them, and returns a clone;
+- `changes: watch::Sender<u64>` and `status_dirty: watch::Sender<u64>` fields (built in a hand-written `Default`, or `#[derive(Default)]` works since `watch::Sender<u64>: Default`), `bump_changes()` / `bump_status_dirty()` that `send_modify(|n| *n += 1)`, and `changes()` / `status_dirty()` that `subscribe()` to them (M4's `changes()` returned a dead receiver);
+- a status counter `calls: AtomicU32`: `status()` returns `"<state>"` as before for the first call and `"<state> #<n>"` from the second (so M4's status tests, which look at the first segment of a session, still hold);
+- `call_tool(session_id, name, input)` notes `call {session_id:?} {name}` before answering as before.
+
+Its imports gain `h7_server::session::{WaitFor, WaitOutcome, SessionError}`, `h7_server::memory::{Scope, MemoryChange}`, `h7_server::bus::ServerTopic`, `h7_server::plugins::CoreError`, `h7_protocol::methods::SessionCreateParams`, `h7_protocol::event::SessionState`, `tokio::sync::watch` (`project` and `memory` are `pub mod` in `lib.rs`).
 
 ```rust
 #[tokio::test]
 async fn core_actions_reach_the_sessions() {
-    let (server, stub, _home) = serve_with_stub().await;
-    let actions = stub.actions();
+    let _home = TempHome::new();
+    let stub = Arc::new(StubHost::default());
+    let server = start(Some(stub.clone()));
+    let mut c = Conn::open().await;
+    c.hello(&[]).await;
+    let actions = stub.actions().await;
     let cwd = std::env::temp_dir();
     let a = actions.create(SessionCreateParams { backend: "fake".into(), cwd: cwd.clone(), prompt: None, permission_mode: None }).await.unwrap();
     let b = actions.create(SessionCreateParams { backend: "fake".into(), cwd, prompt: None, permission_mode: None }).await.unwrap();
@@ -2564,36 +2827,37 @@ async fn core_actions_reach_the_sessions() {
     actions.close(&a).await.unwrap();
     assert!(matches!(actions.wait(&a, WaitFor::Exited, Duration::from_secs(1)).await, Ok(WaitOutcome { state: SessionState::Exited, .. })));
     assert_eq!(actions.setting("stub", "nothing"), None);
-    server.stop().await;
+    shutdown(c, server).await;
 }
 
 #[tokio::test]
 async fn tool_calls_carry_their_session() {
-    // tool.call { name: "echo", input: {"text":"hi"}, session_id: "s1" } -> the stub recorded (Some("s1"), "echo");
-    // without session_id -> (None, "echo").
+    // tool.call { name: "echo", input: {"text":"hi"}, session_id: "s1" } -> the stub recorded `call Some("s1") echo`;
+    // without session_id -> `call None echo`.
     // A fake session (the stub has tools) running "call echo {\"text\":\"x\"}" + a client approve ->
-    // the stub recorded (Some(<that session's id>), "echo").
+    // the stub recorded `call Some("<that session's id>") echo`.
 }
 
 #[tokio::test]
 async fn command_changed_reaches_completion_clients() {
     // Client A hello with ["completion"], client B with []; stub.bump_changes();
-    // A receives a `command.changed` notification within 1 s; B receives nothing within 300 ms.
+    // A receives a `command.changed` notification within 1 s (`c.notification()`); B receives nothing
+    // within 300 ms (`c.try_notification()`).
 }
 
 #[tokio::test]
 async fn status_dirty_recomputes_the_segments() {
-    // The stub's status returns [{ plugin: "stub", text: <a counter it increments per call> }].
-    // A client subscribed to an idle fake session with ["commands"] receives status.updated "1";
-    // stub.bump_status_dirty() -> a status.updated "2" follows within 1 s.
+    // A client with ["commands"] creates and subscribes to an idle fake session and receives
+    // status.updated "idle" (`c.methods_until_status`); stub.bump_status_dirty() -> a status.updated
+    // whose text starts with "idle #" follows within 1 s.
 }
 ```
 
-Write the three described tests in full with the `Conn` helper; `serve_with_stub` returns the running server, the stub and the `TempHome`.
+Write the three described tests in full with this file's helpers: `start(Some(stub.clone()))`, `Conn::open`, `hello(caps)`, `create`, `subscribe`, `request`, `notification`, `try_notification`, `methods_until_status`, `ok`, `err`, `shutdown(c, server)`; `TempHome` first in each test.
 
-`mcp_bridge.rs` test: with `H7_SESSION=s9` in the bridge's environment (pass it into `relay` as a parameter `session: Option<String>` rather than reading the env inside, so the test needs no env lock), a `tools/call` reaches the `Tools` stub as `call(Some("s9"), name, input)`.
+`mcp_bridge.rs` test: with `H7_SESSION=s9` in the bridge's environment (pass it into `relay` as a parameter `session: Option<String>` rather than reading the env inside, so the test needs no env lock), a `tools/call` reaches the `Tools` stub as `call(Some("s9"), name, input)`. The test module's `StubTools` records the session it was called with; `exchange(lines)` gains the session argument (existing callers pass `None`).
 
-`fake.rs` test: `call_asks_then_runs_the_tool` (M4) also asserts the stub host saw `Some("test")` (the `SessionConfig.session_id` of the test helper).
+`fake.rs` test: the `backend/mod.rs` test `StubHost` gains a tool `whoami` (in `stub_host()`'s list) whose `call_tool` answers the session id it was given (`session_id.unwrap_or("none")`); a new test `call_passes_the_session_id` runs `call whoami` through `spawn_with(tools())`, approves `CALL_ID`, and sees `ToolResult { output: json!("test"), .. }` (the `session_id: "test".into()` of the test helper's `SessionConfig`).
 
 - [ ] **Step 2: Run them to see them fail**
 
@@ -2602,12 +2866,10 @@ Expected: FAIL to compile.
 
 - [ ] **Step 3: Implement**
 
-`plugins.rs`: `CoreError`; the new `SessionActions` methods with defaults (`Err(CoreError::Unavailable)`, `Vec::new()`, `None`); `ServerActions` implements each by upgrading the `WeakState` (`ShuttingDown` when gone) and calling the `SessionManager` method of Tasks 2-5 (`create` returns `result.session_id`; `memory()` = `Some(Arc::clone(state.sessions().memory()))`; `topics()` = `Some(state.sessions().topics().subscribe())`; `setting` returns `None` until Task 13). `PluginHost` changes as in Shared contracts; defaults:
+`plugins.rs`: `CoreError`; the new `SessionActions` methods with defaults (`Err(CoreError::Unavailable)`, `Vec::new()`, `None`); `ServerActions` implements each by upgrading the `WeakState` (as its M4 `send`/`notice` do; `ShuttingDown` when gone) and calling the `SessionManager` method of Tasks 2-5 (`create` returns `result.session_id`; `memory()` = `Some(Arc::clone(state.sessions().memory()))`; `topics()` = `Some(state.sessions().topics().subscribe())`; `setting` returns `None` until Task 13). `PluginHost` changes as in Shared contracts; new defaults (beside Task 7's `keys` and `complete`):
 
 ```rust
-    fn keys(&self) -> Vec<KeyBinding> { Vec::new() }
     fn settings(&self) -> Vec<SettingInfo> { Vec::new() }
-    async fn complete(&self, _session_id: &str, _command: &str, _arg: &str, _prefix: &str) -> Vec<String> { Vec::new() }
     async fn approve(&self, name: &str, _permissions: &PermissionSet, _approved: bool) -> Result<PluginInfo, PluginError> {
         Err(PluginError::NotFound(name.to_string()))
     }
@@ -2620,26 +2882,37 @@ Expected: FAIL to compile.
 
 `PluginError::Stale(String)` (`#[error("{0}")]`) maps to `APPROVAL_STALE` in `plugin_error`. `StatusCx` gains `cwd: PathBuf` (filled by `Session::status_cx` from the session's cwd).
 
-`status.rs`: the `select!` gains a third branch on `plugins.status_dirty().changed()` that sets `dirty = true`; when that receiver's sender is gone (`Err`), the branch is disabled (keep a `bool` and guard the branch with `if dirty_alive`), instead of returning.
+`status.rs` `drive`: beside `let mut changes = plugins.changes();` and `changes_open`, add `let mut status_dirty = plugins.status_dirty();` and `let mut status_dirty_open = true;`, and a third `select!` branch in the same shape as the `changes` one:
+
+```rust
+            changed = status_dirty.changed(), if status_dirty_open => {
+                status_dirty_open = changed.is_ok();
+                dirty = status_dirty_open;
+            }
+```
 
 `state.rs`:
 
 ```rust
-    /// Pushes a notification to every client whose hello listed `capability`.
-    pub(crate) fn notify(&self, capability: &str, method: &str, params: Value) {
-        for client in self.clients() {
-            if client.has_capability(capability) {
-                client.push(Notification::new(method, params.clone()));
-            }
+    /// Sends a notification to every client whose hello listed `capability`. The
+    /// handles are cloned under the clients lock and sent to after it is released;
+    /// `ClientHandle::send` evicts a client that stays full (as for session events).
+    pub(crate) async fn notify(&self, capability: &str, method: &str, params: Value) {
+        let clients: Vec<ClientHandle> = self
+            .clients()
+            .values()
+            .filter(|(client, _)| client.has_capability(capability))
+            .map(|(client, _)| client.clone())
+            .collect();
+        for client in clients {
+            client.send(Message::Notification(Notification::new(method, params.clone()))).await;
         }
     }
 ```
 
-(`clients()` snapshots the registered `ClientHandle`s under the clients lock and releases it; `push` is the non-blocking send M2 uses for `session.event`; a full or closed outbound queue drops the notification, as for events.)
+`lib.rs` `serve`: with a host, spawn a watcher over `host.changes()` (with `.with_current_subscriber()`, as the `start` task): on each change, `state.notify(capability::COMPLETION, method::COMMAND_CHANGED, json!({})).await`. It ends when the host's sender is dropped or the server shuts down (`select!` with `state.wait_shutdown()`).
 
-`lib.rs` `serve`: with a host, spawn a watcher over `host.changes()`: on each change, `state.notify(capability::COMPLETION, method::COMMAND_CHANGED, json!({}))`. It ends when the host's sender is dropped or the server shuts down (`select!` with `state.wait_shutdown()`).
-
-`handlers.rs` `tool.call`: `host.call_tool(params.session_id.as_deref(), &params.name, params.input)`. `fake.rs` `call_tool`: `tools.host.call_tool(Some(&session_id), name, input)` with the id from `SessionConfig` (thread it into `script`). `mcp_bridge.rs`: `run` reads `std::env::var("H7_SESSION").ok()` and passes it to `relay`, which puts it in every `ToolCallParams`; `Tools::call` gains the `session: Option<&str>` parameter. `PluginManager::call_tool` takes the new argument and ignores it until Task 10.
+`handlers.rs` `tool.call`: `host.call_tool(params.session_id.as_deref(), &params.name, params.input)`. `fake.rs`: `spawn` passes `config.session_id` into `script(command_rx, event_tx, config.tools, config.session_id)`, which hands it to its `call_tool(spec, tools, events, commands, session_id)` helper; that helper calls `tools.host.call_tool(Some(session_id), name, input)`. `mcp_bridge.rs`: `run` reads `std::env::var("H7_SESSION").ok()` and passes it to `relay(tools, session, input, output)`, which passes it to every `Tools::call`; `Tools::call` gains the `session: Option<&str>` parameter, and `ServerTools::call` puts it in `ToolCallParams.session_id`. Every `PluginHost` implementer changes `call_tool` (and, in Task 7, `run_command`): `backend/mod.rs` tests' `StubHost`, `status.rs` tests' `CountingHost`, `tests/plugin_host.rs`'s `StubHost`, `crates/h7/src/tui/tests.rs`'s `HelloHost`, and `PluginManager::call_tool`, which takes the new argument and ignores it until Task 10.
 
 - [ ] **Step 4: Run the tests**
 
@@ -2846,7 +3119,7 @@ mod tests {
 // a_broken_manifest_fails_the_plugin: network = true -> failed, detail contains "network access is reserved".
 ```
 
-Write them in full with M4's helpers (`place`, `serve`, `turn`); `place_with_manifest(home, name, manifest, source)` writes `plugin.toml` too.
+Write them in full with M4's helpers in `tests/manager.rs` (`place(home, name, source)`, `serve() -> Harness`, `Harness::{until, settle, turn, list, info, reload, named, finish}`, `rpc_code`). New helpers there: `place_with_manifest(home, name, manifest, source)` writes `plugin.toml` too; `serve_with(capabilities: &[&str]) -> Harness` is `serve()` with the client's capabilities as given (`serve()` becomes `serve_with(&[capability::COMMANDS])`); `Harness` gains `others: Vec<Notification>`, where `take` keeps every notification that is neither `session.event` nor `status.updated`, and `approve_plugin(name, permissions, approved) -> Result<PluginInfo, ClientError>` sends `plugin.approve` (the existing `Harness::approve(id, approved)` answers tool approvals and keeps its name). The approval tests use `serve_with(&[capability::COMMANDS, capability::PLUGIN_APPROVALS])` and wait with `h.until("approval needed", |h| h.others.iter().any(|n| n.method == method::PLUGIN_APPROVAL_NEEDED))`.
 
 e2e (`crates/h7/tests/e2e.rs`): with plugin `g` placed (manifest `exec = ["git"]`), `h7 plugin list` shows `g  needs_approval` and a line `  asks to: run git`; `h7 plugin approve g --yes` prints `approved g (loaded)`; `h7 plugin approve g` without `--yes` and with stdin `n\n` prints the grant lines and `not approved`, exit 1 (run it before the `--yes` one); `h7 plugin deny g` prints `denied g (disabled)`; `h7 plugin approve nope --yes` exits 1 with `no plugin named nope`.
 
@@ -2920,33 +3193,34 @@ fn is_root_pattern(path: &str) -> bool {
 }
 ```
 
-`Grants::fs`: expand the path (`~` → `std::env::home_dir()`; must then be absolute, else `invalid_argument`); reject a final component that is not `Component::Normal`; canonicalize the path if it exists, else canonicalize its parent and join the file name (a missing parent: `not_found`); expand each granted root (`~`, `{plugin}` → `self.dir`, `{data}` → `paths::plugin_data_dir(plugin)` created with `create_dir_all` on first use, `{project}` → every entry of `projects`), canonicalize those that exist, and accept if the path `starts_with` one of them (`Write` looks only at `fs_write`; `Read` at both lists). The error message: `plugin <p> may not <read|write> <path> (plugin.toml grants: fs.read = [...], fs.write = [...])`. `Grants::exec`: the program must equal a listed entry; then `exec::resolve_program` (`not_found`: `program <x> not found on PATH`). Messages for sessions and memory as in the tests.
+`Grants::fs`: expand the path (`~` → `std::env::home_dir()`, as `h7_protocol::paths::home_dir` does; must then be absolute, else `invalid_argument`); reject a final component that is not `Component::Normal`; canonicalize the path if it exists, else canonicalize its parent and join the file name (a missing parent: `not_found`); expand each granted root (`~`, `{plugin}` → `self.dir`, `{data}` → `paths::plugin_data_dir(plugin)` created with `create_dir_all` on first use, `{project}` → every entry of `projects`), canonicalize those that exist, and accept if the path `starts_with` one of them (`Write` looks only at `fs_write`; `Read` at both lists). The error message: `plugin <p> may not <read|write> <path> (plugin.toml grants: fs.read = [...], fs.write = [...])`. `Grants::exec`: the program must equal a listed entry; then `exec::resolve_program` (`not_found`: `program <x> not found on PATH`). Messages for sessions and memory as in the tests.
 
 `config.rs`: `PluginsFile.approved` (`#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]`).
 
-`instance.rs`: `InstanceConfig.grants: Grants` (tests: `Grants::none`); `ApiContext.grants: Rc<Grants>` set from it.
+`instance.rs`: `InstanceConfig.grants: Grants` (`InstanceConfig::new(name, dir, link)` sets `Grants::none(name, dir)`; the manager overwrites it); `ApiContext.grants: Rc<Grants>` set from it. `test_util::TestState::with` builds its `ApiContext` with `grants: Rc::new(Grants::none("test-plugin", dir.path()))`.
 
 `manager.rs`: a helper used by `start`, `reload` and `set_enabled(true)`:
 
 ```rust
-enum Gate { Load(Grants), Ask(PermissionSet), Fail(String) }
+/// Whether a plugin may load. (Not `Gate`: `crate::gate::Gate` is the sandbox's call gate.)
+enum Admit { Load(Grants), Ask(PermissionSet), Fail(String) }
 
-fn gate(&self, name: &str, dir: &Path, file: &PluginsFile) -> Gate {
+fn admit(&self, name: &str, dir: &Path, file: &PluginsFile) -> Admit {
     match read_manifest(dir) {
-        Err(error) => Gate::Fail(error),
-        Ok(None) => Gate::Load(Grants::none(name, dir)),
-        Ok(Some(m)) if m.permissions.is_empty() => Gate::Load(Grants::none(name, dir)),
-        Ok(Some(m)) if file.approved.get(name) == Some(&m.permissions) => Gate::Load(Grants::new(name, dir, m.permissions)),
-        Ok(Some(m)) => Gate::Ask(m.permissions),
+        Err(error) => Admit::Fail(error),
+        Ok(None) => Admit::Load(Grants::none(name, dir)),
+        Ok(Some(m)) if m.permissions.is_empty() => Admit::Load(Grants::none(name, dir)),
+        Ok(Some(m)) if file.approved.get(name) == Some(&m.permissions) => Admit::Load(Grants::new(name, dir, m.permissions)),
+        Ok(Some(m)) => Admit::Ask(m.permissions),
     }
 }
 ```
 
-`Ask` sets the info to `PluginInfo { state: NeedsApproval, permissions: Some(set), .. }` and starts nothing. `approve` implements the rules above under `control`, bumps `changes`. `list()` fills `permissions` for every plugin with a manifest (so `h7 plugin list` can show what a loaded plugin holds).
+`Ask` sets the info to `PluginInfo { state: NeedsApproval, permissions: Some(set), .. }` (as M4's `failed()` / `disabled()` helpers build theirs; those and every other `PluginInfo` literal gain `permissions`) and starts nothing. `approve` implements the rules above under `control`, bumps `changes`. `list()` fills `permissions` for every plugin with a manifest (so `h7 plugin list` can show what a loaded plugin holds).
 
 `handlers.rs`: `plugin.approve` (long-running): `PluginApproveParams` → `host.approve(&name, &permissions.normalized(), approved)` → `PluginInfo`; `hello` adds `PLUGIN_APPROVALS` with a host. `lib.rs`: the `changes()` watcher of Task 8 also lists the host's plugins and pushes `plugin.approval_needed` (`capability::PLUGIN_APPROVALS`) for each `NeedsApproval` plugin whose `(name, permissions)` it has not announced yet; it forgets a name once that plugin leaves `needs_approval`.
 
-`cmd/plugin.rs`: `PluginCommand::Approve { name: String, #[arg(long)] yes: bool }` ("Approve the permissions a plugin asks for") and `Deny { name: String }` ("Refuse a plugin's permissions; it stays disabled"). `approve`: fetch `plugin.list`; unknown → `h7: no plugin named <name> in <dir>`, exit 1; not `needs_approval` → `h7: <name> is <state>; nothing to approve`, exit 1; print `plugin <name> asks to:` and one `  - <line>` per `describe()` line; unless `--yes`, ask `approve? [y/N] ` on stderr and read one line from stdin (`y` or `yes`, any case, approves; anything else prints `not approved`, exit 1); send `plugin.approve` with the listed set; print `approved <name> (<state>)`. `deny` sends `approved: false` with the listed set (or an empty one) and prints `denied <name> (disabled)`. `list_text` gains, under a `needs_approval` row, `  asks to: <lines joined with "; ">`.
+`cmd/plugin.rs`: the M4 enum `PluginCommand { List { json }, Reload { name }, Enable { name }, Disable { name } }` gains `Approve { name: String, #[arg(long)] yes: bool }` ("Approve the permissions a plugin asks for") and `Deny { name: String }` ("Refuse a plugin's permissions; it stays disabled"), handled in its `run`. `approve`: fetch `plugin.list`; unknown → `h7: no plugin named <name> in <dir>` (M4's message for enable/disable), exit 1; not `needs_approval` → `h7: <name> is <state>; nothing to approve`, exit 1; print `plugin <name> asks to:` and one `  - <line>` per `describe()` line; unless `--yes`, ask `approve? [y/N] ` on stderr and read one line from stdin (`y` or `yes`, any case, approves; anything else prints `not approved`, exit 1); send `plugin.approve` with the listed set; print `approved <name> (<state>)`. `deny` sends `approved: false` with the listed set (or an empty one) and prints `denied <name> (disabled)`. `list_text(infos, dir)` gains a `PluginState::NeedsApproval => "needs_approval"` arm (Task 1 added a placeholder) and, under a `needs_approval` row, `  asks to: <lines joined with "; ">`.
 
 - [ ] **Step 6: Run the tests**
 
@@ -3082,7 +3356,7 @@ end)
 
 - [ ] **Step 1: Failing unit tests**
 
-`api/sessions.rs` (a `TestState` whose link holds a `RecordingActions` implementing the new methods over in-memory data):
+`api/sessions.rs` (a `TestState` whose link holds a `RecordingActions` implementing the new methods over in-memory data). Two test-support changes make that possible: M4's `RecordingActions { calls, thread, hung }` moves from `api/ctx.rs`'s `mod tests` into `test_util.rs` (`pub`, its fields `pub`; `api/ctx.rs` tests import it), and grows the new `SessionActions` methods, each recording a line (`"relay a b x"`, `"attach s1 test-plugin x"`, …) and answering from small in-memory data (two sessions `a` and `b` on backend `fake`, models `fake-1, fake-2`); and `TestState` (which builds its `ApiContext` with `link: None`) gains `TestState::with_parts(grants: Grants, link: Option<SessionLink>) -> TestState` (64 MiB, no extra globals), `TestState::new()` being `with_parts(Grants::none("test-plugin", dir), None)` as Task 9 left it:
 
 ```rust
 // sessions_need_their_grant: with Grants::none, every h7.sessions.* raises permission_denied;
@@ -3106,11 +3380,11 @@ end)
 // tool_ctx_without_a_session: session nil; attach/send raise invalid_argument "no session for this call".
 ```
 
-Write each in full in the style of M4 Task 9's `command_ctx_sends_and_notices_through_the_link`.
+Write each in full in the style of M4's `command_ctx_sends_and_notices_through_the_link` in `api/ctx.rs` (`runtime()`, a `SessionLink { runtime: handle, actions }`, `on_plugin_thread`, `TestState`, `command_ctx(&st.lua, &st.wrap, …)`, `st.function`, `st.call(&f, ctx, SECOND)`).
 
 - [ ] **Step 2: Failing end-to-end tests in `tests/primitives.rs`**
 
-The harness: copies the named directories from `concat!(env!("CARGO_MANIFEST_DIR"), "/tests/plugins/")` into `<home>/plugins/`, writes `plugins.json` approving each one's `plugin.toml` (read with `permissions::read_manifest`), starts the in-process server with the fake backend and `PluginManager` (as M4's `tests/manager.rs`), connects a client with `["commands", "completion", "plugin_approvals"]`.
+The harness: copies the named directories from `concat!(env!("CARGO_MANIFEST_DIR"), "/tests/plugins/")` into `<home>/plugins/` (as `tests/examples.rs`'s `install(home, names)` does for M4's fixtures), writes `plugins.json` approving each one's `plugin.toml` (read with `permissions::read_manifest`; `PluginsFile { approved, .. }.save`), starts the in-process server with the fake backend and `PluginManager` exactly as `tests/manager.rs`'s `serve()` does (`run(ServerConfig { enable_fake_backend: true, take_start_lock: true, plugins: Some(manager), .. })`, then waits for the manager's first change), and connects an `h7_client::Client` with `["commands", "completion", "plugin_approvals"]`, keeping its notifications (`take_notifications`) in a background task that stores them per session.
 
 ```rust
 #[tokio::test]
@@ -3175,6 +3449,8 @@ Run: `cargo test -p h7-plugin sessions ctx && cargo test -p h7-plugin --test pri
 Expected: FAIL.
 
 - [ ] **Step 4: Implement**
+
+`api/ctx.rs`: `command_ctx(lua, wrap, session, link)` gains the plugin name (`plugin: &str`, the `from` of `ctx.attach`) and, with a link, the fields above (the facts read once through `actions.list()` and `actions.backend_info(session)`); `hook_ctx(lua, wrap, session, approvals)` gains `plugin: &str` and `link: Option<SessionLink>` for its `attach`; the tool ctx is `command_ctx` for the call's session, or a table with `session = nil` whose `attach`/`send`/`notice` raise `invalid_argument` "no session for this call". Their call sites in `instance.rs` pass `shared.name` and `shared.link`.
 
 `api/sessions.rs`: `install(lua, raw, cx)` adds `raw.sessions_list`, `sessions_get`, `sessions_history`, `sessions_wait`, `sessions_create`, `sessions_send`, `sessions_interrupt`, `sessions_close`, each made with `host_async_reply` (sync ones with `host_fn` + `reply`) and doing, in order: the grant check (`cx.grants.sessions(SessionAccess::Read | Drive)`), argument checks (`invalid_argument`), for create/send the rate limiter (a `RefCell<VecDeque<Instant>>` in `ApiContext`, entries older than 60 s dropped), then the core call on the server runtime through `AbortOnDrop(link.runtime.spawn(…))` exactly as M4's `ctx.send`. `history`'s `limit` defaults to and is capped at `HISTORY_LIMIT`. The prelude adds:
 
@@ -3268,11 +3544,13 @@ h7.tool({
 end)
 
 -- Test-only: what §9.1 described as /remember and /recall. Not built into H7.
-h7.command("remember", { description = "Save a note for this project", args = {
-    { name = "text", type = "rest" },
-} }, function(args, ctx)
+-- (M4's command form: `args` is the text after the name. Declared arguments come in Task 14.)
+h7.command({ name = "remember", description = "Save a note for this project" }, function(args, ctx)
+    if args == "" then
+        error({ code = "invalid_argument", message = "usage: /remember <text>" })
+    end
     local n = ctx.memory.update("project", "notes-memory/count", function(old) return (old or 0) + 1 end)
-    ctx.memory.set("project", string.format("notes-memory/note/%06d", n), args.text)
+    ctx.memory.set("project", string.format("notes-memory/note/%06d", n), args)
     ctx.notice("remembered")
 end)
 
@@ -3318,7 +3596,7 @@ end)
 
 - [ ] **Step 1: Failing unit tests**
 
-`api/memory.rs` (a `TestState` whose `RecordingActions::memory()` returns a real `MemoryStore` in a temp dir and whose `project_root` maps every session to `/proj`):
+`api/memory.rs` (a `TestState::with_parts(grants, Some(link))` whose `RecordingActions::memory()` (in `test_util.rs` since Task 10) returns a real `MemoryStore` in a temp dir and whose `project_root` maps every session to `/proj`):
 
 ```rust
 // get_set_delete_list_in_each_scope: with memory = [global, project, session] and ctx session "s1":
@@ -3335,7 +3613,7 @@ end)
 // writes_are_signed: a set from plugin "p" publishes MemoryChange { by: Some("p"), .. }.
 ```
 
-`api/register.rs`: `h7.on("memory_changed", f)` is accepted only with some memory grant (else `permission_denied`: topics carry keys of every scope); `h7.on("memory_changed", 42)` is `invalid_argument`; `h7.on("context", f)` and `h7.on("relay", f)` are `invalid_argument` (not hookable).
+`api/register.rs`: `h7.on("memory_changed", f)` is accepted only with some memory grant (else `permission_denied`: topics carry keys of every scope); `h7.on("memory_changed", 42)` is `invalid_argument`. (`h7.on("context", f)` and `h7.on("relay", f)` are refused since Task 1.)
 
 - [ ] **Step 2: Failing tests in `tests/primitives.rs`**
 
@@ -3403,7 +3681,7 @@ Expected: FAIL.
 
 `api/memory.rs`: `raw.memory_get`, `memory_get_versioned`, `memory_set`, `memory_delete`, `memory_list`, `memory_cas` (all `host_fn` + `reply`: `MemoryStore` takes only std locks and short file writes, so calling it on the plugin thread is acceptable; the file write is at most `PROJECT_BYTES`), `raw.memory_update_retries = UPDATE_RETRIES`; values convert with `convert::{to_lua, from_lua}` (M4's JSON budget applies). The prelude's `h7.memory = { get, set, delete, list, update }`.
 
-`register.rs` `on`: a name in `TOPIC_NAMES` registers a `TopicHook` (grant check: `cx.grants.any_memory()`); a name in `NOT_HOOKABLE` is refused with "h7.on: <name> events do not pass through plugins".
+`register.rs` `on`: a name in `TOPIC_NAMES` registers a `TopicHook` (grant check: `cx.grants.any_memory()`), checked before `mask_of` (which knows only event types); the `NOT_HOOKABLE` refusal from Task 1 stays.
 
 `instance.rs`: `Job::Topic { value: serde_json::Value, deadline: Instant }` runs every topic handler for `value["type"]` with `(value_as_table)` under `budgets.hook`; a raise or overrun is a fault (it is called by the server on its own, like a hook); nothing is returned. `PluginHandle::topic(&ServerTopic)` serialises the topic, `try_send`s the job (a full queue is a fault) and does not wait for it. `wants_topic(name)` reads `Loaded.topics`.
 
@@ -3428,7 +3706,7 @@ git commit -m "Plugin API: h7.memory with atomic update; memory_changed topic"
 
 **Files:**
 - Create: `crates/h7-plugin/src/api/system.rs`, `crates/h7-plugin/tests/plugins/{git-status,files}/{init.luau,plugin.toml}`
-- Modify: `crates/h7-plugin/src/{api/mod.rs,instance.rs,manager.rs,limits.rs,prelude.luau}`, `crates/h7-plugin/tests/primitives.rs`
+- Modify: `crates/h7-plugin/Cargo.toml` (target-specific dev-dependencies `libc` / `windows-sys`), `crates/h7-plugin/src/{api/mod.rs,api/ctx.rs,instance.rs,manager.rs,limits.rs,prelude.luau,test_util.rs}`, `crates/h7-plugin/tests/primitives.rs`
 - Test: unit tests in `api/system.rs`, `instance.rs`; `tests/primitives.rs`
 
 **Interfaces:**
@@ -3534,8 +3812,11 @@ h7.command("stop-ticks", function(_, ctx) timer:cancel() timer:cancel() ctx.noti
 // exec_is_killed_with_the_budget: a command handler with a 300 ms budget runs exec of the `echo_lines`
 //   example (its path given through test_globals, granted by absolute path) with stdin "spawn-child\n" and a
 //   10 s timeout; the handler is cut at the budget; the child pid (the example prints it first) is gone within 3 s.
-//   (The `echo_lines` binary is built with `cargo build -p h7-server --example echo_lines` by a once-cell
-//   helper copied from h7-server's test_procs; `Grandchild` likewise.)
+//   (`h7-server`'s test helpers are `#[cfg(test)]` and invisible to `h7-plugin`: `test_util.rs` gains its own
+//   `echo_lines()` (builds `cargo build -p h7-server --example echo_lines --message-format=json` once, as
+//   `h7_server::backend::testing::example` does) and a small `pid_alive(pid) -> bool` (Unix: `libc::kill(pid, 0)`;
+//   Windows: `OpenProcess` + `GetExitCodeProcess`), which needs `libc` / `windows-sys` as target-specific
+//   dev-dependencies of `h7-plugin`, both already in the workspace.)
 // exec_children_are_limited: 9 concurrent execs of a 1 s sleep (`echo_lines --sleep 1`) -> the 9th raises limit.
 ```
 
@@ -3613,24 +3894,33 @@ Expected: FAIL.
 /// plugin thread (timers). Reaching FAULT_LIMIT stops the plugin.
 pub(crate) struct FaultCounter {
     count: AtomicU32,
-    health: watch::Sender<Health>,
+    health: Arc<HealthTx>,
 }
 
 impl FaultCounter {
+    /// M4's `PluginHandle::note_fault`, moved here unchanged.
     pub(crate) fn fault(&self, plugin: &str, fault: &Fault) {
-        let n = self.count.fetch_add(1, Ordering::SeqCst) + 1;
-        tracing::warn!(plugin, %fault, faults = n, "plugin fault");
-        if n == FAULT_LIMIT {
-            self.health.send_replace(Health::Stopped(format!("disabled after {FAULT_LIMIT} faults: {fault}")));
+        if matches!(fault, Fault::Stopped) {
+            return;
+        }
+        let traceback = match fault {
+            Fault::Raised { traceback, .. } => traceback.as_str(),
+            _ => "",
+        };
+        tracing::warn!(plugin, fault = %fault, traceback, "plugin fault");
+        let count = self.count.fetch_add(1, Ordering::Relaxed) + 1;
+        if count >= FAULT_LIMIT {
+            self.health.stop(format!("disabled after {FAULT_LIMIT} faults: {fault}"));
         }
     }
+
     pub(crate) fn count(&self) -> u32 {
-        self.count.load(Ordering::SeqCst)
+        self.count.load(Ordering::Relaxed)
     }
 }
 ```
 
-(`PluginHandle::faults()` reads it; M4's call sites call `fault`.) `ApiContext` gains `timers: RefCell<Timers>` (`next_id: u64`, `live: HashMap<u64, tokio::task::AbortHandle>`, `pending: Vec<…>` for timers created during load, started when the registry closes), `faults: Arc<FaultCounter>`, `status_dirty: Option<Arc<dyn Fn() + Send + Sync>>`, `exec_running: Cell<usize>`. The timer task holds the handler `Function` and a weak `Lua` (never a strong one), upgrading it for each call. `api/system.rs` installs `raw.fs_read`, `fs_write`, `fs_list`, `fs_exists`, `exec`, `timer_after`, `timer_every`, `timer_cancel`, `status_changed`; the prelude adds `fs = { … }`, `exec = wrap(raw.exec)`, `after`/`every` returning `handle("cancel", raw.timer_cancel, id)`, `status_changed = wrap(raw.status_changed)`. `status_ctx` gains `cwd`. `manager.rs` gives each instance `status_dirty: Some(Arc::new(move || { status_tx.send_modify(|n| *n += 1); }))` and implements `PluginHost::status_dirty` over that watch.
+(`PluginHandle` replaces its `faults: AtomicU32` with `faults: Arc<FaultCounter>` built in `start` over the same `Arc<HealthTx>` and handed to the thread in `ThreadArgs`; `PluginHandle::faults()` returns `self.faults.count()`; M4's `note_fault` call sites call `self.faults.fault(&self.name, &fault)`.) `ApiContext` gains `timers: RefCell<Timers>` (`next_id: u64`, `live: HashMap<u64, tokio::task::AbortHandle>`, `pending: Vec<…>` for timers created during load, started when the registry closes), `faults: Arc<FaultCounter>`, `status_dirty: Option<Arc<dyn Fn() + Send + Sync>>`, `exec_running: Cell<usize>`. The timer task holds the handler `Function` and a weak `Lua` (never a strong one), upgrading it for each call. `api/system.rs` installs `raw.fs_read`, `fs_write`, `fs_list`, `fs_exists`, `exec`, `timer_after`, `timer_every`, `timer_cancel`, `status_changed`; the prelude adds `fs = { … }`, `exec = wrap(raw.exec)`, `after`/`every` returning `handle("cancel", raw.timer_cancel, id)`, `status_changed = wrap(raw.status_changed)`. `status_ctx` gains `cwd`. `manager.rs` gives each instance `status_dirty: Some(Arc::new(move || { status_tx.send_modify(|n| *n += 1); }))` and implements `PluginHost::status_dirty` over that watch.
 
 - [ ] **Step 5: Run the tests**
 
@@ -3779,14 +4069,14 @@ git commit -m "Settings: config.toml, h7.setting and h7.settings.get, h7 config 
 
 **Files:**
 - Create: `crates/h7-plugin/tests/plugins/review/init.luau`
-- Modify: `crates/h7-plugin/src/{api/register.rs,registry.rs,instance.rs,manager.rs,limits.rs,api/ctx.rs}`, `crates/h7-plugin/tests/primitives.rs`
+- Modify: `crates/h7-plugin/src/{api/register.rs,registry.rs,instance.rs,manager.rs,limits.rs,api/ctx.rs}`, `crates/h7-server/src/handlers.rs` (trim `Text` arguments), `crates/h7-plugin/tests/primitives.rs`
 - Test: unit tests in `api/register.rs`; `tests/primitives.rs`
 
 **Interfaces:**
-- Consumes: Task 1 (`ArgSpec`, `ArgKind`, `KeyBinding`, `normalize_key`, `RESERVED_COMMANDS`), Task 7 (`CommandArgs`, `args::complete`, handler `command.complete` calling `PluginHost::complete`).
-- Produces: `h7.command(name, { description, args }, fn)` and `h7.command({ name, description, args }, fn)`; per-argument `complete = fn(prefix, ctx)`; `fn(args_table, ctx)` for declared commands; `h7.key(key, command, args?)`; `CommandEntry.args`, `CommandEntry.completers: Vec<(String, Function)>`; `Registry.keys`; `Loaded.commands: Vec<CommandInfo>` (with `args`), `Loaded.keys: Vec<KeyBinding>`; `PluginHandle::complete(&self, session_id, command, arg, prefix) -> Vec<String>`; `PluginManager::{keys, complete}`; `limits::{MAX_ARGS = 8, MAX_KEYS = 16, MAX_COMPLETIONS = 100, COMPLETION_BUDGET = 100 ms}`.
+- Consumes: Task 1 (`ArgSpec`, `ArgKind`, `KeyBinding`, `normalize_key`, `BUILTIN_COMMANDS`), Task 7 (`CommandArgs`, `args::complete`, handler `command.complete` calling `PluginHost::complete`, `PluginHost::keys`).
+- Produces: `h7.command(name, { description, args }, fn)` (new) and `h7.command({ name, description, args }, fn)` (M4's table form gains `args`); per-argument `complete = fn(prefix, ctx)`; `fn(args_table, ctx)` for declared commands; `h7.key(key, command, args?)`; `CommandEntry.args`, `CommandEntry.completers: Vec<(String, Function)>`; `Registry.keys`; `Loaded.commands: Vec<CommandInfo>` (with `args`), `Loaded.keys: Vec<KeyBinding>`; `PluginHandle::complete(&self, session_id, command, arg, prefix) -> Vec<String>`; `PluginManager::{keys, complete}`; `limits::{MAX_ARGS = 8, MAX_KEYS = 16, MAX_COMPLETIONS = 100, COMPLETION_BUDGET = 100 ms}`.
 
-Rules: an argument spec is `{ name, type = "string"|"enum"|"session"|"path"|"rest", description?, values?, optional?, complete? }`; `name` matches `is_setting_key`; `enum` needs `values` (non-empty strings); `rest` only last; after an optional argument every one is optional; at most `MAX_ARGS`; `complete` only on `string`/`rest` (others are completed by the core). A plugin command whose name is in `RESERVED_COMMANDS` is refused (`invalid_argument`, "h7.command: /model is built into H7") — that is what keeps plugins from shadowing built-ins. `h7.key`: `normalize_key` must accept it (`invalid_argument`); the command name must pass `is_command_name`; registration only at load; at most `MAX_KEYS`; a key already bound by an earlier plugin (name order) is skipped and noted in the later one's `detail` (`key ctrl+r is held by <first>`), as M4 does for command names. Bindings to built-in commands are allowed (`h7.key("ctrl+m", "model")`). `complete` runs the arg's `complete(prefix, ctx)` (ctx as a command's) under `COMPLETION_BUDGET`; it returns an array of strings, filtered by the core to those starting with `prefix`, at most `MAX_COMPLETIONS`; a raise, an overrun or a bad return gives an empty list, is logged, and counts no fault (the user asked for it, as for commands).
+Rules: an argument spec is `{ name, type = "string"|"enum"|"session"|"path"|"rest", description?, values?, optional?, complete? }`; `name` matches `is_setting_key`; `enum` needs `values` (non-empty strings); `rest` only last; after an optional argument every one is optional; at most `MAX_ARGS`; `complete` only on `string`/`rest` (others are completed by the core). A plugin command whose name is in `BUILTIN_COMMANDS` is refused (`invalid_argument`, M4's message "h7.command: /model is a built-in command and cannot be replaced", in force since Task 1 extended the list; the new call form goes through the same check) — that is what keeps plugins from shadowing built-ins. The text of a plain (`CommandArgs::Text`) command reaches the plugin trimmed: `command.run` trims it, as the TUI's `parse_command` already does. `h7.key`: `normalize_key` must accept it (`invalid_argument`); the command name must pass `is_command_name`; registration only at load; at most `MAX_KEYS`; a key already bound by an earlier plugin (name order) is skipped and noted in the later one's `detail` (`key ctrl+r is held by <first>`), as M4 does for command names. Bindings to built-in commands are allowed (`h7.key("ctrl+m", "model")`). `complete` runs the arg's `complete(prefix, ctx)` (ctx as a command's) under `COMPLETION_BUDGET`; it returns an array of strings, filtered by the core to those starting with `prefix`, at most `MAX_COMPLETIONS`; a raise, an overrun or a bad return gives an empty list, is logged, and counts no fault (the user asked for it, as for commands).
 
 Test-only plugin `review/init.luau`:
 
@@ -3818,8 +4108,9 @@ h7.key("alt+m", "model")
 //   the ArgSpecs (kinds, values, optional) and one completer for "note".
 // bad_arg_specs: enum without values; rest not last; required after optional; complete on an enum; 9 args;
 //   unknown type "color"; arg name "Bad" -> invalid_argument (limit for 9).
-// builtin_names_are_refused: h7.command("model", f), h7.command("mode", f) -> invalid_argument "is built into H7";
-//   h7.command("remember", f) and h7.command("recall", f) are accepted (not built in).
+// builtin_names_are_refused: h7.command("model", { description = "x" }, f) and h7.command({ name = "mode", args = {} }, f)
+//   -> invalid_argument "is a built-in command and cannot be replaced"; h7.command("remember", f) and
+//   h7.command("recall", f) are accepted (not built in).
 // keys: h7.key("Ctrl+R", "review", "a b") -> KeyBinding { key: "ctrl+r", command: "review", args: "a b", plugin };
 //   h7.key("r", "x") and h7.key("ctrl+r", "Bad Name") -> invalid_argument; the 17th -> limit; after load -> invalid_argument.
 ```
@@ -3882,7 +4173,7 @@ Expected: FAIL.
 
 - [ ] **Step 4: Implement**
 
-`register.rs` `command`: the three call forms (`(name, fn)`, `(spec_table, fn)`, `(name, opts_table, fn)`) are normalised to `(name, description, args, completers, handler)`; arg tables are read with `raw_get`; completers are kept as `Function`s. `key`: as the rules. `instance.rs`: `Job::Command` carries `CommandArgs`: `Text(s)` calls `fn(s, ctx)` as in M4; `Declared(map)` converts the map with `to_lua` and calls `fn(table, ctx)`. `Job::Complete { session_id, command, arg, prefix, deadline, reply }` finds the completer, calls it with `(prefix, command_ctx(..))`, converts an array of strings, filters by prefix, caps at `MAX_COMPLETIONS`, sorts. `manager.rs`: `Chain` gains `keys: Vec<KeyBinding>` built like commands (first holder wins); `PluginHost::keys` returns them; `complete` finds the command's holder and calls `handle.complete`; `commands()` returns `CommandInfo`s with `args`. The handler side (Task 7) already parses declared arguments and asks the host for `Ask` completions.
+`register.rs` `command` (M4 accepts `(name, fn)` and `({ name, description }, fn)`): the three call forms (`(name, fn)`, `(spec_table, fn)`, `(name, opts_table, fn)`) are normalised to `(name, description, args, completers, handler)`; arg tables are read with `raw_get`; completers are kept as `Function`s. `key`: as the rules. `instance.rs`: `Job::Command` carries `CommandArgs`: `Text(s)` calls `fn(s, ctx)` as in M4; `Declared(map)` converts the map with `to_lua` and calls `fn(table, ctx)`. `Job::Complete { session_id, command, arg, prefix, deadline, reply }` finds the completer, calls it with `(prefix, command_ctx(..))`, converts an array of strings, filters by prefix, caps at `MAX_COMPLETIONS`, sorts. `manager.rs`: `Chain` (`Chain::build`) gains `keys: Vec<KeyBinding>` built like commands (first holder wins); `PluginHost::keys` returns them; `complete` finds the command's holder and calls `handle.complete`; `commands()` returns `CommandInfo`s with `args`; `run_command` passes `CommandArgs::Declared` to the holder (Task 7 answered `Failed` for it). The handler side (Task 7) already parses declared arguments and asks the host for `Ask` completions; it now also trims `Text` arguments.
 
 - [ ] **Step 5: Run the tests**
 
@@ -3906,7 +4197,7 @@ git commit -m "Plugin API: declared command arguments with completion, key bindi
 - Test: unit tests in `app.rs`, `keys.rs`, `view.rs`, `transcript.rs`, `render.rs`; `tui/tests.rs` (real in-process server with a stub plugin host)
 
 **Interfaces:**
-- Consumes: Task 1 (`KeyBinding`, `CommandInfo.args`, `CommandComplete*`, `PluginApprovalNeededParams`, `PluginApproveParams`, `PermissionSet::describe`, `normalize_key`, `AgentEvent::{Context, Relay}`, capabilities), Task 7 (`command.complete`, built-ins listed), Task 9 (`plugin.approve`), Task 8 (`command.changed`); M4's TUI (`Action::Commands`, `Effect::{ListCommands, RunCommand}`, Tab completion of names, help "Commands").
+- Consumes: Task 1 (`KeyBinding`, `CommandInfo.args`, `CommandComplete*`, `PluginApprovalNeededParams`, `PluginApproveParams`, `PermissionSet::describe`, `normalize_key`, `AgentEvent::{Context, Relay}`, capabilities, `CLIENT_COMMANDS` already used by the TUI), Task 7 (`command.complete`, built-ins listed), Task 9 (`plugin.approve`), Task 8 (`command.changed`); M4's TUI as merged: `app.rs` `Action::Commands(Vec<CommandInfo>)`, `Effect::{ListCommands, RunCommand { session_id, name, args }}`, `App::complete` (Tab on `/prefix`), `App::command_input`, `App::has_capability`, `parse_command`; `keys.rs` `pub fn map(key, mode)`, the private `fn normal(key)` (Ctrl+J/C/D/N/S/W and F1 are taken), `Command::Complete`; `view.rs` `fn help_lines(width, height, commands)` with its "Commands" section; `mod.rs` `Requests::send(&self, effect) -> Answer`, `fn failure(effect, error)`, `fn notified(notification) -> Option<Action>`, and the client made with `cmd::connect_with(true, vec![capability::COMMANDS.into()])`; `tui/tests.rs` `Server::start_with(Some(host))`, the `HelloHost` stub, `Ui::open`, `press`, `ctrl`, `key`.
 - Produces:
 
 ```rust
@@ -3928,7 +4219,7 @@ pub fn key_name(key: &KeyEvent) -> Option<String>;
 ```
 
 Rules:
-- The TUI connects with capabilities `["commands", "completion", "plugin_approvals"]`.
+- The TUI connects with capabilities `["commands", "completion", "plugin_approvals"]` (`connect_with` in `tui/mod.rs`).
 - Tab with input `/name ` + text (a space after a known command): `Effect::Complete { session_id: active, name, args: <text after the first space> }`; the result `Action::Completions` applies only if the input is unchanged: one candidate replaces the last word of the input (plus a trailing space unless it ends with `/`); several replace it with their common prefix and the status line lists them (at most 8, then `…`); none does nothing. M4's Tab on a bare `/prefix` (command names) is unchanged.
 - Key bindings: `keys::normal` maps keys that have no built-in meaning (`ctrl+<letter|digit>` other than the built-ins c, d, j, n, s, w; any `alt+…`; `f2`–`f12`) to `Command::Bound(name)`; if `App`'s key list has that key, `Effect::RunCommand { session_id: active, name: command, args }`; a binding to a built-in key never fires (built-ins win) and is shown in help as `(shadowed)`. The help overlay gains a section "Plugin keys": `<key>  /<command> <args>  (<plugin>)`.
 - Plugin approvals: on startup (when the server lists `plugin_approvals`) `Effect::ListPlugins`; every `needs_approval` plugin in the answer, and every `plugin.approval_needed` notification, queues an approval prompt. The prompt uses M2's approval bar area: `plugin <name> asks to: <describe lines joined with "; ">   a approve · d deny · Esc later`. `a` → `Effect::ApprovePlugin { approved: true, permissions: <as asked> }`, `d` → `approved: false`; Esc hides it until the next notification for that plugin. The bar never steals keys from a pending tool approval: tool approvals are shown first. A failed approval (`APPROVAL_STALE`) shows its message for 5 s and drops the prompt (the server re-announces the new set).
@@ -3958,7 +4249,7 @@ Rules:
 
 - [ ] **Step 2: Failing integration test in `tui/tests.rs`**
 
-Against an in-process server with a stub host whose `commands()` has `review` with three args, whose `complete` returns `["quickly"]`, whose `keys()` has `ctrl+r`, and whose `list()` has one `needs_approval` plugin `g` (exec git) and `approve` records its call: typing `/review src/ tests q` + Tab shows `/review src/ tests quickly ` in the input; Ctrl+R makes the stub record `run_command review "README.md bugs"`; the approval bar shows `plugin g asks to: run git`, `a` makes the stub record `approve g true`.
+Against an in-process server (`Server::start_with(Some(host))`) with a stub host (extend `HelloHost` or add a second one beside it) whose `commands()` has `review` with three args, whose `complete` returns `["quickly"]`, whose `keys()` has `ctrl+r`, and whose `list()` has one `needs_approval` plugin `g` (exec git) and `approve` records its call: typing `/review src/ tests q` + Tab shows `/review src/ tests quickly ` in the input; Ctrl+R makes the stub record `run_command review "README.md bugs"`; the approval bar shows `plugin g asks to: run git`, `a` makes the stub record `approve g true`.
 
 - [ ] **Step 3: Run them to see them fail**
 
@@ -4020,15 +4311,16 @@ fn no_plugin_source_is_embedded_or_installed() {
     for crate_dir in ["crates/h7/src", "crates/h7-server/src", "crates/h7-plugin/src", "crates/h7-protocol/src", "crates/h7-client/src"] {
         for file in rust_files(&std::path::Path::new(root).join(crate_dir)) {
             let text = std::fs::read_to_string(&file).unwrap();
-            for needle in ["include_str!(\"", "tests/plugins", "examples/plugins", "init.luau\")"] {
-                if needle == "include_str!(\"" {
-                    // The sandbox's prelude is the one embedded Luau file.
-                    let allowed = file.ends_with("prelude.rs") && text.contains("include_str!(\"prelude.luau\")");
-                    let count = text.matches(needle).count();
-                    assert!(count == 0 || (allowed && count == 1), "{}: embeds a file", file.display());
-                } else {
-                    assert!(!text.contains(needle), "{}: names {needle}", file.display());
-                }
+            // Backends embed their recorded JSON fixtures in tests (`include_str!("../../tests/fixtures/…")`);
+            // only Luau sources matter here. The sandbox's prelude is the one embedded Luau file.
+            let luau = text
+                .match_indices("include_str!(")
+                .filter(|(at, _)| text[*at..].lines().next().is_some_and(|line| line.contains(".luau\")")))
+                .count();
+            let allowed = file.ends_with("prelude.rs") && text.contains("include_str!(\"prelude.luau\")");
+            assert!(luau == 0 || (allowed && luau == 1), "{}: embeds Luau source", file.display());
+            for needle in ["tests/plugins", "examples/plugins"] {
+                assert!(!text.contains(needle), "{}: names {needle}", file.display());
             }
         }
     }
@@ -4045,7 +4337,7 @@ fn rust_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 }
 ```
 
-M4 Task 14 created `examples/plugins/{redact,notes,auto-read}` and `crates/h7-plugin/tests/examples.rs`, and its e2e and README use them. Under the owner's decision they are not shipped either: `git mv examples/plugins/<each> crates/h7-plugin/tests/plugins/<each>` (keeping their tests: point `tests/examples.rs` at the new path and fold it into `tests/primitives.rs` as `m4_examples_*` tests, unchanged otherwise); the e2e tests that copied them copy from the new path; delete `examples/plugins/`. (If `prelude.rs` embeds the prelude differently, adapt the allowance to the one file that does.)
+M4's example plugins `redact`, `notes` and `auto-read` were merged as test fixtures already: they live in `crates/h7-plugin/tests/plugins/`, `tests/examples.rs` installs them from there (`FIXTURES`), and `crates/h7/tests/e2e.rs` copies them by hand from the same place; `examples/plugins/` does not exist. Nothing moves: the guard pins that state. The prelude is embedded exactly once, by `crates/h7-plugin/src/prelude.rs` (`include_str!("prelude.luau")`), which is the allowance above.
 
 `tests/primitives.rs`, one test that loads every test-only plugin at once and checks they coexist:
 
@@ -4083,15 +4375,15 @@ Write the second in full.
 - [ ] **Step 3: Run them to see them fail, then pass**
 
 Run: `cargo test -p h7-plugin --test not_shipped --test primitives`
-Expected: FAIL before the move of M4's examples; PASS after.
+Expected: `not_shipped` passes at once (it guards what is already true); `every_test_plugin_loads_together` and `an_unapproved_plugin_runs_nothing` fail until written in full, then pass.
 
 - [ ] **Step 4: e2e with the real binary**
 
-`crates/h7/tests/e2e.rs` covers the CLI surface (slash commands are the TUI's; the built-ins are covered through the protocol in Task 7's `tests/server.rs` test): copy `observer` and `configurable` from `crates/h7-plugin/tests/plugins/` into the test home; `h7 plugin list` shows `observer  needs_approval` with `asks to: read sessions and their history` and `configurable  loaded`; `h7 plugin approve observer --yes` prints `approved observer (loaded)`; `h7 config get` lists the three `plugins.configurable.*` keys; `h7 run --backend fake "hello"` still prints `echo: hello`; with `H7_DISABLE_PLUGINS=1` on every command, `h7 config get` exits 1 with `the server runs without plugins`.
+`crates/h7/tests/e2e.rs` covers the CLI surface (slash commands are the TUI's; the built-ins are covered through the protocol in Task 7's `tests/server.rs` test): copy `observer` and `configurable` from `crates/h7-plugin/tests/plugins/` into the test home (the file's `FIXTURES` constant and its copy helper, as `the_three_example_plugins_end_to_end` does; every command through the `h7(home)` helper); `h7 plugin list` shows `observer  needs_approval` with `asks to: read sessions and their history` and `configurable  loaded`; `h7 plugin approve observer --yes` prints `approved observer (loaded)`; `h7 config get` lists the three `plugins.configurable.*` keys; `h7 run --backend fake "hello"` still prints `echo: hello`; with `H7_DISABLE_PLUGINS=1` on every command, `h7 config get` exits 1 with `the server runs without plugins`.
 
 - [ ] **Step 5: README**
 
-Add "What changed in milestone 5" after milestone 4's section:
+Update the "Plugins" section where it says what a plugin cannot do ("In this version a plugin has no file, process or network access": now file and process access exist under `plugin.toml` grants; network still does not), and add "What changed in milestone 5" after the "What changed in milestone 3" section (the README has no milestone 4 section; its plugin changes are described in "Plugins"):
 - H7 ships no plugins; the plugin API is complete enough to write them (link to `crates/h7-plugin/tests/plugins/` as examples, saying they are test fixtures, not installed).
 - Built-in commands `/model` and `/mode`, with what they do; plugins cannot take these names. H7 has no memory, ask or status plugins of its own; the test fixtures show how to write them.
 - Permissions: `plugin.toml` (the file format block from Shared contracts), the approval prompt in the TUI and `h7 plugin approve <name>` / `deny`; a changed list asks again; calls outside the grant raise `permission_denied`.
@@ -4104,20 +4396,20 @@ Add "What changed in milestone 5" after milestone 4's section:
 
 - [ ] **Step 6 (manual, the real Claude CLI, at most five runs)**
 
-Debug build, scratch `H7_HOME`, the `ask` and `observer` test plugins copied in and approved:
+Debug build (`target/debug/h7`, never a release binary), run from a scratch directory under the worktree's `.superpowers/sdd/scratch/`, with an isolated `H7_HOME` inside it, the `ask` and `observer` test plugins copied in and approved. Never pass `bypassPermissions` or any skip-permissions flag. Stop the server afterwards with `h7 server stop` (same binary, same `H7_HOME`). If the real CLI is unavailable or refuses, mark this step BLOCKED in the report and go on; a check that cannot finish within the five runs is recorded as not run, not as a failure:
 1. In the TUI, `/model haiku` then a one-line prompt: the reply comes; `h7 ls` shows model `haiku`. Record what the CLI answered to `set_model` (the `control_response` in the log).
 2. `/mode plan` then "create a file x.txt": the agent plans instead of writing. Record the `control_response` to `set_permission_mode`.
-3. Start with `--permission-mode bypassPermissions`, then `/mode default`, then "create a file y.txt": an approval is asked (the stdio prompt tool is always passed).
+3. Start with `--permission-mode dontAsk` (a mode that never prompts, without bypassing anything: what no rule allows is denied), then `/mode default`, then "create a file y.txt": an approval is asked (the stdio prompt tool is always passed).
 4. With the `notes-memory` test plugin copied in and approved: `/remember we use tabs`, then `/recall`, then "what do we use for indentation?": the answer uses the note (a `context` line from `notes-memory` is shown before the message).
 5. "Use the ask_agent tool to ask another agent what 2+2 is, then tell me its answer": an approval for `mcp__h7__ask_agent`; after approving, the helper session appears in `h7 ls`, answers, is closed; `relay` lines show in both transcripts.
 
-Write what was observed (protocol answers, any difference from the assumed request shapes) into the "Model and mode" section of `claude.rs`'s module docs. If the CLI rejects `set_model` or `set_permission_mode`, or prompts do not arrive in `bypassPermissions` → `default`, stop and report BLOCKED with the evidence rather than working around it.
+Write what was observed (protocol answers, any difference from the assumed request shapes) into the "Model and mode" section of `claude.rs`'s module docs. If the CLI rejects `set_model` or `set_permission_mode`, or prompts do not arrive after `dontAsk` → `default`, stop and report BLOCKED with the evidence rather than working around it.
 
 - [ ] **Step 7: Commit**
 
 ```bash
 cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
-git add -A crates examples README.md
+git add -A crates README.md
 git commit -m "M5: test-only plugins prove every primitive; no plugin is shipped; README"
 ```
 
@@ -4130,30 +4422,31 @@ Confirm the CI run is green on ubuntu, windows and macos.
 | Wave | Tasks | Why they do not collide |
 |---|---|---|
 | 1 | 1 | protocol types every later task uses |
-| 2 | 2 ‖ 5 ‖ 6 | `backend/*` + `session.rs` switch code ‖ `memory.rs`, `bus.rs` (+ one line in `session.rs`) ‖ `tree.rs`, `exec.rs`, `test_procs.rs` |
-| 3 | 3 | `session.rs` queue and dispatch, alone |
+| 2 | 2 | `backend/*` (`process.rs` codec, claude, codex, fake) + `session.rs` switch code and the `follow` helper |
+| 3 | 3 ‖ 6 | `session.rs` queue and dispatch ‖ `tree.rs`, `exec.rs`, `backend/testing.rs`, `process.rs` tests (6 after 2: both touch `process.rs`) |
 | 4 | 4 | `session.rs` create/wait/history, `project.rs`, alone |
-| 5 | 7 | `args.rs`, `commands.rs`, handlers |
-| 6 | 8 | `plugins.rs`, `state.rs`, handlers, bridge |
-| 7 | 9 | `h7-plugin` manager, permissions, CLI |
-| 8 | 10 → 11 → 12 → 13 → 14 | all extend the same `h7-plugin` files (`api/mod.rs`, `instance.rs`, prelude): run one after another |
-| 9 | 15 | `crates/h7/src/tui/*` (can start after 9 if 13/14's protocol is stubbed; simplest after 14) |
-| 10 | 16 | everything |
+| 5 | 5 | `memory.rs`, `bus.rs`, `session.rs` manager fields |
+| 6 | 7 | `args.rs`, `commands.rs`, handlers, every `PluginHost::run_command` |
+| 7 | 8 | `plugins.rs`, `state.rs`, handlers, bridge, every `PluginHost::call_tool` |
+| 8 | 9 | `h7-plugin` manager, permissions, CLI |
+| 9 | 10 → 11 → 12 → 13 → 14 | all extend the same `h7-plugin` files (`api/mod.rs`, `instance.rs`, prelude): run one after another |
+| 10 | 15 | `crates/h7/src/tui/*` (can start after 9 if 13/14's protocol is stubbed; simplest after 14) |
+| 11 | 16 | everything |
 
-Dependencies: 1 —; 2 ← 1; 3 ← 2; 4 ← 3; 5 ← 1, 4 (`project_root` in its session test); 6 —; 7 ← 2, 3, 4, 5; 8 ← 2-7; 9 ← 8; 10 ← 9; 11 ← 10, 5; 12 ← 10, 6; 13 ← 10; 14 ← 7, 10; 15 ← 7, 8, 9, 14; 16 ← all. (Task 5's `the_session_scope_ends_with_the_session` uses only `create` and `close`; if Task 5 runs before Task 4, move that test's helper usage accordingly.)
+Dependencies: 1 —; 2 ← 1; 3 ← 2; 4 ← 3; 5 ← 1, 4 (`project_root` in its session test; both edit `session.rs`); 6 ← 2 (both edit `process.rs`); 7 ← 2, 3, 4, 5; 8 ← 2-7; 9 ← 8; 10 ← 9; 11 ← 10, 5; 12 ← 10, 6; 13 ← 10; 14 ← 7, 10; 15 ← 7, 8, 9, 14; 16 ← all. Tasks 3 and 6 may run in parallel: they share no file.
 
 ## Done when
 
 - Every §9.1 primitive works against the fake backend through a test-only plugin in `crates/h7-plugin/tests/plugins/`: permissions and approval (`files`, unapproved), memory and `memory_changed` (`notes-memory`, `memory-watch`), `ctx.attach` (`observer`, `notes-memory`'s `/recall`), the sessions API and `wait` (`ask`, `observer`), relays and the hop limit (`looper`), `fs`/`exec`/timers (`files`, `git-status`), settings (`configurable`), model and mode (`/model`, `/mode`, `observer`), declared arguments, completion and keys (`review`).
 - `/model` and `/mode` are the only built-in commands; they are listed first, work without any plugin host, and no plugin can take their names. `/remember` and `/recall` exist only in the test-only `notes-memory` plugin.
-- H7 ships no plugin (`tests/not_shipped.rs`); `examples/plugins/` no longer exists.
+- H7 ships no plugin (`tests/not_shipped.rs`); `examples/plugins/` does not exist.
 - A plugin with permissions runs nothing until approved; a changed `plugin.toml` asks again; a call outside the grant raises `permission_denied`.
 - An M4 client and an M4 plugin (no `plugin.toml`) behave as before; `PROTOCOL_VERSION` is 1.
 - All tests pass; CI is green on ubuntu, windows and macos; the manual check (Task 16 Step 6) is recorded.
 
 ## Decisions made while planning
 
-1. **No shipped plugins; only `/model` and `/mode` built in** (owner, 2026-12-12). §9.1's `memory`, `ask` and `git-status` are rejected as shipped functionality and exist only as test fixtures, including the `memory` plugin's `/remember` and `/recall` (in `notes-memory`) and its `memory_read` / `memory_write` tools. `/model` and `/mode` (§9.1: "ship as plugin commands") are built into the server's command table. `RESERVED_COMMANDS` is `help`, `model`, `mode`. M4's three example plugins are moved under the test fixtures for the same reason.
+1. **No shipped plugins; only `/model` and `/mode` built in** (owner, 2026-12-12). §9.1's `memory`, `ask` and `git-status` are rejected as shipped functionality and exist only as test fixtures, including the `memory` plugin's `/remember` and `/recall` (in `notes-memory`) and its `memory_read` / `memory_write` tools. `/model` and `/mode` (§9.1: "ship as plugin commands") are built into the server's command table. `BUILTIN_COMMANDS` (M4's constant) becomes `help`, `model`, `mode`; `CLIENT_COMMANDS` (`help`) is what a client handles itself. M4's three example plugins were already merged as test fixtures.
 2. **`commands` and `completion` are advertised without a plugin host**, because the built-ins exist without one; this changes M4's `hello_advertises_commands_and_plugins_only_with_a_host` expectation (Task 7). Additive for clients.
 3. **Approval is asked through the protocol, not by the server itself**: a `plugin.approval_needed` notification (capability `plugin_approvals`) and the `plugin.approve` method, used by the TUI's prompt bar and by `h7 plugin approve <name>` (interactive y/N or `--yes`) / `h7 plugin deny <name>`. `plugin.approve` carries the permission set the user saw; a different current `plugin.toml` is `APPROVAL_STALE`, so the user never approves something they were not shown. There is no install command (M4 has none), so "at install" is "at first load".
 4. **Any change of the permission list asks again**, even a narrower one; until approved the plugin does not run at all (no partial grants).
@@ -4165,7 +4458,7 @@ Dependencies: 1 —; 2 ← 1; 3 ← 2; 4 ← 3; 5 ← 1, 4 (`project_root` in it
 10. **The session id is chosen before the backend is spawned** (reserved in the session list) so the MCP bridge of that session can tell the server which session a tool call comes from (`H7_SESSION`, `ToolCallParams.session_id`). Tools get a `ctx` like commands; M4's one-argument tools are unaffected.
 11. **Context is recorded at delivery**, right before the `UserMessage` it joins, as `Context` events that bypass the bus; the recorded `UserMessage` keeps the user's own text; the agent gets the contexts and the message joined by blank lines.
 12. **Model and mode lists are static data in `BackendInfo`** (`&'static [&'static str]`, so `BackendInfo` stays `Copy`); Claude: `sonnet`, `opus`, `haiku`; `default`, `acceptEdits`, `plan`, `bypassPermissions`. A switch is recorded as a `Notice` and updates `SessionInfo.model` / `.mode`.
-13. **Claude always gets `--permission-prompt-tool stdio`**, in every mode, so a session switched out of `bypassPermissions` still routes prompts to H7 (assumption checked by hand in Task 16 Step 6).
+13. **Claude always gets `--permission-prompt-tool stdio`**, in every mode, so a session switched out of a never-prompting mode (`bypassPermissions`, `dontAsk`) still routes prompts to H7 (checked by hand in Task 16 Step 6 with `dontAsk`; the manual check never uses `bypassPermissions`).
 14. **Settings are plugin-declared only** in M5 (`plugins.<name>.<key>`); `config.*` methods and `h7 config` validate against the declarations, so a typo is an error, not a silent new key. `toml` is the one new dependency; `set` rewrites the file without comments.
 15. **Timers and topic hooks count faults; completion callbacks do not** (they answer a user's keypress, like commands).
 16. **`h7.exec` runs on the server runtime under `AbortOnDrop`**, so the job's budget, a plugin stop and a poisoned state all kill the process tree through the same drop path; output is capped per stream and the rest drained.
