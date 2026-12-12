@@ -573,6 +573,7 @@ impl Requests {
                 // What the input was when asked: the answer applies only if
                 // it still is.
                 let input = format!("/{name} {args}");
+                let reply_session = session_id.clone();
                 let params = CommandCompleteParams {
                     session_id: session_id.clone(),
                     name: name.clone(),
@@ -582,6 +583,7 @@ impl Requests {
                     client.start_request(method::COMMAND_COMPLETE, params),
                     move |done: CommandCompleteResult| {
                         Some(Outcome::Action(Action::Completions {
+                            session_id: reply_session,
                             input,
                             candidates: done.candidates,
                         }))

@@ -6,6 +6,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::widgets::{Clear, Widget as _};
 
+use super::glyphs::Glyphs;
 use super::theme::Theme;
 use super::transcript::{display_width, truncate};
 use super::ui::ShownToast;
@@ -26,6 +27,8 @@ pub struct PanelView<'a> {
     pub focused: bool,
     /// A picker's query (empty for panels).
     pub query: &'a str,
+    /// The glyphs of the terminal: the selection marker.
+    pub g: &'static Glyphs,
 }
 
 /// Writes spans from (x, y), each in its token's style, cut at `max` cells;
@@ -113,7 +116,7 @@ pub fn draw_overlay(
         inner,
         inner.x,
         inner.y,
-        "› ",
+        &format!("{} ", view.g.prompt),
         theme.token(StyleToken::Accent),
     );
     if query.is_empty() {
@@ -135,7 +138,15 @@ pub fn draw_overlay(
         inner.height.saturating_sub(1),
     );
     let shown = filter(items, view.query);
-    draw_rows(buf, list, items, &shown, view.selected, true, theme);
+    draw_rows(
+        buf,
+        list,
+        items,
+        &shown,
+        view.selected,
+        Some(view.g.prompt),
+        theme,
+    );
     let x = inner
         .x
         .saturating_add(2)
@@ -193,7 +204,15 @@ fn draw_widget(buf: &mut Buffer, inner: Rect, view: &PanelView, theme: &Theme) {
                 put(buf, inner, inner.x, inner.y, &one_line(empty), theme.dim);
             } else {
                 let all: Vec<usize> = (0..items.len()).collect();
-                draw_rows(buf, inner, items, &all, view.selected, view.focused, theme);
+                draw_rows(
+                    buf,
+                    inner,
+                    items,
+                    &all,
+                    view.selected,
+                    view.focused.then_some(view.g.prompt),
+                    theme,
+                );
             }
         }
         // Drawn by `draw_overlay` only.
@@ -249,7 +268,7 @@ fn draw_rows(
     items: &[ListItem],
     shown: &[usize],
     selected: usize,
-    focused: bool,
+    marker: Option<&str>,
     theme: &Theme,
 ) {
     let height = usize::from(inner.height);
@@ -258,10 +277,17 @@ fn draw_rows(
     let width = usize::from(inner.width);
     for (y, (row, &index)) in (inner.y..inner.bottom()).zip(shown.iter().enumerate().skip(top)) {
         let item = &items[index];
-        if focused && row == selected {
+        if let Some(marker) = marker.filter(|_| row == selected) {
             buf.set_style(Rect::new(inner.x, y, inner.width, 1), theme.selection);
             // The marker says it without colour too (NO_COLOR).
-            put(buf, inner, inner.x, y, "› ", theme.selection);
+            put(
+                buf,
+                inner,
+                inner.x,
+                y,
+                &format!("{marker} "),
+                theme.selection,
+            );
         }
         let hint_width = spans_width(&item.hint).min(width / 2);
         let text_room = width.saturating_sub(2 + hint_width + usize::from(hint_width > 0));
@@ -335,7 +361,14 @@ fn draw_table(
     for (y, (index, row)) in (body.y..body.bottom()).zip(rows.iter().enumerate().skip(top)) {
         if view.focused && index == selected {
             buf.set_style(Rect::new(body.x, y, body.width, 1), theme.selection);
-            put(buf, body, body.x, y, "› ", theme.selection);
+            put(
+                buf,
+                body,
+                body.x,
+                y,
+                &format!("{} ", view.g.prompt),
+                theme.selection,
+            );
         }
         let mut x = body.x + 2;
         for (cell, width) in row.cells.iter().zip(&widths) {
@@ -431,6 +464,7 @@ mod tests {
                 selected,
                 focused,
                 query: "",
+                g: &crate::tui::glyphs::UNICODE,
             },
             &Theme::for_hour(12.0, true),
         );
@@ -584,6 +618,7 @@ mod tests {
                 selected: 0,
                 focused: true,
                 query: "3",
+                g: &crate::tui::glyphs::UNICODE,
             },
             &Theme::for_hour(12.0, true),
         );

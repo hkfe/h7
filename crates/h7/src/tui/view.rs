@@ -77,6 +77,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
                 selected: ui.selected(id),
                 focused: ui.focus() == Some(id.as_str()),
                 query: "",
+                g: app.glyphs(),
             };
             widgets::draw_panel(buf, *rect, &view, theme);
         }
@@ -125,6 +126,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
             selected: ui.selected(&spec.id),
             focused: true,
             query: ui.query(),
+            g: app.glyphs(),
         };
         widgets::draw_overlay(buf, area, &view, theme);
     }
@@ -215,6 +217,7 @@ fn cursor_position(app: &App, area: Rect) -> Option<Position> {
             selected: ui.selected(&spec.id),
             focused: true,
             query: ui.query(),
+            g: app.glyphs(),
         };
         let mut scratch = Buffer::empty(area);
         return widgets::draw_overlay(&mut scratch, area, &view, &Theme::for_hour(12.0, true));

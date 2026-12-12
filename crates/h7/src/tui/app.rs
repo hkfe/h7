@@ -137,6 +137,7 @@ pub enum Action {
     },
     /// The server's `command.complete` answer for the input as it was asked.
     Completions {
+        session_id: String,
         input: String,
         candidates: Vec<String>,
     },
@@ -420,9 +421,11 @@ pub struct App {
     popup_dismissed: Option<String>,
     /// Values an enum argument is missing from `command.list`, fetched from
     /// the server: (the input asked at, the candidates).
-    arg_values: Option<(String, Vec<String>)>,
-    /// What is being fetched for `arg_values`.
-    arg_asked: Option<String>,
+    /// (session id, the input asked at, the candidates): per session, as
+    /// each agent has its own models and modes.
+    arg_values: Option<(String, String, Vec<String>)>,
+    /// (session id, input) being fetched for `arg_values`.
+    arg_asked: Option<(String, String)>,
     capabilities: Vec<String>,
     /// The commands for completion and help, from the last `command.list`.
     commands: Vec<CommandInfo>,
@@ -605,6 +608,8 @@ impl App {
                 effects
             }
             Action::Commands { commands, keys } => {
+                self.arg_values = None;
+                self.arg_asked = None;
                 self.commands = commands
                     .into_iter()
                     .filter(|c| !CLIENT_COMMANDS.contains(&c.name.as_str()))
@@ -613,11 +618,19 @@ impl App {
                 Vec::new()
             }
             Action::CommandsChanged => vec![Effect::ListCommands],
-            Action::Completions { input, candidates } => {
+            Action::Completions {
+                session_id,
+                input,
+                candidates,
+            } => {
                 // Asked for the popup: its values, not an edit of the input.
-                if self.arg_asked.as_ref() == Some(&input) {
+                if self
+                    .arg_asked
+                    .as_ref()
+                    .is_some_and(|(s, i)| *s == session_id && *i == input)
+                {
                     self.arg_asked = None;
-                    self.arg_values = Some((input, candidates));
+                    self.arg_values = Some((session_id, input, candidates));
                 } else {
                     self.completions(&input, &candidates);
                 }
@@ -650,6 +663,19 @@ impl App {
             }
             Action::State { session_id, state } => self.state(&session_id, state),
             Action::RequestFailed { effect, message } => {
+                // A failed fetch for the popup can be asked again.
+                if let Effect::Complete {
+                    session_id,
+                    name,
+                    args,
+                } = &effect
+                    && self
+                        .arg_asked
+                        .as_ref()
+                        .is_some_and(|(s, i)| s == session_id && *i == format!("/{name} {args}"))
+                {
+                    self.arg_asked = None;
+                }
                 // Only the failed request is undone.
                 let message = match &effect {
                     Effect::RunCommand { name, .. } => format!("/{name}: {message}"),
@@ -1396,11 +1422,22 @@ impl App {
 
     /// Replaces the token being completed with `label` and a space.
     fn popup_pick(&mut self, popup: &PopupModel, label: &str) {
-        let end = self.input.cursor;
-        let start = popup.start.min(end);
-        let inserted = format!("{label} ");
+        // The whole token, also the part after the cursor.
+        let cursor = self.input.cursor;
+        let start = popup.start.min(cursor);
+        let end = cursor
+            + self.input.text[cursor..]
+                .find(char::is_whitespace)
+                .unwrap_or(self.input.text.len() - cursor);
+        // A space already follows: step over it rather than add another.
+        let spaced = self.input.text[end..].starts_with(' ');
+        let inserted = if spaced {
+            label.to_owned()
+        } else {
+            format!("{label} ")
+        };
         self.input.text.replace_range(start..end, &inserted);
-        self.input.cursor = start + inserted.len();
+        self.input.cursor = start + inserted.len() + usize::from(spaced);
         self.input.browsing = None;
         self.popup_selected = (String::new(), 0);
     }
@@ -1472,8 +1509,10 @@ impl App {
                             let asked = self.popup_asked(command, *index);
                             self.arg_values
                                 .as_ref()
-                                .filter(|(at, _)| *at == asked)
-                                .map(|(_, v)| v.clone())
+                                .filter(|(s, at, _)| {
+                                    Some(s.as_str()) == self.active.as_deref() && *at == asked
+                                })
+                                .map(|(_, _, v)| v.clone())
                                 .unwrap_or_default()
                         } else {
                             spec.values.clone()
@@ -1504,7 +1543,9 @@ impl App {
                         .map(|s| Entry {
                             label: s.info.id.clone(),
                             detail: match s.info.model.as_deref() {
-                                Some(model) => format!("{} {} {model}", s.info.backend, "·"),
+                                Some(model) => {
+                                    format!("{} {} {model}", s.info.backend, self.glyphs().sep)
+                                }
                                 None => s.info.backend.clone(),
                             },
                             tag: s
@@ -1551,6 +1592,12 @@ impl App {
         })
     }
 
+    /// Whether the view has room for the popup card above the rule.
+    fn popup_fits(&self) -> bool {
+        let layout = self.layout_in(Rect::new(0, 0, self.size.0, self.size.1));
+        layout.rule.y.saturating_sub(layout.transcript.y) > 4 && layout.transcript.width > 2
+    }
+
     /// The input a fetch for the values of argument `index` of `/command`
     /// asks at: the words before it.
     fn popup_asked(&self, command: &str, index: usize) -> String {
@@ -1576,6 +1623,8 @@ impl App {
             ..
         }) = self.popup()
         else {
+            // Not completing an argument any more: nothing is awaited.
+            self.arg_asked = None;
             return Vec::new();
         };
         let Some(session_id) = self.active.clone() else {
@@ -1591,8 +1640,14 @@ impl App {
             return Vec::new();
         }
         let asked = self.popup_asked(&command, index);
-        if self.arg_values.as_ref().is_some_and(|(at, _)| *at == asked)
-            || self.arg_asked.as_ref() == Some(&asked)
+        if self
+            .arg_values
+            .as_ref()
+            .is_some_and(|(s, at, _)| *s == session_id && *at == asked)
+            || self
+                .arg_asked
+                .as_ref()
+                .is_some_and(|(s, at)| *s == session_id && *at == asked)
         {
             return Vec::new();
         }
@@ -1600,7 +1655,7 @@ impl App {
             .strip_prefix(&format!("/{command} "))
             .unwrap_or_default()
             .to_owned();
-        self.arg_asked = Some(asked);
+        self.arg_asked = Some((session_id.clone(), asked));
         vec![Effect::Complete {
             session_id,
             name: command,
@@ -2652,7 +2707,7 @@ impl App {
                     Vec::new()
                 } else if self.quit_armed() {
                     vec![hint("ctrl+c", "again to quit")]
-                } else if self.popup().is_some_and(|p| !p.is_hint()) {
+                } else if self.popup().is_some_and(|p| !p.is_hint()) && self.popup_fits() {
                     vec![
                         hint("tab", "complete"),
                         hint("enter", "run"),
@@ -5823,6 +5878,7 @@ mod model_tests {
         assert!(app.update(key(KeyCode::Char('x'))).is_empty());
         app.update(key(KeyCode::Backspace));
         app.update(Action::Completions {
+            session_id: "s1".into(),
             input: "/pick ".into(),
             candidates: vec!["alpha".into(), "beta".into()],
         });
@@ -5832,6 +5888,93 @@ mod model_tests {
         app.update(key(KeyCode::Down));
         app.update(key(KeyCode::Tab));
         assert_eq!(app.input_text(), "/pick beta ");
+    }
+
+    fn ask_pick(app: &mut App) -> Vec<Effect> {
+        typed(app, "/pick");
+        app.update(key(KeyCode::Char(' ')))
+    }
+
+    #[test]
+    fn fetched_values_never_cross_to_another_session() {
+        let mut app = attached_with(&["commands", "completion"]);
+        app.update(Action::Sessions(vec![idle("s1", 2), idle("s2", 3)]));
+        app.update(commands_action(vec![enum_arg("pick", &[])]));
+        assert_eq!(ask_pick(&mut app).len(), 1);
+        app.update(Action::Completions {
+            session_id: "s1".into(),
+            input: "/pick ".into(),
+            candidates: vec!["alpha".into()],
+        });
+        assert!(app.popup().is_some_and(|p| !p.is_hint()));
+        app.switch_to("s2");
+        // The other agent's values are not shown; they are asked for again.
+        assert!(app.popup().is_some_and(|p| p.is_hint()));
+        let effects = app.update(key(KeyCode::Char('x')));
+        assert_eq!(
+            effects,
+            vec![Effect::Complete {
+                session_id: "s2".into(),
+                name: "pick".into(),
+                args: String::new()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_failed_fetch_can_be_asked_again() {
+        let mut app = attached_with(&["commands", "completion"]);
+        app.update(commands_action(vec![enum_arg("pick", &[])]));
+        let asked = ask_pick(&mut app);
+        assert_eq!(asked.len(), 1);
+        assert!(app.update(key(KeyCode::Char('x'))).is_empty());
+        app.update(Action::RequestFailed {
+            effect: asked[0].clone(),
+            message: "no".into(),
+        });
+        assert_eq!(app.update(key(KeyCode::Char('y'))), asked);
+    }
+
+    #[test]
+    fn session_arguments_list_sessions_in_ascii_too() {
+        let mut app = attached_with(&["commands"]);
+        let mut info = cmd_info("go", "switch");
+        info.args = vec![h7_protocol::plugin::ArgSpec {
+            name: "session".into(),
+            kind: ArgKind::Session,
+            description: String::new(),
+            values: vec![],
+            optional: false,
+        }];
+        app.update(commands_action(vec![info]));
+        let mut with_model = idle("s1", 2);
+        with_model.model = Some("opus".into());
+        app.update(Action::Sessions(vec![with_model]));
+        app.set_caps(Caps {
+            ascii: true,
+            ..Default::default()
+        });
+        typed(&mut app, "/go ");
+        let popup = app.popup().expect("popup");
+        assert_eq!(popup.entries[0].label, "s1");
+        assert!(popup.entries[0].current);
+        assert!(
+            popup.entries[0].detail == "claude | opus",
+            "{:?}",
+            popup.entries[0].detail
+        );
+    }
+
+    #[test]
+    fn tab_in_the_middle_of_a_token_replaces_all_of_it() {
+        let mut app = attached_with(&["commands"]);
+        app.update(commands_action(vec![cmd_info("notes", "")]));
+        typed(&mut app, "/notxx");
+        app.update(key(KeyCode::Left));
+        app.update(key(KeyCode::Left));
+        // The popup is for what is before the cursor: "/not".
+        app.update(key(KeyCode::Tab));
+        assert_eq!(app.input_text(), "/notes ");
     }
 
     #[test]
@@ -5895,6 +6038,7 @@ mod model_tests {
 
     fn completions(input: &str, candidates: &[&str]) -> Action {
         Action::Completions {
+            session_id: "s1".into(),
             input: input.into(),
             candidates: candidates.iter().map(|c| (*c).to_owned()).collect(),
         }

@@ -102,7 +102,7 @@ pub fn scenes() -> Vec<Scene> {
         },
         Scene {
             name: "completion",
-            caption: "Slash-command completion (Tab) listing the matches",
+            caption: "The slash popup: commands fuzzy-matched as you type, with their descriptions",
             app: completion(),
         },
     ]
@@ -386,7 +386,6 @@ fn completion() -> App {
     for c in "/no".chars() {
         app.update(key(KeyCode::Char(c)));
     }
-    app.update(key(KeyCode::Tab));
     app
 }
 
