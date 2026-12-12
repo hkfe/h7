@@ -2,6 +2,7 @@
 //! drives whatever implements [`PluginHost`] (the `h7-plugin` crate in the
 //! `h7` binary, a stub in tests).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +19,7 @@ use tokio::sync::{broadcast, watch};
 use crate::backend::BackendInfo;
 use crate::bus::{Interceptor, ServerTopic};
 use crate::memory::{MemoryError, MemoryStore};
-use crate::session::{SessionError, WaitFor, WaitOutcome};
+use crate::session::{LabelChanges, SessionError, WaitFor, WaitOutcome};
 use crate::state::WeakState;
 
 #[derive(Debug, thiserror::Error)]
@@ -177,6 +178,15 @@ pub trait SessionActions: Send + Sync {
         Err(CoreError::Unavailable)
     }
     fn project_root(&self, _id: &str) -> Result<PathBuf, CoreError> {
+        Err(CoreError::Unavailable)
+    }
+    /// Sets (`Some`) and removes (`None`) labels of a session, all or nothing;
+    /// returns all its labels after the change.
+    fn label(
+        &self,
+        _id: &str,
+        _changes: LabelChanges,
+    ) -> Result<BTreeMap<String, String>, CoreError> {
         Err(CoreError::Unavailable)
     }
     fn memory(&self) -> Option<Arc<MemoryStore>> {
@@ -356,6 +366,14 @@ impl SessionActions for ServerActions {
 
     fn project_root(&self, id: &str) -> Result<PathBuf, CoreError> {
         Ok(self.state()?.sessions().project_root(id)?)
+    }
+
+    fn label(
+        &self,
+        id: &str,
+        changes: LabelChanges,
+    ) -> Result<BTreeMap<String, String>, CoreError> {
+        Ok(self.state()?.sessions().label(id, changes)?)
     }
 
     fn memory(&self) -> Option<Arc<MemoryStore>> {

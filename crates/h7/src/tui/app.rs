@@ -1208,6 +1208,7 @@ impl App {
                 pending_approvals: 0,
                 model: None,
                 mode: None,
+                labels: Default::default(),
             }));
             self.unlisted = Some(id.clone());
         }
@@ -2240,6 +2241,7 @@ mod model_tests {
             pending_approvals: 0,
             model: None,
             mode: None,
+            labels: Default::default(),
         }
     }
 

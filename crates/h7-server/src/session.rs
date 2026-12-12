@@ -143,6 +143,13 @@
 //! `SessionStarted` (a backend that reports its model again) overrides
 //! `model`, which is the truth. The notice bypasses the bus.
 //!
+//! # Labels
+//!
+//! Labels are metadata the server owns for the session's life; they are not
+//! events and are not recorded in the log. An exited session keeps its labels
+//! and refuses changes. The core gives no label a meaning except `role`, which
+//! windows show.
+//!
 //! # Context and relays
 //!
 //! `attach(id, from, text)` queues `(from, text)` on the session (one text at
@@ -179,7 +186,7 @@
 //! the queue closes; the writer drains it and finishes, and `close` waits for it.
 
 use std::collections::hash_map::RandomState;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -188,7 +195,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::FutureExt;
 use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState, ToolKind};
-use h7_protocol::methods::{SessionCreateParams, SessionCreateResult, SessionInfo};
+use h7_protocol::methods::{
+    LABEL_VALUE_CHARS, MAX_LABELS, SessionCreateParams, SessionCreateResult, SessionInfo,
+    is_label_key, is_label_value,
+};
 use h7_protocol::paths;
 use serde::Serialize;
 use tokio::io::AsyncWriteExt;
@@ -294,6 +304,8 @@ pub enum SessionError {
     HopLimit { from: String, to: String, hop: u32 },
     #[error("timed out")]
     Timeout,
+    #[error("{0}")]
+    InvalidLabel(String),
 }
 
 /// The most events one `history` call returns.
@@ -382,6 +394,15 @@ pub struct SessionManager {
 }
 
 impl SessionManager {
+    /// Sets and removes labels of a session, all or nothing; returns all its labels after the change.
+    pub fn label(
+        &self,
+        id: &str,
+        changes: LabelChanges,
+    ) -> Result<BTreeMap<String, String>, SessionError> {
+        self.get(id)?.label(&changes)
+    }
+
     pub fn new(registry: BackendRegistry, bus: EventBus) -> Self {
         Self::with_options(registry, bus, SessionOptions::default())
     }
@@ -929,6 +950,8 @@ struct Log {
     cost_usd: Option<f64>,
     /// The plugins' status segments, as last set.
     status: Vec<StatusSegment>,
+    /// Labels plugins gave the session; metadata, not events.
+    labels: BTreeMap<String, String>,
 }
 
 impl Log {
@@ -1072,7 +1095,50 @@ impl Log {
     }
 }
 
+/// What `label` changes: `Some` sets a label, `None` removes it.
+pub type LabelChanges = BTreeMap<String, Option<String>>;
+
+fn check_labels(changes: &LabelChanges) -> Result<(), SessionError> {
+    for (key, value) in changes {
+        if !is_label_key(key) {
+            return Err(SessionError::InvalidLabel(format!(
+                "label key '{key}' must match [a-z][a-z0-9_.-]* (at most 32)"
+            )));
+        }
+        if let Some(value) = value
+            && !is_label_value(value)
+        {
+            return Err(SessionError::InvalidLabel(format!(
+                "label {key}: a value is 1 to {LABEL_VALUE_CHARS} characters without control characters"
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl Session {
+    fn label(&self, changes: &LabelChanges) -> Result<BTreeMap<String, String>, SessionError> {
+        check_labels(changes)?;
+        let mut log = self.lock();
+        if log.state == SessionState::Exited {
+            return Err(SessionError::Exited(self.id.clone()));
+        }
+        let mut next = log.labels.clone();
+        for (key, value) in changes {
+            match value {
+                Some(value) => next.insert(key.clone(), value.clone()),
+                None => next.remove(key),
+            };
+        }
+        if next.len() > MAX_LABELS {
+            return Err(SessionError::InvalidLabel(format!(
+                "a session has at most {MAX_LABELS} labels"
+            )));
+        }
+        log.labels = next.clone();
+        Ok(next)
+    }
+
     // One call site, in `create`; a parameter struct would only rename the arguments.
     #[allow(clippy::too_many_arguments)]
     fn start(
@@ -1128,6 +1194,7 @@ impl Session {
                 output_tokens: 0,
                 cost_usd: None,
                 status: Vec::new(),
+                labels: BTreeMap::new(),
             }),
             state,
             disk_done,
@@ -1190,6 +1257,7 @@ impl Session {
             pending_approvals: u32::try_from(log.pending.len()).unwrap_or(u32::MAX),
             model: log.model.clone(),
             mode: log.mode.clone(),
+            labels: log.labels.clone(),
         }
     }
 
@@ -5703,6 +5771,103 @@ mod tests {
             sessions.attach(&id, "p", "z".into()),
             Err(SessionError::Exited(_))
         ));
+    }
+
+    fn changes(pairs: &[(&str, Option<&str>)]) -> LabelChanges {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.map(str::to_string)))
+            .collect()
+    }
+
+    fn labels(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn labels_are_set_removed_and_listed() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(None)).await;
+        let now = sessions
+            .label(
+                &id,
+                changes(&[("role", Some("reviewer")), ("workflow", Some("p:1"))]),
+            )
+            .unwrap();
+        assert_eq!(now, labels(&[("role", "reviewer"), ("workflow", "p:1")]));
+        let now = sessions
+            .label(
+                &id,
+                changes(&[
+                    ("workflow", None),
+                    ("role", Some("implementer")),
+                    ("absent", None),
+                ]),
+            )
+            .unwrap();
+        assert_eq!(now, labels(&[("role", "implementer")]));
+        let info = sessions.list().into_iter().find(|i| i.id == id).unwrap();
+        assert_eq!(info.labels, now);
+    }
+
+    #[tokio::test]
+    async fn bad_labels_change_nothing() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(None)).await;
+        sessions
+            .label(&id, changes(&[("role", Some("a"))]))
+            .unwrap();
+        let bad_key = sessions.label(&id, changes(&[("role", Some("b")), ("Bad", Some("x"))]));
+        assert!(
+            matches!(bad_key, Err(SessionError::InvalidLabel(ref m)) if m.contains("Bad")),
+            "{bad_key:?}"
+        );
+        let long = "v".repeat(LABEL_VALUE_CHARS + 1);
+        assert!(matches!(
+            sessions.label(&id, changes(&[("role", Some(&long))])),
+            Err(SessionError::InvalidLabel(_))
+        ));
+        let many: Vec<(String, Option<String>)> = (0..MAX_LABELS)
+            .map(|i| (format!("k{i}"), Some("v".to_string())))
+            .collect();
+        let too_many = sessions.label(&id, many.into_iter().collect());
+        assert!(
+            matches!(too_many, Err(SessionError::InvalidLabel(ref m)) if m.contains("at most 16")),
+            "{too_many:?}"
+        );
+        assert_eq!(
+            sessions
+                .list()
+                .into_iter()
+                .find(|i| i.id == id)
+                .unwrap()
+                .labels,
+            labels(&[("role", "a")])
+        );
+        assert!(matches!(
+            sessions.label("nope", changes(&[("role", Some("a"))])),
+            Err(SessionError::NotFound(_))
+        ));
+        sessions.close(&id).await.unwrap();
+        assert!(matches!(
+            sessions.label(&id, changes(&[("role", Some("b"))])),
+            Err(SessionError::Exited(_))
+        ));
+        // An exited session keeps the labels it had.
+        assert_eq!(
+            sessions
+                .list()
+                .into_iter()
+                .find(|i| i.id == id)
+                .unwrap()
+                .labels,
+            labels(&[("role", "a")])
+        );
     }
 
     #[tokio::test]

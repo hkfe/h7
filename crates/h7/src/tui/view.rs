@@ -787,6 +787,7 @@ mod tests {
             pending_approvals: 0,
             model: Some("opus".into()),
             mode: None,
+            labels: Default::default(),
         }
     }
 

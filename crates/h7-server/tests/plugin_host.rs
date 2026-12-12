@@ -10,8 +10,9 @@ use h7_protocol::PROTOCOL_VERSION;
 use h7_protocol::codec::{MessageReader, write_message};
 use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState};
 use h7_protocol::methods::{
-    ClientInfo, ClientKind, Empty, HelloParams, HelloResult, ServerStatusResult,
-    SessionCreateParams, SessionCreateResult, SessionEventParams, SessionSubscribeResult, method,
+    ClientInfo, ClientKind, Empty, HelloParams, HelloResult, ROLE_LABEL, ServerStatusResult,
+    SessionCreateParams, SessionCreateResult, SessionEventParams, SessionListResult,
+    SessionSubscribeResult, method,
 };
 use h7_protocol::plugin::{
     CommandInfo, CommandListResult, ConfigEntry, ConfigListResult, PluginInfo, PluginListResult,
@@ -27,7 +28,7 @@ use h7_server::plugins::{
     CommandArgs, CoreError, PluginError, PluginHost, SessionActions, StatusCx,
     refuse_unasked_session,
 };
-use h7_server::session::{SessionError, WaitFor, WaitOutcome};
+use h7_server::session::{LabelChanges, SessionError, WaitFor, WaitOutcome};
 use h7_server::{ServerConfig, run};
 use serde_json::{Value, json};
 use tokio::io::{ReadHalf, WriteHalf};
@@ -872,6 +873,39 @@ async fn a_late_subscriber_gets_the_status_right_after_the_state() {
     assert_eq!(methods[n - 2], method::SESSION_STATE, "{methods:?}");
     drop(late);
     shutdown(first, server).await;
+}
+
+#[tokio::test]
+async fn plugins_label_sessions_and_clients_see_the_labels() {
+    let _home = TempHome::new();
+    let stub = Arc::new(StubHost::default());
+    let server = start(Some(stub.clone()));
+    let mut c = Conn::open().await;
+    c.hello(&[]).await;
+    let actions = stub.actions().await;
+    let params = SessionCreateParams {
+        backend: "fake".into(),
+        cwd: std::env::temp_dir(),
+        prompt: None,
+        permission_mode: None,
+    };
+    let a = actions.create(params).await.unwrap();
+    let set: LabelChanges = [("role".to_string(), Some("reviewer".to_string()))].into();
+    let now = actions.label(&a, set).unwrap();
+    assert_eq!(now.get(ROLE_LABEL).map(String::as_str), Some("reviewer"));
+    // Every client sees them through session.list.
+    let list: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
+    let info = list.sessions.iter().find(|s| s.id == a).unwrap();
+    assert_eq!(
+        info.labels.get("role").map(String::as_str),
+        Some("reviewer")
+    );
+    let bad: LabelChanges = [("Bad".to_string(), Some("x".to_string()))].into();
+    assert!(matches!(
+        actions.label(&a, bad),
+        Err(CoreError::Session(SessionError::InvalidLabel(_)))
+    ));
+    shutdown(c, server).await;
 }
 
 #[tokio::test]

@@ -301,6 +301,7 @@ impl RecordingActions {
             pending_approvals: 0,
             model: model.map(str::to_owned),
             mode: None,
+            labels: Default::default(),
         }
     }
 }
