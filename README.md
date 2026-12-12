@@ -377,31 +377,12 @@ loading any plugin: the way out if one misbehaves.
   itself parses as a read or a search (Codex's own classification stays in the
   tool input as `commandActions`). File changes are `edit`, web searches `web`,
   calls to Codex's own MCP servers `other`.
-- Plugin tools: when a plugin provides tools, H7 starts Codex with its MCP
-  bridge as the server `h7` (`-c mcp_servers.h7.*`, with `H7_HOME` in the
-  server's environment), so the tools reach Codex sessions as they reach
-  Claude ones. A call shows as kind `plugin`, tool `h7.<name>`. H7 has no
-  gate of its own for these calls: an H7 approval and plugins' approval hooks
-  run only when Codex itself asks before calling the tool. When it does, the
-  question appears as an H7 approval (`h7 approve <session> <id>`) and goes
-  through plugins' approval hooks like any other. In `full-access` /
-  `bypassPermissions` Codex never asks, so plugin tools run with no H7
-  approval and no plugin hook. In the other modes Codex decides whether to ask;
-  the bridge marks every `h7` tool as able to change things
-  (`destructiveHint: true`, `readOnlyHint: false`, `openWorldHint: true`) so
-  that Codex treats it as needing approval. A plugin that approves `read` and
-  `search` kinds does not approve a Codex command (always `shell`) or a plugin
-  tool call.
-  Not yet checked against the real CLI (owner manual checks): whether Codex
-  asks for an `h7` tool call in `default` mode at all, and the elicitation it
-  sends when it does. H7 reads the tool's name from its `_meta.tool_title`
-  (else the first quoted word of its message) and answers
-  `{"action": "accept" | "decline" | "cancel"}` as the schema says; if your
-  Codex words it differently, the approval shows tool `h7` with no name.
+- A plugin that approves `read` and `search` kinds does not approve a Codex
+  command: every one is `shell`.
 - Approvals: Codex's command and file-change approvals appear as H7 approvals
   (`h7 approve <session> <id>`, add `--deny` to refuse). Denying lets the turn
   go on: Codex is told the command was declined and carries on. Any other
-  Codex prompt (for instance a prompt from another MCP server) is refused
+  Codex prompt (for instance a prompt from an MCP server) is refused
   automatically and H7 shows a notice.
 - Interrupt: Ctrl+C or an interrupt cancels pending approvals and then
   interrupts the turn; the session stays usable.
@@ -413,7 +394,12 @@ loading any plugin: the way out if one misbehaves.
 - Your Codex configuration applies, including the MCP servers it lists. Tool
   calls of those MCP servers are not confined by the Codex sandbox.
 - Plugin tools (`h7.tool`) are not given to Codex sessions: Codex would run
-  them without asking H7 for approval. They reach Claude sessions only.
+  them without asking H7 for approval. They reach Claude sessions only. H7
+  has no gate of its own for an MCP tool call made by Codex, and whether Codex
+  asks before calling one in `default` mode has not been checked against the
+  real CLI, so Codex does not get H7's MCP bridge until an `h7` tool call
+  through Codex is shown to raise an H7 approval of kind `plugin` before it
+  runs.
 - On Windows, a failed command with `setup refresh had errors` is a problem of
   the Codex sandbox on that machine. It is fixed in Codex, not in H7.
 - Closing a session can take up to 10 s: H7 closes Codex's input and waits for

@@ -1734,61 +1734,34 @@ fn finish_run(mut run: ChildGuard) -> (std::process::ExitStatus, String) {
 }
 
 #[test]
-fn a_plugin_tool_reaches_a_codex_session_through_the_bridge() {
+fn a_codex_session_is_not_given_plugin_tools() {
     let home = tempfile::tempdir().unwrap();
     let _guard = ServerGuard::new(home.path());
     copy_fixtures(home.path(), &["notes"]);
 
-    // The stand-in is told to start the bridge (`-c mcp_servers.h7.*`), asks
-    // before the call (an elicitation, a plugin approval for H7) and, once it
-    // is approved, makes a real MCP call to the `notes` plugin.
-    let (run, id) = start_codex_run(home.path(), "plugin note_add {\"text\":\"buy milk\"}");
+    // A plugin provides a tool, but Codex gets no H7 bridge: H7 cannot gate a
+    // Codex MCP tool call itself. Given the bridge, the stand-in would ask
+    // first (an approval) and call the `notes` plugin; without it, `plugin`
+    // is a finished tool use of its own and the answer `noted`.
+    let (run, _id) = start_codex_run(home.path(), "plugin");
+    let (status, out) = finish_run(run);
+    assert!(status.success(), "{out}");
+    assert!(!out.contains("[approval"), "{out}");
+    assert!(out.trim_end().ends_with("noted"), "{out}");
+}
+
+#[test]
+fn auto_read_does_not_approve_a_codex_command() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    copy_fixtures(home.path(), &["auto-read"]);
+
+    // Every Codex command is `shell`, so a plugin that approves reads leaves
+    // it for the user.
+    let (run, id) = start_codex_run(home.path(), "approve");
+    std::thread::sleep(Duration::from_millis(700));
     answer_approval(home.path(), &id, "0", &[]);
     let (status, out) = finish_run(run);
     assert!(status.success(), "{out}");
     assert!(out.contains("[approval 0]"), "{out}");
-    assert!(out.trim_end().ends_with("tool: saved note 1"), "{out}");
-
-    let log = session_log(home.path(), &id);
-    assert!(
-        log.contains(r#""tool":"h7.note_add""#) && log.contains(r#""kind":"plugin""#),
-        "{log}"
-    );
-}
-
-#[test]
-fn a_denied_plugin_tool_call_in_codex_never_reaches_the_plugin() {
-    let home = tempfile::tempdir().unwrap();
-    let _guard = ServerGuard::new(home.path());
-    copy_fixtures(home.path(), &["notes"]);
-
-    let (run, id) = start_codex_run(home.path(), "plugin");
-    answer_approval(home.path(), &id, "0", &["--deny"]);
-    let (status, out) = finish_run(run);
-    assert!(status.success(), "{out}");
-    assert!(out.trim_end().ends_with("denied"), "{out}");
-
-    // The first call that is allowed is note 1: the denied one saved nothing.
-    let (run, id) = start_codex_run(home.path(), "plugin");
-    answer_approval(home.path(), &id, "0", &[]);
-    let (_, out) = finish_run(run);
-    assert!(out.trim_end().ends_with("tool: saved note 1"), "{out}");
-}
-
-#[test]
-fn auto_read_does_not_approve_a_codex_command_or_plugin_call() {
-    let home = tempfile::tempdir().unwrap();
-    let _guard = ServerGuard::new(home.path());
-    copy_fixtures(home.path(), &["auto-read", "notes"]);
-
-    // Every Codex command is `shell`, so a plugin that approves reads leaves
-    // it for the user; a plugin tool call is `plugin`, which it leaves too.
-    for prompt in ["approve", "plugin"] {
-        let (run, id) = start_codex_run(home.path(), prompt);
-        std::thread::sleep(Duration::from_millis(700));
-        answer_approval(home.path(), &id, "0", &[]);
-        let (status, out) = finish_run(run);
-        assert!(status.success(), "{out}");
-        assert!(out.contains("[approval 0]"), "{out}");
-    }
 }

@@ -114,10 +114,12 @@
 //!   the `_meta` keys are from Codex's source as remembered and were never
 //!   recorded (owner manual check).
 //!   H7 has no gate of its own for these calls: the approval and plugin hooks
-//!   run only when Codex sends this request. Under approval policy `never`
-//!   (`full-access`) Codex never sends it and plugin tools run unasked. The MCP
-//!   bridge marks every tool destructive so annotation-based approval in
-//!   `on-request` asks; whether real Codex does is an owner manual check.
+//!   would run only when Codex sends this request, and whether Codex does in
+//!   `on-request` is an owner manual check. So the bridge is not handed to
+//!   Codex today: [`CodexBackend::describe`] says `tool_injection: false`, the
+//!   session builds no [`PluginTools`] and [`bridge_servers`] gets `None`. This
+//!   path and the bridge wiring stay ready for when that check passes or H7
+//!   gains a gate of its own.
 //! - A request H7 does not support (permissions, user input, other elicitation,
 //!   dynamic tools, the legacy approvals, unknown methods) gets an error reply
 //!   (code -32601) and a notice, so the turn never waits for H7.
@@ -1036,6 +1038,8 @@ pub struct McpServer {
 
 /// The MCP servers a session's plugin tools ask Codex to start: H7's bridge
 /// under the name [`H7_MCP_SERVER`], when the session has a launch for it.
+/// Codex sessions get no plugin tools while [`CodexBackend::describe`] says
+/// `tool_injection: false`, so this is empty for them today.
 fn bridge_servers(tools: Option<&PluginTools>) -> Vec<McpServer> {
     tools
         .and_then(|tools| tools.launch.as_ref())
