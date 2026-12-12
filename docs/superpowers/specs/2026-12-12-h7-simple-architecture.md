@@ -184,7 +184,10 @@ New capability `commands`: methods `command.list`, `command.run`, and the
 notification `status.updated`. Older clients without the capability keep
 working; they just do not see plugin commands or segments.
 
-### 6.5 Examples shipped
+### 6.5 Example plugins (test-only)
+
+H7 ships no plugins (§9). These live with the plugin crate's tests, prove the
+API end to end, and are never installed or embedded in the binary.
 
 - `redact`: an `h7.on("assistant_text")` hook that masks strings that look
   like API keys.
@@ -213,3 +216,82 @@ Each can be added on top of the four rules without undoing M3 or M4.
   API above when M4 is planned.
 - The v2 draft and the Codex and remote-attach plans stay on their branches
   for later.
+
+## 9. After M4: an opinionated core, an excellent API
+
+Decision (owner, 2026-12-12): the core is strong and opinionated so the
+plugin API can be excellent. H7 ships no plugins at all; the API must
+be complete enough that the ambitious ones (subagents, workflows, shared
+memory policies, custom UI) can be written later without a new H7 build.
+
+The split for every feature: **mechanism, storage, delivery and security in
+core; behaviour and policy in plugins.**
+
+### 9.1 M5 — core primitives
+
+All exposed to plugins through `h7.*`, all checked against the plugin's
+permissions.
+
+- **Permissions.** `plugin.toml` next to `init.luau` lists what the plugin
+  may use: `fs` paths (read / write), `exec` programs, `sessions` (read /
+  drive), `memory` scopes, `network = false` (reserved). Approved by the user
+  at install or first load; a change to the list asks again. Calls outside
+  the grant raise an error. M4 plugins without a `plugin.toml` keep working
+  with no grants.
+- **Shared memory store.** Durable key-value store under `<h7 home>`, with
+  scopes `global`, `project` (keyed by the session's cwd root) and `session`.
+  Atomic `get`, `set`, `update(key, fn)`, `delete`, `list(prefix)`; values
+  are JSON; size limits per scope. A `memory_changed` server topic on the
+  bus. `h7.memory.*`.
+- **Context injection.** One core way to add context to an agent's next
+  turn: `ctx.attach(text)` queues text that is prepended to the next user
+  message, recorded in the log as its own event so every client shows it.
+- **Sessions API.** `h7.sessions.create / list / get / send / interrupt /
+  close / history(id, from_seq) / wait(id, { until = "idle" })`.
+- **Cross-agent delivery.** `h7.sessions.send(to, text, { from = id })`
+  delivers a message from one session to another. The core records it in
+  both logs with its origin (`AgentEvent::Relay { from, to, hop }`), counts
+  hops and refuses past 4 (loop protection no plugin can lift), and requires
+  the `sessions = "drive"` grant.
+- **Files and programs.** `h7.fs.read / write / list / exists` within granted
+  paths; `h7.exec(program, args, { cwd, timeout, stdin })` for granted
+  programs, tree-killed on timeout or plugin stop, output size capped.
+- **Timers.** `h7.every(ms, fn)`, `h7.after(ms, fn)`; cancelled on stop.
+- **Settings.** `<h7 home>/config.toml`; a plugin declares its settings
+  (`h7.setting(key, { type, default, description })`) and reads them;
+  `h7 config get/set`.
+- **Model and mode.** `AgentCommand::SetModel` / `SetMode`, declared per
+  backend in `BackendInfo { models, modes }`; `ctx.set_model`,
+  `ctx.set_mode`; `/model` and `/mode` are built-in core commands.
+- **Declared command arguments.** `h7.command(name, { args = { … } }, fn)`
+  with types (`string`, `enum`, `session`, `path`, `rest`) and per-argument
+  completion; the M4 plain-string form keeps working.
+- **Key bindings.** `h7.key("ctrl+r", "review")` binds a key to a command,
+  synced to clients.
+
+**No plugins ship** (owner, 2026-12-12). Every API above is proven by
+test-only example plugins in the plugin crate's tests. User-facing commands
+are built into the core (`/help`, `/model`, `/mode` and the session
+commands); plugins cannot shadow a built-in command name.
+
+### 9.2 M6 — Codex
+
+A second translator on the shared language. Existing plugins work unchanged.
+
+### 9.3 M7 — cooperation building blocks
+
+Only what plugins cannot do well alone, each proven by a test-only example:
+`h7.workflow` runner in the Luau standard library (steps in order or in
+parallel over the sessions API, with cancellation), session roles and
+labels (`h7.sessions.label`), and a mailbox helper over the memory store.
+Test-only example: `review-loop` (implement in one session, review in another,
+hand findings back once).
+
+### 9.4 M8 — UI API
+
+The engine stays Rust; plugins get declarative UI: panels in named regions
+(`sidebar`, `bottom`, `overlay`), core widgets (text, list, picker, table,
+progress), notifications, and transcript formatters for their own event
+types. The built-in screens stay Rust in M8; replacing them with plugins is
+later. Test-only example: `sessions-panel` (a sidebar listing sessions and
+their state).
