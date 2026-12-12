@@ -94,7 +94,8 @@ server if none is running.
 ```
  > user text
  assistant text, wrapped to the width
- ⏵ tool name  one-line summary of its input
+ ⏵ tool name (kind)  one-line summary of its input
+ · notice (from H7: session start, dropped events, plugins later)
  ✗ tool error, first line
  Allow shell: echo hi ?  [y] allow  [n] deny  [v] ...      (only while one is pending)
  › the input, 1 to 8 rows
@@ -107,6 +108,10 @@ reported so far, and which of how many sessions this is. A message (a failed
 request, a question such as the `y/n` of Ctrl+W) takes the status line's
 place while it is shown. A terminal smaller than 40 columns by 8 rows shows
 only `terminal too small`.
+
+A tool call shows the agent's name for the tool and, in parentheses, its kind
+(`read`, `edit`, `shell`, `search`, `web`, `plugin`); a tool of kind `other`
+shows its name only.
 
 Flags:
 
@@ -302,6 +307,11 @@ Every backend now speaks the same vocabulary inside H7:
   `plugin` or `other`. The agent's own tool name stays beside it.
 - A new event, `notice` (`level` `info`, `warn` or `error`, and a `text`),
   carries messages from H7 itself or, later, from plugins.
+- The UI shows the kind next to each tool call (`⏵ Write (edit)  probe.txt`),
+  and shows notices: `info` and `warn` as `·` lines, `error` as a `✗` line.
+  `run`, `attach` and `send` print `[notice] ...` on stdout and
+  `[warning] ...` or `[error] ...` on stderr; their `[tool]` and
+  `[approval]` lines are unchanged.
 - The server checks what each backend sends before recording it: a tool
   result for a tool call the agent never made, or the answer to a permission
   request it never asked (or already answered), is replaced in the session by

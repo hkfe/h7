@@ -602,7 +602,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use h7_protocol::event::{AgentEvent, SessionState, ToolKind};
+    use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState, ToolKind};
     use h7_protocol::methods::SessionInfo;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -771,6 +771,41 @@ mod tests {
     }
 
     // ----- transcript -----
+
+    #[test]
+    fn a_tool_call_shows_its_kind_and_a_notice_its_level() {
+        let mut app = attached();
+        events(
+            &mut app,
+            vec![
+                AgentEvent::ToolCall {
+                    id: "t1".into(),
+                    name: "Read".into(),
+                    kind: ToolKind::Read,
+                    input: json!({"file_path": "src/main.rs"}),
+                },
+                AgentEvent::ToolCall {
+                    id: "t2".into(),
+                    name: "Frobnicate".into(),
+                    kind: ToolKind::Other,
+                    input: json!({"path": "x"}),
+                },
+                AgentEvent::Notice {
+                    level: NoticeLevel::Warn,
+                    text: "plugin slow".into(),
+                },
+            ],
+        );
+        let screen = resized(&mut app, 80, 24);
+        assert_eq!(
+            screen.rows[..3],
+            [
+                "⏵ Read (read)  src/main.rs",
+                "⏵ Frobnicate  x",
+                "· warning: plugin slow",
+            ]
+        );
+    }
 
     #[test]
     fn the_transcript_shows_items_with_their_markers() {

@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::io::{self, Write};
 
-use h7_protocol::event::AgentEvent;
+use h7_protocol::event::{AgentEvent, NoticeLevel};
 
 /// `text` with its control characters written as escapes (`\n`, `\u{1b}`).
 /// These values come from the server, the backend and directory names:
@@ -73,6 +73,19 @@ pub fn render(
         AgentEvent::BackendError { message } => {
             writeln!(err, "[error] {}", text(message, on_err))
         }
+        // From H7 or a plugin: warnings and errors go where errors go.
+        AgentEvent::Notice {
+            level: NoticeLevel::Info,
+            text: said,
+        } => writeln!(out, "[notice] {}", text(said, on_out)),
+        AgentEvent::Notice {
+            level: NoticeLevel::Warn,
+            text: said,
+        } => writeln!(err, "[warning] {}", text(said, on_err)),
+        AgentEvent::Notice {
+            level: NoticeLevel::Error,
+            text: said,
+        } => writeln!(err, "[error] {}", text(said, on_err)),
         // The input as compact JSON, so a script can answer with `h7 approve`.
         AgentEvent::ApprovalRequested { id, tool, input, .. } => writeln!(
             out,
@@ -106,7 +119,6 @@ pub fn render(
         | AgentEvent::Usage { .. }
         | AgentEvent::TurnCompleted { .. }
         | AgentEvent::Raw { .. }
-        | AgentEvent::Notice { .. }
         // An event type from a newer server.
         | AgentEvent::Unknown => Ok(()),
     }
@@ -404,6 +416,36 @@ mod tests {
         assert_eq!(
             rendered_to(&error, out_only).1,
             format!("[error] boom{osc}\n")
+        );
+    }
+
+    #[test]
+    fn notices_print_by_level() {
+        let notice = |level| AgentEvent::Notice {
+            level,
+            text: "plugin\nsays".into(),
+        };
+        assert_eq!(
+            rendered(&notice(NoticeLevel::Info)),
+            ("[notice] plugin\nsays\n".into(), String::new())
+        );
+        assert_eq!(
+            rendered(&notice(NoticeLevel::Warn)),
+            (String::new(), "[warning] plugin\nsays\n".into())
+        );
+        assert_eq!(
+            rendered(&notice(NoticeLevel::Error)),
+            (String::new(), "[error] plugin\nsays\n".into())
+        );
+        let osc = "\x1b]0;title\x07";
+        let shown = "\\u{1b}]0;title\\u{7}";
+        let on_terminal = AgentEvent::Notice {
+            level: NoticeLevel::Info,
+            text: format!("hi{osc}"),
+        };
+        assert_eq!(
+            rendered_to(&on_terminal, BOTH).0,
+            format!("[notice] hi{shown}\n")
         );
     }
 }
