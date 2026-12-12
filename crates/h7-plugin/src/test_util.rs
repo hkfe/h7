@@ -359,6 +359,27 @@ impl h7_server::plugins::SessionActions for RecordingActions {
             gate_tools: false,
             models: &["fake-1", "fake-2"],
             modes: &[],
+            // "wild" stands for a session the user put in a mode that never asks.
+            asking_modes: if id == "wild" {
+                &[]
+            } else {
+                &["default", "plan"]
+            },
+        })
+    }
+
+    fn backend(&self, name: &str) -> Option<h7_server::backend::BackendInfo> {
+        let asking_modes: &'static [&'static str] = match name {
+            "codex" => &["read-only", "plan"],
+            _ => &["default", "plan"],
+        };
+        Some(h7_server::backend::BackendInfo {
+            name: "fake",
+            tool_injection: false,
+            gate_tools: false,
+            models: &[],
+            modes: &[],
+            asking_modes,
         })
     }
 

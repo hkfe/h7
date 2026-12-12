@@ -332,7 +332,10 @@ fn commands() -> Vec<CommandInfo> {
 
 fn help() -> App {
     let mut app = attached(&[capability::COMMANDS]);
-    app.update(Action::Commands(commands()));
+    app.update(Action::Commands {
+        commands: commands(),
+        keys: Vec::new(),
+    });
     app.update(key(KeyCode::F(1)));
     app
 }
@@ -347,7 +350,10 @@ fn switcher() -> App {
 fn completion() -> App {
     let mut app = attached(&[capability::COMMANDS]);
     feed(&mut app, conversation());
-    app.update(Action::Commands(commands()));
+    app.update(Action::Commands {
+        commands: commands(),
+        keys: Vec::new(),
+    });
     for c in "/no".chars() {
         app.update(key(KeyCode::Char(c)));
     }

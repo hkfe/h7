@@ -50,26 +50,53 @@ pub enum CoreError {
     Unavailable,
 }
 
-/// Permission modes in which a backend never asks for approval: Claude Code's
-/// `bypassPermissions` and `dontAsk`, Codex's `full-access` (approval policy
-/// `never`). A plugin can neither switch a session to one nor start a session
-/// in one: with `send` it could then have the agent run anything without the
-/// user's approval, beyond its own `exec` grant. Only the user picks them, with
-/// `/mode` or `--permission-mode`.
-pub const UNPROMPTED_MODES: &[&str] = &["bypassPermissions", "dontAsk", "full-access"];
-
-/// Refuses `mode` if it is one of [`UNPROMPTED_MODES`] (compared ignoring case).
-pub fn refuse_unprompted_mode(mode: &str) -> Result<(), CoreError> {
-    if UNPROMPTED_MODES
-        .iter()
-        .any(|m| m.eq_ignore_ascii_case(mode))
-    {
-        return Err(CoreError::Denied(format!(
-            "permission mode `{mode}` never asks for approval: only the user can pick it \
-             (/mode or --permission-mode), not a plugin"
-        )));
+/// Refuses `mode` (`None`: the session's default) unless `backend` lists it
+/// among its [`BackendInfo::asking_modes`]. A plugin can neither start a
+/// session in another mode nor switch one to it: with `send` it could then
+/// have the agent edit files or run commands without the user's approval,
+/// beyond its own grants. Only the user picks those modes, with `/mode` or
+/// `--permission-mode`. An allow-list, compared exactly: a mode a backend adds
+/// later stays closed to plugins until the backend says it asks.
+pub fn refuse_unasked_mode(backend: &BackendInfo, mode: Option<&str>) -> Result<(), CoreError> {
+    let mode = mode.unwrap_or("default");
+    if backend.asking_modes.contains(&mode) {
+        return Ok(());
     }
-    Ok(())
+    Err(CoreError::Denied(format!(
+        "in permission mode `{mode}` {} does not ask before it acts: only the user can pick it \
+         (/mode or --permission-mode), not a plugin (plugins may use: {})",
+        backend.name,
+        list_or_none(backend.asking_modes)
+    )))
+}
+
+/// Refuses to send a plugin's message into session `id` if it runs in a mode
+/// in which its agent does not ask (see [`refuse_unasked_mode`]): the user
+/// chose that mode for their own messages, not for a plugin's.
+pub fn refuse_unasked_session(actions: &dyn SessionActions, id: &str) -> Result<(), CoreError> {
+    let backend = actions.backend_info(id)?;
+    let mode = actions
+        .list()
+        .into_iter()
+        .find(|s| s.id == id)
+        .and_then(|s| s.mode);
+    let mode = mode.as_deref().unwrap_or("default");
+    if backend.asking_modes.contains(&mode) {
+        return Ok(());
+    }
+    Err(CoreError::Denied(format!(
+        "session {id} runs in permission mode `{mode}`, in which {} does not ask before \
+         it acts: plugins cannot send to it",
+        backend.name
+    )))
+}
+
+fn list_or_none(modes: &[&str]) -> String {
+    if modes.is_empty() {
+        "none".into()
+    } else {
+        modes.join(", ")
+    }
 }
 
 /// The argument of `h7.status` functions.
@@ -108,6 +135,10 @@ pub trait SessionActions: Send + Sync {
     }
     fn backend_info(&self, _id: &str) -> Result<BackendInfo, CoreError> {
         Err(CoreError::Unavailable)
+    }
+    /// What backend `name` can do, if the server has it.
+    fn backend(&self, _name: &str) -> Option<BackendInfo> {
+        None
     }
     /// Delivers `text` from session `from` to session `to`; returns the turn it starts.
     async fn relay(&self, _from: &str, _to: &str, _text: String) -> Result<u64, CoreError> {
@@ -256,10 +287,11 @@ impl SessionActions for ServerActions {
     }
 
     async fn create(&self, params: SessionCreateParams) -> Result<String, CoreError> {
-        if let Some(mode) = &params.permission_mode {
-            refuse_unprompted_mode(mode)?;
-        }
         let state = self.state()?;
+        // An unknown backend is left to `create`, which names it.
+        if let Some(backend) = state.sessions().describe_backend(&params.backend) {
+            refuse_unasked_mode(&backend, params.permission_mode.as_deref())?;
+        }
         Ok(state.sessions().create(params).await?.session_id)
     }
 
@@ -274,7 +306,12 @@ impl SessionActions for ServerActions {
         Ok(self.state()?.sessions().backend_info(id)?)
     }
 
+    fn backend(&self, name: &str) -> Option<BackendInfo> {
+        self.0.upgrade()?.sessions().describe_backend(name)
+    }
+
     async fn relay(&self, from: &str, to: &str, text: String) -> Result<u64, CoreError> {
+        refuse_unasked_session(self, to)?;
         Ok(self.state()?.sessions().relay(from, to, text).await?)
     }
 
@@ -313,7 +350,7 @@ impl SessionActions for ServerActions {
     }
 
     async fn set_mode(&self, id: &str, mode: String) -> Result<(), CoreError> {
-        refuse_unprompted_mode(&mode)?;
+        refuse_unasked_mode(&self.backend_info(id)?, Some(&mode))?;
         Ok(self.state()?.sessions().set_mode(id, mode).await?)
     }
 

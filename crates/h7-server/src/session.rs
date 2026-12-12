@@ -726,6 +726,11 @@ impl SessionManager {
             .await)
     }
 
+    /// What backend `name` can do, if this manager has it.
+    pub fn describe_backend(&self, name: &str) -> Option<BackendInfo> {
+        self.registry.get(name).map(|backend| backend.describe())
+    }
+
     /// What the session's backend can do.
     pub fn backend_info(&self, id: &str) -> Result<BackendInfo, SessionError> {
         Ok(self.get(id)?.backend_info)
@@ -2349,6 +2354,7 @@ mod tests {
                 gate_tools: false,
                 models: &[],
                 modes: &[],
+                asking_modes: &[],
             }
         }
 
@@ -5361,6 +5367,7 @@ mod tests {
                 gate_tools: true,
                 models: &[],
                 modes: &[],
+                asking_modes: &[],
             }
         }
 

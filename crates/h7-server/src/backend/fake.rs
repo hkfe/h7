@@ -72,6 +72,7 @@ impl Backend for FakeBackend {
             gate_tools: false,
             models: MODELS,
             modes: MODES,
+            asking_modes: MODES,
         }
     }
 

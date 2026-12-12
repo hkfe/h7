@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use h7_protocol::event::NoticeLevel;
-use h7_server::plugins::{SessionActions, StatusCx, refuse_unprompted_mode};
+use h7_server::plugins::{SessionActions, StatusCx, refuse_unasked_mode};
 use h7_server::session::SessionError;
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
@@ -105,7 +105,10 @@ fn switch_fn(
                 name.ok_or_else(|| HostError::invalid_argument(format!("{what}(name): a string")))?;
             if mode {
                 // Also refused by the server's actions; checked here so no call is made.
-                refuse_unprompted_mode(&name).map_err(core_host_error)?;
+                if let Some(backend) = link.as_ref().and_then(|l| l.actions.backend_info(&id).ok())
+                {
+                    refuse_unasked_mode(&backend, Some(&name)).map_err(core_host_error)?;
+                }
             }
             on_server(link, move |actions| async move {
                 if mode {
@@ -608,7 +611,7 @@ mod tests {
             let f = st.function(
                 r#"local ctx = ...
                    local codes = {}
-                   for _, mode in { "bypassPermissions", "dontAsk", "full-access" } do
+                   for _, mode in { "bypassPermissions", "dontAsk", "full-access", "acceptEdits" } do
                        local ok, e = pcall(ctx.set_mode, mode)
                        table.insert(codes, ok and "ok" or e.code)
                    end
@@ -617,7 +620,7 @@ mod tests {
             let values = st.call(&f, ctx, SECOND).await.unwrap();
             assert_eq!(
                 values[0].to_string().unwrap(),
-                "permission_denied,permission_denied,permission_denied"
+                "permission_denied,permission_denied,permission_denied,permission_denied"
             );
         });
         assert!(actions.calls.lock().unwrap().is_empty());

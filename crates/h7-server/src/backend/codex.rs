@@ -976,6 +976,12 @@ pub const CODEX_SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 /// The environment variable that names the `codex` executable to run.
 pub const CODEX_BIN_ENV: &str = "H7_CODEX_BIN";
 
+/// The modes in which Codex asks before an edit or a command: only its
+/// read-only sandbox (`untrusted` approvals). In `default` (workspace-write,
+/// `on-request`) it edits and runs commands in its folder without asking; in
+/// `full-access` it never asks.
+pub const ASKING_MODES: &[&str] = &["read-only", "plan"];
+
 /// The approval policy and sandbox a permission mode stands for. `plan`,
 /// `acceptEdits` and `bypassPermissions` are accepted so that a script
 /// written for Claude keeps working; anything else is an error, because a
@@ -1172,6 +1178,7 @@ impl Backend for CodexBackend {
             gate_tools: true,
             models: &[],
             modes: &[],
+            asking_modes: ASKING_MODES,
         }
     }
 
