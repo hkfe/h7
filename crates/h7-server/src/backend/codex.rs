@@ -113,12 +113,15 @@
 //! (the diff is taken from the `fileChange` item) and failed turns.
 
 use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use h7_protocol::event::{AgentEvent, NoticeLevel, ToolKind};
 use serde_json::{Value, json};
 
-use super::H7_MCP_SERVER;
-use super::process::{CodecOutput, LineCodec, unparseable_line};
+use super::process::{CodecOutput, LineCodec, ProcessSpec, spawn_json_lines, unparseable_line};
+use super::{Backend, BackendHandle, BackendInfo, H7_MCP_SERVER, SessionConfig};
 
 const BACKEND: &str = "codex";
 
@@ -947,6 +950,186 @@ impl CodexCodec {
             turn: None,
         });
         events
+    }
+}
+
+/// How long the `codex` process may take to exit after its stdin is closed:
+/// it tears down its own children first.
+pub const CODEX_SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
+/// The environment variable that names the `codex` executable to run.
+pub const CODEX_BIN_ENV: &str = "H7_CODEX_BIN";
+
+/// The approval policy and sandbox a permission mode stands for. `plan`,
+/// `acceptEdits` and `bypassPermissions` are accepted so that a script
+/// written for Claude keeps working; anything else is an error, because a
+/// silent fallback to a wider sandbox would be the unsafe choice.
+pub fn policy_for(mode: Option<&str>) -> Result<Policy, String> {
+    let (approval_policy, sandbox) = match mode {
+        None | Some("default" | "acceptEdits") => ("on-request", "workspace-write"),
+        Some("read-only" | "plan") => ("untrusted", "read-only"),
+        Some("full-access" | "bypassPermissions") => ("never", "danger-full-access"),
+        Some(other) => {
+            return Err(format!(
+                "unknown permission mode `{other}` for codex: use default, read-only or full-access"
+            ));
+        }
+    };
+    Ok(Policy {
+        approval_policy,
+        sandbox,
+    })
+}
+
+/// An MCP server Codex is told to start, through `-c mcp_servers.*`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServer {
+    pub name: String,
+    pub command: PathBuf,
+    pub args: Vec<String>,
+}
+
+/// `text` as a TOML basic string: quoted, with `"` and `\` escaped and
+/// control characters as `\uXXXX`.
+fn toml_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The command line of `codex` for a session (without the program name):
+/// `app-server`, then one `-c` override pair per MCP server.
+pub fn codex_args(servers: &[McpServer]) -> Result<Vec<String>, String> {
+    let mut args = vec!["app-server".to_owned()];
+    for server in servers {
+        let command = server.command.to_str().ok_or_else(|| {
+            format!(
+                "the MCP server {} has a path that is not valid Unicode",
+                server.name
+            )
+        })?;
+        let list: Vec<String> = server.args.iter().map(|a| toml_string(a)).collect();
+        args.push("-c".to_owned());
+        args.push(format!(
+            "mcp_servers.{}.command={}",
+            server.name,
+            toml_string(command)
+        ));
+        args.push("-c".to_owned());
+        args.push(format!(
+            "mcp_servers.{}.args=[{}]",
+            server.name,
+            list.join(", ")
+        ));
+    }
+    Ok(args)
+}
+
+/// The executable to run: `program` if given, else `env` (the value of
+/// `H7_CODEX_BIN`) if set and not empty, else `codex` from PATH.
+fn resolve(program: Option<&Path>, env: Option<OsString>) -> anyhow::Result<PathBuf> {
+    if let Some(program) = program {
+        return Ok(program.to_path_buf());
+    }
+    if let Some(path) = env.filter(|value| !value.is_empty()) {
+        let path = PathBuf::from(path);
+        anyhow::ensure!(
+            path.exists(),
+            "{CODEX_BIN_ENV} points at {}, which does not exist",
+            path.display()
+        );
+        return Ok(path);
+    }
+    which::which("codex").map_err(|_| {
+        anyhow::anyhow!("codex CLI not found on PATH (install it, or set {CODEX_BIN_ENV})")
+    })
+}
+
+/// Runs `codex app-server`, one process per session.
+pub struct CodexBackend {
+    program: Option<PathBuf>,
+    extra_args: Vec<String>,
+}
+
+impl CodexBackend {
+    /// Starts `codex` from `H7_CODEX_BIN` or PATH.
+    pub fn new() -> Self {
+        Self {
+            program: None,
+            extra_args: Vec::new(),
+        }
+    }
+
+    /// Starts `program` with `extra_args` after `app-server` (for tests
+    /// that run a stand-in).
+    pub fn with_program(program: PathBuf, extra_args: Vec<String>) -> Self {
+        Self {
+            program: Some(program),
+            extra_args,
+        }
+    }
+}
+
+impl Default for CodexBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl Backend for CodexBackend {
+    fn name(&self) -> &'static str {
+        BACKEND
+    }
+
+    /// Codex takes extra tools from MCP servers given as `-c mcp_servers.*`.
+    fn describe(&self) -> BackendInfo {
+        BackendInfo {
+            name: BACKEND,
+            tool_injection: true,
+        }
+    }
+
+    fn shutdown_grace(&self) -> Duration {
+        CODEX_SHUTDOWN_GRACE
+    }
+
+    async fn spawn(&self, config: SessionConfig) -> anyhow::Result<BackendHandle> {
+        let program = resolve(self.program.as_deref(), std::env::var_os(CODEX_BIN_ENV))?;
+        let policy = policy_for(config.permission_mode.as_deref()).map_err(anyhow::Error::msg)?;
+        let cwd = config
+            .cwd
+            .to_str()
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "the working directory {} is not valid Unicode, which Codex cannot be given",
+                    config.cwd.display()
+                )
+            })?
+            .to_owned();
+        let mut args = codex_args(&[]).map_err(anyhow::Error::msg)?;
+        args.extend(self.extra_args.iter().cloned());
+        spawn_json_lines(ProcessSpec {
+            backend: BACKEND,
+            program: program.clone(),
+            args,
+            cwd: config.cwd,
+            codec: Box::new(CodexCodec::new(CodexOptions {
+                cwd,
+                policy,
+                program: program.display().to_string(),
+            })),
+            shutdown_grace: CODEX_SHUTDOWN_GRACE,
+        })
     }
 }
 
@@ -2437,5 +2620,707 @@ mod tests {
                 "{line}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod backend_tests {
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use h7_protocol::event::{AgentEvent as E, NoticeLevel, ToolKind};
+    use h7_protocol::test_support::TempHome;
+    use serde_json::json;
+
+    use super::*;
+    use crate::backend::{AgentCommand, BackendRegistry, testing};
+    use crate::session::SessionManager;
+    use h7_protocol::methods::SessionCreateParams;
+
+    // ---- policy_for -------------------------------------------------
+
+    #[test]
+    fn policy_for_maps_every_mode() {
+        let rows: [(Option<&str>, &str, &str); 7] = [
+            (None, "on-request", "workspace-write"),
+            (Some("default"), "on-request", "workspace-write"),
+            (Some("acceptEdits"), "on-request", "workspace-write"),
+            (Some("read-only"), "untrusted", "read-only"),
+            (Some("plan"), "untrusted", "read-only"),
+            (Some("full-access"), "never", "danger-full-access"),
+            (Some("bypassPermissions"), "never", "danger-full-access"),
+        ];
+        for (mode, approval_policy, sandbox) in rows {
+            assert_eq!(
+                policy_for(mode),
+                Ok(Policy {
+                    approval_policy,
+                    sandbox
+                }),
+                "{mode:?}"
+            );
+        }
+        assert_eq!(
+            policy_for(Some("dontAsk")),
+            Err(
+                "unknown permission mode `dontAsk` for codex: use default, read-only or full-access"
+                    .to_owned()
+            )
+        );
+    }
+
+    // ---- codex_args -------------------------------------------------
+
+    fn server(command: &str, args: &[&str]) -> McpServer {
+        McpServer {
+            name: "h7".into(),
+            command: command.into(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn codex_args_without_servers_is_app_server() {
+        assert_eq!(codex_args(&[]).unwrap(), ["app-server"]);
+    }
+
+    #[test]
+    fn codex_args_writes_toml_strings() {
+        let args = codex_args(&[server(
+            "/opt/h7 bin/h7",
+            &["mcp-bridge", "--session", "s\"1"],
+        )])
+        .unwrap();
+        assert_eq!(
+            args,
+            [
+                "app-server",
+                "-c",
+                "mcp_servers.h7.command=\"/opt/h7 bin/h7\"",
+                "-c",
+                "mcp_servers.h7.args=[\"mcp-bridge\", \"--session\", \"s\\\"1\"]",
+            ]
+        );
+    }
+
+    #[test]
+    fn codex_args_escapes_backslashes_and_control_characters() {
+        let args = codex_args(&[server("C:\\Program Files\\h7.exe", &["a\nb\u{7f}"])]).unwrap();
+        assert_eq!(
+            args[2],
+            "mcp_servers.h7.command=\"C:\\\\Program Files\\\\h7.exe\""
+        );
+        assert_eq!(args[4], "mcp_servers.h7.args=[\"a\\u000Ab\\u007F\"]");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_args_refuses_a_path_that_is_not_unicode() {
+        use std::os::unix::ffi::OsStringExt;
+        let command = PathBuf::from(OsString::from_vec(vec![b'/', 0xff]));
+        let error = codex_args(&[McpServer {
+            name: "h7".into(),
+            command,
+            args: vec![],
+        }])
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "the MCP server h7 has a path that is not valid Unicode"
+        );
+    }
+
+    // ---- resolve ----------------------------------------------------
+
+    #[test]
+    fn a_fixed_program_wins() {
+        let program = Path::new("/somewhere/codex");
+        assert_eq!(
+            resolve(Some(program), Some("/elsewhere".into())).unwrap(),
+            program
+        );
+    }
+
+    #[test]
+    fn a_missing_env_path_is_an_error() {
+        let error = resolve(None, Some("/no/such/codex-binary".into())).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{CODEX_BIN_ENV} points at {}, which does not exist",
+                Path::new("/no/such/codex-binary").display()
+            )
+        );
+    }
+
+    #[test]
+    fn an_existing_env_path_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("codex");
+        std::fs::write(&file, b"").unwrap();
+        assert_eq!(resolve(None, Some(file.clone().into())).unwrap(), file);
+    }
+
+    #[test]
+    fn an_empty_env_value_falls_through_to_path() {
+        // Whether `codex` is installed here or not, the answer comes from PATH.
+        match resolve(None, Some(OsString::new())) {
+            Ok(_) => {}
+            Err(error) => assert!(error.to_string().contains("not found on PATH"), "{error}"),
+        }
+    }
+
+    // ---- the stand-in -----------------------------------------------
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    fn backend(extra: &[&str]) -> CodexBackend {
+        CodexBackend::with_program(
+            testing::example("fake_codex"),
+            extra.iter().map(|a| (*a).to_owned()).collect(),
+        )
+    }
+
+    fn config() -> SessionConfig {
+        SessionConfig {
+            cwd: std::env::temp_dir(),
+            permission_mode: None,
+        }
+    }
+
+    async fn next(handle: &mut BackendHandle) -> Option<E> {
+        tokio::time::timeout(WAIT, handle.events.recv())
+            .await
+            .expect("timed out waiting for an event")
+    }
+
+    /// The next event that is not `Raw`.
+    async fn next_event(handle: &mut BackendHandle) -> E {
+        loop {
+            match next(handle).await.expect("the stream ended") {
+                E::Raw { .. } => continue,
+                event => return event,
+            }
+        }
+    }
+
+    async fn send(handle: &BackendHandle, command: AgentCommand) {
+        handle.commands.send(command).await.unwrap();
+    }
+
+    async fn say(handle: &BackendHandle, text: &str) {
+        send(handle, AgentCommand::UserMessage(text.into())).await;
+    }
+
+    /// Events (without `Raw`) up to and including the next `TurnCompleted`.
+    async fn turn(handle: &mut BackendHandle) -> Vec<E> {
+        let mut events = Vec::new();
+        loop {
+            let event = next_event(handle).await;
+            let done = matches!(event, E::TurnCompleted { .. });
+            events.push(event);
+            if done {
+                return events;
+            }
+        }
+    }
+
+    /// Shuts down and checks that the process exits with code 0.
+    async fn shut_down(mut handle: BackendHandle) {
+        send(&handle, AgentCommand::Shutdown).await;
+        loop {
+            match next(&mut handle).await {
+                Some(E::SessionExited { code, .. }) => {
+                    assert_eq!(code, Some(0));
+                    return;
+                }
+                Some(E::BackendError { message }) => panic!("backend error: {message}"),
+                Some(_) => {}
+                None => panic!("the stream ended without SessionExited"),
+            }
+        }
+    }
+
+    fn text(text: &str, partial: bool) -> E {
+        E::AssistantText {
+            text: text.into(),
+            partial,
+        }
+    }
+
+    fn usage() -> E {
+        E::Usage {
+            input_tokens: 100,
+            output_tokens: 10,
+            cost_usd: None,
+        }
+    }
+
+    fn done(result: Option<&str>) -> E {
+        E::TurnCompleted {
+            is_error: false,
+            result: result.map(str::to_owned),
+            turn: None,
+        }
+    }
+
+    fn interrupted() -> E {
+        E::TurnCompleted {
+            is_error: true,
+            result: None,
+            turn: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_prompt_sent_at_once_runs_after_the_handshake() {
+        let mut handle = backend(&[]).spawn(config()).await.unwrap();
+        say(&handle, "hello").await;
+        let mut events = vec![next_event(&mut handle).await];
+        events.extend(turn(&mut handle).await);
+        // `UserMessage` is the session's to write, not the backend's.
+        assert_eq!(
+            events,
+            [
+                E::SessionStarted {
+                    backend: "codex".into(),
+                    model: Some("fake-codex-1".into()),
+                    backend_session_id: Some("thread-1".into()),
+                },
+                text("ech", true),
+                text("o: hello", true),
+                text("echo: hello", false),
+                usage(),
+                done(Some("echo: hello")),
+            ]
+        );
+        shut_down(handle).await;
+    }
+
+    #[tokio::test]
+    async fn usage_is_per_turn() {
+        let mut handle = backend(&[]).spawn(config()).await.unwrap();
+        say(&handle, "hello").await;
+        next_event(&mut handle).await;
+        turn(&mut handle).await;
+        say(&handle, "again").await;
+        let events = turn(&mut handle).await;
+        assert!(events.contains(&usage()), "{events:?}");
+        assert!(events.contains(&text("echo: again", false)), "{events:?}");
+        shut_down(handle).await;
+    }
+
+    #[tokio::test]
+    async fn interrupt_ends_the_turn_and_keeps_the_process() {
+        let mut handle = backend(&[]).spawn(config()).await.unwrap();
+        say(&handle, "slow").await;
+        loop {
+            if next_event(&mut handle).await == text("working", true) {
+                break;
+            }
+        }
+        send(&handle, AgentCommand::Interrupt).await;
+        let events = turn(&mut handle).await;
+        assert_eq!(events, [text("working", false), interrupted()]);
+        say(&handle, "hello").await;
+        let events = turn(&mut handle).await;
+        assert!(events.contains(&usage()), "{events:?}");
+        assert_eq!(events.last(), Some(&done(Some("echo: hello"))));
+        shut_down(handle).await;
+    }
+
+    /// Runs `approve` (or `edit`) and returns the events up to the approval
+    /// request, with the handle.
+    async fn until_approval(script: &str) -> (BackendHandle, Vec<E>) {
+        let mut handle = backend(&[]).spawn(config()).await.unwrap();
+        say(&handle, script).await;
+        let mut events = Vec::new();
+        loop {
+            let event = next_event(&mut handle).await;
+            let asked = matches!(event, E::ApprovalRequested { .. });
+            events.push(event);
+            if asked {
+                return (handle, events);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_approval_is_requested_with_its_kind_and_answered() {
+        for approved in [true, false] {
+            let (mut handle, events) = until_approval("approve").await;
+            assert!(
+                events.iter().any(
+                    |e| matches!(e, E::ToolCall { id, name, kind: ToolKind::Shell, .. }
+                    if id == "item-2" && name == "commandExecution")
+                ),
+                "{events:?}"
+            );
+            let Some(E::ApprovalRequested {
+                id,
+                tool,
+                kind,
+                input,
+            }) = events.last()
+            else {
+                panic!("{events:?}");
+            };
+            assert_eq!((id.as_str(), tool.as_str()), ("0", "commandExecution"));
+            assert_eq!(*kind, ToolKind::Shell);
+            assert_eq!(input["command"], "echo hi");
+            send(
+                &handle,
+                AgentCommand::Approval {
+                    id: "0".into(),
+                    approved,
+                },
+            )
+            .await;
+            let events = turn(&mut handle).await;
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, E::ApprovalResolved { .. })),
+                "{events:?}"
+            );
+            let result = events
+                .iter()
+                .find_map(|e| match e {
+                    E::ToolResult {
+                        id,
+                        output,
+                        is_error,
+                    } => Some((id.clone(), output.clone(), *is_error)),
+                    _ => None,
+                })
+                .expect("a tool result");
+            if approved {
+                assert_eq!(result, ("item-2".into(), json!("hi\n"), false));
+                assert!(events.contains(&text("approved", false)), "{events:?}");
+            } else {
+                assert_eq!(result.0, "item-2");
+                assert!(result.2, "{result:?}");
+                assert!(events.contains(&text("denied", false)), "{events:?}");
+            }
+            shut_down(handle).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_change_is_an_edit() {
+        let (mut handle, events) = until_approval("edit").await;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, E::ToolCall { name, kind: ToolKind::Edit, .. } if name == "fileChange")),
+            "{events:?}"
+        );
+        let Some(E::ApprovalRequested { kind, input, .. }) = events.last() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(*kind, ToolKind::Edit);
+        assert_eq!(input["changes"][0]["path"], "note.txt");
+        send(
+            &handle,
+            AgentCommand::Approval {
+                id: "0".into(),
+                approved: true,
+            },
+        )
+        .await;
+        let events = turn(&mut handle).await;
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                E::ToolResult {
+                    is_error: false,
+                    ..
+                }
+            )),
+            "{events:?}"
+        );
+        assert!(events.contains(&text("approved", false)), "{events:?}");
+        shut_down(handle).await;
+    }
+
+    #[tokio::test]
+    async fn kinds_reach_the_session() {
+        let mut handle = backend(&[]).spawn(config()).await.unwrap();
+        let mut seen = Vec::new();
+        for script in ["read", "plugin", "web", "late"] {
+            say(&handle, script).await;
+            let events = turn(&mut handle).await;
+            let call = events
+                .iter()
+                .position(|e| matches!(e, E::ToolCall { .. }))
+                .unwrap_or_else(|| panic!("{script}: {events:?}"));
+            let result = events
+                .iter()
+                .position(|e| matches!(e, E::ToolResult { .. }))
+                .unwrap_or_else(|| panic!("{script}: {events:?}"));
+            assert!(call < result, "{script}: {events:?}");
+            let (
+                E::ToolCall {
+                    id: call_id,
+                    name,
+                    kind,
+                    ..
+                },
+                E::ToolResult { id: result_id, .. },
+            ) = (&events[call], &events[result])
+            else {
+                unreachable!()
+            };
+            assert_eq!(call_id, result_id, "{script}");
+            seen.push((script, name.clone(), *kind));
+        }
+        assert_eq!(seen[0].2, ToolKind::Read);
+        assert_eq!(
+            (seen[1].1.as_str(), seen[1].2),
+            ("h7.note_add", ToolKind::Plugin)
+        );
+        assert_eq!(seen[2].2, ToolKind::Web);
+        shut_down(handle).await;
+    }
+
+    #[tokio::test]
+    async fn codex_warnings_are_notices() {
+        let mut handle = backend(&[]).spawn(config()).await.unwrap();
+        say(&handle, "warn").await;
+        let events = turn(&mut handle).await;
+        let notices: Vec<&E> = events
+            .iter()
+            .filter(|e| matches!(e, E::Notice { .. }))
+            .collect();
+        let notice = |level, text: &str| E::Notice {
+            level,
+            text: text.into(),
+        };
+        assert_eq!(
+            notices,
+            [
+                &notice(NoticeLevel::Warn, "codex: slow network"),
+                &notice(NoticeLevel::Warn, "codex configuration: unknown key x"),
+                &notice(
+                    NoticeLevel::Warn,
+                    "codex could not start the MCP server mcp_a: spawn failed"
+                ),
+                &notice(NoticeLevel::Info, "codex is retrying: overloaded"),
+            ]
+        );
+        assert_eq!(events.last(), Some(&done(Some("warned"))));
+        shut_down(handle).await;
+    }
+
+    #[tokio::test]
+    async fn interrupt_during_an_approval_cancels_it() {
+        let (mut handle, _) = until_approval("approve").await;
+        send(&handle, AgentCommand::Interrupt).await;
+        let events = turn(&mut handle).await;
+        assert_eq!(events.last(), Some(&interrupted()), "{events:?}");
+        say(&handle, "hello").await;
+        let events = turn(&mut handle).await;
+        assert_eq!(events.last(), Some(&done(Some("echo: hello"))));
+        shut_down(handle).await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_reports_codex_s_message_once() {
+        let mut handle = backend(&[]).spawn(config()).await.unwrap();
+        say(&handle, "fail").await;
+        let mut events = vec![next_event(&mut handle).await];
+        events.extend(turn(&mut handle).await);
+        let ends: Vec<&E> = events
+            .iter()
+            .filter(|e| matches!(e, E::TurnCompleted { .. }))
+            .collect();
+        assert_eq!(
+            ends,
+            [&E::TurnCompleted {
+                is_error: true,
+                result: Some("model unavailable (run `codex login`)".into()),
+                turn: None,
+            }]
+        );
+        assert!(
+            !events.iter().any(|e| matches!(e, E::BackendError { .. })),
+            "{events:?}"
+        );
+        shut_down(handle).await;
+    }
+
+    #[tokio::test]
+    async fn an_unsupported_request_does_not_hang_the_turn() {
+        let mut handle = backend(&[]).spawn(config()).await.unwrap();
+        say(&handle, "elicit").await;
+        let events = turn(&mut handle).await;
+        assert!(
+            events.iter().any(|e| matches!(e, E::Notice { text, .. }
+                if text.contains("mcpServer/elicitation/request"))),
+            "{events:?}"
+        );
+        assert!(
+            events.contains(&text("elicitation: error", false)),
+            "{events:?}"
+        );
+        shut_down(handle).await;
+    }
+
+    /// The `BackendError` of a session that cannot start, then its exit.
+    async fn refused(extra: &[&str]) -> String {
+        let mut handle = backend(extra).spawn(config()).await.unwrap();
+        let mut message = None;
+        loop {
+            match next(&mut handle).await.expect("the stream ended") {
+                E::BackendError { message: m } => message = Some(m),
+                E::SessionExited { code, .. } => {
+                    assert_eq!(code, Some(0));
+                    return message.expect("a BackendError before the exit");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_old_codex_is_refused() {
+        let message = refused(&["--version", "0.135.0"]).await;
+        assert!(message.contains("older than 0.162.0"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_thread_ends_the_session() {
+        let message = refused(&["--fail", "thread-start"]).await;
+        assert!(message.contains("not signed in"), "{message}");
+        assert!(message.contains("codex login"), "{message}");
+    }
+
+    fn manager(backend: CodexBackend) -> SessionManager {
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(backend));
+        SessionManager::new(registry, crate::bus::EventBus::new())
+    }
+
+    fn params(prompt: &str) -> SessionCreateParams {
+        SessionCreateParams {
+            backend: "codex".into(),
+            cwd: std::env::temp_dir(),
+            prompt: Some(prompt.into()),
+            permission_mode: None,
+        }
+    }
+
+    /// The session's events so far, polled until `stop` matches one.
+    async fn log_until(sessions: &SessionManager, id: &str, stop: fn(&E) -> bool) -> Vec<E> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let replay = sessions.subscribe(id, 0).unwrap().replay;
+            if replay.iter().any(|(_, e)| stop(e)) || Instant::now() >= deadline {
+                return replay.into_iter().map(|(_, e)| e).collect();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_exit_is_waited_for() {
+        let mut handle = backend(&["--exit-delay-ms", "4000"])
+            .spawn(config())
+            .await
+            .unwrap();
+        say(&handle, "hello").await;
+        turn(&mut handle).await;
+        let start = Instant::now();
+        send(&handle, AgentCommand::Shutdown).await;
+        loop {
+            if let E::SessionExited { code, .. } = next(&mut handle).await.expect("the stream") {
+                assert_eq!(code, Some(0));
+                break;
+            }
+        }
+        assert!(
+            start.elapsed() >= Duration::from_millis(3900),
+            "{:?}",
+            start.elapsed()
+        );
+
+        let _home = TempHome::new();
+        let sessions = manager(backend(&["--exit-delay-ms", "4000"]));
+        let id = sessions.create(params("hello")).await.unwrap().session_id;
+        log_until(&sessions, &id, |e| matches!(e, E::TurnCompleted { .. })).await;
+        sessions.close(&id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn sensitive_notifications_never_reach_the_session_log() {
+        let home = TempHome::new();
+        let sessions = manager(backend(&[]));
+        let id = sessions.create(params("hello")).await.unwrap().session_id;
+        log_until(&sessions, &id, |e| matches!(e, E::TurnCompleted { .. })).await;
+        sessions.close(&id).await.unwrap();
+        let path = home.path().join("sessions").join(format!("{id}.jsonl"));
+        let log = std::fs::read_to_string(path).unwrap();
+        for secret in [
+            "secret-host",
+            "secret-installation",
+            "secret-plan",
+            "secret-balance",
+        ] {
+            assert!(!log.contains(secret), "{secret} reached the log: {log}");
+        }
+        assert!(log.contains("\"redacted\":true"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn the_session_records_kinds_and_cancels_on_interrupt() {
+        let _home = TempHome::new();
+        let sessions = manager(backend(&[]));
+        let id = sessions.create(params("approve")).await.unwrap().session_id;
+        log_until(&sessions, &id, |e| matches!(e, E::ApprovalRequested { .. })).await;
+        sessions.interrupt(&id).await.unwrap();
+        log_until(&sessions, &id, |e| matches!(e, E::TurnCompleted { .. })).await;
+        sessions.close(&id).await.unwrap();
+        let events: Vec<E> = sessions
+            .subscribe(&id, 0)
+            .unwrap()
+            .replay
+            .into_iter()
+            .map(|(_, e)| e)
+            .collect();
+        let request = events
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    E::ApprovalRequested {
+                        kind: ToolKind::Shell,
+                        ..
+                    }
+                )
+            })
+            .unwrap_or_else(|| panic!("{events:#?}"));
+        let resolved: Vec<usize> = events
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| matches!(e, E::ApprovalResolved { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(resolved.len(), 1, "{events:#?}");
+        assert_eq!(
+            events[resolved[0]],
+            E::ApprovalResolved {
+                id: "0".into(),
+                approved: false
+            }
+        );
+        let end = events
+            .iter()
+            .position(|e| matches!(e, E::TurnCompleted { is_error: true, .. }))
+            .unwrap_or_else(|| panic!("{events:#?}"));
+        assert!(request < resolved[0] && resolved[0] < end, "{events:#?}");
+        assert!(
+            !events.iter().any(|e| matches!(e, E::BackendError { .. })),
+            "{events:#?}"
+        );
     }
 }

@@ -3,7 +3,7 @@
 //! process, each test under its own `H7_HOME`.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -961,6 +961,281 @@ fn the_ui_flags_are_refused_with_a_subcommand() {
     assert_eq!(output.status.code(), Some(2), "{}", describe(&output));
     assert!(
         stderr(&output).contains("--idle-secs"),
+        "{}",
+        describe(&output)
+    );
+}
+
+// ---- the Codex backend, against the stand-in `fake_codex` ----------------
+
+/// The `fake_codex` example of `h7-server`, built once per test run. Cargo
+/// is asked where it put the binary rather than guessing from this test
+/// binary's own path.
+fn fake_codex() -> &'static Path {
+    use std::sync::OnceLock;
+
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let output = Command::new(cargo)
+            .args([
+                "build",
+                "--quiet",
+                "-p",
+                "h7-server",
+                "--example",
+                "fake_codex",
+                "--message-format=json",
+            ])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .stderr(Stdio::inherit())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "building fake_codex failed");
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|m| m["reason"] == "compiler-artifact" && m["target"]["name"] == "fake_codex")
+            .filter_map(|m| m["executable"].as_str().map(PathBuf::from))
+            .next_back()
+            .expect("cargo reported no executable for fake_codex")
+    })
+}
+
+/// `h7` with the Codex stand-in as `codex`.
+fn h7_codex(home: &Path) -> Command {
+    let mut command = h7(home);
+    command.env("H7_CODEX_BIN", fake_codex());
+    command
+}
+
+fn session_id(output: &Output) -> String {
+    stderr(output)
+        .lines()
+        .find_map(|line| line.strip_prefix("session "))
+        .unwrap_or_else(|| panic!("no session line: {}", describe(output)))
+        .trim()
+        .to_string()
+}
+
+/// The text of the session's log file.
+fn session_log(home: &Path, id: &str) -> String {
+    std::fs::read_to_string(home.join("sessions").join(format!("{id}.jsonl"))).unwrap()
+}
+
+#[test]
+fn run_with_the_codex_backend() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let run = h7_codex(home.path())
+        .args(["run", "--backend", "codex", "hello"])
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(0), "{}", describe(&run));
+    assert_eq!(stdout(&run), "> hello\necho: hello\n");
+    let id = session_id(&run);
+
+    let ls = h7_codex(home.path()).arg("ls").output().unwrap();
+    let line = stdout(&ls)
+        .lines()
+        .find(|line| line.contains(&id))
+        .map(str::to_owned)
+        .unwrap_or_else(|| panic!("{}", describe(&ls)));
+    assert!(line.contains("codex"), "{line}");
+
+    let send = h7_codex(home.path())
+        .args(["send", &id, "again"])
+        .output()
+        .unwrap();
+    assert!(send.status.success(), "{}", describe(&send));
+    assert!(stdout(&send).contains("echo: again"), "{}", describe(&send));
+}
+
+#[test]
+fn codex_tool_calls_carry_their_kind() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let run = h7_codex(home.path())
+        .args(["run", "--backend", "codex", "read"])
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(0), "{}", describe(&run));
+    let out = stdout(&run);
+    assert!(
+        out.contains("[tool] commandExecution"),
+        "{}",
+        describe(&run)
+    );
+    assert!(out.contains("h7 fixture"), "{}", describe(&run));
+    let log = session_log(home.path(), &session_id(&run));
+    let call = log
+        .lines()
+        .find(|line| line.contains("\"tool_call\""))
+        .unwrap_or_else(|| panic!("no tool_call in {log}"));
+    assert!(call.contains("\"kind\":\"read\""), "{call}");
+
+    let warn = h7_codex(home.path())
+        .args(["run", "--backend", "codex", "warn"])
+        .output()
+        .unwrap();
+    assert_eq!(warn.status.code(), Some(0), "{}", describe(&warn));
+    assert!(
+        stderr(&warn).contains("codex: slow network"),
+        "{}",
+        describe(&warn)
+    );
+}
+
+#[test]
+fn codex_approval_round_trip() {
+    use std::io::{BufRead, BufReader};
+
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let mut run = ChildGuard(
+        h7_codex(home.path())
+            .args(["run", "--backend", "codex", "approve"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut run_stderr = BufReader::new(run.0.stderr.take().unwrap());
+    let mut line = String::new();
+    run_stderr.read_line(&mut line).unwrap();
+    let id = line
+        .trim()
+        .strip_prefix("session ")
+        .unwrap_or_else(|| panic!("no session line: {line:?}"))
+        .to_string();
+
+    // Until the approval is pending, `h7 approve` fails.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let approve = loop {
+        let approve = h7_codex(home.path())
+            .args(["approve", &id, "0"])
+            .output()
+            .unwrap();
+        if approve.status.success() || Instant::now() >= deadline {
+            break approve;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(approve.status.success(), "{}", describe(&approve));
+
+    let status = exited_within(&mut run.0, Duration::from_secs(20))
+        .expect("run did not exit after the approval");
+    let mut out = String::new();
+    run.0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert!(status.success(), "run exited with {status}: {out}");
+    assert!(out.contains("[approval 0]"), "{out}");
+    assert!(out.contains("[approved 0]"), "{out}");
+    assert!(out.trim_end().ends_with("approved"), "{out}");
+}
+
+#[test]
+fn codex_permission_mode_is_passed() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let run = h7_codex(home.path())
+        .args([
+            "run",
+            "--backend",
+            "codex",
+            "--permission-mode",
+            "read-only",
+            "hello",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(0), "{}", describe(&run));
+    let log = session_log(home.path(), &session_id(&run));
+    assert!(log.contains("\"approvalPolicy\":\"untrusted\""), "{log}");
+    assert!(log.contains("\"sandbox\":\"read-only\""), "{log}");
+}
+
+#[test]
+fn an_unknown_codex_permission_mode_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let run = h7_codex(home.path())
+        .args([
+            "run",
+            "--backend",
+            "codex",
+            "--permission-mode",
+            "dontAsk",
+            "hello",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(1), "{}", describe(&run));
+    assert!(
+        stderr(&run).contains("unknown permission mode"),
+        "{}",
+        describe(&run)
+    );
+    let ls = h7_codex(home.path()).arg("ls").output().unwrap();
+    assert!(stdout(&ls).contains("no sessions"), "{}", describe(&ls));
+}
+
+#[test]
+fn a_missing_codex_is_reported() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let missing = home.path().join("no-such-codex");
+    let run = h7(home.path())
+        .env("H7_CODEX_BIN", &missing)
+        .args(["run", "--backend", "codex", "hello"])
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(1), "{}", describe(&run));
+    assert!(
+        stderr(&run).contains("does not exist"),
+        "{}",
+        describe(&run)
+    );
+}
+
+#[test]
+fn closing_a_codex_session_ends_the_process() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let run = h7_codex(home.path())
+        .args(["run", "--backend", "codex", "hello"])
+        .output()
+        .unwrap();
+    let id = session_id(&run);
+    let close = h7_codex(home.path()).args(["close", &id]).output().unwrap();
+    assert!(close.status.success(), "{}", describe(&close));
+    let ls = h7_codex(home.path()).arg("ls").output().unwrap();
+    let line = stdout(&ls)
+        .lines()
+        .find(|line| line.contains(&id))
+        .map(str::to_owned)
+        .unwrap_or_else(|| panic!("{}", describe(&ls)));
+    assert!(line.contains("exited"), "{line}");
+}
+
+#[test]
+fn help_lists_the_backend_flag() {
+    let home = tempfile::tempdir().unwrap();
+    let output = h7(home.path()).arg("--help").output().unwrap();
+    assert!(output.status.success(), "{}", describe(&output));
+    assert!(
+        stdout(&output).contains("--backend"),
         "{}",
         describe(&output)
     );

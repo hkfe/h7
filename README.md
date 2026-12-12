@@ -22,11 +22,14 @@ cargo install --path crates/h7 # installs `h7` into ~/.cargo/bin
 
 The `claude` backend needs the Claude Code CLI (`claude`) on `PATH`.
 
+The `codex` backend needs the Codex CLI (`codex`, 0.162.0 or newer) on `PATH`,
+signed in (`codex login`); `H7_CODEX_BIN` names another executable.
+
 ## Commands
 
 ```
 h7 [--idle-secs N] [--no-color] [--session ID]
-h7 run [--backend claude] [--cwd DIR] [--permission-mode MODE] <PROMPT>
+h7 run [--backend claude|codex] [--cwd DIR] [--permission-mode MODE] <PROMPT>
 h7 attach [SESSION_ID] [--no-follow]
 h7 send <SESSION_ID> <TEXT>
 h7 ls
@@ -257,7 +260,8 @@ cargo test --workspace
 The tests never touch `~/.h7` or a running server: each one uses its own
 temporary `H7_HOME`. They use an in-process scripted backend, `fake`, which the
 server registers only when it runs with `H7_ENABLE_FAKE_BACKEND=1`; no test
-starts the real `claude` CLI. CI runs the same three commands on Windows,
+starts the real `claude` or `codex` CLI (the Codex tests run a scripted
+stand-in process). CI runs the same three commands on Windows,
 Linux and macOS.
 
 ## What changed since milestone 1

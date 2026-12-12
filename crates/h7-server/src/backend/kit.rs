@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use h7_protocol::event::AgentEvent;
 
+use super::codex::CodexBackend;
 use super::conform::Conform;
 use super::fake::FakeBackend;
-use super::{AgentCommand, Backend, BackendHandle, SessionConfig};
+use super::{AgentCommand, Backend, BackendHandle, SessionConfig, testing};
 
 /// Fails, naming the stream and the event, if `events` breaks an invariant.
 fn assert_conforms(name: &str, events: &[AgentEvent]) {
@@ -198,6 +199,116 @@ async fn every_fake_script_conforms() {
             fake_session(&["approve", "tool"], false).await,
         ),
         ("fake crash", fake_session(&["tool", "crash"], true).await),
+    ];
+    for (name, events) in sessions {
+        assert_conforms(name, &events);
+        let exits = events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::SessionExited { .. }))
+            .count();
+        assert_eq!(exits, 1, "{name}: {events:#?}");
+        assert!(
+            matches!(events.last(), Some(AgentEvent::SessionExited { .. })),
+            "{name}: SessionExited is not last: {events:#?}"
+        );
+    }
+}
+
+/// Runs a Codex stand-in session: the twin of `fake_session`.
+async fn codex_session(messages: &[&str], approved: bool) -> Vec<AgentEvent> {
+    let config = SessionConfig {
+        cwd: std::env::temp_dir(),
+        permission_mode: None,
+    };
+    let backend = CodexBackend::with_program(testing::example("fake_codex"), vec![]);
+    let mut handle = backend.spawn(config).await.unwrap();
+    let mut events = Vec::new();
+    for message in messages {
+        handle
+            .commands
+            .send(AgentCommand::UserMessage((*message).into()))
+            .await
+            .unwrap();
+        events.extend(codex_turn(&mut handle, approved, None).await);
+    }
+    let _ = handle.commands.send(AgentCommand::Shutdown).await;
+    while let Some(event) = next(&mut handle).await {
+        events.push(event);
+    }
+    events
+}
+
+/// Reads one turn's events; answers every approval with `approved`; sends
+/// `Interrupt` once `interrupt_at` has been seen.
+async fn codex_turn(
+    handle: &mut BackendHandle,
+    approved: bool,
+    interrupt_at: Option<&AgentEvent>,
+) -> Vec<AgentEvent> {
+    let mut events = Vec::new();
+    loop {
+        let event = next(handle).await.expect("codex ended mid-turn");
+        if let AgentEvent::ApprovalRequested { id, .. } = &event {
+            let answer = AgentCommand::Approval {
+                id: id.clone(),
+                approved,
+            };
+            handle.commands.send(answer).await.unwrap();
+        }
+        if interrupt_at == Some(&event) {
+            handle.commands.send(AgentCommand::Interrupt).await.unwrap();
+        }
+        let ends = matches!(
+            event,
+            AgentEvent::TurnCompleted { .. } | AgentEvent::SessionExited { .. }
+        );
+        events.push(event);
+        if ends {
+            return events;
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_codex_script_conforms() {
+    let config = SessionConfig {
+        cwd: std::env::temp_dir(),
+        permission_mode: None,
+    };
+    let backend = CodexBackend::with_program(testing::example("fake_codex"), vec![]);
+    let mut handle = backend.spawn(config).await.unwrap();
+    handle
+        .commands
+        .send(AgentCommand::UserMessage("slow".into()))
+        .await
+        .unwrap();
+    let partial = AgentEvent::AssistantText {
+        text: "working".into(),
+        partial: true,
+    };
+    let mut interrupted = codex_turn(&mut handle, true, Some(&partial)).await;
+    let _ = handle.commands.send(AgentCommand::Shutdown).await;
+    while let Some(event) = next(&mut handle).await {
+        interrupted.push(event);
+    }
+
+    let sessions = [
+        (
+            "codex allowed",
+            codex_session(
+                &[
+                    "hello", "read", "plugin", "web", "late", "approve", "edit", "warn", "elicit",
+                    "fail",
+                ],
+                true,
+            )
+            .await,
+        ),
+        (
+            "codex denied",
+            codex_session(&["approve", "edit", "read"], false).await,
+        ),
+        ("codex interrupted", interrupted),
     ];
     for (name, events) in sessions {
         assert_conforms(name, &events);

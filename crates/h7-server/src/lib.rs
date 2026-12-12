@@ -17,6 +17,7 @@ use tracing::instrument::WithSubscriber;
 
 use crate::backend::BackendRegistry;
 use crate::backend::claude::ClaudeBackend;
+use crate::backend::codex::CodexBackend;
 use crate::backend::fake::FakeBackend;
 use crate::bus::EventBus;
 use crate::session::SessionManager;
@@ -210,11 +211,12 @@ async fn ctrl_c() {
     }
 }
 
-/// The backends `config` enables. `claude` is always registered; a missing
-/// CLI is reported when a session is created.
+/// The backends `config` enables. `claude` and `codex` are always registered;
+/// a missing CLI is reported when a session is created.
 fn backends(config: &ServerConfig) -> BackendRegistry {
     let mut registry = BackendRegistry::new();
     registry.register(Arc::new(ClaudeBackend));
+    registry.register(Arc::new(CodexBackend::new()));
     if config.enable_fake_backend {
         registry.register(Arc::new(FakeBackend));
     }
@@ -379,6 +381,18 @@ mod tests {
                 take_start_lock: true,
             });
             assert!(registry.get("claude").is_some());
+        }
+    }
+
+    #[test]
+    fn codex_backend_is_always_registered() {
+        for enable_fake_backend in [false, true] {
+            let registry = backends(&ServerConfig {
+                enable_fake_backend,
+                handle_signals: false,
+                take_start_lock: true,
+            });
+            assert!(registry.get("codex").is_some());
         }
     }
 }

@@ -122,6 +122,17 @@ mod tests {
             }
         );
         assert_eq!(
+            codex::CodexBackend::new().describe(),
+            BackendInfo {
+                name: "codex",
+                tool_injection: true,
+            }
+        );
+        assert_eq!(
+            codex::CodexBackend::new().shutdown_grace(),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
             fake::FakeBackend.describe(),
             BackendInfo {
                 name: "fake",
