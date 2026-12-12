@@ -1,0 +1,21 @@
+[package]
+name = "h7-profile"
+version.workspace = true
+edition.workspace = true
+
+[features]
+# Test helpers (isolated git, throwaway repositories) for this crate's tests and h7's.
+test-support = ["dep:tempfile"]
+
+[dependencies]
+h7-protocol = { path = "../h7-protocol" }
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+tempfile = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
