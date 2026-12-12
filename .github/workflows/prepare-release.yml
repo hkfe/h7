@@ -1,0 +1,140 @@
+name: Prepare release
+
+# One click cuts a release: pick the bump, and this opens the pull request
+# `Release vX.Y.Z` into master with the version bump and the CHANGELOG entry.
+# Merging that pull request is the release (Tag release takes over from there).
+# See RELEASING.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Semver bump. Before 1.0.0, breaking changes bump minor (major = go to 1.0.0)."
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      version:
+        description: "Exact version instead of the bump, e.g. 0.3.0 or 0.3.0-rc.1 (optional)."
+        type: string
+        required: false
+        default: ""
+      from:
+        description: "Branch to release: staging (normal) or master (hotfix already merged there)."
+        type: choice
+        options: [staging, master]
+        default: staging
+
+permissions:
+  contents: write # push the release branch
+  pull-requests: write # open the release pull request
+  actions: write # start CI on the release branch
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.from }}
+          fetch-depth: 0 # full history and tags, for the changelog
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Compute the next version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+          OVERRIDE: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          current="$(python3 .github/scripts/release.py current)"
+          args=("$BUMP")
+          if [ -n "$OVERRIDE" ]; then args+=(--version "$OVERRIDE"); fi
+          # A version that was never tagged (e.g. the first release) may be released as is.
+          if ! git rev-parse -q --verify "refs/tags/v$current" >/dev/null; then
+            args+=(--allow-current)
+          fi
+          next="$(python3 .github/scripts/release.py next "${args[@]}")"
+          if git rev-parse -q --verify "refs/tags/v$next" >/dev/null; then
+            echo "::error::Tag v$next already exists."
+            exit 1
+          fi
+          if git ls-remote --exit-code --heads origin "release/v$next" >/dev/null; then
+            echo "::error::Branch release/v$next already exists. Merge or delete its pull request first."
+            exit 1
+          fi
+          last_tag="$(git tag -l 'v[0-9]*' --sort=-creatordate | head -n 1)"
+          echo "Releasing $current -> $next (previous tag: ${last_tag:-none})"
+          {
+            echo "current=$current"
+            echo "next=$next"
+            echo "last_tag=$last_tag"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Bump the version
+        env:
+          NEXT: ${{ steps.version.outputs.next }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/release.py set-version "$NEXT"
+          cargo update --workspace
+          # Fail early if the bump left the manifests inconsistent.
+          cargo metadata --locked --format-version 1 --no-deps > /dev/null
+
+      - name: Update CHANGELOG.md
+        env:
+          NEXT: ${{ steps.version.outputs.next }}
+          LAST_TAG: ${{ steps.version.outputs.last_tag }}
+        run: |
+          set -euo pipefail
+          search=""
+          if [ -n "$LAST_TAG" ]; then
+            # A day of slack: the ancestry check in release.py does the exact cut.
+            tagged="$(git log -1 --format=%ct "$LAST_TAG")"
+            since="$(date -u -d "@$((tagged - 86400))" +%Y-%m-%dT%H:%M:%SZ)"
+            search="merged:>=$since"
+          fi
+          gh pr list --state merged --limit 1000 --search "$search" \
+            --json number,title,mergeCommit > "$RUNNER_TEMP/prs.json"
+          python3 .github/scripts/release.py changelog "$NEXT" "$(date -u +%Y-%m-%d)" \
+            "$RUNNER_TEMP/prs.json" --last-tag "$LAST_TAG"
+          python3 .github/scripts/release.py section "$NEXT" > "$RUNNER_TEMP/section.md"
+          cat "$RUNNER_TEMP/section.md"
+
+      - name: Commit and open the release pull request
+        env:
+          NEXT: ${{ steps.version.outputs.next }}
+          CURRENT: ${{ steps.version.outputs.current }}
+          FROM: ${{ inputs.from }}
+        run: |
+          set -euo pipefail
+          branch="release/v$NEXT"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add Cargo.toml Cargo.lock CHANGELOG.md
+          git commit -m "Release v$NEXT"
+          git push origin "$branch"
+          {
+            echo "Release **v$NEXT** (from \`$FROM\`, previous version $CURRENT)."
+            echo
+            echo "Merging this pull request tags \`v$NEXT\` on master, builds the binaries and"
+            echo "publishes the GitHub Release (workflow *Tag release*). Edit CHANGELOG.md on this"
+            echo "branch first if the entry needs work. See RELEASING.md."
+            echo
+            echo "## CHANGELOG"
+            echo
+            cat "$RUNNER_TEMP/section.md"
+          } > "$RUNNER_TEMP/body.md"
+          gh pr create --base master --head "$branch" \
+            --title "Release v$NEXT" --body-file "$RUNNER_TEMP/body.md"
+          # The push above was made with GITHUB_TOKEN, so it started no CI: start it.
+          gh workflow run ci.yml --ref "$branch"

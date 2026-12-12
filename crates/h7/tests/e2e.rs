@@ -807,9 +807,11 @@ fn version_flag() {
     let home = tempfile::tempdir().unwrap();
     let output = h7(home.path()).arg("--version").output().unwrap();
     assert!(output.status.success(), "{}", describe(&output));
+    // The version comes from `[workspace.package]` in the root Cargo.toml, the
+    // single source of truth that the release workflows bump.
     assert_eq!(
         stdout(&output).trim_end(),
-        "h7 0.1.0",
+        concat!("h7 ", env!("CARGO_PKG_VERSION")),
         "{}",
         describe(&output)
     );
