@@ -88,6 +88,27 @@
 //! test). Lines are re-serialised compactly, key order kept. A test checks
 //! that nothing personal is left.
 //!
+//! # Models and modes
+//!
+//! Modes ([`MODES`]) map onto the approval policy and sandbox Codex takes:
+//!
+//! | mode          | `approvalPolicy` | sandbox (`SandboxPolicy` type) |
+//! |---------------|------------------|--------------------------------|
+//! | `default`     | `on-request`     | `workspace-write` (`workspaceWrite`) |
+//! | `read-only`   | `untrusted`      | `read-only` (`readOnly`) |
+//! | `full-access` | `never`          | `danger-full-access` (`dangerFullAccess`) |
+//!
+//! Only a session that names `full-access` (as its permission mode, or with
+//! `/mode full-access`) runs without a sandbox or approvals; nothing else
+//! ever widens it, and the Claude mode names are accepted at session creation
+//! only (see [`policy_for`]), not as switch targets.
+//!
+//! Models come from Codex's `model/list` (visible models, by `id`), asked once
+//! per backend after the first thread opens and cached for the life of the
+//! server. [`FALLBACK_MODELS`] is what a backend reports until then, and for
+//! good when Codex does not answer. A session captures the list when it is
+//! created, so the very first session of a server sees the fallback list.
+//!
 //! # What H7 writes
 //!
 //! - `start`: `initialize` (client name `h7`). Its response is checked for the
@@ -116,6 +137,13 @@
 //!   elicitation, dynamic tools, the legacy approvals, unknown methods) gets
 //!   an error reply (code -32601) and a notice, so the turn never waits for
 //!   H7.
+//! - `model/list`, once after the `thread/start` response when the backend's
+//!   model cache is empty (see "Models and modes"); the response only fills
+//!   the cache.
+//! - `set_model` / `set_mode` write nothing. The choice is added to every
+//!   later `turn/start` (`model`; `approvalPolicy` and `sandboxPolicy`), which
+//!   Codex applies "for this turn and subsequent turns", so a switch needs no
+//!   restart and never touches a turn in flight.
 //! - Shutdown writes nothing: the driver closes stdin and Codex exits.
 //!
 //! Unverified against a real Codex: the error reply, file-change approvals
@@ -148,6 +176,44 @@ use super::process::{CodecOutput, LineCodec, ProcessSpec, spawn_json_lines, unpa
 use super::{Backend, BackendHandle, BackendInfo, H7_MCP_SERVER, PluginTools, SessionConfig};
 
 const BACKEND: &str = "codex";
+
+/// The mode names a session can switch to; see "Models and modes".
+pub const MODES: &[&str] = &["default", "read-only", "full-access"];
+
+/// The models reported until (or unless) `model/list` answers.
+pub const FALLBACK_MODELS: &[&str] = &["gpt-5-codex", "gpt-5"];
+
+/// The model names learned from Codex's `model/list`, shared by the sessions
+/// of one backend. Set once; the names live as long as the program (one
+/// small leak per backend, because `BackendInfo` holds `'static` slices).
+#[derive(Debug, Clone, Default)]
+pub struct ModelCache(std::sync::Arc<std::sync::OnceLock<&'static [&'static str]>>);
+
+impl ModelCache {
+    pub fn get(&self) -> Option<&'static [&'static str]> {
+        self.0.get().copied()
+    }
+
+    fn learn(&self, names: Vec<String>) {
+        self.0.get_or_init(|| {
+            let leaked: Vec<&'static str> = names
+                .into_iter()
+                .map(|n| &*Box::leak(n.into_boxed_str()))
+                .collect();
+            Box::leak(leaked.into_boxed_slice())
+        });
+    }
+}
+
+/// The `sandboxPolicy` object `turn/start` takes for a sandbox name.
+fn sandbox_policy(sandbox: &str) -> Value {
+    let kind = match sandbox {
+        "read-only" => "readOnly",
+        "danger-full-access" => "dangerFullAccess",
+        _ => "workspaceWrite",
+    };
+    json!({"type": kind})
+}
 
 /// The oldest codex-cli this adapter was recorded against.
 pub const MIN_CODEX_VERSION: (u64, u64, u64) = (0, 162, 0);
@@ -306,6 +372,12 @@ pub struct CodexCodec {
     total: Tokens,
     /// What earlier `Usage` events add up to.
     reported: Tokens,
+    /// The model chosen with `set_model`; sent with every later `turn/start`.
+    model: Option<String>,
+    /// The policy chosen with `set_mode`; sent with every later `turn/start`.
+    mode: Option<Policy>,
+    /// Where `model/list` is learned into; `None`: it is not asked.
+    models: Option<ModelCache>,
 }
 
 #[derive(Debug)]
@@ -322,6 +394,7 @@ enum Sent {
     ThreadStart,
     TurnStart,
     TurnInterrupt,
+    ModelList,
 }
 
 #[derive(Debug, Default)]
@@ -379,7 +452,17 @@ impl CodexCodec {
             turn: None,
             total: Tokens::default(),
             reported: Tokens::default(),
+            model: None,
+            mode: None,
+            models: None,
         }
+    }
+
+    /// Asks Codex for its models once the thread is open and files them in `cache`
+    /// (unless it already holds a list).
+    pub fn with_model_cache(mut self, cache: ModelCache) -> Self {
+        self.models = Some(cache);
+        self
     }
 
     /// A request line; remembers what it was for.
@@ -402,11 +485,15 @@ impl CodexCodec {
         let thread_id = thread_id.clone();
         let text = self.waiting.pop_front()?;
         self.turn = Some(Turn::default());
-        Some(self.request(
-            Sent::TurnStart,
-            "turn/start",
-            json!({"threadId": thread_id, "input": [{"type": "text", "text": text}]}),
-        ))
+        let mut params = json!({"threadId": thread_id, "input": [{"type": "text", "text": text}]});
+        if let Some(model) = &self.model {
+            params["model"] = json!(model);
+        }
+        if let Some(policy) = self.mode {
+            params["approvalPolicy"] = json!(policy.approval_policy);
+            params["sandboxPolicy"] = sandbox_policy(policy.sandbox);
+        }
+        Some(self.request(Sent::TurnStart, "turn/start", params))
     }
 
     /// The lines that interrupt the turn in flight: a `cancel` for every
@@ -504,6 +591,24 @@ impl CodexCodec {
                 }
             }
             (Sent::TurnInterrupt, _) => CodecOutput::event(raw(message)),
+            (Sent::ModelList, error) => {
+                if error.is_none()
+                    && let Some(cache) = &self.models
+                {
+                    let names: Vec<String> = message["result"]["data"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|m| m["hidden"].as_bool() != Some(true))
+                        .filter_map(|m| m["id"].as_str().or_else(|| m["model"].as_str()))
+                        .map(str::to_owned)
+                        .collect();
+                    if !names.is_empty() {
+                        cache.learn(names);
+                    }
+                }
+                CodecOutput::event(raw(message))
+            }
         }
     }
 
@@ -565,6 +670,10 @@ impl CodexCodec {
             events: vec![started, raw(message)],
             ..CodecOutput::default()
         };
+        if self.models.as_ref().is_some_and(|c| c.get().is_none()) {
+            let list = self.request(Sent::ModelList, "model/list", json!({}));
+            out.lines.push(list);
+        }
         out.lines.extend(self.next_turn());
         out
     }
@@ -725,6 +834,28 @@ impl LineCodec for CodexCodec {
             });
         }
         Some(out)
+    }
+
+    fn set_model(&mut self, model: &str) -> Option<CodecOutput> {
+        self.model = Some(model.to_owned());
+        Some(CodecOutput::default())
+    }
+
+    fn set_mode(&mut self, mode: &str) -> Option<CodecOutput> {
+        let policy = if MODES.contains(&mode) {
+            policy_for(Some(mode))
+        } else {
+            Err(format!(
+                "unknown mode `{mode}` for codex: use default, read-only or full-access"
+            ))
+        };
+        Some(match policy {
+            Ok(policy) => {
+                self.mode = Some(policy);
+                CodecOutput::default()
+            }
+            Err(message) => CodecOutput::event(notice(NoticeLevel::Warn, message)),
+        })
     }
 
     fn approval(&mut self, id: &str, approved: bool) -> CodecOutput {
@@ -1132,6 +1263,7 @@ fn resolve(program: Option<&Path>, env: Option<OsString>) -> anyhow::Result<Path
 
 /// Runs `codex app-server`, one process per session.
 pub struct CodexBackend {
+    models: ModelCache,
     program: Option<PathBuf>,
     extra_args: Vec<String>,
 }
@@ -1140,6 +1272,7 @@ impl CodexBackend {
     /// Starts `codex` from `H7_CODEX_BIN` or PATH.
     pub fn new() -> Self {
         Self {
+            models: ModelCache::default(),
             program: None,
             extra_args: Vec::new(),
         }
@@ -1149,6 +1282,7 @@ impl CodexBackend {
     /// that run a stand-in).
     pub fn with_program(program: PathBuf, extra_args: Vec<String>) -> Self {
         Self {
+            models: ModelCache::default(),
             program: Some(program),
             extra_args,
         }
@@ -1176,8 +1310,8 @@ impl Backend for CodexBackend {
             name: BACKEND,
             tool_injection: true,
             gate_tools: true,
-            models: &[],
-            modes: &[],
+            models: self.models.get().unwrap_or(FALLBACK_MODELS),
+            modes: MODES,
             asking_modes: ASKING_MODES,
         }
     }
@@ -1207,11 +1341,14 @@ impl Backend for CodexBackend {
             program: program.clone(),
             args,
             cwd: config.cwd,
-            codec: Box::new(CodexCodec::new(CodexOptions {
-                cwd,
-                policy,
-                program: program.display().to_string(),
-            })),
+            codec: Box::new(
+                CodexCodec::new(CodexOptions {
+                    cwd,
+                    policy,
+                    program: program.display().to_string(),
+                })
+                .with_model_cache(self.models.clone()),
+            ),
             shutdown_grace: CODEX_SHUTDOWN_GRACE,
         })
     }
@@ -2194,6 +2331,146 @@ mod tests {
         codec.on_stdout(INITIALIZED);
         codec.on_stdout(THREAD_STARTED);
         codec
+    }
+
+    /// The `turn/start` params `codec` writes for `text`.
+    fn turn_params(codec: &mut CodexCodec, text: &str) -> Value {
+        let lines = codec.user_message(text).lines;
+        let line = lines
+            .iter()
+            .find(|l| l.contains("\"turn/start\""))
+            .unwrap_or_else(|| panic!("no turn/start in {lines:?}"));
+        json_of(line)["params"].clone()
+    }
+
+    fn finish_turn(codec: &mut CodexCodec) {
+        started(codec, "u1");
+        turn_completed(codec, "u1", "completed", Value::Null);
+    }
+
+    #[test]
+    fn a_set_model_is_sent_with_every_later_turn_only() {
+        let mut codec = ready();
+        let first = turn_params(&mut codec, "one");
+        assert!(first.get("model").is_none(), "{first}");
+        finish_turn(&mut codec);
+        assert_eq!(
+            codec.set_model("gpt-x").unwrap().lines,
+            Vec::<String>::new()
+        );
+        let second = turn_params(&mut codec, "two");
+        assert_eq!(second["model"], "gpt-x");
+        assert!(second.get("approvalPolicy").is_none(), "{second}");
+        finish_turn(&mut codec);
+        assert_eq!(turn_params(&mut codec, "three")["model"], "gpt-x");
+    }
+
+    #[test]
+    fn a_switch_during_a_turn_waits_for_the_next_turn_start() {
+        let mut codec = ready();
+        let first = turn_params(&mut codec, "one");
+        assert!(first.get("model").is_none());
+        // The turn is in flight: the switch writes nothing and the queued
+        // message starts with it when the turn ends.
+        assert!(codec.set_model("gpt-x").unwrap().lines.is_empty());
+        assert!(codec.user_message("two").lines.is_empty());
+        started(&mut codec, "u1");
+        let out = codec.on_stdout(&note(
+            "turn/completed",
+            json!({"threadId": "t", "turn": {"id": "u1", "items": [], "status": "completed", "error": null}}),
+        ));
+        let line = out.lines.iter().find(|l| l.contains("turn/start")).unwrap();
+        assert_eq!(json_of(line)["params"]["model"], "gpt-x");
+    }
+
+    #[test]
+    fn a_mode_maps_onto_the_policy_pair() {
+        let cases = [
+            ("default", "on-request", "workspaceWrite"),
+            ("read-only", "untrusted", "readOnly"),
+            ("full-access", "never", "dangerFullAccess"),
+        ];
+        for (mode, approval, sandbox) in cases {
+            let mut codec = ready();
+            let out = codec.set_mode(mode).unwrap();
+            assert!(out.lines.is_empty() && out.events.is_empty(), "{mode}");
+            let params = turn_params(&mut codec, "hi");
+            assert_eq!(params["approvalPolicy"], approval, "{mode}");
+            assert_eq!(params["sandboxPolicy"], json!({"type": sandbox}), "{mode}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_mode_is_refused_and_changes_nothing() {
+        let mut codec = ready();
+        codec.set_mode("read-only").unwrap();
+        for bad in ["bypassPermissions", "plan", "acceptEdits", "nope"] {
+            let out = codec.set_mode(bad).unwrap();
+            let [E::Notice { level, text }] = &out.events[..] else {
+                panic!("{bad}: {:?}", out.events)
+            };
+            assert_eq!(*level, NoticeLevel::Warn);
+            assert!(text.contains("unknown mode"), "{text}");
+        }
+        let params = turn_params(&mut codec, "hi");
+        assert_eq!(params["approvalPolicy"], "untrusted");
+        assert_eq!(params["sandboxPolicy"], json!({"type": "readOnly"}));
+    }
+
+    #[test]
+    fn a_switch_keeps_the_threads_model_in_session_started() {
+        let mut codec = codec();
+        codec.start();
+        codec.on_stdout(INITIALIZED);
+        codec.set_model("gpt-x").unwrap();
+        let out = codec.on_stdout(THREAD_STARTED);
+        assert!(
+            matches!(&out.events[0], E::SessionStarted { model: Some(m), .. } if m != "gpt-x"),
+            "{:?}",
+            out.events
+        );
+    }
+
+    #[test]
+    fn model_list_is_asked_once_and_fills_the_cache() {
+        let cache = ModelCache::default();
+        let mut codec = codec().with_model_cache(cache.clone());
+        codec.start();
+        codec.on_stdout(INITIALIZED);
+        let out = codec.on_stdout(THREAD_STARTED);
+        let list = out
+            .lines
+            .iter()
+            .find(|l| l.contains("model/list"))
+            .unwrap_or_else(|| panic!("{:?}", out.lines));
+        let id = json_of(list)["id"].clone();
+        assert!(cache.get().is_none());
+        codec.on_stdout(
+            &json!({"id": id, "result": {"data": [
+                {"id": "m-1", "hidden": false}, {"id": "m-hidden", "hidden": true}, {"model": "m-2"}
+            ]}})
+            .to_string(),
+        );
+        assert_eq!(cache.get(), Some(&["m-1", "m-2"][..]));
+        // A second session of the same backend does not ask again.
+        let mut again = CodexCodec::new(options(NEVER)).with_model_cache(cache);
+        again.start();
+        again.on_stdout(INITIALIZED);
+        let out = again.on_stdout(THREAD_STARTED);
+        assert!(!out.lines.iter().any(|l| l.contains("model/list")));
+    }
+
+    #[test]
+    fn a_failed_model_list_keeps_the_fallback() {
+        let cache = ModelCache::default();
+        let mut codec = codec().with_model_cache(cache.clone());
+        codec.start();
+        codec.on_stdout(INITIALIZED);
+        let out = codec.on_stdout(THREAD_STARTED);
+        let list = out.lines.iter().find(|l| l.contains("model/list")).unwrap();
+        let id = json_of(list)["id"].clone();
+        codec.on_stdout(&json!({"id": id, "error": {"code": -1, "message": "no"}}).to_string());
+        assert!(cache.get().is_none());
     }
 
     #[test]
@@ -3504,5 +3781,221 @@ mod backend_tests {
             !events.iter().any(|e| matches!(e, E::BackendError { .. })),
             "{events:#?}"
         );
+    }
+
+    /// Waits until the session's log holds `n` completed turns.
+    async fn turns_done(sessions: &SessionManager, id: &str, n: usize) -> Vec<E> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let events: Vec<E> = sessions
+                .subscribe(id, 0)
+                .unwrap()
+                .replay
+                .into_iter()
+                .map(|(_, e)| e)
+                .collect();
+            let done = events
+                .iter()
+                .filter(|e| matches!(e, E::TurnCompleted { .. }))
+                .count();
+            if done >= n || Instant::now() >= deadline {
+                return events;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The result text of the `n`th (from 1) completed turn.
+    fn result_of(events: &[E], n: usize) -> String {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                E::TurnCompleted { result, .. } => Some(result.clone().unwrap_or_default()),
+                _ => None,
+            })
+            .nth(n - 1)
+            .unwrap_or_else(|| panic!("{events:#?}"))
+    }
+
+    #[test]
+    fn describe_lists_modes_and_fallback_models() {
+        let info = CodexBackend::new().describe();
+        assert_eq!(info.modes, ["default", "read-only", "full-access"]);
+        assert_eq!(info.models, FALLBACK_MODELS);
+        assert!(!info.models.is_empty());
+    }
+
+    #[tokio::test]
+    async fn model_list_replaces_the_fallback_for_later_sessions() {
+        let _home = TempHome::new();
+        let backend = backend(&[]);
+        assert_eq!(backend.describe().models, FALLBACK_MODELS);
+        let mut handle = backend.spawn(config()).await.unwrap();
+        say(&handle, "hello").await;
+        turn(&mut handle).await;
+        // Hidden models are not offered.
+        assert_eq!(backend.describe().models, ["fake-codex-1", "fake-codex-2"]);
+        shut_down(handle).await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_model_list_leaves_the_fallback() {
+        let backend = backend(&["--fail", "model-list"]);
+        let mut handle = backend.spawn(config()).await.unwrap();
+        say(&handle, "hello").await;
+        turn(&mut handle).await;
+        assert_eq!(backend.describe().models, FALLBACK_MODELS);
+        shut_down(handle).await;
+    }
+
+    #[tokio::test]
+    async fn model_and_mode_switch_on_the_next_turn_without_a_restart() {
+        use crate::commands::{complete_builtin, run_builtin};
+        let _home = TempHome::new();
+        let backend = backend(&[]);
+        let sessions = manager(backend);
+        let first = sessions.create(params("settings")).await.unwrap();
+        let id = first.session_id;
+        let events = turns_done(&sessions, &id, 1).await;
+        assert_eq!(
+            result_of(&events, 1),
+            "settings: model=- approval=- sandbox=-"
+        );
+        // The first session learned nothing yet; ask for a name it can take.
+        let info = sessions.backend_info(&id).unwrap();
+        let model = info.models[0];
+        run_builtin(&sessions, &id, "model", model).await.unwrap();
+        run_builtin(&sessions, &id, "mode", "read-only")
+            .await
+            .unwrap();
+        sessions.send(&id, "settings".into()).await.unwrap();
+        let events = turns_done(&sessions, &id, 2).await;
+        assert_eq!(
+            result_of(&events, 2),
+            format!("settings: model={model} approval=untrusted sandbox=readOnly")
+        );
+        // The same process served both turns.
+        let starts = events
+            .iter()
+            .filter(|e| matches!(e, E::SessionStarted { .. }))
+            .count();
+        assert_eq!(starts, 1);
+        assert_eq!(sessions.list()[0].model.as_deref(), Some(model));
+        assert_eq!(sessions.list()[0].mode.as_deref(), Some("read-only"));
+        assert_eq!(
+            complete_builtin(&sessions, &id, "mode", "").unwrap(),
+            ["default", "full-access", "read-only"]
+        );
+        assert_eq!(
+            complete_builtin(&sessions, &id, "mode", "f").unwrap(),
+            ["full-access"]
+        );
+        let models = complete_builtin(&sessions, &id, "model", "").unwrap();
+        let mut expected = info.models.to_vec();
+        expected.sort_unstable();
+        assert_eq!(models, expected);
+        sessions.close(&id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_later_session_offers_codex_s_own_models() {
+        use crate::commands::run_builtin;
+        let _home = TempHome::new();
+        let sessions = manager(backend(&[]));
+        let a = sessions.create(params("hello")).await.unwrap().session_id;
+        turns_done(&sessions, &a, 1).await;
+        let b = sessions.create(params("hello")).await.unwrap().session_id;
+        assert_eq!(
+            sessions.backend_info(&b).unwrap().models,
+            ["fake-codex-1", "fake-codex-2"]
+        );
+        run_builtin(&sessions, &b, "model", "fake-codex-2")
+            .await
+            .unwrap();
+        sessions.send(&b, "settings".into()).await.unwrap();
+        let events = turns_done(&sessions, &b, 2).await;
+        assert_eq!(
+            result_of(&events, 2),
+            "settings: model=fake-codex-2 approval=- sandbox=-"
+        );
+        sessions.close(&a).await.unwrap();
+        sessions.close(&b).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn invalid_names_are_refused_before_the_backend() {
+        use crate::commands::run_builtin;
+        let _home = TempHome::new();
+        let sessions = manager(backend(&[]));
+        let id = sessions.create(params("hello")).await.unwrap().session_id;
+        for (cmd, name) in [
+            ("model", "no-such-model"),
+            ("mode", "bypassPermissions"),
+            ("mode", "plan"),
+            ("mode", "nope"),
+        ] {
+            let error = run_builtin(&sessions, &id, cmd, name).await.unwrap_err();
+            assert!(
+                error.message.contains("must be one of"),
+                "{}",
+                error.message
+            );
+        }
+        assert!(sessions.list()[0].mode.is_none());
+        sessions.send(&id, "settings".into()).await.unwrap();
+        let events = turns_done(&sessions, &id, 2).await;
+        assert_eq!(
+            result_of(&events, 2),
+            "settings: model=- approval=- sandbox=-"
+        );
+        sessions.close(&id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_switch_while_a_turn_runs_applies_to_the_next_turn() {
+        use crate::commands::run_builtin;
+        let _home = TempHome::new();
+        let sessions = manager(backend(&[]));
+        let id = sessions.create(params("slow")).await.unwrap().session_id;
+        log_until(
+            &sessions,
+            &id,
+            |e| matches!(e, E::AssistantText { text, .. } if text == "working"),
+        )
+        .await;
+        run_builtin(&sessions, &id, "mode", "full-access")
+            .await
+            .unwrap();
+        run_builtin(&sessions, &id, "model", "gpt-5").await.unwrap();
+        // The running turn is untouched.
+        sessions.interrupt(&id).await.unwrap();
+        let events = turns_done(&sessions, &id, 1).await;
+        assert!(
+            matches!(
+                events.iter().find(|e| matches!(e, E::TurnCompleted { .. })),
+                Some(E::TurnCompleted { is_error: true, .. })
+            ),
+            "{events:#?}"
+        );
+        sessions.send(&id, "settings".into()).await.unwrap();
+        let events = turns_done(&sessions, &id, 2).await;
+        assert_eq!(
+            result_of(&events, 2),
+            "settings: model=gpt-5 approval=never sandbox=dangerFullAccess"
+        );
+        sessions.close(&id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_default_session_never_widens_the_sandbox() {
+        let _home = TempHome::new();
+        let sessions = manager(backend(&[]));
+        let id = sessions.create(params("hello")).await.unwrap().session_id;
+        turns_done(&sessions, &id, 1).await;
+        let log = log_until(&sessions, &id, |e| matches!(e, E::TurnCompleted { .. })).await;
+        let text = format!("{log:?}");
+        assert!(text.contains("on-request"), "{text}");
+        assert!(!text.contains("danger-full-access"), "{text}");
+        sessions.close(&id).await.unwrap();
     }
 }

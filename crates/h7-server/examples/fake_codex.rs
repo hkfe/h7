@@ -6,6 +6,7 @@
 //! - `--fail initialize`: answer `initialize` with an error.
 //! - `--fail thread-start`: answer `thread/start` with an error ("not signed in").
 //! - `--exit-delay-ms N`: at end of input, wait N ms before exiting 0.
+//! - `--fail model-list`: answer `model/list` with an error.
 //! - `-c KEY=VALUE`: accepted and echoed as `overrides` in the `initialize` result.
 //!   `mcp_servers.h7.{command,args,env.KEY}` also say how to start H7's bridge
 //!   (values are TOML strings and arrays of strings, read as JSON).
@@ -35,7 +36,11 @@
 //! - `slow`: one delta, then waits for `turn/interrupt`.
 //! - `fail`: an error and a failed turn (`unauthorized`).
 //! - `elicit`: an unsupported elicitation request; the answer tells how it was replied to.
+//! - `settings`: the answer `settings: model=<m> approval=<p> sandbox=<s>`, the
+//!   per-turn overrides this `turn/start` carried (`-` for an absent one).
 //! - anything else: the answer `echo: <text>`.
+//!
+//! `model/list` answers two models, `fake-codex-1` and `fake-codex-2`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -212,6 +217,8 @@ struct State {
     cwd: String,
     sandbox: Value,
     approval_policy: Value,
+    /// The overrides the latest `turn/start` carried, as the `settings` script reports them.
+    settings: String,
     turns: u64,
     items: u64,
     requests: u64,
@@ -231,6 +238,7 @@ impl State {
             cwd: ".".into(),
             sandbox: Value::Null,
             approval_policy: Value::Null,
+            settings: String::new(),
             turns: 0,
             items: 0,
             requests: 0,
@@ -496,6 +504,10 @@ impl State {
                 );
                 self.turn = Some((self.turns, Some(Pending::Elicit { request_id })));
             }
+            "settings" => {
+                let line = format!("settings: {}", self.settings);
+                out.extend(self.answer(&line));
+            }
             other => out.extend(self.answer(&format!("echo: {other}"))),
         }
         out
@@ -696,7 +708,26 @@ fn request(
                 .as_str()
                 .unwrap_or("")
                 .to_string();
+            let sandbox = params["sandboxPolicy"]["type"].as_str().unwrap_or("-");
+            state.settings = format!(
+                "model={} approval={} sandbox={sandbox}",
+                params["model"].as_str().unwrap_or("-"),
+                params["approvalPolicy"].as_str().unwrap_or("-"),
+            );
             state.start_turn(id, &text)
+        }
+        "model/list" => {
+            if state.thread.is_none() {
+                return Err("model/list before thread/start".into());
+            }
+            if state.config.fail.as_deref() == Some("model-list") {
+                return Ok(error(-32000, "model list unavailable"));
+            }
+            vec![json!({"id": id, "result": {"data": [
+                {"id": "fake-codex-1", "model": "fake-codex-1", "isDefault": true, "hidden": false},
+                {"id": "fake-codex-2", "model": "fake-codex-2", "isDefault": false, "hidden": false},
+                {"id": "fake-codex-hidden", "model": "fake-codex-hidden", "isDefault": false, "hidden": true},
+            ], "nextCursor": null}})]
         }
         "turn/interrupt" => match &state.turn {
             None => error(-32600, "no active turn"),
@@ -853,6 +884,29 @@ mod tests {
         v.iter()
             .find(|x| x["method"] == method)
             .unwrap_or_else(|| panic!("no {method}"))
+    }
+
+    #[test]
+    fn model_list_and_settings() {
+        let mut s = ready();
+        let out = feed(&mut s, r#"{"id":3,"method":"model/list","params":{}}"#);
+        let ids: Vec<&str> = out[0]["result"]["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["fake-codex-1", "fake-codex-2", "fake-codex-hidden"]);
+        let out = feed(
+            &mut s,
+            r#"{"id":4,"method":"turn/start","params":{"threadId":"thread-1","model":"m","approvalPolicy":"never","sandboxPolicy":{"type":"readOnly"},"input":[{"type":"text","text":"settings"}]}}"#,
+        );
+        let done = last_completed(&out);
+        assert!(
+            done.to_string()
+                .contains("settings: model=m approval=never sandbox=readOnly"),
+            "{done}"
+        );
     }
 
     #[test]

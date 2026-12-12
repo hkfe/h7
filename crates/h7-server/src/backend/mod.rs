@@ -375,8 +375,8 @@ mod tests {
                 tool_injection: true,
                 // Codex may call an MCP tool without asking: H7 asks itself.
                 gate_tools: true,
-                models: &[],
-                modes: &[],
+                models: codex::FALLBACK_MODELS,
+                modes: codex::MODES,
                 // `default` is Codex's workspace-write sandbox, where it edits
                 // and runs commands in its folder without asking.
                 asking_modes: &["read-only", "plan"]
