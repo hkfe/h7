@@ -889,7 +889,7 @@ impl App {
         });
         self.active = Some(id.to_owned());
         self.show_full_input = false;
-        self.confirm_close = None;
+        self.cancel_close();
         effects
     }
 
@@ -2999,6 +2999,22 @@ mod model_tests {
             app.update(key(KeyCode::Char('y'))),
             [approve("s1", "a1", true)]
         );
+    }
+
+    /// A switch to another session (here: one this UI started earlier) takes
+    /// the Ctrl+W question away with the session it was about.
+    #[test]
+    fn a_pending_ctrl_w_is_cancelled_by_a_switch_to_another_session() {
+        let (mut app, _) = attached();
+        app.update(ctrl('w'));
+        assert!(app.confirming_close());
+        app.update(Action::Created {
+            session_id: "s2".into(),
+        });
+        assert!(!app.confirming_close());
+        assert_eq!(app.status_message(), None);
+        typed(&mut app, "y");
+        assert_eq!(app.input_text(), "y", "the y is typed, not an answer");
     }
 
     #[test]

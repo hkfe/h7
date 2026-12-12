@@ -144,12 +144,13 @@ pub fn run(args: TuiArgs) -> anyhow::Result<()> {
 
         let guard = TerminalGuard::enter().context("cannot take over the terminal")?;
         let mut out = io::stdout();
+        let idle_after = (args.idle_secs > 0).then(|| Duration::from_secs(args.idle_secs));
         // Asked before the event stream exists: the answer arrives as input.
-        let aspect = screensaver::cell_aspect(&mut out);
+        let aspect = startup_aspect(idle_after, || screensaver::cell_aspect(&mut out));
         let options = Options {
             cwd,
             backend: args.backend,
-            idle_after: (args.idle_secs > 0).then(|| Duration::from_secs(args.idle_secs)),
+            idle_after,
             no_color: args.no_color || std::env::var_os("NO_COLOR").is_some(),
             session: args.session,
             aspect,
@@ -170,6 +171,16 @@ pub fn run(args: TuiArgs) -> anyhow::Result<()> {
         drop(guard);
         result
     })
+}
+
+/// The cell aspect for the screensaver: measured (`measure`) only if the
+/// screensaver can show, since asking the terminal drops the keys typed
+/// while the answer is awaited.
+fn startup_aspect(idle_after: Option<Duration>, measure: impl FnOnce() -> f64) -> f64 {
+    match idle_after {
+        Some(_) => measure(),
+        None => screensaver::DEFAULT_ASPECT,
+    }
 }
 
 /// Whether the terminal is in the state `TerminalGuard::enter` puts it in.
@@ -389,11 +400,18 @@ impl Requests {
                     // it. This list follows the close; it has no place to
                     // keep among the requests started meanwhile.
                     let generation = lists.fetch_add(1, Ordering::SeqCst) + 1;
-                    let listed: SessionListResult =
-                        client.request(method::SESSION_LIST, Empty {}).await?;
-                    Ok(Some(Outcome::Sessions {
-                        generation,
-                        sessions: listed.sessions,
+                    let listed =
+                        client.request::<_, SessionListResult>(method::SESSION_LIST, Empty {});
+                    Ok(Some(match listed.await {
+                        Ok(listed) => Outcome::Sessions {
+                            generation,
+                            sessions: listed.sessions,
+                        },
+                        // The close went through: what failed is the list.
+                        Err(error) => Outcome::Action(Action::RequestFailed {
+                            message: failure(&Effect::RefreshSessions, &error),
+                            effect: Effect::RefreshSessions,
+                        }),
                     }))
                 })
             }

@@ -1091,3 +1091,88 @@ async fn switching_there_and_back_reaches_the_server_in_the_order_asked() {
     ui.quit().await;
     server.abort();
 }
+
+/// A close that succeeds is not reported as a failed close when the session
+/// list fetched after it fails: what failed is the list.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_list_after_a_close_is_reported_as_a_failed_list() {
+    let home = TempHome::new();
+    let listener = transport::bind().unwrap();
+    // Answers hello and session.close, and fails session.list.
+    let server = tokio::spawn(async move {
+        let stream = listener.accept().await.unwrap();
+        let (read, mut write) = tokio::io::split(stream);
+        let mut reader = MessageReader::new(read);
+        while let Ok(Some(Message::Request(request))) = reader.next().await {
+            let response = match request.method.as_str() {
+                method::HELLO => Response::ok(
+                    request.id,
+                    serde_json::to_value(HelloResult {
+                        protocol_version: PROTOCOL_VERSION,
+                        server_version: env!("CARGO_PKG_VERSION").into(),
+                        client_id: 1,
+                        capabilities: vec![],
+                    })
+                    .unwrap(),
+                ),
+                method::SESSION_CLOSE => {
+                    Response::ok(request.id, serde_json::to_value(Empty {}).unwrap())
+                }
+                _ => Response::err(request.id, RpcError::new(code::INTERNAL_ERROR, "no list")),
+            };
+            if write_message(&mut write, &Message::Response(response))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    });
+    let options = Options {
+        cwd: home.path().to_owned(),
+        backend: "fake".into(),
+        idle_after: None,
+        no_color: true,
+        session: None,
+        aspect: 2.0,
+        fault: None,
+    };
+    let (outcomes, mut answered) = mpsc::unbounded_channel();
+    let mut requests = Requests::new(connect().await, &options, outcomes);
+
+    requests.start(Effect::Close {
+        session_id: "s1".into(),
+    });
+    let outcome = timeout(WAIT, answered.recv())
+        .await
+        .expect("timed out waiting for the answer")
+        .unwrap();
+    let Outcome::Action(Action::RequestFailed { effect, message }) = outcome else {
+        panic!("the failed list was not reported");
+    };
+    assert_eq!(effect, Effect::RefreshSessions, "{message}");
+    assert!(
+        message.starts_with("could not list the sessions"),
+        "{message}"
+    );
+    drop(requests);
+    server.abort();
+}
+
+/// The terminal is asked for its cell size (which reads, and drops, the keys
+/// typed meanwhile) only when the screensaver can show.
+#[test]
+fn the_cell_size_is_asked_for_only_when_the_screensaver_can_show() {
+    let asked = std::cell::Cell::new(false);
+    let ask = || {
+        asked.set(true);
+        3.0
+    };
+    assert_eq!(startup_aspect(Some(Duration::from_secs(300)), ask), 3.0);
+    assert!(asked.get());
+
+    asked.set(false);
+    let aspect = startup_aspect(None, ask);
+    assert!(!asked.get(), "asked with the screensaver off");
+    assert_eq!(aspect, screensaver::DEFAULT_ASPECT);
+}

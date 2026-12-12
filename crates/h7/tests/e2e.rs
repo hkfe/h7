@@ -689,7 +689,7 @@ fn send_during_a_turn_prints_only_its_own_turn() {
     );
 
     // The slow turn is unaffected.
-    let status = run.0.wait().unwrap();
+    let status = exited_within(&mut run.0, Duration::from_secs(20)).expect("run did not exit");
     assert!(status.success(), "run exited with {status}");
     let mut out = String::new();
     run.0
@@ -724,7 +724,8 @@ fn concurrent_sends_with_identical_text_each_get_their_own_answer() {
         })
         .collect();
     for mut sender in senders {
-        let status = sender.0.wait().unwrap();
+        let status =
+            exited_within(&mut sender.0, Duration::from_secs(20)).expect("send did not exit");
         let mut out = String::new();
         sender
             .0
@@ -869,7 +870,8 @@ fn approve_answers_a_pending_approval() {
     };
     assert!(approve.status.success(), "{}", describe(&approve));
 
-    let status = run.0.wait().unwrap();
+    let status = exited_within(&mut run.0, Duration::from_secs(20))
+        .expect("run did not exit after the approval");
     let mut out = String::new();
     run.0
         .stdout

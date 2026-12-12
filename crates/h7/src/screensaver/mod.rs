@@ -23,7 +23,7 @@ pub use logo::{Palette, Px};
 const DEFAULT_PRINT_ROWS: usize = 40;
 /// Cell height over width when the terminal will not say: Windows Terminal's
 /// default font is 8x15 pixels, most other terminals are close to 1:2.
-const DEFAULT_ASPECT: f64 = if cfg!(windows) { 1.875 } else { 2.0 };
+pub const DEFAULT_ASPECT: f64 = if cfg!(windows) { 1.875 } else { 2.0 };
 /// Time between two frames of the animation: 60 a second.
 pub const FRAME_TIME: Duration = Duration::from_micros(16_667);
 const BLANK: Px = (b' ', [0; 3]);
@@ -375,6 +375,27 @@ pub fn mark(palette: &Palette) -> Vec<Vec<Px>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_flags_take_values_in_their_ranges_only() {
+        assert_eq!(parse_rows("8"), Ok(8));
+        assert_eq!(parse_rows("200"), Ok(200));
+        for bad in ["7", "0", "-8", "8.5", "", "x"] {
+            assert!(parse_rows(bad).is_err(), "--rows {bad:?}");
+        }
+        assert_eq!(parse_aspect("1"), Ok(1.0));
+        assert_eq!(parse_aspect("2.25"), Ok(2.25));
+        assert_eq!(parse_aspect("4"), Ok(4.0));
+        for bad in ["0.99", "4.01", "-2", "NaN", "inf", ""] {
+            assert!(parse_aspect(bad).is_err(), "--aspect {bad:?}");
+        }
+        assert_eq!(parse_hour("0"), Ok(0.0));
+        assert_eq!(parse_hour("13.5"), Ok(13.5));
+        assert_eq!(parse_hour("24"), Ok(24.0));
+        for bad in ["-0.1", "24.5", "NaN", "noon"] {
+            assert!(parse_hour(bad).is_err(), "--hour {bad:?}");
+        }
+    }
 
     #[test]
     fn the_mark_is_small_rectangular_and_not_blank() {

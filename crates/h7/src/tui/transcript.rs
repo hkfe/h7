@@ -101,7 +101,8 @@ impl Transcript {
         self.dropped
     }
 
-    /// Appends an item that did not come from the event stream.
+    /// Appends an item. Past `MAX_ITEMS`, the oldest `DROP_BATCH` go (see
+    /// `drop_oldest`).
     pub fn push(&mut self, item: Item) {
         self.items.push(item);
         self.line_counts.push(None);
@@ -414,8 +415,9 @@ pub fn wrap(items: &[Item], width: u16) -> Vec<Line> {
 }
 
 /// The end of the items wrapped to `width` display cells (0 counts as 1):
-/// the last `at_least` lines or more, all of them if there are fewer. Only the items those lines come from are wrapped,
-/// so drawing the bottom of a long transcript does not cost its length.
+/// the last `at_least` lines or more, all of them if there are fewer. Only
+/// the items those lines come from are wrapped, so drawing the bottom of a
+/// long transcript does not cost its length.
 pub fn wrap_tail(items: &[Item], width: u16, at_least: usize) -> Vec<Line> {
     let width = usize::from(width.max(1));
     // The lines of each item wrapped, newest item first.

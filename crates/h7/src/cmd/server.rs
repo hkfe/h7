@@ -46,25 +46,23 @@ pub enum ServerCommand {
 }
 
 pub fn run(command: ServerCommand) -> anyhow::Result<ExitCode> {
-    // Reads a file: needs neither a runtime nor a server.
-    if let ServerCommand::Logs { follow } = command {
-        return logs(follow);
+    match command {
+        ServerCommand::Run { lock_held } => block_on(run_foreground(lock_held)),
+        ServerCommand::Start => block_on(start()),
+        ServerCommand::Status => block_on(status()),
+        ServerCommand::Stop => block_on(stop()),
+        ServerCommand::Restart => block_on(async {
+            let _stopped = stop().await?;
+            start().await
+        }),
+        // Reads a file: needs neither a runtime nor a server.
+        ServerCommand::Logs { follow } => logs(follow),
     }
-    let runtime = super::runtime()?;
-    runtime.block_on(async {
-        match command {
-            ServerCommand::Run { lock_held } => run_foreground(lock_held).await,
-            ServerCommand::Start => start().await,
-            ServerCommand::Status => status().await,
-            ServerCommand::Stop => stop().await,
-            ServerCommand::Restart => {
-                let _stopped = stop().await?;
-                start().await
-            }
-            // Returned above.
-            ServerCommand::Logs { follow } => logs(follow),
-        }
-    })
+}
+
+/// Runs `command` on a runtime of its own.
+fn block_on(command: impl Future<Output = anyhow::Result<ExitCode>>) -> anyhow::Result<ExitCode> {
+    super::runtime()?.block_on(command)
 }
 
 /// Prints the last `LOG_TAIL_LINES` lines of the server's log, then, with
@@ -92,7 +90,10 @@ fn logs(follow: bool) -> anyhow::Result<ExitCode> {
         match copy_new(&mut file, &mut offset, &mut out) {
             Ok(()) => {}
             // Whoever read our output has gone: nothing is left to do.
-            Err(CopyError::Write) => return Ok(ExitCode::SUCCESS),
+            Err(CopyError::ReaderGone) => return Ok(ExitCode::SUCCESS),
+            Err(CopyError::Write(error)) => {
+                return Err(anyhow::Error::new(error).context("write the log to stdout"));
+            }
             Err(CopyError::Read(error)) => {
                 return Err(anyhow::Error::new(error).context(format!("read {}", path.display())));
             }
@@ -140,8 +141,20 @@ fn tail_start<F: Read + Seek>(file: &mut F, lines: usize) -> io::Result<u64> {
 #[derive(Debug)]
 enum CopyError {
     Read(io::Error),
-    /// Nothing reads the output any more; why does not matter.
-    Write,
+    /// Nothing reads the output any more (a broken pipe).
+    ReaderGone,
+    /// The output failed otherwise.
+    Write(io::Error),
+}
+
+impl CopyError {
+    fn writing(error: io::Error) -> Self {
+        if error.kind() == io::ErrorKind::BrokenPipe {
+            CopyError::ReaderGone
+        } else {
+            CopyError::Write(error)
+        }
+    }
 }
 
 /// Writes to `out` what `file` holds from `offset` on, and moves `offset` to
@@ -166,11 +179,10 @@ fn copy_new<F: Read + Seek>(
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(CopyError::Read(error)),
         };
-        out.write_all(&block[..read])
-            .map_err(|_| CopyError::Write)?;
+        out.write_all(&block[..read]).map_err(CopyError::writing)?;
         *offset += read as u64;
     }
-    out.flush().map_err(|_| CopyError::Write)
+    out.flush().map_err(CopyError::writing)
 }
 
 async fn run_foreground(lock_held: bool) -> anyhow::Result<ExitCode> {
@@ -342,21 +354,35 @@ mod tests {
         assert_eq!((out.as_slice(), offset), (&b"new\n"[..], 4));
     }
 
+    /// Output that fails with `kind` on every write.
+    struct Failing(ErrorKind);
+    impl Write for Failing {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(Error::from(self.0))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     /// A reader that went away is told apart from a log that cannot be read.
     #[test]
-    fn a_failed_write_is_reported_as_one() {
-        struct Closed;
-        impl Write for Closed {
-            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-                Err(Error::from(ErrorKind::BrokenPipe))
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
+    fn a_closed_output_means_the_reader_has_gone() {
         let mut file = std::io::Cursor::new(b"one\n".to_vec());
-        let result = copy_new(&mut file, &mut 0, &mut Closed);
-        assert!(matches!(result, Err(CopyError::Write)), "{result:?}");
+        let result = copy_new(&mut file, &mut 0, &mut Failing(ErrorKind::BrokenPipe));
+        assert!(matches!(result, Err(CopyError::ReaderGone)), "{result:?}");
+    }
+
+    /// Any other failure to write (a full disk, say) is an error, not the
+    /// end of the reader.
+    #[test]
+    fn another_write_failure_is_an_error() {
+        let mut file = std::io::Cursor::new(b"one\n".to_vec());
+        let result = copy_new(&mut file, &mut 0, &mut Failing(ErrorKind::StorageFull));
+        assert!(
+            matches!(&result, Err(CopyError::Write(error)) if error.kind() == ErrorKind::StorageFull),
+            "{result:?}"
+        );
     }
 
     fn failing(kind: ErrorKind) -> impl FnMut() -> std::future::Ready<std::io::Result<()>> {
