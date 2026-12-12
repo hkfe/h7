@@ -26,14 +26,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 
 use futures_util::future::join_all;
-use h7_protocol::event::AgentEvent;
+use h7_protocol::event::{AgentEvent, NoticeLevel};
 use h7_protocol::paths;
 use h7_protocol::plugin::{
     CommandInfo, KeyBinding, PermissionSet, PluginInfo, PluginState, SettingInfo, StatusSegment,
     ToolCallResult, ToolInfo,
 };
+use h7_protocol::ui::{
+    Block, PanelSpec, Region, Toast, UiEvent, limits as ui_limits, split_panel_id,
+};
 use h7_server::bus::{AfterRecord, Interceptor};
-use h7_server::plugins::{CommandArgs, PluginError, PluginHost, SessionActions, StatusCx};
+use h7_server::plugins::{CommandArgs, Origin, PluginError, PluginHost, SessionActions, StatusCx};
+use h7_server::ui::UiHub;
 use tokio::sync::{broadcast, watch};
 use tracing::instrument::WithSubscriber;
 
@@ -286,6 +290,23 @@ impl PluginManager {
         PluginHandle::start(config).await.map(Arc::new)
     }
 
+    fn hub(&self) -> Option<UiHub> {
+        self.link.get().and_then(|link| link.actions.ui())
+    }
+
+    /// Removes everything the plugin shows; a failure is announced to every window.
+    fn forget_ui(&self, name: &str, failure: Option<&str>) {
+        if let Some(hub) = self.hub() {
+            hub.remove_plugin(name);
+            if let Some(reason) = failure {
+                hub.system_toast(
+                    format!("plugin {name} stopped: {reason}"),
+                    NoticeLevel::Warn,
+                );
+            }
+        }
+    }
+
     /// Stops `handle`'s plugin when it stops itself (faults, unresponsive, panic): out of the chain, `Failed`.
     fn watch_health(&self, handle: &Arc<PluginHandle>) {
         let Some(link) = self.link.get() else {
@@ -319,6 +340,7 @@ impl PluginManager {
                     .cloned()
                     .collect();
                 manager.publish(rest);
+                manager.forget_ui(handle.name(), Some(&detail));
                 manager
                     .infos()
                     .insert(handle.name().to_owned(), failed(handle.name(), detail));
@@ -337,6 +359,9 @@ impl PluginManager {
         wanted: Vec<(String, PathBuf)>,
         file: &PluginsFile,
     ) -> BTreeMap<String, Result<(), String>> {
+        for name in affected {
+            self.forget_ui(name, None);
+        }
         let (off, on): (Vec<_>, Vec<_>) = wanted
             .into_iter()
             .partition(|(name, _)| file.disabled.contains(name));
@@ -371,6 +396,7 @@ impl PluginManager {
             for (name, error) in broken {
                 tracing::warn!(plugin = %name, %error, "plugin failed to load");
                 infos.insert(name.clone(), failed(&name, error.clone()));
+                self.forget_ui(&name, Some(&error));
                 outcome.insert(name, Err(error));
             }
             for (name, result) in started {
@@ -382,6 +408,7 @@ impl PluginManager {
                     Err(error) => {
                         tracing::warn!(plugin = %name, %error, "plugin failed to load");
                         infos.insert(name.clone(), failed(&name, error.clone()));
+                        self.forget_ui(&name, Some(&error));
                         outcome.insert(name, Err(error));
                     }
                 }
@@ -471,6 +498,9 @@ impl PluginHost for PluginManager {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         let chain = self.chain();
+        for plugin in &chain.plugins {
+            self.forget_ui(plugin.name(), None);
+        }
         join_all(chain.plugins.iter().map(|p| p.stop())).await;
         self.publish(Vec::new());
     }
@@ -506,6 +536,47 @@ impl PluginHost for PluginManager {
             .command_with(session_id, name, args, client)
             .await
             .map_err(PluginError::Failed)
+    }
+
+    async fn ui_event(
+        &self,
+        origin: &Origin,
+        panel: &PanelSpec,
+        event: UiEvent,
+    ) -> Result<(), PluginError> {
+        let chain = self.chain();
+        let handle = chain
+            .plugins
+            .iter()
+            .find(|p| p.name() == panel.plugin)
+            .cloned()
+            .ok_or_else(|| PluginError::NotFound(panel.plugin.clone()))?;
+        let (_, local) =
+            split_panel_id(&panel.id).ok_or_else(|| PluginError::NotFound(panel.id.clone()))?;
+        let overlay = panel.region == Region::Overlay;
+        handle
+            .ui_event(local, overlay, event, origin.clone())
+            .await
+            .map_err(|message| {
+                if let (Some(hub), Some(client)) = (self.hub(), origin.client) {
+                    hub.toast(
+                        Some(client),
+                        Toast {
+                            plugin: panel.plugin.clone(),
+                            text: message.clone(),
+                            level: NoticeLevel::Error,
+                            timeout_ms: ui_limits::DEFAULT_TOAST_MS,
+                        },
+                    );
+                }
+                PluginError::Failed(message)
+            })
+    }
+
+    async fn format(&self, plugin: &str, name: &str, data: &serde_json::Value) -> Option<Block> {
+        let chain = self.chain();
+        let handle = chain.plugins.iter().find(|p| p.name() == plugin).cloned()?;
+        handle.format(name, data).await
     }
 
     fn keys(&self) -> Vec<KeyBinding> {
