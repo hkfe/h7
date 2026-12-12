@@ -206,11 +206,14 @@ async fn review_loop_implements_reviews_and_hands_the_findings_back_once() {
     h.run_command(&origin, "review-loop", "add a test")
         .await
         .unwrap();
-    let started = h.last_notice(&origin).await;
-    let wf = started
-        .strip_prefix("review-loop started: ")
-        .unwrap_or_else(|| panic!("{started}"))
-        .to_string();
+    // The loop may end, and say so, before its start notice is read: look for the start itself.
+    let wf = h
+        .until("the start notice", || {
+            h.notices(&origin)
+                .iter()
+                .find_map(|t| t.strip_prefix("review-loop started: ").map(str::to_owned))
+        })
+        .await;
     assert!(wf.starts_with("review-loop:"), "{wf}");
     let done = h
         .wait_notice(&origin, |t| {
@@ -345,11 +348,18 @@ async fn review_stop_cancels_the_loop_and_interrupts_the_implementer() {
     h.run_command(&origin, "review-loop", "again")
         .await
         .unwrap();
-    assert!(
-        h.last_notice(&origin)
-            .await
-            .starts_with("review-loop started: ")
-    );
+    // The echo fake ends the new loop at once, so its "done" may come in with its "started",
+    // in either order: wait for both, whatever the order.
+    h.until("the second loop to start and end", || {
+        let notices = h.notices(&origin);
+        let started = notices
+            .iter()
+            .filter(|t| t.starts_with("review-loop started: "))
+            .count();
+        let done = notices.iter().any(|t| t.starts_with("review-loop done: "));
+        (started == 2 && done).then_some(())
+    })
+    .await;
 }
 
 #[tokio::test]
