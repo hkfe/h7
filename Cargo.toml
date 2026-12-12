@@ -14,6 +14,7 @@ clap = { version = "4.6", features = ["derive"] }
 crossterm = "0.29"
 fs4 = "0.13"
 futures-core = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 interprocess = { version = "2.4", features = ["tokio"] }
 libc = "0.2"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }

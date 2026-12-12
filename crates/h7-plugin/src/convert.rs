@@ -252,7 +252,7 @@ mod tests {
 
     use super::*;
     use crate::test_util::{TestState, on_plugin_thread};
-    use h7_protocol::event::AgentEvent;
+    use h7_protocol::event::{AgentEvent, NoticeLevel, ToolKind};
     use mlua::Value;
     use serde_json::{Value as Json, json};
     use std::time::Duration;
@@ -723,6 +723,7 @@ mod tests {
             AgentEvent::ToolCall {
                 id: "t1".into(),
                 name: "read".into(),
+                kind: ToolKind::Read,
                 input: payload.clone(),
             },
             AgentEvent::ToolResult {
@@ -738,6 +739,7 @@ mod tests {
             AgentEvent::ApprovalRequested {
                 id: "a1".into(),
                 tool: "write".into(),
+                kind: ToolKind::Edit,
                 input: payload.clone(),
             },
             AgentEvent::ApprovalResolved {
@@ -776,6 +778,14 @@ mod tests {
             AgentEvent::Raw {
                 backend: "claude".into(),
                 data: Json::Null,
+            },
+            AgentEvent::Notice {
+                level: NoticeLevel::Warn,
+                text: "plugin slow".into(),
+            },
+            AgentEvent::Notice {
+                level: NoticeLevel::Info,
+                text: String::new(),
             },
             AgentEvent::Unknown,
         ]

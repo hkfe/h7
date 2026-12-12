@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 async-trait.workspace = true
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+futures-util.workspace = true
 h7-protocol = { path = "../h7-protocol" }
 h7-server = { path = "../h7-server" }
 # Luau only. Never `send` (it would force Send on all plugin state and add a lock to every call),
@@ -15,10 +15,10 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-toml = "0.9"
 tracing.workspace = true
 
 [dev-dependencies]
+h7-client = { path = "../h7-client" }
 tempfile.workspace = true
 
 [lints]
