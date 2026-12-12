@@ -1068,11 +1068,15 @@ impl Backend for CodexBackend {
         BACKEND
     }
 
-    /// Codex takes extra tools from MCP servers given as `-c mcp_servers.*`.
+    /// Codex could take extra tools from MCP servers given as `-c mcp_servers.*`
+    /// ([`codex_args`]), but plugin tools are not handed to it: Codex runs MCP tool
+    /// calls outside its sandbox and auto-refuses prompts other than command and
+    /// file-change approvals, so an h7 tool call could run without H7's approval
+    /// of kind `plugin`. Plugin tools reach Claude sessions only.
     fn describe(&self) -> BackendInfo {
         BackendInfo {
             name: BACKEND,
-            tool_injection: true,
+            tool_injection: false,
         }
     }
 
