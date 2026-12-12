@@ -58,7 +58,7 @@ fn str_of<'a>(input: &'a Value, keys: &[&str]) -> Option<&'a str> {
 }
 
 /// A path relative to `cwd` when it is below it.
-fn relative(path: &str, cwd: &Path) -> String {
+pub fn relative(path: &str, cwd: &Path) -> String {
     let path = path.replace('\\', "/");
     let base = cwd.to_string_lossy().replace('\\', "/");
     let base = base.trim_end_matches('/');

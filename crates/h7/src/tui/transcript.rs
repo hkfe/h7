@@ -9,6 +9,7 @@ use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use super::diff::{self, FileDiff};
 use super::glyphs::{Glyphs, UNICODE};
 use super::markdown;
 use super::rows::{Row, Seg};
@@ -52,6 +53,8 @@ pub enum Item {
         input: Value,
         /// What the call acts on, made when it arrived (`tools::subject`).
         subject: Vec<Seg>,
+        /// The diffs an edit describes, made when the call arrived.
+        diff: Vec<FileDiff>,
         status: ToolStatus,
         output: Option<Output>,
         /// When this client saw the call begin live (None while replaying).
@@ -269,12 +272,26 @@ impl Transcript {
             } => {
                 self.close_partial();
                 self.turn_tools += 1;
+                let diff = if *kind == ToolKind::Edit {
+                    diff::from_input(name, input)
+                } else {
+                    Vec::new()
+                };
+                let subject = match diff.as_slice() {
+                    [] => tools::subject(*kind, input, &self.cwd),
+                    [one] => vec![Seg::new(
+                        sanitize(&tools::relative(&one.path, &self.cwd)),
+                        Tone::Text,
+                    )],
+                    many => vec![Seg::new(format!("{} files", many.len()), Tone::Text)],
+                };
                 self.push(Item::Tool {
                     id: id.clone(),
                     name: sanitize(name),
                     kind: *kind,
                     input: input.clone(),
-                    subject: tools::subject(*kind, input, &self.cwd),
+                    subject,
+                    diff,
                     status: ToolStatus::Running,
                     output: None,
                     started: now,
@@ -929,7 +946,7 @@ fn explored_text(files: usize, searches: usize) -> String {
 
 /// Cuts `segs` to `width` cells, the last one ending with `…` when cut. In
 /// the ASCII set, `…` is `...`.
-fn fit_segs(segs: Vec<Seg>, width: usize, g: &Glyphs) -> Vec<Seg> {
+pub(super) fn fit_segs(segs: Vec<Seg>, width: usize, g: &Glyphs) -> Vec<Seg> {
     let mut out = Vec::new();
     let mut left = width;
     for mut seg in segs {
@@ -939,8 +956,12 @@ fn fit_segs(segs: Vec<Seg>, width: usize, g: &Glyphs) -> Vec<Seg> {
         if g.h.is_ascii() {
             seg.text = seg.text.replace('…', "...");
         }
-        let text = truncate(&seg.text, left);
+        let mut text = truncate(&seg.text, left);
         let cut = text != seg.text;
+        if cut && g.h.is_ascii() {
+            // The cut's own ellipsis is one cell; its ASCII form is one too.
+            text = text.replace('…', ".");
+        }
         left = left.saturating_sub(display_width(&text));
         seg.text = text;
         out.push(seg);
@@ -958,6 +979,7 @@ fn tool_rows(item: &Item, fold: Fold, index: usize, width: usize, rows: &mut Vec
         name,
         kind,
         subject,
+        diff,
         status,
         output,
         took,
@@ -999,6 +1021,14 @@ fn tool_rows(item: &Item, fold: Fold, index: usize, width: usize, rows: &mut Vec
         }
         segs.push(seg);
     }
+    if !diff.is_empty() {
+        segs.extend(counts(
+            diff.iter().map(|f| f.added).sum(),
+            diff.iter().map(|f| f.removed).sum(),
+            "  ",
+            g,
+        ));
+    }
     let mut row = Row::new(index, Some(Seg::new(glyph, tone)), fit_segs(segs, width, g));
     if tools::shows_duration(*kind, *took, running)
         && let Some(took) = took
@@ -1019,7 +1049,40 @@ fn tool_rows(item: &Item, fold: Fold, index: usize, width: usize, rows: &mut Vec
         Seg::new(text, Tone::Muted)
     };
     let room = width.saturating_sub(2);
+    let indent = || Seg::new("  ", Tone::Dim);
+    match diff.as_slice() {
+        [] => {}
+        [one] => {
+            for mut row in diff::rows(one, room, Some(diff::PREVIEW_ROWS), index, g) {
+                row.segs.insert(0, indent());
+                rows.push(row);
+            }
+        }
+        files => {
+            for (i, file) in files.iter().enumerate() {
+                let mut segs = vec![
+                    elbow(true),
+                    Seg::new(
+                        sanitize(&tools::relative(&file.path, &PathBuf::new())),
+                        Tone::Text,
+                    ),
+                ];
+                segs.extend(counts(file.added, file.removed, "  ", g));
+                if i > 0 {
+                    segs.push(Seg::new(format!("   {} folded", g.fold), Tone::Dim));
+                }
+                rows.push(Row::new(index, None, fit_segs(segs, width, g)));
+                if i == 0 {
+                    for mut row in diff::rows(file, room, Some(diff::PREVIEW_ROWS), index, g) {
+                        row.segs.insert(0, indent());
+                        rows.push(row);
+                    }
+                }
+            }
+        }
+    }
     match (status, output) {
+        (ToolStatus::Done, _) if !diff.is_empty() => {}
         (ToolStatus::Failed(reason), _) => {
             let reason = truncate(&one_line(reason), room);
             rows.push(Row::new(
@@ -1053,6 +1116,14 @@ fn tool_rows(item: &Item, fold: Fold, index: usize, width: usize, rows: &mut Vec
         }
         _ => {}
     }
+}
+
+/// `  +A −R` after a path.
+fn counts(added: usize, removed: usize, lead: &str, g: &Glyphs) -> Vec<Seg> {
+    vec![
+        Seg::new(format!("{lead}+{added}"), Tone::Add),
+        Seg::new(format!(" {}{removed}", g.minus), Tone::Del),
+    ]
 }
 
 /// The first line of `text`.
@@ -1305,6 +1376,7 @@ mod tests {
             name,
             kind,
             subject: tools::subject(kind, &input, std::path::Path::new("")),
+            diff: Vec::new(),
             input,
             status,
             output: None,
@@ -2269,6 +2341,54 @@ mod tests {
             texts(&wrap_tail(t.items(), 60, 5, &UNICODE)),
             ["✓ Ran cargo test", "  ╰ test result: ok   ⋯ 2 more lines"]
         );
+    }
+
+    #[test]
+    fn an_edit_shows_counts_and_its_diff_before_the_result() {
+        let mut t = Transcript::with_cwd("/work/project".into());
+        t.apply(
+            1,
+            &tool_call(
+                "t1",
+                "Edit",
+                ToolKind::Edit,
+                json!({"file_path": "/work/project/a.rs", "old_string": "x = 1", "new_string": "x = 2"}),
+            ),
+        );
+        let rows = texts(&wrap_tail(t.items(), 60, 10, &UNICODE));
+        assert_eq!(rows[0], "⠋ Editing a.rs  +1 −1");
+        assert!(rows[1].ends_with("− x = 1"), "{rows:?}");
+        assert!(rows[2].ends_with("+ x = 2"), "{rows:?}");
+        t.apply(
+            2,
+            &AgentEvent::ToolResult {
+                id: "t1".into(),
+                output: json!("File updated"),
+                is_error: false,
+            },
+        );
+        let rows = texts(&wrap_tail(t.items(), 60, 10, &UNICODE));
+        assert_eq!(rows.len(), 3, "no output preview under a diff: {rows:?}");
+    }
+
+    #[test]
+    fn several_files_fold_to_child_rows_after_the_first() {
+        let patch = "*** Begin Patch\n*** Update File: a.rs\n@@\n-1\n+2\n*** Update File: b.rs\n@@\n-3\n+4\n*** End Patch";
+        let t = applied(&[tool_call(
+            "t1",
+            "apply_patch",
+            ToolKind::Edit,
+            json!({"input": patch}),
+        )]);
+        let rows = texts(&wrap_tail(t.items(), 60, 10, &UNICODE));
+        assert_eq!(rows[0], "⠋ Editing 2 files  +2 −2");
+        assert_eq!(rows[1], "  ╰ a.rs  +1 −1");
+        assert!(
+            rows[2].ends_with("− 1") && rows[3].ends_with("+ 2"),
+            "{rows:?}"
+        );
+        assert_eq!(rows[4], "  ╰ b.rs  +1 −1   ⋯ folded");
+        assert_eq!(rows.len(), 5);
     }
 
     #[test]

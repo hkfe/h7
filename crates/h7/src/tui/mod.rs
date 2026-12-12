@@ -10,6 +10,7 @@
 
 pub mod app;
 pub mod bottom;
+pub mod diff;
 pub mod glyphs;
 pub mod keys;
 pub mod layout;
