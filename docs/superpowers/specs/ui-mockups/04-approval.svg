@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="928" height="594" viewBox="0 0 928 594">
+<title>H7 Horizon — approval card (guard elapsed), dusk accent</title>
+<style>text{font-family:"Cascadia Mono","JetBrains Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px;white-space:pre}</style>
+<rect width="928" height="594" rx="10" fill="#07080c"/>
+<rect x="14" y="14" width="900" height="540" fill="#0f1117"/>
+<rect x="14" y="14" width="900" height="18" fill="#1c2030"/>
+<rect x="50" y="410" width="27" height="18" fill="#5ad48c"/>
+<rect x="167" y="410" width="27" height="18" fill="#ff6e6e"/>
+<rect x="275" y="410" width="27" height="18" fill="#262b40"/>
+<rect x="14" y="500" width="900" height="18" fill="#1c2030"/>
+<rect x="14" y="518" width="477" height="18" fill="#1c2030"/>
+<rect x="491" y="518" width="9" height="18" fill="#ff8f6b"/>
+<rect x="500" y="518" width="414" height="18" fill="#1c2030"/>
+<text x="23" y="27" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">7</text>
+<text x="41" y="27" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#ff8f6b" font-weight="bold" xml:space="preserve">›</text>
+<text x="50" y="27" textLength="864" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve"> clean the build and rerun the whole suite                                                      </text>
+<text x="23" y="63" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#ff8f6b" xml:space="preserve">◆</text>
+<text x="32" y="63" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve"> I'll clear </text>
+<text x="140" y="63" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff" xml:space="preserve">target/</text>
+<text x="203" y="63" textLength="711" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve"> first, then run the workspace tests.                                          </text>
+<text x="23" y="99" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#5ad48c" xml:space="preserve">✓</text>
+<text x="41" y="99" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve">Allowed</text>
+<text x="113" y="99" textLength="225" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">shell · cargo clean -p h7</text>
+<text x="23" y="117" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#5ad48c" xml:space="preserve">✓</text>
+<text x="41" y="117" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve">Ran</text>
+<text x="77" y="117" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff" font-weight="bold" xml:space="preserve">cargo</text>
+<text x="122" y="117" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff" xml:space="preserve"> clean -p h7</text>
+<text x="869" y="117" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">1.3s</text>
+<text x="41" y="135" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">╰</text>
+<text x="59" y="135" textLength="288" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">Removed 1204 files, 1.1GiB total</text>
+<text x="23" y="171" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">?</text>
+<text x="41" y="171" textLength="135" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve">Waiting for you</text>
+<text x="185" y="171" textLength="405" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">shell · cargo test --workspace --no-fail-fast</text>
+<text x="23" y="333" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">╭─ </text>
+<text x="50" y="333" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" font-weight="bold" xml:space="preserve">?</text>
+<text x="68" y="333" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve">Allow shell</text>
+<text x="176" y="333" textLength="648" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">────────────────────────────────────────────────────────────────────────</text>
+<text x="833" y="333" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">1 of 2</text>
+<text x="896" y="333" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">╮</text>
+<text x="23" y="351" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">│</text>
+<text x="50" y="351" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">$ </text>
+<text x="68" y="351" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff" font-weight="bold" xml:space="preserve">cargo</text>
+<text x="113" y="351" textLength="162" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff" xml:space="preserve"> test --workspace </text>
+<text x="275" y="351" textLength="126" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">--no-fail-fast</text>
+<text x="896" y="351" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">│</text>
+<text x="23" y="369" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">│</text>
+<text x="50" y="369" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">cwd </text>
+<text x="86" y="369" textLength="135" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">~/workspaces/h7</text>
+<text x="221" y="369" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">   kind </text>
+<text x="293" y="369" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">shell</text>
+<text x="338" y="369" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">   tool </text>
+<text x="410" y="369" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">Bash</text>
+<text x="896" y="369" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">│</text>
+<text x="23" y="387" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">│</text>
+<text x="50" y="387" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">reason  </text>
+<text x="122" y="387" textLength="315" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-style="italic" xml:space="preserve"> run the full suite after the clean</text>
+<text x="896" y="387" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">│</text>
+<text x="23" y="405" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">│</text>
+<text x="896" y="405" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">│</text>
+<text x="23" y="423" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">│</text>
+<text x="50" y="423" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#000000" font-weight="bold" xml:space="preserve"> y </text>
+<text x="77" y="423" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve"> allow    </text>
+<text x="167" y="423" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#000000" font-weight="bold" xml:space="preserve"> n </text>
+<text x="194" y="423" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve"> deny    </text>
+<text x="275" y="423" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve"> v </text>
+<text x="302" y="423" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve"> details</text>
+<text x="716" y="423" textLength="162" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">enter never allows</text>
+<text x="896" y="423" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">│</text>
+<text x="23" y="441" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">│</text>
+<text x="896" y="441" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">│</text>
+<text x="23" y="459" textLength="882" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">╰────────────────────────────────────────────────────────────────────────────────────────────────╯</text>
+<text x="14" y="495" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3d4459" xml:space="preserve">──</text>
+<text x="41" y="495" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">?</text>
+<text x="59" y="495" textLength="135" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" font-weight="bold" xml:space="preserve">waiting for you</text>
+<text x="194" y="495" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">  1m 02s · </text>
+<text x="293" y="495" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">y</text>
+<text x="302" y="495" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> allow · </text>
+<text x="383" y="495" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">n</text>
+<text x="392" y="495" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> deny</text>
+<text x="446" y="495" textLength="468" lengthAdjust="spacingAndGlyphs" fill="#3d4459" xml:space="preserve">────────────────────────────────────────────────────</text>
+<text x="23" y="513" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">8</text>
+<text x="41" y="513" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#ff8f6b" font-weight="bold" xml:space="preserve">›</text>
+<text x="50" y="513" textLength="864" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve"> meanwhile, can you tell me which crates have the slowest tests?                                </text>
+<text x="14" y="531" textLength="900" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">     (typing here is safe: y in a word never answers)                                               </text>
+<text x="23" y="549" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">●</text>
+<text x="41" y="549" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve">a1b2c3</text>
+<text x="113" y="549" textLength="207" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">claude · opus · default</text>
+<text x="347" y="549" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">↑12k ↓3.4k $0.04</text>
+<text x="653" y="549" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold" xml:space="preserve">y</text>
+<text x="662" y="549" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> allow · </text>
+<text x="743" y="549" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold" xml:space="preserve">n</text>
+<text x="752" y="549" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> deny · </text>
+<text x="824" y="549" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold" xml:space="preserve">v</text>
+<text x="833" y="549" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> details</text>
+<text x="14" y="582" fill="#6b7080" style="font-size:12px">H7 Horizon — approval card (guard elapsed), dusk accent · 100x30 cells</text>
+</svg>

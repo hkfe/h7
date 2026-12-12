@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="928" height="594" viewBox="0 0 928 594">
+<title>H7 Horizon — slash-command popup with fuzzy match, sources and argument hint</title>
+<style>text{font-family:"Cascadia Mono","JetBrains Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px;white-space:pre}</style>
+<rect width="928" height="594" rx="10" fill="#07080c"/>
+<rect x="14" y="14" width="900" height="540" fill="#0f1117"/>
+<rect x="14" y="122" width="900" height="18" fill="#1c2030"/>
+<rect x="14" y="392" width="900" height="18" fill="#262b40"/>
+<rect x="14" y="410" width="900" height="18" fill="#171a24"/>
+<rect x="14" y="428" width="900" height="18" fill="#171a24"/>
+<rect x="14" y="446" width="900" height="18" fill="#171a24"/>
+<rect x="14" y="464" width="900" height="18" fill="#171a24"/>
+<rect x="14" y="482" width="900" height="18" fill="#171a24"/>
+<rect x="14" y="518" width="72" height="18" fill="#1c2030"/>
+<rect x="86" y="518" width="9" height="18" fill="#3fd6ff"/>
+<rect x="95" y="518" width="819" height="18" fill="#1c2030"/>
+<text x="23" y="27" textLength="558" lengthAdjust="spacingAndGlyphs" fill="#3d4459" xml:space="preserve">╭────────────────────────────────────────────────────────────╮</text>
+<text x="23" y="45" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459" xml:space="preserve">│</text>
+<text x="41" y="45" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#00d4ff" font-weight="bold" xml:space="preserve">H</text>
+<text x="50" y="45" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#5effc4" font-weight="bold" xml:space="preserve">7</text>
+<text x="77" y="45" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">0.5.0</text>
+<text x="572" y="45" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459" xml:space="preserve">│</text>
+<text x="23" y="63" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459" xml:space="preserve">│</text>
+<text x="41" y="63" textLength="207" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">claude · opus · default</text>
+<text x="419" y="63" textLength="135" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">~/workspaces/h7</text>
+<text x="572" y="63" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459" xml:space="preserve">│</text>
+<text x="23" y="81" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459" xml:space="preserve">│</text>
+<text x="41" y="81" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">/</text>
+<text x="50" y="81" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> commands · </text>
+<text x="158" y="81" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">ctrl+s</text>
+<text x="212" y="81" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> sessions · </text>
+<text x="320" y="81" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">f1</text>
+<text x="338" y="81" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> keys</text>
+<text x="572" y="81" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459" xml:space="preserve">│</text>
+<text x="23" y="99" textLength="558" lengthAdjust="spacingAndGlyphs" fill="#3d4459" xml:space="preserve">╰────────────────────────────────────────────────────────────╯</text>
+<text x="23" y="135" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">1</text>
+<text x="41" y="135" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" font-weight="bold" xml:space="preserve">›</text>
+<text x="50" y="135" textLength="864" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve"> summarise what changed on this branch                                                          </text>
+<text x="23" y="171" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#5ad48c" xml:space="preserve">✓</text>
+<text x="41" y="171" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve">Ran</text>
+<text x="77" y="171" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff" font-weight="bold" xml:space="preserve">git</text>
+<text x="104" y="171" textLength="243" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff" xml:space="preserve"> log --oneline master..HEAD</text>
+<text x="869" y="171" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">0.1s</text>
+<text x="41" y="189" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">╰</text>
+<text x="59" y="189" textLength="513" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">4a5c0c6 Spec: H7 ships no plugins; examples are test-only</text>
+<text x="59" y="207" textLength="495" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">3448af2 Spec: opinionated core and the M5-M8 primitives</text>
+<text x="59" y="225" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">… +1 line  </text>
+<text x="158" y="225" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold" xml:space="preserve">ctrl+o</text>
+<text x="23" y="261" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" xml:space="preserve">◆</text>
+<text x="32" y="261" textLength="882" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve"> Three spec commits: the simple architecture for M3-M4, the opinionated core with the             </text>
+<text x="14" y="279" textLength="900" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">   M5-M8 primitives, and the rule that H7 ships no plugins.                                         </text>
+<text x="23" y="405" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" font-weight="bold" xml:space="preserve">›</text>
+<text x="41" y="405" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" xml:space="preserve">/</text>
+<text x="50" y="405" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" font-weight="bold" xml:space="preserve">mo</text>
+<text x="68" y="405" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" xml:space="preserve">del</text>
+<text x="176" y="405" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">switch the model</text>
+<text x="860" y="405" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">core</text>
+<text x="14" y="423" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">   /</text>
+<text x="50" y="423" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" font-weight="bold" xml:space="preserve">mo</text>
+<text x="68" y="423" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">de          </text>
+<text x="176" y="423" textLength="234" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">switch the permission mode</text>
+<text x="860" y="423" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">core</text>
+<text x="14" y="441" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">   /</text>
+<text x="50" y="441" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" font-weight="bold" xml:space="preserve">m</text>
+<text x="59" y="441" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">em</text>
+<text x="77" y="441" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" font-weight="bold" xml:space="preserve">o</text>
+<text x="176" y="441" textLength="297" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">save a memo to the project memory</text>
+<text x="851" y="441" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">memos</text>
+<text x="14" y="459" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">   /</text>
+<text x="50" y="459" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" font-weight="bold" xml:space="preserve">m</text>
+<text x="59" y="459" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">cp-inf</text>
+<text x="113" y="459" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" font-weight="bold" xml:space="preserve">o</text>
+<text x="176" y="459" textLength="225" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">show the MCP bridge state</text>
+<text x="842" y="459" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">bridge</text>
+<text x="14" y="477" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">   /ti</text>
+<text x="68" y="477" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" font-weight="bold" xml:space="preserve">m</text>
+<text x="77" y="477" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">e</text>
+<text x="86" y="477" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" font-weight="bold" xml:space="preserve">o</text>
+<text x="95" y="477" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">ut       </text>
+<text x="176" y="477" textLength="162" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">set a turn timeout</text>
+<text x="851" y="477" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">guard</text>
+<text x="41" y="495" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">args: </text>
+<text x="95" y="495" textLength="423" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">&lt;model&gt;  one of the models the backend declares</text>
+<text x="842" y="495" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">5 of 7</text>
+<text x="14" y="513" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3d4459" xml:space="preserve">──</text>
+<text x="41" y="513" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" xml:space="preserve">command</text>
+<text x="113" y="513" textLength="801" lengthAdjust="spacingAndGlyphs" fill="#3d4459" xml:space="preserve">─────────────────────────────────────────────────────────────────────────────────────────</text>
+<text x="23" y="531" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">2</text>
+<text x="41" y="531" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" font-weight="bold" xml:space="preserve">›</text>
+<text x="50" y="531" textLength="864" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve"> /mo                                                                                            </text>
+<text x="23" y="549" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#5ad48c" xml:space="preserve">●</text>
+<text x="41" y="549" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve">a1b2c3</text>
+<text x="113" y="549" textLength="207" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">claude · opus · default</text>
+<text x="347" y="549" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">↑12k ↓3.4k $0.04</text>
+<text x="581" y="549" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold" xml:space="preserve">tab</text>
+<text x="608" y="549" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> complete · </text>
+<text x="716" y="549" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold" xml:space="preserve">enter</text>
+<text x="761" y="549" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> run · </text>
+<text x="824" y="549" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold" xml:space="preserve">esc</text>
+<text x="851" y="549" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> close</text>
+<text x="14" y="582" fill="#6b7080" style="font-size:12px">H7 Horizon — slash-command popup with fuzzy match, sources and argument hint · 100x30 cells</text>
+</svg>

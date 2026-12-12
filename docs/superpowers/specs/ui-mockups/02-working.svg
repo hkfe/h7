@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="928" height="594" viewBox="0 0 928 594">
+<title>H7 Horizon — agent working: streaming text, running tool, queued message</title>
+<style>text{font-family:"Cascadia Mono","JetBrains Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px;white-space:pre}</style>
+<rect width="928" height="594" rx="10" fill="#07080c"/>
+<rect x="14" y="14" width="900" height="540" fill="#0f1117"/>
+<rect x="14" y="14" width="900" height="18" fill="#1c2030"/>
+<rect x="41" y="176" width="864" height="18" fill="#3b1519"/>
+<rect x="41" y="194" width="864" height="18" fill="#13301f"/>
+<rect x="41" y="212" width="864" height="18" fill="#13301f"/>
+<rect x="41" y="230" width="864" height="18" fill="#13301f"/>
+<rect x="14" y="500" width="900" height="18" fill="#1c2030"/>
+<rect x="14" y="518" width="243" height="18" fill="#1c2030"/>
+<rect x="257" y="518" width="9" height="18" fill="#3fd6ff"/>
+<rect x="266" y="518" width="648" height="18" fill="#1c2030"/>
+<text x="23" y="27" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">3</text>
+<text x="41" y="27" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" font-weight="bold" xml:space="preserve">›</text>
+<text x="50" y="27" textLength="864" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve"> fix the flaky test in crates/h7-server/tests/plugin_host.rs and explain why it flaked          </text>
+<text x="23" y="63" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" xml:space="preserve">◆</text>
+<text x="32" y="63" textLength="882" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve"> I'll look at the test and the hub it waits on first.                                             </text>
+<text x="23" y="99" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#5ad48c" xml:space="preserve">✓</text>
+<text x="41" y="99" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve">Explored</text>
+<text x="122" y="99" textLength="171" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">3 files, 2 searches</text>
+<text x="869" y="99" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">0.9s</text>
+<text x="41" y="117" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">╰</text>
+<text x="59" y="117" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" xml:space="preserve">Read</text>
+<text x="95" y="117" textLength="477" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve"> tests/plugin_host.rs, src/status.rs, src/handlers.rs</text>
+<text x="59" y="135" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" xml:space="preserve">Searched</text>
+<text x="131" y="135" textLength="387" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve"> "events_until" in tests, "UI_FLUSH" in src</text>
+<text x="23" y="153" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#5ad48c" xml:space="preserve">✓</text>
+<text x="41" y="153" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve">Edited</text>
+<text x="104" y="153" textLength="351" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">crates/h7-server/tests/plugin_host.rs  </text>
+<text x="455" y="153" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#7fe3a3" xml:space="preserve">+6</text>
+<text x="482" y="153" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#ff9a9a" xml:space="preserve">−2</text>
+<text x="869" y="153" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">0.2s</text>
+<text x="41" y="171" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> 214</text>
+<text x="104" y="171" textLength="810" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">        let events = conn.events_until(|e| matches!(e, AgentEvent::TurnCompleted { .. }));</text>
+<text x="41" y="189" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> 215</text>
+<text x="86" y="189" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#ff9a9a" xml:space="preserve">−</text>
+<text x="95" y="189" textLength="819" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">         assert_eq!(status_count(&amp;events), 1);                                             </text>
+<text x="41" y="207" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> 215</text>
+<text x="86" y="207" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#7fe3a3" xml:space="preserve">+</text>
+<text x="95" y="207" textLength="819" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">         // A status push can land just before or after the turn ends.                     </text>
+<text x="41" y="225" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> 216</text>
+<text x="86" y="225" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#7fe3a3" xml:space="preserve">+</text>
+<text x="95" y="225" textLength="819" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">         let status = conn.notification_within(STATUS_WAIT).await;                         </text>
+<text x="41" y="243" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> 217</text>
+<text x="86" y="243" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#7fe3a3" xml:space="preserve">+</text>
+<text x="95" y="243" textLength="819" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">         assert!(status.is_some(), "no status.updated within {STATUS_WAIT:?}");            </text>
+<text x="59" y="261" textLength="180" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">… +4 changed lines  </text>
+<text x="239" y="261" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold" xml:space="preserve">ctrl+o</text>
+<text x="23" y="297" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" xml:space="preserve">⠹</text>
+<text x="41" y="297" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve">Running</text>
+<text x="113" y="297" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff" font-weight="bold" xml:space="preserve">cargo</text>
+<text x="158" y="297" textLength="342" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff" xml:space="preserve"> test -p h7-server --test plugin_host </text>
+<text x="500" y="297" textLength="171" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">-- --test-threads 8</text>
+<text x="878" y="297" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">12s</text>
+<text x="23" y="333" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" xml:space="preserve">◆</text>
+<text x="32" y="333" textLength="432" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve"> While that runs: the test asserted exactly one </text>
+<text x="464" y="333" textLength="126" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff" xml:space="preserve">status.updated</text>
+<text x="590" y="333" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve"> before </text>
+<text x="662" y="333" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff" xml:space="preserve">TurnCompleted</text>
+<text x="779" y="333" textLength="135" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">, but          </text>
+<text x="14" y="351" textLength="900" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">   the server throttles status pushes to one per 250 ms, so on a fast machine the push can          </text>
+<text x="14" y="369" textLength="261" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">   arrive after the turn ends</text>
+<text x="275" y="369" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" xml:space="preserve">▍</text>
+<text x="23" y="477" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">↳ queued · </text>
+<text x="122" y="477" textLength="207" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">then bump the changelog</text>
+<text x="14" y="495" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3d4459" xml:space="preserve">──</text>
+<text x="41" y="495" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" xml:space="preserve">⠹</text>
+<text x="59" y="495" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve">Running c</text>
+<text x="140" y="495" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#ffffff" font-weight="bold" xml:space="preserve">argo</text>
+<text x="176" y="495" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve"> test</text>
+<text x="221" y="495" textLength="189" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">  12s · ↑2.1k ↓340 · </text>
+<text x="410" y="495" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">esc</text>
+<text x="437" y="495" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> to interrupt</text>
+<text x="563" y="495" textLength="135" lengthAdjust="spacingAndGlyphs" fill="#3d4459" xml:space="preserve">───────────────</text>
+<text x="707" y="495" textLength="180" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">queues behind turn 3</text>
+<text x="896" y="495" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3d4459" xml:space="preserve">──</text>
+<text x="23" y="513" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">4</text>
+<text x="41" y="513" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" font-weight="bold" xml:space="preserve">›</text>
+<text x="50" y="513" textLength="864" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve"> also add a note to the README about the throttle,                                              </text>
+<text x="14" y="531" textLength="900" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">     one sentence is enough                                                                         </text>
+<text x="23" y="549" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" xml:space="preserve">●</text>
+<text x="41" y="549" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve">a1b2c3</text>
+<text x="113" y="549" textLength="207" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">claude · opus · default</text>
+<text x="347" y="549" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">↑12k ↓3.4k $0.04</text>
+<text x="536" y="549" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold" xml:space="preserve">esc</text>
+<text x="563" y="549" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> interrupt · </text>
+<text x="680" y="549" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold" xml:space="preserve">enter</text>
+<text x="725" y="549" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> queues · </text>
+<text x="815" y="549" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold" xml:space="preserve">ctrl+s</text>
+<text x="869" y="549" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve"> 1/3</text>
+<text x="14" y="582" fill="#6b7080" style="font-size:12px">H7 Horizon — agent working: streaming text, running tool, queued message · 100x30 cells</text>
+</svg>
