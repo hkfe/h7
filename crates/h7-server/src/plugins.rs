@@ -5,7 +5,9 @@
 use std::sync::Arc;
 
 use h7_protocol::event::{NoticeLevel, SessionState};
-use h7_protocol::plugin::{CommandInfo, PluginInfo, StatusSegment, ToolCallResult, ToolInfo};
+use h7_protocol::plugin::{
+    CommandInfo, KeyBinding, PluginInfo, StatusSegment, ToolCallResult, ToolInfo,
+};
 
 use crate::bus::Interceptor;
 use crate::session::SessionError;
@@ -44,6 +46,14 @@ pub trait SessionActions: Send + Sync {
     ) -> Result<(), SessionError>;
 }
 
+/// The arguments of a plugin command: the raw text for plain commands, the
+/// parsed table for commands with declared arguments.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CommandArgs {
+    Text(String),
+    Declared(serde_json::Map<String, serde_json::Value>),
+}
+
 #[async_trait::async_trait]
 pub trait PluginHost: Send + Sync {
     /// Loads every enabled plugin; returns when each has loaded or failed. Called once.
@@ -57,8 +67,22 @@ pub trait PluginHost: Send + Sync {
         &self,
         session_id: &str,
         name: &str,
-        args: &str,
+        args: CommandArgs,
     ) -> Result<(), PluginError>;
+    /// Key bindings declared by plugins.
+    fn keys(&self) -> Vec<KeyBinding> {
+        Vec::new()
+    }
+    /// Candidates for a `string` or `rest` argument, asked of the command's plugin.
+    async fn complete(
+        &self,
+        _session_id: &str,
+        _command: &str,
+        _arg: &str,
+        _prefix: &str,
+    ) -> Vec<String> {
+        Vec::new()
+    }
     fn tools(&self) -> Vec<ToolInfo>;
     /// An unknown name is an `is_error` result.
     async fn call_tool(&self, name: &str, input: serde_json::Value) -> ToolCallResult;

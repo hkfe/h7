@@ -1403,3 +1403,52 @@ async fn subscribers_attaching_mid_turn_see_every_event_once_in_order() {
     pilot.shutdown().await;
     stop(server).await;
 }
+
+#[tokio::test]
+async fn builtin_commands_work_without_plugins() {
+    let _home = TempHome::new();
+    let server = start_fake();
+    let mut c = Conn::open().await;
+    let hello = c.hello().await;
+    for name in ["commands", "completion"] {
+        assert!(hello.capabilities.iter().any(|c| c == name), "{name}");
+    }
+    for name in ["plugins", "plugin_approvals", "config"] {
+        assert!(!hello.capabilities.iter().any(|c| c == name), "{name}");
+    }
+    let id = c.create(None).await;
+
+    let list: h7_protocol::plugin::CommandListResult =
+        ok(c.request(method::COMMAND_LIST, json!({})).await);
+    let names: Vec<_> = list
+        .commands
+        .iter()
+        .map(|c| (c.name.as_str(), c.plugin.as_str()))
+        .collect();
+    assert_eq!(names, [("model", "h7"), ("mode", "h7")]);
+    assert!(list.keys.is_empty());
+
+    let run = |name: &str, args: &str| json!({"session_id": id, "name": name, "args": args});
+    let _: Empty = ok(c.request(method::COMMAND_RUN, run("model", "fake-2")).await);
+    let sessions: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
+    assert_eq!(sessions.sessions[0].model.as_deref(), Some("fake-2"));
+
+    let done: h7_protocol::plugin::CommandCompleteResult =
+        ok(c.request(method::COMMAND_COMPLETE, run("mode", "p")).await);
+    assert_eq!(done.candidates, ["plan"]);
+
+    let resp = c.request(method::COMMAND_RUN, run("nope", "")).await;
+    let Outcome::Err(e) = resp.outcome else {
+        panic!("expected an error")
+    };
+    assert_eq!(e.code, code::UNKNOWN_COMMAND);
+    assert_eq!(e.message, "unknown command: /nope");
+    let resp = c.request(method::COMMAND_RUN, run("model", "x y")).await;
+    let Outcome::Err(e) = resp.outcome else {
+        panic!("expected an error")
+    };
+    assert_eq!(e.code, code::INVALID_PARAMS);
+    assert_eq!(e.message, "usage: /model [model] (unexpected: y)");
+    c.shutdown().await;
+    stop(server).await;
+}

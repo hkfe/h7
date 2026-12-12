@@ -32,7 +32,7 @@ use crate::plugins::PluginHost;
 #[cfg(test)]
 use crate::{
     bus::{AfterRecord, Interceptor},
-    plugins::{PluginError, SessionActions, StatusCx},
+    plugins::{CommandArgs, PluginError, SessionActions, StatusCx},
 };
 #[cfg(test)]
 use h7_protocol::plugin::{CommandInfo, PluginInfo, StatusSegment, ToolCallResult, ToolInfo};
@@ -234,7 +234,7 @@ impl PluginHost for StubHost {
     fn commands(&self) -> Vec<CommandInfo> {
         Vec::new()
     }
-    async fn run_command(&self, _: &str, name: &str, _: &str) -> Result<(), PluginError> {
+    async fn run_command(&self, _: &str, name: &str, _: CommandArgs) -> Result<(), PluginError> {
         Err(PluginError::UnknownCommand(name.into()))
     }
     fn tools(&self) -> Vec<ToolInfo> {

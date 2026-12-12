@@ -26,7 +26,7 @@ use h7_protocol::test_support::TempHome;
 use h7_protocol::transport;
 use h7_server::ServerConfig;
 use h7_server::bus::{AfterRecord, Interceptor};
-use h7_server::plugins::{PluginError, PluginHost, SessionActions, StatusCx};
+use h7_server::plugins::{CommandArgs, PluginError, PluginHost, SessionActions, StatusCx};
 use ratatui::backend::{ClearType, TestBackend, WindowSize};
 use ratatui::buffer::Cell;
 use ratatui::layout::{Position, Size};
@@ -1246,8 +1246,11 @@ impl PluginHost for HelloHost {
         &self,
         session_id: &str,
         name: &str,
-        args: &str,
+        args: CommandArgs,
     ) -> Result<(), PluginError> {
+        let CommandArgs::Text(args) = args else {
+            return Err(PluginError::Failed("text only".into()));
+        };
         if name != "hello" {
             return Err(PluginError::UnknownCommand(name.into()));
         }
@@ -1302,8 +1305,11 @@ async fn a_plugin_command_runs_and_its_status_segment_is_shown() {
     ui.key(KeyCode::Tab);
     ui.wait_for(&["› /hel", "/help /hello"]).await;
     ui.key(KeyCode::Esc);
+    // Taller than the default: the server's built-in /model and /mode come first.
+    ui.resize(COLUMNS, 40);
     ui.say("/help");
-    ui.wait_for(&["Commands", "/hello", "Greets"]).await;
+    ui.wait_for(&["Commands", "/model", "/mode", "/hello", "Greets"])
+        .await;
     ui.key(KeyCode::Esc);
 
     // A failure of the command is shown with its name.

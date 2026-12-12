@@ -1,7 +1,9 @@
 //! The H7 server: accepts local-socket clients, speaks the protocol and owns shared state.
 
+pub mod args;
 pub mod backend;
 pub mod bus;
+pub mod commands;
 pub mod connection;
 pub mod exec;
 pub mod handlers;

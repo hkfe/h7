@@ -21,7 +21,7 @@ use h7_protocol::rpc::{Message, Notification, Outcome, Request, Response, code};
 use h7_protocol::test_support::TempHome;
 use h7_protocol::transport::{Stream, connect};
 use h7_server::bus::{AfterRecord, Interceptor};
-use h7_server::plugins::{PluginError, PluginHost, SessionActions, StatusCx};
+use h7_server::plugins::{CommandArgs, PluginError, PluginHost, SessionActions, StatusCx};
 use h7_server::{ServerConfig, run};
 use serde_json::{Value, json};
 use tokio::io::{ReadHalf, WriteHalf};
@@ -96,20 +96,26 @@ impl PluginHost for StubHost {
     }
 
     fn commands(&self) -> Vec<CommandInfo> {
-        vec![CommandInfo {
-            name: "hello".into(),
+        let info = |name: &str| CommandInfo {
+            name: name.into(),
             description: "says hello".into(),
             plugin: "stub".into(),
             args: vec![],
-        }]
+        };
+        // `model` is a built-in's name: the server must not list it twice.
+        vec![info("hello"), info("model")]
     }
 
     async fn run_command(
         &self,
         session_id: &str,
         name: &str,
-        args: &str,
+        args: CommandArgs,
     ) -> Result<(), PluginError> {
+        let args = match args {
+            CommandArgs::Text(text) => text,
+            CommandArgs::Declared(map) => format!("{map:?}"),
+        };
         match name {
             "hello" => {
                 let actions = self.actions.lock().unwrap().clone().unwrap();
@@ -409,8 +415,20 @@ async fn hello_advertises_commands_and_plugins_only_with_a_host() {
     let server = start(None);
     let mut c = Conn::open().await;
     let hello = c.hello(&[]).await;
-    assert_eq!(hello.capabilities, ["turns", "approvals", "unsubscribe"]);
-    for name in [method::COMMAND_LIST, method::PLUGIN_LIST, method::TOOL_LIST] {
+    assert_eq!(
+        hello.capabilities,
+        [
+            "turns",
+            "approvals",
+            "unsubscribe",
+            "commands",
+            "completion"
+        ]
+    );
+    let list: CommandListResult = ok(c.request(method::COMMAND_LIST, json!({})).await);
+    let names: Vec<_> = list.commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["model", "mode"]);
+    for name in [method::PLUGIN_LIST, method::TOOL_LIST] {
         let (code, _) = err(c.request(name, json!({})).await);
         assert_eq!(code, code::METHOD_NOT_FOUND, "{name}");
     }
@@ -427,8 +445,30 @@ async fn command_run_reaches_the_host_and_its_notice_the_session() {
     c.subscribe(&id).await;
 
     let list: CommandListResult = ok(c.request(method::COMMAND_LIST, json!({})).await);
-    assert_eq!(list.commands.len(), 1);
-    assert_eq!(list.commands[0].name, "hello");
+    let names: Vec<_> = list
+        .commands
+        .iter()
+        .map(|c| (c.name.as_str(), c.plugin.as_str()))
+        .collect();
+    assert_eq!(names, [("model", "h7"), ("mode", "h7"), ("hello", "stub")]);
+
+    // The stub also lists `model`; the built-in runs, not the stub's.
+    let _: Empty = ok(c
+        .request(
+            method::COMMAND_RUN,
+            json!({"session_id": id, "name": "model", "args": "fake-2"}),
+        )
+        .await);
+    let events = c
+        .events_until(|e| matches!(e, AgentEvent::Notice { .. }))
+        .await;
+    assert_eq!(
+        events.last(),
+        Some(&AgentEvent::Notice {
+            level: NoticeLevel::Info,
+            text: "model: fake-2".into()
+        })
+    );
 
     let run =
         |name: &str, session: &str| json!({"session_id": session, "name": name, "args": "a b"});

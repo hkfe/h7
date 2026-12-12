@@ -500,7 +500,8 @@ async fn a_fresh_home_has_no_plugins() {
         .request(method::COMMAND_LIST, json!({}))
         .await
         .unwrap();
-    assert!(commands.commands.is_empty());
+    // Only the built-ins: no plugin command.
+    assert!(commands.commands.iter().all(|c| c.plugin == "h7"));
     let tools: ToolListResult = h
         .client
         .request(method::TOOL_LIST, json!({}))
