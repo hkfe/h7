@@ -1744,8 +1744,13 @@ async fn an_overlay_from_a_command_is_modal_on_its_window() {
     })
     .await;
     ui.key(KeyCode::Enter);
-    ui.wait("the overlay closed", |rows| !has(rows, "stub: Pick"))
-        .await;
+    // The server closes the overlay before it hands the choice to the
+    // plugin, so the screen can show it closed before the plugin has seen
+    // anything. The plugin's toast says that it has.
+    ui.wait("the overlay closed and the plugin's answer", |rows| {
+        !has(rows, "stub: Pick") && has(rows, "stub: got b")
+    })
+    .await;
 
     let seen = host.seen();
     assert_eq!(seen.len(), 1, "{seen:?}");

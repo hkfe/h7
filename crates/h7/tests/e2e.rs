@@ -1517,16 +1517,42 @@ fn server_stop_with_a_loaded_plugin_is_prompt() {
 
     let start = h7(home.path()).args(["server", "start"]).output().unwrap();
     assert!(start.status.success(), "{}", describe(&start));
-    let began = Instant::now();
+    // Loaded, as the name says: a stop during the initial load waits for it.
+    let (list, text) = wait_for_plugins(home.path(), &["shout"]);
+    assert!(text.contains("loaded"), "{}", describe(&list));
+
     let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
     assert!(stop.status.success(), "{}", describe(&stop));
-    assert!(
-        began.elapsed() < Duration::from_secs(3),
-        "stop took {:?}",
-        began.elapsed()
-    );
+    // Timed by the server's own log, from the request to the end: a clock in
+    // the test would also count starting the `h7 server stop` process, which
+    // takes seconds on a loaded machine. A plugin that did not stop would
+    // hold the shutdown for its whole stop grace (2 s).
+    wait_for_log_line(home.path(), "server stopped", Duration::from_secs(10));
+    let log = std::fs::read_to_string(home.path().join("logs").join("server.log")).unwrap();
+    let at = |needle: &str| {
+        log.lines()
+            .find(|line| line.contains(needle))
+            .map(time_of_day)
+            .unwrap_or_else(|| panic!("no `{needle}` in the log: {log}"))
+    };
+    // Across midnight, the end's time of day is the smaller.
+    let took = (at("server stopped") - at("shutdown requested")).rem_euclid(86_400.0);
+    assert!(took < 2.0, "the shutdown took {took} s: {log}");
     let status = h7(home.path()).args(["server", "status"]).output().unwrap();
     assert_eq!(status.status.code(), Some(1), "{}", describe(&status));
+}
+
+/// The time of day of a log line, in seconds: lines start with an RFC 3339
+/// time in UTC, `2026-01-02T03:04:05.678901Z`.
+fn time_of_day(line: &str) -> f64 {
+    let time = line
+        .split_once('T')
+        .and_then(|(_, rest)| rest.split_once('Z'))
+        .map(|(time, _)| time)
+        .unwrap_or_else(|| panic!("no time in {line:?}"));
+    time.split(':')
+        .map(|part| part.parse::<f64>().unwrap())
+        .fold(0.0, |total, part| total * 60.0 + part)
 }
 
 const NOTES: &str = r#"h7.command({ name = "notes", description = "Notes" }, function(ctx) end)"#;
