@@ -283,8 +283,14 @@ backend and the plain-text commands. Milestone 2 adds the interactive client:
 
 The protocol version is still 1. Everything new is an added method, an added
 optional field or a capability the server advertises in `hello` (`turns`,
-`approvals`, `unsubscribe`), so a milestone 1 client still works against this
-server.
+`approvals`, `unsubscribe`), so a milestone 1 client still connects to this
+server and its commands still work, with one catch: every Claude Code session
+now runs with `--permission-prompt-tool stdio` (unless its permission mode is
+`bypassPermissions` or `dontAsk`), so a turn that needs permission waits for
+an answer, and a milestone 1 client neither shows the request nor can answer
+it. A milestone 1 `h7 run` or `h7 send` then waits until the request is
+answered from a milestone 2 client (`h7 approve`, or the UI) or the turn is
+interrupted.
 
 ## Current limits
 

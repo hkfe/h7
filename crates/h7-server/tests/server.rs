@@ -14,6 +14,7 @@ use h7_protocol::methods::{
 use h7_protocol::rpc::{Message, Notification, Outcome, Request, Response, code};
 use h7_protocol::test_support::TempHome;
 use h7_protocol::transport::{Stream, connect};
+use h7_server::backend::fake::STUBBORN_DELAY;
 use h7_server::{ServerConfig, run};
 use serde_json::{Value, json};
 use tokio::io::{ReadHalf, WriteHalf};
@@ -929,12 +930,20 @@ async fn a_slow_close_does_not_block_the_connection() {
     c.subscribe(&slow, 0).await;
     c.collect_until(is_partial("slow")).await;
 
+    // Checked by order, not by time, so a slow machine cannot fail it: the
+    // close cannot be answered before the backend exits, `STUBBORN_DELAY`
+    // after the close asks it to.
+    let asked = tokio::time::Instant::now();
     let close = c
         .start(method::SESSION_CLOSE, json!({"session_id": stubborn}))
         .await;
-    let status = tokio::time::timeout(Duration::from_millis(500), c.status())
+    let status = tokio::time::timeout(WAIT, c.status())
         .await
-        .expect("server.status waited for session.close");
+        .expect("no answer to server.status");
+    assert!(
+        !c.responses.contains_key(&close),
+        "server.status waited for session.close"
+    );
     assert_eq!(status.sessions, 2);
     let _: Empty = ok(c
         .request(method::SESSION_INTERRUPT, json!({"session_id": slow}))
@@ -953,12 +962,12 @@ async fn a_slow_close_does_not_block_the_connection() {
         ),
         "the interrupt was not delivered: {events:?}"
     );
-    assert!(
-        !c.responses.contains_key(&close),
-        "session.close answered before the backend could have exited"
-    );
 
     let _: Empty = ok(c.response(close).await);
+    assert!(
+        asked.elapsed() >= STUBBORN_DELAY,
+        "session.close answered before the backend could have exited"
+    );
     c.shutdown().await;
     stop(server).await;
 }
