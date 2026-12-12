@@ -1,0 +1,50 @@
+name: PR hygiene
+
+# Labels every pull request from its title and changed paths, and for PRs
+# that change the terminal UI, renders preview images into the PR body
+# (scripts/pr-label-and-preview.sh). PRs from forks are skipped: their
+# token cannot write labels or push the previews.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+    branches: [staging, master]
+
+permissions:
+  contents: write # push the orphan pr-assets branch
+  pull-requests: write # labels and the PR body
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PR: ${{ github.event.pull_request.number }}
+      # An edit (title or body) relabels; only new commits re-render.
+      LABELS_ONLY: ${{ github.event.action == 'edited' && '--labels-only' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Does the PR change the UI?
+        id: ui
+        run: |
+          if [ -z "$LABELS_ONLY" ] && gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename' \
+              | grep -Eq '^crates/h7/src/(tui/|render\.rs$)'; then
+            echo "changed=true" >>"$GITHUB_OUTPUT"
+          fi
+      - if: steps.ui.outputs.changed == 'true'
+        uses: dtolnay/rust-toolchain@stable
+      - if: steps.ui.outputs.changed == 'true'
+        uses: Swatinem/rust-cache@v2
+      - name: Label and preview
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          scripts/pr-label-and-preview.sh $LABELS_ONLY "$PR"
