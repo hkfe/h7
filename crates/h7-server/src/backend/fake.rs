@@ -4,6 +4,9 @@
 //! `shell`, input `{"command":"echo hi"}`), waits for the answer, then replies
 //! `approved` or `denied` and ends the turn; an interrupt ends the turn in
 //! error instead.
+//! The message `tool` reads `note.txt`: a `ToolCall` (name `read`, kind
+//! `read`, ids `t1`, `t2`, ... in the session), its `ToolResult` `hi`, a
+//! final text and the end of the turn.
 //! The message `burst N` is answered with N whole texts, `line 1` to
 //! `line N`, as fast as they are taken, then the end of the turn; commands
 //! that arrive meanwhile wait until it is over. `drip N` is the same turn
@@ -66,6 +69,7 @@ impl Backend for FakeBackend {
 /// `SessionExited` and drops `events`, which closes the stream.
 async fn script(mut commands: mpsc::Receiver<AgentCommand>, events: mpsc::Sender<AgentEvent>) {
     let mut stubborn = false;
+    let mut tool_calls = 0u32;
     let code = loop {
         let text = match commands.recv().await {
             Some(AgentCommand::UserMessage(text)) => text,
@@ -89,6 +93,13 @@ async fn script(mut commands: mpsc::Receiver<AgentCommand>, events: mpsc::Sender
                 })
                 .await;
             break Some(1);
+        }
+        if text == "tool" {
+            tool_calls += 1;
+            for event in tool_turn(format!("t{tool_calls}")) {
+                let _ = events.send(event).await;
+            }
+            continue;
         }
         if text == "approve" {
             let _ = events
@@ -205,6 +216,33 @@ fn burst_count(text: &str) -> Option<(u32, bool)> {
         None => (text.strip_prefix("drip ")?, true),
     };
     Some((count.parse().ok()?, paced))
+}
+
+/// The events of a `tool` turn, with tool call `id`.
+fn tool_turn(id: String) -> [AgentEvent; 4] {
+    let reply = "note.txt says hi";
+    [
+        AgentEvent::ToolCall {
+            id: id.clone(),
+            name: "read".into(),
+            kind: ToolKind::Read,
+            input: serde_json::json!({"file_path": "note.txt"}),
+        },
+        AgentEvent::ToolResult {
+            id,
+            output: serde_json::json!("hi"),
+            is_error: false,
+        },
+        AgentEvent::AssistantText {
+            text: reply.into(),
+            partial: false,
+        },
+        AgentEvent::TurnCompleted {
+            is_error: false,
+            result: Some(reply.into()),
+            turn: None,
+        },
+    ]
 }
 
 enum SlowOutcome {
@@ -476,6 +514,41 @@ mod tests {
         AgentCommand::Approval {
             id: id.into(),
             approved,
+        }
+    }
+
+    /// What a `tool` turn with tool call `id` must emit, spelled out.
+    fn expected_tool_turn(id: &str) -> Vec<AgentEvent> {
+        vec![
+            AgentEvent::ToolCall {
+                id: id.into(),
+                name: "read".into(),
+                kind: ToolKind::Read,
+                input: serde_json::json!({"file_path": "note.txt"}),
+            },
+            AgentEvent::ToolResult {
+                id: id.into(),
+                output: serde_json::json!("hi"),
+                is_error: false,
+            },
+            AgentEvent::AssistantText {
+                text: "note.txt says hi".into(),
+                partial: false,
+            },
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: Some("note.txt says hi".into()),
+                turn: None,
+            },
+        ]
+    }
+
+    #[tokio::test]
+    async fn tool_reads_a_file_with_a_fresh_call_id_each_time() {
+        let mut h = spawn().await;
+        for id in ["t1", "t2"] {
+            send(&h, AgentCommand::UserMessage("tool".into())).await;
+            assert_eq!(next_n(&mut h, 4).await, expected_tool_turn(id));
         }
     }
 

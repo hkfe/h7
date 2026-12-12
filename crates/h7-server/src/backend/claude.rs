@@ -17,7 +17,8 @@
 //!   `Raw`.
 //! - `assistant`: `message.content` is a list of blocks: `{"type":"text",
 //!   "text"}` (mapped to a final `AssistantText`) and `{"type":"tool_use",
-//!   "id","name","input"}` (mapped to `ToolCall`).
+//!   "id","name","input"}` (mapped to `ToolCall`, with its `kind` from
+//!   [`tool_kind`]).
 //! - `user`: tool results come back as `message.content` blocks
 //!   `{"type":"tool_result","tool_use_id","content","is_error"?}` (mapped to
 //!   `ToolResult`). After an interrupt the CLI emits a `user` line whose only
@@ -35,14 +36,18 @@
 //!   whether it may run a tool, right after the `assistant` line holding the
 //!   `tool_use`, and waits for the answer on stdin. `request_id`,
 //!   `request.tool_name` and `request.input` are mapped to
-//!   `ApprovalRequested { id, tool, input }`; the presentation hints beside
+//!   `ApprovalRequested { id, tool, kind, input }` (kind from [`tool_kind`]);
+//!   the presentation hints beside
 //!   them (`display_name`, `description`, `permission_suggestions`,
 //!   `tool_use_id`) are not kept. Any other control request is `Raw`.
 //! - `control_cancel_request` (`request_id`): the CLI withdraws a control
 //!   request, e.g. its open permission request when the turn is interrupted
-//!   (it then rejects the tool use itself and ends the turn). Mapped to
-//!   `ApprovalResolved { id, approved: false }` followed by `Raw`, since the
-//!   id may name a control request that was not a permission prompt.
+//!   (it then rejects the tool use itself and ends the turn). If the id names
+//!   a permission request this adapter still holds unanswered (see "What the
+//!   CLI accepts on stdin"), it is mapped to `ApprovalResolved { id,
+//!   approved: false }`; the line always follows as `Raw`, since the id may
+//!   name another kind of control request. Resolving a request that is not
+//!   open would break the event contract the session checks.
 //! - `system` / `subtype: "thinking_tokens"`: thinking progress. Mapped to
 //!   `Raw`.
 //!
@@ -134,6 +139,24 @@ const BACKEND: &str = "claude";
 const NEVER_PROMPTING_MODES: [&str; 2] = ["bypassPermissions", "dontAsk"];
 /// The reason given to the CLI (and so to the model) for a denied tool.
 const DENIED: &str = "denied by user";
+
+/// The prefix of the tools H7 serves to the CLI over MCP (plugin tools,
+/// Milestone 4): `mcp__<server>__<tool>`, with H7's server named `h7`.
+const PLUGIN_TOOL_PREFIX: &str = "mcp__h7__";
+
+/// The kind of a Claude Code tool, by its name. Tools not listed (`Task`,
+/// `TodoWrite`, other MCP servers' tools, ...) are `Other`.
+pub fn tool_kind(name: &str) -> ToolKind {
+    match name {
+        "Read" | "Glob" | "LS" => ToolKind::Read,
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => ToolKind::Edit,
+        "Bash" => ToolKind::Shell,
+        "Grep" => ToolKind::Search,
+        "WebFetch" | "WebSearch" => ToolKind::Web,
+        name if name.starts_with(PLUGIN_TOOL_PREFIX) => ToolKind::Plugin,
+        _ => ToolKind::Other,
+    }
+}
 
 /// The most permission-request inputs kept at once (across sessions). The
 /// oldest goes first; allowing a request whose input is no longer kept sends
@@ -270,12 +293,15 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
                 text: string(&block["text"])?,
                 partial: false,
             }),
-            Some("tool_use") => Some(AgentEvent::ToolCall {
-                id: string(&block["id"])?,
-                name: string(&block["name"])?,
-                kind: ToolKind::Other,
-                input: block["input"].clone(),
-            }),
+            Some("tool_use") => {
+                let name = string(&block["name"])?;
+                Some(AgentEvent::ToolCall {
+                    id: string(&block["id"])?,
+                    kind: tool_kind(&name),
+                    name,
+                    input: block["input"].clone(),
+                })
+            }
             _ => None,
         }),
         Some("user") => map_blocks(&value, |block| match block["type"].as_str() {
@@ -291,16 +317,15 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
             Some(event) => (vec![event], true),
             None => (Vec::new(), false),
         },
-        // The id may name a control request other than a permission prompt
-        // (whose resolution the session then ignores), so the line is kept.
+        // Only a permission request this adapter asked about and that is
+        // still unanswered is resolved. The line is kept either way: the id
+        // may name a control request other than a permission prompt.
         Some("control_cancel_request") => (
             string(&value["request_id"])
-                .map(|id| {
-                    take_input(&id);
-                    AgentEvent::ApprovalResolved {
-                        id,
-                        approved: false,
-                    }
+                .filter(|id| take_input(id).is_some())
+                .map(|id| AgentEvent::ApprovalResolved {
+                    id,
+                    approved: false,
                 })
                 .into_iter()
                 .collect(),
@@ -330,9 +355,9 @@ fn permission_request(value: &Value) -> Option<AgentEvent> {
     let input = request["input"].clone();
     keep_input(&id, &input);
     Some(AgentEvent::ApprovalRequested {
+        kind: tool_kind(&tool),
         id,
         tool,
-        kind: ToolKind::Other,
         input,
     })
 }
@@ -536,6 +561,16 @@ mod tests {
             unreachable!()
         };
         assert_eq!(name, "Read");
+        assert!(
+            matches!(
+                &events[call],
+                AgentEvent::ToolCall {
+                    kind: ToolKind::Read,
+                    ..
+                }
+            ),
+            "{events:#?}"
+        );
         assert!(input.get("file_path").is_some(), "{input}");
         let result = position(
             &events,
@@ -730,7 +765,7 @@ mod tests {
         AgentEvent::ApprovalRequested {
             id: id.into(),
             tool: "Write".into(),
-            kind: ToolKind::Other,
+            kind: ToolKind::Edit,
             input: serde_json::json!({"file_path": "REDACTED_PATH\\probe.txt", "content": "hi"}),
         }
     }
@@ -751,6 +786,16 @@ mod tests {
         let AgentEvent::ToolCall { id: call_id, .. } = &events[call] else {
             unreachable!()
         };
+        assert!(
+            matches!(
+                &events[call],
+                AgentEvent::ToolCall {
+                    kind: ToolKind::Edit,
+                    ..
+                }
+            ),
+            "{events:#?}"
+        );
         let approval = position(events, "ApprovalRequested", |e| {
             matches!(e, AgentEvent::ApprovalRequested { .. })
         });
@@ -796,8 +841,9 @@ mod tests {
 
     #[test]
     fn approval_interrupt_fixture_cancels_the_request_and_fails_the_turn() {
-        let id = "7eea2ebd-586c-406a-845d-af278d24ecf4";
-        let events = parse_fixture(APPROVAL_INTERRUPT);
+        let recorded = "7eea2ebd-586c-406a-845d-af278d24ecf4";
+        let id = "test-interrupt-fixture";
+        let events = parse_fixture(&APPROVAL_INTERRUPT.replace(recorded, id));
         assert_approval_between_call_and_result(&events, id);
         let requested = position(&events, "ApprovalRequested", |e| {
             matches!(e, AgentEvent::ApprovalRequested { .. })
@@ -831,23 +877,70 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_request_is_resolved_as_denied_and_kept_as_raw() {
+    fn a_cancelled_permission_request_is_resolved_as_denied_and_kept_as_raw() {
         // The id may name a control request other than a permission prompt,
         // so the line itself is kept too.
-        let line = r#"{"type":"control_cancel_request","request_id":"r1"}"#;
+        let id = "test-cancel-resolves";
+        parse_line(&permission_request_line(id));
+        let line = format!(r#"{{"type":"control_cancel_request","request_id":"{id}"}}"#);
         assert_eq!(
-            parse_line(line),
+            parse_line(&line),
             vec![
                 AgentEvent::ApprovalResolved {
-                    id: "r1".into(),
+                    id: id.into(),
                     approved: false,
                 },
                 AgentEvent::Raw {
                     backend: "claude".into(),
-                    data: serde_json::from_str(line).unwrap(),
+                    data: serde_json::from_str(&line).unwrap(),
                 },
             ]
         );
+    }
+
+    /// Resolving a request nobody asked about, or one already answered,
+    /// would break the event contract: such a cancel is only kept as `Raw`.
+    #[test]
+    fn a_cancel_of_a_request_not_open_is_only_raw() {
+        let raw = |line: &str| AgentEvent::Raw {
+            backend: "claude".into(),
+            data: serde_json::from_str(line).unwrap(),
+        };
+        let unknown = r#"{"type":"control_cancel_request","request_id":"never-asked-r1"}"#;
+        assert_eq!(parse_line(unknown), vec![raw(unknown)]);
+
+        let id = "test-cancel-after-answer";
+        parse_line(&permission_request_line(id));
+        approval_line(id, true);
+        let answered = format!(r#"{{"type":"control_cancel_request","request_id":"{id}"}}"#);
+        assert_eq!(parse_line(&answered), vec![raw(&answered)]);
+    }
+
+    #[test]
+    fn tool_names_map_to_kinds() {
+        use ToolKind::*;
+        let cases = [
+            ("Read", Read),
+            ("Glob", Read),
+            ("LS", Read),
+            ("Edit", Edit),
+            ("Write", Edit),
+            ("MultiEdit", Edit),
+            ("NotebookEdit", Edit),
+            ("Bash", Shell),
+            ("Grep", Search),
+            ("WebFetch", Web),
+            ("WebSearch", Web),
+            ("mcp__h7__note_add", Plugin),
+            ("mcp__other__note_add", Other),
+            ("Task", Other),
+            ("TodoWrite", Other),
+            ("read", Other),
+            ("", Other),
+        ];
+        for (name, kind) in cases {
+            assert_eq!(tool_kind(name), kind, "{name}");
+        }
     }
 
     #[test]
