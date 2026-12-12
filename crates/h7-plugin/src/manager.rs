@@ -29,7 +29,8 @@ use futures_util::future::join_all;
 use h7_protocol::event::AgentEvent;
 use h7_protocol::paths;
 use h7_protocol::plugin::{
-    CommandInfo, PermissionSet, PluginInfo, PluginState, StatusSegment, ToolCallResult, ToolInfo,
+    CommandInfo, PermissionSet, PluginInfo, PluginState, SettingInfo, StatusSegment,
+    ToolCallResult, ToolInfo,
 };
 use h7_server::bus::{AfterRecord, Interceptor};
 use h7_server::plugins::{CommandArgs, PluginError, PluginHost, SessionActions, StatusCx};
@@ -670,6 +671,14 @@ impl PluginHost for PluginManager {
 
     fn status_dirty(&self) -> watch::Receiver<u64> {
         self.status_dirty.subscribe()
+    }
+
+    fn settings(&self) -> Vec<SettingInfo> {
+        self.chain()
+            .plugins
+            .iter()
+            .flat_map(|plugin| plugin.loaded().settings.iter().cloned())
+            .collect()
     }
 }
 

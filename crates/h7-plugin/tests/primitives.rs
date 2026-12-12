@@ -21,8 +21,10 @@ use h7_protocol::methods::{
     SessionEventParams, SessionInfo, SessionListResult, SessionSendParams, SessionSendResult,
     SessionSubscribeParams, SessionSubscribeResult, capability, method,
 };
-use h7_protocol::plugin::{CommandRunParams, StatusSegment, StatusUpdatedParams};
-use h7_protocol::rpc::RpcError;
+use h7_protocol::plugin::{
+    CommandRunParams, ConfigEntry, ConfigListResult, StatusSegment, StatusUpdatedParams,
+};
+use h7_protocol::rpc::{RpcError, code};
 use h7_protocol::test_support::TempHome;
 use h7_server::plugins::PluginHost;
 use h7_server::{ServerConfig, run};
@@ -418,6 +420,19 @@ impl Harness {
         }
     }
 
+    /// A plain request on the harness's client.
+    async fn request<T: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<T, RpcError> {
+        match self.client.request(method, params).await {
+            Ok(value) => Ok(value),
+            Err(ClientError::Rpc(error)) => Err(error),
+            Err(other) => panic!("not an RPC error: {other:?}"),
+        }
+    }
+
     fn notices(&self, session: &str) -> Vec<String> {
         self.events
             .lock()
@@ -761,4 +776,79 @@ async fn timers_run_and_stop() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     h.run_command(&s, "ticks", "").await.unwrap();
     assert_eq!(h.last_notice(&s).await.parse::<u32>().unwrap(), stopped);
+}
+
+#[tokio::test]
+async fn settings_come_from_config_and_change_live() {
+    let h = Harness::start(&["configurable"]).await;
+    let s = h.session().await;
+    h.run_command(&s, "greet", "").await.unwrap();
+    assert_eq!(h.last_notice(&s).await, "hello low");
+    let list: ConfigListResult = h.request(method::CONFIG_LIST, json!({})).await.unwrap();
+    assert_eq!(
+        list.entries
+            .iter()
+            .map(|e| e.key.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "plugins.configurable.greeting",
+            "plugins.configurable.level",
+            "plugins.configurable.loud"
+        ]
+    );
+    h.request::<Empty>(
+        method::CONFIG_SET,
+        json!({"key": "plugins.configurable.loud", "value": "true"}),
+    )
+    .await
+    .unwrap();
+    h.request::<Empty>(
+        method::CONFIG_SET,
+        json!({"key": "plugins.configurable.level", "value": "high"}),
+    )
+    .await
+    .unwrap();
+    h.run_command(&s, "greet", "").await.unwrap();
+    assert_eq!(h.last_notice(&s).await, "HELLO high");
+    let error = h
+        .request::<Empty>(
+            method::CONFIG_SET,
+            json!({"key": "plugins.configurable.level", "value": "max"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (error.code, error.message.as_str()),
+        (
+            code::INVALID_SETTING,
+            "plugins.configurable.level: expected one of: low, high"
+        )
+    );
+    let error = h
+        .request::<ConfigEntry>(method::CONFIG_GET, json!({"key": "plugins.nope.x"}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, code::INVALID_SETTING);
+    let entry: ConfigEntry = h
+        .request(
+            method::CONFIG_GET,
+            json!({"key": "plugins.configurable.loud"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!((entry.value, entry.is_set), (json!(true), true));
+    h.request::<Empty>(
+        method::CONFIG_SET,
+        json!({"key": "plugins.configurable.loud"}),
+    )
+    .await
+    .unwrap();
+    let entry: ConfigEntry = h
+        .request(
+            method::CONFIG_GET,
+            json!({"key": "plugins.configurable.loud"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!((entry.value, entry.is_set), (json!(false), false));
 }

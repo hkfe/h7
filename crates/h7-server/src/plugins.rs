@@ -302,9 +302,8 @@ impl SessionActions for ServerActions {
         Some(state.sessions().topics().subscribe())
     }
 
-    // Plugin settings arrive with the config store (a later task).
-    fn setting(&self, _plugin: &str, _key: &str) -> Option<Value> {
-        None
+    fn setting(&self, plugin: &str, key: &str) -> Option<Value> {
+        self.0.upgrade()?.config().plugin_value(plugin, key)
     }
 }
 

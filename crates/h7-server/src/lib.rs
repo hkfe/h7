@@ -4,6 +4,7 @@ pub mod args;
 pub mod backend;
 pub mod bus;
 pub mod commands;
+pub mod config;
 pub mod connection;
 pub mod exec;
 pub mod handlers;

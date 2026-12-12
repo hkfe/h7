@@ -33,6 +33,7 @@ pub(crate) mod ctx;
 pub mod memory;
 pub mod register;
 pub mod sessions;
+pub mod settings;
 pub mod system;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +93,7 @@ pub fn install(lua: &Lua, cx: Rc<ApiContext>) -> mlua::Result<Prelude> {
     register::install(lua, &raw, &cx)?;
     sessions::install(lua, &raw, &cx)?;
     memory::install(lua, &raw, &cx)?;
+    settings::install(lua, &raw, &cx)?;
     system::install(lua, &raw, &cx)?;
     let prelude = prelude::load(lua, raw)?;
     system::set_shim(&cx, prelude.invoke.clone());

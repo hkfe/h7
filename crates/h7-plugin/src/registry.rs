@@ -1,7 +1,7 @@
 //! What a plugin registered while its `init.luau` ran.
 
 use h7_protocol::event::{EVENT_TYPES, NOT_HOOKABLE};
-use h7_protocol::plugin::ToolInfo;
+use h7_protocol::plugin::{SettingInfo, ToolInfo};
 use mlua::Function;
 
 /// One `h7.on` registration. Bit `i` of `mask` is `EVENT_TYPES[i]`.
@@ -38,6 +38,7 @@ pub struct Registry {
     pub tools: Vec<ToolEntry>,
     pub topics: Vec<TopicHook>,
     pub status: Option<Function>,
+    pub settings: Vec<SettingInfo>,
 }
 
 /// The bit of an event type; 0 for the `NOT_HOOKABLE` types (they never pass through

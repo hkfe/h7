@@ -12,6 +12,7 @@ h7-protocol = { path = "../h7-protocol" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+toml.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true

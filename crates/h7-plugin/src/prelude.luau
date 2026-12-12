@@ -64,6 +64,8 @@ local h7 = {
     command = wrap(raw.command),
     tool = wrap(raw.tool),
     status = wrap(raw.status),
+    setting = wrap(raw.setting),
+    settings = { get = wrap(raw.settings_get) },
     fs = {
         read = wrap(raw.fs_read),
         write = wrap(raw.fs_write),
