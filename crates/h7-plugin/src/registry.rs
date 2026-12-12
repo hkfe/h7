@@ -10,6 +10,12 @@ pub struct Hook {
     pub handler: Function,
 }
 
+/// One `h7.on` registration for a server topic (`memory_changed`).
+pub struct TopicHook {
+    pub name: String,
+    pub handler: Function,
+}
+
 pub struct CommandEntry {
     pub name: String,
     pub description: String,
@@ -30,6 +36,7 @@ pub struct Registry {
     pub hooks: Vec<Hook>,
     pub commands: Vec<CommandEntry>,
     pub tools: Vec<ToolEntry>,
+    pub topics: Vec<TopicHook>,
     pub status: Option<Function>,
 }
 

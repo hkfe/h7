@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use futures_util::FutureExt;
 use h7_protocol::event::AgentEvent;
 use h7_protocol::plugin::{PermissionSet, ToolCallResult, ToolInfo};
-use h7_server::bus::AfterRecord;
+use h7_server::bus::{AfterRecord, ServerTopic};
 use h7_server::plugins::StatusCx;
 use mlua::{Function, IntoLuaMulti, Lua, MultiValue, Value};
 use tokio::sync::mpsc::error::TrySendError;
@@ -107,6 +107,8 @@ pub struct Loaded {
     /// The `timeout_ms` of each tool, in the order of `tools`.
     pub tool_timeouts: Vec<Option<Duration>>,
     pub status: bool,
+    /// The server topics (`memory_changed`) some handler takes, each once.
+    pub topics: Vec<String>,
 }
 
 impl From<&Registry> for Loaded {
@@ -121,6 +123,15 @@ impl From<&Registry> for Loaded {
             tools: registry.tools.iter().map(|t| t.info.clone()).collect(),
             tool_timeouts: registry.tools.iter().map(|t| t.timeout).collect(),
             status: registry.status.is_some(),
+            topics: {
+                let mut names: Vec<String> = Vec::new();
+                for topic in &registry.topics {
+                    if !names.contains(&topic.name) {
+                        names.push(topic.name.clone());
+                    }
+                }
+                names
+            },
         }
     }
 }
@@ -212,6 +223,13 @@ pub(crate) enum Job {
         deadline: Instant,
         reply: oneshot::Sender<Result<Option<String>, Fault>>,
     },
+    /// A server topic for the handlers that hooked it; nothing is returned. A raise or an
+    /// overrun is a fault, counted in `faults`.
+    Topic {
+        value: serde_json::Value,
+        deadline: Instant,
+        faults: Arc<AtomicU32>,
+    },
     Stop,
 }
 
@@ -246,7 +264,7 @@ pub struct PluginHandle {
     mask: u32,
     jobs: mpsc::Sender<Job>,
     health: Arc<HealthTx>,
-    faults: AtomicU32,
+    faults: Arc<AtomicU32>,
     budgets: Budgets,
     /// False once the thread has ended.
     running: watch::Receiver<bool>,
@@ -291,7 +309,7 @@ impl PluginHandle {
             mask,
             jobs: jobs_tx,
             health,
-            faults: AtomicU32::new(0),
+            faults: Arc::new(AtomicU32::new(0)),
             budgets,
             running: running_rx,
             queued: AtomicUsize::new(0),
@@ -358,18 +376,35 @@ impl PluginHandle {
 
     /// Logs a fault and counts it; the plugin is stopped at `FAULT_LIMIT`.
     fn note_fault(&self, fault: &Fault) {
-        if matches!(fault, Fault::Stopped) {
+        count_fault(&self.name, &self.faults, &self.health, fault);
+    }
+
+    /// Whether some handler of this plugin takes the server topic `name`.
+    pub fn wants_topic(&self, name: &str) -> bool {
+        self.loaded.topics.iter().any(|t| t == name)
+    }
+
+    /// Hands a server topic to the handlers that hooked it, without waiting for them. A full
+    /// queue is a fault.
+    pub fn topic(&self, topic: &ServerTopic) {
+        let Ok(value) = serde_json::to_value(topic) else {
+            return;
+        };
+        let name = value["type"].as_str().unwrap_or_default();
+        if !self.wants_topic(name) || !self.is_running() {
             return;
         }
-        let traceback = match fault {
-            Fault::Raised { traceback, .. } => traceback.as_str(),
-            _ => "",
+        let job = Job::Topic {
+            value,
+            deadline: Instant::now() + self.budgets.hook,
+            faults: Arc::clone(&self.faults),
         };
-        tracing::warn!(plugin = %self.name, fault = %fault, traceback, "plugin fault");
-        let count = self.faults.fetch_add(1, Ordering::Relaxed) + 1;
-        if count >= FAULT_LIMIT {
-            self.health
-                .stop(format!("disabled after {FAULT_LIMIT} faults: {fault}"));
+        match self.jobs.try_send(job) {
+            Ok(()) => {
+                self.queued.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(TrySendError::Full(_)) => self.note_fault(&Fault::QueueFull),
+            Err(TrySendError::Closed(_)) => {}
         }
     }
 
@@ -502,6 +537,22 @@ impl PluginHandle {
     }
 }
 
+/// Logs a fault and counts it; the plugin is stopped at `FAULT_LIMIT`.
+fn count_fault(plugin: &str, faults: &AtomicU32, health: &HealthTx, fault: &Fault) {
+    if matches!(fault, Fault::Stopped) {
+        return;
+    }
+    let traceback = match fault {
+        Fault::Raised { traceback, .. } => traceback.as_str(),
+        _ => "",
+    };
+    tracing::warn!(plugin = %plugin, fault = %fault, traceback, "plugin fault");
+    let count = faults.fetch_add(1, Ordering::Relaxed) + 1;
+    if count >= FAULT_LIMIT {
+        health.stop(format!("disabled after {FAULT_LIMIT} faults: {fault}"));
+    }
+}
+
 fn command_timeout() -> String {
     "the command exceeded its time budget".to_owned()
 }
@@ -544,6 +595,7 @@ struct Shared {
     gate: Arc<Gate>,
     shim: Function,
     wrap: Function,
+    memory_for: Function,
     registry: Rc<RefCell<Registry>>,
     link: Option<SessionLink>,
     health: Arc<HealthTx>,
@@ -637,7 +689,10 @@ async fn load(config: InstanceConfig, health: &Arc<HealthTx>) -> Result<Ready, S
     })
     .map_err(|error| error.to_string())?;
     let Prelude {
-        invoke: shim, wrap, ..
+        invoke: shim,
+        wrap,
+        memory_for,
+        ..
     } = prelude.ok_or("the plugin API was not installed")?;
     let on_stuck = Arc::clone(health);
     let watch = Watchdog::global()
@@ -673,6 +728,7 @@ async fn load(config: InstanceConfig, health: &Arc<HealthTx>) -> Result<Ready, S
         gate,
         shim,
         wrap,
+        memory_for,
         registry,
         link,
         health: Arc::clone(health),
@@ -780,8 +836,41 @@ impl Shared {
             } => {
                 let _ = reply.send(self.status(&cx, deadline).await);
             }
+            Job::Topic {
+                value,
+                deadline,
+                faults,
+            } => {
+                if let Err(fault) = self.topic(&value, deadline).await {
+                    count_fault(&self.name, &faults, &self.health, &fault);
+                }
+            }
             Job::Stop => {}
         }
+    }
+
+    /// Runs every handler of the topic `value["type"]` with the topic as a table.
+    async fn topic(&self, value: &serde_json::Value, deadline: Instant) -> Result<(), Fault> {
+        if Instant::now() >= deadline {
+            return Err(Fault::Timeout);
+        }
+        let name = value["type"].as_str().unwrap_or_default();
+        // No borrow of the registry is held across Luau.
+        let handlers: Vec<Function> = self
+            .registry
+            .borrow()
+            .topics
+            .iter()
+            .filter(|topic| topic.name == name)
+            .map(|topic| topic.handler.clone())
+            .collect();
+        for handler in handlers {
+            let table = to_lua(&self.lua, value).map_err(lua_fault)?;
+            self.call(&handler, (table,), deadline)
+                .await
+                .map_err(Fault::from)?;
+        }
+        Ok(())
     }
 
     /// `prelude::invoke`, plus what the instance does about the state it leaves.
@@ -846,6 +935,7 @@ impl Shared {
             let ctx = hook_ctx(
                 &self.lua,
                 &self.wrap,
+                &self.memory_for,
                 &self.name,
                 session_id,
                 Rc::clone(&approvals),
@@ -921,6 +1011,7 @@ impl Shared {
         let ctx = command_ctx(
             &self.lua,
             &self.wrap,
+            &self.memory_for,
             &self.name,
             session_id,
             self.link.clone(),
@@ -962,6 +1053,7 @@ impl Shared {
         let ctx = match tool_ctx(
             &self.lua,
             &self.wrap,
+            &self.memory_for,
             &self.name,
             session_id,
             self.link.clone(),

@@ -20,6 +20,7 @@ use crate::prelude::reply;
 pub(crate) fn hook_ctx(
     lua: &Lua,
     wrap: &Function,
+    memory_for: &Function,
     plugin: &str,
     session: &str,
     approvals: Rc<RefCell<Vec<(String, bool)>>>,
@@ -46,6 +47,7 @@ pub(crate) fn hook_ctx(
     ctx.set("session", session)?;
     ctx.set("approve", wrap.call::<Function>(approve)?)?;
     ctx.set("attach", attach_fn(lua, wrap, plugin, session, link)?)?;
+    ctx.set("memory", memory_for.call::<Table>(session)?)?;
     ctx.set_readonly(true);
     Ok(ctx)
 }
@@ -149,6 +151,7 @@ fn session_facts(lua: &Lua, ctx: &Table, session: &str, link: &SessionLink) -> m
 pub(crate) fn command_ctx(
     lua: &Lua,
     wrap: &Function,
+    memory_for: &Function,
     plugin: &str,
     session: &str,
     link: Option<SessionLink>,
@@ -227,6 +230,7 @@ pub(crate) fn command_ctx(
         "set_mode",
         switch_fn(lua, wrap, session, link.clone(), true)?,
     )?;
+    ctx.set("memory", memory_for.call::<Table>(session)?)?;
     if let Some(link) = &link {
         session_facts(lua, &ctx, session, link)?;
     }
@@ -239,12 +243,13 @@ pub(crate) fn command_ctx(
 pub(crate) fn tool_ctx(
     lua: &Lua,
     wrap: &Function,
+    memory_for: &Function,
     plugin: &str,
     session: Option<&str>,
     link: Option<SessionLink>,
 ) -> mlua::Result<Table> {
     if let Some(session) = session {
-        return command_ctx(lua, wrap, plugin, session, link);
+        return command_ctx(lua, wrap, memory_for, plugin, session, link);
     }
     let ctx = lua.create_table()?;
     for name in ["send", "attach", "notice", "set_model", "set_mode"] {
@@ -256,6 +261,7 @@ pub(crate) fn tool_ctx(
         })?;
         ctx.set(name, wrap.call::<Function>(refuse)?)?;
     }
+    ctx.set("memory", memory_for.call::<Table>(Value::Nil)?)?;
     ctx.set_readonly(true);
     Ok(ctx)
 }
@@ -321,6 +327,7 @@ mod tests {
             let ctx = hook_ctx(
                 &st.lua,
                 &st.wrap,
+                &st.memory_for,
                 "test-plugin",
                 "s1",
                 Rc::clone(&approvals),
@@ -362,7 +369,15 @@ mod tests {
         let probe = actions.clone();
         on_plugin_thread(move || async move {
             let st = TestState::new();
-            let ctx = command_ctx(&st.lua, &st.wrap, "test-plugin", "s1", Some(link)).unwrap();
+            let ctx = command_ctx(
+                &st.lua,
+                &st.wrap,
+                &st.memory_for,
+                "test-plugin",
+                "s1",
+                Some(link),
+            )
+            .unwrap();
             let f = st.function(
                 r#"local ctx = ...
                    local turn = ctx.send("hi")
@@ -381,7 +396,8 @@ mod tests {
             let thread = probe.thread.lock().unwrap().clone().unwrap();
             assert!(!thread.starts_with("h7-plugin"), "{thread}");
 
-            let ctx = command_ctx(&st.lua, &st.wrap, "test-plugin", "s1", None).unwrap();
+            let ctx =
+                command_ctx(&st.lua, &st.wrap, &st.memory_for, "test-plugin", "s1", None).unwrap();
             let f = st.function(
                 r#"local ctx = ...
                    local _, e = pcall(ctx.send, "x")
@@ -404,7 +420,15 @@ mod tests {
         let hung = Arc::clone(&actions.hung);
         on_plugin_thread(move || async move {
             let st = TestState::new();
-            let ctx = command_ctx(&st.lua, &st.wrap, "test-plugin", "s1", Some(link)).unwrap();
+            let ctx = command_ctx(
+                &st.lua,
+                &st.wrap,
+                &st.memory_for,
+                "test-plugin",
+                "s1",
+                Some(link),
+            )
+            .unwrap();
             let f = st.function(r#"local ctx = ... ctx.send("hang")"#);
             let result = st.call(&f, ctx, Duration::from_millis(100)).await;
             assert!(matches!(result, Err(HandlerError::Budget)), "{result:?}");
@@ -476,8 +500,15 @@ mod tests {
         let (_actions, link) = state_with_link(&rt);
         on_plugin_thread(move || async move {
             let st = TestState::new();
-            let ctx =
-                command_ctx(&st.lua, &st.wrap, "test-plugin", "a", Some(link.clone())).unwrap();
+            let ctx = command_ctx(
+                &st.lua,
+                &st.wrap,
+                &st.memory_for,
+                "test-plugin",
+                "a",
+                Some(link.clone()),
+            )
+            .unwrap();
             let f = st.function(
                 r#"local ctx = ...
                    local frozen = not pcall(function() ctx.backend.name = "x" end)
@@ -500,7 +531,15 @@ mod tests {
             assert_eq!(values[7], Value::Boolean(true));
 
             // A session without a model reports nil.
-            let ctx = command_ctx(&st.lua, &st.wrap, "test-plugin", "b", Some(link)).unwrap();
+            let ctx = command_ctx(
+                &st.lua,
+                &st.wrap,
+                &st.memory_for,
+                "test-plugin",
+                "b",
+                Some(link),
+            )
+            .unwrap();
             let f = st.function(r#"local ctx = ... return tostring(ctx.model)"#);
             let values = st.call(&f, ctx, SECOND).await.unwrap();
             assert_eq!(values[0].to_string().unwrap(), "nil");
@@ -515,7 +554,15 @@ mod tests {
         on_plugin_thread(move || async move {
             // No grant at all: these are about the plugin's own session.
             let st = TestState::with_parts(no_grants(), Some(link.clone()));
-            let ctx = command_ctx(&st.lua, &st.wrap, "test-plugin", "s1", Some(link)).unwrap();
+            let ctx = command_ctx(
+                &st.lua,
+                &st.wrap,
+                &st.memory_for,
+                "test-plugin",
+                "s1",
+                Some(link),
+            )
+            .unwrap();
             let f = st.function(
                 r#"local ctx = ...
                    ctx.attach("x")
@@ -548,6 +595,7 @@ mod tests {
             let ctx = hook_ctx(
                 &st.lua,
                 &st.wrap,
+                &st.memory_for,
                 "test-plugin",
                 "s1",
                 Rc::clone(&approvals),
@@ -575,7 +623,15 @@ mod tests {
         let (actions, link) = state_with_link(&rt);
         on_plugin_thread(move || async move {
             let st = TestState::new();
-            let ctx = tool_ctx(&st.lua, &st.wrap, "test-plugin", None, Some(link.clone())).unwrap();
+            let ctx = tool_ctx(
+                &st.lua,
+                &st.wrap,
+                &st.memory_for,
+                "test-plugin",
+                None,
+                Some(link.clone()),
+            )
+            .unwrap();
             let f = st.function(
                 r#"local ctx = ...
                    local out = { tostring(ctx.session) }
@@ -593,7 +649,15 @@ mod tests {
             );
 
             // With a session it is the command's ctx.
-            let ctx = tool_ctx(&st.lua, &st.wrap, "test-plugin", Some("s1"), Some(link)).unwrap();
+            let ctx = tool_ctx(
+                &st.lua,
+                &st.wrap,
+                &st.memory_for,
+                "test-plugin",
+                Some("s1"),
+                Some(link),
+            )
+            .unwrap();
             let f = st.function(r#"local ctx = ... ctx.notice("n") return ctx.session"#);
             let values = st.call(&f, ctx, SECOND).await.unwrap();
             assert_eq!(values[0].to_string().unwrap(), "s1");
