@@ -44,7 +44,8 @@ windows (h7 client, today's Rust UI)
 Crates: `h7-protocol` (wire and shared types), `h7-server`, `h7-client`,
 `h7-plugin` (new, the Luau host; never linked by anything but `h7-server`
 and the binary's wiring), `h7-profile` (M9: profiles, registries,
-installs; never linked by the server), `h7` (the binary and the TUI).
+installs; never linked by the server), `h7-os` (M10: notifications and
+clipboard per OS; no Luau, no protocol), `h7` (the binary and the TUI).
 
 ## 4. What stays as it is
 
@@ -428,3 +429,129 @@ binary passes it the `plugin.toml` reader from `h7-plugin`.
 cloned on a second home, `h7 plugin sync` installs the locked plugins from a
 local bare registry with checksums verified, each asks for approval on the
 second home, and no test touches the network.
+
+### 9.6 M10 — plugin API v2
+
+The API that the ambitious plugins still miss: talking to the network,
+keeping programs running, watching files, shaping what the user types,
+building on each other, and reaching the desktop. H7 still ships no
+plugins; every power below is a permission in `plugin.toml`, approved on
+each machine (M5's flow, M9's "a profile can carry code, never consent").
+`PROTOCOL_VERSION` stays 1; every protocol addition is behind a capability.
+
+**API version.** `plugin.toml` gains `[plugin] api = N` (and an optional
+`version = "MAJOR.MINOR.PATCH"`). M4 to M9 are API 1; M10 makes API 2. A
+plugin asking for an API newer than the running H7 is not loaded and says
+so (`needs H7 plugin API 3; this H7 has 2`). `h7.api_version` is the number
+and `h7.has("http")` answers feature detection, one name per capability
+below, so a plugin can degrade instead of fail.
+
+**Network.** `[permissions] net = ["api.github.com", "*.example.com",
+"127.0.0.1:11434"]` (needs `api = 2`). `h7.http.request{ method, url,
+headers, body, timeout }` runs in the server (Rust), never in Luau, and
+returns `{ status, headers, body }`. Rules no plugin can lift:
+
+- `https` only, except to loopback hosts (`localhost`, `127.0.0.1`, `[::1]`)
+  that the allow-list names, where `http` is also allowed: local model and
+  dev servers, whose traffic never leaves the machine (and the only way
+  tests can serve HTTP without the network).
+- Hosts match the allow-list by exact name (and port; 443 by default), or
+  `*.domain` for subdomains (never the bare domain). IP literals only if
+  listed. Redirects are followed by H7 (at most 5), and each hop must pass
+  the same checks; a downgrade to `http` is refused.
+- Limits: 8 MiB response, 8 MiB request body, 30 s default and 120 s
+  maximum timeout, 4 requests at once and 120 per minute per plugin. No
+  cookies, no environment proxies, `Host` / `Content-Length` /
+  `Transfer-Encoding` / `Connection` cannot be set by the plugin.
+- No secrets store (not approved). A plugin that needs a token reads it
+  from a file the user puts in its `{data}` folder (`fs.read = ["{data}"]`),
+  which is machine-only and never in a profile; a token in `config.toml`
+  works but travels with the profile, and the approval prompt and README
+  say so. H7 never logs header values or bodies.
+
+**Long-running processes.** `h7.process.spawn{ cmd, args, cwd, env,
+stdout, stderr, mode = "lines"|"raw" }` under the `exec` grant returns a
+handle: `write(data)`, `close_stdin()`, `kill()`, `wait()` (exit code and
+whether it was killed), `pid`. Output reaches the callbacks on the plugin
+thread; when they fall behind, H7 stops reading the pipe so the child
+blocks (backpressure), never buffering without bound. At most 4 processes
+per plugin; each is a process tree (M1's job object / process group),
+killed when the plugin stops or the server shuts down. `env` cannot set
+`LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_*` or `PATH`.
+
+**File watching.** `h7.fs.watch(path, { recursive, ignore, debounce_ms },
+fn(events))` under the `fs` grant (the path must lie in a granted root).
+Events are `created`, `modified`, `removed`, `renamed { from, to }`,
+debounced (200 ms by default) and delivered in batches; `.git` and
+`target` are ignored by default. At most 8 watches per plugin. The watcher
+is the `notify` crate, inside the server.
+
+**Input-box hooks.** Defined in the server, drawn by the client, never in
+the way of typing: requests are asynchronous, stale answers dropped.
+
+- Argument completion of a plugin's own `/commands` (M5) may return rich
+  items `{ value, label, detail }`, shown in a popup.
+- `h7.mention(name, { complete, expand })` adds an `@` provider (files,
+  sessions, ...): the client asks every provider as the user types `@...`
+  and shows one merged popup. When a message holding an accepted mention is
+  sent, the provider's `expand` may attach context to it (M5's
+  `ctx.attach`).
+- `h7.input.on_submit(fn(text, ctx))` runs, in plugin order, on every
+  message a user types, before it is recorded: return nothing (keep), a
+  string (rewrite, shown with a notice naming the plugin) or `false,
+  reason` (refuse: nothing is recorded, the client puts the text back and
+  shows the reason). 100 ms per plugin, 300 ms for the chain; an overrun
+  keeps the text and counts a fault. Relays, plugin sends, `/help`,
+  `/model` and `/mode` never pass through it. The message then enters the
+  bus as before (rule 3).
+
+**Plugin to plugin.** No shared Luau state, ever (rule 4).
+
+- `[dependencies] mylib = "^1.2"` in `plugin.toml`. `require("@mylib")` and
+  `require("@mylib/x")` load the library's `lib/` modules into the caller's
+  own state, running with the caller's grants. A dependent with grants asks
+  for approval again when a library it loads changes version.
+- `h7.export(name, fn)` publishes a function; `h7.plugins.call(plugin, name,
+  args)` calls it on the callee's thread with the callee's grants, a 5 s
+  budget (60 s at most), JSON arguments and result, and a call depth of at
+  most 4. The caller needs `plugins = ["callee"]`.
+- `h7.emit("myplugin:event", data)` and `h7.on("other:event", fn)` pass
+  events between plugins, namespaced by the emitter's name; hearing another
+  plugin's events needs `plugins = ["other"]`. Never in a session log unless
+  the emitter asks (`{ session = id }`, recorded as M8's custom event).
+- Plugins load in dependency order (then by name); a cycle fails every
+  plugin in it; a missing or mismatched dependency leaves the dependent
+  `blocked`, with what is missing in its status.
+
+**OS integration.** One core crate, `h7-os`, maps one API onto each OS with
+no new third-party dependency: desktop notifications (Windows: the shell
+notification area, shown as a toast; macOS: `osascript`; Linux:
+`notify-send`, else `gdbus` to the freedesktop service) and the clipboard
+(Windows: the Win32 clipboard; macOS: `pbcopy` / `pbpaste`; Linux:
+`wl-copy` / `xclip` / `xsel`), and OSC 52 / OSC 9 terminal escapes when the
+window runs over SSH or without a desktop. `h7.os.notify{ title, body }`
+needs `notify = true`; `h7.os.clipboard.get / set` need `clipboard =
+"read" | "write" | "read-write"`. **Requests go to the window the user last
+used** (capability `os`), because that window has the user's desktop
+session and terminal, which an auto-started server may not (SSH, a service,
+a headless box). With no window attached, a notification or clipboard write
+is tried by the server only when it sees a desktop session, and a
+clipboard read is refused (nobody is there to see it). Rate limits: 3
+notifications per 10 s and 30 per hour per plugin; 10 clipboard reads and
+30 writes per minute. Anything that cannot be done returns `{ ok = false,
+reason = "unsupported" }`, never an error that stops the plugin.
+
+**Author tooling.** `h7 plugin types <dir>` writes `h7.d.luau`, Luau
+definitions of the whole `h7` API, which a CI test checks against the
+registered API so they cannot drift. `h7 plugin test <dir>` runs the
+plugin's `tests/*.luau` against an in-process server with the fake backend
+(scripted agent events, approvals, assertions) and exits non-zero on a
+failure. `h7 plugin dev <dir>` loads a plugin from any folder for as long as
+the command runs, reloads it on save and prints its log;
+`h7 plugin logs <name> [--follow]` shows any plugin's recent log.
+
+**Done when** each area is proven by test-only plugins against the fake
+backend, on the three CI systems, with no test touching the network or the
+real desktop (a local HTTP server on 127.0.0.1 and a fake OS backend); an
+API 1 plugin runs unchanged; and `h7 plugin test` passes a sample plugin's
+tests and fails a broken one.
