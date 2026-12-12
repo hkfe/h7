@@ -303,7 +303,9 @@ mod tests {
             codex::CodexBackend::new().describe(),
             BackendInfo {
                 name: "codex",
-                tool_injection: true,
+                // Not until an h7 tool call through Codex is proven to raise an
+                // H7 approval of kind plugin before it runs.
+                tool_injection: false,
             }
         );
         assert_eq!(

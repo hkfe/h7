@@ -349,7 +349,9 @@ never waits for it longer than its budget.
 **Tools reach Claude through `h7 mcp-bridge`**, a process Claude Code starts
 from the `--mcp-config` H7 passes it; it connects back to the server. A
 session that was started while no plugin tool existed has none: start a new
-session after adding the first one.
+session after adding the first one. Plugin tools reach Claude sessions only:
+a Codex session does not get them (see Codex backend), while commands, hooks
+and status segments work with both backends.
 
 `H7_DISABLE_PLUGINS=1` in the environment of a server starts it without
 loading any plugin: the way out if one misbehaves.
@@ -389,6 +391,8 @@ loading any plugin: the way out if one misbehaves.
   they cannot be resumed with `codex resume`.
 - Your Codex configuration applies, including the MCP servers it lists. Tool
   calls of those MCP servers are not confined by the Codex sandbox.
+- Plugin tools (`h7.tool`) are not given to Codex sessions: Codex would run
+  them without asking H7 for approval. They reach Claude sessions only.
 - On Windows, a failed command with `setup refresh had errors` is a problem of
   the Codex sandbox on that machine. It is fixed in Codex, not in H7.
 - Closing a session can take up to 10 s: H7 closes Codex's input and waits for
@@ -501,6 +505,7 @@ milestone 2 client ignores `kind` and skips `notice` events.
 ## Current limits
 
 - Two real backends: Claude Code and Codex.
+- Plugin tools reach Claude sessions only, not Codex sessions.
 - No plugin UI beyond commands and status segments. The UI's command list
   refreshes on start, on `/help` and on Tab.
 - One UI theme, no configuration file: the keys and colours are fixed.
