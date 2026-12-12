@@ -655,6 +655,143 @@ ends or when the plugin stops. Each of stdout and stderr is capped at 1 MiB.
 The protocol version is still 1: everything is an added method, field or
 capability, and a plugin without `plugin.toml` behaves as before.
 
+## What changed in milestone 7
+
+Milestone 7 adds the building blocks plugins need to make sessions cooperate.
+H7 still ships no plugin: everything below is proven by test-only plugins
+under `crates/h7-plugin/tests/plugins/`, which H7 never installs or embeds.
+
+- Sessions carry labels; the `role` label shows in the session switcher.
+  Plugins set them with `h7.sessions.label(id, { role = "reviewer", other = false })`
+  (needs `sessions = "drive"`; `false` removes a label) or at
+  `h7.sessions.create({ ..., labels = { ... } })`. Limits: 16 labels, keys
+  `[a-z][a-z0-9_.-]*` (at most 32 characters), values 1 to 64 characters.
+  Labels live as long as the session, are visible in `session.list`
+  (`SessionInfo.labels`, absent when empty), and mean nothing to the core
+  besides `role` being shown.
+- `h7.task`: background work beyond a command's 10 s.
+  `h7.task.spawn(fn, { timeout, parent, finally })` returns a task with
+  `join`, `cancel` and `status`; `h7.task.any` waits for the first of several.
+  A task's budget is 30 minutes by default and 4 hours at most, never later
+  than its parent's; `finally` gets 10 s; at most 64 tasks run at once.
+  Cancelling is structural: a task's running children end first, then its
+  `finally` runs. Everything ends with the plugin.
+- H7's Luau standard library is embedded in the binary and loaded into every
+  plugin as `h7.workflow` and `h7.mailbox`. It is library code, not plugins:
+  it registers nothing and runs with your plugin's grants.
+  `require("@h7/...")` is not needed and is refused.
+- `h7.workflow.run(spec, input)` runs named steps in order (or `parallel`
+  branches, failing fast) as one task. Each step gets `cx` with `session`,
+  `ask`, `relay` and `label`; sessions it makes are labelled
+  `workflow = <id>`. The result is `{ status, output, error, steps, sessions }`.
+  When a workflow ends other than `done`, its running sessions are
+  interrupted; `close_sessions = true` closes them all. `wf:cancel()`,
+  `wf:wait()` and `wf:status()` control it. Example (a test fixture, from
+  `crates/h7-plugin/tests/plugins/review-loop/init.luau`; H7 does not install
+  it):
+
+```lua
+-- Test-only example (M7): implement in one session, review in another, hand
+-- the findings back once. H7 does not ship or install it.
+--
+-- Three steps of one h7.workflow: an implementer session does the task; a
+-- reviewer session gets the work as a relay (hop 1) and its findings go to
+-- the implementer's inbox; the findings are taken from the inbox and relayed
+-- back to the implementer once (hop 2), whose answer ends the loop.
+local running = {}   -- origin session -> workflow
+
+local function inbox(session)
+    return h7.mailbox.open("review-loop", { scope = "project", session = session })
+end
+
+h7.command({
+    name = "review-loop",
+    description = "Implement a task, review it in another session, apply the findings once",
+}, function(task, ctx)
+    if task == "" then
+        error({ code = "invalid_argument", message = "usage: /review-loop <task>" })
+    end
+    if running[ctx.session] then
+        error({ code = "invalid_argument", message = "a review loop is already running for this session" })
+    end
+    local me = h7.sessions.get(ctx.session)
+    local box = inbox(ctx.session)
+    local wf = h7.workflow.run({
+        name = "review-loop",
+        steps = {
+            { name = "implement", run = function(cx, input)
+                local implementer = cx.session({ backend = me.backend, cwd = me.cwd, role = "implementer" })
+                return { implementer = implementer, work = cx.ask(implementer, input) }
+            end },
+            { name = "review", run = function(cx, state)
+                local reviewer = cx.session({ backend = me.backend, cwd = me.cwd, role = "reviewer" })
+                local findings = cx.relay(state.implementer, reviewer,
+                    "Review this work. List concrete findings, most important first:\n\n" .. state.work)
+                box:post(state.implementer, { findings = findings }, { from = reviewer })
+                return state
+            end },
+            { name = "fix", run = function(cx, state)
+                local messages = box:take(state.implementer)
+                if #messages ~= 1 then
+                    error({ code = "failed", message = "expected one set of findings, found " .. #messages })
+                end
+                local m = messages[1]
+                return cx.relay(m.from, state.implementer, "Apply these review findings:\n\n" .. m.body.findings)
+            end },
+        },
+        on_end = function(result)
+            running[ctx.session] = nil
+            if result.status == "done" then
+                ctx.notice("review-loop done: " .. result.output)
+                return
+            end
+            local at = "?"
+            for _, step in result.steps do
+                if step.status ~= "done" then
+                    at = step.name
+                    break
+                end
+            end
+            ctx.notice("review-loop " .. result.status .. " at " .. at, "warn")
+        end,
+    }, task)
+    running[ctx.session] = wf
+    ctx.notice("review-loop started: " .. wf.id)
+end)
+
+h7.command({ name = "review-stop", description = "Stop the review loop started from this session" }, function(_, ctx)
+    local wf = running[ctx.session]
+    if not wf then
+        ctx.notice("no review loop is running for this session")
+        return
+    end
+    wf:cancel()
+    wf:wait()
+end)
+
+h7.command({ name = "review-inbox", description = "Count the findings waiting for a session" }, function(session, ctx)
+    ctx.notice(inbox(ctx.session):count(session) .. " messages")
+end)
+```
+
+- `h7.mailbox.open(name, opts)` gives an inbox per address with `post`,
+  `take`, `peek`, `count` and `wait`. Inboxes are memory values, so they follow
+  the memory scopes and limits of milestone 5.
+- Current limits: workflows and tasks do not survive a plugin reload or a
+  server restart; sessions a workflow made stay open unless `close_sessions`
+  is set; relays between workflow sessions count hops like any other (at most
+  4 per chain).
+
+### Checked by hand
+
+owner manual check: the real Claude CLI run of `/review-loop` and
+`/review-stop` (two TUI sessions, relay lines in both transcripts, `h7 ls`
+afterwards) needs a person at a terminal answering approvals, so it was not
+run here. Against the fake backend the same flow is covered by
+`crates/h7-plugin/tests/cooperation.rs`. Things to look at: that Claude's
+answer to an interrupt ends the implementer's turn, and that the relay text
+reaches Claude as one user message.
+
 ## Current limits
 
 - Two real backends: Claude Code and Codex.

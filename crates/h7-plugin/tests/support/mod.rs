@@ -315,6 +315,21 @@ impl Harness {
         created.session_id
     }
 
+    /// Subscribes to a session someone else made (a workflow's), replaying its log from the start.
+    pub async fn watch(&self, session: &str) {
+        let _: SessionSubscribeResult = self
+            .client
+            .request(
+                method::SESSION_SUBSCRIBE,
+                SessionSubscribeParams {
+                    session_id: session.to_owned(),
+                    from_seq: 0,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
     /// Everything the session has delivered so far.
     pub async fn all_events(&self, session: &str) -> Vec<AgentEvent> {
         self.events
