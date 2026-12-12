@@ -1,5 +1,6 @@
 //! Method names, params and result types.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -160,6 +161,30 @@ pub struct SessionInfo {
     /// The mode the session runs in, once it was set with `/mode` or `session.create`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// Labels plugins gave the session (`role`, `workflow`, ...). Absent on the wire when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
+}
+
+/// The label that names a session's role; windows show it.
+pub const ROLE_LABEL: &str = "role";
+/// Labels one session may carry.
+pub const MAX_LABELS: usize = 16;
+/// The longest label value, in characters.
+pub const LABEL_VALUE_CHARS: usize = 64;
+
+/// `^[a-z][a-z0-9_.-]{0,31}$`: label keys.
+pub fn is_label_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    matches!(chars.next(), Some('a'..='z'))
+        && key.len() <= 32
+        && chars.all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_' | '.' | '-'))
+}
+
+/// 1 to `LABEL_VALUE_CHARS` characters, none of them a control character.
+pub fn is_label_value(value: &str) -> bool {
+    let count = value.chars().count();
+    (1..=LABEL_VALUE_CHARS).contains(&count) && !value.chars().any(char::is_control)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -340,6 +365,7 @@ mod tests {
                 pending_approvals: 0,
                 model: None,
                 mode: None,
+                labels: Default::default(),
             }
         );
     }
@@ -357,6 +383,7 @@ mod tests {
             pending_approvals: 1,
             model: Some("m".into()),
             mode: None,
+            labels: Default::default(),
         };
         let value = serde_json::to_value(&info).unwrap();
         assert_eq!(value["queued"], 2);
@@ -397,5 +424,48 @@ mod tests {
             ),
             ("completion", "plugin_approvals", "config")
         );
+    }
+
+    #[test]
+    fn session_info_labels_are_optional_on_the_wire() {
+        // What an M5 server sends: no labels.
+        let old = r#"{"id":"s1","backend":"fake","cwd":"/w","state":"idle","created_at_ms":1,"last_seq":0}"#;
+        let info: SessionInfo = serde_json::from_str(old).unwrap();
+        assert!(info.labels.is_empty());
+        assert!(serde_json::to_value(&info).unwrap().get("labels").is_none());
+        let mut labelled = info.clone();
+        labelled.labels.insert("role".into(), "reviewer".into());
+        let json = serde_json::to_value(&labelled).unwrap();
+        assert_eq!(json["labels"], serde_json::json!({ "role": "reviewer" }));
+        assert_eq!(
+            serde_json::from_value::<SessionInfo>(json).unwrap(),
+            labelled
+        );
+    }
+
+    #[test]
+    fn label_keys_and_values() {
+        let long_key = "k".repeat(32);
+        for good in [
+            "role",
+            "workflow",
+            "a",
+            "team.x",
+            "a-b_c9",
+            long_key.as_str(),
+        ] {
+            assert!(is_label_key(good), "{good}");
+        }
+        let too_long = "k".repeat(33);
+        for bad in ["", "Role", "9a", "a b", "a/b", "é", too_long.as_str()] {
+            assert!(!is_label_key(bad), "{bad}");
+        }
+        assert!(is_label_value("reviewer"));
+        assert!(is_label_value(&"v".repeat(LABEL_VALUE_CHARS)));
+        assert!(is_label_value("review-loop:3"));
+        assert!(!is_label_value(""));
+        assert!(!is_label_value(&"v".repeat(LABEL_VALUE_CHARS + 1)));
+        assert!(!is_label_value("a\nb"));
+        assert!(!is_label_value("a\u{7f}"));
     }
 }

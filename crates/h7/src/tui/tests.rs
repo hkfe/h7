@@ -1009,6 +1009,7 @@ fn recording_server(cwd: &Path) -> (mpsc::UnboundedReceiver<String>, JoinHandle<
         pending_approvals: 0,
         model: None,
         mode: None,
+        labels: Default::default(),
     };
     let sessions = vec![session("a", 2), session("b", 1)];
     let task = tokio::spawn(async move {

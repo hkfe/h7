@@ -103,6 +103,7 @@ mod tests {
             pending_approvals: 0,
             model: None,
             mode: None,
+            labels: Default::default(),
         }
     }
 

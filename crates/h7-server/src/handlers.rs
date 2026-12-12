@@ -506,7 +506,8 @@ pub(crate) fn session_error(error: SessionError) -> RpcError {
         SessionError::ApprovalNotPending(_) => code::APPROVAL_NOT_PENDING,
         SessionError::Unsupported(_)
         | SessionError::TooLarge(_)
-        | SessionError::HopLimit { .. } => code::INVALID_PARAMS,
+        | SessionError::HopLimit { .. }
+        | SessionError::InvalidLabel(_) => code::INVALID_PARAMS,
     };
     RpcError::new(code, error.to_string())
 }
