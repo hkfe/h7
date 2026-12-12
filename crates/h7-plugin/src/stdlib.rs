@@ -13,7 +13,10 @@ use mlua::{Lua, Table};
 use crate::sandbox::load_text;
 
 /// (field of `h7`, source), in load order: a later module may use an earlier one.
-pub(crate) const MODULES: &[(&str, &str)] = &[("mailbox", include_str!("std/mailbox.luau"))];
+pub(crate) const MODULES: &[(&str, &str)] = &[
+    ("mailbox", include_str!("std/mailbox.luau")),
+    ("workflow", include_str!("std/workflow.luau")),
+];
 
 pub(crate) fn install(lua: &Lua, h7: &Table) -> mlua::Result<()> {
     for (name, source) in MODULES {
@@ -102,5 +105,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn no_workflow_starts_while_the_plugin_loads() {
+        on_plugin_thread(|| async {
+            let st = TestState::new();
+            let text =
+                |values: mlua::MultiValue| values.into_iter().next().unwrap().to_string().unwrap();
+            let out = st
+                .run(
+                    "return tostring(#h7.workflow.list())",
+                    Duration::from_secs(1),
+                )
+                .await
+                .unwrap();
+            assert_eq!(text(out), "0");
+            st.open_registry();
+            let out = st
+                .run(
+                    r#"local ok, e = pcall(h7.workflow.run, { name = "w", steps = { { name = "a", run = function() end } } })
+                       return e.code .. " " .. tostring(#h7.workflow.list())"#,
+                    Duration::from_secs(1),
+                )
+                .await
+                .unwrap();
+            // The task underneath cannot start while the plugin loads.
+            assert_eq!(text(out), "invalid_argument 0");
+        });
     }
 }
