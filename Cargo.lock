@@ -545,6 +545,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "fs4",
+ "futures-util",
  "h7-protocol",
  "libc",
  "serde",
