@@ -1237,11 +1237,15 @@ mod tests {
     }
 
     /// A process started by the child, watched by pid. Killed on drop if it
-    /// is still alive, so a failing test does not leave it behind.
+    /// is still alive, so a failing test does not leave it behind; never once
+    /// it has been seen gone, since on Unix its pid may then belong to
+    /// another process.
     struct Grandchild {
         pid: u32,
         #[cfg(windows)]
         handle: std::os::windows::io::OwnedHandle,
+        /// Set when `alive` has found it gone.
+        gone: std::cell::Cell<bool>,
     }
 
     #[cfg(windows)]
@@ -1263,10 +1267,15 @@ mod tests {
             assert!(!raw.is_null(), "cannot open the grandchild {pid}");
             // SAFETY: `raw` is a valid process handle owned by nothing else.
             let handle = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) };
-            Self { pid, handle }
+            Self {
+                pid,
+                handle,
+                gone: std::cell::Cell::new(false),
+            }
         }
 
-        fn alive(&self) -> bool {
+        /// Whether it is still running; `None` if that cannot be told.
+        fn probe(&self) -> Option<bool> {
             use std::os::windows::io::AsRawHandle;
             use windows_sys::Win32::Foundation::STILL_ACTIVE;
             use windows_sys::Win32::System::Threading::GetExitCodeProcess;
@@ -1274,8 +1283,7 @@ mod tests {
             // SAFETY: the handle is open for the life of `self`, and `code`
             // is a valid place for the exit code.
             let ok = unsafe { GetExitCodeProcess(self.handle.as_raw_handle(), &mut code) };
-            assert_ne!(ok, 0, "cannot query the grandchild {}", self.pid);
-            code == STILL_ACTIVE as u32
+            (ok != 0).then_some(code == STILL_ACTIVE as u32)
         }
 
         fn kill(&self) {
@@ -1290,37 +1298,56 @@ mod tests {
     #[cfg(unix)]
     impl Grandchild {
         fn watch(pid: u32) -> Self {
-            Self { pid }
+            Self {
+                pid,
+                gone: std::cell::Cell::new(false),
+            }
         }
 
-        fn alive(&self) -> bool {
-            let pid = libc::pid_t::try_from(self.pid).unwrap();
+        /// Whether it is still running; `None` if that cannot be told.
+        fn probe(&self) -> Option<bool> {
+            let pid = libc::pid_t::try_from(self.pid).ok()?;
             // SAFETY: signal 0 only checks that the process exists.
             if unsafe { libc::kill(pid, 0) } != 0 {
-                return false;
+                return Some(false);
             }
             // A zombie has exited; only its parent's reaping is missing.
             #[cfg(target_os = "linux")]
             if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
                 let state = stat.rsplit(')').next().unwrap_or("").trim_start();
                 if state.starts_with('Z') {
-                    return false;
+                    return Some(false);
                 }
             }
-            true
+            Some(true)
         }
 
         fn kill(&self) {
-            let pid = libc::pid_t::try_from(self.pid).unwrap();
+            let Ok(pid) = libc::pid_t::try_from(self.pid) else {
+                return;
+            };
             // SAFETY: kill takes no pointers. Only called right after
-            // `alive` saw the process, so the pid is still ours.
+            // `probe` saw the process, and never after it was seen gone.
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }
     }
 
+    impl Grandchild {
+        fn alive(&self) -> bool {
+            let alive = self
+                .probe()
+                .unwrap_or_else(|| panic!("cannot query the grandchild {}", self.pid));
+            if !alive {
+                self.gone.set(true);
+            }
+            alive
+        }
+    }
+
     impl Drop for Grandchild {
+        /// Never panics: it may run while a failed test unwinds.
         fn drop(&mut self) {
-            if self.alive() {
+            if !self.gone.get() && self.probe() == Some(true) {
                 self.kill();
             }
         }

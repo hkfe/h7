@@ -184,7 +184,14 @@ mod imp {
             // leads; the child is not yet reaped, so its pid, and with it the
             // group id, cannot have been reused.
             if unsafe { libc::killpg(pgid, libc::SIGKILL) } != 0 {
-                return Err(io::Error::last_os_error());
+                let error = io::Error::last_os_error();
+                // No process left in the group (some systems say so for a
+                // group whose only member is an unreaped zombie): nothing
+                // to kill, which is what was asked.
+                if error.raw_os_error() == Some(libc::ESRCH) {
+                    return Ok(());
+                }
+                return Err(error);
             }
             Ok(())
         }

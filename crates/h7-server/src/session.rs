@@ -485,7 +485,8 @@ impl Log {
     /// a recorded `ApprovalRequested` becomes pending, a recorded
     /// `ApprovalResolved` resolves it. A resolution of an approval that is not
     /// pending is not recorded, so each request is resolved at most once.
-    fn append(&mut self, event: AgentEvent) {
+    /// Returns whether `event` was recorded.
+    fn append(&mut self, event: AgentEvent) -> bool {
         match &event {
             AgentEvent::SessionStarted { model, .. } => self.model.clone_from(model),
             // A repeated request for an id already pending stays one entry.
@@ -495,7 +496,7 @@ impl Log {
             AgentEvent::ApprovalResolved { id, .. } => {
                 let Some(index) = self.pending.iter().position(|p| p == id) else {
                     tracing::debug!(approval_id = %id, "resolution of an approval that is not pending; not recorded");
-                    return;
+                    return false;
                 };
                 self.pending.remove(index);
             }
@@ -512,6 +513,7 @@ impl Log {
             event: event.clone(),
         });
         self.events.push((seq, event));
+        true
     }
 
     /// `Exited` is final: later transitions are ignored.
@@ -544,11 +546,16 @@ impl Log {
     /// An answer sent after that would name a request it no longer has.
     fn cancel_approvals(&mut self) {
         while let Some(id) = self.pending.first().cloned() {
-            // `append` removes it from `pending`.
-            self.append(AgentEvent::ApprovalResolved {
+            // `append` removes it from `pending`: it is pending, so it is
+            // recorded (and the loop moves on).
+            let recorded = self.append(AgentEvent::ApprovalResolved {
                 id,
                 approved: false,
             });
+            debug_assert!(recorded, "a pending approval was not resolved");
+            if !recorded {
+                break;
+            }
         }
     }
 
@@ -982,10 +989,11 @@ impl Session {
             // Another answer won, or the approval was cancelled, meanwhile.
             return Err(SessionError::ApprovalNotPending(approval_id));
         }
-        log.append(AgentEvent::ApprovalResolved {
+        let recorded = log.append(AgentEvent::ApprovalResolved {
             id: approval_id.clone(),
             approved,
         });
+        debug_assert!(recorded, "checked pending under this lock");
         // Milestone 3: the answer will pass through the bus (to-backend direction) here.
         permit.send(BackendCommand::Approval {
             id: approval_id,
@@ -2947,16 +2955,23 @@ mod tests {
         wait_pending(&sessions, 1).await;
 
         let mut answers = JoinSet::new();
+        // Released together, so the answers really race.
+        let start = Arc::new(tokio::sync::Barrier::new(ANSWERS));
         for i in 0..ANSWERS {
             let sessions = sessions.clone();
             let id = id.clone();
+            let start = start.clone();
             let approved = i % 2 == 0;
-            answers.spawn(
-                async move { (approved, sessions.approve(&id, "x".into(), approved).await) },
-            );
+            answers.spawn(async move {
+                start.wait().await;
+                (approved, sessions.approve(&id, "x".into(), approved).await)
+            });
         }
         let mut winners = Vec::new();
-        while let Some(answer) = answers.join_next().await {
+        while let Some(answer) = tokio::time::timeout(Duration::from_secs(10), answers.join_next())
+            .await
+            .expect("the answers did not all return")
+        {
             let (approved, result) = answer.unwrap();
             match result {
                 Ok(()) => winners.push(approved),

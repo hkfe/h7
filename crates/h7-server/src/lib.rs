@@ -22,8 +22,11 @@ use crate::bus::EventBus;
 use crate::session::SessionManager;
 use crate::state::ServerState;
 
-/// How long `run` waits for connections to flush after shutdown.
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long `run` waits for connections to flush after shutdown. Longer than
+/// a connection's own wait for its long-running requests, so that the replies
+/// those queue (the one to `server.shutdown` among them) still go out.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+const _: () = assert!(DRAIN_TIMEOUT.as_millis() > connection::LONG_REQUEST_GRACE.as_millis());
 
 pub struct ServerConfig {
     /// Registers the scripted test backend `fake`.
@@ -68,10 +71,13 @@ async fn serve(config: ServerConfig) -> anyhow::Result<()> {
         } else {
             None
         };
-        transport::bind().map_err(|e| match e.kind() {
-            std::io::ErrorKind::AddrInUse => anyhow::anyhow!("an H7 server is already running"),
-            _ => anyhow::Error::new(e).context("bind the server socket"),
-        })?
+        match transport::bind() {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                return Err(name_in_use(transport::connect().await.map(drop)));
+            }
+            Err(error) => return Err(anyhow::Error::new(error).context("bind the server socket")),
+        }
     };
     let state = ServerState::new(SessionManager::new(backends(&config), EventBus::new()));
     tracing::info!(pid = std::process::id(), "server started");
@@ -131,6 +137,23 @@ async fn serve(config: ServerConfig) -> anyhow::Result<()> {
     }
     tracing::info!("server stopped");
     Ok(())
+}
+
+/// The error for a socket name that is in use, given what connecting to it
+/// gave. Usually that is a server of this home. A connection refused for
+/// lack of permission is not one: on Windows, a pipe of that name that
+/// another user created (and that this user cannot open, or that clients
+/// refuse because it is not theirs).
+fn name_in_use(probe: std::io::Result<()>) -> anyhow::Error {
+    match probe {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            anyhow::Error::new(error).context(
+                "the server's socket name is taken by something this user may not use \
+                 (on Windows, a pipe of the same name created by another user)",
+            )
+        }
+        _ => anyhow::anyhow!("an H7 server is already running"),
+    }
 }
 
 /// Takes the exclusive lock on `server.lock`, the one a client holds while it
@@ -311,6 +334,24 @@ mod tests {
         let _lock = hold_start_lock();
         let server = tokio::spawn(run(config(false)));
         stop(server).await;
+    }
+
+    #[test]
+    fn a_name_in_use_is_a_running_server_unless_it_refuses_this_user() {
+        use std::io::{Error, ErrorKind};
+        let running = name_in_use(Ok(())).to_string();
+        assert!(running.contains("already running"), "{running}");
+        let busy = name_in_use(Err(Error::from(ErrorKind::WouldBlock))).to_string();
+        assert!(busy.contains("already running"), "{busy}");
+        let squatted = name_in_use(Err(Error::from(ErrorKind::PermissionDenied)));
+        assert!(
+            !squatted.to_string().contains("already running"),
+            "{squatted:#}"
+        );
+        assert!(
+            squatted.to_string().contains("another user"),
+            "{squatted:#}"
+        );
     }
 
     #[test]

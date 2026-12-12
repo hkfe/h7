@@ -386,14 +386,26 @@ mod tests {
     async fn slow_turn_completes_without_interrupt() {
         let mut h = spawn().await;
         send(&h, BackendCommand::UserMessage("slow".into())).await;
-        let events = next_n(&mut h, 5).await;
         assert_eq!(
-            events[4],
-            AgentEvent::TurnCompleted {
-                is_error: false,
-                result: Some("echo: slow".into()),
-                turn: None,
-            }
+            next_n(&mut h, 5).await,
+            vec![
+                partial("echo: "),
+                partial("slow"),
+                AgentEvent::AssistantText {
+                    text: "echo: slow".into(),
+                    partial: false
+                },
+                AgentEvent::Usage {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                    cost_usd: None
+                },
+                AgentEvent::TurnCompleted {
+                    is_error: false,
+                    result: Some("echo: slow".into()),
+                    turn: None,
+                },
+            ]
         );
     }
 

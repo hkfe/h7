@@ -425,7 +425,14 @@ async fn log_file_records_hello() {
     stop(server).await;
 
     let log = std::fs::read_to_string(home.path().join("logs").join("server.log")).unwrap();
-    assert!(log.contains("hello"), "{log}");
+    // The hello line, with who said it.
+    let pid = format!("pid={}", std::process::id());
+    assert!(
+        log.lines().any(|line| line.contains(" hello ")
+            && line.contains("name=test")
+            && line.contains(&pid)),
+        "{log}"
+    );
 }
 
 fn turn_done(events: &[(u64, AgentEvent)], states: &[SessionState]) -> bool {
@@ -1057,6 +1064,13 @@ async fn subscribing_twice_delivers_each_event_once() {
     let mut seqs: Vec<u64> = events.iter().map(|(s, _)| *s).collect();
     seqs.extend(event_seqs(&c.inbox));
     assert_eq!(seqs, (2..=7).collect::<Vec<_>>());
+
+    // A later subscription from further back replaces the first one: it
+    // replays from its own point, once, and nothing else arrives.
+    c.inbox.clear();
+    c.subscribe(&id, 0).await;
+    settle(&mut c).await;
+    assert_eq!(event_seqs(&c.inbox), (1..=7).collect::<Vec<_>>());
     c.shutdown().await;
     stop(server).await;
 }
