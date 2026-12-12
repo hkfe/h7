@@ -207,11 +207,97 @@ Read-only facts about the running plugin.
 | `h7.plugin.version` | Its version. |
 | `h7.api` | The API version, `1`. |
 
-## h7.workflow
+## Cooperating sessions
 
-**Coming in v0.** Part of the Luau standard library: run steps in order or
-in parallel over the sessions API, with cancellation, plus a mailbox helper
-over the memory store.
+Building blocks for plugins that make sessions work together. They run with
+the plugin's own grants: anything that creates or steers sessions needs
+`sessions = "drive"`, and mailboxes need the memory scope they use.
+
+### Labels
+
+| Function | Grant | Description |
+|---|---|---|
+| `h7.sessions.label(id, { key = value, other = false })` | `drive` | Set labels on a session; `false` removes one. |
+| `h7.sessions.create({ ..., labels = { ... } })` | `drive` | Labels at creation. |
+
+At most 16 labels per session; keys match `[a-z][a-z0-9_.-]*` (at most 32
+characters), values are 1 to 64 characters. Labels live as long as the
+session and come back from `h7.sessions.list` and `get`. They mean nothing to
+H7 except `role`, which the session switcher shows.
+
+### h7.task
+
+Background work beyond a command's 10 s.
+
+| Function | Description |
+|---|---|
+| `h7.task.spawn(fn, { timeout?, parent?, finally? })` | Start `fn(task)` in the background. Returns a task with `join()`, `cancel()` and `status()`. |
+| `h7.task.any(tasks)` | Wait for the first of several tasks. |
+
+A task's budget is 30 minutes by default and 4 hours at most, never later
+than its parent's. `finally(outcome)` gets 10 s. At most 64 tasks run at
+once. Cancelling is structural: a task's running children end first, then
+its `finally` runs. Every task ends with the plugin.
+
+### h7.workflow
+
+Named steps in order, or `parallel` branches that fail fast, run as one
+task.
+
+```lua
+local wf = h7.workflow.run({
+    name = "plan-and-review",
+    timeout = 30 * 60 * 1000,             -- optional, at most 4 hours
+    close_sessions = true,                -- optional: close every session it made
+    steps = {
+        { name = "plan", run = function(cx, input)
+            local planner = cx.session({ backend = "claude", cwd = input.cwd, role = "planner" })
+            return { plan = cx.ask(planner, input.task) }
+        end },
+        { name = "reviews", parallel = {
+            { name = "risks", run = function(cx, state) ... end },
+            { name = "tests", run = function(cx, state) ... end },
+        } },
+    },
+    on_end = function(result) ... end,    -- result: { status, output, error, steps, sessions }
+}, { task = "...", cwd = "..." })
+
+wf:status()   -- also wf:wait(), wf:cancel()
+```
+
+Each step gets `cx` with:
+
+| Field | Description |
+|---|---|
+| `cx.session(opts)` | Create a session (through `h7.sessions.create`, so only in a mode that asks), labelled `workflow = <id>` and, with `role`, `role = <role>`. |
+| `cx.ask(session, text)` | Send a message and return the answer when the turn ends. |
+| `cx.relay(from, to, text)` | Relay a message from one session to another and return the answer. |
+| `cx.label(session, labels)` | Label a session. |
+
+When a workflow ends other than `done`, its running sessions are
+interrupted. `close_sessions = true` closes them all after `on_end` has run.
+Relays between workflow sessions count hops like any other: at most 4 per
+chain.
+
+### h7.mailbox
+
+Inboxes over the memory store.
+
+| Function | Description |
+|---|---|
+| `h7.mailbox.open(name, { scope?, session? })` | A mailbox; `scope` is `global`, `project` (default) or `session`. |
+| `box:post(to, body, { from? })` | Put a message in `to`'s inbox. |
+| `box:take(to, n?)` | Take messages out: `{ id, from, body, at }`. |
+| `box:peek(to)`, `box:count(to)` | Look without taking. |
+| `box:wait(to, { timeout?, poll? })` | Wait until something arrives, then take it. |
+
+Inboxes are memory values, so they follow the memory scopes and limits, and
+the plugin needs that scope in its `memory` grant.
+
+`h7.workflow` and `h7.mailbox` are H7's Luau standard library, embedded in
+the binary and loaded into every plugin. They register nothing and are not
+plugins. Workflows and tasks do not survive a plugin reload or a server
+restart.
 
 ## h7.ui
 
