@@ -11,7 +11,10 @@
 //! `line N`, as fast as they are taken, then the end of the turn; commands
 //! that arrive meanwhile wait until it is over. `drip N` is the same turn
 //! with a short pause after every 50th text, so that it lasts long enough
-//! for a test to do something in the middle of it.
+//! for a test to do something in the middle of it. `hold N` is the same turn
+//! without pauses that stops after the text `N / 2` to ask for approval
+//! [`APPROVAL_ID`] and goes on once it is answered, so a test can count on
+//! the turn being unfinished until it answers.
 //! The message `call <tool> [<json>]` (needs plugin tools) makes the call an
 //! MCP-capable agent would: a `ToolCall` named `mcp__h7__<tool>`, kind
 //! `plugin`, id [`CALL_ID`], its approval under the same id, then on approval
@@ -88,7 +91,7 @@ async fn script(
 ) {
     let mut stubborn = false;
     let mut tool_calls = 0u32;
-    let code = loop {
+    let code = 'turns: loop {
         let text = match commands.recv().await {
             Some(AgentCommand::UserMessage(text)) => text,
             // Nothing to interrupt between turns.
@@ -173,7 +176,7 @@ async fn script(
             }
             continue;
         }
-        if let Some((count, paced)) = burst_count(&text) {
+        if let Some((count, paced, hold)) = burst_count(&text) {
             for line in 1..=count {
                 let _ = events
                     .send(AgentEvent::AssistantText {
@@ -183,6 +186,30 @@ async fn script(
                     .await;
                 if paced && line % DRIP_BATCH == 0 {
                     tokio::time::sleep(DRIP_PAUSE).await;
+                }
+                if hold && line == count / 2 {
+                    let _ = events
+                        .send(AgentEvent::ApprovalRequested {
+                            id: APPROVAL_ID.into(),
+                            tool: "shell".into(),
+                            kind: ToolKind::Shell,
+                            input: serde_json::json!({"command": "echo hi"}),
+                        })
+                        .await;
+                    match wait_answer(&mut commands, APPROVAL_ID).await {
+                        ApprovalOutcome::Answered(_) => {}
+                        ApprovalOutcome::Interrupted => {
+                            let _ = events
+                                .send(AgentEvent::TurnCompleted {
+                                    is_error: true,
+                                    result: None,
+                                    turn: None,
+                                })
+                                .await;
+                            continue 'turns;
+                        }
+                        ApprovalOutcome::Exit(code) => break 'turns code,
+                    }
                 }
             }
             let _ = events
@@ -241,14 +268,17 @@ async fn script(
     let _ = events.send(AgentEvent::SessionExited { code }).await;
 }
 
-/// N and whether the turn pauses on its way, if `text` is `burst N` (it
-/// does not) or `drip N` (it does).
-fn burst_count(text: &str) -> Option<(u32, bool)> {
-    let (count, paced) = match text.strip_prefix("burst ") {
-        Some(count) => (count, false),
-        None => (text.strip_prefix("drip ")?, true),
+/// N, whether the turn pauses on its way and whether it holds for an
+/// approval halfway, if `text` is `burst N`, `drip N` or `hold N`.
+fn burst_count(text: &str) -> Option<(u32, bool, bool)> {
+    let (count, paced, hold) = if let Some(count) = text.strip_prefix("burst ") {
+        (count, false, false)
+    } else if let Some(count) = text.strip_prefix("drip ") {
+        (count, true, false)
+    } else {
+        (text.strip_prefix("hold ")?, false, true)
     };
-    Some((count.parse().ok()?, paced))
+    Some((count.parse().ok()?, paced, hold))
 }
 
 /// The events of a `tool` turn, with tool call `id`.
