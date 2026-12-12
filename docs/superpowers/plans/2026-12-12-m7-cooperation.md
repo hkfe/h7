@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust 2024, tokio (`spawn_local`, `AbortHandle`, `watch`), serde/serde_json, async-trait, `mlua ~0.12.3` (`luau`, `async`, `serde`), `futures-util` (already a dependency of `h7-plugin`), ratatui for the switcher.
 
-Spec: `docs/superpowers/specs/2026-12-12-h7-simple-architecture.md` §2 (the four rules, binding), §9 and §9.3. The M1/M2 contracts and the plans of M3 (`m3-agent-model:docs/superpowers/plans/2026-12-12-m3-shared-language.md`), M4 (`m4-plugins-plan:docs/superpowers/plans/2026-12-12-m4-plugins.md`) and M5 (`m5-plan:docs/superpowers/plans/2026-12-12-m5-core-primitives.md`) stay binding except where this plan changes them. M6 (Codex) is not needed: nothing here names a backend.
+Spec: `docs/superpowers/specs/2026-12-12-h7-simple-architecture.md` §2 (the four rules, binding), §9 and §9.3. The M1/M2 contracts and the plans of M3 (`docs/superpowers/plans/2026-12-12-m3-shared-language.md`), M4 (`docs/superpowers/plans/2026-12-12-m4-plugins.md`) and M5 (`docs/superpowers/plans/2026-12-12-m5-core-primitives.md`) stay binding except where this plan changes them; where a plan and the merged code differ, the code wins (see "Interfaces consumed"). M6 (Codex) is not needed: nothing here names a backend.
 
 ## Global Constraints
 
@@ -30,7 +30,7 @@ Spec: `docs/superpowers/specs/2026-12-12-h7-simple-architecture.md` §2 (the fou
 
 ## Interfaces consumed
 
-M7 starts from `main` with M3, M4 and M5 merged. None is merged at the time of writing; this plan relies on exactly the names their plans give. Where the merged code differs in a name or path, adjust the `use` lines and call sites, not the design.
+M7 starts from `main` with M3, M4 and M5 merged. The names below were checked against the code at `e6598fb` (M5 complete except its last test-and-docs task, which adds `tests/not_shipped.rs`, `Harness::start_unapproved` / `start_with` and `every_test_plugin_loads_together` to `tests/primitives.rs`). Where the merged code still differs in a name or path, adjust the `use` lines and call sites, not the design.
 
 ### From M3
 
@@ -38,9 +38,9 @@ M7 starts from `main` with M3, M4 and M5 merged. None is merged at the time of w
 
 ### From M4
 
-- Protocol: `h7_protocol::plugin::{PluginState, PluginListResult, CommandListResult, RESERVED_COMMANDS}`, `methods::method::{PLUGIN_LIST, COMMAND_LIST, SESSION_LIST}`.
-- `h7_server::plugins::{SessionActions, ServerActions, PluginHost}`; `state::WeakState`.
-- `h7-plugin`: `api::{ApiContext, host_fn, host_async_fn, host_async_reply, install}`; `prelude::{Prelude { h7, invoke, wrap }, invoke, reply}`; the prelude's `wrap` and `handle(method, remove, id)`; `sandbox::{build, load_text, install_require}`; `gate::Gate` (`Gate::of(lua)`); `error::{ErrorCode, HostError, HandlerError { Raised { code, message, traceback }, Budget, Memory, Poisoned }}`; `link::{SessionLink { runtime, actions }, AbortOnDrop}`; `registry::Registry { open, .. }`; `instance::{PluginHandle, InstanceConfig, Budgets}`; `limits::COMMAND_BUDGET` (10 s); `test_util::{on_plugin_thread, TestState { lua, gate, shim, .. }, TestState::{new, run, call, function, open_registry, close_registry}}`.
+- Protocol: `h7_protocol::plugin::{PluginState, PluginListResult, CommandListResult, BUILTIN_COMMANDS}` (`["help", "model", "mode"]`), `methods::method::{PLUGIN_LIST, COMMAND_LIST, SESSION_LIST}`.
+- `h7_server::plugins::{SessionActions, PluginHost}` (`SessionActions` is an `#[async_trait]` trait; `ServerActions(WeakState)` is `pub(crate)` and its `state()` helper returns `Result<ServerState, SessionError>`, `ShuttingDown` when gone); `state::WeakState`.
+- `h7-plugin`: `api::{ApiContext, host_fn, host_async_fn, host_async_reply, install}` (`host_fn`'s closure gets `&Lua`; `host_async_fn`'s gets an owned `Lua`; `host_async_reply`'s gets `&Lua` and returns a future of `Result<R, HostError>`); `prelude::{Prelude { h7, invoke, wrap, memory_for }, invoke, reply}` (`invoke(lua: &Lua, gate: &Arc<Gate>, shim: &Function, f: &Function, args, deadline: Instant) -> Result<MultiValue, HandlerError>`, resuming a latched panic); the prelude's `wrap` and `handle(method, remove, id)`; `sandbox::{build, load_text(lua, bytes, chunk_name), install_require}`; `gate::Gate` (`Gate::of(lua) -> Option<Arc<Gate>>`, `pub(crate)`); `error::{ErrorCode, HostError, HandlerError { Raised { code, message, traceback }, Budget, Memory, Poisoned }}`; `link::{SessionLink { runtime, actions }, AbortOnDrop}`; `registry::Registry { open, .. }`; `instance::{PluginHandle, InstanceConfig { .., test_globals: Option<fn(&Lua) -> mlua::Result<()>> }, Budgets, FaultCounter, panic_reason}`; `limits::COMMAND_BUDGET` (10 s); `test_util::{on_plugin_thread, runtime, RecordingActions, SECOND, TestState { lua, gate, shim, wrap, memory_for, registry, .. }, TestState::{new, with, with_parts(grants, link), run, call, function, open_registry, close_registry}}` (`Registry::default()` is closed, so a plain `TestState::new()` is past its load).
 - The job model: one plugin thread, one `LocalSet`; every job is a `spawn_local` task; jobs interleave at awaits and at the gate's time slices; dropping a job's future drops its `invoke` and aborts its server-side work through `AbortOnDrop`. Plugin-made coroutines do not exist (the sandbox removes `coroutine.create/wrap/resume/…`), so concurrency inside one plugin is only ever separate local tasks.
 - The sandbox's `require` resolves only inside the plugin's directory and refuses names with `..`, `:`, NUL or a leading slash.
 
@@ -49,25 +49,25 @@ M7 starts from `main` with M3, M4 and M5 merged. None is merged at the time of w
 - `h7_server::session::{SessionManager, SessionError, MAX_HOPS}` (`MAX_HOPS = 4`); `SessionError::{NotFound, Exited, Unsupported, HopLimit, TooLarge, Timeout}`; `SessionManager::{relay, wait, history, list, close}`.
 - `h7_server::plugins::CoreError { Session, Memory, Invalid, Unavailable }`; the `SessionActions` methods `create, list, relay, interrupt, close, history, wait, memory, project_root` with default bodies; `ServerActions` implements them over a weak `ServerState`.
 - `h7_server::memory::{MemoryStore, Scope, MemoryError}` with `compare_and_set`; per-value size limit (a 70 KiB value raises `limit`).
-- `h7-plugin`: `permissions::Grants` with `Grants::sessions(SessionAccess)`; `ApiContext.grants`; `api::core_host_error(CoreError) -> HostError`; `api/sessions.rs` (`raw.sessions_*`, the create/send rate limiter); `api/memory.rs`; `limits::{SESSION_SENDS_PER_MINUTE, WAIT_DEFAULT, UPDATE_RETRIES}`.
-- Luau: `h7.sessions.{list, get, history, wait, create, send, interrupt, close}`; a session reaches Luau as the serialised `SessionInfo`; `wait(id, { turn = n, timeout = ms })` returns `{ state, turn, is_error, result }`; `send(to, text, { from = id })` is a relay; `h7.memory.{get, set, delete, list, update}` with `(scope, key, …, { session = id }?)`; `update(scope, key, fn, opts?)` retries a compare-and-set up to 8 times and returns the written value; `fn` returning nil deletes.
+- `h7-plugin`: `permissions::Grants` with `Grants::sessions(SessionAccess)`; `ApiContext { name, version, dir, log, registry: Rc<RefCell<Registry>>, link: Option<SessionLink>, grants: Rc<Grants>, sends, system: system::SystemState }`; `api::core_host_error(CoreError) -> HostError`; `api/sessions.rs` (`raw.sessions_*`, the create/send rate limiter `rate_check`, and the helpers `on_server(link, |actions| future)`, `no_server()`, `text_arg(&Value, what)`, `whole_number(&Value)`, `options(&Value, call)`, `field(&Option<Table>, name)`); `api/memory.rs`; `api/system.rs` (timers: the prelude's shim is stored by `system::set_shim(&cx, prelude.invoke.clone())` in `api::install`, read in `fire` from `cx.system.timers`; a timer call is wrapped in `catch_unwind` and a panic or `Poisoned` stops the plugin through `cx.system.faults`); `limits::{SESSION_SENDS_PER_MINUTE, WAIT_DEFAULT, UPDATE_RETRIES}`.
+- Luau: `h7.sessions.{list, get, history, wait, create, send, interrupt, close}`; a session reaches Luau as the serialised `SessionInfo`; `wait(id, { turn = n, timeout = ms })` returns `{ state, turn, is_error, result }` (`turn`, `is_error`, `result` are nil when the session exited before the turn ended) and caps `timeout` at `WAIT_DEFAULT` (600 s), raising `timeout` when it passes; `send(to, text, { from = id })` is a relay; `h7.memory.{get, set, delete, list, update}` with `(scope, key, …, { session = id }?)`; `update(scope, key, fn, opts?)` retries a compare-and-set up to 8 times and returns the written value; `fn` returning nil deletes.
 - `h7.plugin.name`; `h7.sleep(ms)`; `h7.now()` (milliseconds since the epoch, a number).
 - `plugin.toml` `[permissions]` with `sessions = "drive"` and `memory = ["project"]`; the test harness approves each test plugin's `plugin.toml`.
 - The fake backend: echoes every message (`AssistantText` "echo: <text>", turn result "echo: <text>"); the message `approve` asks for approval and waits, and an interrupt ends that turn in error; models `fake-1`, `fake-2`.
-- Tests: `crates/h7-plugin/tests/primitives.rs` with `Harness::{start, session, session_in, project_dir, turn, run_command, last_notice, poll_notice, info, sessions, all_events, settle, request}`; `crates/h7-plugin/tests/not_shipped.rs`; `crates/h7-plugin/tests/plugins/README.md`; `crates/h7-server/tests/plugin_host.rs` with `serve_with_stub()` and its `StubHost::actions()`.
+- Tests: `crates/h7-plugin/tests/primitives.rs` with a private `struct Harness` and `Harness::{start, session, session_in, project_dir, turn, run_command (-> Result<(), RpcError>), last_notice, poll_notice, info, sessions, all_events (async), until, settle, request}`; `crates/h7-plugin/tests/not_shipped.rs` (added by M5's last task; it counts `include_str!(…".luau")` per file and allows exactly one, in `prelude.rs`); `crates/h7-plugin/tests/plugins/README.md`; `crates/h7-server/tests/plugin_host.rs` with `StubHost` (`#[derive(Default)]`, `async fn actions()`), `start(Some(stub.clone()))`, `Conn::open().await`, `conn.hello(&[]).await`, `conn.request(method, params) -> Response`, `ok::<T>(response)`, `shutdown(conn, server)`; `crates/h7-plugin/src/test_util.rs` `RecordingActions` (records each call as a line in `calls: Mutex<Vec<String>>`, e.g. `"create fake prompt=None mode=None"`; the ids `missing`, `gone`, `hops`, `slow` fail) and `api/sessions.rs`' test helper `run(access, source) -> (String, Vec<String>)` (runs `source`, which returns one string, against a `RecordingActions`).
 
-### Assumed (verify on the merged code first)
+### Checked against the merged code (e6598fb)
 
-1. **Built-in commands.** The M5 plan as committed lists `RESERVED_COMMANDS = ["help", "model", "mode", "remember", "recall"]`; the owner's later note says M5's built-ins are only `/model` and `/mode` (plus M4's `/help`). M7 depends on neither: its test commands (`review-loop`, `review-stop`, `review-inbox`, `tag`, `wf-*`, `mail-*`) collide with no candidate built-in name.
-2. **Where the harness lives.** M5 writes `Harness` inside `tests/primitives.rs`. Task 2 moves it verbatim into `crates/h7-plugin/tests/support/mod.rs` so a second test file can use it. If M5 already put it in a shared module, skip the move and add the three helpers there.
-3. **Calling a plugin function from a host-spawned local task.** M5's timers do it (a `spawn_local` task that calls `prelude::invoke` with a weak `Lua`). How they reach the gate and the shim is not spelled out. Task 4 adds `ApiContext.invoker: OnceCell<Function>` (the prelude's shim) and uses `Gate::of(lua)`; if M5 already stores both somewhere the timer code reads, reuse that and do not add `invoker`.
-4. **`spawn_local` in unit tests.** `test_util::on_plugin_thread` runs its future inside the plugin thread's `LocalSet` (it must, for M4's job tests). If it does not, wrap each Task 4 unit test body in `tokio::task::LocalSet::new().run_until(…)`.
-5. **`ApiContext` literals.** New fields are added at every `ApiContext { … }` literal (`instance.rs`, `test_util.rs`, any M5 helper): `rg "ApiContext \{" crates/h7-plugin`.
-6. **`SessionInfo` literals.** `labels` is added at every `SessionInfo { … }` literal: today `crates/h7-protocol/src/methods.rs` (tests), `crates/h7-server/src/session.rs` (`Session::info`), `crates/h7/src/cmd/send.rs` (test), `crates/h7/src/tui/{app,view,tests}.rs` (tests), plus any M4/M5 additions: `rg "SessionInfo \{" crates`.
-7. **`h7.sessions.create` options** are read from a Luau table by M5's `raw.sessions_create`; an unknown key there is ignored (`SessionCreateParams` does not deny unknown fields). Task 2 reads `labels` from the same table with `Table::raw_get` before the conversion.
-8. **`h7.sessions.wait` accepts any positive `timeout`** (M5 defaults it to `WAIT_DEFAULT` and documents no cap; the calling job's budget still applies). The runner passes the workflow's remaining time.
-9. **`SessionManager::list()`** returns `Vec<SessionInfo>` (M1), and `Log` (in `session.rs`) is built in one place (`Log::new` or a literal in `Session::new`).
-10. **M5's `tests/plugin_host.rs` client helper** (`Conn`) can send `session.list`. If its name differs, use whatever that file uses to request `session.list`.
+1. **Built-in commands** are `BUILTIN_COMMANDS = ["help", "model", "mode"]` (owner decision); plugins cannot shadow them. M7's test commands (`review-loop`, `review-stop`, `review-inbox`, `tag`, `wf-*`, `mail-*`) collide with none.
+2. **Where the harness lives.** `Harness` is private to `tests/primitives.rs`. Task 2 moves it (with `install`, `WAIT`, `FIXTURES`, the `Events`/`Statuses` aliases and, once M5's last task has landed, `start_with`/`start_unapproved`) into `crates/h7-plugin/tests/support/mod.rs` so a second test file can use it.
+3. **Calling a plugin function from a host-spawned local task.** The timers do it: `system::set_shim` stores the prelude's `invoke` in `cx.system.timers`, `fire` reads it there and gets the gate with `Gate::of(&lua)`. Task 4 reuses that store through a new `system::shim(&ApiContext) -> Option<Function>` instead of adding a field, and wraps each call in `catch_unwind` as `fire` does.
+4. **`spawn_local` in unit tests.** `test_util::on_plugin_thread` runs on `thread::spawn_plugin_thread`, which drives a `LocalSet`: `spawn_local` works in Task 4's unit tests as it does on a plugin thread.
+5. **`ApiContext` literals.** The new `tasks` field is added at every `ApiContext { … }` literal: `src/instance.rs`, `src/test_util.rs`, `src/gate.rs` (a test), `tests/sandbox.rs`, `examples/stack_probe.rs` (`rg "ApiContext \{" crates/h7-plugin`). The last two are outside the crate, so `api::task` is a `pub mod` and `task::Tasks` a `pub` type with private fields (as `system::SystemState` is).
+6. **`SessionInfo` literals.** `labels` is added at every `SessionInfo { … }` literal: `crates/h7-protocol/src/methods.rs` (tests), `crates/h7-server/src/session.rs` (`Session::info`), `crates/h7/src/cmd/send.rs` (test), `crates/h7/src/tui/app.rs` (one in non-test code, the placeholder pushed for a session not yet listed, and one in tests), `crates/h7/src/tui/{view,tests}.rs` (tests), `crates/h7-plugin/src/test_util.rs` (`RecordingActions::info`): `rg "SessionInfo \{" crates`.
+7. **`h7.sessions.create` options** are read by `raw.sessions_create` with `field(&opts, name)` (raw access); an unknown key is ignored. Task 2 reads `labels` the same way.
+8. **`h7.sessions.wait` caps `timeout` at `WAIT_DEFAULT` (600 s).** The runner (Task 6) therefore waits in slices of at most 600 s until the workflow's deadline, retrying on `timeout`.
+9. **`SessionManager::list()`** returns `Vec<SessionInfo>` of every session still in memory (exited ones included, up to `max_exited`); `Log` is built in one literal in `Session::new`; `Session::lock()` returns its guard; `SessionManager::get(id)` is `pub(crate)` and fails with `NotFound`.
+10. **`SessionError`'s match in `handlers.rs` is exhaustive** (`session_error`, `Unsupported | TooLarge | HopLimit → INVALID_PARAMS`): Task 1 adds `InvalidLabel` there.
 
 ## File Structure
 
@@ -77,14 +77,16 @@ crates/h7-protocol/src/
 crates/h7-server/src/
   session.rs                    + Log.labels, LabelChanges, SessionManager::label, SessionError::InvalidLabel
   plugins.rs                    + SessionActions::label (default), ServerActions::label
-  handlers.rs                   InvalidLabel -> INVALID_PARAMS (if the SessionError match is exhaustive)
+  handlers.rs                   InvalidLabel -> INVALID_PARAMS (session_error's match is exhaustive)
 crates/h7-server/tests/plugin_host.rs   + labels test
 crates/h7-plugin/src/
   error.rs                      + ErrorCode::{Cancelled, Failed}
   limits.rs                     + MAX_TASKS, TASK_BUDGET, MAX_TASK_BUDGET, FINALLY_BUDGET, FINISHED_TASKS_KEPT
-  api/mod.rs                    ApiContext + tasks, invoker; install: task, stdlib; core_host_error + InvalidLabel
+  api/mod.rs                    pub mod task; ApiContext + tasks; install: task, stdlib; core_host_error + InvalidLabel
+  api/system.rs                 + shim(&ApiContext), the timers' stored shim for h7.task
   api/sessions.rs               + raw.sessions_label; create reads `labels`
   api/task.rs        (new)      h7.task: spawn, join, cancel, status, any; structured cancellation; finally
+  test_util.rs                  RecordingActions::label
   stdlib.rs          (new)      the embedded standard library: MODULES, install
   std/mailbox.luau   (new)      @h7/mailbox
   std/workflow.luau  (new)      @h7/workflow
@@ -94,8 +96,8 @@ crates/h7-plugin/src/
 crates/h7-plugin/tests/
   support/mod.rs     (moved)    the Harness from primitives.rs, + wait_notice, wait_session, wait_event
   primitives.rs                 uses support::Harness; every_test_plugin_loads_together lists the M7 plugins
-  cooperation.rs     (new)      labels, tasks end with the plugin, mailbox, workflow, review-loop
-  instance.rs                   + tasks_end_with_the_plugin
+  cooperation.rs     (new)      labels, mailbox, workflow, review-loop
+  instance.rs                   + tasks_end_with_the_plugin, require_of_the_standard_library_points_at_h7
   not_shipped.rs                allows the stdlib's include_str!s; the stdlib registers nothing
   plugins/coop-lab/{init.luau,plugin.toml}      (new, test-only)
   plugins/review-loop/{init.luau,plugin.toml}   (new, test-only)
@@ -186,7 +188,7 @@ Mailbox: an inbox is the memory key `h7/mailbox/<name>/<to>` in the chosen scope
 ### Task 1: Session labels in the core
 
 **Files:**
-- Modify: `crates/h7-protocol/src/methods.rs`, `crates/h7-server/src/session.rs`, `crates/h7-server/src/plugins.rs`, `crates/h7-server/src/handlers.rs`, every `SessionInfo { … }` literal (Assumption 6)
+- Modify: `crates/h7-protocol/src/methods.rs`, `crates/h7-server/src/session.rs`, `crates/h7-server/src/plugins.rs`, `crates/h7-server/src/handlers.rs`, every `SessionInfo { … }` literal (Check 6)
 - Test: unit tests in `methods.rs` and `session.rs`; `crates/h7-server/tests/plugin_host.rs`
 
 **Interfaces:**
@@ -276,26 +278,37 @@ fn label_keys_and_values() {
     }
 ```
 
-- [ ] **Step 3: Failing integration test** (in `crates/h7-server/tests/plugin_host.rs`)
+- [ ] **Step 3: Failing integration test** (in `crates/h7-server/tests/plugin_host.rs`, beside `core_actions_reach_the_sessions`; add `SessionListResult` and `ROLE_LABEL` to the `h7_protocol::methods` import and `LabelChanges` to the `h7_server::session` import)
 
 ```rust
 #[tokio::test]
 async fn plugins_label_sessions_and_clients_see_the_labels() {
-    let (server, stub, _home) = serve_with_stub().await;
-    let actions = stub.actions();
-    let params = SessionCreateParams { backend: "fake".into(), cwd: std::env::temp_dir(), prompt: None, permission_mode: None };
+    let _home = TempHome::new();
+    let stub = Arc::new(StubHost::default());
+    let server = start(Some(stub.clone()));
+    let mut c = Conn::open().await;
+    c.hello(&[]).await;
+    let actions = stub.actions().await;
+    let params = SessionCreateParams {
+        backend: "fake".into(),
+        cwd: std::env::temp_dir(),
+        prompt: None,
+        permission_mode: None,
+    };
     let a = actions.create(params).await.unwrap();
     let set: LabelChanges = [("role".to_string(), Some("reviewer".to_string()))].into();
     let now = actions.label(&a, set).unwrap();
     assert_eq!(now.get(ROLE_LABEL).map(String::as_str), Some("reviewer"));
-    // Every client sees them through session.list (Assumption 10: the file's own client helper).
-    let mut conn = Conn::open(&server).await;
-    let list: SessionListResult = conn.request(method::SESSION_LIST, json!({})).await;
+    // Every client sees them through session.list.
+    let list: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
     let info = list.sessions.iter().find(|s| s.id == a).unwrap();
     assert_eq!(info.labels.get("role").map(String::as_str), Some("reviewer"));
     let bad: LabelChanges = [("Bad".to_string(), Some("x".to_string()))].into();
-    assert!(matches!(actions.label(&a, bad), Err(CoreError::Session(SessionError::InvalidLabel(_)))));
-    server.stop().await;
+    assert!(matches!(
+        actions.label(&a, bad),
+        Err(CoreError::Session(SessionError::InvalidLabel(_)))
+    ));
+    shutdown(c, server).await;
 }
 ```
 
@@ -339,9 +352,9 @@ and the field on `SessionInfo`:
     pub labels: BTreeMap<String, String>,
 ```
 
-Every other `SessionInfo { … }` literal gains `labels: BTreeMap::new()` (Assumption 6).
+Every other `SessionInfo { … }` literal gains `labels: BTreeMap::new()` (Check 6).
 
-`session.rs`: `Log` gains `labels: BTreeMap<String, String>` (empty where `Log` is built); `Session::info` fills `labels: log.labels.clone()`; `SessionError` gains `#[error("{0}")] InvalidLabel(String)`.
+`session.rs`: the imports become `use std::collections::{BTreeMap, VecDeque};` and `use h7_protocol::methods::{LABEL_VALUE_CHARS, MAX_LABELS, SessionCreateParams, SessionCreateResult, SessionInfo, is_label_key, is_label_value};`. `Log` gains `labels: BTreeMap<String, String>` (`labels: BTreeMap::new()` in the one `Log { … }` literal, in `Session::new`); `Session::info` fills `labels: log.labels.clone()`; `SessionError` gains `#[error("{0}")] InvalidLabel(String)`.
 
 ```rust
 /// What `label` changes: `Some` sets a label, `None` removes it.
@@ -395,9 +408,9 @@ impl SessionManager {
 
 Module docs, new section "Labels": labels are metadata the server owns for the session's life; they are not events and are not recorded in the log; an exited session keeps its labels and refuses changes; the core gives no label a meaning except `role`, which windows show.
 
-`handlers.rs`: if the `SessionError` → `RpcError` match is exhaustive, add `SessionError::InvalidLabel(message) => RpcError::new(code::INVALID_PARAMS, message)` beside `TooLarge`.
+`handlers.rs`: the match in `session_error` is exhaustive; add `| SessionError::InvalidLabel(_)` to the arm `SessionError::Unsupported(_) | SessionError::TooLarge(_) | SessionError::HopLimit { .. } => code::INVALID_PARAMS`.
 
-`plugins.rs`:
+`plugins.rs` (imports: `use std::collections::BTreeMap;`, and `LabelChanges` beside `SessionError, WaitFor, WaitOutcome` from `crate::session`), in `trait SessionActions` after `project_root`:
 
 ```rust
     /// Sets (`Some`) and removes (`None`) labels of a session, all or nothing;
@@ -407,12 +420,11 @@ Module docs, new section "Labels": labels are metadata the server owns for the s
     }
 ```
 
-and in `impl SessionActions for ServerActions`, using the same weak-state upgrade as M5's other methods:
+and in `impl SessionActions for ServerActions`, using its `state()` helper like the other methods:
 
 ```rust
     fn label(&self, id: &str, changes: LabelChanges) -> Result<BTreeMap<String, String>, CoreError> {
-        let state = self.state()?;               // M5's upgrade helper (ShuttingDown when gone)
-        Ok(state.sessions().label(id, changes)?)
+        Ok(self.state()?.sessions().label(id, changes)?)
     }
 ```
 
@@ -435,16 +447,16 @@ git commit -m "Sessions: labels owned by the server, a role among them"
 
 **Files:**
 - Create: `crates/h7-plugin/tests/support/mod.rs` (moved), `crates/h7-plugin/tests/cooperation.rs`, `crates/h7-plugin/tests/plugins/coop-lab/{init.luau,plugin.toml}`
-- Modify: `crates/h7-plugin/src/{api/sessions.rs,api/mod.rs,prelude.luau}`, `crates/h7-plugin/tests/primitives.rs`
+- Modify: `crates/h7-plugin/src/{api/sessions.rs,api/mod.rs,prelude.luau,test_util.rs}`, `crates/h7-plugin/tests/primitives.rs`
 - Test: unit tests in `api/sessions.rs`; `tests/cooperation.rs`
 
 **Interfaces:**
-- Consumes: Task 1 (`SessionActions::label`, `LabelChanges`, `SessionError::InvalidLabel`, `is_label_key`, `is_label_value`, `MAX_LABELS`); M5 `api/sessions.rs`, `Grants::sessions`, `core_host_error`, `RecordingActions` (its test double).
+- Consumes: Task 1 (`SessionActions::label`, `LabelChanges`, `SessionError::InvalidLabel`, `is_label_key`, `is_label_value`, `MAX_LABELS`, `LABEL_VALUE_CHARS`); M5 `api/sessions.rs` (`on_server`, `no_server`, `text_arg`, `field`, `options`, `rate_check`, the test helper `run`), `Grants::sessions`, `core_host_error`, `test_util::RecordingActions` (its test double).
 - Produces: `h7.sessions.label(id, labels) -> labels`; `h7.sessions.create({ …, labels })`; `api::sessions::label_changes(value: Value, allow_remove: bool) -> Result<LabelChanges, HostError>`; `core_host_error` maps `Session(InvalidLabel)` → `invalid_argument`; `tests/support::Harness` (moved) with `wait_notice(session, until) -> String`, `wait_session(until) -> SessionInfo`, `wait_event(session, until) -> Vec<AgentEvent>`; the test-only plugin `coop-lab` with `/tag`.
 
 - [ ] **Step 1: Move the harness**
 
-`git mv` is not possible for part of a file: cut `struct Harness`, its `impl` and its private helpers out of `tests/primitives.rs` into `tests/support/mod.rs` unchanged (make the type and its methods `pub`; add `#![allow(dead_code)]` at the top of `support/mod.rs`, since each test binary uses only some helpers). `primitives.rs` starts with `mod support; use support::Harness;`. Run `cargo test -p h7-plugin --test primitives` — PASS, nothing else changed. Then add to `impl Harness`:
+`git mv` is not possible for part of a file: cut `struct Harness`, its `impl` (including `Drop`), `fn install`, the constants `WAIT` and `FIXTURES` and the aliases `Events` and `Statuses` out of `tests/primitives.rs` into `tests/support/mod.rs` unchanged, with the `use` lines they need (make the struct, its fields that tests read, its methods and `WAIT` `pub`; start `support/mod.rs` with `#![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]`, since each test binary uses only some helpers). `primitives.rs` keeps its tests and `#![allow(…)]` line and gains `mod support;` and `use support::{Harness, WAIT};` (drop the imports only the harness used, or clippy's `unused_imports` fails the build). Run `cargo test -p h7-plugin --test primitives` — PASS, nothing else changed. Then add to `impl Harness` (`Instant`, `Duration`, `AgentEvent` and `SessionInfo` are already imported there):
 
 ```rust
     /// The text of the last `Notice` in `session`, once it satisfies `until` (polled every 50 ms, at most 10 s).
@@ -493,67 +505,95 @@ git commit -m "Sessions: labels owned by the server, a role among them"
 
 (The 10 s are a test's patience, not an assertion on speed.)
 
-- [ ] **Step 2: Failing unit tests** (in `api/sessions.rs` `mod tests`; `RecordingActions` gains a `label` that records `("label", id, changes)` and answers the changes' `Some` values as the labels, and answers `InvalidLabel("bad")` for the key `"refused"`)
+- [ ] **Step 2: Failing unit tests**
+
+`RecordingActions` (in `src/test_util.rs`) gains a `label` beside its other actions: it records `format!("label {id} {changes:?}")`, refuses the key `refused` with `SessionError::InvalidLabel` (after recording), and answers the changes' `Some` values as the labels:
 
 ```rust
-#[test]
-fn label_needs_drive_and_goes_to_the_core() {
-    on_plugin_thread(|| async {
-        let (st, recorded) = state_with_grants(SessionAccess::Read);   // M5's helper for a TestState with grants and a RecordingActions link
-        let code = st.run(r#"local ok, e = pcall(h7.sessions.label, "s1", { role = "x" }) return e.code"#, SECOND).await.unwrap();
-        assert_eq!(text(&code), "permission_denied");
-        assert!(recorded.borrow().is_empty());
-        let (st, recorded) = state_with_grants(SessionAccess::Drive);
-        let out = st.run(r#"local l = h7.sessions.label("s1", { role = "x", team = false }) return l.role"#, SECOND).await.unwrap();
-        assert_eq!(text(&out), "x");
-        assert_eq!(
-            recorded.borrow().last().unwrap(),
-            &Recorded::Label("s1".into(), [("role".into(), Some("x".into())), ("team".into(), None)].into())
-        );
-    });
-}
-
-#[test]
-fn label_arguments_are_checked_before_the_core() {
-    on_plugin_thread(|| async {
-        let (st, recorded) = state_with_grants(SessionAccess::Drive);
-        let out = st.run(r#"
-            local function code(...) local ok, e = pcall(h7.sessions.label, ...) return ok and "ok" or e.code end
-            return table.concat({
-                code("s1", { role = 3 }),
-                code("s1", { "positional" }),
-                code("s1", { Bad = "x" }),
-                code("s1", { role = string.rep("v", 65) }),
-                code("s1", "role"),
-                code(42, { role = "x" }),
-                code("s1", { refused = "x" }),
-            }, " ")
-        "#, SECOND).await.unwrap();
-        assert_eq!(text(&out), "invalid_argument invalid_argument invalid_argument invalid_argument invalid_argument invalid_argument invalid_argument");
-        // Only the last one reached the core (it refused it).
-        assert_eq!(recorded.borrow().iter().filter(|r| matches!(r, Recorded::Label(..))).count(), 1);
-    });
-}
-
-#[test]
-fn create_labels_the_new_session() {
-    on_plugin_thread(|| async {
-        let (st, recorded) = state_with_grants(SessionAccess::Drive);
-        st.run(r#"h7.sessions.create({ backend = "fake", cwd = "/w", labels = { role = "worker" } })"#, SECOND).await.unwrap();
-        let calls = recorded.borrow();
-        let created = calls.iter().position(|r| matches!(r, Recorded::Create(..))).unwrap();
-        assert!(matches!(&calls[created + 1], Recorded::Label(_, changes) if changes.get("role") == Some(&Some("worker".into()))));
-        drop(calls);
-        // `false` is not allowed at create, and a bad label creates nothing.
-        let before = recorded.borrow().len();
-        let out = st.run(r#"local ok, e = pcall(h7.sessions.create, { backend = "fake", cwd = "/w", labels = { role = false } }) return e.code"#, SECOND).await.unwrap();
-        assert_eq!(text(&out), "invalid_argument");
-        assert_eq!(recorded.borrow().len(), before);
-    });
-}
+    fn label(
+        &self,
+        id: &str,
+        changes: h7_server::session::LabelChanges,
+    ) -> Result<std::collections::BTreeMap<String, String>, h7_server::plugins::CoreError> {
+        Self::fail(id)?;
+        self.note(format!("label {id} {changes:?}"));
+        if changes.contains_key("refused") {
+            return Err(SessionError::InvalidLabel("bad".into()).into());
+        }
+        Ok(changes
+            .into_iter()
+            .filter_map(|(key, value)| value.map(|value| (key, value)))
+            .collect())
+    }
 ```
 
-(`text(values)` is the first value as a string; `Recorded` is `RecordingActions`' record enum with the new `Label(String, LabelChanges)` variant. Adapt the helper names to M5's test module.)
+In `api/sessions.rs` `mod tests` (the existing `run(access, source) -> (String, Vec<String>)` helper and `CODES` prelude):
+
+```rust
+    #[test]
+    fn label_needs_drive_and_goes_to_the_core() {
+        let (out, calls) = run(
+            SessionAccess::Read,
+            r#"local ok, e = pcall(h7.sessions.label, "a", { role = "x" })
+               return ok and "ok" or e.code"#,
+        );
+        assert_eq!(out, "permission_denied");
+        assert!(calls.is_empty(), "{calls:?}");
+        let (out, calls) = run(
+            SessionAccess::Drive,
+            r#"local l = h7.sessions.label("a", { role = "x", team = false })
+               return l.role .. "," .. tostring(l.team)"#,
+        );
+        assert_eq!(out, "x,nil");
+        assert_eq!(calls, [r#"label a {"role": Some("x"), "team": None}"#]);
+    }
+
+    #[test]
+    fn label_arguments_are_checked_before_the_core() {
+        let (out, calls) = run(
+            SessionAccess::Drive,
+            r#"
+            local function code(...)
+                local ok, e = pcall(h7.sessions.label, ...)
+                return ok and "ok" or e.code
+            end
+            return table.concat({
+                code("a", { role = 3 }),
+                code("a", { "positional" }),
+                code("a", { Bad = "x" }),
+                code("a", { role = string.rep("v", 65) }),
+                code("a", "role"),
+                code(42, { role = "x" }),
+                code("a", { refused = "x" }),
+            }, " ")"#,
+        );
+        assert_eq!(out, ["invalid_argument"; 7].join(" "));
+        // Only the last one reached the core (which refused it).
+        assert_eq!(calls, [r#"label a {"refused": Some("x")}"#]);
+    }
+
+    #[test]
+    fn create_labels_the_new_session() {
+        let (out, calls) = run(
+            SessionAccess::Drive,
+            r#"
+            local id = h7.sessions.create({ backend = "fake", cwd = "/tmp", labels = { role = "worker" } })
+            -- `false` is not allowed at create, and a bad label creates nothing.
+            local ok, e = pcall(h7.sessions.create, { backend = "fake", cwd = "/tmp", labels = { role = false } })
+            return id .. "," .. e.code"#,
+        );
+        assert_eq!(out, "c1,invalid_argument");
+        assert_eq!(
+            calls,
+            [
+                "create fake prompt=None mode=None",
+                r#"label c1 {"role": Some("worker")}"#
+            ]
+        );
+    }
+```
+
+Extend `sessions_need_their_grant` too: add `code(s.label, "a", { role = "x" })` to its list (denied under `None` and `Read`, `ok` under `Drive`; the expected strings and the recorded calls of the `Read` run change accordingly).
 
 - [ ] **Step 3: Failing end-to-end test**
 
@@ -585,11 +625,10 @@ end)
 ```rust
 //! M7: labels, tasks, the mailbox, workflows and the review-loop example, against the fake backend.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 mod support;
 
-use std::time::Duration;
-
-use h7_protocol::event::{AgentEvent, SessionState};
 use support::Harness;
 
 #[tokio::test]
@@ -656,11 +695,65 @@ pub(crate) fn label_changes(value: Value, allow_remove: bool) -> Result<LabelCha
 }
 ```
 
-`install` adds `raw.sessions_label`, a `host_fn` answering through `reply`: grant check `cx.grants.sessions(SessionAccess::Drive)` first (`permission_denied`), then the id (a string, else `invalid_argument`), then `label_changes(value, true)`, then `link.actions.label(&id, changes)` called directly on the plugin thread (it is synchronous and takes only std locks, like `notice`), mapped with `core_host_error`; the result becomes a Luau table (`lua.create_table`, one `raw_set` per label). `raw.sessions_create` reads `opts.labels` with `Table::raw_get` before converting the options; when present it runs `label_changes(labels, false)` before anything else, and the spawned server-side future calls `actions.label(&id, labels)` right after `actions.create(params)` (an error there is the call's error; the session exists, and the message says so: `"session <id> was created but not labelled: <error>"`).
+Imports added to `api/sessions.rs`: `h7_protocol::methods::{LABEL_VALUE_CHARS, MAX_LABELS, is_label_key, is_label_value}` and `h7_server::session::LabelChanges`.
 
-`api/mod.rs` `core_host_error`: `CoreError::Session(SessionError::InvalidLabel(_))` joins `Unsupported | TooLarge` → `invalid_argument`.
+`install` adds `raw.sessions_label` after `sessions_history`: a synchronous `host_fn` (the core call takes only std locks, like `notice` and `history`), checking in order the grant, the id, the labels:
 
-`prelude.luau`, inside `sessions = { … }`: `label = wrap(raw.sessions_label),`.
+```rust
+    let (g, l) = (Rc::clone(&grants), link.clone());
+    raw.set(
+        "sessions_label",
+        host_fn(lua, move |lua, (id, labels): (Value, Value)| {
+            let result = (|| {
+                g.sessions(SessionAccess::Drive)?;
+                let id = text_arg(&id, "sessions.label(id, labels): the id")?;
+                let changes = label_changes(labels, true)?;
+                let link = l.as_ref().ok_or_else(no_server)?;
+                let now = link.actions.label(&id, changes).map_err(core_host_error)?;
+                let table = lua.create_table().map_err(internal)?;
+                for (key, value) in now {
+                    table.raw_set(key, value).map_err(internal)?;
+                }
+                Ok(table)
+            })();
+            reply(lua, result)
+        })?,
+    )?;
+```
+
+`raw.sessions_create` reads the labels in its `prepared` closure, after `backend` and `cwd` and before `rate_check` (so a bad label is neither counted nor created):
+
+```rust
+                let labels = match field(&opts, "labels") {
+                    Value::Nil => None,
+                    value => Some(label_changes(value, false)?),
+                };
+                // … params as today …
+                rate_check(&log)?;
+                Ok((params, labels))
+```
+
+and its future labels the new session in the same server-side task:
+
+```rust
+            async move {
+                let (params, labels) = prepared?;
+                on_server(l, move |actions| async move {
+                    let id = actions.create(params).await?;
+                    if let Some(labels) = labels {
+                        actions.label(&id, labels).map_err(|error| {
+                            CoreError::Invalid(format!("session {id} was created but not labelled: {error}"))
+                        })?;
+                    }
+                    Ok(id)
+                })
+                .await
+            }
+```
+
+`api/mod.rs` `core_host_error`: `SessionError::InvalidLabel(_)` joins the arm `CoreError::Session(SessionError::Unsupported(_) | SessionError::TooLarge(_)) | CoreError::Invalid(_)` → `ErrorCode::InvalidArgument`.
+
+`prelude.luau`, inside `sessions = { … }` of the `h7` table: `label = wrap(raw.sessions_label),`.
 
 - [ ] **Step 6: Run the tests**
 
@@ -755,12 +848,12 @@ git commit -m "TUI: the session switcher shows a session's role"
 
 **Files:**
 - Create: `crates/h7-plugin/src/api/task.rs`
-- Modify: `crates/h7-plugin/src/{api/mod.rs,error.rs,limits.rs,prelude.luau,test_util.rs,instance.rs}` (the `ApiContext` literals), `crates/h7-plugin/tests/instance.rs`
+- Modify: `crates/h7-plugin/src/{api/mod.rs,api/system.rs,error.rs,limits.rs,prelude.luau}`, the `ApiContext` literals (`src/{instance.rs,test_util.rs,gate.rs}`, `tests/sandbox.rs`, `examples/stack_probe.rs`), `crates/h7-plugin/tests/instance.rs`
 - Test: unit tests in `api/task.rs`; `tests/instance.rs`
 
 **Interfaces:**
-- Consumes: M4 `ApiContext`, `Registry.open`, `host_fn`, `host_async_fn`, `reply`, `prelude::invoke`, `Gate::of`, `HandlerError`; M5's timer pattern (Assumption 3).
-- Produces: `h7.task.{spawn, any}`, task handles `{ id, join, cancel, status }`; `ApiContext.tasks: RefCell<task::Tasks>`, `ApiContext.invoker: OnceCell<Function>`; `ErrorCode::{Cancelled, Failed}` (`"cancelled"`, `"failed"`); `limits::{MAX_TASKS, TASK_BUDGET, MAX_TASK_BUDGET, FINALLY_BUDGET, FINISHED_TASKS_KEPT}`.
+- Consumes: M4 `ApiContext`, `Registry.open`, `host_fn`, `host_async_fn`, `reply`, `prelude::invoke`, `Gate::of`, `HandlerError`, `instance::panic_reason`, `SystemState.faults` (`FaultCounter::stop`); the timers' pattern in `api/system.rs` (Check 3).
+- Produces: `h7.task.{spawn, any}`, task handles `{ id, join, cancel, status }`; `pub mod api::task`; `ApiContext.tasks: RefCell<task::Tasks>`; `system::shim(&ApiContext) -> Option<Function>`; `ErrorCode::{Cancelled, Failed}` (`"cancelled"`, `"failed"`); `limits::{MAX_TASKS, TASK_BUDGET, MAX_TASK_BUDGET, FINALLY_BUDGET, FINISHED_TASKS_KEPT}`.
 
 ```rust
 // limits.rs
@@ -1026,28 +1119,41 @@ mod tests {
 }
 ```
 
-`tests/instance.rs`:
+`tests/instance.rs` (add `AtomicU32` to the `std::sync::atomic` import):
 
 ```rust
+static TICKS: AtomicU32 = AtomicU32::new(0);
+
+/// `tick()`: counts in `TICKS`. Installed through `InstanceConfig.test_globals`.
+fn tick_global(lua: &mlua::Lua) -> mlua::Result<()> {
+    let tick = h7_plugin::api::host_fn(lua, |_, ()| {
+        TICKS.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    })?;
+    lua.globals().set("tick", tick)
+}
+
 #[tokio::test]
 async fn tasks_end_with_the_plugin() {
-    // test_globals installs `tick()` (a host_fn incrementing a static AtomicU32, as M5's timer test does).
-    let p = start_with_tick(r#"
-        h7.command("bg", function()
-            h7.task.spawn(function() while true do h7.sleep(20) tick() end end)
-        end)
-    "#).await.unwrap();
+    let p = start_with(
+        r#"h7.command("bg", function()
+               h7.task.spawn(function() while true do h7.sleep(20) tick() end end)
+           end)"#,
+        |c| c.test_globals = Some(tick_global),
+    )
+    .await
+    .unwrap();
     p.command("s1", "bg", "").await.unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::sleep(ms(200)).await;
     assert!(TICKS.load(Ordering::SeqCst) > 0);
     p.stop().await;
     let stopped = TICKS.load(Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::sleep(ms(200)).await;
     assert_eq!(TICKS.load(Ordering::SeqCst), stopped);
 }
 ```
 
-(The command returns at once; the task outlives it and the command's 10 s budget. `start_with_tick` is `start` with `InstanceConfig.test_globals` set; reuse M5's timer-test helper if it exists.)
+(The command returns at once; the task outlives it and the command's 10 s budget. `start_with` and `ms` are the file's helpers; `test_globals` runs inside `sandbox::build`, after the gate is installed, so `host_fn` works there.)
 
 - [ ] **Step 2: Run them to see them fail**
 
@@ -1058,16 +1164,22 @@ Expected: FAIL (`h7.task` is nil).
 
 `error.rs`: `ErrorCode::Cancelled` → `"cancelled"`, `ErrorCode::Failed` → `"failed"`.
 
-`api/mod.rs`: `ApiContext` gains
+`api/mod.rs`: `pub mod task;` beside the other modules, and `ApiContext` gains
 
 ```rust
     /// The plugin's tasks (`h7.task`).
     pub tasks: RefCell<task::Tasks>,
-    /// The prelude's shim, for plugin functions called from host-spawned local tasks.
-    pub invoker: OnceCell<Function>,
 ```
 
-(`RefCell::default()` and `OnceCell::new()` at every literal, Assumption 5.) `install` calls `task::install(lua, &raw, &cx)?` with the other raw installers, and after `prelude::load` sets `let _ = cx.invoker.set(prelude.invoke.clone());` (set once per state; a second set cannot happen).
+(`tasks: Default::default()` at every literal, Check 5.) `install` calls `task::install(lua, &raw, &cx)?;` after `system::install(lua, &raw, &cx)?;`. The shim is the one the timers use, already stored by `system::set_shim(&cx, prelude.invoke.clone())`; `api/system.rs` gains a reader for it:
+
+```rust
+/// The prelude's `invoke`, once `api::install` has stored it: for plugin functions
+/// called from host-spawned local tasks (timers, `h7.task`).
+pub(crate) fn shim(cx: &ApiContext) -> Option<Function> {
+    cx.system.timers.borrow().shim.clone()
+}
+```
 
 `api/task.rs`:
 
@@ -1087,17 +1199,21 @@ Expected: FAIL (`h7.task` is nil).
 //! `AbortOnDrop`, as for a job cut at its budget). Stopping the plugin drops
 //! every task without running `finally`.
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
+use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use futures_util::FutureExt;
 use mlua::{Function, IntoLuaMulti, Lua, MultiValue, Table, Value, WeakLua};
 use tokio::sync::watch;
 
-use super::{ApiContext, host_async_fn, host_fn};
+use super::{ApiContext, host_async_fn, host_fn, system};
 use crate::error::{ErrorCode, HandlerError, HostError};
 use crate::gate::Gate;
+use crate::instance::panic_reason;
 use crate::limits::{FINALLY_BUDGET, FINISHED_TASKS_KEPT, MAX_TASK_BUDGET, MAX_TASKS, TASK_BUDGET};
 use crate::prelude::{self, reply};
 
@@ -1154,8 +1270,9 @@ impl TaskEntry {
     }
 }
 
+/// The tasks of one plugin state (`ApiContext.tasks`).
 #[derive(Default)]
-pub(crate) struct Tasks {
+pub struct Tasks {
     next_id: u64,
     entries: HashMap<u64, Rc<TaskEntry>>,
     finished: VecDeque<u64>,
@@ -1302,22 +1419,58 @@ fn spawn(lua: &Lua, cx: &Rc<ApiContext>, f: Value, opts: Value) -> Result<u64, H
 
 /// The gate and the shim, to call plugin functions from a local task.
 fn invoker(lua: &Lua, cx: &ApiContext) -> Option<(std::sync::Arc<Gate>, Function)> {
-    Some((Gate::of(lua)?, cx.invoker.get()?.clone()))
+    Some((Gate::of(lua)?, system::shim(cx)?))
+}
+
+/// Calls `f` as the timers do: a panic latched by a host function (resumed by `invoke`)
+/// or a poisoned state stops the plugin instead of unwinding through the plugin thread.
+/// `None` when the state is gone or unusable.
+async fn call(
+    cx: &ApiContext,
+    weak: &WeakLua,
+    f: &Function,
+    args: impl mlua::IntoLuaMulti,
+    deadline: Instant,
+) -> Option<Result<MultiValue, HandlerError>> {
+    let lua = weak.try_upgrade()?;
+    let (gate, shim) = invoker(&lua, cx)?;
+    let result = AssertUnwindSafe(prelude::invoke(&lua, &gate, &shim, f, args, deadline))
+        .catch_unwind()
+        .await;
+    match result {
+        Ok(Err(HandlerError::Poisoned)) => {
+            if let Some(faults) = &cx.system.faults {
+                faults.stop("a host function failed");
+            }
+            None
+        }
+        Ok(result) => Some(result),
+        Err(payload) => {
+            stop_on_panic(cx, payload);
+            None
+        }
+    }
+}
+
+fn stop_on_panic(cx: &ApiContext, payload: Box<dyn Any + Send>) {
+    let reason = panic_reason(&*payload);
+    tracing::error!(plugin = %cx.name, %reason, "a task panicked; stopping the plugin");
+    if let Some(faults) = &cx.system.faults {
+        faults.stop(format!("panicked: {reason}"));
+    }
+    // Leaked, not dropped: a payload whose drop panics must not end the thread here.
+    std::mem::forget(payload);
 }
 
 async fn run(cx: Rc<ApiContext>, weak: WeakLua, entry: Rc<TaskEntry>, f: Function) {
-    let result = {
-        let Some(lua) = weak.try_upgrade() else { return };
-        let Some((gate, shim)) = invoker(&lua, &cx) else { return };
-        prelude::invoke(&lua, &gate, &shim, &f, (), entry.deadline).await
-    };
+    // `None`: the state is being dropped or the plugin is stopping; nothing more runs.
+    let Some(result) = call(&cx, &weak, &f, (), entry.deadline).await else { return };
     let outcome = match result {
         Ok(values) => Outcome::Done(values.into_iter().next().unwrap_or(Value::Nil)),
         Err(HandlerError::Raised { code, message, .. }) => Outcome::Failed { code: code.unwrap_or_else(|| ErrorCode::Failed.as_str().to_string()), message },
         Err(HandlerError::Budget) => Outcome::Timeout,
         Err(HandlerError::Memory) => Outcome::Failed { code: ErrorCode::Limit.as_str().to_string(), message: "the plugin ran out of memory".into() },
-        // The state is being dropped: nothing more runs.
-        Err(HandlerError::Poisoned) => return,
+        Err(HandlerError::Poisoned) => return, // handled by `call`
     };
     if !matches!(outcome, Outcome::Done(_)) {
         tracing::debug!(plugin = %cx.name, task = entry.id, status = outcome.status().as_str(), "a task ended");
@@ -1358,18 +1511,20 @@ async fn finish(cx: Rc<ApiContext>, weak: WeakLua, entry: Rc<TaskEntry>, outcome
         let _ = tokio::time::timeout(FINALLY_BUDGET + Duration::from_secs(1), done.wait_for(|d| *d)).await;
     }
     let finally = entry.finally.borrow_mut().take();
-    if let Some(finally) = finally
-        && let Some(lua) = weak.try_upgrade()
-        && let Some((gate, shim)) = invoker(&lua, &cx)
-    {
-        match outcome_table(&lua, &outcome) {
-            Ok(table) => {
-                let deadline = Instant::now() + FINALLY_BUDGET;
-                if let Err(error) = prelude::invoke(&lua, &gate, &shim, &finally, table, deadline).await {
-                    tracing::warn!(plugin = %cx.name, task = entry.id, error = ?error, "a task's finally failed");
-                }
+    let table = match (&finally, weak.try_upgrade()) {
+        (Some(_), Some(lua)) => match outcome_table(&lua, &outcome) {
+            Ok(table) => Some(table),
+            Err(error) => {
+                tracing::warn!(plugin = %cx.name, task = entry.id, %error, "a task's outcome could not be built");
+                None
             }
-            Err(error) => tracing::warn!(plugin = %cx.name, task = entry.id, %error, "a task's outcome could not be built"),
+        },
+        _ => None, // the strong `Lua` is dropped here, before the call below upgrades again
+    };
+    if let (Some(finally), Some(table)) = (finally, table) {
+        let deadline = Instant::now() + FINALLY_BUDGET;
+        if let Some(Err(error)) = call(&cx, &weak, &finally, table, deadline).await {
+            tracing::warn!(plugin = %cx.name, task = entry.id, error = ?error, "a task's finally failed");
         }
     }
     *entry.outcome.borrow_mut() = Some(outcome);
@@ -1465,7 +1620,7 @@ fn any(lua: Lua, cx: Rc<ApiContext>, ids: Value) -> impl std::future::Future<Out
 }
 ```
 
-(The bounds of `host_async_fn` are M4's: if it hands `f` a `&Lua` instead of a `Lua`, take `lua: &Lua` and call `lua.weak()` the same way. `select_all` on a list whose first entry is already done returns it at once. `as` casts on the checked float range are exact for whole numbers below 2^53, which covers every allowed timeout.)
+(`host_async_fn` hands `f` an owned `Lua`, which `join` and `any` drop before they wait. `select_all` on a list whose first entry is already done returns it at once. `as` casts on the checked float range are exact for whole numbers below 2^53, which covers every allowed timeout.)
 
 `prelude.luau` adds, beside `handle`:
 
@@ -1531,7 +1686,7 @@ and `task = task,` in the `h7` table.
 - [ ] **Step 4: Run the tests**
 
 Run: `cargo test -p h7-plugin`
-Expected: PASS, including `tests/source_rules.rs` (tasks use `spawn_local`; no `RegistryKey`; the futures hold `WeakLua` and upgrade per call) and `no_closure_keeps_the_state_alive`.
+Expected: PASS, including `tests/source_rules.rs` (`no_registry_keys`, `host_functions_are_made_in_one_place`, `no_closure_holds_a_strong_lua`: tasks use `spawn_local`, the futures hold `WeakLua` and upgrade per call, no `lua.clone()`) and `tests/sandbox.rs`' `no_closure_keeps_the_state_alive`.
 
 - [ ] **Step 5: Commit**
 
@@ -1547,8 +1702,8 @@ git commit -m "Plugin API: h7.task, background work with structured cancellation
 
 **Files:**
 - Create: `crates/h7-plugin/src/stdlib.rs`, `crates/h7-plugin/src/std/mailbox.luau`
-- Modify: `crates/h7-plugin/src/{lib.rs,api/mod.rs,sandbox.rs}`, `crates/h7-plugin/tests/not_shipped.rs`, `crates/h7-plugin/tests/plugins/coop-lab/init.luau`, `crates/h7-plugin/tests/cooperation.rs`
-- Test: unit tests in `stdlib.rs`, `sandbox.rs`; `tests/not_shipped.rs`; `tests/cooperation.rs`
+- Modify: `crates/h7-plugin/src/{lib.rs,api/mod.rs,sandbox.rs}`, `crates/h7-plugin/tests/not_shipped.rs`, `crates/h7-plugin/tests/instance.rs`, `crates/h7-plugin/tests/plugins/coop-lab/init.luau`, `crates/h7-plugin/tests/cooperation.rs`
+- Test: unit tests in `stdlib.rs`; `tests/instance.rs`; `tests/not_shipped.rs`; `tests/cooperation.rs`
 
 **Interfaces:**
 - Consumes: Task 4 (`h7.task.spawn` in the tests); M5 `h7.memory.{get, update}` and the memory grant.
@@ -1609,20 +1764,30 @@ mod tests {
 }
 ```
 
-`sandbox.rs` tests: `require("@h7/mailbox")` from `init.luau` fails the load with a message containing `h7.mailbox`; `require("@x")` fails the same way.
-
-`tests/not_shipped.rs`: in `no_plugin_source_is_embedded_or_installed`, the `include_str!` allowance becomes:
+`tests/instance.rs`, beside `require_stays_inside_the_plugin`:
 
 ```rust
-                    // The prelude and the standard library are the embedded Luau files, each in its one place.
-                    let allowed = (file.ends_with("prelude.rs") && text.contains("include_str!(\"prelude.luau\")"))
-                        || file.ends_with("stdlib.rs");
-                    let count = text.matches(needle).count();
-                    let most = if file.ends_with("stdlib.rs") { STD_MODULES } else { 1 };
-                    assert!(count == 0 || (allowed && count <= most), "{}: embeds a file", file.display());
+#[tokio::test]
+async fn require_of_the_standard_library_points_at_h7() {
+    for name in ["@h7/mailbox", "@x"] {
+        let error = start(&format!("require({name:?})")).await.err().unwrap();
+        assert!(error.contains("h7.mailbox"), "{error}");
+    }
+}
 ```
 
-with `const STD_MODULES: usize = 2;` and a new test:
+`tests/not_shipped.rs` (as M5's last task wrote it): in `no_plugin_source_is_embedded_or_installed`, the allowance after the `luau` count (the number of `include_str!(…".luau")` in the file) becomes:
+
+```rust
+            // The prelude and the standard library are the embedded Luau files, each in its one place.
+            let allowed = (file.ends_with("prelude.rs")
+                && text.contains("include_str!(\"prelude.luau\")")
+                && luau == 1)
+                || (file.ends_with("stdlib.rs") && luau <= STD_MODULES);
+            assert!(luau == 0 || allowed, "{}: embeds Luau source", file.display());
+```
+
+with `const STD_MODULES: usize = 2;` at the top of the file, and a new test:
 
 ```rust
 #[test]
@@ -1756,7 +1921,7 @@ async fn concurrent_posts_lose_nothing() {
 
 - [ ] **Step 3: Run them to see them fail**
 
-Run: `cargo test -p h7-plugin --lib -- stdlib sandbox && cargo test -p h7-plugin --test not_shipped --test cooperation`
+Run: `cargo test -p h7-plugin --lib stdlib && cargo test -p h7-plugin --test instance require_of && cargo test -p h7-plugin --test not_shipped --test cooperation`
 Expected: FAIL (`h7.mailbox` is nil; no `stdlib.rs`).
 
 - [ ] **Step 4: Implement**
@@ -1793,7 +1958,7 @@ pub(crate) fn install(lua: &Lua, h7: &Table) -> mlua::Result<()> {
 }
 ```
 
-`lib.rs`: `mod stdlib;`. `api/mod.rs` `install`: after `prelude::load` (and the `invoker` set of Task 4), `stdlib::install(lua, &prelude.h7)?;`. `sandbox.rs` `install_require`: before the other checks,
+`lib.rs`: `mod stdlib;`. `api/mod.rs` `install`: right after `system::set_shim(&cx, prelude.invoke.clone());`, `crate::stdlib::install(lua, &prelude.h7)?;` (still inside `sandbox::build`'s `install_api` closure: before the sandbox freezes `h7` and before the memory limit is set). `sandbox.rs` `install_require`: first thing in the `require` closure, before `let refused = …`,
 
 ```rust
         if name.starts_with('@') {
@@ -1977,7 +2142,30 @@ git commit -m "Standard library: embedded @h7 modules; h7.mailbox over the memor
 
 - [ ] **Step 1: Failing tests**
 
-`stdlib.rs`, a unit test: `h7.workflow.run` called while the registry is open (`st.open_registry()`) raises `invalid_argument` (the task underneath cannot start while loading); `h7.workflow.list()` is an empty table.
+`stdlib.rs` `mod tests`:
+
+```rust
+    #[test]
+    fn no_workflow_starts_while_the_plugin_loads() {
+        on_plugin_thread(|| async {
+            let st = TestState::new();
+            let text = |values: mlua::MultiValue| values.into_iter().next().unwrap().to_string().unwrap();
+            let out = st.run("return tostring(#h7.workflow.list())", Duration::from_secs(1)).await.unwrap();
+            assert_eq!(text(out), "0");
+            st.open_registry();
+            let out = st
+                .run(
+                    r#"local ok, e = pcall(h7.workflow.run, { name = "w", steps = { { name = "a", run = function() end } } })
+                       return e.code .. " " .. tostring(#h7.workflow.list())"#,
+                    Duration::from_secs(1),
+                )
+                .await
+                .unwrap();
+            // The task underneath cannot start while the plugin loads.
+            assert_eq!(text(out), "invalid_argument 0");
+        });
+    }
+```
 
 Append to `coop-lab/init.luau`:
 
@@ -2109,7 +2297,7 @@ h7.command("wf-bad", function(_, ctx)
 end)
 ```
 
-`tests/cooperation.rs`:
+`tests/cooperation.rs` (add `use h7_protocol::event::{AgentEvent, SessionState};` below `mod support;`):
 
 ```rust
 async fn workflow_notice(h: &Harness, s: &str, command: &str, label: &str) -> String {
@@ -2339,9 +2527,29 @@ end
 
 -- Sessions ----------------------------------------------------------------
 
+-- h7.sessions.wait waits at most limits::WAIT_DEFAULT per call: longer waits are slices.
+local WAIT_SLICE = 600000
+
 local function finish_turn(wf, session, turn, opts)
-    local timeout = opts and opts.timeout or math.max(1, math.floor(wf.deadline - h7.now()))
-    local done = h7.sessions.wait(session, { turn = turn, timeout = timeout })
+    local deadline = if opts and opts.timeout then h7.now() + opts.timeout else wf.deadline
+    local done
+    while true do
+        local left = math.max(1, math.floor(deadline - h7.now()))
+        local ok, result = pcall(h7.sessions.wait, session, { turn = turn, timeout = math.min(left, WAIT_SLICE) })
+        if ok then
+            done = result
+            break
+        end
+        if type(result) ~= "table" or result.code ~= "timeout" or h7.now() >= deadline then
+            error(result, 0)
+        end
+    end
+    if done.turn == nil then
+        error({
+            code = "failed",
+            message = string.format("%s exited before turn %d ended", session, turn),
+        }, 0)
+    end
     if done.is_error then
         error({
             code = "failed",
@@ -2492,7 +2700,7 @@ return table.freeze({
 })
 ```
 
-(Errors raised inside `finish_turn` and `invalid` use level 0, so the table reaches the step's `pcall` as is. `cx.results` is keyed by path; a parallel step's output is keyed by branch name. When the budget fires, the gate keeps raising until the task's call is dropped; `cleanup` runs afterwards in the task's `finally`, so the step records are set from the outcome, not from what the cut code managed to do.)
+(`finish_turn` waits in slices of `WAIT_SLICE` because `h7.sessions.wait` caps its timeout at `WAIT_DEFAULT` (Check 8). Errors raised inside `finish_turn` and `invalid` use level 0, so the table reaches the step's `pcall` as is. `cx.results` is keyed by path; a parallel step's output is keyed by branch name. When the budget fires, the gate keeps raising until the task's call is dropped; `cleanup` runs afterwards in the task's `finally`, so the step records are set from the outcome, not from what the cut code managed to do.)
 
 - [ ] **Step 4: Run the tests**
 
@@ -2513,7 +2721,7 @@ git commit -m "Standard library: h7.workflow runs steps in order or in parallel,
 
 **Files:**
 - Create: `crates/h7-plugin/tests/plugins/review-loop/{init.luau,plugin.toml}`
-- Modify: `crates/h7-plugin/tests/cooperation.rs`, `crates/h7-plugin/tests/primitives.rs` (`every_test_plugin_loads_together`), `README.md`
+- Modify: `crates/h7-plugin/tests/cooperation.rs`, `crates/h7-plugin/tests/primitives.rs` (`every_test_plugin_loads_together`), `crates/h7-plugin/tests/plugins/README.md`, `README.md`
 - Test: `tests/cooperation.rs`, `tests/primitives.rs`
 
 **Interfaces:**
@@ -2709,7 +2917,9 @@ async fn review_loop_refuses_bad_use() {
 }
 ```
 
-`tests/primitives.rs`, `every_test_plugin_loads_together`: add `"coop-lab"` and `"review-loop"` to `names`.
+`tests/primitives.rs`, `every_test_plugin_loads_together` (added by M5's last task): add `"coop-lab"` and `"review-loop"` to `names`.
+
+`crates/h7-plugin/tests/plugins/README.md`: its first sentence names the test files the fixtures serve; make it `(tests/primitives.rs and tests/cooperation.rs)`. Nothing else changes there: `coop-lab` and `review-loop` are test-only like the rest.
 
 - [ ] **Step 3: Run them**
 
@@ -2736,7 +2946,7 @@ git commit -m "M7: the test-only review-loop proves workflows, labels and the ma
 
 - [ ] **Step 6 (manual, the real Claude CLI, at most three runs)**
 
-Debug build, scratch `H7_HOME`, a scratch git repository with one small source file, `crates/h7-plugin/tests/plugins/review-loop` copied into `<home>/plugins/` and approved with `h7 plugin approve review-loop --yes`:
+Debug build only (`target/debug/h7` of this worktree; never a release binary). Everything in a scratch directory under the worktree's `.superpowers/sdd/scratch/`: an isolated `H7_HOME` there, a scratch git repository with one small source file, `crates/h7-plugin/tests/plugins/review-loop` copied into `<scratch home>/plugins/` by hand and approved with `h7 plugin approve review-loop --yes`. Never bypass permissions (no `bypassPermissions`, no dangerously-skip flags); answer approvals in the TUI. Stop the server afterwards with `h7 server stop` using the same debug binary and `H7_HOME`. If the real CLI is unavailable or refuses, mark this step BLOCKED in the report and go on; a check that cannot be run within the three runs, or needs a human at a terminal, is recorded as "owner manual check: …" and does not block the task:
 1. In the TUI, `/review-loop add a one-line comment at the top of <file>`. Approve the implementer's edit when asked. Expected: `review-loop started: review-loop:1`, two new sessions in the switcher showing `implementer` and `reviewer`, `relay` lines in both transcripts (hop 1 into the reviewer, hop 2 back), then `review-loop done: …`.
 2. `/review-loop <a larger task>`, then `/review-stop` while the implementer is working. Expected: `review-loop cancelled at implement` (or `at review`), the running turn stops, no further relay.
 3. `h7 ls` after both: the sessions are listed; none was closed.
