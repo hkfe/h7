@@ -51,17 +51,24 @@ pub const MAX_EVENT_BYTES: usize = 1024 * 1024;
 /// results, the store), the text `h7.json.encode` makes and the text
 /// `h7.json.decode` accepts. A value is measured as it would be expanded,
 /// shared tables and strings counted once per reference: `JSON_VALUE_BYTES`
-/// per value and key, plus the bytes of its strings.
+/// per value and key (four values for a Luau `vector`, an array of three
+/// once converted), plus the bytes of its strings.
 ///
-/// Rust memory outside the plugin's heap limit, for the length of one call:
-/// `h7.json.encode` builds a `serde_json::Value` of at most this estimate and
-/// text of at most this size; `h7.json.decode` builds the `serde_json::Value`
+/// That measure is a budget proportional to the Rust memory a conversion
+/// takes, not a bound on it in bytes. Rust memory outside the plugin's heap
+/// limit, for the length of one call: a conversion builds serde's buffered
+/// form of the value (for events and other tagged types) and its
+/// `serde_json::Value` (32 bytes per value, about 64 per object entry, plus
+/// vector slack), and both can be alive at once: about 8 to 10 times the
+/// measure, up to about 40 MiB. `h7.json.encode` then writes text of at most
+/// this size. `h7.json.decode` builds the `serde_json::Value`
 /// of its text before copying it into Luau, and a dense text (`[0,0,...]`, 2
 /// bytes per 32-byte value, vectors growing by doubling) can take about 32
 /// times its size: up to about 128 MiB per call.
 pub const MAX_JSON_BYTES: usize = 4 * 1024 * 1024;
 /// What one value or key counts towards `MAX_JSON_BYTES`, on top of its
-/// string bytes: about what it costs as a `serde_json::Value`.
+/// string bytes. A unit of the budget, not a cost: a value takes several
+/// times this in Rust (see `MAX_JSON_BYTES`).
 pub const JSON_VALUE_BYTES: usize = 16;
 
 /// A module file `require` reads.

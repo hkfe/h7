@@ -79,19 +79,18 @@ struct Walk {
 /// error for a value that has no JSON form. A buffer is refused rather than
 /// measured: mlua copies it whole wherever it is referenced.
 fn flat_size(value: &Value) -> Result<u64, String> {
-    let strings = match value {
+    let more = match value {
         Value::String(text) => text.as_bytes().len() as u64,
-        Value::Nil
-        | Value::Boolean(_)
-        | Value::Integer(_)
-        | Value::Number(_)
-        | Value::Vector(_)
-        | Value::Table(_) => 0,
+        // An array of three numbers.
+        Value::Vector(_) => 3 * JSON_VALUE_BYTES as u64,
+        Value::Nil | Value::Boolean(_) | Value::Integer(_) | Value::Number(_) | Value::Table(_) => {
+            0
+        }
         // `h7.null`.
         Value::LightUserData(pointer) if pointer.0.is_null() => 0,
         other => return Err(format!("a {} cannot become JSON", other.type_name())),
     };
-    Ok(JSON_VALUE_BYTES as u64 + strings)
+    Ok(JSON_VALUE_BYTES as u64 + more)
 }
 
 /// What a table key is: a string (an object key) or an array index.
