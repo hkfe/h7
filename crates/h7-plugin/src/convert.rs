@@ -4,14 +4,16 @@
 //! hidden array metatable (so an empty one stays an array, also after
 //! `table.insert`), an object is a plain table.
 //!
-//! Luau to Rust: a table is an array if its keys are exactly `1..n` and it
-//! carries that metatable (`h7.json.array`) or `n > 0`; it is an object if all
-//! its keys are strings, which includes `{}`; anything between (mixed keys,
-//! holes, a tagged table with other keys) is an error instead of a guess.
-//! Functions, cycles, strings that are not UTF-8 and more than 128 levels of
-//! nesting are errors, and so is a value larger than `MAX_JSON_BYTES` once
-//! expanded (a table or string referenced twice counts twice: mlua copies
-//! it twice). NaN and the infinities become `null`.
+//! Luau to Rust: every key of a table is a string or an integer `>= 1`, else
+//! the value is an error. A table is an array if its keys are exactly `1..n`
+//! and it carries that metatable (`h7.json.array`) or `n > 0`; it is an object
+//! if all its keys are strings, which includes `{}`; anything between (mixed
+//! keys, holes, a tagged table with other keys) is an error instead of a
+//! guess. Buffers, functions, threads, userdata, cycles, strings that are not
+//! UTF-8 and more than 128 levels of nesting are errors, and so is a value
+//! larger than `MAX_JSON_BYTES` once expanded (a table or string referenced
+//! twice counts twice: mlua copies it twice). NaN and the infinities become
+//! `null`.
 //!
 //! A trip through Luau is not value-identical for free-form JSON: `1.0`
 //! comes back as `1`, and integers beyond 2^53 lose precision.
@@ -63,13 +65,49 @@ struct Walk<'a> {
     closed: HashMap<*const c_void, u64>,
 }
 
-/// What a value counts towards `MAX_JSON_BYTES`, without its tables.
-fn flat_size(value: &Value) -> u64 {
+/// What a value counts towards `MAX_JSON_BYTES`, without its tables; an
+/// error for a value that has no JSON form. A buffer is refused rather than
+/// measured: mlua copies it whole wherever it is referenced.
+fn flat_size(value: &Value) -> Result<u64, String> {
     let strings = match value {
         Value::String(text) => text.as_bytes().len() as u64,
-        _ => 0,
+        Value::Nil
+        | Value::Boolean(_)
+        | Value::Integer(_)
+        | Value::Number(_)
+        | Value::Vector(_)
+        | Value::Table(_) => 0,
+        // `h7.null`.
+        Value::LightUserData(pointer) if pointer.0.is_null() => 0,
+        other => return Err(format!("a {} cannot become JSON", other.type_name())),
     };
-    JSON_VALUE_BYTES as u64 + strings
+    Ok(JSON_VALUE_BYTES as u64 + strings)
+}
+
+/// What a table key is: a string (an object key) or an array index.
+enum Key {
+    Name,
+    Index(u64),
+}
+
+/// A string, or an integer `>= 1`; any other key is an error. mlua
+/// deserializes keys like values, so a key that is a table, say, would be
+/// expanded without being measured.
+fn key_kind(key: &Value) -> Result<Key, String> {
+    match key {
+        Value::String(_) => Ok(Key::Name),
+        Value::Integer(i) if *i >= 1 => Ok(Key::Index(i.unsigned_abs())),
+        // The cast saturates; such an index is a hole anyway.
+        Value::Number(n) if *n >= 1.0 && n.fract() == 0.0 => Ok(Key::Index(*n as u64)),
+        Value::Integer(_) | Value::Number(_) => Err(format!(
+            "a table key must be a string or an array index (1, 2, ...), not the number {}",
+            key.to_string().unwrap_or_default()
+        )),
+        other => Err(format!(
+            "a table key must be a string or an array index (1, 2, ...), not a {}",
+            other.type_name()
+        )),
+    }
 }
 
 /// How the error of a value over `MAX_JSON_BYTES` begins.
@@ -93,7 +131,7 @@ impl Walk<'_> {
     /// JSON, or once the size passes `MAX_JSON_BYTES`.
     fn size(&mut self, value: &Value, depth: usize) -> Result<u64, String> {
         let Value::Table(table) = value else {
-            return add(0, flat_size(value));
+            return add(0, flat_size(value)?);
         };
         let id = table.to_pointer();
         if let Some(size) = self.closed.get(&id) {
@@ -114,21 +152,17 @@ impl Walk<'_> {
         table
             .for_each(|key: Value, value: Value| {
                 keys += 1;
-                let index = match key {
-                    Value::Integer(i) if i >= 1 => Some(i.unsigned_abs()),
-                    // The cast saturates; such an index is a hole anyway.
-                    Value::Number(n) if n >= 1.0 && n.fract() == 0.0 => Some(n as u64),
-                    _ => None,
-                };
-                if let Some(index) = index {
+                if let Key::Index(index) = key_kind(&key).map_err(mlua::Error::runtime)? {
                     indexes += 1;
                     largest = largest.max(index);
                 }
-                size = add(size, flat_size(&key)).map_err(mlua::Error::runtime)?;
+                let flat = flat_size(&key).and_then(|key_size| add(size, key_size));
+                size = flat.map_err(mlua::Error::runtime)?;
                 if matches!(value, Value::Table(_)) {
                     nested.push(value);
                 } else {
-                    size = add(size, flat_size(&value)).map_err(mlua::Error::runtime)?;
+                    let flat = flat_size(&value).and_then(|value_size| add(size, value_size));
+                    size = flat.map_err(mlua::Error::runtime)?;
                 }
                 Ok(())
             })
@@ -370,6 +404,72 @@ mod tests {
                 )
                 .await
                 .is_ok()
+            );
+        });
+    }
+
+    /// mlua deserializes table keys too, and copies buffers: a key that is a
+    /// shared tree, or a buffer referenced many times, would expand without
+    /// the walk measuring it. Through `AgentEvent`, whose internal tag makes
+    /// serde buffer the whole map. In a child process: were the values
+    /// built, they would take the process down.
+    #[test]
+    fn keys_and_buffers_cannot_carry_a_value_past_the_walk() {
+        if !crate::test_util::in_child_process(
+            "convert::tests::keys_and_buffers_cannot_carry_a_value_past_the_walk",
+        ) {
+            return;
+        }
+        on_plugin_thread(|| async {
+            let state = TestState::new();
+            const USAGE: &str = "type = 'usage', input_tokens = 1, output_tokens = 1";
+            for (source, expected) in [
+                // A doubling tree as a key: 2^60 nodes once expanded.
+                (
+                    format!("local t = {{ 1 }} for i = 1, 60 do t = {{ t, t }} end return {{ {USAGE}, [t] = 1 }}"),
+                    "key",
+                ),
+                // A 32 MiB buffer referenced 2000 times: 64 GiB once copied.
+                (
+                    "local b = buffer.create(32 * 2^20) local e = { type = 'raw', backend = 'x', data = {} } \
+                     for i = 1, 2000 do e.data[i] = b end return e"
+                        .to_owned(),
+                    "buffer",
+                ),
+                (
+                    "return { type = 'raw', backend = 'x', data = buffer.create(16) }".to_owned(),
+                    "buffer",
+                ),
+                (format!("return {{ {USAGE}, [buffer.create(16)] = 1 }}"), "key"),
+                (format!("return {{ {USAGE}, [{{}}] = 1 }}"), "key"),
+                (format!("return {{ {USAGE}, [1.5] = 1 }}"), "key"),
+                (format!("return {{ {USAGE}, [true] = 1 }}"), "key"),
+                (format!("return {{ {USAGE}, [0] = 1 }}"), "key"),
+                (format!("return {{ {USAGE}, [-1] = 1 }}"), "key"),
+                (format!("return {{ {USAGE}, [print] = 1 }}"), "key"),
+            ] {
+                let value = eval(&state, &source, ()).await;
+                let started = std::time::Instant::now();
+                let result = from_lua::<AgentEvent>(&state.lua, value);
+                let took = started.elapsed();
+                let error = result.expect_err(&source);
+                assert!(error.contains(expected), "{source}: {error}");
+                assert!(took < Duration::from_secs(1), "{source}: {took:?}");
+            }
+            // The same through h7.json.encode, and a buffer at the top.
+            for source in [
+                "return { [{}] = 1 }",
+                "return { [1.5] = 1 }",
+                "return { x = buffer.create(1) }",
+                "return buffer.create(1)",
+            ] {
+                let result = json_of(&state, source).await;
+                assert!(result.is_err(), "{source} -> {result:?}");
+            }
+            // Integer-valued keys stay array indexes.
+            assert_eq!(
+                json_of(&state, "return { [1.0] = 'a', [2] = 'b' }").await,
+                Ok(json!(["a", "b"]))
             );
         });
     }
