@@ -102,8 +102,8 @@
 //! `/mode full-access`) runs without a sandbox or approvals; nothing else
 //! ever widens it, and the Claude mode names are accepted at session creation
 //! only (see [`policy_for`]), not as switch targets. Only the user can name
-//! it: plugins are refused `full-access` by the core actions
-//! (`plugins::refuse_unprompted_mode`), for a switch and for a new session.
+//! it, or `default`: plugins get only [`ASKING_MODES`] from the core actions
+//! (`plugins::refuse_unasked_mode`), for a switch and for a new session.
 //!
 //! Models come from Codex's `model/list` (visible models, by `id`), asked
 //! after a thread opens while the backend has no list yet, and cached for the

@@ -411,10 +411,10 @@ value of the wrong type reads as the default.
   Any other value is refused.
 - `/mode` and `/model` work as with Claude. `/mode` takes `default`,
   `read-only` or `full-access` (the rows above; the Claude names are accepted
-  at session creation only). Only you select `full-access`, by naming it
-  with `--permission-mode` or `/mode`: a plugin's `ctx.set_mode` or
-  `h7.sessions.create` asking for it is refused (`permission_denied`),
-  whatever its grants, while switching to `default` or `read-only` stays open.
+  at session creation only). Only you select `full-access` or `default`, by
+  naming it with `--permission-mode` or `/mode`: a plugin's `ctx.set_mode` or
+  `h7.sessions.create` asking for either is refused (`permission_denied`),
+  whatever its grants (see Plugins); `read-only` stays open to plugins.
   `/model` takes a model Codex lists (`model/list`, visible models, asked
   when a Codex session opens its thread and the server has no list yet, then
   cached). H7 guesses no model name: until that answer arrives, or if Codex

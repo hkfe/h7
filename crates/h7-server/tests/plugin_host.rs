@@ -1093,16 +1093,16 @@ async fn a_plugin_cannot_widen_a_codex_session() {
             backend: "codex".into(),
             cwd: std::env::temp_dir(),
             prompt: None,
-            permission_mode: None,
+            permission_mode: Some("read-only".into()),
         })
         .await
         .unwrap();
-    let error = actions
-        .set_mode(&id, "full-access".into())
-        .await
-        .unwrap_err();
-    assert!(matches!(error, CoreError::Denied(_)), "{error}");
-    // Narrowing stays open to plugins.
+    // Neither the mode that never asks nor Codex's workspace-write default.
+    for mode in ["full-access", "default"] {
+        let error = actions.set_mode(&id, mode.into()).await.unwrap_err();
+        assert!(matches!(error, CoreError::Denied(_)), "{mode}: {error}");
+    }
+    // A mode in which Codex asks stays open to plugins.
     actions.set_mode(&id, "read-only".into()).await.unwrap();
     let turn = actions.send(&id, "settings".into()).await.unwrap();
     let outcome = actions
