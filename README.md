@@ -29,7 +29,7 @@ signed in (`codex login`); `H7_CODEX_BIN` names another executable.
 ## Commands
 
 ```
-h7 [--idle-secs N] [--no-color] [--session ID]
+h7 [--idle-secs N] [--no-color] [--ascii] [--theme dark|light] [--session ID]
 h7 run [--backend claude|codex] [--cwd DIR] [--permission-mode MODE] <PROMPT>
 h7 attach [SESSION_ID] [--no-follow]
 h7 send <SESSION_ID> <TEXT>
@@ -97,27 +97,116 @@ message and press Enter, and a session starts in the current directory with
 that message as its first prompt. Like every other command, it starts the
 server if none is running.
 
+The UI is made for 80x24 and up and scales to a full-screen 213x60. A
+terminal smaller than 40 columns by 8 rows shows only `terminal too small`.
+There is no header and no background colour: the transcript reads like a log
+and a small stack sits at the bottom.
+
 ```
- > user text
- assistant text, wrapped to the width
- ⏵ tool name (kind)  one-line summary of its input
- · notice (from H7 or a plugin)
- ✗ tool error, first line
- Allow shell: echo hi ?  [y] allow  [n] deny  [v] ...      (only while one is pending)
+ ▎ fix the flaky test in tests/plugin_host.rs
+
+ ◆ The race is in the plugin load. I will run the tests first.
+
+ ✓ Ran cargo test --workspace                                       4.2s
+   ╰ test result: ok. 214 passed; 0 failed
+
+ ⠋ Editing host.rs  +3 −1                                           2.0s
+       − let ready = false;
+       + let ready = wait_for_load();
+
+ ╭ Permission needed ─────────────────────────────────────────────────────╮
+ │  Allow Claude to run ls?                                               │
+ │  y allow     n deny     v show full input         keys unlock ▰▰▱▱▱    │
+ ╰────────────────────────────────────────────────────────────────────────╯
+ ↳ queued · bump the changelog
+─ ⠹ Running cargo test  1m 12s ──────────────────────────────── 2/3 sessions ─
  › the input, 1 to 8 rows
- ● a1b2c3  claude · opus  running  +2 queued  1.2k↑ 3.4k↓ $0.04      2/3 sessions   F1 help
+ ● idle   claude · opus   permissions: ask first      / commands   f1 help
 ```
 
-The transcript fills the screen above the input. The last row is the status
-line: the session's id, backend and model, its state, the tokens and cost
-reported so far, and which of how many sessions this is. A message (a failed
-request, a question such as the `y/n` of Ctrl+W) takes the status line's
-place while it is shown. A terminal smaller than 40 columns by 8 rows shows
-only `terminal too small`.
+From top to bottom:
 
-A tool call shows the agent's name for the tool and, in parentheses, its kind
-(`read`, `edit`, `shell`, `search`, `web`, `plugin`); a tool of kind `other`
-shows its name only.
+- **The transcript** fills the screen above the bottom stack. A short one
+  sits at the bottom, against the status rule. Its text wraps at 120 columns
+  at most, and there is one blank row between two items.
+- **The approval card** (only while a request waits) or **the popup** (slash
+  commands, argument and `@file` completion, the `/permissions` picker).
+- **Queued preview**: up to two rows of the messages you sent that still wait
+  behind the running turn (`↳ queued · text`, then `+N more`).
+- **The status rule**: one row, always there. It carries the working
+  indicator while a turn runs (a spinner, what the agent is doing, how long),
+  `↓ N lines below` when you scrolled up, `history › query` during Ctrl+R,
+  and `n/m sessions` at the right.
+- **The input**: 1 to 8 rows, `›` in the accent colour, with a placeholder
+  that says what Enter will do.
+- **The footer**: the session's state (`● idle`, a spinner and `working`,
+  `? needs you`, `◌ starting`, `○ exited`, `○ no session`), `backend · model`,
+  and always the permission mode (`permissions: ask first`; `bypass` shows
+  bold red), then plugin status segments. At the right it shows at most three
+  hints for the keys that matter now, for example `/ commands   ctrl+s sessions
+  f1 help` when idle, `esc stop   ctrl+o show details` while a turn runs, or
+  `ctrl+c again to quit` for 2 s after one Ctrl+C. When the terminal is
+  narrow the plugin segments go first, then the word `permissions:`, then the
+  model; the mode label stays. A message (a failed request, the `y/n` of
+  Ctrl+W) replaces the hints for 5 s.
+
+A tool call shows a verb and its subject (`Running cargo test`, `Editing
+host.rs`) while it runs and a past-tense row when it ends, with its duration
+at the right. Several read-only calls in a row fold into one `Explored` row;
+`ctrl+o` shows every hidden row (the full output, the whole diff, the
+thinking) and shows the folded ones again on the next press. Edits show as a
+diff with `+` and `−` rows. Assistant text is rendered as markdown (headings,
+lists, quotes, tables, code blocks, bold, italic, inline code, links).
+
+### Glyphs
+
+Every glyph is one cell wide and has an ASCII form. The UI uses the ASCII set
+with `--ascii` or `H7_ASCII=1`, with `TERM=linux`, and on Windows when neither
+`WT_SESSION` nor `TERM_PROGRAM` is set (the legacy console). A test draws
+every state in ASCII mode and checks that every cell is a printable ASCII
+character.
+
+| Meaning | Unicode | ASCII |
+|---|---|---|
+| prompt, list selection | `›` | `>` |
+| your message (bar on each row) | `▎` | `\|` |
+| assistant | `◆` | `*` |
+| thinking | `∴` | `~` |
+| plugin item | `◇` | `o` |
+| child row | `╰` | `` ` `` |
+| spinner | `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` | `\|/-\` |
+| spinner under reduced motion | `◌` | `o` |
+| done, allowed | `✓` | `+` |
+| failed, denied, error | `✗` | `x` |
+| interrupted | `■` | `#` |
+| needs you | `?` | `?` |
+| warning | `!` | `!` |
+| notice, separator | `·` | `-`, `\|` |
+| context added | `+` | `+` |
+| relayed message | `↪` | `>` |
+| queued | `↳` | `>` |
+| state dots (running, starting, off) | `●` `◌` `○` | `*` `.` `o` |
+| diff added, removed | `+` `−` | `+` `-` |
+| diff gap, folded | `⋮` `⋯` | `:` `...` |
+| scroll, move | `↑` `↓` `↑↓` | `^` `v` `up/down` |
+| frames | `╭ ╮ ╰ ╯ ─ │` | `+ + + + - \|` |
+| guard bar | `▰ ▱` | `# .` |
+| input cursor | `▍` | `_` |
+
+In the ASCII set a text that is cut ends in `.` or `...`. Without `--ascii`
+the UI never shows an emoji.
+
+### Colours
+
+The UI sets only text colours, never a background: it draws on your terminal's
+own background. Colours come in a dark and a light variant, chosen by
+`--theme dark|light`, else `H7_THEME`, else `COLORFGBG` (light when it ends in
+`7` or `15`), else dark. Every text colour keeps a contrast of at least 4.6:1
+against both a dark (`#0f1117`, `#1e1e1e`) and a light (`#ffffff`, `#f5f5f5`)
+background. The accent follows the hour of the day. H7 does not query the
+terminal for its background. With `--no-color` or `NO_COLOR` nothing is
+coloured: the selection still shows as `›`, your messages still have their
+bar, and bold and underline stay.
 
 Flags:
 
@@ -125,41 +214,61 @@ Flags:
 |---|---|
 | `--idle-secs N` | seconds without input before the screensaver shows (default 300; 0 disables it) |
 | `--no-color` | no colours; also when `NO_COLOR` is set |
+| `--ascii` | ASCII glyphs only; also when `H7_ASCII` is set |
+| `--theme dark\|light` | the colour variant; also `H7_THEME` |
 | `--session ID` | attach to this session instead of the most recent one for the current directory |
+| `--backend NAME` | the backend new sessions run on (default `claude`) |
 
-Keys:
+Environment variables: `H7_ASCII=1` (as `--ascii`), `H7_THEME=dark|light`
+(as `--theme`), `COLORFGBG` (read for the theme, as above),
+`H7_REDUCED_MOTION=1` (a still `◌` instead of the spinner, no shimmer),
+`COLORTERM=truecolor` (the working text shimmers; otherwise it is plain bold),
+`H7_BELL=1` (ring the terminal bell when a turn ends or an approval is asked
+while the terminal is not focused) and `NO_COLOR`. A value of `0` or an empty
+one counts as unset.
+
+Keys, all spelled lower case with `+` between modifiers:
 
 | Key | What it does |
 |---|---|
-| Enter | send the input (starts a session if there is none) |
-| Shift+Enter, Alt+Enter, Ctrl+J | new line in the input |
-| Esc | interrupt the running turn; if idle, clear the input |
-| Ctrl+C | interrupt the running turn; when idle, press twice within 2 s to quit |
-| Ctrl+D | quit when the input is empty |
-| Ctrl+N | new session in the current directory |
-| Ctrl+S | open the session switcher |
-| Ctrl+W | close this session (asks `y/n` in the status line) |
-| PageUp, PageDown, mouse wheel | scroll the transcript |
-| End, Ctrl+End | back to the bottom, following new lines again |
-| Up, Down | input history (the line above or below in a multi-line input) |
-| Ctrl+Left, Ctrl+Right | move by word |
-| F1 | help: these keys, on screen |
-| F2 | focus the plugin panels (Esc returns to the input) |
+| enter | send the input (starts a session if there is none; queues while a turn runs) |
+| shift+enter, alt+enter, ctrl+j | new line in the input |
+| esc | close the popup; leave browse; interrupt the running turn; else clear the input |
+| ctrl+c | interrupt the running turn; when idle, press twice within 2 s to quit |
+| ctrl+d | quit when the input is empty |
+| ctrl+n, ctrl+s, ctrl+w | new session in the current directory; the session switcher; close this session (asks `y/n`) |
+| tab | complete a `/command`, its argument, or an `@file` |
+| shift+tab | switch to the next permission mode |
+| up, down | input history (or the row above or below in a multi-line input; the popup's selection) |
+| ctrl+r | search the input history; ctrl+r again for older matches, enter puts the match in the input, esc restores the draft |
+| ctrl+a, ctrl+e, ctrl+u, ctrl+k | line start, line end, delete to the start, delete to the end |
+| alt+backspace, alt+b, alt+f, ctrl+left, ctrl+right | delete a word back; move by word |
+| pageup, pagedown, mouse wheel | scroll the transcript |
+| end, ctrl+end | back to the bottom, following new lines again |
+| ctrl+o | show or hide the hidden rows (output, diffs, thinking) |
+| ctrl+up | browse mode: up and down pick an item, enter or space opens or closes it, esc (or typing) leaves |
+| alt+up, alt+down | previous, next prompt of yours |
+| f1 | help: these keys and the commands, on screen |
+| f2 | focus the plugin panels (esc returns to the input) |
 
-In the session switcher: Up/Down or `k`/`j` move the selection, Enter
-switches to the selected session, `n` starts a new one, `x` closes the
-selected one, Esc goes back. Pasted text goes into the input, line breaks
-included.
+In the session switcher: up/down or `k`/`j` move the selection, enter
+switches to the selected session, `/` filters by id, directory or model, `n`
+starts a new session, `x` closes the selected one, esc goes back (it clears a
+filter first). Pasted text goes into the input; a paste of more than 5 lines
+or 1000 characters shows as one token, `[paste 1 · 120 lines]`, that Backspace
+deletes whole and that is sent in full.
 
 A line is an H7 command only when its first word is a command H7 knows:
 `/help` (built in; it shows the keys and the commands there are), `/model`,
-`/permissions`, or a command a plugin added (see Plugins below). Tab completes a
-command's name, and Enter runs a command only when you typed its full name.
-Anything else, such as `/usr/bin is missing` or an agent's own `/compact`, is
-sent to the agent unchanged. When nothing matches what you typed after the
-slash, the popup says `enter sends this as a message`. On a server started
-with `H7_DISABLE_PLUGINS=1` (see Plugins) input goes to the agent unchanged,
-slash and all.
+`/permissions`, or a command a plugin added (see Plugins below), and only when
+you typed its full name. Tab completes a name, and Enter on a half-typed name
+sends the line as a message. Anything else, such as `/usr/bin is missing` or
+an agent's own `/compact`, is sent to the agent unchanged; there is no `//`
+escape, because none is needed. When nothing matches what you typed after the
+slash, the popup says `enter sends this as a message`. Typing `@` and part of
+a path in a message completes a file under the session's directory. On a
+server started with `H7_DISABLE_PLUGINS=1` (see Plugins) input goes to the
+agent unchanged, slash and all.
 
 Quitting the UI leaves its sessions running on the server; `h7`, `h7 attach`
 or another `h7` in a second terminal picks them up again. Two UIs on the same
@@ -195,7 +304,7 @@ and several clients can send to one session without their messages mixing.
   progress only; queued messages stay queued and run next.
 - If the session exits, the turn in progress and every queued one end in
   error with `session exited`; queued messages never reach the backend.
-- The status line's `+N queued` is the count from the last session list the
+- The status rule's `· N queued` is the count from the last session list the
   UI fetched: at start, when the switcher opens, after a session is created
   or closed, and whenever a session's state changes. A message queued behind
   a turn that is already running changes no state, so the count can be
@@ -215,16 +324,18 @@ does not show pending approvals yet; `session.list` reports how many each
 session has (`pending_approvals`).
 
 In the interactive UI a pending approval of the session on screen shows as a
-bar above the input, `Allow <tool>: <summary> ?  [y] allow  [n] deny  [v]`:
-`y` allows, `n` or Esc denies, `v` shows or hides the request's whole input,
-pretty-printed. Enter never allows, so a message being typed when the bar
-appears cannot answer it; for the same reason `y`, `n`, Esc and `v` do
-nothing until one second has passed without typing since a request
-appeared (or the next one replaced it), and letters typed meanwhile go into
-the input, so a `y` in the middle of a word never answers. Other
-typing and pastes go on into the input while the bar is up (Enter does not
-send meanwhile); Ctrl+S and PageUp/PageDown still work. An approval answered
-elsewhere (another UI, `h7 approve`) clears the bar in every UI.
+card above the input (`Permission needed`, then `Allow Claude to run ls?` and
+the keys `y allow   n deny   v show full input`, with a bar showing how long
+until the keys work): `y` allows, `n` or Esc denies, `v` shows or hides the
+request's whole input, pretty-printed. Enter never allows, so a message being
+typed when the card appears cannot answer it; for the same reason `y`, `n`,
+Esc and `v` do nothing until one second has passed without typing since a
+request appeared (or the next one replaced it), and letters typed meanwhile go
+into the input, so a `y` in the middle of a word never answers. Other typing
+and pastes go on into the input while the card is up (Enter does not send
+meanwhile); Ctrl+S and PageUp/PageDown still work. While one waits the footer
+says `? needs you` and the status rule `waiting for you`. An approval answered
+elsewhere (another UI, `h7 approve`) clears the card in every UI.
 
 With the Claude Code backend, every permission prompt the CLI would show in a
 terminal becomes an approval, for example
@@ -411,7 +522,7 @@ event's text. A client that does not advertise `ui` sees nothing of this.
 **Regions.** `sidebar`: a column at the right edge, shown only when the
 terminal is at least 80 columns wide (it hides below that). `bottom`: rows
 between the transcript and the input. `overlay`: a modal on one window, opened
-with `ctx.overlay`. The transcript, input, status line and approval bar are
+with `ctx.overlay`. The transcript, input, status line and approval card are
 unchanged; panels only take space beside them. Every panel's title carries the
 name of the plugin that owns it, so a panel cannot pass for part of H7.
 
@@ -691,7 +802,7 @@ network = false                                           # reserved: true fails
 
 Unknown keys fail the load. A plugin without permissions loads as before. One
 that asks for permissions does not run at all until you approve exactly that
-list: the TUI shows an approval bar (`a` approve, `d` deny, `Esc` later), and
+list: the TUI shows an approval card (`a` approve, `d` deny, `Esc` later), and
 `h7 plugin approve <name>` (asks y/N; `--yes` skips it) and `h7 plugin deny
 <name>` do it from a script. Any change of the list, even a narrower one,
 asks again. A call outside the grant raises `permission_denied`.

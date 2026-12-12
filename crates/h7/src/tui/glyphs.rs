@@ -68,6 +68,8 @@ pub struct Glyphs {
     /// Where a table's rule crosses its column separator.
     pub cross: &'static str,
     pub bullet: &'static str,
+    /// Where a cut-off text ends (`truncate`'s mark).
+    pub ellipsis: &'static str,
     pub spinner: &'static [&'static str],
     pub still: &'static str,
     /// One-cell level gauge, empty to full (8 steps).
@@ -113,6 +115,7 @@ pub static UNICODE: Glyphs = Glyphs {
     br: "╯",
     cross: "┼",
     bullet: "•",
+    ellipsis: "…",
     spinner: &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
     still: "◌",
     level: &["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"],
@@ -157,6 +160,7 @@ pub static ASCII: Glyphs = Glyphs {
     br: "+",
     cross: "+",
     bullet: "*",
+    ellipsis: ".",
     spinner: &["|", "/", "-", "\\"],
     still: "o",
     level: &[".", ":", "-", "=", "+", "*", "#", "@"],
@@ -250,6 +254,7 @@ mod tests {
             g.br,
             g.cross,
             g.bullet,
+            g.ellipsis,
             g.still,
         ];
         v.extend_from_slice(g.spinner);

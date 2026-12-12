@@ -24,7 +24,7 @@ use h7_protocol::plugin::{BUILTIN_PLUGIN, CommandInfo, KeyBinding};
 
 use super::bottom::{self, RuleLabel};
 use super::card;
-use super::glyphs::Glyphs;
+use super::glyphs::{Glyphs, UNICODE};
 use super::keys;
 use super::layout::Layout;
 use super::popup;
@@ -70,7 +70,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
 
     draw_transcript(buf, layout.transcript, app, theme);
     if let Some(prompt) = approval.as_ref().filter(|p| p.show_full) {
-        draw_approval_details(buf, layout.transcript, prompt, theme);
+        draw_approval_details(buf, layout.transcript, prompt, theme, app.glyphs());
     }
     for (id, rect) in layout.bottom.iter().chain(&layout.sidebar) {
         if let Some(spec) = ui.panel(id) {
@@ -148,6 +148,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
         // as it was.
         Mode::Normal | Mode::Approval { .. } | Mode::Browse { .. } | Mode::Screensaver => {}
     }
+    ascii_ellipses(frame.buffer_mut(), app.glyphs());
 
     if let Some(position) = cursor_position(app, area) {
         frame.set_cursor_position(position);
@@ -599,7 +600,13 @@ fn tilde(path: &Path) -> String {
 
 /// The whole input of the pending approval (`v`), in a box at the bottom of
 /// the transcript, right above the approval card.
-fn draw_approval_details(buf: &mut Buffer, area: Rect, prompt: &ApprovalPrompt, theme: &Theme) {
+fn draw_approval_details(
+    buf: &mut Buffer,
+    area: Rect,
+    prompt: &ApprovalPrompt,
+    theme: &Theme,
+    g: &Glyphs,
+) {
     if area.height < 3 || area.width < 5 {
         return;
     }
@@ -608,7 +615,7 @@ fn draw_approval_details(buf: &mut Buffer, area: Rect, prompt: &ApprovalPrompt, 
     let height = cells(lines.len()).saturating_add(2).min(area.height);
     let frame = Rect::new(area.x, area.bottom() - height, area.width, height);
     let title = format!(" {} ", one_line(prompt.tool));
-    let inner = draw_box(buf, frame, &title, " v closes ", theme);
+    let inner = draw_box(buf, frame, &title, " v closes ", theme, g);
     draw_lines(buf, inner, &lines, theme.assistant);
 }
 
@@ -1039,6 +1046,7 @@ fn draw_help(
         " Keys ",
         " any key closes ",
         theme,
+        g,
     );
     for (y, line) in (inner.y..inner.bottom()).zip(&lines) {
         let style = if line.title {
@@ -1315,6 +1323,7 @@ pub(super) fn draw_box(
     title: &str,
     hint: &str,
     theme: &Theme,
+    g: &Glyphs,
 ) -> Rect {
     let frame = frame.intersection(buf.area);
     if frame.width < 2 || frame.height < 2 {
@@ -1331,12 +1340,27 @@ pub(super) fn draw_box(
         }
     }
     Clear.render(frame, buf);
-    Block::bordered()
+    let block = Block::bordered()
         .border_style(theme.border)
         .title_style(theme.title)
         .title(title)
-        .title_bottom(hint)
-        .render(frame, buf);
+        .title_bottom(hint);
+    // The Unicode box keeps ratatui's plain frame; the ASCII set draws its own.
+    let block = if g.h.is_ascii() {
+        block.border_set(ratatui::symbols::border::Set {
+            top_left: g.tl,
+            top_right: g.tr,
+            bottom_left: g.bl,
+            bottom_right: g.br,
+            vertical_left: g.v,
+            vertical_right: g.v,
+            horizontal_top: g.h,
+            horizontal_bottom: g.h,
+        })
+    } else {
+        block
+    };
+    block.render(frame, buf);
     Rect::new(
         frame.x + 2,
         frame.y + 1,
@@ -1364,6 +1388,19 @@ pub(super) fn put(buf: &mut Buffer, area: Rect, x: u16, y: u16, text: &str, styl
         return;
     }
     let _ = buf.set_stringn(x, y, text, usize::from(area.right() - x), style);
+}
+
+/// Every `truncate` ends a cut text with `…`; in the ASCII set that cell
+/// becomes the set's own mark, so one pass covers every place that cuts.
+fn ascii_ellipses(buf: &mut Buffer, g: &Glyphs) {
+    if g.ellipsis == UNICODE.ellipsis {
+        return;
+    }
+    for cell in &mut buf.content {
+        if cell.symbol() == UNICODE.ellipsis {
+            cell.set_symbol(g.ellipsis);
+        }
+    }
 }
 
 /// A `width` x `height` rectangle in the middle of `area`, no larger than it.
@@ -1602,6 +1639,150 @@ mod tests {
 
     fn ctrl(c: char) -> Action {
         Action::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+    }
+
+    // ----- screen sweeps -----
+
+    /// An app with a `/permissions` command, attached to "s1", drawing with `caps`.
+    fn sweep_app(caps: crate::tui::glyphs::Caps) -> App {
+        let mut app = attached_with_permissions(&["default", "acceptEdits", "plan"], "default");
+        app.set_caps(caps);
+        app
+    }
+
+    /// Every state a mockup shows, drawn on one app in turn by `draw`.
+    fn every_state(app: &mut App, draw: &dyn Fn(&App, u16, u16) -> Screen) -> Vec<Screen> {
+        let mut screens = Vec::new();
+        app.update(Action::Resize(80, 24));
+        screens.push(draw(app, 80, 24));
+        type_text(app, "go");
+        app.update(key(KeyCode::Enter));
+        events(
+            app,
+            vec![
+                user("go"),
+                assistant("Running the tests, then **editing** `a.rs`."),
+                AgentEvent::ToolCall {
+                    id: "t1".into(),
+                    name: "Bash".into(),
+                    kind: ToolKind::Shell,
+                    input: json!({"command": "cargo test"}),
+                },
+            ],
+        );
+        screens.push(draw(app, 80, 24));
+        events(
+            app,
+            vec![AgentEvent::ToolCall {
+                id: "t2".into(),
+                name: "Edit".into(),
+                kind: ToolKind::Edit,
+                input: json!({"file_path": "a.rs", "old_string": "a", "new_string": "b"}),
+            }],
+        );
+        approval(app, "a1", "Bash", ToolKind::Shell, json!({"command": "ls"}));
+        screens.push(draw(app, 80, 24));
+        past_guard(app);
+        app.update(key(KeyCode::Char('v')));
+        screens.push(draw(app, 80, 24));
+        app.update(key(KeyCode::Char('n')));
+        type_text(app, "/");
+        screens.push(draw(app, 80, 24));
+        app.update(key(KeyCode::Backspace));
+        type_text(app, "/permissions");
+        app.update(key(KeyCode::Enter)); // the picker
+        screens.push(draw(app, 80, 24));
+        app.update(key(KeyCode::Esc));
+        app.update(ctrl('s'));
+        app.update(Action::Resize(100, 30));
+        screens.push(draw(app, 100, 30));
+        app.update(key(KeyCode::Esc));
+        app.update(key(KeyCode::F(1)));
+        screens.push(draw(app, 100, 30));
+        app.update(key(KeyCode::Esc));
+        app.update(press(KeyCode::Up, KeyModifiers::CONTROL));
+        screens.push(draw(app, 100, 30));
+        app.update(key(KeyCode::Esc));
+        app.update(Action::Resize(213, 60));
+        screens.push(draw(app, 213, 60));
+        screens
+    }
+
+    fn draw_plain(app: &App, columns: u16, rows: u16) -> Screen {
+        render(app, columns, rows)
+    }
+
+    fn draw_coloured(app: &App, columns: u16, rows: u16) -> Screen {
+        render_with(app, columns, rows, &Theme::for_hour(12.0, false))
+    }
+
+    #[test]
+    fn ascii_mode_draws_only_printable_ascii() {
+        let caps = crate::tui::glyphs::Caps {
+            ascii: true,
+            ..Default::default()
+        };
+        let mut app = sweep_app(caps);
+        for s in every_state(&mut app, &draw_plain) {
+            for row in &s.rows {
+                assert!(
+                    row.bytes().all(|b| (0x20..=0x7e).contains(&b)),
+                    "{row:?} in:\n{}",
+                    s.text()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn without_colour_no_cell_has_a_colour() {
+        let mut app = sweep_app(Default::default());
+        for s in every_state(&mut app, &draw_plain) {
+            for cell in s.buffer.content() {
+                assert_eq!(cell.fg, Color::Reset, "{}", s.text());
+                assert_eq!(cell.bg, Color::Reset, "{}", s.text());
+            }
+        }
+    }
+
+    #[test]
+    fn with_colour_no_cell_has_a_background() {
+        let mut app = sweep_app(Default::default());
+        for s in every_state(&mut app, &draw_coloured) {
+            assert!(
+                s.buffer.content().iter().all(|c| c.bg == Color::Reset),
+                "{}",
+                s.text()
+            );
+        }
+    }
+
+    #[test]
+    fn every_state_fits_and_ends_on_the_footer() {
+        for ascii in [false, true] {
+            let caps = crate::tui::glyphs::Caps {
+                ascii,
+                ..Default::default()
+            };
+            let mut app = sweep_app(caps);
+            for s in every_state(&mut app, &draw_plain) {
+                let columns = s.buffer.area.width as usize;
+                assert!(s.rows.iter().all(|r| display_width(r) <= columns));
+                // The footer starts with the state's dot, or `?` while a
+                // request waits.
+                let last = s.last().trim_start();
+                let dot = last.chars().next().unwrap_or(' ');
+                assert!(
+                    ['\u{25cf}', '*', '?', '\u{25cc}', '.'].contains(&dot),
+                    "{last:?}"
+                );
+            }
+            // The walk draws what it claims to.
+            let screens = every_state(&mut sweep_app(caps), &draw_plain);
+            assert!(screens[2].has("Permission needed"), "{}", screens[2].text());
+            assert!(screens[3].has(" Bash "), "{}", screens[3].text());
+            assert!(screens[5].has("Permissions"), "{}", screens[4].text());
+        }
     }
 
     // ----- bottom stack -----
