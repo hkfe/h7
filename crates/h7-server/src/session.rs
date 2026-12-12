@@ -219,7 +219,7 @@ const CLOSE_MARGIN: Duration = Duration::from_secs(3);
 
 /// The longest the bus may take for one event; past it the event goes on unchanged.
 /// Each plugin is bounded by its own budget; this is the backstop for the whole chain.
-/// How long `create` waits for the plugin host to finish loading.
+/// How long `create`, and the plugin and config requests, wait for the plugin host to finish loading.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a plugin tool call H7 gates (see "Plugin tool gate") waits for
 /// its approval before it is denied: the plugin host's budget for one tool
@@ -496,6 +496,24 @@ impl SessionManager {
             .ok_or_else(|| SessionError::NotFound(id.to_string()))
     }
 
+    /// Waits until `options.ready` is true (the initial plugin load is over),
+    /// at most the ready timeout; past it, goes on with a warning.
+    pub async fn wait_ready(&self) {
+        let Some(ready) = &self.options.ready else {
+            return;
+        };
+        let mut ready = ready.clone();
+        if tokio::time::timeout(self.ready_timeout, ready.wait_for(|r| *r))
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "plugins still loading after {} s; going on anyway",
+                self.ready_timeout.as_secs()
+            );
+        }
+    }
+
     /// Starts a backend session and, if `params.prompt` is set, sends it as the
     /// first message. Returns the new session's id and the prompt's turn.
     /// Fails with [`SessionError::ShuttingDown`] once `close_all` has begun,
@@ -507,18 +525,7 @@ impl SessionManager {
         if self.sessions().closing {
             return Err(SessionError::ShuttingDown);
         }
-        if let Some(ready) = &self.options.ready {
-            let mut ready = ready.clone();
-            if tokio::time::timeout(self.ready_timeout, ready.wait_for(|r| *r))
-                .await
-                .is_err()
-            {
-                tracing::warn!(
-                    "plugins still loading after {} s; creating the session anyway",
-                    self.ready_timeout.as_secs()
-                );
-            }
-        }
+        self.wait_ready().await;
         let backend = self
             .registry
             .get(&params.backend)
