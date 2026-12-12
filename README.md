@@ -607,7 +607,7 @@ asks again. A call outside the grant raises `permission_denied`.
 | `h7.status_changed()` | none | Asks for the status segments to be recomputed. |
 | `h7.setting(key, spec)`, `h7.settings.get(key)` | none | Settings (see Settings). |
 | `h7.command(name, { description, args }, fn)` | none | Declared arguments (`path`, `enum`, `rest`, ...) with `complete = fn(prefix, ctx)`. |
-| `h7.key(key, command, args)` | none | Binds a key in clients to a command (at load time). |
+| `h7.key(key, command, args)` | none | Binds a key in clients to a plugin command (at load time); not to the built-ins /help, /model, /mode. |
 | `h7.tool({ ..., timeout_ms }, fn(input, ctx))` | none | Tools get a `ctx` and a timeout up to 600 000 ms. |
 
 Examples, all from the test plugins:

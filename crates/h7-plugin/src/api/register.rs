@@ -418,6 +418,13 @@ fn key(
             "h7.key: '{key}' is not a key (ctrl+, alt+ and shift+ before a letter or digit, or f1 to f12)"
         )));
     };
+    // A key runs its command with the plugin's arguments: bound to `/mode` it
+    // would switch the user's session to any mode, which plugins may not pick.
+    if BUILTIN_COMMANDS.contains(&command.as_str()) {
+        return Err(HostError::invalid_argument(format!(
+            "h7.key: /{command} is a built-in command; plugins cannot bind keys to it"
+        )));
+    }
     if !is_command_name(&command) {
         return Err(HostError::invalid_argument(format!(
             "h7.key: '{command}' is not a command name"
@@ -922,7 +929,7 @@ mod tests {
             let st = TestState::new();
             st.open_registry();
             st.run(
-                r#"h7.key("Ctrl+R", "review", "a b") h7.key("alt+m", "model")"#,
+                r#"h7.key("Ctrl+R", "review", "a b") h7.key("alt+m", "models")"#,
                 SECOND,
             )
             .await
@@ -938,12 +945,28 @@ mod tests {
                     },
                     KeyBinding {
                         key: "alt+m".into(),
-                        command: "model".into(),
+                        command: "models".into(),
                         args: String::new(),
                         plugin: "test-plugin".into(),
                     },
                 ]
             );
+            // A key bound to a built-in would run it with the plugin's arguments,
+            // so `/mode bypassPermissions` with no approval of the plugin at all.
+            for body in [
+                r#"h7.key("ctrl+b", "mode", "bypassPermissions")"#,
+                r#"h7.key("ctrl+b", "mode", "plan")"#,
+                r#"h7.key("ctrl+b", "mode")"#,
+                r#"h7.key("ctrl+b", "model", "opus")"#,
+                r#"h7.key("ctrl+b", "help")"#,
+            ] {
+                assert_eq!(code_of(&st, body).await, "invalid_argument", "{body}");
+                assert!(
+                    message_of(&st, body).await.contains("built-in command"),
+                    "{body}"
+                );
+            }
+            assert_eq!(st.registry.borrow().keys.len(), 2);
             for body in [
                 r#"h7.key("r", "x")"#,
                 r#"h7.key("ctrl+r", "Bad Name")"#,

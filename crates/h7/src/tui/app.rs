@@ -13,8 +13,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent
 use h7_protocol::event::{AgentEvent, SessionState};
 use h7_protocol::methods::{SessionInfo, capability};
 use h7_protocol::plugin::{
-    CLIENT_COMMANDS, CommandInfo, KeyBinding, PermissionSet, PluginInfo, StatusSegment,
-    is_command_name,
+    BUILTIN_COMMANDS, CLIENT_COMMANDS, CommandInfo, KeyBinding, PermissionSet, PluginInfo,
+    StatusSegment, is_command_name,
 };
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
@@ -1102,6 +1102,11 @@ impl App {
         let Some(binding) = self.keys.iter().find(|b| b.key == name).cloned() else {
             return Vec::new();
         };
+        // The server refuses these bindings: a plugin's arguments to `/mode`
+        // could pick a mode plugins may not. Ignored here too.
+        if BUILTIN_COMMANDS.contains(&binding.command.as_str()) {
+            return Vec::new();
+        }
         let Some(session_id) = self.active.clone() else {
             let until = self.now + FAILURE_SHOWN_FOR;
             self.set_status(NO_SESSION_FOR_COMMAND, Some(until));
@@ -4162,6 +4167,24 @@ mod model_tests {
                 .any(|e| matches!(e, Effect::RunCommand { .. })),
             "{effects:?}"
         );
+    }
+
+    #[test]
+    fn a_key_bound_to_a_built_in_command_does_nothing() {
+        // The server refuses such bindings; one that got through anyway must
+        // not switch the user's session with the plugin's arguments.
+        let mut app = completing_app();
+        app.update(Action::Commands {
+            commands: vec![review_command()],
+            keys: vec![
+                binding("ctrl+r", "mode", "bypassPermissions"),
+                binding("ctrl+t", "model", "x"),
+                binding("ctrl+g", "help", ""),
+            ],
+        });
+        for c in ['r', 't', 'g'] {
+            assert_eq!(app.update(ctrl(c)), [], "ctrl+{c}");
+        }
     }
 
     fn git_plugin(name: &str) -> PluginInfo {
