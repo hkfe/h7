@@ -594,7 +594,9 @@ impl App {
                 self.mode = Mode::Switcher {
                     selected: self.active_index().unwrap_or(0),
                 };
-                Vec::new()
+                // Sessions other clients started or closed are only in a
+                // fresh list (`session.state` reaches subscribers only).
+                vec![Effect::RefreshSessions]
             }
             Command::SelectPrev | Command::SelectNext => {
                 if let Mode::Switcher { selected } = &mut self.mode {
@@ -1872,7 +1874,7 @@ mod model_tests {
         assert_eq!(app.update(event("s2", 1, user("theirs"))), []);
         assert_eq!(app.update(event("nope", 1, user("lost"))), []);
         assert_eq!(app.transcript(), [Item::User("mine".into())]);
-        assert_eq!(app.update(ctrl('s')), []);
+        assert_eq!(app.update(ctrl('s')), [Effect::RefreshSessions]);
         assert_eq!(app.update(key(KeyCode::Down)), []);
         assert_eq!(
             app.update(key(KeyCode::Enter)),
@@ -2503,6 +2505,18 @@ mod model_tests {
         assert!(app.following());
     }
 
+    /// Sessions other clients started or closed are only in a fresh list.
+    #[test]
+    fn opening_the_switcher_asks_for_a_fresh_session_list() {
+        let (mut app, _) = attached();
+        assert_eq!(app.update(ctrl('s')), [Effect::RefreshSessions]);
+        assert_eq!(app.mode(), &Mode::Switcher { selected: 0 });
+        // Not again for what happens inside it.
+        assert_eq!(app.update(key(KeyCode::Down)), []);
+        assert_eq!(app.update(key(KeyCode::Esc)), []);
+        assert_eq!(app.update(ctrl('s')), [Effect::RefreshSessions]);
+    }
+
     #[test]
     fn switcher_keys_move_switch_create_close_and_return() {
         let (mut app, _) = app();
@@ -2511,7 +2525,7 @@ mod model_tests {
             idle("s2", 2),
             idle("s3", 1),
         ]));
-        assert_eq!(app.update(ctrl('s')), []);
+        assert_eq!(app.update(ctrl('s')), [Effect::RefreshSessions]);
         let table: Vec<(Action, usize)> = vec![
             (key(KeyCode::Up), 0),
             (key(KeyCode::Down), 1),
@@ -2674,7 +2688,7 @@ mod model_tests {
     fn ctrl_s_from_approval_mode_opens_the_switcher_and_esc_returns() {
         let (mut app, _) = attached();
         app.update(event("s1", 1, request("a1")));
-        assert_eq!(app.update(ctrl('s')), []);
+        assert_eq!(app.update(ctrl('s')), [Effect::RefreshSessions]);
         assert_eq!(app.mode(), &Mode::Switcher { selected: 0 });
         assert_eq!(app.update(key(KeyCode::Esc)), []);
         assert_eq!(app.mode(), &approval_mode("a1"));
