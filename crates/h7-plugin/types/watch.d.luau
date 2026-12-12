@@ -1,0 +1,3 @@
+-- Luau definitions of h7.fs.watch (Task 9). Format: type declarations above the next line, members of
+-- the global h7 table below it, one per line as `dotted.path: Type`. See the M10 plan, "Shared contracts".
+--- members

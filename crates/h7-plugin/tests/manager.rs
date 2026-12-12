@@ -1165,7 +1165,7 @@ async fn a_broken_manifest_fails_the_plugin() {
     let h = serve_with(APPROVING).await;
     let info = h.info("g").await.unwrap();
     assert_eq!(info.state, PluginState::Failed);
-    assert!(info.detail.unwrap().contains("network access is reserved"));
+    assert!(info.detail.unwrap().contains("net = ["));
     h.finish().await;
 }
 
@@ -1180,5 +1180,33 @@ async fn an_empty_permission_list_loads_without_asking() {
     );
     let h = serve_with(APPROVING).await;
     assert_eq!(h.info("g").await.unwrap().state, PluginState::Loaded);
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn a_plugin_needing_a_newer_api_is_not_loaded_and_says_why() {
+    let home = TempHome::new();
+    place_with_manifest(
+        &home,
+        "future",
+        "[plugin]\napi = 3\n",
+        "h7.log.info('never')",
+    );
+    place_with_manifest(
+        &home,
+        "today",
+        "[plugin]\napi = 2\nversion = \"1.4.0\"\n",
+        "assert(h7.api_version == 2)\nassert(h7.plugin.version == '1.4.0')",
+    );
+    let h = serve().await;
+    let list = h.list().await;
+    let future = list.iter().find(|p| p.name == "future").unwrap();
+    assert_eq!(future.state, PluginState::Failed);
+    assert_eq!(
+        future.detail.as_deref(),
+        Some("plugin.toml: needs H7 plugin API 3; this H7 has 2. Update H7 to use this plugin.")
+    );
+    let today = list.iter().find(|p| p.name == "today").unwrap();
+    assert_eq!(today.state, PluginState::Loaded, "{:?}", today.detail);
     h.finish().await;
 }

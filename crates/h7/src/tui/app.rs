@@ -124,7 +124,7 @@ pub enum Action {
         candidates: Vec<String>,
     },
     /// A plugin waits for approval of the permissions it asks for.
-    PluginApprovalNeeded(PluginInfo),
+    PluginApprovalNeeded(Box<PluginInfo>),
     /// The server's commands changed (`command.changed`): fetch them again.
     CommandsChanged,
     /// A `status.updated` notification: the plugin segments of a session.
@@ -528,8 +528,8 @@ impl App {
             Action::PluginApprovalNeeded(info) => {
                 self.plugin_later.remove(&info.name);
                 match self.plugin_prompts.iter_mut().find(|p| p.name == info.name) {
-                    Some(known) => *known = info,
-                    None => self.plugin_prompts.push(info),
+                    Some(known) => *known = *info,
+                    None => self.plugin_prompts.push(*info),
                 }
                 Vec::new()
             }
@@ -4319,7 +4319,7 @@ mod model_tests {
     #[test]
     fn plugin_bar_keys_wait_for_the_guard() {
         let mut app = completing_app();
-        app.update(Action::PluginApprovalNeeded(git_plugin("g")));
+        app.update(Action::PluginApprovalNeeded(Box::new(git_plugin("g"))));
         // Typed ahead of the bar: "add tests" and "debug this" are messages.
         typed(&mut app, "add");
         assert_eq!(app.input_text(), "add");
@@ -4336,7 +4336,7 @@ mod model_tests {
             }]
         ));
         // A bar appearing later guards again, and a first letter is typing.
-        app.update(Action::PluginApprovalNeeded(git_plugin("h")));
+        app.update(Action::PluginApprovalNeeded(Box::new(git_plugin("h"))));
         assert_eq!(app.update(key(KeyCode::Char('d'))), []);
         assert_eq!(app.input_text(), "d");
         assert!(app.plugin_prompt().is_some());
@@ -4345,7 +4345,7 @@ mod model_tests {
     #[test]
     fn plugin_bar_guard_restarts_on_typing() {
         let mut app = completing_app();
-        app.update(Action::PluginApprovalNeeded(git_plugin("g")));
+        app.update(Action::PluginApprovalNeeded(Box::new(git_plugin("g"))));
         wait(&mut app, 600);
         typed(&mut app, "a");
         app.update(key(KeyCode::Backspace));
@@ -4358,7 +4358,7 @@ mod model_tests {
     #[test]
     fn plugin_approval_prompt() {
         let mut app = completing_app();
-        app.update(Action::PluginApprovalNeeded(git_plugin("g")));
+        app.update(Action::PluginApprovalNeeded(Box::new(git_plugin("g"))));
         assert_eq!(
             app.plugin_prompt().map(|p| p.text()),
             Some("plugin g asks to: run git   a approve · d deny · Esc later".to_owned())
@@ -4391,7 +4391,7 @@ mod model_tests {
     fn esc_interrupts_a_running_turn_even_with_the_plugin_bar_up() {
         let mut app = completing_app();
         running(&mut app, "s1");
-        app.update(Action::PluginApprovalNeeded(git_plugin("g")));
+        app.update(Action::PluginApprovalNeeded(Box::new(git_plugin("g"))));
         wait(&mut app, 2000);
         assert_eq!(
             app.update(key(KeyCode::Esc)),
@@ -4411,11 +4411,11 @@ mod model_tests {
     #[test]
     fn plugin_prompt_deny_and_later() {
         let mut app = completing_app();
-        app.update(Action::PluginApprovalNeeded(git_plugin("g")));
+        app.update(Action::PluginApprovalNeeded(Box::new(git_plugin("g"))));
         app.update(key(KeyCode::Esc));
         assert_eq!(app.plugin_prompt(), None);
         // Asked again: it shows again.
-        app.update(Action::PluginApprovalNeeded(git_plugin("g")));
+        app.update(Action::PluginApprovalNeeded(Box::new(git_plugin("g"))));
         assert!(app.plugin_prompt().is_some());
         wait(&mut app, 2000);
         let effects = app.update(key(KeyCode::Char('d')));
@@ -4434,7 +4434,7 @@ mod model_tests {
     #[test]
     fn a_tool_approval_is_shown_before_the_plugin_bar() {
         let mut app = completing_app();
-        app.update(Action::PluginApprovalNeeded(git_plugin("g")));
+        app.update(Action::PluginApprovalNeeded(Box::new(git_plugin("g"))));
         app.update(event("s1", 1, request("a1")));
         assert_eq!(app.plugin_prompt(), None);
         assert!(app.pending_approval().is_some());

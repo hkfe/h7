@@ -1,0 +1,3 @@
+-- h7.os glue (Task 22): called once per state with (h7, raw, wrap) before the sandbox freezes h7;
+-- it adds its functions to h7 and returns nothing.
+local _h7, _raw, _wrap = ...

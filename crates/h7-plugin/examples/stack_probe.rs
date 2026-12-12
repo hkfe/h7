@@ -111,6 +111,7 @@ fn main() {
             link: None,
             sends: Default::default(),
             tasks: Default::default(),
+            ext: Default::default(),
             system: Default::default(),
             grants: Rc::new(h7_plugin::permissions::Grants::none("probe", &dir)),
         });

@@ -170,10 +170,13 @@ pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Reque
         method::CONFIG_LIST => config_list(state).await,
         method::CONFIG_GET => config_get(state, request.params).await,
         method::CONFIG_SET => config_set(state, request.params).await,
-        other => Err(RpcError::new(
-            code::METHOD_NOT_FOUND,
-            format!("unknown method: {other}"),
-        )),
+        other => match ext_dispatch(state, client, other, request.params).await {
+            Some(result) => result,
+            None => Err(RpcError::new(
+                code::METHOD_NOT_FOUND,
+                format!("unknown method: {other}"),
+            )),
+        },
     };
     match result {
         Ok(value) => Dispatched {
@@ -183,6 +186,22 @@ pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Reque
         // `after_response` is dropped here, which ends a waiting forwarder.
         Err(error) => Dispatched::reply(Response::err(id, error)),
     }
+}
+
+/// The M10 modules' own methods.
+async fn ext_dispatch(
+    state: &ServerState,
+    client: &ClientHandle,
+    method: &str,
+    params: Value,
+) -> Option<Result<Value, RpcError>> {
+    if let Some(result) = crate::input::dispatch(state, client, method, params.clone()).await {
+        return Some(result);
+    }
+    if let Some(result) = crate::os_bridge::dispatch(state, client, method, params.clone()).await {
+        return Some(result);
+    }
+    crate::devtools::dispatch(state, client, method, params).await
 }
 
 fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
@@ -904,6 +923,13 @@ fn hello(state: &ServerState, client: &ClientHandle, params: Value) -> Result<Va
         capabilities.push(capability::CONFIG.to_string());
         capabilities.push(capability::UI.to_string());
         capabilities.push(capability::BRIDGE_TOKEN.to_string());
+    }
+    for extra in crate::input::capabilities(state)
+        .into_iter()
+        .chain(crate::os_bridge::capabilities(state))
+        .chain(crate::devtools::capabilities(state))
+    {
+        capabilities.push(extra.to_string());
     }
     to_value(HelloResult {
         protocol_version: PROTOCOL_VERSION,

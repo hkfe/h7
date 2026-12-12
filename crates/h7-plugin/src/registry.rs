@@ -35,6 +35,20 @@ pub struct ToolEntry {
     pub handler: Function,
 }
 
+/// `h7.export(name, fn)` (Task 18).
+pub struct ExportEntry {
+    pub name: String,
+    pub handler: Function,
+}
+
+/// `h7.mention(name, { description, complete, expand })` (Task 14).
+pub struct MentionEntry {
+    pub name: String,
+    pub description: String,
+    pub complete: Function,
+    pub expand: Option<Function>,
+}
+
 #[derive(Default)]
 pub struct Registry {
     /// True only while `init.luau` runs.
@@ -53,6 +67,14 @@ pub struct Registry {
     pub overlays: HashMap<String, UiHandlers>,
     /// `h7.ui.formatter` functions, by custom event name.
     pub formatters: HashMap<String, Function>,
+    /// `h7.export` functions (Task 18).
+    pub exports: Vec<ExportEntry>,
+    /// `h7.mention` providers (Task 14).
+    pub mentions: Vec<MentionEntry>,
+    /// `h7.input.on_submit` (Task 14).
+    pub on_submit: Option<Function>,
+    /// `h7.on("<plugin>:<event>")` handlers (Task 19).
+    pub plugin_events: Vec<TopicHook>,
 }
 
 /// The widget-event handlers of one panel or overlay.

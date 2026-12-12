@@ -237,6 +237,7 @@ fn state_name(state: PluginState) -> &'static str {
         PluginState::Disabled => "disabled",
         PluginState::Failed => "failed",
         PluginState::NeedsApproval => "needs_approval",
+        PluginState::Blocked => "blocked",
         PluginState::Unknown => "unknown",
     }
 }

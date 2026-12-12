@@ -1452,3 +1452,31 @@ async fn builtin_commands_work_without_plugins() {
     c.shutdown().await;
     stop(server).await;
 }
+
+#[tokio::test]
+async fn m10_methods_are_unknown_until_their_modules_answer() {
+    let _home = TempHome::new();
+    let server = start();
+    let mut c = Conn::open().await;
+    let hello = c.hello().await;
+    for name in [
+        capability::INPUT_HOOKS,
+        capability::OS,
+        capability::PLUGIN_LOGS,
+        capability::PLUGIN_DEV,
+    ] {
+        assert!(!hello.capabilities.iter().any(|c| c == name), "{name}");
+    }
+    for name in [
+        method::MENTION_COMPLETE,
+        method::OS_RESPOND,
+        method::PLUGIN_LOGS,
+        method::PLUGIN_DEV,
+    ] {
+        let resp = c.request(name, json!({})).await;
+        assert_eq!(err_code(resp), code::METHOD_NOT_FOUND, "{name}");
+    }
+
+    let _: Empty = ok(c.request(method::SERVER_SHUTDOWN, json!({})).await);
+    stop(server).await;
+}

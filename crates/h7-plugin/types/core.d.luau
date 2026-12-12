@@ -1,0 +1,3 @@
+-- Luau definitions of everything M4 to M9 put in h7 (Task 2 fills it). Format: type declarations above the next line, members of
+-- the global h7 table below it, one per line as `dotted.path: Type`. See the M10 plan, "Shared contracts".
+--- members

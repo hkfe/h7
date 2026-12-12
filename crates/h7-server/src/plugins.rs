@@ -310,6 +310,14 @@ pub trait PluginHost: Send + Sync {
         // A sender dropped at once: `changed()` fails, which the status driver treats as "never".
         watch::channel(0).1
     }
+    /// The input-box hooks of the plugins (Task 14); `None`: no hooks.
+    fn input_hooks(&self) -> Option<Arc<dyn crate::input::InputHooks>> {
+        None
+    }
+    /// Plugin logs and dev mode (Tasks 4 and 5); `None`: not available.
+    fn devtools(&self) -> Option<Arc<dyn crate::devtools::DevTools>> {
+        None
+    }
 }
 
 /// `SessionActions` over the server's state. Weak: the plugin host lives in

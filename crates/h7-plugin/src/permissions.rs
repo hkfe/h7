@@ -1,9 +1,13 @@
 //! `plugin.toml`: what a plugin may use, approved by the user, checked on every call.
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use h7_protocol::paths;
-use h7_protocol::plugin::{MemoryScope, PermissionSet, SessionAccess};
+use h7_protocol::plugin::{
+    ClipboardAccess, MemoryScope, PLUGIN_API_VERSION, PermissionSet, SessionAccess, is_plugin_name,
+};
+use h7_protocol::version::{Version, VersionReq};
 use serde::Deserialize;
 
 use crate::error::{ErrorCode, HostError};
@@ -12,6 +16,10 @@ use crate::error::{ErrorCode, HostError};
 pub struct Manifest {
     pub description: Option<String>,
     pub permissions: PermissionSet,
+    /// `[plugin] api`; 1 when absent.
+    pub api: u32,
+    /// `[plugin] version`, if given.
+    pub version: Option<Version>,
 }
 
 #[derive(Deserialize, Default)]
@@ -19,12 +27,15 @@ pub struct Manifest {
 struct TomlManifest {
     plugin: Option<TomlPlugin>,
     permissions: Option<TomlPermissions>,
+    dependencies: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TomlPlugin {
     description: Option<String>,
+    api: Option<u32>,
+    version: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -40,6 +51,14 @@ struct TomlPermissions {
     memory: Vec<MemoryScope>,
     #[serde(default)]
     network: bool,
+    #[serde(default)]
+    net: Vec<String>,
+    #[serde(default)]
+    notify: bool,
+    #[serde(default)]
+    clipboard: ClipboardAccess,
+    #[serde(default)]
+    plugins: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -51,6 +70,16 @@ struct TomlFs {
     write: Vec<String>,
 }
 
+/// A `net` entry as Task 1 accepts it: `host` or `host:port`, no scheme, no path. Task 10
+/// replaces this with `h7_protocol::net::HostRule::parse`.
+fn net_entry_ok(entry: &str) -> bool {
+    !entry.is_empty()
+        && entry.len() <= 260
+        && !entry.contains("://")
+        && !entry.contains(['/', '\\', '?', '#', '@'])
+        && !entry.chars().any(char::is_whitespace)
+}
+
 /// `None`: the plugin has no `plugin.toml`. An error is the text for the plugin's `detail`.
 pub fn read_manifest(dir: &Path) -> Result<Option<Manifest>, String> {
     let path = dir.join("plugin.toml");
@@ -60,9 +89,46 @@ pub fn read_manifest(dir: &Path) -> Result<Option<Manifest>, String> {
         Err(error) => return Err(format!("plugin.toml: {error}")),
     };
     let parsed: TomlManifest = toml::from_str(&text).map_err(|e| format!("plugin.toml: {e}"))?;
+    let (description, api, version) = match parsed.plugin {
+        Some(p) => (p.description, p.api.unwrap_or(1), p.version),
+        None => (None, 1, None),
+    };
+    if api == 0 {
+        return Err("plugin.toml: api must be at least 1".into());
+    }
+    if api > PLUGIN_API_VERSION {
+        return Err(format!(
+            "plugin.toml: needs H7 plugin API {api}; this H7 has {PLUGIN_API_VERSION}. Update H7 to use this plugin."
+        ));
+    }
+    let version = version
+        .map(|v| Version::parse(&v).map_err(|e| format!("plugin.toml: [plugin] {e}")))
+        .transpose()?;
     let p = parsed.permissions.unwrap_or_default();
+    let dependencies = parsed.dependencies.unwrap_or_default();
     if p.network {
-        return Err("plugin.toml: network access is reserved and cannot be granted yet".into());
+        return Err(
+            "plugin.toml: network = true is not a permission; list the hosts instead: net = [\"api.example.com\"]"
+                .into(),
+        );
+    }
+    if api < 2 {
+        let needs = |what: &str| format!("plugin.toml: {what} needs api = 2 under [plugin]");
+        if !p.net.is_empty() {
+            return Err(needs("net"));
+        }
+        if p.notify {
+            return Err(needs("notify"));
+        }
+        if !p.clipboard.is_none() {
+            return Err(needs("clipboard"));
+        }
+        if !p.plugins.is_empty() {
+            return Err(needs("plugins"));
+        }
+        if !dependencies.is_empty() {
+            return Err(needs("[dependencies]"));
+        }
     }
     for path in p.fs.read.iter().chain(&p.fs.write) {
         if !is_root_pattern(path) {
@@ -74,14 +140,48 @@ pub fn read_manifest(dir: &Path) -> Result<Option<Manifest>, String> {
     if p.exec.iter().any(|e| e.trim().is_empty()) {
         return Err("plugin.toml: exec entries must be program names or absolute paths".into());
     }
+    if let Some(bad) = p.net.iter().find(|e| !net_entry_ok(e)) {
+        return Err(format!(
+            "plugin.toml: net entry {bad:?} must be a host name, *.domain or an IP, with an optional :port, no scheme or path"
+        ));
+    }
+    if let Some(bad) = p.plugins.iter().find(|n| !is_plugin_name(n)) {
+        return Err(format!(
+            "plugin.toml: plugins entry {bad:?} is not a plugin name"
+        ));
+    }
+    if dependencies.len() > crate::limits::MAX_DEPENDENCIES {
+        return Err(format!(
+            "plugin.toml: at most {} [dependencies]",
+            crate::limits::MAX_DEPENDENCIES
+        ));
+    }
+    let mut deps = BTreeMap::new();
+    for (name, req) in dependencies {
+        if !is_plugin_name(&name) {
+            return Err(format!(
+                "plugin.toml: [dependencies] {name:?} is not a plugin name"
+            ));
+        }
+        let req = VersionReq::parse(&req)
+            .map_err(|e| format!("plugin.toml: [dependencies] {name}: {e}"))?;
+        deps.insert(name, req.as_str().to_owned());
+    }
     Ok(Some(Manifest {
-        description: parsed.plugin.and_then(|p| p.description),
+        description,
+        api,
+        version,
         permissions: PermissionSet {
             fs_read: p.fs.read,
             fs_write: p.fs.write,
             exec: p.exec,
             sessions: p.sessions,
             memory: p.memory,
+            net: p.net,
+            notify: p.notify,
+            clipboard: p.clipboard,
+            plugins: p.plugins,
+            dependencies: deps,
         }
         .normalized(),
     }))
@@ -131,6 +231,48 @@ impl Grants {
 
     pub fn none(plugin: &str, dir: &Path) -> Self {
         Self::new(plugin, dir, PermissionSet::default())
+    }
+
+    pub fn plugin(&self) -> &str {
+        &self.plugin
+    }
+
+    /// The `net` entries as approved; `h7.http` matches URLs against them (Task 10).
+    pub fn net_rules(&self) -> &[String] {
+        &self.set.net
+    }
+
+    pub fn notify(&self) -> Result<(), HostError> {
+        if self.set.notify {
+            return Ok(());
+        }
+        Err(self.denied("show desktop notifications".into(), "notify = false".into()))
+    }
+
+    pub fn clipboard(&self, write: bool) -> Result<(), HostError> {
+        let have = self.set.clipboard;
+        if (write && have.can_write()) || (!write && have.can_read()) {
+            return Ok(());
+        }
+        let verb = if write { "write" } else { "read" };
+        Err(self.denied(
+            format!("{verb} the clipboard"),
+            format!("clipboard = {:?}", have.as_str()),
+        ))
+    }
+
+    /// Calls to and events of `plugin` (`h7.plugins.call`, `h7.on("<plugin>:…")`).
+    pub fn peer(&self, plugin: &str) -> Result<(), HostError> {
+        if self.set.plugins.iter().any(|p| p == plugin) {
+            return Ok(());
+        }
+        Err(self.denied(
+            format!("call or hear plugin {plugin}"),
+            format!(
+                "plugins = {}",
+                quoted(self.set.plugins.iter().map(String::as_str))
+            ),
+        ))
     }
 
     pub fn set(&self) -> &PermissionSet {
@@ -327,6 +469,7 @@ fn canonical_target(path: &Path) -> Result<PathBuf, HostError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use h7_protocol::plugin::ClipboardAccess;
 
     fn manifest(text: &str) -> Result<Option<Manifest>, String> {
         let dir = tempfile::tempdir().unwrap();
@@ -359,6 +502,7 @@ mod tests {
                 exec: vec!["git".into()],
                 sessions: SessionAccess::Read,
                 memory: vec![MemoryScope::Global, MemoryScope::Project],
+                ..Default::default()
             }
         );
     }
@@ -392,7 +536,7 @@ mod tests {
         assert!(
             manifest("[permissions]\nnetwork = true")
                 .unwrap_err()
-                .contains("network access is reserved")
+                .contains("net = [")
         );
         assert!(
             manifest("[permissions]\nfs = { read = [\"relative/path\"] }")
@@ -405,6 +549,157 @@ mod tests {
                 .contains("exec")
         );
         assert!(manifest("not toml =").unwrap_err().contains("plugin.toml"));
+    }
+
+    #[test]
+    fn an_api_2_manifest() {
+        let m = manifest(
+            r#"
+            [plugin]
+            description = "d"
+            api = 2
+            version = "1.4.0"
+            [permissions]
+            net = ["api.example.com", "127.0.0.1:11434"]
+            notify = true
+            clipboard = "read"
+            plugins = ["mylib"]
+            [dependencies]
+            mylib = "^1.2"
+        "#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(m.api, 2);
+        assert_eq!(
+            m.version,
+            Some(h7_protocol::version::Version {
+                major: 1,
+                minor: 4,
+                patch: 0
+            })
+        );
+        assert_eq!(m.permissions.net, ["127.0.0.1:11434", "api.example.com"]);
+        assert!(m.permissions.notify);
+        assert_eq!(m.permissions.clipboard, ClipboardAccess::Read);
+        assert_eq!(m.permissions.plugins, ["mylib"]);
+        assert_eq!(
+            m.permissions.dependencies.get("mylib").map(String::as_str),
+            Some("^1.2")
+        );
+    }
+
+    #[test]
+    fn api_versions_and_api_2_keys_are_checked() {
+        assert_eq!(manifest("").unwrap().unwrap().api, 1);
+        assert_eq!(manifest("[plugin]\napi = 1").unwrap().unwrap().api, 1);
+        assert_eq!(
+            manifest("[plugin]\napi = 3").unwrap_err(),
+            "plugin.toml: needs H7 plugin API 3; this H7 has 2. Update H7 to use this plugin."
+        );
+        assert!(manifest("[plugin]\napi = 0").unwrap_err().contains("api"));
+        assert_eq!(
+            manifest("[permissions]\nnet = [\"a.example.com\"]").unwrap_err(),
+            "plugin.toml: net needs api = 2 under [plugin]"
+        );
+        assert!(
+            manifest("[permissions]\nnotify = true")
+                .unwrap_err()
+                .contains("notify needs api = 2")
+        );
+        assert!(
+            manifest("[dependencies]\nx = \"1\"")
+                .unwrap_err()
+                .contains("[dependencies] needs api = 2")
+        );
+        assert!(
+            manifest("[permissions]\nnetwork = true")
+                .unwrap_err()
+                .contains("net = [")
+        );
+        assert!(
+            manifest("[permissions]\nnetwork = false")
+                .unwrap()
+                .unwrap()
+                .permissions
+                .is_empty()
+        );
+        let api2 = |rest: &str| manifest(&format!("[plugin]\napi = 2\n{rest}"));
+        assert!(
+            api2("[permissions]\nnet = [\"https://a.example.com\"]")
+                .unwrap_err()
+                .contains("net")
+        );
+        assert!(
+            api2("[permissions]\nnet = [\"a.example.com/x\"]")
+                .unwrap_err()
+                .contains("net")
+        );
+        assert!(
+            api2("[permissions]\nnet = [\"\"]")
+                .unwrap_err()
+                .contains("net")
+        );
+        assert!(
+            api2("[permissions]\nclipboard = \"all\"")
+                .unwrap_err()
+                .contains("clipboard")
+        );
+        assert!(
+            api2("[permissions]\nplugins = [\"Bad Name\"]")
+                .unwrap_err()
+                .contains("plugins")
+        );
+        assert!(
+            api2("[dependencies]\n\"Bad\" = \"1\"")
+                .unwrap_err()
+                .contains("dependencies")
+        );
+        assert!(
+            api2("[dependencies]\nx = \"1.x\"")
+                .unwrap_err()
+                .contains("x")
+        );
+        assert!(api2("[plugin]\nversion = \"1.0\"").is_err()); // duplicate table: a TOML error
+        assert!(
+            manifest("[plugin]\napi = 2\nversion = \"1.0\"")
+                .unwrap_err()
+                .contains("version")
+        );
+    }
+
+    #[test]
+    fn api_2_grants() {
+        let g = Grants::new(
+            "p",
+            Path::new("/p"),
+            PermissionSet {
+                net: vec!["a.example.com".into()],
+                notify: true,
+                clipboard: ClipboardAccess::Read,
+                plugins: vec!["lib".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(g.plugin(), "p");
+        assert_eq!(g.net_rules(), ["a.example.com"]);
+        assert!(g.notify().is_ok());
+        assert!(g.clipboard(false).is_ok());
+        assert_eq!(
+            g.clipboard(true).unwrap_err().message,
+            "plugin p may not write the clipboard (plugin.toml grants: clipboard = \"read\")"
+        );
+        assert!(g.peer("lib").is_ok());
+        assert_eq!(
+            g.peer("other").unwrap_err().message,
+            "plugin p may not call or hear plugin other (plugin.toml grants: plugins = [\"lib\"])"
+        );
+        let none = Grants::none("q", Path::new("/q"));
+        assert_eq!(
+            none.notify().unwrap_err().message,
+            "plugin q may not show desktop notifications (plugin.toml grants: notify = false)"
+        );
+        assert_eq!(none.notify().unwrap_err().code, ErrorCode::PermissionDenied);
     }
 
     #[test]
