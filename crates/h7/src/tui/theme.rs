@@ -176,7 +176,6 @@ pub struct Theme {
     pub error: Style,
     /// Notices, the exit line and other secondary text.
     pub dim: Style,
-    pub approval_bar: Style,
     /// The selected row of a list: bold in the accent, never a background.
     pub selection: Style,
     pub border: Style,
@@ -271,7 +270,6 @@ impl Theme {
             approval_pending: bold(fg(Tone::Warn)),
             error: fg(Tone::Err),
             dim: fg(Tone::Dim),
-            approval_bar: bold(fg(Tone::Warn)),
             selection: bold(fg(Tone::Accent)),
             border: rule,
             title: bold(fg(Tone::Text)),
@@ -443,7 +441,6 @@ mod tests {
                 for style in [
                     theme.message,
                     theme.selection,
-                    theme.approval_bar,
                     theme.title,
                     theme.border,
                     theme.rule(),
@@ -483,7 +480,7 @@ mod tests {
             }
             assert_eq!(theme.rule().bg, None);
             assert_eq!(theme.swatch("a1b2c3").bg, None);
-            for style in [theme.selection, theme.approval_bar, theme.border] {
+            for style in [theme.selection, theme.border] {
                 assert_eq!(style.bg, None);
             }
         }

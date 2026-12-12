@@ -37,6 +37,8 @@ pub enum ApprovalOutcome {
     Pending,
     Approved,
     Denied,
+    /// The session ended before it was answered.
+    Unanswered,
 }
 
 /// What the rows of things still running need: the model's clock and the
@@ -590,6 +592,27 @@ impl Transcript {
             AgentEvent::SessionExited { code } => {
                 self.close_partial();
                 self.interrupt_running();
+                let open: Vec<usize> = self
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, i)| {
+                        matches!(
+                            i,
+                            Item::Approval {
+                                outcome: ApprovalOutcome::Pending,
+                                ..
+                            }
+                        )
+                    })
+                    .map(|(n, _)| n)
+                    .collect();
+                for index in open {
+                    if let Some(Item::Approval { outcome, .. }) = self.items.get_mut(index) {
+                        *outcome = ApprovalOutcome::Unanswered;
+                    }
+                    self.touch(index);
+                }
                 self.push(Item::Exited(*code));
             }
             AgentEvent::Notice { level, text } => {
@@ -1011,6 +1034,7 @@ fn wrap_item(
             let (gutter, tone, who) = match outcome {
                 ApprovalOutcome::Approved => (g.done, Tone::Ok, "You allowed"),
                 ApprovalOutcome::Denied => (g.failed, Tone::Err, "You denied"),
+                ApprovalOutcome::Unanswered => (g.info, Tone::Dim, "No answer to"),
                 ApprovalOutcome::Pending => return,
             };
             let subject: String = subject.iter().map(|s| s.text.as_str()).collect();

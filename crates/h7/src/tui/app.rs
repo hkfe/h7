@@ -2014,9 +2014,9 @@ impl App {
     /// none. The layout clamps it.
     pub fn card_rows(&self, width: u16) -> u16 {
         if let Some(prompt) = self.pending_approval() {
-            card::card_height(&prompt, width)
+            card::card_height(&prompt, width, self.glyphs())
         } else if let Some(prompt) = self.plugin_prompt() {
-            card::plugin_card_height(&prompt, width)
+            card::plugin_card_height(&prompt, width, self.glyphs())
         } else {
             0
         }
@@ -2231,12 +2231,10 @@ impl App {
 
     fn active_pending(&self) -> Option<&PendingApproval> {
         let session = self.active_entry()?;
-        session.approvals.iter().find(|a| {
-            !self
-                .answered
-                .iter()
-                .any(|(s, id)| s == &session.info.id && id == &a.id)
-        })
+        session
+            .approvals
+            .iter()
+            .find(|a| !self.is_answered(&session.info.id, &a.id))
     }
 }
 

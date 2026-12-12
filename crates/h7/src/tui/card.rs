@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::app::{APPROVAL_GUARD, ApprovalPrompt, PluginPrompt};
 use super::diff;
-use super::glyphs::{Glyphs, UNICODE};
+use super::glyphs::Glyphs;
 use super::rows::{READ_WIDTH, Seg};
 use super::theme::{Theme, Tone};
 use super::tools;
@@ -43,10 +43,15 @@ struct Model {
     guard_left: Duration,
     /// (this one, how many) when several wait.
     of: Option<(usize, usize)>,
+    /// Only the key row, no border: the full input is on show and needs the room.
+    compact: bool,
 }
 
 impl Model {
     fn height(&self) -> usize {
+        if self.compact {
+            return 1;
+        }
         let preview = if self.separated && !self.preview.is_empty() {
             self.preview.len() + 1
         } else {
@@ -279,6 +284,7 @@ fn approval_model(prompt: &ApprovalPrompt, columns: u16, g: &Glyphs) -> Model {
         right: "enter never allows",
         guard_left: prompt.guard_left,
         of: (prompt.count > 1).then_some((prompt.index, prompt.count)),
+        compact: prompt.show_full,
     }
 }
 
@@ -316,18 +322,19 @@ fn plugin_model(prompt: &PluginPrompt, columns: u16, g: &Glyphs) -> Model {
         right: "esc later",
         guard_left: prompt.guard_left,
         of: None,
+        compact: false,
     }
 }
 
 /// Rows the card needs for `prompt` at `width` (border included), before
 /// layout clamps it.
-pub fn card_height(prompt: &ApprovalPrompt, width: u16) -> u16 {
-    u16::try_from(approval_model(prompt, width, &UNICODE).height()).unwrap_or(u16::MAX)
+pub fn card_height(prompt: &ApprovalPrompt, width: u16, g: &Glyphs) -> u16 {
+    u16::try_from(approval_model(prompt, width, g).height()).unwrap_or(u16::MAX)
 }
 
 /// Rows the plugin card needs at `width`.
-pub fn plugin_card_height(prompt: &PluginPrompt, width: u16) -> u16 {
-    u16::try_from(plugin_model(prompt, width, &UNICODE).height()).unwrap_or(u16::MAX)
+pub fn plugin_card_height(prompt: &PluginPrompt, width: u16, g: &Glyphs) -> u16 {
+    u16::try_from(plugin_model(prompt, width, g).height()).unwrap_or(u16::MAX)
 }
 
 /// Draws the card for `prompt` in `area` (the layout's card rows).
@@ -372,6 +379,17 @@ fn put_segs(buf: &mut Buffer, bounds: Rect, mut x: u16, y: u16, segs: &[Seg], th
 
 fn draw(buf: &mut Buffer, area: Rect, m: &Model, theme: &Theme, g: &Glyphs) {
     let width = card_width(area.width);
+    if m.compact {
+        if area.height > 0 && width >= 8 {
+            let row = Rect::new(area.x, area.y, area.width, 1).intersection(buf.area);
+            for x in row.x..row.right() {
+                buf[(x, row.y)].reset();
+            }
+            let inner = usize::from(width).saturating_sub(2);
+            draw_keys(buf, row, row.x.saturating_add(2), inner, row.y, m, theme, g);
+        }
+        return;
+    }
     let height = u16::try_from(m.height())
         .unwrap_or(u16::MAX)
         .min(area.height);
@@ -453,30 +471,43 @@ fn draw(buf: &mut Buffer, area: Rect, m: &Model, theme: &Theme, g: &Glyphs) {
         y += 1;
     }
     y += u16::try_from(pad_keys).unwrap_or(0);
-    draw_keys(buf, card, y, m, theme, g);
+    if y < card.bottom() - 1 {
+        let inner = usize::from(card.width).saturating_sub(SIDE);
+        draw_keys(buf, card, card.x + 3, inner, y, m, theme, g);
+    }
 }
 
-fn draw_keys(buf: &mut Buffer, card: Rect, y: u16, m: &Model, theme: &Theme, g: &Glyphs) {
-    if y >= card.bottom() - 1 {
-        return;
-    }
+#[allow(clippy::too_many_arguments)]
+fn draw_keys(
+    buf: &mut Buffer,
+    bounds: Rect,
+    x: u16,
+    inner: usize,
+    y: u16,
+    m: &Model,
+    theme: &Theme,
+    g: &Glyphs,
+) {
     let guarded = !m.guard_left.is_zero();
-    let mut segs = Vec::new();
-    for (i, (key, word, tone)) in m.keys.iter().enumerate() {
-        if i > 0 {
-            segs.push(Seg::new(" ".repeat(KEY_GAP), Tone::Text));
+    let keys = |short: bool| {
+        let mut segs = Vec::new();
+        for (i, (key, word, tone)) in m.keys.iter().enumerate() {
+            if i > 0 {
+                let gap = if short { 2 } else { KEY_GAP };
+                segs.push(Seg::new(" ".repeat(gap), Tone::Text));
+            }
+            let (key_tone, word_tone) = if guarded {
+                (Tone::Dim, Tone::Dim)
+            } else {
+                (*tone, Tone::Text)
+            };
+            segs.push(Seg::new(*key, key_tone).bold());
+            if !short {
+                segs.push(Seg::new(format!(" {word}"), word_tone));
+            }
         }
-        let (key_tone, word_tone) = if guarded {
-            (Tone::Dim, Tone::Dim)
-        } else {
-            (*tone, Tone::Text)
-        };
-        segs.push(Seg::new(*key, key_tone).bold());
-        segs.push(Seg::new(format!(" {word}"), word_tone));
-    }
-    let inner = usize::from(card.width).saturating_sub(SIDE);
-    let x = card.x + 3;
-    let used = segs_width(&segs);
+        segs
+    };
     let tail = if guarded {
         let on = filled(m.guard_left);
         let mut bar = String::from("keys unlock ");
@@ -491,11 +522,19 @@ fn draw_keys(buf: &mut Buffer, card: Rect, y: u16, m: &Model, theme: &Theme, g: 
         Seg::new(m.right, Tone::Dim)
     };
     let tail_width = display_width(&tail.text);
-    if used + 2 + tail_width <= inner {
-        let at = x + u16::try_from(inner - tail_width).unwrap_or(0);
-        put_segs(buf, card, at, y, &[tail], theme);
+    let mut segs = keys(false);
+    // The guard must show without colour: the key words give way to it.
+    if guarded && segs_width(&segs) + 2 + tail_width > inner {
+        segs = keys(true);
     }
-    put_segs(buf, card, x, y, &fit(&segs, inner), theme);
+    if guarded && segs_width(&segs) + 2 + tail_width > inner {
+        segs.clear();
+    }
+    if segs_width(&segs) + 2 + tail_width <= inner {
+        let at = x + u16::try_from(inner - tail_width).unwrap_or(0);
+        put_segs(buf, bounds, at, y, &[tail], theme);
+    }
+    put_segs(buf, bounds, x, y, &fit(&segs, inner), theme);
 }
 
 #[cfg(test)]
@@ -588,18 +627,30 @@ mod tests {
     fn heights_follow_the_preview() {
         let shell = json!({"command": "ls"});
         assert_eq!(
-            card_height(&prompt(ToolKind::Shell, &shell, Duration::ZERO), 100),
+            card_height(
+                &prompt(ToolKind::Shell, &shell, Duration::ZERO),
+                100,
+                &crate::tui::glyphs::UNICODE
+            ),
             7
         );
         let edit = json!({"file_path": "a.rs", "old_string": "x", "new_string": "y"});
         // question + blank + two diff rows more than a shell card
         assert_eq!(
-            card_height(&prompt(ToolKind::Edit, &edit, Duration::ZERO), 100),
+            card_height(
+                &prompt(ToolKind::Edit, &edit, Duration::ZERO),
+                100,
+                &crate::tui::glyphs::UNICODE
+            ),
             10
         );
         let other = json!({"query": "q"});
         assert_eq!(
-            card_height(&prompt(ToolKind::Other, &other, Duration::ZERO), 100),
+            card_height(
+                &prompt(ToolKind::Other, &other, Duration::ZERO),
+                100,
+                &crate::tui::glyphs::UNICODE
+            ),
             8
         );
     }

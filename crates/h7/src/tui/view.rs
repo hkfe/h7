@@ -2005,6 +2005,41 @@ mod tests {
     }
 
     #[test]
+    fn the_guard_shows_without_colour_even_in_a_narrow_card() {
+        let mut app = attached();
+        approval(
+            &mut app,
+            "a1",
+            "Bash",
+            ToolKind::Shell,
+            json!({"command": "ls"}),
+        );
+        app.update(Action::Tick(app_now(&app) + Duration::from_millis(400)));
+        app.update(Action::Resize(50, 24));
+        let s = render_with(
+            &app,
+            50,
+            24,
+            &Theme::new(12.0, super::super::theme::Variant::Dark, true),
+        );
+        assert!(s.has("keys unlock ▰▰▱▱▱"), "{}", s.text());
+    }
+
+    #[test]
+    fn an_approval_left_open_when_the_session_exits_leaves_a_trace() {
+        let mut app = attached();
+        approval(
+            &mut app,
+            "a1",
+            "Bash",
+            ToolKind::Shell,
+            json!({"command": "ls"}),
+        );
+        events(&mut app, vec![AgentEvent::SessionExited { code: Some(1) }]);
+        assert!(resized(&mut app, 100, 30).has("No answer to running ls"));
+    }
+
+    #[test]
     fn the_card_never_sets_a_background() {
         let mut app = attached();
         approval(
@@ -2077,6 +2112,7 @@ mod tests {
                 input: json!({"command": "cargo ".repeat(40)}),
             }],
         );
+        past_guard(&mut app);
         let screen = resized(&mut app, 60, 24);
         let keys = screen.row_with("y allow");
         assert!(screen.rows[keys].contains("n deny"));
@@ -2090,28 +2126,34 @@ mod tests {
     }
 
     #[test]
-    fn v_shows_the_full_input_above_the_card() {
+    fn v_shows_the_full_input_above_the_keys() {
         let mut app = attached();
         events(&mut app, vec![assistant(&numbered(50)), request()]);
         past_guard(&mut app);
         app.update(key(KeyCode::Char('v')));
         let screen = resized(&mut app, 80, 24);
-        // A box of the four lines of JSON, ending right above the card.
-        assert!(screen.rows[7].starts_with("┌ shell ─"), "{}", screen.text());
+        // The card shrinks to its key row; a box of the four lines of JSON
+        // ends right above it.
+        assert!(
+            screen.rows[14].starts_with("┌ shell ─"),
+            "{}",
+            screen.text()
+        );
         let inside = |text: &str| format!("│ {} │", pad(text, 76));
-        assert_eq!(screen.rows[8], inside("{"));
-        assert_eq!(screen.rows[9], inside("  \"command\": \"echo hi\","));
-        assert_eq!(screen.rows[10], inside("  \"timeout\": 5"));
-        assert_eq!(screen.rows[11], inside("}"));
-        assert!(screen.rows[12].starts_with("└ v closes ─"));
-        assert!(screen.rows[13].starts_with(" ╭ Permission needed"));
-        assert!(screen.has("v hide full input"));
-        assert_eq!(screen.rows[6], "   line 44");
+        assert_eq!(screen.rows[15], inside("{"));
+        assert_eq!(screen.rows[16], inside("  \"command\": \"echo hi\","));
+        assert_eq!(screen.rows[17], inside("  \"timeout\": 5"));
+        assert_eq!(screen.rows[18], inside("}"));
+        assert!(screen.rows[19].starts_with("└ v closes ─"));
+        assert!(
+            screen.rows[20].contains("y allow") && screen.rows[20].contains("v hide full input")
+        );
+        assert_eq!(screen.rows[13], "   line 44");
 
         app.update(key(KeyCode::Char('v')));
         let screen = render(&app, 80, 24);
         assert!(!screen.has("timeout"));
-        assert!(screen.has("v show full input"));
+        assert!(screen.has("v show full input") && screen.has("Permission needed"));
     }
 
     #[test]
@@ -2130,16 +2172,15 @@ mod tests {
         );
         past_guard(&mut app);
         app.update(key(KeyCode::Char('v')));
-        let screen = resized(&mut app, 40, 14);
-        // Seven transcript rows above a card of four: the borders and five
-        // rows inside.
+        let screen = resized(&mut app, 40, 8);
+        // Four transcript rows: the borders and two rows inside; the card
+        // is its key row alone.
         assert!(screen.rows[0].starts_with("┌ shell ─"));
         let inside = |text: &str| format!("│ {} │", pad(text, 36));
         assert_eq!(screen.rows[1], inside("{"));
-        assert_eq!(screen.rows[5], inside("…"));
-        assert!(screen.rows[6].starts_with("└ v closes ─"));
-        assert!(screen.rows[7].starts_with(" ╭ Permission needed"));
-        assert!(screen.rows[9].contains("y allow"), "{}", screen.text());
+        assert_eq!(screen.rows[2], inside("…"));
+        assert!(screen.rows[3].starts_with("└ v closes ─"));
+        assert!(screen.rows[4].contains("y allow"), "{}", screen.text());
     }
 
     // ----- overlays -----
