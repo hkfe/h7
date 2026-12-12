@@ -12,7 +12,8 @@ use h7_protocol::plugin::{
     CommandCompleteParams, CommandCompleteResult, CommandListResult, CommandRunParams, ConfigEntry,
     ConfigGetParams, ConfigListResult, ConfigSetParams, PluginApprovalNeededParams,
     PluginApproveParams, PluginListResult, PluginNameParams, PluginReloadParams, PluginState,
-    SettingInfo, StatusSegment, StatusUpdatedParams, ToolCallParams, ToolCallResult, ToolListResult,
+    SettingInfo, StatusSegment, StatusUpdatedParams, ToolCallParams, ToolCallResult,
+    ToolListResult,
 };
 use h7_protocol::rpc::{Message, Notification, Request, Response, RpcError, code};
 use serde::Serialize;

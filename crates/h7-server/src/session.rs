@@ -199,8 +199,7 @@ use tracing::instrument::WithSubscriber;
 use crate::backend::conform::{Conform, Violation};
 use crate::backend::{
     AgentCommand, BackendHandle, BackendInfo, BackendRegistry, H7_MCP_SERVER, McpLaunch,
-    PluginTools,
-    SessionConfig,
+    PluginTools, SessionConfig,
 };
 use crate::bus::{AfterRecord, EventBus, Processed, Topics};
 use crate::memory::MemoryStore;
