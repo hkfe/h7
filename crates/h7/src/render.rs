@@ -139,6 +139,18 @@ pub fn render(
             field(&short_id(to), on_out),
             field(first_line(said), on_out)
         ),
+        AgentEvent::Custom {
+            plugin, name, view, ..
+        } => match view.as_ref().and_then(|v| v.lines.first()) {
+            Some(span) => writeln!(
+                out,
+                "[{}/{}] {}",
+                field(plugin, on_out),
+                field(name, on_out),
+                field(first_line(&span.text), on_out)
+            ),
+            None => writeln!(out, "[{}/{}]", field(plugin, on_out), field(name, on_out)),
+        },
     }
 }
 
@@ -465,6 +477,28 @@ mod tests {
         assert_eq!(
             rendered(&relay),
             ("⇄ abcdefgh → s2 (hop 2): hello\n".into(), String::new())
+        );
+    }
+
+    #[test]
+    fn a_custom_event_prints_its_first_view_line() {
+        use h7_protocol::ui::{Block, Span};
+        let custom = |view| AgentEvent::Custom {
+            plugin: "build".into(),
+            name: "result".into(),
+            data: json!({}),
+            view,
+        };
+        let view = Block {
+            lines: vec![Span::plain("build passed"), Span::plain("2 warnings")],
+        };
+        assert_eq!(
+            rendered(&custom(Some(view))),
+            ("[build/result] build passed\n".into(), String::new())
+        );
+        assert_eq!(
+            rendered(&custom(None)),
+            ("[build/result]\n".into(), String::new())
         );
     }
 

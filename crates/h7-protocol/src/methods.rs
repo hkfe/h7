@@ -59,6 +59,12 @@ pub mod method {
     pub const CONFIG_GET: &str = "config.get";
     /// `ConfigSetParams` -> `ConfigEntry`.
     pub const CONFIG_SET: &str = "config.set";
+    /// Client -> server: `Empty` -> `UiSnapshot`; then `ui.patch` notifications.
+    pub const UI_ATTACH: &str = "ui.attach";
+    /// Client -> server: `UiEventParams` -> `Empty` (long-running).
+    pub const UI_EVENT: &str = "ui.event";
+    /// Server -> client notification: `UiPatchParams`.
+    pub const UI_PATCH: &str = "ui.patch";
 }
 
 /// Optional features a server advertises in `HelloResult.capabilities`.
@@ -80,6 +86,8 @@ pub mod capability {
     pub const PLUGIN_APPROVALS: &str = "plugin_approvals";
     /// `config.list`, `config.get`, `config.set`.
     pub const CONFIG: &str = "config";
+    /// Plugin UI: `ui.attach`, `ui.event`, `ui.patch`. Advertised only with a plugin host.
+    pub const UI: &str = "ui";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
