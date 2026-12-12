@@ -60,6 +60,35 @@ fn every_claude_fixture_conforms() {
     }
 }
 
+const CODEX_FIXTURES: [(&str, &str); 2] = [
+    (
+        "codex multi",
+        include_str!("../../tests/fixtures/codex/multi.jsonl"),
+    ),
+    (
+        "codex approval",
+        include_str!("../../tests/fixtures/codex/approval.jsonl"),
+    ),
+];
+
+#[test]
+fn every_codex_fixture_conforms() {
+    for (name, fixture) in CODEX_FIXTURES {
+        let mut codec = super::codex::CodexCodec::default();
+        let events: Vec<AgentEvent> = fixture
+            .lines()
+            .flat_map(|line| codec.map_line(line))
+            .collect();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::TurnCompleted { .. })),
+            "{name}: no turn"
+        );
+        assert_conforms(name, &events);
+    }
+}
+
 const WAIT: Duration = Duration::from_secs(5);
 
 async fn next(handle: &mut BackendHandle) -> Option<AgentEvent> {

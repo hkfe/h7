@@ -2,6 +2,7 @@
 //! output arrives as `AgentEvent`s, plus the registry of available backends.
 
 pub mod claude;
+pub mod codex;
 pub mod conform;
 pub mod fake;
 #[cfg(test)]
@@ -18,6 +19,10 @@ use std::time::Duration;
 
 use h7_protocol::event::AgentEvent;
 use tokio::sync::mpsc;
+
+/// The name H7's own MCP server (the plugin bridge) goes by in an agent's
+/// configuration; tool names and kinds derive from it.
+pub const H7_MCP_SERVER: &str = "h7";
 
 /// What a backend needs to start a session.
 #[derive(Debug, Clone)]

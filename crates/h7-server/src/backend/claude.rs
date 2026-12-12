@@ -426,6 +426,12 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    use crate::backend::H7_MCP_SERVER;
+
+    #[test]
+    fn the_plugin_prefix_names_h7_s_server() {
+        assert_eq!(PLUGIN_TOOL_PREFIX, format!("mcp__{H7_MCP_SERVER}__"));
+    }
 
     const TEXT: &str = include_str!("../../tests/fixtures/claude/text.jsonl");
     const TOOL: &str = include_str!("../../tests/fixtures/claude/tool.jsonl");
