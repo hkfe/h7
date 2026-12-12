@@ -4,6 +4,7 @@
 pub mod claude;
 pub mod fake;
 pub mod process;
+mod tree;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -23,6 +24,11 @@ pub struct SessionConfig {
 pub enum BackendCommand {
     UserMessage(String),
     Interrupt,
+    /// A client's answer to the backend's `ApprovalRequested { id, .. }`.
+    Approval {
+        id: String,
+        approved: bool,
+    },
     Shutdown,
 }
 

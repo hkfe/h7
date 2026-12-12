@@ -14,6 +14,8 @@ type ServerTask = JoinHandle<anyhow::Result<()>>;
 fn start() -> ServerTask {
     tokio::spawn(run(ServerConfig {
         enable_fake_backend: false,
+        handle_signals: false,
+        take_start_lock: true,
     }))
 }
 
@@ -36,16 +38,18 @@ async fn connect_retry() -> Client {
     }
 }
 
+/// `future`, failing the test if it takes more than 10 s.
+async fn within<F: Future>(future: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(10), future)
+        .await
+        .expect("timed out")
+}
+
 async fn shutdown(client: &Client, server: ServerTask) {
-    let _: Empty = client
-        .request(method::SERVER_SHUTDOWN, Empty {})
+    let _: Empty = within(client.request(method::SERVER_SHUTDOWN, Empty {}))
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), server)
-        .await
-        .expect("run must finish")
-        .unwrap()
-        .unwrap();
+    within(server).await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -54,8 +58,7 @@ async fn request_roundtrip() {
     let server = start();
     let client = connect_retry().await;
     assert_eq!(client.hello().client_id, 1);
-    let status: ServerStatusResult = client
-        .request(method::SERVER_STATUS, Empty {})
+    let status: ServerStatusResult = within(client.request(method::SERVER_STATUS, Empty {}))
         .await
         .unwrap();
     assert_eq!(status.pid, std::process::id());
@@ -66,7 +69,7 @@ async fn request_roundtrip() {
 #[tokio::test]
 async fn not_running() {
     let _home = TempHome::new();
-    match Client::connect(options()).await {
+    match within(Client::connect(options())).await {
         Err(ClientError::NotRunning) => {}
         other => panic!("expected NotRunning, got {:?}", other.map(|_| ())),
     }
@@ -77,8 +80,7 @@ async fn rpc_error_is_surfaced() {
     let _home = TempHome::new();
     let server = start();
     let client = connect_retry().await;
-    let err = client
-        .request::<_, Empty>("nope.nope", Empty {})
+    let err = within(client.request::<_, Empty>("nope.nope", Empty {}))
         .await
         .unwrap_err();
     match err {
@@ -103,7 +105,7 @@ async fn concurrent_requests() {
         });
     }
     let mut done = 0;
-    while let Some(joined) = tasks.join_next().await {
+    while let Some(joined) = within(tasks.join_next()).await {
         assert_eq!(joined.unwrap().unwrap().clients, 1);
         done += 1;
     }

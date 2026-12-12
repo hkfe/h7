@@ -22,15 +22,29 @@ use crate::bus::EventBus;
 use crate::session::SessionManager;
 use crate::state::ServerState;
 
-/// How long `run` waits for connections to flush after shutdown.
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long `run` waits for connections to flush after shutdown. Longer than
+/// a connection's own wait for its long-running requests, so that the replies
+/// those queue (the one to `server.shutdown` among them) still go out.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+const _: () = assert!(DRAIN_TIMEOUT.as_millis() > connection::LONG_REQUEST_GRACE.as_millis());
 
 pub struct ServerConfig {
     /// Registers the scripted test backend `fake`.
     pub enable_fake_backend: bool,
+    /// Shuts down, as `server.shutdown` does, on Ctrl+C (and on SIGTERM on
+    /// Unix). For the server process; in-process test servers leave it off,
+    /// so that they do not take the signals of the test process.
+    pub handle_signals: bool,
+    /// Holds the `server.lock` file lock while the socket is bound, so that
+    /// servers started at the same moment bind one after the other: on Unix
+    /// the second would otherwise take the first one's fresh socket for a
+    /// stale one. Off only for the server a client auto-starts: that client
+    /// holds the lock for it until the server accepts connections.
+    pub take_start_lock: bool,
 }
 
-/// Runs the server until a client sends `server.shutdown`.
+/// Runs the server until a client sends `server.shutdown` (or, with
+/// `handle_signals`, until the process is told to stop).
 ///
 /// Fails if another server already owns the socket for this home. Logs go to
 /// `<home>/logs/server.log` through a subscriber scoped to this call, so many
@@ -50,16 +64,50 @@ pub async fn run(config: ServerConfig) -> anyhow::Result<()> {
 }
 
 async fn serve(config: ServerConfig) -> anyhow::Result<()> {
-    let listener = transport::bind().map_err(|e| match e.kind() {
-        std::io::ErrorKind::AddrInUse => anyhow::anyhow!("an H7 server is already running"),
-        _ => anyhow::Error::new(e).context("bind the server socket"),
-    })?;
+    let listener = {
+        // Held until the socket is bound (or binding has failed).
+        let _start_lock = if config.take_start_lock {
+            Some(start_lock().await.context("take the server start lock")?)
+        } else {
+            None
+        };
+        match transport::bind() {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                return Err(name_in_use(transport::connect().await.map(drop)));
+            }
+            Err(error) => return Err(anyhow::Error::new(error).context("bind the server socket")),
+        }
+    };
     let state = ServerState::new(SessionManager::new(backends(&config), EventBus::new()));
     tracing::info!(pid = std::process::id(), "server started");
 
     let mut connections = JoinSet::new();
+    let signal = async {
+        if config.handle_signals {
+            stop_signal().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::pin!(signal);
+    let mut signalled = false;
     loop {
         tokio::select! {
+            () = &mut signal, if !signalled => {
+                signalled = true;
+                tracing::info!("stop signal received; shutting down");
+                // The same path as `server.shutdown`. Spawned, so that
+                // clients are still served while sessions close; its end
+                // fires `wait_shutdown` below.
+                tokio::spawn(
+                    {
+                        let state = state.clone();
+                        async move { handlers::shut_down(&state).await }
+                    }
+                    .with_current_subscriber(),
+                );
+            }
             accepted = listener.accept() => match accepted {
                 Ok(stream) => {
                     connections.spawn(
@@ -91,6 +139,77 @@ async fn serve(config: ServerConfig) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The error for a socket name that is in use, given what connecting to it
+/// gave. Usually that is a server of this home. A connection refused for
+/// lack of permission is not one: on Windows, a pipe of that name that
+/// another user created (and that this user cannot open, or that clients
+/// refuse because it is not theirs).
+fn name_in_use(probe: std::io::Result<()>) -> anyhow::Error {
+    match probe {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            anyhow::Error::new(error).context(
+                "the server's socket name is taken by something this user may not use \
+                 (on Windows, a pipe of the same name created by another user)",
+            )
+        }
+        _ => anyhow::anyhow!("an H7 server is already running"),
+    }
+}
+
+/// Takes the exclusive lock on `server.lock`, the one a client holds while it
+/// auto-starts a server, waiting (on a worker thread) for whoever has it. It
+/// is released when the returned file is dropped.
+///
+/// The wait is short: another server holds the lock only while it binds, and
+/// a client only until the server it started accepts connections or its
+/// start timeout runs out.
+async fn start_lock() -> std::io::Result<std::fs::File> {
+    tokio::task::spawn_blocking(|| {
+        use fs4::fs_std::FileExt;
+        std::fs::create_dir_all(paths::home_dir())?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(paths::lock_file())?;
+        file.lock_exclusive()?;
+        Ok(file)
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
+/// Completes on Ctrl+C, or on SIGTERM on Unix. If no handler can be
+/// installed, logs why and never completes.
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                tokio::select! {
+                    () = ctrl_c() => {}
+                    _ = terminate.recv() => {}
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "cannot handle SIGTERM");
+                ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    ctrl_c().await;
+}
+
+/// Completes on Ctrl+C; never, if that cannot be listened for.
+async fn ctrl_c() {
+    if let Err(error) = tokio::signal::ctrl_c().await {
+        tracing::warn!(%error, "cannot handle Ctrl+C");
+        std::future::pending::<()>().await;
+    }
+}
+
 /// The backends `config` enables. `claude` is always registered; a missing
 /// CLI is reported when a session is created.
 fn backends(config: &ServerConfig) -> BackendRegistry {
@@ -106,14 +225,147 @@ fn backends(config: &ServerConfig) -> BackendRegistry {
 mod tests {
     use super::*;
 
+    const LIMIT: Duration = Duration::from_secs(10);
+
+    fn hold_start_lock() -> std::fs::File {
+        use fs4::fs_std::FileExt;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(paths::lock_file())
+            .unwrap();
+        file.lock_exclusive().unwrap();
+        file
+    }
+
+    fn config(take_start_lock: bool) -> ServerConfig {
+        ServerConfig {
+            enable_fake_backend: false,
+            handle_signals: false,
+            take_start_lock,
+        }
+    }
+
+    /// Connects, retrying until `LIMIT`, and tells the server to stop.
+    async fn stop(server: tokio::task::JoinHandle<anyhow::Result<()>>) {
+        use h7_protocol::PROTOCOL_VERSION;
+        use h7_protocol::codec::{MessageReader, write_message};
+        use h7_protocol::methods::{ClientInfo, ClientKind, HelloParams, method};
+        use h7_protocol::rpc::{Message, Request};
+
+        let connecting = async {
+            loop {
+                match transport::connect().await {
+                    Ok(stream) => return stream,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+                }
+            }
+        };
+        let stream = tokio::time::timeout(LIMIT, connecting)
+            .await
+            .expect("the server never accepted a connection");
+        let (read, mut write) = tokio::io::split(stream);
+        let mut reader = MessageReader::new(read);
+        let hello = HelloParams {
+            protocol_version: PROTOCOL_VERSION,
+            client: ClientInfo {
+                name: "test".into(),
+                version: "0".into(),
+                kind: ClientKind::Other,
+                pid: std::process::id(),
+                cwd: std::env::temp_dir(),
+            },
+            capabilities: vec![],
+        };
+        let requests = [
+            Request::new(1, method::HELLO, serde_json::to_value(hello).unwrap()),
+            Request::new(2, method::SERVER_SHUTDOWN, serde_json::json!({})),
+        ];
+        for request in requests {
+            write_message(&mut write, &Message::Request(request))
+                .await
+                .unwrap();
+            tokio::time::timeout(LIMIT, reader.next())
+                .await
+                .expect("no answer")
+                .unwrap();
+        }
+        tokio::time::timeout(LIMIT, server)
+            .await
+            .expect("the server did not stop")
+            .unwrap()
+            .unwrap();
+    }
+
+    /// A server that takes the start lock does not bind while another
+    /// process (here: this test) holds it, and binds once it is released.
+    #[tokio::test]
+    async fn the_server_binds_only_once_it_has_the_start_lock() {
+        let _home = h7_protocol::test_support::TempHome::new();
+        std::fs::create_dir_all(paths::home_dir()).unwrap();
+        let lock = hold_start_lock();
+        let server = tokio::spawn(run(config(true)));
+
+        // Long enough for a server that does not wait to have bound.
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(400);
+        while tokio::time::Instant::now() < deadline {
+            assert!(
+                transport::connect().await.is_err(),
+                "the server bound while the start lock was held"
+            );
+            assert!(
+                !server.is_finished(),
+                "the server gave up instead of waiting"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        drop(lock);
+        stop(server).await;
+    }
+
+    /// The auto-started server must not wait for the lock: the client that
+    /// starts it holds the lock until the server accepts connections.
+    #[tokio::test]
+    async fn a_server_told_not_to_take_the_start_lock_binds_while_it_is_held() {
+        let _home = h7_protocol::test_support::TempHome::new();
+        std::fs::create_dir_all(paths::home_dir()).unwrap();
+        let _lock = hold_start_lock();
+        let server = tokio::spawn(run(config(false)));
+        stop(server).await;
+    }
+
+    #[test]
+    fn a_name_in_use_is_a_running_server_unless_it_refuses_this_user() {
+        use std::io::{Error, ErrorKind};
+        let running = name_in_use(Ok(())).to_string();
+        assert!(running.contains("already running"), "{running}");
+        let busy = name_in_use(Err(Error::from(ErrorKind::WouldBlock))).to_string();
+        assert!(busy.contains("already running"), "{busy}");
+        let squatted = name_in_use(Err(Error::from(ErrorKind::PermissionDenied)));
+        assert!(
+            !squatted.to_string().contains("already running"),
+            "{squatted:#}"
+        );
+        assert!(
+            squatted.to_string().contains("another user"),
+            "{squatted:#}"
+        );
+    }
+
     #[test]
     fn fake_backend_is_registered_only_when_enabled() {
         let on = backends(&ServerConfig {
             enable_fake_backend: true,
+            handle_signals: false,
+            take_start_lock: true,
         });
         assert!(on.get("fake").is_some());
         let off = backends(&ServerConfig {
             enable_fake_backend: false,
+            handle_signals: false,
+            take_start_lock: true,
         });
         assert!(off.get("fake").is_none());
     }
@@ -123,6 +375,8 @@ mod tests {
         for enable_fake_backend in [false, true] {
             let registry = backends(&ServerConfig {
                 enable_fake_backend,
+                handle_signals: false,
+                take_start_lock: true,
             });
             assert!(registry.get("claude").is_some());
         }

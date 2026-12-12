@@ -21,7 +21,9 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(50);
 ///
 /// Takes an exclusive lock on `server.lock` so that concurrent clients start
 /// exactly one server: whoever gets the lock first spawns it, the others find
-/// it running once they get the lock. The spawned server does not take the lock.
+/// it running once they get the lock. The spawned server is told not to take
+/// the lock (`--lock-held`); a server started by hand takes it while it binds,
+/// so it cannot bind in the middle of an auto-start either.
 ///
 /// If the server does not accept connections within `START_TIMEOUT`, it is
 /// killed and the start fails (see `release`).
@@ -117,6 +119,9 @@ async fn acquire_lock() -> Result<std::fs::File, ClientError> {
     .map_err(ClientError::Io)
 }
 
+/// Spawns `h7 server run --lock-held`: this executable, or the one
+/// `H7_SERVER_EXE` names (for tests and development; it must accept that
+/// flag).
 fn spawn_server() -> Result<std::process::Child, ClientError> {
     let exe = match std::env::var_os("H7_SERVER_EXE") {
         Some(exe) => exe,
@@ -124,7 +129,9 @@ fn spawn_server() -> Result<std::process::Child, ClientError> {
     };
     let mut command = Command::new(exe);
     command
-        .args(["server", "run"])
+        // We hold `server.lock` until the server accepts connections; a
+        // server started by hand takes it itself while it binds.
+        .args(["server", "run", "--lock-held"])
         // The server outlives the client that starts it: it must not hold
         // that client's working directory (on Windows that would stop it from
         // being deleted). The home exists by now; the lock file lives in it.
@@ -132,6 +139,11 @@ fn spawn_server() -> Result<std::process::Child, ClientError> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // The server resolves a relative `H7_HOME` against its own working
+    // directory, which the line above just changed: hand it the absolute one.
+    if let Some(home) = paths::explicit_home() {
+        command.env("H7_HOME", home);
+    }
     detach(&mut command);
     #[cfg(windows)]
     let _inherit = windows_inherit::StdHandlesNotInherited::new();
@@ -145,6 +157,12 @@ fn spawn_server() -> Result<std::process::Child, ClientError> {
 /// If our stdout is a pipe (a script or test capturing `h7 server start`), the
 /// long-lived server would inherit it and keep the reader waiting for EOF
 /// forever. So the std handles are made non-inheritable around the spawn.
+///
+/// The flags are process-wide: a process spawned by another thread meanwhile
+/// would not inherit its std handles either. Only `ensure_running` spawns
+/// here, while it holds `server.lock`, so two auto-starts in one process do
+/// not overlap; other spawns in the same process are not guarded. Handles
+/// other than the three std ones are not covered.
 #[cfg(windows)]
 mod windows_inherit {
     use std::ffi::c_void;

@@ -1,21 +1,100 @@
 //! Plain-text rendering of agent events for the terminal commands.
 
+use std::borrow::Cow;
 use std::io::{self, Write};
 
 use h7_protocol::event::AgentEvent;
 
+/// `text` with its control characters written as escapes (`\n`, `\u{1b}`).
+/// These values come from the server, the backend and directory names:
+/// printed as they are, a newline would break a table or a one-line field and
+/// an escape sequence would be carried out by the terminal. The same goes for
+/// the bidirectional formatting characters, which reorder what follows them
+/// on screen, and the Unicode line and paragraph separators.
+pub(crate) fn printable(text: &str) -> String {
+    escaped(text, |_| false)
+}
+
+/// Like [`printable`], but keeps line breaks and tabs: for multi-line text
+/// such as the assistant's.
+pub(crate) fn printable_text(text: &str) -> String {
+    escaped(text, |c| matches!(c, '\n' | '\t'))
+}
+
+fn escaped(text: &str, keep: impl Fn(char) -> bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if (c.is_control() || is_bidi_or_separator(c)) && !keep(c) {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The bidirectional formatting characters (marks, embeddings, overrides and
+/// isolates) and U+2028/U+2029.
+fn is_bidi_or_separator(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Which of the two streams `render` writes to are terminals.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Terminals {
+    pub out: bool,
+    pub err: bool,
+}
+
 /// Writes one event: normal output to `out`, errors to `err`. Events the
-/// plain-text view does not show print nothing.
-pub fn render(event: &AgentEvent, out: &mut impl Write, err: &mut impl Write) -> io::Result<()> {
+/// plain-text view does not show print nothing. Text from the server written
+/// to a terminal has its control characters escaped (see [`printable`]), so
+/// the backend cannot drive the terminal; written elsewhere it is passed on
+/// as it is.
+pub fn render(
+    event: &AgentEvent,
+    out: &mut impl Write,
+    err: &mut impl Write,
+    terminals: Terminals,
+) -> io::Result<()> {
+    let on_out = terminals.out;
+    let on_err = terminals.err;
     match event {
         AgentEvent::AssistantText {
-            text,
+            text: said,
             partial: false,
-        } => writeln!(out, "{text}"),
-        AgentEvent::UserMessage { text } => writeln!(out, "> {text}"),
-        AgentEvent::ToolCall { name, .. } => writeln!(out, "[tool] {name}"),
+        } => writeln!(out, "{}", text(said, on_out)),
+        AgentEvent::UserMessage { text: said, .. } => writeln!(out, "> {}", text(said, on_out)),
+        AgentEvent::ToolCall { name, .. } => writeln!(out, "[tool] {}", field(name, on_out)),
         AgentEvent::ToolResult { is_error: true, .. } => writeln!(out, "[tool error]"),
-        AgentEvent::BackendError { message } => writeln!(err, "[error] {message}"),
+        AgentEvent::BackendError { message } => {
+            writeln!(err, "[error] {}", text(message, on_err))
+        }
+        // The input as compact JSON, so a script can answer with `h7 approve`.
+        AgentEvent::ApprovalRequested { id, tool, input } => writeln!(
+            out,
+            "[approval {}] {} {}",
+            field(id, on_out),
+            field(tool, on_out),
+            field(&input.to_string(), on_out)
+        ),
+        AgentEvent::ApprovalResolved { id, approved: true } => {
+            writeln!(out, "[approved {}]", field(id, on_out))
+        }
+        AgentEvent::ApprovalResolved {
+            id,
+            approved: false,
+        } => writeln!(out, "[denied {}]", field(id, on_out)),
+        // Why a turn failed, when the turn says: a message dropped before it
+        // reached the backend, a session that exited mid-turn.
+        AgentEvent::TurnCompleted {
+            is_error: true,
+            result: Some(result),
+            ..
+        } => writeln!(err, "[error] {}", text(result, on_err)),
         AgentEvent::SessionExited { code: Some(code) } => writeln!(out, "[exited {code}]"),
         AgentEvent::SessionExited { code: None } => writeln!(out, "[exited]"),
         // Partial chunks are ignored in M1; the final text carries the whole message.
@@ -24,13 +103,29 @@ pub fn render(event: &AgentEvent, out: &mut impl Write, err: &mut impl Write) ->
             is_error: false, ..
         }
         | AgentEvent::SessionStarted { .. }
-        | AgentEvent::ApprovalRequested { .. }
-        | AgentEvent::ApprovalResolved { .. }
         | AgentEvent::Usage { .. }
         | AgentEvent::TurnCompleted { .. }
         | AgentEvent::Raw { .. }
         // An event type from a newer server.
         | AgentEvent::Unknown => Ok(()),
+    }
+}
+
+/// A one-line field as written to a terminal (`terminal`) or elsewhere.
+fn field(text: &str, terminal: bool) -> Cow<'_, str> {
+    if terminal {
+        Cow::Owned(printable(text))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Multi-line text as written to a terminal (`terminal`) or elsewhere.
+fn text(text: &str, terminal: bool) -> Cow<'_, str> {
+    if terminal {
+        Cow::Owned(printable_text(text))
+    } else {
+        Cow::Borrowed(text)
     }
 }
 
@@ -42,8 +137,13 @@ mod tests {
 
     /// Renders one event and returns what went to (stdout, stderr).
     fn rendered(event: &AgentEvent) -> (String, String) {
+        rendered_to(event, Terminals::default())
+    }
+
+    /// Renders one event as if `terminals` said which streams are terminals.
+    fn rendered_to(event: &AgentEvent, terminals: Terminals) -> (String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        render(event, &mut out, &mut err).unwrap();
+        render(event, &mut out, &mut err, terminals).unwrap();
         (
             String::from_utf8(out).unwrap(),
             String::from_utf8(err).unwrap(),
@@ -72,7 +172,10 @@ mod tests {
 
     #[test]
     fn user_message_is_prefixed() {
-        let event = AgentEvent::UserMessage { text: "ask".into() };
+        let event = AgentEvent::UserMessage {
+            text: "ask".into(),
+            turn: Some(1),
+        };
         assert_eq!(rendered(&event), ("> ask\n".into(), String::new()));
     }
 
@@ -109,6 +212,25 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_turn_with_a_reason_prints_it_to_stderr() {
+        let failed = AgentEvent::TurnCompleted {
+            is_error: true,
+            result: Some("session exited".into()),
+            turn: Some(2),
+        };
+        assert_eq!(
+            rendered(&failed),
+            (String::new(), "[error] session exited\n".into())
+        );
+        let interrupted = AgentEvent::TurnCompleted {
+            is_error: true,
+            result: None,
+            turn: Some(2),
+        };
+        assert_eq!(rendered(&interrupted), (String::new(), String::new()));
+    }
+
+    #[test]
     fn session_exited_prints_the_code() {
         let exited = |code| AgentEvent::SessionExited { code };
         assert_eq!(
@@ -126,21 +248,40 @@ mod tests {
     }
 
     #[test]
+    fn approvals_print_their_id_tool_input_and_answer() {
+        let requested = AgentEvent::ApprovalRequested {
+            id: "a1".into(),
+            tool: "shell".into(),
+            input: json!({"command": "echo hi"}),
+        };
+        assert_eq!(
+            rendered(&requested),
+            (
+                "[approval a1] shell {\"command\":\"echo hi\"}\n".into(),
+                String::new()
+            )
+        );
+        let resolved = |approved| AgentEvent::ApprovalResolved {
+            id: "a1".into(),
+            approved,
+        };
+        assert_eq!(
+            rendered(&resolved(true)),
+            ("[approved a1]\n".into(), String::new())
+        );
+        assert_eq!(
+            rendered(&resolved(false)),
+            ("[denied a1]\n".into(), String::new())
+        );
+    }
+
+    #[test]
     fn everything_else_prints_nothing() {
         let silent = [
             AgentEvent::SessionStarted {
                 backend: "fake".into(),
                 model: None,
                 backend_session_id: None,
-            },
-            AgentEvent::ApprovalRequested {
-                id: "1".into(),
-                tool: "Bash".into(),
-                input: json!({}),
-            },
-            AgentEvent::ApprovalResolved {
-                id: "1".into(),
-                approved: true,
             },
             AgentEvent::Usage {
                 input_tokens: 1,
@@ -149,7 +290,8 @@ mod tests {
             },
             AgentEvent::TurnCompleted {
                 is_error: false,
-                result: None,
+                result: Some("the final text, already printed".into()),
+                turn: Some(1),
             },
             AgentEvent::Raw {
                 backend: "fake".into(),
@@ -160,5 +302,102 @@ mod tests {
         for event in &silent {
             assert_eq!(rendered(event), (String::new(), String::new()), "{event:?}");
         }
+    }
+
+    const BOTH: Terminals = Terminals {
+        out: true,
+        err: true,
+    };
+
+    /// On a terminal, text from the backend cannot carry out escape
+    /// sequences (a clipboard write, a title change): control characters
+    /// are written as escapes, except the line breaks and tabs of the
+    /// assistant's text.
+    #[test]
+    fn control_characters_are_escaped_on_a_terminal() {
+        let osc = "\x1b]52;c;cm0gLXJmIH4=\x07";
+        let shown = "\\u{1b}]52;c;cm0gLXJmIH4=\\u{7}";
+        let event = text(&format!("one\n\ttwo{osc}\r\u{9b}2J\u{202e}"), false);
+        assert_eq!(
+            rendered_to(&event, BOTH),
+            (
+                format!("one\n\ttwo{shown}\\r\\u{{9b}}2J\\u{{202e}}\n"),
+                String::new()
+            )
+        );
+        let user = AgentEvent::UserMessage {
+            text: format!("a\nb{osc}"),
+            turn: None,
+        };
+        assert_eq!(rendered_to(&user, BOTH).0, format!("> a\nb{shown}\n"));
+        let approval = AgentEvent::ApprovalRequested {
+            id: format!("a\n1{osc}"),
+            tool: format!("sh\tell{osc}"),
+            input: json!({ "command": format!("x\u{9b}{osc}") }),
+        };
+        assert_eq!(
+            rendered_to(&approval, BOTH).0,
+            format!(
+                "[approval a\\n1{shown}] sh\\tell{shown} {{\"command\":\"x\\u{{9b}}\\u001b]52;c;cm0gLXJmIH4=\\u0007\"}}\n"
+            )
+        );
+        let resolved = AgentEvent::ApprovalResolved {
+            id: format!("a1{osc}"),
+            approved: true,
+        };
+        assert_eq!(
+            rendered_to(&resolved, BOTH).0,
+            format!("[approved a1{shown}]\n")
+        );
+        let tool = AgentEvent::ToolCall {
+            id: "1".into(),
+            name: format!("Read{osc}"),
+            input: json!({}),
+        };
+        assert_eq!(rendered_to(&tool, BOTH).0, format!("[tool] Read{shown}\n"));
+        let failed = AgentEvent::TurnCompleted {
+            is_error: true,
+            result: Some(format!("bad\nturn{osc}")),
+            turn: Some(1),
+        };
+        assert_eq!(
+            rendered_to(&failed, BOTH).1,
+            format!("[error] bad\nturn{shown}\n")
+        );
+        let error = AgentEvent::BackendError {
+            message: format!("boom{osc}"),
+        };
+        assert_eq!(
+            rendered_to(&error, BOTH).1,
+            format!("[error] boom{shown}\n")
+        );
+    }
+
+    /// Piped into a file or a script, the text is passed on as it is; each
+    /// stream is judged on its own.
+    #[test]
+    fn text_is_passed_on_as_is_when_not_a_terminal() {
+        let osc = "\x1b]0;title\x07";
+        let event = text(&format!("hi{osc}"), false);
+        assert_eq!(rendered(&event).0, format!("hi{osc}\n"));
+        let error = AgentEvent::BackendError {
+            message: format!("boom{osc}"),
+        };
+        let err_only = Terminals {
+            out: false,
+            err: true,
+        };
+        assert_eq!(
+            rendered_to(&error, err_only).1,
+            "[error] boom\\u{1b}]0;title\\u{7}\n"
+        );
+        let out_only = Terminals {
+            out: true,
+            err: false,
+        };
+        assert_eq!(
+            rendered_to(&error, out_only).1,
+            format!("[error] boom{osc}\n")
+        );
     }
 }

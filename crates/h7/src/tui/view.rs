@@ -1,0 +1,1606 @@
+//! Draws the TUI model into a ratatui frame.
+//!
+//! The view holds no state and decides no layout arithmetic of its own: the
+//! heights of the regions, the wrapping of the transcript and the rows and
+//! cursor of the input all come from the model (`app`, `transcript`), so what
+//! is drawn always agrees with what the model scrolls and pages by.
+
+use ratatui::Frame;
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Position, Rect};
+use ratatui::style::Style;
+use ratatui::widgets::{Block, Clear, Widget};
+use unicode_segmentation::UnicodeSegmentation;
+
+use super::app::{
+    APPROVAL_BAR_LINES, App, ApprovalPrompt, INPUT_PROMPT_WIDTH, Mode, STATUS_LINES, StatusFacts,
+    input_width, transcript_height, transcript_width,
+};
+use super::keys;
+use super::theme::Theme;
+use super::transcript::{self, display_width, truncate, wrap_text};
+use crate::cmd::ls::state_name;
+use crate::screensaver;
+
+/// Below this many columns or rows only `TOO_SMALL` is drawn.
+pub const MIN_COLUMNS: u16 = 40;
+pub const MIN_ROWS: u16 = 8;
+
+/// All a terminal smaller than `MIN_COLUMNS` x `MIN_ROWS` shows.
+pub const TOO_SMALL: &str = "terminal too small";
+
+/// Shown under the H7 mark while there is no session.
+pub const EMPTY_HINT: &str = "Type a message and press Enter to start a session";
+
+/// Drawn left of the first input row; `INPUT_PROMPT_WIDTH` cells wide.
+const PROMPT: &str = "› ";
+
+/// The keys named at the right of the approval bar, and their short form
+/// for where the long one would leave the question under
+/// `APPROVAL_QUESTION_WIDTH` cells.
+const APPROVAL_KEYS: &str = "[y] allow  [n] deny  [v] details";
+const APPROVAL_KEYS_SHORT: &str = "[y] [n] [v]";
+const APPROVAL_QUESTION_WIDTH: usize = 20;
+
+/// The most cells of a session id the status line and the switcher show.
+const ID_WIDTH: usize = 12;
+
+/// The widest the overlays grow, borders included.
+const SWITCHER_WIDTH: u16 = 100;
+const HELP_WIDTH: u16 = 90;
+
+/// Draws the whole screen for `app` in the colours of `theme`.
+pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
+    let area = frame.area();
+    let buf = frame.buffer_mut();
+    if too_small(area) {
+        put(buf, area, area.x, area.y, TOO_SMALL, Style::new());
+        return;
+    }
+
+    let approval = app.pending_approval();
+    let (input_rows, _, _) = app.input_layout(input_width(area.width));
+    let regions = regions(area, input_rows, approval.is_some());
+
+    draw_transcript(buf, regions.transcript, app, theme);
+    if let (Some(bar), Some(prompt)) = (regions.approval, &approval) {
+        draw_approval_bar(buf, bar, prompt, theme);
+        if prompt.show_full {
+            draw_approval_details(buf, regions.transcript, prompt, theme);
+        }
+    }
+    draw_input(buf, regions.input, app, theme);
+    draw_status(buf, regions.status, app, theme);
+
+    match app.mode() {
+        Mode::Switcher { selected } => draw_switcher(buf, area, app, *selected, theme),
+        Mode::Help => draw_help(buf, area, theme),
+        // The screensaver itself is the runtime's; under it the screen stays
+        // as it was.
+        Mode::Normal | Mode::Approval { .. } | Mode::Screensaver => {}
+    }
+
+    if let Some(position) = cursor_position(app, area) {
+        frame.set_cursor_position(position);
+    }
+}
+
+fn too_small(area: Rect) -> bool {
+    area.width < MIN_COLUMNS || area.height < MIN_ROWS
+}
+
+/// The screen from top to bottom: transcript, approval bar (when one is
+/// pending), input, status line.
+struct Regions {
+    transcript: Rect,
+    approval: Option<Rect>,
+    input: Rect,
+    status: Rect,
+}
+
+/// Splits `area` into the heights the model lays out: `input_rows` is the
+/// first field of `App::input_layout`.
+fn regions(area: Rect, input_rows: u16, approval: bool) -> Regions {
+    let bar_height = if approval { APPROVAL_BAR_LINES } else { 0 };
+    let transcript_height = transcript_height(area.height, usize::from(input_rows), approval);
+    // On a terminal too short for the whole input box the transcript is
+    // already empty, and the input gets the rows that are left.
+    let input_height = area
+        .height
+        .saturating_sub(STATUS_LINES)
+        .saturating_sub(bar_height)
+        .saturating_sub(transcript_height)
+        .min(input_rows);
+
+    let row = |y: u16, height: u16| Rect::new(area.x, y, area.width, height).intersection(area);
+    let transcript = row(area.y, transcript_height);
+    let bar = row(transcript.bottom(), bar_height);
+    let input = row(bar.bottom(), input_height);
+    let status = row(input.bottom(), STATUS_LINES);
+    Regions {
+        transcript,
+        approval: approval.then_some(bar),
+        input,
+        status,
+    }
+}
+
+/// Where the terminal cursor goes: in the input, while it takes typing.
+fn cursor_position(app: &App, area: Rect) -> Option<Position> {
+    if too_small(area) || *app.mode() != Mode::Normal || app.disconnected() {
+        return None;
+    }
+    let (input_rows, cursor_row, cursor_column) = app.input_layout(input_width(area.width));
+    let input = regions(area, input_rows, app.pending_approval().is_some()).input;
+    if input.is_empty() {
+        return None;
+    }
+    let row = cursor_row.saturating_sub(input_skip(cursor_row, input.height));
+    let x = input
+        .x
+        .saturating_add(INPUT_PROMPT_WIDTH)
+        .saturating_add(cursor_column)
+        .min(input.right() - 1);
+    let y = input.y.saturating_add(row).min(input.bottom() - 1);
+    Some(Position::new(x, y))
+}
+
+/// Input rows left out above when only `height` of them fit on the screen,
+/// so that the cursor's row is among those drawn. Zero unless the terminal
+/// is too short for the rows the model laid out.
+fn input_skip(cursor_row: u16, height: u16) -> u16 {
+    cursor_row.saturating_sub(height.saturating_sub(1))
+}
+
+fn draw_transcript(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
+    if area.is_empty() {
+        return;
+    }
+    if app.active_session().is_none() {
+        draw_empty_state(buf, area, theme);
+        return;
+    }
+    let height = usize::from(area.height);
+    // The lines down from the top of the view, which is all the view needs:
+    // the whole transcript is wrapped only when it is scrolled to the top.
+    let shown = app.scroll_offset().saturating_add(height);
+    let lines = transcript::wrap_tail(app.transcript(), transcript_width(area.width), shown);
+    // The model does not promise an offset within the transcript. Fewer
+    // lines than asked for are the whole transcript.
+    let offset = app.scroll_offset().min(lines.len().saturating_sub(height));
+    let end = lines.len() - offset;
+    let start = end.saturating_sub(height);
+    for (y, line) in (area.y..area.bottom()).zip(&lines[start..end]) {
+        put(buf, area, area.x, y, &line.text, theme.line(line.kind));
+    }
+}
+
+/// The H7 mark over `EMPTY_HINT`, centred; the hint alone where the mark does
+/// not fit.
+fn draw_empty_state(buf: &mut Buffer, area: Rect, theme: &Theme) {
+    let hint = wrap_text(EMPTY_HINT, usize::from(area.width));
+    let mark = screensaver::mark(theme.palette());
+    let mark_width = mark.first().map_or(0, Vec::len);
+    let with_mark = mark.len() + 1 + hint.len();
+    let show_mark = with_mark <= usize::from(area.height) && mark_width <= usize::from(area.width);
+    let height = if show_mark { with_mark } else { hint.len() };
+    let mut y = area.y + area.height.saturating_sub(cells(height)) / 2;
+
+    if show_mark {
+        let left = area.x + (area.width - cells(mark_width)) / 2;
+        for row in &mark {
+            for (x, &(glyph, rgb)) in (left..area.right()).zip(row) {
+                if glyph != b' ' {
+                    let mut utf8 = [0; 4];
+                    let glyph = char::from(glyph).encode_utf8(&mut utf8);
+                    put(buf, area, x, y, glyph, theme.mark(rgb));
+                }
+            }
+            y = y.saturating_add(1);
+        }
+        y = y.saturating_add(1);
+    }
+    for line in &hint {
+        let indent = area.width.saturating_sub(cells(display_width(line))) / 2;
+        put(buf, area, area.x + indent, y, line, theme.dim);
+        y = y.saturating_add(1);
+    }
+}
+
+fn draw_approval_bar(buf: &mut Buffer, area: Rect, prompt: &ApprovalPrompt, theme: &Theme) {
+    buf.set_style(area, theme.approval_bar);
+    let question = format!("Allow {}: {}", one_line(prompt.tool), prompt.summary);
+    // The keys stay on screen whatever the length of the summary.
+    let room = |keys| usize::from(area.width).saturating_sub(display_width(keys) + 4);
+    let keys = if room(APPROVAL_KEYS) >= APPROVAL_QUESTION_WIDTH {
+        APPROVAL_KEYS
+    } else {
+        APPROVAL_KEYS_SHORT
+    };
+    let text = format!("{} ?  {keys}", truncate(&question, room(keys)));
+    put(buf, area, area.x, area.y, &text, theme.approval_bar);
+}
+
+/// The whole input of the pending approval (`v`), in a box at the bottom of
+/// the transcript, right above the approval bar.
+fn draw_approval_details(buf: &mut Buffer, area: Rect, prompt: &ApprovalPrompt, theme: &Theme) {
+    if area.height < 3 || area.width < 5 {
+        return;
+    }
+    let text = transcript::sanitize(&prompt.full_input);
+    let lines = wrap_text(&text, usize::from(area.width - 4));
+    let height = cells(lines.len()).saturating_add(2).min(area.height);
+    let frame = Rect::new(area.x, area.bottom() - height, area.width, height);
+    let title = format!(" {} ", one_line(prompt.tool));
+    let inner = draw_box(buf, frame, &title, " v closes ", theme);
+    draw_lines(buf, inner, &lines, theme.assistant);
+}
+
+fn draw_input(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
+    let width = input_width(area.width);
+    let (_, cursor_row, _) = app.input_layout(width);
+    let skip = usize::from(input_skip(cursor_row, area.height));
+    put(buf, area, area.x, area.y, PROMPT, theme.prompt);
+    let rows = app.input_rows(width);
+    for (y, row) in (area.y..area.bottom()).zip(rows.iter().skip(skip)) {
+        put(
+            buf,
+            area,
+            area.x + INPUT_PROMPT_WIDTH,
+            y,
+            row,
+            theme.assistant,
+        );
+    }
+}
+
+fn draw_status(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
+    if area.is_empty() {
+        return;
+    }
+    let facts = app.status_facts();
+    let width = usize::from(area.width);
+    let right = status_right(&facts);
+    let right_width = display_width(&right);
+    let room = width.saturating_sub(right_width + 2);
+
+    let message = app.status_message().map(one_line);
+    // A message is worth more than the session count: it takes the whole
+    // line when it needs it.
+    let show_right = right_width <= width
+        && message
+            .as_deref()
+            .is_none_or(|message| display_width(message) <= room);
+    let room = if show_right { room } else { width };
+
+    match &message {
+        Some(message) => {
+            put(
+                buf,
+                area,
+                area.x,
+                area.y,
+                &truncate(message, room),
+                theme.message,
+            );
+        }
+        None => {
+            let left = truncate(&status_left(&facts), room);
+            put(buf, area, area.x, area.y, &left, theme.status);
+            if let Some(state) = facts.state.filter(|_| facts.session_id.is_some()) {
+                buf.set_style(Rect::new(area.x, area.y, 1, 1), theme.state(state));
+            }
+        }
+    }
+    if show_right {
+        let x = area.right() - cells(right_width);
+        put(buf, area, x, area.y, &right, theme.status);
+    }
+}
+
+/// `● a1b2c3  claude · opus  running  +2 queued  1.2k↑ 3.4k↓ $0.04`.
+fn status_left(facts: &StatusFacts) -> String {
+    let Some(id) = facts.session_id else {
+        return "no session".to_owned();
+    };
+    let mut parts = vec![format!("● {}", truncate(&one_line(id), ID_WIDTH))];
+    let agent = [facts.backend, facts.model]
+        .into_iter()
+        .flatten()
+        .map(one_line)
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if !agent.is_empty() {
+        parts.push(agent);
+    }
+    if let Some(state) = facts.state {
+        parts.push(state_name(state).to_owned());
+    }
+    if facts.queued > 0 {
+        parts.push(format!("+{} queued", facts.queued));
+    }
+    let mut usage = Vec::new();
+    if facts.input_tokens > 0 || facts.output_tokens > 0 {
+        usage.push(format!("{}↑", compact(facts.input_tokens)));
+        usage.push(format!("{}↓", compact(facts.output_tokens)));
+    }
+    if let Some(cost) = facts.cost_usd {
+        usage.push(format!("${cost:.2}"));
+    }
+    if !usage.is_empty() {
+        parts.push(usage.join(" "));
+    }
+    parts.join("  ")
+}
+
+/// `2/3 sessions   F1 help`.
+fn status_right(facts: &StatusFacts) -> String {
+    let count = facts.session_count;
+    match facts.active_index {
+        Some(index) => format!("{}/{count} sessions   F1 help", index.saturating_add(1)),
+        None => format!("{count} sessions   F1 help"),
+    }
+}
+
+/// A count in at most a few cells: `999`, `1.2k`, `3.4M`. Rounded down.
+fn compact(count: u64) -> String {
+    const UNITS: [(u64, &str); 4] = [
+        (1_000_000_000_000, "T"),
+        (1_000_000_000, "B"),
+        (1_000_000, "M"),
+        (1_000, "k"),
+    ];
+    for (unit, suffix) in UNITS {
+        if count >= unit {
+            let tenths = count / (unit / 10);
+            return format!("{}.{}{suffix}", tenths / 10, tenths % 10);
+        }
+    }
+    count.to_string()
+}
+
+fn draw_switcher(buf: &mut Buffer, area: Rect, app: &App, selected: usize, theme: &Theme) {
+    let sessions = app.sessions();
+    let active = app.active_index();
+    let width = area.width.saturating_sub(2).min(SWITCHER_WIDTH);
+    let height = cells(sessions.len())
+        .max(1)
+        .saturating_add(2)
+        .min(area.height.saturating_sub(2));
+    let frame = centered(area, width, height);
+    let hints = " Enter switch · n new · x close · Esc back ";
+    let inner = draw_box(buf, frame, " Sessions ", hints, theme);
+    if inner.is_empty() {
+        return;
+    }
+    if sessions.is_empty() {
+        put(buf, inner, inner.x, inner.y, "no sessions", theme.dim);
+        return;
+    }
+
+    // The model does not promise a selection within the list.
+    let selected = selected.min(sessions.len() - 1);
+    let visible = usize::from(inner.height);
+    let top = selected.saturating_sub(visible - 1);
+    let ids: Vec<String> = sessions.iter().map(|s| one_line(&s.id)).collect();
+    let id_width = ids
+        .iter()
+        .map(|id| display_width(id))
+        .max()
+        .unwrap_or(0)
+        .min(ID_WIDTH);
+    let rows = sessions.iter().zip(&ids).enumerate().skip(top);
+    for (y, (index, (info, id))) in (inner.y..inner.bottom()).zip(rows) {
+        let marker = if index == selected { "▸" } else { " " };
+        let star = if active == Some(index) { "*" } else { " " };
+        let head = format!(
+            "{marker}{star} {}  {}  ",
+            pad(id, id_width),
+            pad(state_name(info.state), 8)
+        );
+        let room = usize::from(inner.width).saturating_sub(display_width(&head));
+        let cwd = keep_end(&one_line(&info.cwd.display().to_string()), room);
+        let style = if index == selected {
+            buf.set_style(Rect::new(inner.x, y, inner.width, 1), theme.selection);
+            theme.selection
+        } else {
+            theme.assistant
+        };
+        put(buf, inner, inner.x, y, &format!("{head}{cwd}"), style);
+    }
+}
+
+fn draw_help(buf: &mut Buffer, area: Rect, theme: &Theme) {
+    let width = area.width.min(HELP_WIDTH);
+    let lines = help_lines(
+        usize::from(width.saturating_sub(4)),
+        usize::from(area.height.saturating_sub(2)),
+    );
+    let height = cells(lines.len()).saturating_add(2).min(area.height);
+    let inner = draw_box(
+        buf,
+        centered(area, width, height),
+        " Keys ",
+        " any key closes ",
+        theme,
+    );
+    for (y, (title, line)) in (inner.y..inner.bottom()).zip(&lines) {
+        let style = if *title { theme.title } else { theme.assistant };
+        put(buf, inner, inner.x, y, line, style);
+    }
+}
+
+/// The help (`keys::HELP`) laid out in `width` cells and at most `height`
+/// lines, each marked true when it holds section titles. The sections go one
+/// under another; when that is too tall, those after the first go side by
+/// side in pairs; what still does not fit ends in a `…` line.
+fn help_lines(width: usize, height: usize) -> Vec<(bool, String)> {
+    fn section(entry: &(&str, &[(&str, &str)]), width: usize) -> Vec<(bool, String)> {
+        let (title, rows) = entry;
+        let keys_width = rows
+            .iter()
+            .map(|(keys, _)| display_width(keys))
+            .max()
+            .unwrap_or(0)
+            .min(width / 2);
+        let mut lines = vec![(true, truncate(title, width))];
+        lines.extend(rows.iter().map(|(keys, what)| {
+            let line = format!("  {}  {what}", pad(keys, keys_width));
+            (false, truncate(&line, width))
+        }));
+        lines
+    }
+
+    let mut lines: Vec<(bool, String)> = Vec::new();
+    for entry in keys::HELP {
+        if !lines.is_empty() {
+            lines.push((false, String::new()));
+        }
+        lines.extend(section(entry, width));
+    }
+
+    if lines.len() > height {
+        let half = width.saturating_sub(2) / 2;
+        lines = keys::HELP
+            .first()
+            .map_or_else(Vec::new, |e| section(e, width));
+        for pair in keys::HELP.get(1..).unwrap_or(&[]).chunks(2) {
+            lines.push((false, String::new()));
+            let left = section(&pair[0], half);
+            let right = pair.get(1).map_or_else(Vec::new, |e| section(e, half));
+            for row in 0..left.len().max(right.len()) {
+                let cell = |side: &[(bool, String)]| side.get(row).cloned().unwrap_or_default();
+                let ((title, left), (_, right)) = (cell(&left), cell(&right));
+                let line = format!("{}  {right}", pad(&left, half));
+                lines.push((title, line.trim_end().to_owned()));
+            }
+        }
+    }
+
+    if lines.len() > height {
+        lines.truncate(height.saturating_sub(1));
+        if height > 0 {
+            lines.push((false, "…".to_owned()));
+        }
+    }
+    lines
+}
+
+/// Clears `frame` and draws a thin border with a title above and a hint
+/// below. Returns the area inside, one cell clear of the side borders.
+fn draw_box(buf: &mut Buffer, frame: Rect, title: &str, hint: &str, theme: &Theme) -> Rect {
+    let frame = frame.intersection(buf.area);
+    if frame.width < 2 || frame.height < 2 {
+        return Rect::default();
+    }
+    // A wide character whose right half the box covers would be drawn over
+    // the border: it goes.
+    if frame.x > buf.area.x {
+        for y in frame.y..frame.bottom() {
+            let cell = &mut buf[(frame.x - 1, y)];
+            if display_width(cell.symbol()) > 1 {
+                cell.reset();
+            }
+        }
+    }
+    Clear.render(frame, buf);
+    Block::bordered()
+        .border_style(theme.border)
+        .title_style(theme.title)
+        .title(title)
+        .title_bottom(hint)
+        .render(frame, buf);
+    Rect::new(
+        frame.x + 2,
+        frame.y + 1,
+        frame.width.saturating_sub(4),
+        frame.height - 2,
+    )
+}
+
+/// Draws `lines` from the top of `area`; when there are more than fit, the
+/// last row says so with a `…`.
+fn draw_lines(buf: &mut Buffer, area: Rect, lines: &[String], style: Style) {
+    let fits = lines.len() <= usize::from(area.height);
+    for (y, line) in (area.y..area.bottom()).zip(lines) {
+        let last = y + 1 == area.bottom();
+        let text = if last && !fits { "…" } else { line.as_str() };
+        put(buf, area, area.x, y, text, style);
+    }
+}
+
+/// Writes `text` at (`x`, `y`), cut at the right edge of `area`; nothing when
+/// the position is outside `area` or the buffer.
+fn put(buf: &mut Buffer, area: Rect, x: u16, y: u16, text: &str, style: Style) {
+    let area = area.intersection(buf.area);
+    if !area.contains(Position::new(x, y)) {
+        return;
+    }
+    let _ = buf.set_stringn(x, y, text, usize::from(area.right() - x), style);
+}
+
+/// A `width` x `height` rectangle in the middle of `area`, no larger than it.
+fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width);
+    let height = height.min(area.height);
+    Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    )
+}
+
+/// A cell count as the terminal counts them.
+fn cells(count: usize) -> u16 {
+    u16::try_from(count).unwrap_or(u16::MAX)
+}
+
+/// Text from outside (ids, backend and model names, paths, messages) made
+/// safe for a single row: control characters replaced, line breaks turned
+/// into spaces.
+fn one_line(text: &str) -> String {
+    transcript::sanitize(text).replace('\n', " ")
+}
+
+/// `text` cut or padded with spaces to exactly `width` cells (one less when
+/// a wide character would straddle the edge).
+fn pad(text: &str, width: usize) -> String {
+    let mut out = truncate(text, width);
+    let used = display_width(&out);
+    out.extend(std::iter::repeat_n(' ', width.saturating_sub(used)));
+    out
+}
+
+/// The end of `text` that fits `width` cells, after a `…` when cut: the end
+/// of a path says more than its start.
+fn keep_end(text: &str, width: usize) -> String {
+    if display_width(text) <= width {
+        return text.to_owned();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut start = text.len();
+    let mut used = 0;
+    for (offset, grapheme) in text.grapheme_indices(true).rev() {
+        let w = display_width(grapheme);
+        if used + w > width - 1 {
+            break;
+        }
+        used += w;
+        start = offset;
+    }
+    format!("…{}", &text[start..])
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use h7_protocol::event::{AgentEvent, SessionState};
+    use h7_protocol::methods::SessionInfo;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use serde_json::json;
+
+    use super::super::app::Action;
+    use super::*;
+
+    const CWD: &str = "/work/project";
+
+    struct Screen {
+        rows: Vec<String>,
+        buffer: Buffer,
+        /// Where the backend's cursor was left.
+        cursor: Position,
+    }
+
+    impl Screen {
+        fn text(&self) -> String {
+            self.rows.join("\n")
+        }
+
+        fn has(&self, needle: &str) -> bool {
+            self.rows.iter().any(|row| row.contains(needle))
+        }
+
+        fn row_with(&self, needle: &str) -> usize {
+            self.rows
+                .iter()
+                .position(|row| row.contains(needle))
+                .unwrap_or_else(|| panic!("no row has {needle:?} in:\n{}", self.text()))
+        }
+
+        fn last(&self) -> &str {
+            self.rows.last().unwrap()
+        }
+    }
+
+    /// Draws `app` on a `columns` x `rows` terminal, without telling the
+    /// model about the size.
+    fn render_with(app: &App, columns: u16, rows: u16, theme: &Theme) -> Screen {
+        let mut terminal = Terminal::new(TestBackend::new(columns, rows)).unwrap();
+        terminal.draw(|frame| draw(frame, app, theme)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let text = (0..rows)
+            .map(|y| {
+                let mut row = String::new();
+                let mut x = 0;
+                while x < columns {
+                    let symbol = buffer[(x, y)].symbol();
+                    row.push_str(symbol);
+                    x += cells(display_width(symbol)).max(1);
+                }
+                row.trim_end().to_owned()
+            })
+            .collect();
+        Screen {
+            rows: text,
+            buffer,
+            cursor: terminal.backend().cursor_position(),
+        }
+    }
+
+    fn render(app: &App, columns: u16, rows: u16) -> Screen {
+        render_with(app, columns, rows, &Theme::for_hour(12.0, true))
+    }
+
+    /// Resizes the model to `columns` x `rows`, then draws it.
+    fn resized(app: &mut App, columns: u16, rows: u16) -> Screen {
+        app.update(Action::Resize(columns, rows));
+        render(app, columns, rows)
+    }
+
+    fn info(id: &str, cwd: &str, created_at_ms: u64, state: SessionState) -> SessionInfo {
+        SessionInfo {
+            id: id.into(),
+            backend: "claude".into(),
+            cwd: PathBuf::from(cwd),
+            state,
+            created_at_ms,
+            last_seq: 0,
+            queued: 0,
+            pending_approvals: 0,
+            model: Some("opus".into()),
+        }
+    }
+
+    fn app() -> App {
+        let capabilities = ["turns", "approvals", "unsubscribe"].map(str::to_owned);
+        App::new(
+            PathBuf::from(CWD),
+            capabilities.to_vec(),
+            None,
+            Instant::now(),
+        )
+    }
+
+    /// An app attached to "s1" (idle, this cwd), the second of three sessions.
+    fn attached() -> App {
+        let mut app = app();
+        app.update(Action::Sessions(vec![
+            info("s0", "/elsewhere", 1, SessionState::Running),
+            info("s1", CWD, 2, SessionState::Idle),
+            info("s2", "/somewhere/else", 3, SessionState::Exited),
+        ]));
+        assert_eq!(app.status_facts().session_id, Some("s1"));
+        app
+    }
+
+    /// Moves the model's clock past the second during which a new
+    /// approval's keys are ignored. (Its clock started at `Instant::now()`
+    /// when it was made, so two seconds after now is past that.)
+    fn past_guard(app: &mut App) {
+        app.update(Action::Tick(Instant::now() + Duration::from_secs(2)));
+    }
+
+    /// Feeds `events` to session "s1", each with a seq greater than any
+    /// used before.
+    fn events(app: &mut App, events: Vec<AgentEvent>) {
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        for event in events {
+            app.update(Action::Event {
+                session_id: "s1".into(),
+                seq: SEQ.fetch_add(1, Ordering::Relaxed),
+                event,
+            });
+        }
+    }
+
+    fn user(text: &str) -> AgentEvent {
+        AgentEvent::UserMessage {
+            text: text.into(),
+            turn: None,
+        }
+    }
+
+    fn assistant(text: &str) -> AgentEvent {
+        AgentEvent::AssistantText {
+            text: text.into(),
+            partial: false,
+        }
+    }
+
+    fn request() -> AgentEvent {
+        AgentEvent::ApprovalRequested {
+            id: "a1".into(),
+            tool: "shell".into(),
+            input: json!({"command": "echo hi", "timeout": 5}),
+        }
+    }
+
+    fn numbered(count: usize) -> String {
+        (1..=count)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn key(code: KeyCode) -> Action {
+        Action::Key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn ctrl(c: char) -> Action {
+        Action::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+    }
+
+    // ----- transcript -----
+
+    #[test]
+    fn the_transcript_shows_items_with_their_markers() {
+        let mut app = attached();
+        events(
+            &mut app,
+            vec![
+                user("hello"),
+                assistant("hi there"),
+                AgentEvent::ToolCall {
+                    id: "t1".into(),
+                    name: "shell".into(),
+                    input: json!({"command": "ls -la"}),
+                },
+                AgentEvent::ToolCall {
+                    id: "t2".into(),
+                    name: "read".into(),
+                    input: json!({"file_path": "missing.txt"}),
+                },
+                AgentEvent::ToolResult {
+                    id: "t2".into(),
+                    output: json!("no such file\nsecond line"),
+                    is_error: true,
+                },
+                AgentEvent::BackendError {
+                    message: "backend fell over".into(),
+                },
+            ],
+        );
+        let screen = resized(&mut app, 80, 24);
+        assert_eq!(
+            screen.rows[..6],
+            [
+                "> hello",
+                "hi there",
+                "⏵ shell  ls -la",
+                "⏵ read  missing.txt",
+                "✗ no such file",
+                "✗ backend fell over",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_transcript_wraps_to_the_width_the_model_counts_lines_at() {
+        let mut app = attached();
+        let prose = "the quick brown fox jumps over the lazy dog ".repeat(6);
+        events(&mut app, vec![user(&prose), assistant(&prose)]);
+        for columns in [40, 57, 80, 133] {
+            let screen = resized(&mut app, columns, 24);
+            let lines = transcript::wrap(app.transcript(), transcript_width(columns));
+            assert!(lines.len() >= 4 && lines.len() < 22);
+            for (row, line) in screen.rows.iter().zip(&lines) {
+                assert_eq!(row, line.text.trim_end());
+                assert!(display_width(row) <= usize::from(columns));
+            }
+            assert_eq!(screen.rows[lines.len()], "");
+        }
+    }
+
+    #[test]
+    fn the_transcript_follows_the_bottom() {
+        let mut app = attached();
+        events(&mut app, vec![assistant(&numbered(50))]);
+        let screen = resized(&mut app, 80, 24);
+        let height = usize::from(app.transcript_height());
+        assert_eq!(height, 22);
+        assert_eq!(screen.rows[0], "line 29");
+        assert_eq!(screen.rows[height - 1], "line 50");
+        assert_eq!(screen.rows[height], "›");
+
+        events(&mut app, vec![assistant("the newest line")]);
+        let screen = render(&app, 80, 24);
+        assert_eq!(screen.rows[height - 1], "the newest line");
+    }
+
+    #[test]
+    fn the_transcript_honours_the_scroll_offset() {
+        let mut app = attached();
+        events(&mut app, vec![assistant(&numbered(50))]);
+        app.update(Action::Resize(80, 24));
+        app.update(key(KeyCode::PageUp));
+        assert_eq!(app.scroll_offset(), 22);
+        let screen = render(&app, 80, 24);
+        assert_eq!(screen.rows[0], "line 7");
+        assert_eq!(screen.rows[21], "line 28");
+
+        app.update(key(KeyCode::PageUp));
+        assert_eq!(app.scroll_offset(), 28);
+        let screen = render(&app, 80, 24);
+        assert_eq!(screen.rows[0], "line 1");
+        assert_eq!(screen.rows[21], "line 22");
+    }
+
+    #[test]
+    fn a_scroll_offset_beyond_the_transcript_is_clamped() {
+        let mut app = attached();
+        events(&mut app, vec![assistant(&numbered(50))]);
+        app.update(Action::Resize(80, 24));
+        app.update(key(KeyCode::PageUp));
+        app.update(key(KeyCode::PageUp));
+        assert_eq!(app.scroll_offset(), 28);
+        // A taller screen than the model was told of: 38 transcript rows, so
+        // the furthest the 50 lines scroll is 12.
+        let screen = render(&app, 80, 40);
+        assert_eq!(screen.rows[0], "line 1");
+        assert_eq!(screen.rows[37], "line 38");
+        // And one that holds the whole transcript.
+        let screen = render(&app, 80, 60);
+        assert_eq!(screen.rows[0], "line 1");
+        assert_eq!(screen.rows[49], "line 50");
+        assert_eq!(screen.rows[50], "");
+    }
+
+    // ----- input -----
+
+    #[test]
+    fn the_input_grows_from_one_to_eight_lines_and_then_scrolls() {
+        for lines in 1..=8u16 {
+            let mut app = attached();
+            events(&mut app, vec![assistant(&numbered(50))]);
+            app.update(Action::Paste(numbered(usize::from(lines))));
+            let screen = resized(&mut app, 80, 24);
+            let top = usize::from(24 - 1 - lines);
+            assert_eq!(app.transcript_height(), 24 - 1 - lines);
+            assert_eq!(screen.rows[top - 1], "line 50");
+            assert_eq!(screen.rows[top], "› line 1");
+            for line in 1..usize::from(lines) {
+                assert_eq!(screen.rows[top + line], format!("  line {}", line + 1));
+            }
+            assert!(screen.rows[23].starts_with("● s1"));
+            // "line N" is six cells, after the two of the prompt.
+            assert_eq!(screen.cursor, Position::new(8, 22));
+        }
+
+        let mut app = attached();
+        app.update(Action::Paste(numbered(11)));
+        let screen = resized(&mut app, 80, 24);
+        assert_eq!(app.transcript_height(), 15);
+        assert_eq!(screen.rows[14], "");
+        assert_eq!(screen.rows[15], "› line 4");
+        assert_eq!(screen.rows[22], "  line 11");
+        assert_eq!(screen.cursor, Position::new(9, 22));
+
+        // Moving up scrolls the input back.
+        for _ in 0..9 {
+            app.update(key(KeyCode::Up));
+        }
+        let screen = render(&app, 80, 24);
+        assert_eq!(screen.rows[15], "› line 1");
+        assert_eq!(screen.rows[22], "  line 8");
+        assert_eq!(screen.cursor, Position::new(8, 16));
+    }
+
+    #[test]
+    fn the_cursor_is_placed_after_wide_characters() {
+        let mut app = attached();
+        app.update(Action::Paste("你好a".into()));
+        let screen = resized(&mut app, 80, 24);
+        assert_eq!(screen.rows[22], "› 你好a");
+        assert_eq!(screen.cursor, Position::new(7, 22));
+        app.update(key(KeyCode::Left));
+        app.update(key(KeyCode::Left));
+        let screen = render(&app, 80, 24);
+        assert_eq!(screen.cursor, Position::new(4, 22));
+        let area = Rect::new(0, 0, 80, 24);
+        assert_eq!(cursor_position(&app, area), Some(Position::new(4, 22)));
+    }
+
+    #[test]
+    fn a_long_input_line_wraps_and_the_cursor_follows() {
+        let mut app = attached();
+        // 40 columns leave 38 for the text.
+        app.update(Action::Paste("x".repeat(38)));
+        let screen = resized(&mut app, 40, 12);
+        assert_eq!(screen.rows[9], format!("› {}", "x".repeat(38)));
+        assert_eq!(screen.rows[10], "");
+        assert_eq!(screen.cursor, Position::new(2, 10));
+
+        app.update(Action::Paste("好好".into()));
+        let screen = render(&app, 40, 12);
+        assert_eq!(screen.rows[10], "  好好");
+        assert_eq!(screen.cursor, Position::new(6, 10));
+    }
+
+    #[test]
+    fn the_prompt_is_as_wide_as_the_model_says() {
+        assert_eq!(display_width(PROMPT), usize::from(INPUT_PROMPT_WIDTH));
+    }
+
+    #[test]
+    fn the_cursor_is_hidden_outside_normal_mode() {
+        let area = Rect::new(0, 0, 80, 24);
+        let mut app = attached();
+        assert!(cursor_position(&app, area).is_some());
+        assert_eq!(cursor_position(&app, Rect::new(0, 0, 39, 24)), None);
+        app.update(key(KeyCode::F(1)));
+        assert_eq!(cursor_position(&app, area), None);
+        app.update(key(KeyCode::Esc));
+        app.update(ctrl('s'));
+        assert_eq!(cursor_position(&app, area), None);
+        app.update(key(KeyCode::Esc));
+        events(&mut app, vec![request()]);
+        assert_eq!(cursor_position(&app, area), None);
+        past_guard(&mut app);
+        app.update(key(KeyCode::Char('y')));
+        assert!(cursor_position(&app, area).is_some());
+        app.update(Action::Disconnected);
+        assert_eq!(cursor_position(&app, area), None);
+    }
+
+    #[test]
+    fn a_screen_too_short_for_the_input_keeps_the_cursor_row() {
+        let mut app = attached();
+        app.update(Action::Paste(numbered(9)));
+        // Eight input rows and the status line do not fit in eight rows.
+        let screen = resized(&mut app, 40, 8);
+        assert_eq!(screen.rows[0], "› line 3");
+        assert_eq!(screen.rows[6], "  line 9");
+        assert!(screen.rows[7].starts_with("● s1"));
+        assert_eq!(screen.cursor, Position::new(8, 6));
+    }
+
+    // ----- status line -----
+
+    #[test]
+    fn the_status_line_shows_the_session_and_its_usage() {
+        let mut app = app();
+        let mut active = info("a1b2c3", CWD, 2, SessionState::Running);
+        active.queued = 2;
+        app.update(Action::Sessions(vec![
+            info("s0", "/elsewhere", 1, SessionState::Idle),
+            active,
+            info("s2", "/elsewhere", 3, SessionState::Idle),
+        ]));
+        for (seq, (input_tokens, output_tokens, cost_usd)) in
+            (1..).zip([(1_000, 3_000, Some(0.03)), (234, 456, Some(0.012))])
+        {
+            app.update(Action::Event {
+                session_id: "a1b2c3".into(),
+                seq,
+                event: AgentEvent::Usage {
+                    input_tokens,
+                    output_tokens,
+                    cost_usd,
+                },
+            });
+        }
+        let screen = resized(&mut app, 100, 24);
+        let left = "● a1b2c3  claude · opus  running  +2 queued  1.2k↑ 3.4k↓ $0.04";
+        let right = "2/3 sessions   F1 help";
+        assert!(screen.last().starts_with(left), "{}", screen.last());
+        assert!(screen.last().ends_with(right), "{}", screen.last());
+        assert_eq!(display_width(screen.last()), 100);
+
+        // Too narrow for everything: the left gives way, the right stays.
+        let screen = resized(&mut app, 60, 24);
+        assert!(
+            screen
+                .last()
+                .starts_with("● a1b2c3  claude · opus  running")
+        );
+        assert!(screen.last().contains("…  2/3 sessions   F1 help"));
+    }
+
+    #[test]
+    fn the_status_line_leaves_out_what_is_not_known() {
+        let empty = app();
+        let mut app = attached();
+        let screen = resized(&mut app, 80, 24);
+        assert!(screen.last().starts_with("● s1  claude · opus  idle     "));
+        assert!(screen.last().ends_with("2/3 sessions   F1 help"));
+
+        let screen = render(&empty, 80, 24);
+        assert!(screen.last().starts_with("no session   "));
+        assert!(screen.last().ends_with("0 sessions   F1 help"));
+    }
+
+    #[test]
+    fn the_dot_takes_the_colour_of_the_state() {
+        let theme = Theme::for_hour(12.0, false);
+        let screen = render_with(&attached(), 80, 24, &theme);
+        assert_eq!(screen.buffer[(0, 23)].symbol(), "●");
+        assert_eq!(screen.buffer[(0, 23)].fg, theme.state_idle.fg.unwrap());
+        assert_eq!(screen.buffer[(2, 23)].fg, theme.status.fg.unwrap());
+    }
+
+    #[test]
+    fn a_status_message_replaces_the_facts() {
+        let mut app = attached();
+        app.update(ctrl('c'));
+        let message = app.status_message().unwrap().to_owned();
+        let screen = resized(&mut app, 80, 24);
+        assert!(screen.last().starts_with(&message));
+        assert!(!screen.last().contains('●'));
+        assert!(screen.last().ends_with("2/3 sessions   F1 help"));
+
+        // A message too long to share the line takes all of it.
+        app.update(Action::Disconnected);
+        let message = app.status_message().unwrap().to_owned();
+        let screen = resized(&mut app, 50, 24);
+        assert_eq!(screen.last(), message);
+        let screen = resized(&mut app, 40, 24);
+        assert!(screen.last().starts_with("server connection closed"));
+        assert!(screen.last().ends_with('…'));
+    }
+
+    #[test]
+    fn counts_are_shortened() {
+        let cases = [
+            (0, "0"),
+            (999, "999"),
+            (1_000, "1.0k"),
+            (1_234, "1.2k"),
+            (999_999, "999.9k"),
+            (1_000_000, "1.0M"),
+            (3_456_789_012, "3.4B"),
+            (u64::MAX, "18446744.0T"),
+        ];
+        for (count, expected) in cases {
+            assert_eq!(compact(count), expected);
+        }
+    }
+
+    // ----- approval -----
+
+    #[test]
+    fn the_approval_bar_appears_only_while_one_is_pending() {
+        let mut app = attached();
+        events(&mut app, vec![assistant(&numbered(50))]);
+        let screen = resized(&mut app, 80, 24);
+        assert!(!screen.has("[y] allow"));
+
+        events(&mut app, vec![request()]);
+        let screen = render(&app, 80, 24);
+        assert_eq!(app.transcript_height(), 21);
+        assert_eq!(screen.rows[20], "? Allow shell: echo hi");
+        assert_eq!(
+            screen.rows[21],
+            "Allow shell: echo hi ?  [y] allow  [n] deny  [v] details"
+        );
+        assert_eq!(screen.rows[22], "›");
+        assert!(!screen.has("timeout"));
+
+        events(
+            &mut app,
+            vec![AgentEvent::ApprovalResolved {
+                id: "a1".into(),
+                approved: true,
+            }],
+        );
+        let screen = render(&app, 80, 24);
+        assert!(!screen.has("[y] allow"));
+        assert_eq!(screen.rows[21], "✓ Allowed shell: echo hi");
+    }
+
+    #[test]
+    fn a_long_approval_summary_leaves_the_keys_on_screen() {
+        let mut app = attached();
+        events(
+            &mut app,
+            vec![AgentEvent::ApprovalRequested {
+                id: "a1".into(),
+                tool: "shell".into(),
+                input: json!({"command": "cargo ".repeat(40)}),
+            }],
+        );
+        let screen = resized(&mut app, 60, 24);
+        let bar = &screen.rows[21];
+        assert_eq!(
+            bar,
+            "Allow shell: cargo carg… ?  [y] allow  [n] deny  [v] details"
+        );
+        assert_eq!(display_width(bar), 60);
+        // Narrower still, the keys shrink before the question does.
+        let screen = resized(&mut app, 40, 24);
+        assert_eq!(screen.rows[21], "Allow shell: cargo cargo… ?  [y] [n] [v]");
+        assert_eq!(display_width(&screen.rows[21]), 40);
+    }
+
+    #[test]
+    fn v_shows_the_full_input_above_the_bar() {
+        let mut app = attached();
+        events(&mut app, vec![assistant(&numbered(50)), request()]);
+        past_guard(&mut app);
+        app.update(key(KeyCode::Char('v')));
+        let screen = resized(&mut app, 80, 24);
+        // A box of the four lines of JSON, ending right above the bar.
+        assert!(screen.rows[15].starts_with("┌ shell ─"));
+        let inside = |text: &str| format!("│ {} │", pad(text, 76));
+        assert_eq!(screen.rows[16], inside("{"));
+        assert_eq!(screen.rows[17], inside("  \"command\": \"echo hi\","));
+        assert_eq!(screen.rows[18], inside("  \"timeout\": 5"));
+        assert_eq!(screen.rows[19], inside("}"));
+        assert!(screen.rows[20].starts_with("└ v closes ─"));
+        assert!(screen.rows[21].starts_with("Allow shell: echo hi ?"));
+        assert_eq!(screen.rows[14], "line 45");
+
+        app.update(key(KeyCode::Char('v')));
+        let screen = render(&app, 80, 24);
+        assert!(!screen.has("timeout"));
+        assert_eq!(screen.rows[20], "? Allow shell: echo hi");
+    }
+
+    #[test]
+    fn a_full_input_taller_than_the_transcript_is_cut() {
+        let mut app = attached();
+        let input: serde_json::Map<String, serde_json::Value> =
+            (0..30).map(|n| (format!("key{n:02}"), json!(n))).collect();
+        events(
+            &mut app,
+            vec![AgentEvent::ApprovalRequested {
+                id: "a1".into(),
+                tool: "shell".into(),
+                input: input.into(),
+            }],
+        );
+        past_guard(&mut app);
+        app.update(key(KeyCode::Char('v')));
+        let screen = resized(&mut app, 40, 8);
+        // Five transcript rows: the borders and three rows inside.
+        assert!(screen.rows[0].starts_with("┌ shell ─"));
+        let inside = |text: &str| format!("│ {} │", pad(text, 36));
+        assert_eq!(screen.rows[1], inside("{"));
+        assert_eq!(screen.rows[2], inside("  \"key00\": 0,"));
+        assert_eq!(screen.rows[3], inside("…"));
+        assert!(screen.rows[4].starts_with("└ v closes ─"));
+        assert!(screen.rows[5].starts_with("Allow shell:"));
+    }
+
+    // ----- overlays -----
+
+    #[test]
+    fn the_switcher_lists_sessions_with_state_and_cwd() {
+        let mut app = attached();
+        app.update(ctrl('s'));
+        let Mode::Switcher { selected } = *app.mode() else {
+            panic!("not in the switcher");
+        };
+        let theme = Theme::for_hour(12.0, false);
+        app.update(Action::Resize(80, 24));
+        let screen = render_with(&app, 80, 24, &theme);
+        assert!(screen.has("┌ Sessions ─"));
+        assert!(screen.has("Enter switch · n new · x close · Esc back"));
+        let first = screen.row_with("s0");
+        assert!(screen.rows[first].contains("s0  running   /elsewhere"));
+        assert!(screen.rows[first + 1].contains("s1  idle      /work/project"));
+        assert!(screen.rows[first + 2].contains("s2  exited    /somewhere/else"));
+        // The active session is starred, the selected one marked and
+        // highlighted.
+        assert!(screen.rows[first + 1].contains("* s1"));
+        let row = first + selected;
+        assert!(screen.rows[row].contains('▸'));
+        assert_eq!(screen.text().matches('▸').count(), 1);
+        let y = cells(row);
+        let x = (0..80)
+            .find(|x| screen.buffer[(*x, y)].symbol() == "▸")
+            .unwrap();
+        assert_eq!(screen.buffer[(x, y)].bg, theme.selection.bg.unwrap());
+        assert_ne!(screen.buffer[(x, y - 1)].bg, theme.selection.bg.unwrap());
+        assert_ne!(screen.buffer[(x, y + 1)].bg, theme.selection.bg.unwrap());
+
+        app.update(key(KeyCode::Down));
+        let screen = render(&app, 80, 24);
+        assert!(screen.rows[first + selected + 1].contains('▸'));
+        assert_eq!(screen.text().matches('▸').count(), 1);
+    }
+
+    #[test]
+    fn an_overlay_does_not_cut_a_wide_character_in_half() {
+        let mut app = attached();
+        events(&mut app, vec![assistant(&"好".repeat(40 * 30))]);
+        let before = resized(&mut app, 80, 24);
+        assert_eq!(before.buffer[(0, 10)].symbol(), "好");
+        app.update(ctrl('s'));
+        let screen = render(&app, 80, 24);
+        let top = cells(screen.row_with("┌ Sessions ─"));
+        // The box starts in the second column, on the right half of a 好.
+        assert_eq!(screen.buffer[(1, top)].symbol(), "┌");
+        for y in top..top + 5 {
+            assert_eq!(screen.buffer[(0, y)].symbol(), " ");
+        }
+        assert_eq!(screen.buffer[(0, top - 1)].symbol(), "好");
+        assert_eq!(screen.buffer[(0, top + 5)].symbol(), "好");
+    }
+
+    #[test]
+    fn the_switcher_keeps_the_selection_in_view() {
+        let mut app = app();
+        let sessions = (0..30)
+            .map(|n| info(&format!("id{n:02}"), CWD, n, SessionState::Idle))
+            .collect();
+        app.update(Action::Sessions(sessions));
+        app.update(ctrl('s'));
+        for _ in 0..40 {
+            app.update(key(KeyCode::Down));
+        }
+        let Mode::Switcher { selected } = *app.mode() else {
+            panic!("not in the switcher");
+        };
+        for (columns, rows) in [(80, 24), (40, 8)] {
+            let screen = resized(&mut app, columns, rows);
+            let row = screen.row_with("▸");
+            assert!(screen.rows[row].contains(&format!("id{selected:02}")));
+            assert!(screen.has("Sessions"));
+        }
+    }
+
+    #[test]
+    fn the_switcher_says_when_there_are_no_sessions() {
+        let mut app = app();
+        app.update(ctrl('s'));
+        assert!(matches!(app.mode(), Mode::Switcher { .. }));
+        let screen = resized(&mut app, 40, 8);
+        assert!(screen.has("┌ Sessions ─"));
+        assert!(screen.has("│ no sessions"));
+    }
+
+    #[test]
+    fn control_characters_in_session_strings_never_reach_the_screen() {
+        let mut app = app();
+        let mut evil = info("s\u{1b}[2J1", CWD, 2, SessionState::Idle);
+        evil.backend = "cl\u{7}aude\nx".into();
+        evil.model = Some("op\u{9b}us\r".into());
+        evil.cwd = PathBuf::from("/work/project");
+        let mut other = info("s2", "/tmp/\u{1b}]0;title\u{7}/x\ny", 1, SessionState::Idle);
+        other.backend = "\u{0}".into();
+        app.update(Action::Sessions(vec![evil, other]));
+        assert!(app.active_session().is_some());
+
+        let clean = |screen: &Screen| {
+            for y in 0..24 {
+                for x in 0..80 {
+                    let symbol = screen.buffer[(x, y)].symbol();
+                    assert!(!symbol.contains(char::is_control), "{symbol:?} at {x},{y}");
+                }
+            }
+        };
+        let screen = resized(&mut app, 80, 24);
+        clean(&screen);
+        assert!(
+            screen
+                .last()
+                .starts_with("● s\u{fffd}[2J1  cl\u{fffd}aude x · op\u{fffd}us  idle")
+        );
+
+        app.update(ctrl('s'));
+        let screen = render(&app, 80, 24);
+        clean(&screen);
+        assert!(screen.has("/tmp/\u{fffd}]0;title\u{fffd}/x y"));
+        assert!(screen.has("s\u{fffd}[2J1"));
+    }
+
+    #[test]
+    fn help_lists_every_key_at_80_by_24() {
+        let mut app = attached();
+        app.update(key(KeyCode::F(1)));
+        assert_eq!(*app.mode(), Mode::Help);
+        let screen = resized(&mut app, 80, 24);
+        assert!(screen.has("┌ Keys ─"));
+        assert!(screen.has("any key closes"));
+        for (title, rows) in keys::HELP {
+            assert!(screen.has(title), "no {title:?} in:\n{}", screen.text());
+            for (keys, _) in *rows {
+                assert!(screen.has(keys), "no {keys:?} in:\n{}", screen.text());
+            }
+        }
+        assert!(screen.has(&format!("│ Normal{}│", " ".repeat(71))));
+        assert!(screen.has(&format!("  {}  send (starts a", pad("Enter", 30))));
+        // Nothing is left out.
+        assert!(!screen.has("│ … "));
+        // The status line is still there under the overlay.
+        assert!(screen.last().ends_with("F1 help"));
+    }
+
+    #[test]
+    fn help_is_one_column_where_that_fits() {
+        let lines = help_lines(86, 40);
+        let rows: usize = keys::HELP.iter().map(|(_, rows)| rows.len() + 1).sum();
+        assert_eq!(lines.len(), rows + keys::HELP.len() - 1);
+        for (_, section) in keys::HELP {
+            for (keys, what) in *section {
+                let found = lines
+                    .iter()
+                    .any(|(_, line)| line.contains(keys) && line.ends_with(what));
+                assert!(found, "{keys}: {what}");
+            }
+        }
+        let titles: Vec<&str> = lines
+            .iter()
+            .filter(|(title, _)| *title)
+            .map(|(_, line)| line.as_str())
+            .collect();
+        assert_eq!(titles, ["Normal", "Session switcher", "Approval"]);
+    }
+
+    #[test]
+    fn help_at_40_by_8_shows_what_fits() {
+        let mut app = attached();
+        app.update(key(KeyCode::F(1)));
+        let screen = resized(&mut app, 40, 8);
+        assert!(screen.rows[0].starts_with("┌ Keys ─"));
+        let inside = |text: &str| format!("│ {} │", pad(text, 36));
+        assert_eq!(screen.rows[1], inside("Normal"));
+        assert!(screen.rows[2].starts_with("│   Enter"));
+        assert_eq!(screen.rows[6], inside("…"));
+        assert!(screen.rows[7].starts_with("└ any key closes ─"));
+        for row in &screen.rows {
+            assert_eq!(display_width(row), 40);
+        }
+    }
+
+    #[test]
+    fn a_terminal_below_40_by_8_shows_only_that_it_is_too_small() {
+        let mut fixtures = vec![attached(), app()];
+        let mut help = attached();
+        help.update(key(KeyCode::F(1)));
+        fixtures.push(help);
+        let mut switcher = attached();
+        switcher.update(ctrl('s'));
+        fixtures.push(switcher);
+
+        for app in &mut fixtures {
+            for (columns, rows) in [(39, 8), (40, 7), (39, 24), (200, 7)] {
+                let screen = resized(app, columns, rows);
+                assert_eq!(screen.rows[0], TOO_SMALL);
+                assert!(screen.rows[1..].iter().all(String::is_empty));
+            }
+            let screen = resized(app, 40, 8);
+            assert!(!screen.has(TOO_SMALL));
+        }
+        assert!(resized(&mut fixtures[0], 40, 8).last().ends_with("F1 help"));
+        assert_eq!(resized(&mut fixtures[0], 7, 1).rows, ["termina"]);
+    }
+
+    // ----- empty state -----
+
+    #[test]
+    fn with_no_session_the_transcript_shows_the_mark_and_a_hint() {
+        let mut app = app();
+        let screen = resized(&mut app, 80, 24);
+        let hint = screen.row_with(EMPTY_HINT);
+        // Centred, under a blank row under the mark.
+        let indent = screen.rows[hint].len() - screen.rows[hint].trim_start().len();
+        assert_eq!(indent, (80 - EMPTY_HINT.len()) / 2);
+        assert_eq!(screen.rows[hint - 1], "");
+        let mark: Vec<&String> = screen.rows[..hint - 1]
+            .iter()
+            .filter(|row| !row.is_empty())
+            .collect();
+        assert!((3..=screensaver::MARK_ROWS).contains(&mark.len()));
+        let expected = screensaver::mark(Theme::for_hour(12.0, true).palette());
+        for (row, cells) in mark.iter().zip(&expected) {
+            let glyphs: String = cells.iter().map(|&(glyph, _)| char::from(glyph)).collect();
+            assert_eq!(row.trim(), glyphs.trim());
+        }
+        assert_eq!(screen.rows[22], "›");
+        assert!(screen.rows[hint + 1..22].iter().all(String::is_empty));
+    }
+
+    #[test]
+    fn the_mark_is_coloured_unless_colour_is_off() {
+        let app = app();
+        let colours = |theme: &Theme| {
+            let screen = render_with(&app, 80, 24, theme);
+            let mut fgs = std::collections::HashSet::new();
+            for y in 0..12 {
+                for x in 0..80 {
+                    fgs.insert(screen.buffer[(x, y)].fg);
+                }
+            }
+            fgs.len()
+        };
+        assert!(colours(&Theme::for_hour(12.0, false)) > 2);
+        assert_eq!(colours(&Theme::for_hour(12.0, true)), 1);
+    }
+
+    #[test]
+    fn where_the_mark_does_not_fit_the_hint_stands_alone() {
+        let mut app = app();
+        let screen = resized(&mut app, 40, 8);
+        // Six transcript rows; the hint wraps to two, centred.
+        assert_eq!(
+            screen.rows[..6],
+            [
+                "",
+                "",
+                "Type a message and press Enter to start",
+                &format!("{:>24}", "a session"),
+                "",
+                "",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_session_with_an_empty_transcript_shows_no_hint() {
+        let mut app = attached();
+        let screen = resized(&mut app, 80, 24);
+        assert!(!screen.has("Type a message"));
+        assert!(screen.rows[..22].iter().all(String::is_empty));
+    }
+
+    // ----- any size -----
+
+    /// States that exercise every region and overlay.
+    fn fixtures() -> Vec<App> {
+        let mut busy = attached();
+        events(
+            &mut busy,
+            vec![
+                user("你好, please run the tests 👍🏽 e\u{301}"),
+                assistant(&format!("{}\n```\n{}\n```", numbered(40), "x".repeat(300))),
+                AgentEvent::ToolCall {
+                    id: "t1".into(),
+                    name: "shell".into(),
+                    input: json!({"command": "cargo test ".repeat(30)}),
+                },
+                AgentEvent::ToolResult {
+                    id: "t1".into(),
+                    output: json!("failed: 好好好"),
+                    is_error: true,
+                },
+                AgentEvent::Usage {
+                    input_tokens: u64::MAX,
+                    output_tokens: 12_345,
+                    cost_usd: Some(1234.5),
+                },
+                AgentEvent::SessionExited { code: Some(1) },
+            ],
+        );
+        busy.update(Action::Paste(format!(
+            "{}\n好{}",
+            numbered(12),
+            "好".repeat(120)
+        )));
+
+        let mut scrolled = busy.clone();
+        for _ in 0..3 {
+            scrolled.update(key(KeyCode::PageUp));
+        }
+
+        let mut approval = attached();
+        events(&mut approval, vec![assistant(&numbered(30)), request()]);
+        let mut details = approval.clone();
+        details.update(key(KeyCode::Char('v')));
+
+        let mut switcher = busy.clone();
+        switcher.update(ctrl('s'));
+        switcher.update(key(KeyCode::Down));
+
+        let mut crowded = app();
+        let sessions = (0..70)
+            .map(|n| {
+                let cwd = format!("/work/{}", "深い/".repeat(n));
+                info(&format!("session-{n}"), &cwd, n as u64, SessionState::Idle)
+            })
+            .collect();
+        crowded.update(Action::Sessions(sessions));
+        crowded.update(ctrl('s'));
+        for _ in 0..65 {
+            crowded.update(key(KeyCode::Down));
+        }
+
+        let mut help = busy.clone();
+        help.update(key(KeyCode::F(1)));
+
+        let mut closing = attached();
+        closing.update(ctrl('w'));
+
+        let mut gone = busy.clone();
+        gone.update(Action::Disconnected);
+
+        vec![
+            app(),
+            attached(),
+            busy,
+            scrolled,
+            approval,
+            details,
+            switcher,
+            crowded,
+            help,
+            closing,
+            gone,
+        ]
+    }
+
+    #[test]
+    fn drawing_never_panics_at_any_size() {
+        let fixtures = fixtures();
+        assert!(matches!(fixtures[4].mode(), Mode::Approval { .. }));
+        assert!(matches!(fixtures[7].mode(), Mode::Switcher { .. }));
+        assert_eq!(*fixtures[8].mode(), Mode::Help);
+        assert!(fixtures[9].confirming_close());
+
+        // A fixed-seed linear congruential generator: the same 200 sizes
+        // every run.
+        let mut seed: u64 = 0x4837_2026;
+        let mut next = |below: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            u16::try_from((seed >> 33) % below).unwrap() + 1
+        };
+        let mut sizes = vec![
+            (1, 1),
+            (200, 60),
+            (40, 8),
+            (39, 8),
+            (40, 7),
+            (1, 60),
+            (200, 1),
+        ];
+        while sizes.len() < 200 {
+            sizes.push((next(200), next(60)));
+        }
+
+        let themes = [Theme::for_hour(12.0, true), Theme::for_hour(21.5, false)];
+        for (&(columns, rows), theme) in sizes.iter().zip(themes.iter().cycle()) {
+            for fixture in &fixtures {
+                // Once with the model still at its own size, once resized.
+                let screen = render_with(fixture, columns, rows, theme);
+                assert_eq!(screen.rows.len(), usize::from(rows));
+                let mut app = fixture.clone();
+                app.update(Action::Resize(columns, rows));
+                let screen = render_with(&app, columns, rows, theme);
+                for row in &screen.rows {
+                    assert!(display_width(row) <= usize::from(columns));
+                }
+            }
+        }
+    }
+}

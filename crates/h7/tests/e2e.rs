@@ -117,6 +117,206 @@ fn autostart_race() {
     );
 }
 
+/// Waits for `child` to exit, up to `limit`.
+fn exited_within(child: &mut Child, limit: Duration) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Some(status);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Two servers started by hand at the same moment: one binds, the other
+/// finds it running. Neither takes the other's socket for a stale one.
+#[test]
+fn two_manual_starts_leave_exactly_one_server() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let mut servers: Vec<Child> = (0..2)
+        .map(|_| {
+            h7(home.path())
+                .args(["server", "run"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+
+    // One of them gives up, and soon.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let loser = loop {
+        let exited = servers
+            .iter_mut()
+            .position(|server| server.try_wait().unwrap().is_some());
+        if let Some(index) = exited {
+            break servers.remove(index);
+        }
+        if Instant::now() >= deadline {
+            for server in &mut servers {
+                let _ = server.kill();
+            }
+            panic!("both servers are still running");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut winner = servers.remove(0);
+    let lost = loser.wait_with_output().unwrap();
+    assert_eq!(lost.status.code(), Some(1), "{}", describe(&lost));
+    assert!(
+        stderr(&lost).contains("already running"),
+        "{}",
+        describe(&lost)
+    );
+
+    // The other one stays up and is the server of this home.
+    let status = h7(home.path()).args(["server", "status"]).output().unwrap();
+    assert!(status.status.success(), "{}", describe(&status));
+    assert!(
+        stdout(&status).contains(&format!("pid: {}", winner.id())),
+        "{}",
+        describe(&status)
+    );
+    assert!(
+        winner.try_wait().unwrap().is_none(),
+        "the surviving server exited"
+    );
+
+    let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
+    assert!(stop.status.success(), "{}", describe(&stop));
+    if exited_within(&mut winner, Duration::from_secs(10)).is_none() {
+        let _ = winner.kill();
+        panic!("the server was still running 10 s after `server stop`");
+    }
+}
+
+/// Waits until the server log of `home` has a whole line containing `needle`,
+/// up to `limit`.
+fn wait_for_log_line(home: &Path, needle: &str, limit: Duration) {
+    let log = home.join("logs").join("server.log");
+    let deadline = Instant::now() + limit;
+    loop {
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        // Only lines ended by a newline: the last one may still be being written.
+        let whole = text.rfind('\n').map_or("", |end| &text[..end]);
+        if whole.lines().any(|line| line.contains(needle)) {
+            return;
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "`{needle}` did not reach {} within {limit:?}: {text}",
+                log.display()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `h7 server logs` prints the server's log, without needing a server.
+#[test]
+fn server_logs_prints_the_log() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    // No server has ever run for this home: there is no log.
+    let none = h7(home.path()).args(["server", "logs"]).output().unwrap();
+    assert_eq!(none.status.code(), Some(1), "{}", describe(&none));
+    assert!(
+        stderr(&none).contains("no server log"),
+        "{}",
+        describe(&none)
+    );
+
+    let start = h7(home.path()).args(["server", "start"]).output().unwrap();
+    assert!(start.status.success(), "{}", describe(&start));
+    let pid = started_pid(&start);
+    let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
+    assert!(stop.status.success(), "{}", describe(&stop));
+    // `server stop` returns once the server has answered, which can be before
+    // the server has written its last line.
+    wait_for_log_line(home.path(), "server stopped", Duration::from_secs(10));
+
+    let logs = h7(home.path()).args(["server", "logs"]).output().unwrap();
+    assert!(logs.status.success(), "{}", describe(&logs));
+    let text = stdout(&logs);
+    assert_eq!(
+        text,
+        std::fs::read_to_string(home.path().join("logs").join("server.log")).unwrap(),
+        "a short log is printed whole"
+    );
+    let started = text
+        .lines()
+        .position(|line| line.contains("server started") && line.contains(&format!("pid={pid}")))
+        .unwrap_or_else(|| panic!("no start line: {text}"));
+    let stopped = text
+        .lines()
+        .position(|line| line.contains("server stopped"))
+        .unwrap_or_else(|| panic!("no stop line: {text}"));
+    assert!(started < stopped, "{text}");
+}
+
+/// `h7 server logs -f` prints the log so far and then what the server logs
+/// from then on, until it is stopped.
+#[test]
+fn server_logs_follows_the_log() {
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    let start = h7(home.path()).args(["server", "start"]).output().unwrap();
+    assert!(start.status.success(), "{}", describe(&start));
+
+    let mut follower = ChildGuard(
+        h7(home.path())
+            .args(["server", "logs", "-f"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let follower_stdout = follower.0.stdout.take().unwrap();
+    let (lines, printed) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(follower_stdout).lines() {
+            let Ok(line) = line else { break };
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    // Waits for a printed line that contains `needle`.
+    let wait_for = |needle: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match printed.recv_timeout(left) {
+                Ok(line) if line.contains(needle) => return,
+                Ok(line) => seen.push(line),
+                Err(_) => panic!("`{needle}` was not printed; printed: {seen:#?}"),
+            }
+        }
+    };
+
+    // What was logged before it started.
+    wait_for("server started");
+    // And what is logged afterwards, while it is still running.
+    let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
+    assert!(stop.status.success(), "{}", describe(&stop));
+    wait_for("server stopped");
+    assert!(
+        follower.0.try_wait().unwrap().is_none(),
+        "`logs -f` exited by itself"
+    );
+}
+
 #[test]
 fn server_outlives_client() {
     let home = tempfile::tempdir().unwrap();
@@ -173,12 +373,7 @@ fn run_prints_echo() {
 
     let (output, id) = run_fake(home.path(), "hello");
     assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
-    assert_eq!(
-        stdout(&output),
-        "> hello
-echo: hello
-"
-    );
+    assert_eq!(stdout(&output), "> hello\necho: hello\n");
     assert!(
         stderr(&output).contains("session "),
         "{}",
@@ -245,9 +440,7 @@ fn attach_follows_live() {
     assert!(send.status.success(), "{}", describe(&send));
     assert_eq!(
         stdout(&send),
-        "> again
-echo: again
-",
+        "> again\necho: again\n",
         "{}",
         describe(&send)
     );
@@ -404,18 +597,60 @@ fn autostarted_server_does_not_hold_the_client_cwd() {
     assert!(status.status.success(), "{}", describe(&status));
 }
 
-/// `h7 send` to a session that is mid-turn is refused: following would
-/// otherwise print the running turn's answer as the reply.
+/// A relative `H7_HOME` names one directory for the client and the server it
+/// starts, although the server runs in another working directory.
 #[test]
-fn send_refuses_a_busy_session() {
+fn a_relative_home_is_the_same_for_the_autostarted_server() {
+    /// `h7` as a user would run it: from `cwd`, with `H7_HOME=home`.
+    fn h7_in(cwd: &Path) -> Command {
+        let mut command = h7(Path::new("home"));
+        command.current_dir(cwd);
+        command
+    }
+    struct Stop<'a>(&'a Path);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            let _ = h7_in(self.0).args(["server", "stop"]).output();
+        }
+    }
+
+    let cwd = tempfile::tempdir().unwrap();
+    let _stop = Stop(cwd.path());
+
+    let start = h7_in(cwd.path())
+        .args(["server", "start"])
+        .output()
+        .unwrap();
+    assert!(start.status.success(), "{}", describe(&start));
+    let status = h7_in(cwd.path())
+        .args(["server", "status"])
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{}", describe(&status));
+
+    let home = cwd.path().join("home");
+    assert!(
+        home.join("server.lock").exists(),
+        "no lock file in the home"
+    );
+    assert!(
+        home.join("logs").join("server.log").exists(),
+        "the server did not log into the client's home"
+    );
+    assert!(
+        !home.join("home").exists(),
+        "the server resolved the home against its own working directory"
+    );
+}
+
+/// Starts `h7 run --backend fake slow` and returns it with its session id,
+/// read from the `session <id>` line it prints once the session exists. The
+/// fake's `slow` turn then runs for another 500 ms.
+fn start_slow_run(home: &Path) -> (ChildGuard, String) {
     use std::io::{BufRead, BufReader};
 
-    let home = tempfile::tempdir().unwrap();
-    let _guard = ServerGuard::new(home.path());
-
-    // The fake's `slow` turn runs for 500 ms after `session <id>` is printed.
     let mut run = ChildGuard(
-        h7(home.path())
+        h7(home)
             .args(["run", "--backend", "fake", "slow"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -430,24 +665,17 @@ fn send_refuses_a_busy_session() {
         .strip_prefix("session ")
         .unwrap_or_else(|| panic!("no session line: {line:?}"))
         .to_string();
+    (run, id)
+}
 
-    let send = h7(home.path())
-        .args(["send", &id, "again"])
-        .output()
-        .unwrap();
-    assert_eq!(send.status.code(), Some(1), "{}", describe(&send));
-    assert!(
-        stderr(&send).contains(&format!(
-            "session {id} is busy; wait for the current turn to finish"
-        )),
-        "{}",
-        describe(&send)
-    );
-    assert_eq!(stdout(&send), "", "{}", describe(&send));
+/// `h7 send` to a session that is mid-turn is queued by the server; it prints
+/// only its own turn, not the one running when it was sent.
+#[test]
+fn send_during_a_turn_prints_only_its_own_turn() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
 
-    // The slow turn is unaffected and the session takes messages again after it.
-    let status = run.0.wait().unwrap();
-    assert!(status.success(), "run exited with {status}");
+    let (mut run, id) = start_slow_run(home.path());
     let send = h7(home.path())
         .args(["send", &id, "again"])
         .output()
@@ -459,6 +687,119 @@ fn send_refuses_a_busy_session() {
         "{}",
         describe(&send)
     );
+
+    // The slow turn is unaffected.
+    let status = exited_within(&mut run.0, Duration::from_secs(20)).expect("run did not exit");
+    assert!(status.success(), "run exited with {status}");
+    let mut out = String::new();
+    run.0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert_eq!(out, "> slow\necho: slow\n");
+}
+
+/// Two `h7 send` with the same text at the same moment: each follows its own
+/// turn. One stopping at the other's turn would exit while its own was still
+/// running, leaving the session busy after both have exited.
+#[test]
+fn concurrent_sends_with_identical_text_each_get_their_own_answer() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let (run, id) = run_fake(home.path(), "hello");
+    assert!(run.status.success(), "{}", describe(&run));
+    let senders: Vec<_> = (0..2)
+        .map(|_| {
+            ChildGuard(
+                h7(home.path())
+                    .args(["send", &id, "slow"])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            )
+        })
+        .collect();
+    for mut sender in senders {
+        let status =
+            exited_within(&mut sender.0, Duration::from_secs(20)).expect("send did not exit");
+        let mut out = String::new();
+        sender
+            .0
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut out)
+            .unwrap();
+        assert!(status.success(), "send exited with {status}: {out}");
+        assert_eq!(out, "> slow\necho: slow\n");
+    }
+    let ls = h7(home.path()).arg("ls").output().unwrap();
+    assert!(ls.status.success(), "{}", describe(&ls));
+    let row = stdout(&ls)
+        .lines()
+        .find(|line| line.contains(&id))
+        .map(str::to_string)
+        .unwrap_or_else(|| panic!("session missing: {}", describe(&ls)));
+    assert!(
+        row.contains("idle"),
+        "a send exited before its turn ended: {row}"
+    );
+}
+
+/// SIGTERM stops `h7 server run` by the same path as `server.shutdown`: its
+/// sessions are closed (each log ends with `session_exited`) and it exits
+/// cleanly. Unix only: Windows has no SIGTERM, and a test cannot send Ctrl+C
+/// to just one process there.
+#[cfg(unix)]
+#[test]
+fn sigterm_shuts_the_server_down() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    let mut server = ChildGuard(
+        h7(home.path())
+            .args(["server", "run"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !h7(home.path())
+        .args(["server", "status"])
+        .output()
+        .unwrap()
+        .status
+        .success()
+    {
+        assert!(Instant::now() < deadline, "the server never started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (run, id) = run_fake(home.path(), "hello");
+    assert!(run.status.success(), "{}", describe(&run));
+
+    let kill = Command::new("kill")
+        .args(["-TERM", &server.0.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(kill.success());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = server.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the server ignored SIGTERM");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "the server exited with {status}");
+
+    let log =
+        std::fs::read_to_string(home.path().join("sessions").join(format!("{id}.jsonl"))).unwrap();
+    let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(last["event"]["type"], "session_exited", "{log}");
 }
 
 #[test]
@@ -485,4 +826,142 @@ fn unknown_backend_message() {
         .unwrap();
     assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
     assert!(stderr(&output).contains("nope"), "{}", describe(&output));
+}
+
+/// `h7 run approve` waits on the fake's approval; `h7 approve` from another
+/// process answers it, and the run prints the answer and exits 0. Answering
+/// again, or answering in an unknown session, fails with exit code 1.
+#[test]
+fn approve_answers_a_pending_approval() {
+    use std::io::{BufRead, BufReader};
+
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let mut run = ChildGuard(
+        h7(home.path())
+            .args(["run", "--backend", "fake", "approve"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut run_stderr = BufReader::new(run.0.stderr.take().unwrap());
+    let mut line = String::new();
+    run_stderr.read_line(&mut line).unwrap();
+    let id = line
+        .trim()
+        .strip_prefix("session ")
+        .unwrap_or_else(|| panic!("no session line: {line:?}"))
+        .to_string();
+
+    // Poll until the approval is pending: until then `h7 approve` fails.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let approve = loop {
+        let approve = h7(home.path())
+            .args(["approve", &id, "a1"])
+            .output()
+            .unwrap();
+        if approve.status.success() || Instant::now() >= deadline {
+            break approve;
+        }
+        assert_eq!(approve.status.code(), Some(1), "{}", describe(&approve));
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(approve.status.success(), "{}", describe(&approve));
+
+    let status = exited_within(&mut run.0, Duration::from_secs(20))
+        .expect("run did not exit after the approval");
+    let mut out = String::new();
+    run.0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert!(status.success(), "run exited with {status}: {out}");
+    assert_eq!(
+        out,
+        "> approve\n[approval a1] shell {\"command\":\"echo hi\"}\n[approved a1]\napproved\n"
+    );
+
+    let again = h7(home.path())
+        .args(["approve", &id, "a1", "--deny"])
+        .output()
+        .unwrap();
+    assert_eq!(again.status.code(), Some(1), "{}", describe(&again));
+    assert!(
+        stderr(&again).contains("approval a1 is not pending"),
+        "{}",
+        describe(&again)
+    );
+
+    let unknown = h7(home.path())
+        .args(["approve", "nosuchid", "a1"])
+        .output()
+        .unwrap();
+    assert_eq!(unknown.status.code(), Some(1), "{}", describe(&unknown));
+    assert!(
+        stderr(&unknown).contains("session nosuchid not found"),
+        "{}",
+        describe(&unknown)
+    );
+}
+
+/// Bare `h7` opens the interactive UI, which needs a terminal: with its
+/// output piped it says so, points at `h7 run` and exits 2 without starting
+/// a server.
+#[test]
+fn bare_h7_without_a_terminal_points_at_run_and_exits_2() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    for flags in [
+        &[][..],
+        &["--idle-secs", "0", "--no-color", "--session", "abc"],
+    ] {
+        let output = h7(home.path()).args(flags).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{}", describe(&output));
+        assert!(stdout(&output).is_empty(), "{}", describe(&output));
+        let hint = stderr(&output);
+        assert_eq!(hint.lines().count(), 1, "{}", describe(&output));
+        assert!(hint.contains("h7 run"), "{}", describe(&output));
+        assert!(hint.contains("terminal"), "{}", describe(&output));
+    }
+
+    let status = h7(home.path()).args(["server", "status"]).output().unwrap();
+    assert_eq!(status.status.code(), Some(1), "{}", describe(&status));
+}
+
+#[test]
+fn help_lists_the_flags_of_the_interactive_ui() {
+    let home = tempfile::tempdir().unwrap();
+    let output = h7(home.path()).arg("--help").output().unwrap();
+    assert!(output.status.success(), "{}", describe(&output));
+    let help = stdout(&output);
+    for flag in ["--idle-secs <N>", "--no-color", "--session <ID>"] {
+        assert!(help.contains(flag), "no {flag} in:\n{help}");
+    }
+    assert!(help.contains("default: 300"), "{help}");
+    // The subcommands are still listed.
+    for command in ["screensaver", "run", "attach", "send", "ls", "approve"] {
+        assert!(help.contains(command), "no {command} in:\n{help}");
+    }
+}
+
+/// The UI's flags belong to bare `h7`: with a subcommand they are refused
+/// rather than silently ignored.
+#[test]
+fn the_ui_flags_are_refused_with_a_subcommand() {
+    let home = tempfile::tempdir().unwrap();
+    let output = h7(home.path())
+        .args(["--idle-secs", "5", "ls"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", describe(&output));
+    assert!(
+        stderr(&output).contains("--idle-secs"),
+        "{}",
+        describe(&output)
+    );
 }

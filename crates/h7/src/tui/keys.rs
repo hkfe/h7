@@ -1,0 +1,443 @@
+//! Key events to commands, per mode.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+use super::app::Mode;
+
+/// What a key asks for. Which commands a key can produce depends on the mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    // Normal mode (some also in Approval mode).
+    /// Send the input (Enter).
+    Submit,
+    /// Shift+Enter, Alt+Enter, Ctrl+J.
+    Newline,
+    Insert(char),
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Home,
+    /// End of the input line, or back to following the transcript when it is
+    /// scrolled up.
+    End,
+    /// Ctrl+Left.
+    WordLeft,
+    /// Ctrl+Right.
+    WordRight,
+    /// History or the line above.
+    Up,
+    /// History or the line below.
+    Down,
+    /// Interrupt the running turn, or clear the input when idle.
+    Escape,
+    /// Interrupt the running turn, or quit when pressed twice within 2 s.
+    CtrlC,
+    /// Quit when the input is empty.
+    CtrlD,
+    /// Ctrl+N.
+    NewSession,
+    /// Ctrl+S.
+    OpenSwitcher,
+    /// Ctrl+W: close the active session after a y/n confirmation.
+    CloseSession,
+    PageUp,
+    PageDown,
+    /// Ctrl+End: jump to the bottom and follow.
+    Bottom,
+    /// F1.
+    Help,
+    // Switcher.
+    /// Up or k.
+    SelectPrev,
+    /// Down or j.
+    SelectNext,
+    /// Enter.
+    SwitchTo,
+    /// n.
+    SwitcherNew,
+    /// x.
+    SwitcherClose,
+    /// Esc.
+    Back,
+    // Approval.
+    /// y (never Enter).
+    Approve,
+    /// n or Esc.
+    Deny,
+    /// v: show or hide the full input.
+    ToggleInput,
+    // Help and Screensaver.
+    /// Any key: leave the overlay.
+    Dismiss,
+}
+
+/// The help overlay, one section per mode: (title, rows of (keys, what they
+/// do)). The view renders every section from here.
+pub const HELP: &[(&str, &[(&str, &str)])] = &[
+    ("Normal", NORMAL_HELP),
+    ("Session switcher", SWITCHER_HELP),
+    ("Approval", APPROVAL_HELP),
+];
+
+/// The keys of the session switcher (Ctrl+S).
+const SWITCHER_HELP: &[(&str, &str)] = &[
+    ("Up, Down, k, j", "move the selection"),
+    ("Enter", "switch to the selected session"),
+    ("n", "new session in this directory"),
+    ("x", "close the selected session"),
+    ("Esc", "back"),
+];
+
+/// The keys of the approval bar.
+const APPROVAL_HELP: &[(&str, &str)] = &[
+    ("y", "allow (not Enter; after 1 s without typing)"),
+    ("n, Esc", "deny"),
+    ("v", "show or hide the full input"),
+    ("Ctrl+S", "switch session"),
+    ("PageUp, PageDown", "scroll the transcript"),
+];
+
+/// The keys of Normal mode.
+const NORMAL_HELP: &[(&str, &str)] = &[
+    ("Enter", "send (starts a session if there is none)"),
+    ("Shift+Enter, Alt+Enter, Ctrl+J", "new line"),
+    (
+        "Esc",
+        "interrupt the running turn; if idle, clear the input",
+    ),
+    ("Ctrl+C", "interrupt; when idle, press twice to quit"),
+    ("Ctrl+D", "quit when the input is empty"),
+    ("Ctrl+N", "new session in this directory"),
+    ("Ctrl+S", "switch session"),
+    ("Ctrl+W", "close this session (asks y/n)"),
+    ("PageUp, PageDown, mouse wheel", "scroll the transcript"),
+    ("End, Ctrl+End", "back to the bottom"),
+    ("Up, Down", "input history"),
+    ("Ctrl+Left, Ctrl+Right", "move by word"),
+    ("F1", "this help"),
+];
+
+/// Maps a key event in `mode` to a command. Only presses and repeats count:
+/// on Windows crossterm also reports releases, which map to nothing.
+pub fn map(key: &KeyEvent, mode: &Mode) -> Option<Command> {
+    if key.kind == KeyEventKind::Release {
+        return None;
+    }
+    match mode {
+        Mode::Normal => normal(key),
+        Mode::Switcher { .. } => switcher(key),
+        Mode::Approval { .. } => approval(key),
+        Mode::Help | Mode::Screensaver => Some(Command::Dismiss),
+    }
+}
+
+fn is_ctrl(key: &KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
+fn is_ctrl_c(key: &KeyEvent) -> bool {
+    key.code == KeyCode::Char('c') && is_ctrl(key)
+}
+
+/// A character typed without Ctrl or Alt; Ctrl+Alt together is AltGr on
+/// Windows and types a character too.
+pub(super) fn typed_char(key: &KeyEvent) -> Option<char> {
+    let KeyCode::Char(c) = key.code else {
+        return None;
+    };
+    let ctrl = is_ctrl(key);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    (ctrl == alt).then_some(c)
+}
+
+fn normal(key: &KeyEvent) -> Option<Command> {
+    use Command::*;
+    let ctrl = is_ctrl(key);
+    let newline_mods = KeyModifiers::SHIFT | KeyModifiers::ALT;
+    Some(match key.code {
+        KeyCode::Enter if key.modifiers.intersects(newline_mods) => Newline,
+        KeyCode::Enter => Submit,
+        KeyCode::Char(_) if typed_char(key).is_some() => Insert(typed_char(key)?),
+        KeyCode::Char(c) if ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
+            match c.to_ascii_lowercase() {
+                'j' => Newline,
+                'c' => CtrlC,
+                'd' => CtrlD,
+                'n' => NewSession,
+                's' => OpenSwitcher,
+                'w' => CloseSession,
+                _ => return None,
+            }
+        }
+        KeyCode::Backspace => Backspace,
+        KeyCode::Delete => Delete,
+        KeyCode::Left if ctrl => WordLeft,
+        KeyCode::Right if ctrl => WordRight,
+        KeyCode::Left => Left,
+        KeyCode::Right => Right,
+        KeyCode::Home => Home,
+        KeyCode::End if ctrl => Bottom,
+        KeyCode::End => End,
+        KeyCode::Up => Up,
+        KeyCode::Down => Down,
+        KeyCode::Esc => Escape,
+        KeyCode::PageUp => PageUp,
+        KeyCode::PageDown => PageDown,
+        KeyCode::F(1) => Help,
+        _ => return None,
+    })
+}
+
+fn switcher(key: &KeyEvent) -> Option<Command> {
+    use Command::*;
+    if is_ctrl_c(key) {
+        return Some(CtrlC);
+    }
+    Some(match (key.code, typed_char(key)) {
+        (KeyCode::Up, _) | (_, Some('k')) => SelectPrev,
+        (KeyCode::Down, _) | (_, Some('j')) => SelectNext,
+        (KeyCode::Enter, _) => SwitchTo,
+        (_, Some('n')) => SwitcherNew,
+        (_, Some('x')) => SwitcherClose,
+        (KeyCode::Esc, _) => Back,
+        _ => return None,
+    })
+}
+
+/// Approval mode. Only `y` allows: Enter, with any modifier, never answers,
+/// so a message being typed when the bar appears cannot allow a tool call.
+/// Other typing goes on into the input.
+fn approval(key: &KeyEvent) -> Option<Command> {
+    use Command::*;
+    if is_ctrl_c(key) {
+        return Some(CtrlC);
+    }
+    if key.code == KeyCode::Char('s') && is_ctrl(key) {
+        return Some(OpenSwitcher);
+    }
+    if key.code == KeyCode::Char('j') && is_ctrl(key) && !key.modifiers.contains(KeyModifiers::ALT)
+    {
+        return Some(Newline);
+    }
+    let newline_mods = KeyModifiers::SHIFT | KeyModifiers::ALT;
+    Some(match (key.code, typed_char(key)) {
+        (KeyCode::Enter, _) if key.modifiers.intersects(newline_mods) => Newline,
+        (KeyCode::Enter, _) => return None,
+        (_, Some('y' | 'Y')) => Approve,
+        (KeyCode::Esc, _) | (_, Some('n' | 'N')) => Deny,
+        (_, Some('v' | 'V')) => ToggleInput,
+        (_, Some(c)) => Insert(c),
+        (KeyCode::Backspace, _) => Backspace,
+        (KeyCode::PageUp, _) => PageUp,
+        (KeyCode::PageDown, _) => PageDown,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, modifiers)
+    }
+
+    fn plain(code: KeyCode) -> KeyEvent {
+        press(code, KeyModifiers::NONE)
+    }
+
+    fn ctrl(c: char) -> KeyEvent {
+        press(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    fn approval() -> Mode {
+        Mode::Approval {
+            approval_id: "a1".into(),
+        }
+    }
+
+    #[test]
+    fn normal_mode_keys() {
+        use Command::*;
+        let shift = KeyModifiers::SHIFT;
+        let alt = KeyModifiers::ALT;
+        let ctrl_mod = KeyModifiers::CONTROL;
+        let table = [
+            (plain(KeyCode::Enter), Some(Submit)),
+            (press(KeyCode::Enter, shift), Some(Newline)),
+            (press(KeyCode::Enter, alt), Some(Newline)),
+            (ctrl('j'), Some(Newline)),
+            (plain(KeyCode::Char('a')), Some(Insert('a'))),
+            (press(KeyCode::Char('A'), shift), Some(Insert('A'))),
+            // AltGr arrives as Ctrl+Alt on Windows.
+            (press(KeyCode::Char('@'), ctrl_mod | alt), Some(Insert('@'))),
+            (press(KeyCode::Char('x'), alt), None),
+            (plain(KeyCode::Backspace), Some(Backspace)),
+            (plain(KeyCode::Delete), Some(Delete)),
+            (plain(KeyCode::Left), Some(Left)),
+            (plain(KeyCode::Right), Some(Right)),
+            (press(KeyCode::Left, ctrl_mod), Some(WordLeft)),
+            (press(KeyCode::Right, ctrl_mod), Some(WordRight)),
+            (plain(KeyCode::Home), Some(Home)),
+            (plain(KeyCode::End), Some(End)),
+            (press(KeyCode::End, ctrl_mod), Some(Bottom)),
+            (plain(KeyCode::Up), Some(Up)),
+            (plain(KeyCode::Down), Some(Down)),
+            (plain(KeyCode::Esc), Some(Escape)),
+            (ctrl('c'), Some(CtrlC)),
+            (ctrl('d'), Some(CtrlD)),
+            (ctrl('n'), Some(NewSession)),
+            (ctrl('s'), Some(OpenSwitcher)),
+            (ctrl('w'), Some(CloseSession)),
+            (ctrl('q'), None),
+            (plain(KeyCode::PageUp), Some(PageUp)),
+            (plain(KeyCode::PageDown), Some(PageDown)),
+            (plain(KeyCode::F(1)), Some(Help)),
+            (plain(KeyCode::F(2)), None),
+            (plain(KeyCode::Tab), None),
+        ];
+        for (key, expected) in table {
+            assert_eq!(map(&key, &Mode::Normal), expected, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn switcher_keys() {
+        use Command::*;
+        let mode = Mode::Switcher { selected: 0 };
+        let table = [
+            (plain(KeyCode::Up), Some(SelectPrev)),
+            (plain(KeyCode::Char('k')), Some(SelectPrev)),
+            (plain(KeyCode::Down), Some(SelectNext)),
+            (plain(KeyCode::Char('j')), Some(SelectNext)),
+            (plain(KeyCode::Enter), Some(SwitchTo)),
+            (plain(KeyCode::Char('n')), Some(SwitcherNew)),
+            (plain(KeyCode::Char('x')), Some(SwitcherClose)),
+            (plain(KeyCode::Esc), Some(Back)),
+            (ctrl('c'), Some(CtrlC)),
+            (plain(KeyCode::Char('q')), None),
+        ];
+        for (key, expected) in table {
+            assert_eq!(map(&key, &mode), expected, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn approval_keys() {
+        use Command::*;
+        let table = [
+            (plain(KeyCode::Char('y')), Some(Approve)),
+            (
+                press(KeyCode::Char('Y'), KeyModifiers::SHIFT),
+                Some(Approve),
+            ),
+            // Enter never allows, whatever the modifiers.
+            (plain(KeyCode::Enter), None),
+            (press(KeyCode::Enter, KeyModifiers::CONTROL), None),
+            (press(KeyCode::Enter, KeyModifiers::SHIFT), Some(Newline)),
+            (press(KeyCode::Enter, KeyModifiers::ALT), Some(Newline)),
+            (ctrl('j'), Some(Newline)),
+            (plain(KeyCode::Char('n')), Some(Deny)),
+            (plain(KeyCode::Esc), Some(Deny)),
+            (plain(KeyCode::Char('v')), Some(ToggleInput)),
+            (plain(KeyCode::PageUp), Some(PageUp)),
+            (plain(KeyCode::PageDown), Some(PageDown)),
+            (ctrl('c'), Some(CtrlC)),
+            (ctrl('s'), Some(OpenSwitcher)),
+            (plain(KeyCode::Char('a')), Some(Insert('a'))),
+            (plain(KeyCode::Backspace), Some(Backspace)),
+            (ctrl('q'), None),
+        ];
+        for (key, expected) in table {
+            assert_eq!(map(&key, &approval()), expected, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn any_key_dismisses_help_and_the_screensaver() {
+        for mode in [Mode::Help, Mode::Screensaver] {
+            for key in [plain(KeyCode::Esc), plain(KeyCode::Char('z')), ctrl('c')] {
+                assert_eq!(map(&key, &mode), Some(Command::Dismiss), "{mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_presses_and_repeats_count() {
+        let modes = [
+            Mode::Normal,
+            Mode::Switcher { selected: 0 },
+            approval(),
+            Mode::Help,
+            Mode::Screensaver,
+        ];
+        for mode in &modes {
+            let mut key = plain(KeyCode::Esc);
+            key.kind = KeyEventKind::Release;
+            assert_eq!(map(&key, mode), None, "{mode:?}");
+            key.kind = KeyEventKind::Repeat;
+            assert!(map(&key, mode).is_some(), "{mode:?}");
+            key.kind = KeyEventKind::Press;
+            assert!(map(&key, mode).is_some(), "{mode:?}");
+        }
+    }
+
+    /// The (keys, description) rows of the help section titled `title`.
+    fn section(title: &str) -> Vec<&'static str> {
+        HELP.iter()
+            .find(|(t, _)| *t == title)
+            .map(|(_, rows)| rows.iter().map(|(keys, _)| *keys).collect())
+            .unwrap_or_default()
+    }
+
+    fn assert_lists(title: &str, expected: &[&str]) {
+        let keys = section(title);
+        assert!(!keys.is_empty(), "no {title} section");
+        for expected in expected {
+            assert!(
+                keys.iter().any(|k| k.contains(expected)),
+                "{expected} missing from {title}"
+            );
+        }
+    }
+
+    #[test]
+    fn help_lists_every_normal_mode_key() {
+        assert_lists(
+            "Normal",
+            &[
+                "Enter",
+                "Shift+Enter",
+                "Esc",
+                "Ctrl+C",
+                "Ctrl+D",
+                "Ctrl+N",
+                "Ctrl+S",
+                "Ctrl+W",
+                "PageUp",
+                "mouse wheel",
+                "Up",
+                "F1",
+            ],
+        );
+    }
+
+    #[test]
+    fn help_lists_the_switcher_and_approval_keys_in_their_own_sections() {
+        assert_eq!(
+            HELP.iter().map(|(title, _)| *title).collect::<Vec<_>>(),
+            ["Normal", "Session switcher", "Approval"]
+        );
+        assert_lists(
+            "Session switcher",
+            &["Up", "j", "k", "Enter", "n", "x", "Esc"],
+        );
+        assert_lists("Approval", &["y", "n", "Esc", "v"]);
+        for (title, rows) in HELP {
+            for (keys, what) in *rows {
+                assert!(!keys.is_empty() && !what.is_empty(), "{title}");
+            }
+        }
+    }
+}

@@ -1,36 +1,87 @@
 //! Sessions: one backend instance each, with a sequence-numbered event log that
 //! is kept in memory, appended to `<sessions_dir>/<id>.jsonl` and broadcast live.
 //!
+//! # Turns
+//!
+//! Each session numbers the messages it is sent (turns, from 1) and keeps a
+//! FIFO queue of them. `send` assigns the turn and queues the message; if no
+//! turn is in flight the message is dispatched at once. Dispatching passes
+//! `UserMessage { text, turn }` through the bus, records what comes out and
+//! sends the backend the text of the recorded `UserMessage`; if the
+//! interceptors dropped it, the turn is completed in error instead and the next
+//! queued message is dispatched. The turn in flight ends at the backend's next
+//! `TurnCompleted`, which is stamped with the turn before it enters the bus
+//! (one arriving with nothing in flight keeps `turn: None`); the turn ends even
+//! if an interceptor drops that event. The session is `Running` while a turn is
+//! in flight or queued, `Idle` otherwise. When it exits, every outstanding turn
+//! is completed in error, in turn order, before `SessionExited` is recorded.
+//!
+//! Only one dispatch runs at a time: taking the head of the queue sets the
+//! current turn under the lock, and a dispatch only starts while there is none.
+//! The current turn counts as in flight from then on, but only a turn the
+//! backend has been handed takes the backend's `TurnCompleted`. A dispatch
+//! always runs in a task of its own, so dropping a `send` future cannot leave
+//! a turn current that nothing will ever finish.
+//!
+//! # Approvals
+//!
+//! Approval events pass through the bus like any other. What is pending is
+//! what was recorded: a recorded `ApprovalRequested` adds its id to the
+//! session's pending set, a recorded `ApprovalResolved` removes it, and a
+//! resolution of an id that is not pending (one a backend resolves after a
+//! client already did, say) is not recorded at all, so each request is
+//! resolved at most once in the log. `approve` reserves a slot in the command
+//! channel first, then, under the lock, checks that the approval is pending,
+//! records `ApprovalResolved` and sends `BackendCommand::Approval` on the
+//! slot: the check-and-remove is atomic, so the first answer wins and later
+//! ones get `ApprovalNotPending`. A backend's own `ApprovalResolved` clears
+//! the entry too, with nothing sent back.
+//!
+//! Pending approvals are cancelled (recorded as `ApprovalResolved { approved:
+//! false }`, oldest first, bypassing the bus, with nothing sent to the
+//! backend) in two cases. An accepted `interrupt`: the cancellations are
+//! recorded in the same critical section that hands the backend the
+//! interrupt, so they precede the backend's reply. An exit: on every exit
+//! path the order is `ApprovalResolved`s, then the outstanding turns'
+//! `TurnCompleted`s, then `SessionExited` (after a failure, the
+//! `BackendError` comes first). An answer still waiting for a channel slot
+//! when the session exits loses to the exit's cancellation.
+//!
 //! # Locking
 //!
 //! Each session has one `std::sync::Mutex<Log>`. It guards the session state,
-//! the in-memory event log (and with it the next sequence number), the
-//! broadcast sender for live updates and the queue feeding the disk writer.
-//! Recording an event is done entirely under it, with no `.await`: assign the
-//! next seq, queue the line for disk, broadcast, push to the log. A state change
-//! is broadcast under it the same way. `subscribe` takes the same lock to copy
-//! the replay and create its broadcast receiver. So every event was either
-//! recorded before the subscriber took the lock (it is in the replay, and the
-//! receiver, created afterwards, never gets it) or after (it is not in the
-//! replay, and the receiver, which already existed, gets it): a subscriber can
-//! neither miss nor double-receive an event.
+//! the turn queue, the in-memory event log (and with it the next sequence
+//! number), the broadcast sender for live updates and the queue feeding the
+//! disk writer. Recording an event is done entirely under it, with no `.await`:
+//! assign the next seq, queue the line for disk, broadcast, push to the log. A
+//! state change is broadcast under it the same way. `subscribe` takes the same
+//! lock to copy the replay and create its broadcast receiver. So every event
+//! was either recorded before the subscriber took the lock (it is in the
+//! replay, and the receiver, created afterwards, never gets it) or after (it is
+//! not in the replay, and the receiver, which already existed, gets it): a
+//! subscriber can neither miss nor double-receive an event.
 //!
 //! The lock is never held across an `.await`: the parts that await (waiting for
 //! channel capacity, waiting for exit) run outside the guard's scope, and
 //! interceptors run before it is taken. `send` fails at once on an exited
-//! session (whose full channel might never free a slot), otherwise reserves a
-//! slot in the backend's command channel, then, under the lock, checks for `Exited`,
-//! records the `UserMessage`, sets `Running` and sends on the reserved slot
-//! (which is synchronous). So the backend receives messages in log order, and a
-//! message is never logged for a session that had already exited. The session
-//! list has its own mutex; it is released before any session lock is taken, so
-//! the two never nest. Choosing an id checks for an existing log file under the
-//! list mutex (one `stat` per candidate).
+//! session. A dispatch reserves a slot in the backend's command channel (giving
+//! up if the session exits meanwhile), then, under the lock, checks that its
+//! turn is still current, records the `UserMessage` and sends on the reserved
+//! slot (which is synchronous). So the backend receives messages in log order,
+//! and a message is never logged for a session that had already exited. The
+//! session list has its own mutex; it is released before any session lock is
+//! taken, so the two never nest. Choosing an id checks for an existing log file
+//! under the list mutex (one `stat` per candidate).
 //!
-//! A panic while ingesting an event (in an interceptor, say) is caught: the
-//! session records `BackendError` and `SessionExited`, bypassing the bus, and
-//! becomes `Exited`. A panic while the lock is held poisons it; the lock is
-//! always taken with `PoisonError::into_inner`, so it stays usable.
+//! A panic while ingesting an event or dispatching a message (in an
+//! interceptor, say) is caught: the session records `BackendError`, completes
+//! its outstanding turns and records `SessionExited`, bypassing the bus, and
+//! becomes `Exited`. A dispatch task that fails in any other way ends the
+//! session the same way. Once `Exited`, the session records nothing more (the
+//! backend's own `SessionExited` after a panic included) and the pump stops,
+//! so the log holds exactly one `SessionExited`, last, and matches the file. A
+//! panic while the lock is held poisons it; the lock is always taken with
+//! `PoisonError::into_inner`, so it stays usable.
 //!
 //! Live updates go through a bounded broadcast channel ([`LIVE_CAPACITY`]) so a
 //! slow subscriber never blocks the session. A receiver that falls further
@@ -38,12 +89,22 @@
 //! subscribing again with `from_seq` set to the last seq it delivered, since the
 //! log still holds everything.
 //!
+//! # Exited sessions
+//!
+//! At most [`MAX_EXITED`] exited sessions stay in memory. A watcher task per
+//! session notes its exit in the session list (as does `close`); once more
+//! than that many have exited, the one that exited first is forgotten. Its
+//! log stays on disk, but it is no longer listed and asking for it gives
+//! `NotFound`. A session that has not exited is never forgotten. `close_all`
+//! marks the list closing: from then on `create` is refused.
+//!
 //! Disk writes happen in a per-session writer task fed through an unbounded
 //! queue filled under the lock, so the file is in seq order but no file I/O
 //! runs under the lock. A failed write is logged with `tracing::warn!` and the
 //! session carries on; the in-memory log stays complete. When the session exits
 //! the queue closes; the writer drains it and finishes, and `close` waits for it.
 
+use std::collections::VecDeque;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -52,12 +113,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use h7_protocol::event::{AgentEvent, SessionState};
-use h7_protocol::methods::{SessionCreateParams, SessionInfo};
+use h7_protocol::methods::{SessionCreateParams, SessionCreateResult, SessionInfo};
 use h7_protocol::paths;
 use serde::Serialize;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, mpsc, watch};
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 use tracing::instrument::WithSubscriber;
 
 use crate::backend::{BackendCommand, BackendHandle, BackendRegistry, SessionConfig};
@@ -65,8 +126,15 @@ use crate::bus::EventBus;
 
 /// Live updates a subscriber may fall behind by before it starts losing them.
 pub const LIVE_CAPACITY: usize = 1024;
+/// How many exited sessions stay in memory (and listed); older ones are
+/// forgotten, oldest exit first. Their logs stay on disk.
+const MAX_EXITED: usize = 20;
 /// How long `close` waits for the backend to exit and the log to be written.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The result of a turn whose message an interceptor dropped.
+const DROPPED: &str = "message was dropped before reaching the backend";
+/// The result of a turn that was outstanding when the session exited.
+const EXITED: &str = "session exited";
 
 #[derive(Debug, Clone)]
 pub enum SessionUpdate {
@@ -94,30 +162,103 @@ pub enum SessionError {
     Backend(String),
     #[error("session {0} has exited")]
     Exited(String),
+    #[error("the server is shutting down")]
+    ShuttingDown,
+    #[error("approval {0} is not pending: it is unknown or was already answered")]
+    ApprovalNotPending(String),
+}
+
+/// What the session list mutex guards.
+#[derive(Default)]
+struct Registry {
+    /// Oldest first. Sessions stay listed after they exit, until evicted.
+    all: Vec<Arc<Session>>,
+    /// The ids of the exited sessions in `all`, in the order they exited.
+    exited: VecDeque<String>,
+    /// Set by `close_all`; no session is added from then on.
+    closing: bool,
+}
+
+impl Registry {
+    /// Notes that session `id` has exited, then forgets the oldest exited
+    /// sessions beyond `max_exited`. Only sessions noted here are forgotten,
+    /// and only exited ones are noted, so a live session is never evicted.
+    /// Noting a session twice, or one already forgotten, does nothing.
+    fn note_exit(&mut self, id: &str, max_exited: usize) {
+        if !self.all.iter().any(|s| s.id == id) || self.exited.iter().any(|e| e == id) {
+            return;
+        }
+        self.exited.push_back(id.to_string());
+        while self.exited.len() > max_exited {
+            let Some(oldest) = self.exited.pop_front() else {
+                break;
+            };
+            self.all.retain(|s| s.id != oldest);
+            tracing::debug!(session_id = %oldest, "exited session evicted from memory");
+        }
+    }
+}
+
+fn lock_registry(registry: &Mutex<Registry>) -> MutexGuard<'_, Registry> {
+    registry.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub struct SessionManager {
     registry: BackendRegistry,
     bus: Arc<EventBus>,
-    /// Oldest first. Sessions stay listed after they exit.
-    sessions: Mutex<Vec<Arc<Session>>>,
+    /// Shared (weakly) with each session's exit watcher.
+    sessions: Arc<Mutex<Registry>>,
+    /// How many exited sessions stay in memory.
+    max_exited: usize,
 }
 
 impl SessionManager {
     pub fn new(registry: BackendRegistry, bus: EventBus) -> Self {
+        Self::with_max_exited(registry, bus, MAX_EXITED)
+    }
+
+    /// [`Self::new`], keeping at most `max_exited` exited sessions in memory.
+    pub(crate) fn with_max_exited(
+        registry: BackendRegistry,
+        bus: EventBus,
+        max_exited: usize,
+    ) -> Self {
         Self {
             registry,
             bus: Arc::new(bus),
-            sessions: Mutex::new(Vec::new()),
+            sessions: Arc::new(Mutex::new(Registry::default())),
+            max_exited,
         }
     }
 
-    fn sessions(&self) -> MutexGuard<'_, Vec<Arc<Session>>> {
-        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    fn sessions(&self) -> MutexGuard<'_, Registry> {
+        lock_registry(&self.sessions)
+    }
+
+    /// Notes the session's exit as soon as it happens, so that exited
+    /// sessions are evicted promptly, oldest exit first.
+    fn watch_exit(&self, session: &Session) {
+        let mut state = session.state.clone();
+        let registry = Arc::downgrade(&self.sessions);
+        let id = session.id.clone();
+        let max_exited = self.max_exited;
+        tokio::spawn(
+            async move {
+                // Fails only if the session was dropped, which it is not
+                // before it has exited and been evicted. (The value's read
+                // guard is dropped at the end of this statement.)
+                let exited = state.wait_for(|s| *s == SessionState::Exited).await.is_ok();
+                if exited && let Some(registry) = registry.upgrade() {
+                    lock_registry(&registry).note_exit(&id, max_exited);
+                }
+            }
+            .with_current_subscriber(),
+        );
     }
 
     fn get(&self, id: &str) -> Result<Arc<Session>, SessionError> {
         self.sessions()
+            .all
             .iter()
             .find(|s| s.id == id)
             .cloned()
@@ -125,8 +266,16 @@ impl SessionManager {
     }
 
     /// Starts a backend session and, if `params.prompt` is set, sends it as the
-    /// first message. Returns the new session's id.
-    pub async fn create(&self, params: SessionCreateParams) -> Result<String, SessionError> {
+    /// first message. Returns the new session's id and the prompt's turn.
+    /// Fails with [`SessionError::ShuttingDown`] once `close_all` has begun,
+    /// even if the backend was already starting: it is then shut down again.
+    pub async fn create(
+        &self,
+        params: SessionCreateParams,
+    ) -> Result<SessionCreateResult, SessionError> {
+        if self.sessions().closing {
+            return Err(SessionError::ShuttingDown);
+        }
         let backend = self
             .registry
             .get(&params.backend)
@@ -146,7 +295,14 @@ impl SessionManager {
         let dir = paths::sessions_dir();
         let session = {
             let mut sessions = self.sessions();
-            let id = unique_id(&sessions, &dir, random_id);
+            // Checked again under the lock `close_all` sets it under, so a
+            // session either is refused or is among those it closes.
+            if sessions.closing {
+                drop(sessions);
+                abandon(commands, events);
+                return Err(SessionError::ShuttingDown);
+            }
+            let id = unique_id(&sessions.all, &dir, random_id);
             let session = Arc::new(Session::start(
                 id,
                 params.backend,
@@ -154,13 +310,18 @@ impl SessionManager {
                 commands,
                 self.bus.clone(),
             ));
-            sessions.push(session.clone());
+            sessions.all.push(session.clone());
             session
         };
+        self.watch_exit(&session);
         tracing::info!(session_id = %session.id, backend = %session.backend, "session created");
 
-        // Record what the backend emitted while starting before anything else,
-        // so its `SessionStarted` precedes the prompt in the log.
+        // Record what the backend has emitted so far before the prompt. Best
+        // effort: `spawn` returns before the backend has said anything, so
+        // its `SessionStarted` can come later, through the pump, and
+        // may follow the prompt in the log. Waiting for it here is not safe:
+        // nothing guarantees that a backend emits it before it has read its
+        // first message.
         let mut healthy = true;
         while healthy && let Ok(event) = events.try_recv() {
             healthy = session.ingest_guarded(event);
@@ -170,19 +331,26 @@ impl SessionManager {
         }
 
         // The session is registered, so the caller gets its id whatever
-        // happens next; a failure shows up in the session's events.
-        if let Some(prompt) = params.prompt
-            && let Err(error) = session.send(prompt).await
-        {
-            tracing::warn!(session_id = %session.id, %error, "cannot deliver the prompt");
-            session.record_error(format!("cannot deliver the prompt: {error}"));
+        // happens next; a failure to deliver shows up in the session's events.
+        let mut turn = None;
+        if let Some(prompt) = params.prompt {
+            match session.send(prompt).await {
+                Ok(t) => turn = Some(t),
+                Err(error) => {
+                    tracing::warn!(session_id = %session.id, %error, "cannot deliver the prompt");
+                }
+            }
         }
-        Ok(session.id.clone())
+        Ok(SessionCreateResult {
+            session_id: session.id.clone(),
+            turn,
+        })
     }
 
-    /// Every session, oldest first.
+    /// Every session still in memory (see "Exited sessions" in the module
+    /// docs), oldest first.
     pub fn list(&self) -> Vec<SessionInfo> {
-        let sessions = self.sessions().clone();
+        let sessions = self.sessions().all.clone();
         sessions.iter().map(|s| s.info()).collect()
     }
 
@@ -191,23 +359,55 @@ impl SessionManager {
         Ok(self.get(id)?.subscribe(from_seq))
     }
 
-    pub async fn send(&self, id: &str, text: String) -> Result<(), SessionError> {
+    /// Queues `text` as the session's next turn and returns the turn's id. The
+    /// message is dispatched before this returns if no turn is in flight;
+    /// otherwise it waits for the turns ahead of it.
+    pub async fn send(&self, id: &str, text: String) -> Result<u64, SessionError> {
         self.get(id)?.send(text).await
     }
 
+    /// Interrupts the turn in flight; queued messages stay queued.
+    ///
+    /// Known window: an interrupt that arrives while a turn is current but its
+    /// message has not yet been handed to the backend (the dispatch is still
+    /// in the bus or waiting for channel capacity) reaches a backend that has
+    /// nothing to interrupt, so it has no effect and the turn then runs.
+    ///
+    /// Once the interrupt is accepted, every pending approval is cancelled
+    /// (see "Approvals" in the module docs).
     pub async fn interrupt(&self, id: &str) -> Result<(), SessionError> {
-        self.get(id)?.command(BackendCommand::Interrupt).await
+        self.get(id)?.interrupt().await
+    }
+
+    /// Answers pending approval `approval_id`: the first answer wins, later
+    /// ones (and answers to unknown ids) fail with
+    /// [`SessionError::ApprovalNotPending`]. See "Approvals" in the module docs.
+    pub async fn approve(
+        &self,
+        id: &str,
+        approval_id: String,
+        approved: bool,
+    ) -> Result<(), SessionError> {
+        self.get(id)?.approve(approval_id, approved).await
     }
 
     /// Asks the backend to shut down and waits for it to exit. Closing an
-    /// exited session succeeds at once.
+    /// exited session succeeds at once. The exit is noted at once too (rather
+    /// than when the exit watcher gets to it), so closes evict in their order.
     pub async fn close(&self, id: &str) -> Result<(), SessionError> {
-        self.get(id)?.close().await
+        self.get(id)?.close().await?;
+        self.sessions().note_exit(id, self.max_exited);
+        Ok(())
     }
 
-    /// Closes every session concurrently. Failures are logged.
+    /// Closes every session concurrently, and refuses new ones from now on.
+    /// Failures are logged.
     pub async fn close_all(&self) {
-        let sessions = self.sessions().clone();
+        let sessions = {
+            let mut sessions = self.sessions();
+            sessions.closing = true;
+            sessions.all.clone()
+        };
         let mut closing = JoinSet::new();
         for session in sessions {
             closing.spawn(
@@ -237,6 +437,26 @@ struct Session {
     disk_done: watch::Receiver<()>,
 }
 
+/// The turn being dispatched or worked on by the backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Current {
+    turn: u64,
+    /// The backend has been sent the message, so its next `TurnCompleted`
+    /// ends this turn.
+    delivered: bool,
+}
+
+/// What [`Session::ingest`] did with an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ingested {
+    /// Recorded (or dropped by the bus); nothing more to do.
+    Recorded,
+    /// Recorded, and a queued message is now ready to dispatch.
+    Dispatch,
+    /// The session has exited: nothing more is recorded and the pump stops.
+    Exited,
+}
+
 /// Everything the session lock guards. See the module docs.
 struct Log {
     state: SessionState,
@@ -245,6 +465,15 @@ struct Log {
     state_watch: watch::Sender<SessionState>,
     /// Queue to the disk writer; dropped when the session exits.
     disk: Option<mpsc::UnboundedSender<(u64, AgentEvent)>>,
+    /// The id the next `send` gets.
+    next_turn: u64,
+    current: Option<Current>,
+    /// Messages waiting for `current` to end, oldest first.
+    queue: VecDeque<(u64, String)>,
+    /// From the last recorded `SessionStarted`.
+    model: Option<String>,
+    /// Ids of the recorded `ApprovalRequested`s not yet resolved, oldest first.
+    pending: Vec<String>,
 }
 
 impl Log {
@@ -252,7 +481,27 @@ impl Log {
         self.events.last().map_or(0, |(seq, _)| *seq)
     }
 
-    fn append(&mut self, event: AgentEvent) {
+    /// Records `event`, keeping the pending approvals in step with the log:
+    /// a recorded `ApprovalRequested` becomes pending, a recorded
+    /// `ApprovalResolved` resolves it. A resolution of an approval that is not
+    /// pending is not recorded, so each request is resolved at most once.
+    /// Returns whether `event` was recorded.
+    fn append(&mut self, event: AgentEvent) -> bool {
+        match &event {
+            AgentEvent::SessionStarted { model, .. } => self.model.clone_from(model),
+            // A repeated request for an id already pending stays one entry.
+            AgentEvent::ApprovalRequested { id, .. } if !self.pending.contains(id) => {
+                self.pending.push(id.clone());
+            }
+            AgentEvent::ApprovalResolved { id, .. } => {
+                let Some(index) = self.pending.iter().position(|p| p == id) else {
+                    tracing::debug!(approval_id = %id, "resolution of an approval that is not pending; not recorded");
+                    return false;
+                };
+                self.pending.remove(index);
+            }
+            _ => {}
+        }
         let seq = self.last_seq() + 1;
         if let Some(disk) = &self.disk {
             // The writer only stops after `disk` is dropped, so this cannot fail.
@@ -264,6 +513,7 @@ impl Log {
             event: event.clone(),
         });
         self.events.push((seq, event));
+        true
     }
 
     /// `Exited` is final: later transitions are ignored.
@@ -276,7 +526,72 @@ impl Log {
         let _ = self.live.send(SessionUpdate::State(state));
         if state == SessionState::Exited {
             self.disk = None;
+            // Already cancelled on every exit path; nothing can answer them now.
+            self.pending.clear();
         }
+    }
+
+    /// True if approval `id` can still be answered.
+    fn is_pending(&self, id: &str) -> bool {
+        self.state != SessionState::Exited && self.pending.iter().any(|p| p == id)
+    }
+
+    /// Records every pending approval as denied, oldest first, bypassing the
+    /// bus. The backend is not told: the interrupt or exit that cancels them
+    /// is answer enough. On exit the backend is gone (or being shut down).
+    /// On interrupt, the Claude Code CLI (2.1.346, recorded in
+    /// `tests/fixtures/claude/approval_interrupt.jsonl`) withdraws its open
+    /// permission request itself: it emits `control_cancel_request` for it,
+    /// rejects the tool use and ends the turn, without waiting for an answer.
+    /// An answer sent after that would name a request it no longer has.
+    fn cancel_approvals(&mut self) {
+        while let Some(id) = self.pending.first().cloned() {
+            // `append` removes it from `pending`: it is pending, so it is
+            // recorded (and the loop moves on).
+            let recorded = self.append(AgentEvent::ApprovalResolved {
+                id,
+                approved: false,
+            });
+            debug_assert!(recorded, "a pending approval was not resolved");
+            if !recorded {
+                break;
+            }
+        }
+    }
+
+    /// `Running` while a turn is in flight or queued, `Idle` otherwise.
+    fn settle(&mut self) {
+        let busy = self.current.is_some() || !self.queue.is_empty();
+        self.set_state(if busy {
+            SessionState::Running
+        } else {
+            SessionState::Idle
+        });
+    }
+
+    /// Records the end of `turn` in error, bypassing the bus.
+    fn fail_turn(&mut self, turn: u64, reason: &str) {
+        self.append(AgentEvent::TurnCompleted {
+            is_error: true,
+            result: Some(reason.to_string()),
+            turn: Some(turn),
+        });
+    }
+
+    /// Ends the current turn and every queued one in error, in turn order.
+    /// Queued messages are dropped unrecorded.
+    fn fail_all_turns(&mut self, reason: &str) {
+        if let Some(current) = self.current.take() {
+            self.fail_turn(current.turn, reason);
+        }
+        while let Some((turn, _)) = self.queue.pop_front() {
+            self.fail_turn(turn, reason);
+        }
+    }
+
+    /// True if no dispatch is running and a message is waiting.
+    fn ready_to_dispatch(&self) -> bool {
+        self.state != SessionState::Exited && self.current.is_none() && !self.queue.is_empty()
     }
 }
 
@@ -307,6 +622,11 @@ impl Session {
                 live,
                 state_watch,
                 disk: Some(disk),
+                next_turn: 1,
+                current: None,
+                queue: VecDeque::new(),
+                model: None,
+                pending: Vec::new(),
             }),
             state,
             disk_done,
@@ -330,6 +650,9 @@ impl Session {
             state: log.state,
             created_at_ms: self.created_at_ms,
             last_seq: log.last_seq(),
+            queued: u32::try_from(log.queue.len()).unwrap_or(u32::MAX),
+            pending_approvals: u32::try_from(log.pending.len()).unwrap_or(u32::MAX),
+            model: log.model.clone(),
         }
     }
 
@@ -345,54 +668,117 @@ impl Session {
     }
 
     /// Passes a backend event through the bus, records the result and applies
-    /// the state change the original event implies (even if the bus dropped it).
-    fn ingest(&self, event: AgentEvent) {
-        let transition = match &event {
-            AgentEvent::TurnCompleted { .. } => Some(SessionState::Idle),
-            AgentEvent::SessionExited { .. } => Some(SessionState::Exited),
-            _ => None,
+    /// what the original event implies for turns and state, even if the bus
+    /// dropped it. An exited session records nothing more: its log ends at
+    /// its one `SessionExited` (the backend's may follow one recorded after a
+    /// panic).
+    fn ingest(&self, event: AgentEvent) -> Ingested {
+        // Stamp a turn end with the turn the backend was working on.
+        let (event, ends_turn) = match event {
+            AgentEvent::TurnCompleted {
+                is_error, result, ..
+            } => {
+                let turn = {
+                    let log = self.lock();
+                    if log.state == SessionState::Exited {
+                        return Ingested::Exited;
+                    }
+                    log.current.filter(|c| c.delivered).map(|c| c.turn)
+                };
+                let event = AgentEvent::TurnCompleted {
+                    is_error,
+                    result,
+                    turn,
+                };
+                (event, Some(turn))
+            }
+            other => {
+                if self.is_exited() {
+                    return Ingested::Exited;
+                }
+                (other, None)
+            }
         };
+        let exits = matches!(event, AgentEvent::SessionExited { .. });
         let events = self.bus.process(&self.id, event);
         let mut log = self.lock();
+        // It may have exited while the bus ran (a panic in a dispatch, say).
+        if log.state == SessionState::Exited {
+            return Ingested::Exited;
+        }
+        if exits {
+            log.cancel_approvals();
+            log.fail_all_turns(EXITED);
+        }
         for event in events {
             log.append(event);
         }
-        if let Some(state) = transition {
-            log.set_state(state);
+        if exits {
+            log.set_state(SessionState::Exited);
+            return Ingested::Exited;
+        }
+        let Some(turn) = ends_turn else {
+            return Ingested::Recorded;
+        };
+        // Only if it is still current: an exit may have ended it meanwhile.
+        if let Some(turn) = turn
+            && log.current
+                == Some(Current {
+                    turn,
+                    delivered: true,
+                })
+        {
+            log.current = None;
+        }
+        log.settle();
+        if log.ready_to_dispatch() {
+            Ingested::Dispatch
+        } else {
+            Ingested::Recorded
         }
     }
 
     /// [`Self::ingest`], but a panic (in an interceptor, say) exits the session
-    /// instead of unwinding. Returns false if it panicked.
-    fn ingest_guarded(&self, event: AgentEvent) -> bool {
-        let Err(panic) = catch_unwind(AssertUnwindSafe(|| self.ingest(event))) else {
-            return true;
-        };
-        let reason = panic
-            .downcast_ref::<&str>()
-            .map(|s| (*s).to_string())
-            .or_else(|| panic.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "unknown cause".into());
-        tracing::error!(session_id = %self.id, %reason, "session pump panicked");
-        // Bypasses the bus, which may be what panicked.
+    /// instead of unwinding, and a queued message that is now due is
+    /// dispatched in a task of its own. Returns false once the session has
+    /// exited (or the call panicked): there is nothing more to read.
+    fn ingest_guarded(self: &Arc<Self>, event: AgentEvent) -> bool {
+        match catch_unwind(AssertUnwindSafe(|| self.ingest(event))) {
+            Ok(Ingested::Recorded) => true,
+            Ok(Ingested::Dispatch) => {
+                tokio::spawn(self.clone().dispatch_in_task().with_current_subscriber());
+                true
+            }
+            Ok(Ingested::Exited) => false,
+            Err(panic) => {
+                let reason = panic_reason(panic.as_ref());
+                self.exit_after_failure(format!("session pump panicked: {reason}"));
+                false
+            }
+        }
+    }
+
+    /// Records `message` as a `BackendError` and exits the session, bypassing
+    /// the bus (which may be what failed), then asks the backend to stop,
+    /// since nothing reads its events any more.
+    fn exit_after_failure(&self, message: String) {
+        tracing::error!(session_id = %self.id, %message, "session failed");
         let mut log = self.lock();
         if log.state != SessionState::Exited {
-            log.append(AgentEvent::BackendError {
-                message: format!("session pump panicked: {reason}"),
-            });
+            log.append(AgentEvent::BackendError { message });
+            log.cancel_approvals();
+            log.fail_all_turns(EXITED);
             log.append(AgentEvent::SessionExited { code: None });
             log.set_state(SessionState::Exited);
         }
         drop(log);
-        // Nothing reads the backend's events any more: ask it to stop.
         if let Err(error) = self.commands.try_send(BackendCommand::Shutdown) {
             tracing::warn!(
                 session_id = %self.id,
                 %error,
-                "cannot ask the backend to shut down after the pump panicked; it may keep running"
+                "cannot ask the backend to shut down after the session failed; it may keep running"
             );
         }
-        false
     }
 
     /// The error for a command channel that is closed: the session has exited,
@@ -401,60 +787,219 @@ impl Session {
         if self.is_exited() {
             SessionError::Exited(self.id.clone())
         } else {
-            SessionError::Backend(format!(
-                "the backend of session {} no longer accepts messages",
-                self.id
-            ))
+            self.deaf_error()
         }
     }
 
-    /// Records a `BackendError` (bypassing the bus) unless the session has exited.
-    fn record_error(&self, message: String) {
-        let mut log = self.lock();
-        if log.state != SessionState::Exited {
-            log.append(AgentEvent::BackendError { message });
+    fn deaf_error(&self) -> SessionError {
+        SessionError::Backend(format!(
+            "the backend of session {} no longer accepts messages",
+            self.id
+        ))
+    }
+
+    /// Queues the message as the next turn, dispatches it if nothing is in
+    /// flight, and returns its turn.
+    ///
+    /// The dispatch runs in a task of its own: if the caller's future is
+    /// dropped while the dispatch waits for channel capacity (a client that
+    /// disconnects mid-request, say), the dispatch still finishes, instead of
+    /// leaving its turn current forever and the queue stalled behind it.
+    async fn send(self: &Arc<Self>, text: String) -> Result<u64, SessionError> {
+        let turn = {
+            let mut log = self.lock();
+            if log.state == SessionState::Exited {
+                return Err(SessionError::Exited(self.id.clone()));
+            }
+            let turn = log.next_turn;
+            log.next_turn += 1;
+            log.queue.push_back((turn, text));
+            log.settle();
+            turn
+        };
+        let dispatch = tokio::spawn(self.clone().dispatch_in_task().with_current_subscriber());
+        if let Err(error) = dispatch.await {
+            // `dispatch_in_task` handles a failed dispatch itself.
+            tracing::error!(session_id = %self.id, turn, %error, "dispatch supervisor failed");
+        }
+        Ok(turn)
+    }
+
+    /// Runs [`Self::dispatch`] in a task of its own and waits for it; if that
+    /// task fails, the session ends (see [`Self::supervise_dispatch`]).
+    async fn dispatch_in_task(self: Arc<Self>) {
+        let session = self.clone();
+        let task = tokio::spawn(async move { session.dispatch().await }.with_current_subscriber());
+        self.supervise_dispatch(task).await;
+    }
+
+    /// Waits for a dispatch task. `dispatch` catches interceptor panics
+    /// itself, so a failure here is a bug; it may have left a turn current
+    /// that nothing will ever end, so the session exits as after a pump panic.
+    async fn supervise_dispatch(&self, task: JoinHandle<()>) {
+        if let Err(error) = task.await {
+            self.exit_after_failure(format!("dispatch task failed: {error}"));
         }
     }
 
-    /// Records the message as `UserMessage`, marks the session `Running` and
-    /// hands the message to the backend, all in one critical section, so the
-    /// backend receives messages in the order the log records them.
-    async fn send(&self, text: String) -> Result<(), SessionError> {
-        // Fast path: an exited backend may never free a slot in a full
-        // channel, so waiting for capacity could block for good.
+    /// Hands queued messages to the backend, one at a time, until one is
+    /// delivered (its turn is then in flight), the queue is empty, another
+    /// dispatch or turn is under way, or the session exits.
+    async fn dispatch(&self) {
+        loop {
+            let (turn, text) = {
+                let mut log = self.lock();
+                if !log.ready_to_dispatch() {
+                    return;
+                }
+                let Some((turn, text)) = log.queue.pop_front() else {
+                    return;
+                };
+                log.current = Some(Current {
+                    turn,
+                    delivered: false,
+                });
+                (turn, text)
+            };
+            let message = AgentEvent::UserMessage {
+                text,
+                turn: Some(turn),
+            };
+            let mut events =
+                match catch_unwind(AssertUnwindSafe(|| self.bus.process(&self.id, message))) {
+                    Ok(events) => events,
+                    Err(panic) => {
+                        let reason = panic_reason(panic.as_ref());
+                        self.exit_after_failure(format!("session pump panicked: {reason}"));
+                        return;
+                    }
+                };
+            // The recorded message is the turn's whatever the interceptors
+            // did to its `turn`: clients follow a turn by it.
+            let recorded = events.iter_mut().find_map(|e| match e {
+                AgentEvent::UserMessage { text, turn: t } => {
+                    *t = Some(turn);
+                    Some(text.clone())
+                }
+                _ => None,
+            });
+            let mut permit = None;
+            let mut undeliverable = None;
+            if recorded.is_some() {
+                let mut state = self.state.clone();
+                // Wait for channel capacity before taking the lock; sending on
+                // the permit is then synchronous. An exited backend may never
+                // free a slot, so stop waiting when the session exits (which
+                // also ends this turn).
+                tokio::select! {
+                    reserved = self.commands.reserve() => match reserved {
+                        Ok(reserved) => permit = Some(reserved),
+                        Err(_) => undeliverable = Some(self.deaf_error()),
+                    },
+                    _ = state.wait_for(|s| *s == SessionState::Exited) => return,
+                }
+            }
+            let mut log = self.lock();
+            if log.current
+                != Some(Current {
+                    turn,
+                    delivered: false,
+                })
+            {
+                // The session exited meanwhile and ended the turn.
+                return;
+            }
+            match (recorded, permit) {
+                (Some(text), Some(permit)) => {
+                    for event in events {
+                        log.append(event);
+                    }
+                    permit.send(BackendCommand::UserMessage(text));
+                    log.current = Some(Current {
+                        turn,
+                        delivered: true,
+                    });
+                    return;
+                }
+                (Some(_), None) => {
+                    let error = undeliverable.unwrap_or_else(|| self.deaf_error());
+                    tracing::warn!(session_id = %self.id, turn, %error, "cannot deliver a message");
+                    log.fail_turn(turn, &format!("cannot deliver the message: {error}"));
+                }
+                (None, _) => {
+                    for event in events {
+                        log.append(event);
+                    }
+                    log.fail_turn(turn, DROPPED);
+                }
+            }
+            log.current = None;
+            log.settle();
+        }
+    }
+
+    /// Waits for a slot in the backend's command channel, without the lock;
+    /// `None` if the session exits first. An exited backend may never free a
+    /// slot, so the exit ends the wait.
+    async fn reserve(&self) -> Option<Result<mpsc::Permit<'_, BackendCommand>, SessionError>> {
+        let mut state = self.state.clone();
+        tokio::select! {
+            reserved = self.commands.reserve() => Some(reserved.map_err(|_| self.closed_error())),
+            _ = state.wait_for(|s| *s == SessionState::Exited) => None,
+        }
+    }
+
+    /// Interrupts the turn in flight. Accepting the interrupt (sending it on a
+    /// reserved slot) and cancelling the pending approvals happen in one
+    /// critical section, so the backend's reply to the interrupt is recorded
+    /// after the cancellations.
+    async fn interrupt(&self) -> Result<(), SessionError> {
+        let exited = || SessionError::Exited(self.id.clone());
         if self.is_exited() {
-            return Err(SessionError::Exited(self.id.clone()));
+            return Err(exited());
         }
-        let events = self
-            .bus
-            .process(&self.id, AgentEvent::UserMessage { text: text.clone() });
-        // Wait for channel capacity before taking the lock; sending on the
-        // permit is then synchronous.
-        let permit = self
-            .commands
-            .reserve()
-            .await
-            .map_err(|_| self.closed_error())?;
+        let permit = self.reserve().await.ok_or_else(exited)??;
         let mut log = self.lock();
         if log.state == SessionState::Exited {
-            return Err(SessionError::Exited(self.id.clone()));
+            return Err(exited());
         }
-        for event in events {
-            log.append(event);
-        }
-        log.set_state(SessionState::Running);
-        permit.send(BackendCommand::UserMessage(text));
+        log.cancel_approvals();
+        permit.send(BackendCommand::Interrupt);
         Ok(())
     }
 
-    async fn command(&self, command: BackendCommand) -> Result<(), SessionError> {
-        if self.is_exited() {
-            return Err(SessionError::Exited(self.id.clone()));
+    /// Answers approval `approval_id` if it is pending. The slot for the
+    /// answer is reserved first, without the lock; then, under the lock, the
+    /// approval is checked, `ApprovalResolved` recorded (which removes it from
+    /// the pending set) and the answer sent on the slot. So exactly one answer
+    /// wins, every subscriber sees one resolution, and the backend gets the
+    /// answers in log order. An exit while waiting for the slot cancels the
+    /// approval itself, so this answer then loses.
+    async fn approve(&self, approval_id: String, approved: bool) -> Result<(), SessionError> {
+        // Fails fast on unknown or answered ids, without waiting for a slot.
+        if !self.lock().is_pending(&approval_id) {
+            return Err(SessionError::ApprovalNotPending(approval_id));
         }
-        self.commands
-            .send(command)
-            .await
-            .map_err(|_| self.closed_error())
+        let Some(permit) = self.reserve().await else {
+            return Err(SessionError::ApprovalNotPending(approval_id));
+        };
+        let permit = permit?;
+        let mut log = self.lock();
+        if !log.is_pending(&approval_id) {
+            // Another answer won, or the approval was cancelled, meanwhile.
+            return Err(SessionError::ApprovalNotPending(approval_id));
+        }
+        let recorded = log.append(AgentEvent::ApprovalResolved {
+            id: approval_id.clone(),
+            approved,
+        });
+        debug_assert!(recorded, "checked pending under this lock");
+        // Milestone 3: the answer will pass through the bus (to-backend direction) here.
+        permit.send(BackendCommand::Approval {
+            id: approval_id,
+            approved,
+        });
+        Ok(())
     }
 
     async fn close(&self) -> Result<(), SessionError> {
@@ -482,6 +1027,35 @@ impl Session {
         tracing::info!(session_id = %self.id, "session closed");
         Ok(())
     }
+}
+
+/// Shuts down a backend started for a session that was then refused. Its
+/// events are read (and dropped) until it is gone, so it never blocks on a
+/// full event channel, for at most [`CLOSE_TIMEOUT`].
+fn abandon(commands: mpsc::Sender<BackendCommand>, mut events: mpsc::Receiver<AgentEvent>) {
+    tokio::spawn(
+        async move {
+            let stop = async {
+                // A closed channel means the backend is already going away.
+                let _ = commands.send(BackendCommand::Shutdown).await;
+                drop(commands);
+                while events.recv().await.is_some() {}
+            };
+            if tokio::time::timeout(CLOSE_TIMEOUT, stop).await.is_err() {
+                tracing::warn!("a backend started during shutdown did not stop in time");
+            }
+        }
+        .with_current_subscriber(),
+    );
+}
+
+/// The message of a caught panic.
+fn panic_reason(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown cause".into())
 }
 
 /// Feeds the backend's events into the session until the backend closes the
@@ -623,6 +1197,11 @@ mod tests {
         manager_with(EventBus::new())
     }
 
+    /// Creates a session and returns its id.
+    async fn create(sessions: &SessionManager, params: SessionCreateParams) -> String {
+        sessions.create(params).await.unwrap().session_id
+    }
+
     fn params(prompt: Option<&str>) -> SessionCreateParams {
         SessionCreateParams {
             backend: "fake".into(),
@@ -681,7 +1260,10 @@ mod tests {
                 model: Some("fake-1".into()),
                 backend_session_id: None,
             },
-            AgentEvent::UserMessage { text: "hi".into() },
+            AgentEvent::UserMessage {
+                text: "hi".into(),
+                turn: Some(1),
+            },
             text("echo: ", true),
             text("hi", true),
             text("echo: hi", false),
@@ -693,6 +1275,7 @@ mod tests {
             AgentEvent::TurnCompleted {
                 is_error: false,
                 result: Some("echo: hi".into()),
+                turn: Some(1),
             },
         ]
     }
@@ -701,7 +1284,7 @@ mod tests {
     async fn create_with_prompt_runs_a_turn() {
         let _home = TempHome::new();
         let sessions = manager();
-        let id = sessions.create(params(Some("hi"))).await.unwrap();
+        let id = create(&sessions, params(Some("hi"))).await;
         assert_eq!(id.len(), 8);
         assert!(
             id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')),
@@ -725,7 +1308,7 @@ mod tests {
     async fn state_moves_through_starting_running_idle() {
         let _home = TempHome::new();
         let sessions = manager();
-        let id = sessions.create(params(None)).await.unwrap();
+        let id = create(&sessions, params(None)).await;
         assert_eq!(sessions.list()[0].state, SessionState::Starting);
 
         let Subscription { mut live, .. } = sessions.subscribe(&id, 0).unwrap();
@@ -747,7 +1330,7 @@ mod tests {
     async fn late_subscribe_replays_everything() {
         let _home = TempHome::new();
         let sessions = manager();
-        let id = sessions.create(params(Some("hi"))).await.unwrap();
+        let id = create(&sessions, params(Some("hi"))).await;
         events_until(&sessions, &id, is_turn_end).await;
 
         let mut sub = sessions.subscribe(&id, 0).unwrap();
@@ -759,7 +1342,7 @@ mod tests {
     async fn from_seq_skips() {
         let _home = TempHome::new();
         let sessions = manager();
-        let id = sessions.create(params(Some("hi"))).await.unwrap();
+        let id = create(&sessions, params(Some("hi"))).await;
         events_until(&sessions, &id, is_turn_end).await;
 
         let sub = sessions.subscribe(&id, 5).unwrap();
@@ -772,7 +1355,7 @@ mod tests {
     async fn no_gap_between_replay_and_live() {
         let _home = TempHome::new();
         let sessions = manager();
-        let id = sessions.create(params(Some("slow"))).await.unwrap();
+        let id = create(&sessions, params(Some("slow"))).await;
         // Wait until the turn is in its 500 ms pause: both partials are out.
         events_until(&sessions, &id, |e| *e == text("slow", true)).await;
 
@@ -800,7 +1383,7 @@ mod tests {
     async fn interrupt_ends_a_slow_turn() {
         let _home = TempHome::new();
         let sessions = manager();
-        let id = sessions.create(params(Some("slow"))).await.unwrap();
+        let id = create(&sessions, params(Some("slow"))).await;
         events_until(&sessions, &id, |e| *e == text("slow", true)).await;
         sessions.interrupt(&id).await.unwrap();
 
@@ -809,7 +1392,8 @@ mod tests {
             events.last().unwrap().1,
             AgentEvent::TurnCompleted {
                 is_error: true,
-                result: None
+                result: None,
+                turn: Some(1),
             }
         );
         assert_eq!(sessions.list()[0].state, SessionState::Idle);
@@ -819,7 +1403,7 @@ mod tests {
     async fn send_to_exited_session_fails() {
         let _home = TempHome::new();
         let sessions = manager();
-        let id = sessions.create(params(Some("crash"))).await.unwrap();
+        let id = create(&sessions, params(Some("crash"))).await;
         let events = events_until(&sessions, &id, is_exit).await;
         assert_eq!(
             events.last().unwrap().1,
@@ -840,7 +1424,7 @@ mod tests {
     async fn close_shuts_the_backend_down() {
         let _home = TempHome::new();
         let sessions = manager();
-        let id = sessions.create(params(None)).await.unwrap();
+        let id = create(&sessions, params(None)).await;
         sessions.close(&id).await.unwrap();
 
         let info = &sessions.list()[0];
@@ -858,8 +1442,8 @@ mod tests {
     async fn close_all_closes_every_session() {
         let _home = TempHome::new();
         let sessions = manager();
-        sessions.create(params(None)).await.unwrap();
-        sessions.create(params(Some("hi"))).await.unwrap();
+        create(&sessions, params(None)).await;
+        create(&sessions, params(Some("hi"))).await;
         sessions.close_all().await;
         let list = sessions.list();
         assert_eq!(list.len(), 2);
@@ -875,7 +1459,7 @@ mod tests {
         let sessions = manager();
         let mut ids = Vec::new();
         for _ in 0..5 {
-            ids.push(sessions.create(params(None)).await.unwrap());
+            ids.push(create(&sessions, params(None)).await);
         }
         let listed: Vec<_> = sessions.list().into_iter().map(|s| s.id).collect();
         assert_eq!(listed, ids);
@@ -917,7 +1501,7 @@ mod tests {
     async fn events_are_written_to_disk() {
         let home = TempHome::new();
         let sessions = manager();
-        let id = sessions.create(params(Some("hi"))).await.unwrap();
+        let id = create(&sessions, params(Some("hi"))).await;
         events_until(&sessions, &id, is_turn_end).await;
         // Closing waits for the log file to be flushed.
         sessions.close(&id).await.unwrap();
@@ -942,7 +1526,7 @@ mod tests {
         // A file where the sessions directory should be makes every write fail.
         std::fs::write(home.path().join("sessions"), b"not a directory").unwrap();
         let sessions = manager();
-        let id = sessions.create(params(Some("hi"))).await.unwrap();
+        let id = create(&sessions, params(Some("hi"))).await;
         let events = events_until(&sessions, &id, is_turn_end).await;
         assert_eq!(events.len(), 7);
         sessions.send(&id, "again".into()).await.unwrap();
@@ -958,6 +1542,7 @@ mod tests {
         assert_send(&sessions.create(params(None)));
         assert_send(&sessions.send("x", String::new()));
         assert_send(&sessions.interrupt("x"));
+        assert_send(&sessions.approve("x", String::new(), true));
         assert_send(&sessions.close("x"));
         assert_send(&sessions.close_all());
     }
@@ -978,7 +1563,7 @@ mod tests {
         let mut bus = EventBus::new();
         bus.add(Arc::new(DropPartials));
         let sessions = manager_with(bus);
-        let id = sessions.create(params(Some("hi"))).await.unwrap();
+        let id = create(&sessions, params(Some("hi"))).await;
         let events = events_until(&sessions, &id, is_turn_end).await;
         assert_eq!(seqs(&events), (1..=5).collect::<Vec<_>>());
         let expected: Vec<_> = hi_turn()
@@ -995,7 +1580,7 @@ mod tests {
         const SENDS: usize = 20;
         let _home = TempHome::new();
         let sessions = Arc::new(manager());
-        let id = sessions.create(params(None)).await.unwrap();
+        let id = create(&sessions, params(None)).await;
 
         let mut senders = JoinSet::new();
         for i in 0..SENDS {
@@ -1023,7 +1608,7 @@ mod tests {
         let logged: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
-                AgentEvent::UserMessage { text } => Some(text.clone()),
+                AgentEvent::UserMessage { text, .. } => Some(text.clone()),
                 _ => None,
             })
             .collect();
@@ -1058,24 +1643,26 @@ mod tests {
         let mut bus = EventBus::new();
         bus.add(Arc::new(PanicOnBoom));
         let sessions = manager_with(bus);
-        let id = sessions.create(params(Some("boom"))).await.unwrap();
+        let id = create(&sessions, params(Some("boom"))).await;
 
         let events = events_until(&sessions, &id, is_exit).await;
         let n = events.len();
-        assert!(n >= 2, "{events:?}");
+        assert!(n >= 3, "{events:?}");
         assert!(
             matches!(
-                &events[n - 2].1,
+                &events[n - 3].1,
                 AgentEvent::BackendError { message } if message.contains("session pump panicked")
             ),
             "{events:?}"
         );
+        // The turn in flight ends before the session does.
+        assert_eq!(events[n - 2].1, exited_turn(1));
         assert_eq!(events[n - 1].1, AgentEvent::SessionExited { code: None });
         assert_eq!(sessions.list()[0].state, SessionState::Exited);
         sessions.close(&id).await.unwrap();
 
         // The manager is unaffected: a fresh session still runs a turn.
-        let fresh = sessions.create(params(Some("hi"))).await.unwrap();
+        let fresh = create(&sessions, params(Some("hi"))).await;
         let events = events_until(&sessions, &fresh, is_turn_end).await;
         let events: Vec<_> = events.into_iter().map(|(_, e)| e).collect();
         assert_eq!(events, hi_turn());
@@ -1121,16 +1708,24 @@ mod tests {
         let sessions = SessionManager::new(registry, EventBus::new());
         let mut p = params(Some("hi"));
         p.backend = "deaf".into();
-        let id = sessions.create(p).await.unwrap();
+        let created = sessions.create(p).await.unwrap();
+        let id = created.session_id;
+        assert_eq!(created.turn, Some(1));
 
         assert_eq!(sessions.list()[0].id, id);
-        assert_eq!(sessions.list()[0].state, SessionState::Starting);
+        // The prompt's turn ended in error, so the session is idle again.
+        assert_eq!(sessions.list()[0].state, SessionState::Idle);
         let replay = sessions.subscribe(&id, 0).unwrap().replay;
         assert_eq!(replay.len(), 1, "{replay:?}");
-        let AgentEvent::BackendError { message } = &replay[0].1 else {
+        let AgentEvent::TurnCompleted {
+            is_error: true,
+            result: Some(message),
+            turn: Some(1),
+        } = &replay[0].1
+        else {
             panic!("{replay:?}");
         };
-        assert!(message.contains("prompt"), "{message}");
+        assert!(message.contains("cannot deliver"), "{message}");
         // The session has not exited, so the message must not say it has.
         assert!(!message.contains("exited"), "{message}");
         assert!(message.contains("no longer accepts messages"), "{message}");
@@ -1191,7 +1786,7 @@ mod tests {
     async fn send_to_exited_session_with_a_full_channel_fails_at_once() {
         let _home = TempHome::new();
         let (sessions, backend) = stuck_manager(EventBus::new());
-        let id = sessions.create(stuck_params()).await.unwrap();
+        let id = create(&sessions, stuck_params()).await;
         // Fills the only slot.
         sessions.send(&id, "first".into()).await.unwrap();
         backend
@@ -1246,7 +1841,7 @@ mod tests {
         bus.add(Arc::new(PanicOnBoom));
         let (sessions, backend) = stuck_manager(bus);
         async {
-            let id = sessions.create(stuck_params()).await.unwrap();
+            let id = create(&sessions, stuck_params()).await;
             // Fills the only slot, so the shutdown request cannot be queued.
             sessions.send(&id, "first".into()).await.unwrap();
             backend.events().send(text("boom", true)).await.unwrap();
@@ -1256,5 +1851,1349 @@ mod tests {
         .await;
         let log = captured.text();
         assert!(log.contains("cannot ask the backend to shut down"), "{log}");
+    }
+
+    // ---- Turns and the send queue ----
+
+    fn exited_turn(turn: u64) -> AgentEvent {
+        AgentEvent::TurnCompleted {
+            is_error: true,
+            result: Some("session exited".into()),
+            turn: Some(turn),
+        }
+    }
+
+    fn dropped_turn(turn: u64) -> AgentEvent {
+        AgentEvent::TurnCompleted {
+            is_error: true,
+            result: Some("message was dropped before reaching the backend".into()),
+            turn: Some(turn),
+        }
+    }
+
+    fn turn_of(event: &AgentEvent) -> Option<u64> {
+        match event {
+            AgentEvent::UserMessage { turn, .. } | AgentEvent::TurnCompleted { turn, .. } => *turn,
+            _ => None,
+        }
+    }
+
+    /// The position of the first event matching `pred`.
+    fn position(events: &[(u64, AgentEvent)], pred: impl Fn(&AgentEvent) -> bool) -> usize {
+        events
+            .iter()
+            .position(|(_, e)| pred(e))
+            .unwrap_or_else(|| panic!("no such event in {events:?}"))
+    }
+
+    fn is_user_message_of(turn: u64) -> impl Fn(&AgentEvent) -> bool {
+        move |e| matches!(e, AgentEvent::UserMessage { .. }) && turn_of(e) == Some(turn)
+    }
+
+    fn is_turn_end_of(turn: u64) -> impl Fn(&AgentEvent) -> bool {
+        move |e| is_turn_end(e) && turn_of(e) == Some(turn)
+    }
+
+    /// Replay plus live events until `n` turns have completed.
+    async fn turns(sessions: &SessionManager, id: &str, n: usize) -> Vec<(u64, AgentEvent)> {
+        let Subscription {
+            replay, mut live, ..
+        } = sessions.subscribe(id, 0).unwrap();
+        let mut events = replay;
+        while events.iter().filter(|(_, e)| is_turn_end(e)).count() < n {
+            let update = tokio::time::timeout(WAIT, live.recv())
+                .await
+                .expect("timed out waiting for the turns")
+                .unwrap();
+            if let SessionUpdate::Event { seq, event } = update {
+                events.push((seq, event));
+            }
+        }
+        events
+    }
+
+    async fn wait_idle(sessions: &SessionManager) {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while sessions.list()[0].state != SessionState::Idle {
+            assert!(tokio::time::Instant::now() < deadline, "never went idle");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn turn_ids_start_at_1_and_are_returned_at_once() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let created = sessions.create(params(Some("slow"))).await.unwrap();
+        assert_eq!(created.turn, Some(1));
+        let id = created.session_id;
+        // The slow turn runs for 500 ms; the send must not wait for it.
+        let turn = tokio::time::timeout(Duration::from_millis(200), sessions.send(&id, "a".into()))
+            .await
+            .expect("send waited for the turn in flight")
+            .unwrap();
+        assert_eq!(turn, 2);
+        assert_eq!(sessions.send(&id, "b".into()).await.unwrap(), 3);
+        // Without a prompt the first send gets turn 1.
+        let other = create(&sessions, params(None)).await;
+        assert_eq!(sessions.send(&other, "c".into()).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_send_during_a_slow_turn_waits_for_it() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(Some("slow"))).await;
+        events_until(&sessions, &id, |e| *e == text("slow", true)).await;
+        assert_eq!(sessions.send(&id, "hi".into()).await.unwrap(), 2);
+
+        // Queued: not recorded, not sent, counted.
+        let now = sessions.subscribe(&id, 0).unwrap().replay;
+        assert!(
+            !now.iter().any(|(_, e)| is_user_message_of(2)(e)),
+            "{now:?}"
+        );
+        let info = &sessions.list()[0];
+        assert_eq!(info.queued, 1);
+        assert_eq!(info.state, SessionState::Running);
+
+        let events = turns(&sessions, &id, 2).await;
+        let first_end = position(&events, is_turn_end_of(1));
+        let second_start = position(&events, is_user_message_of(2));
+        let second_end = position(&events, is_turn_end_of(2));
+        assert!(first_end < second_start, "{events:?}");
+        assert!(second_start < second_end, "{events:?}");
+        assert_eq!(
+            events[first_end].1,
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: Some("echo: slow".into()),
+                turn: Some(1),
+            }
+        );
+        assert_eq!(
+            events[second_end].1,
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: Some("echo: hi".into()),
+                turn: Some(2),
+            }
+        );
+        // Every turn end is stamped with its own turn.
+        let ends: Vec<_> = events
+            .iter()
+            .filter(|(_, e)| is_turn_end(e))
+            .map(|(_, e)| turn_of(e))
+            .collect();
+        assert_eq!(ends, vec![Some(1), Some(2)]);
+        assert_eq!(sessions.list()[0].queued, 0);
+    }
+
+    #[tokio::test]
+    async fn state_stays_running_until_the_queue_drains() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(None)).await;
+        let Subscription { mut live, .. } = sessions.subscribe(&id, 0).unwrap();
+        for message in ["slow", "a", "b"] {
+            sessions.send(&id, message.into()).await.unwrap();
+        }
+        assert_eq!(sessions.list()[0].queued, 2);
+        let mut states = Vec::new();
+        let mut ends = 0;
+        while ends < 3 {
+            let update = tokio::time::timeout(WAIT, live.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            match update {
+                SessionUpdate::State(state) => states.push(state),
+                SessionUpdate::Event { event, .. } if is_turn_end(&event) => ends += 1,
+                SessionUpdate::Event { .. } => {}
+            }
+        }
+        wait_idle(&sessions).await;
+        while let Ok(update) = live.try_recv() {
+            if let SessionUpdate::State(state) = update {
+                states.push(state);
+            }
+        }
+        assert_eq!(states, vec![SessionState::Running, SessionState::Idle]);
+    }
+
+    /// Drops every `UserMessage` whose text is `drop`.
+    struct DropMessages;
+    impl Interceptor for DropMessages {
+        fn intercept(&self, _: &str, event: AgentEvent) -> Vec<AgentEvent> {
+            match event {
+                AgentEvent::UserMessage { ref text, .. } if text == "drop" => vec![],
+                other => vec![other],
+            }
+        }
+    }
+
+    /// Rewrites `UserMessage` text `secret` to `redacted`.
+    struct Redact;
+    impl Interceptor for Redact {
+        fn intercept(&self, _: &str, event: AgentEvent) -> Vec<AgentEvent> {
+            match event {
+                AgentEvent::UserMessage { text, turn } if text == "secret" => {
+                    vec![AgentEvent::UserMessage {
+                        text: "redacted".into(),
+                        turn,
+                    }]
+                }
+                other => vec![other],
+            }
+        }
+    }
+
+    /// Drops every `TurnCompleted`.
+    struct DropTurnEnds;
+    impl Interceptor for DropTurnEnds {
+        fn intercept(&self, _: &str, event: AgentEvent) -> Vec<AgentEvent> {
+            if is_turn_end(&event) {
+                vec![]
+            } else {
+                vec![event]
+            }
+        }
+    }
+
+    /// Records the text of every message it receives and answers each with a
+    /// bare `TurnCompleted`.
+    #[derive(Default)]
+    struct Recorder {
+        received: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Recorder {
+        fn received(&self) -> Vec<String> {
+            self.received.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::backend::Backend for Recorder {
+        fn name(&self) -> &'static str {
+            "recorder"
+        }
+
+        async fn spawn(&self, _: SessionConfig) -> anyhow::Result<BackendHandle> {
+            let (commands, mut command_rx) = mpsc::channel(8);
+            let (event_tx, events) = mpsc::channel(8);
+            let received = self.received.clone();
+            tokio::spawn(async move {
+                while let Some(command) = command_rx.recv().await {
+                    match command {
+                        BackendCommand::UserMessage(text) => {
+                            received.lock().unwrap().push(text);
+                            let done = AgentEvent::TurnCompleted {
+                                is_error: false,
+                                result: None,
+                                turn: None,
+                            };
+                            if event_tx.send(done).await.is_err() {
+                                break;
+                            }
+                        }
+                        BackendCommand::Interrupt | BackendCommand::Approval { .. } => {}
+                        BackendCommand::Shutdown => break,
+                    }
+                }
+                let _ = event_tx
+                    .send(AgentEvent::SessionExited { code: Some(0) })
+                    .await;
+            });
+            Ok(BackendHandle { commands, events })
+        }
+    }
+
+    fn recorder_manager(bus: EventBus) -> (SessionManager, Arc<Recorder>) {
+        let backend = Arc::new(Recorder::default());
+        let mut registry = BackendRegistry::new();
+        registry.register(backend.clone());
+        (SessionManager::new(registry, bus), backend)
+    }
+
+    fn recorder_params() -> SessionCreateParams {
+        let mut p = params(None);
+        p.backend = "recorder".into();
+        p
+    }
+
+    #[tokio::test]
+    async fn a_dropped_message_ends_its_turn_in_error_and_never_reaches_the_backend() {
+        let _home = TempHome::new();
+        let mut bus = EventBus::new();
+        bus.add(Arc::new(DropMessages));
+        let (sessions, backend) = recorder_manager(bus);
+        let id = create(&sessions, recorder_params()).await;
+        assert_eq!(sessions.send(&id, "drop".into()).await.unwrap(), 1);
+        assert_eq!(sessions.send(&id, "after".into()).await.unwrap(), 2);
+
+        let events = turns(&sessions, &id, 2).await;
+        let events: Vec<_> = events.into_iter().map(|(_, e)| e).collect();
+        assert_eq!(
+            events,
+            vec![
+                dropped_turn(1),
+                AgentEvent::UserMessage {
+                    text: "after".into(),
+                    turn: Some(2),
+                },
+                AgentEvent::TurnCompleted {
+                    is_error: false,
+                    result: None,
+                    turn: Some(2),
+                },
+            ]
+        );
+        assert_eq!(backend.received(), vec!["after".to_string()]);
+        wait_idle(&sessions).await;
+    }
+
+    #[tokio::test]
+    async fn a_dropped_queued_message_lets_the_next_one_through() {
+        let _home = TempHome::new();
+        let mut bus = EventBus::new();
+        bus.add(Arc::new(DropMessages));
+        let sessions = manager_with(bus);
+        let id = create(&sessions, params(Some("slow"))).await;
+        sessions.send(&id, "drop".into()).await.unwrap();
+        sessions.send(&id, "hi".into()).await.unwrap();
+
+        let events = turns(&sessions, &id, 3).await;
+        let ends: Vec<_> = events
+            .iter()
+            .filter(|(_, e)| is_turn_end(e))
+            .map(|(_, e)| e.clone())
+            .collect();
+        assert_eq!(ends[1], dropped_turn(2));
+        assert_eq!(turn_of(&ends[2]), Some(3));
+        assert!(
+            !events.iter().any(|(_, e)| *e == text("echo: drop", false)),
+            "the dropped message reached the backend: {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_interceptor_can_rewrite_what_the_backend_receives() {
+        let _home = TempHome::new();
+        let mut bus = EventBus::new();
+        bus.add(Arc::new(Redact));
+        let (sessions, backend) = recorder_manager(bus);
+        let id = create(&sessions, recorder_params()).await;
+        sessions.send(&id, "secret".into()).await.unwrap();
+        let events = turns(&sessions, &id, 1).await;
+        assert_eq!(
+            events[0].1,
+            AgentEvent::UserMessage {
+                text: "redacted".into(),
+                turn: Some(1),
+            }
+        );
+        assert_eq!(backend.received(), vec!["redacted".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn exit_completes_every_outstanding_turn_before_session_exited() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(Some("slow"))).await;
+        sessions.send(&id, "a".into()).await.unwrap();
+        sessions.send(&id, "b".into()).await.unwrap();
+        events_until(&sessions, &id, |e| *e == text("slow", true)).await;
+        sessions.close(&id).await.unwrap();
+
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        let tail: Vec<_> = events[events.len() - 4..]
+            .iter()
+            .map(|(_, e)| e.clone())
+            .collect();
+        assert_eq!(
+            tail,
+            vec![
+                exited_turn(1),
+                exited_turn(2),
+                exited_turn(3),
+                AgentEvent::SessionExited { code: Some(0) },
+            ]
+        );
+        // The queued messages were never recorded.
+        let user_messages = events
+            .iter()
+            .filter(|(_, e)| matches!(e, AgentEvent::UserMessage { .. }))
+            .count();
+        assert_eq!(user_messages, 1, "{events:?}");
+        assert_eq!(sessions.list()[0].queued, 0);
+        let err = sessions.send(&id, "late".into()).await.unwrap_err();
+        assert!(matches!(err, SessionError::Exited(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn an_unsolicited_turn_completed_has_no_turn() {
+        let _home = TempHome::new();
+        let (sessions, backend) = stuck_manager(EventBus::new());
+        let id = create(&sessions, stuck_params()).await;
+        let done = AgentEvent::TurnCompleted {
+            is_error: false,
+            result: None,
+            turn: None,
+        };
+        // Nothing in flight yet. Recorded once the session is idle.
+        backend.events().send(done.clone()).await.unwrap();
+        wait_idle(&sessions).await;
+        // One in flight: the next turn end is its, the one after is nobody's.
+        assert_eq!(sessions.send(&id, "first".into()).await.unwrap(), 1);
+        backend.events().send(done.clone()).await.unwrap();
+        backend.events().send(done.clone()).await.unwrap();
+
+        let events = turns(&sessions, &id, 3).await;
+        let ends: Vec<_> = events
+            .iter()
+            .filter(|(_, e)| is_turn_end(e))
+            .map(|(_, e)| turn_of(e))
+            .collect();
+        assert_eq!(ends, vec![None, Some(1), None]);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_turn_end_still_ends_the_turn() {
+        let _home = TempHome::new();
+        let mut bus = EventBus::new();
+        bus.add(Arc::new(DropTurnEnds));
+        let (sessions, backend) = recorder_manager(bus);
+        let id = create(&sessions, recorder_params()).await;
+        sessions.send(&id, "a".into()).await.unwrap();
+        sessions.send(&id, "b".into()).await.unwrap();
+        // Turn 2 is only dispatched once turn 1 has ended.
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while backend.received().len() < 2 {
+            assert!(tokio::time::Instant::now() < deadline, "the queue stalled");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        wait_idle(&sessions).await;
+        assert_eq!(backend.received(), vec!["a".to_string(), "b".to_string()]);
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert!(!events.iter().any(|(_, e)| is_turn_end(e)), "{events:?}");
+        assert_eq!(sessions.list()[0].queued, 0);
+    }
+
+    /// A `send` whose future is dropped while its dispatch waits for room in
+    /// the backend's command channel must still deliver the message once
+    /// there is room; otherwise its turn stays current and the queue stalls.
+    #[tokio::test]
+    async fn a_dropped_send_future_still_dispatches() {
+        let _home = TempHome::new();
+        let (sessions, backend) = stuck_manager(EventBus::new());
+        let id = create(&sessions, stuck_params()).await;
+        // Turn 1 fills the only slot and ends; the slot stays full.
+        sessions.send(&id, "first".into()).await.unwrap();
+        backend
+            .events()
+            .send(AgentEvent::TurnCompleted {
+                is_error: false,
+                result: None,
+                turn: None,
+            })
+            .await
+            .unwrap();
+        wait_idle(&sessions).await;
+
+        // Turn 2's dispatch waits for room; give up on the send meanwhile.
+        let gave_up = tokio::time::timeout(
+            Duration::from_millis(100),
+            sessions.send(&id, "second".into()),
+        )
+        .await;
+        assert!(gave_up.is_err(), "the channel should have been full");
+        // Make room: the backend reads turn 1's message.
+        let first = backend.ends.lock().unwrap()[0].0.try_recv().unwrap();
+        assert!(matches!(first, BackendCommand::UserMessage(ref t) if t == "first"));
+
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let replay = sessions.subscribe(&id, 0).unwrap().replay;
+            if replay.iter().any(|(_, e)| is_user_message_of(2)(e)) {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "turn 2 stalled");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let second = backend.ends.lock().unwrap()[0].0.try_recv().unwrap();
+        assert!(matches!(second, BackendCommand::UserMessage(ref t) if t == "second"));
+    }
+
+    /// Panics on every `UserMessage` whose text is `boom`.
+    struct PanicOnBoomMessage;
+    impl Interceptor for PanicOnBoomMessage {
+        fn intercept(&self, _: &str, event: AgentEvent) -> Vec<AgentEvent> {
+            if matches!(&event, AgentEvent::UserMessage { text, .. } if text == "boom") {
+                panic!("interceptor exploded on a message");
+            }
+            vec![event]
+        }
+    }
+
+    /// Never answers a message. On `Shutdown` it emits `SessionExited` and one
+    /// more event, then reports whether the session stopped reading its
+    /// events (dropped the receiver) within [`WAIT`].
+    #[derive(Default)]
+    struct HoldingBackend {
+        events: Mutex<Option<mpsc::Sender<AgentEvent>>>,
+        stopped: Mutex<Option<tokio::sync::oneshot::Receiver<bool>>>,
+    }
+
+    impl HoldingBackend {
+        fn events(&self) -> mpsc::Sender<AgentEvent> {
+            self.events.lock().unwrap().clone().unwrap()
+        }
+
+        /// True if the session stopped reading events after the shutdown.
+        async fn pump_stopped(&self) -> bool {
+            let stopped = self.stopped.lock().unwrap().take().unwrap();
+            stopped.await.unwrap()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::backend::Backend for HoldingBackend {
+        fn name(&self) -> &'static str {
+            "holding"
+        }
+
+        async fn spawn(&self, _: SessionConfig) -> anyhow::Result<BackendHandle> {
+            let (commands, mut command_rx) = mpsc::channel(8);
+            let (event_tx, events) = mpsc::channel(8);
+            let (stopped_tx, stopped_rx) = tokio::sync::oneshot::channel();
+            *self.events.lock().unwrap() = Some(event_tx.clone());
+            *self.stopped.lock().unwrap() = Some(stopped_rx);
+            tokio::spawn(async move {
+                while let Some(command) = command_rx.recv().await {
+                    if matches!(command, BackendCommand::Shutdown) {
+                        break;
+                    }
+                }
+                let _ = event_tx
+                    .send(AgentEvent::SessionExited { code: Some(0) })
+                    .await;
+                let _ = event_tx.send(text("late", false)).await;
+                let closed = tokio::time::timeout(WAIT, event_tx.closed()).await;
+                let _ = stopped_tx.send(closed.is_ok());
+            });
+            Ok(BackendHandle { commands, events })
+        }
+    }
+
+    /// A panic on a `UserMessage` during dispatch ends the session once: the
+    /// backend's own `SessionExited` and anything after it are not recorded,
+    /// and the log on disk matches the one in memory.
+    #[tokio::test]
+    async fn a_panic_on_a_message_exits_the_session_exactly_once() {
+        let home = TempHome::new();
+        let mut bus = EventBus::new();
+        bus.add(Arc::new(PanicOnBoomMessage));
+        let backend = Arc::new(HoldingBackend::default());
+        let mut registry = BackendRegistry::new();
+        registry.register(backend.clone());
+        let sessions = SessionManager::new(registry, bus);
+        let mut p = params(None);
+        p.backend = "holding".into();
+        let id = create(&sessions, p).await;
+
+        // Turn 1 is in flight, `boom` (2) and `c` (3) wait behind it.
+        assert_eq!(sessions.send(&id, "a".into()).await.unwrap(), 1);
+        assert_eq!(sessions.send(&id, "boom".into()).await.unwrap(), 2);
+        assert_eq!(sessions.send(&id, "c".into()).await.unwrap(), 3);
+        // Turn 1 ends, so `boom` is dispatched and the interceptor panics.
+        backend
+            .events()
+            .send(AgentEvent::TurnCompleted {
+                is_error: false,
+                result: None,
+                turn: None,
+            })
+            .await
+            .unwrap();
+        wait_exited(&sessions).await;
+        let pump_stopped = backend.pump_stopped().await;
+        sessions.close(&id).await.unwrap();
+
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        let exits = events.iter().filter(|(_, e)| is_exit(e)).count();
+        assert_eq!(exits, 1, "{events:?}");
+        let tail: Vec<_> = events[events.len() - 3..]
+            .iter()
+            .map(|(_, e)| e.clone())
+            .collect();
+        assert_eq!(
+            tail,
+            vec![
+                exited_turn(2),
+                exited_turn(3),
+                AgentEvent::SessionExited { code: None },
+            ],
+            "{events:?}"
+        );
+        assert!(
+            matches!(
+                &events[events.len() - 4].1,
+                AgentEvent::BackendError { message } if message.contains("panicked")
+            ),
+            "{events:?}"
+        );
+        assert!(
+            pump_stopped,
+            "the pump kept reading after the session exited"
+        );
+
+        let path = home.path().join("sessions").join(format!("{id}.jsonl"));
+        let content = std::fs::read_to_string(&path).unwrap();
+        let on_disk: Vec<(u64, AgentEvent)> = content
+            .lines()
+            .map(|line| {
+                let value: serde_json::Value = serde_json::from_str(line).unwrap();
+                let seq = value["seq"].as_u64().unwrap();
+                (seq, serde_json::from_value(value["event"].clone()).unwrap())
+            })
+            .collect();
+        assert_eq!(on_disk, events);
+    }
+
+    /// If the task running a dispatch fails, the session ends as after a pump
+    /// panic, instead of leaving the dispatched turn current for ever.
+    #[tokio::test]
+    async fn a_failed_dispatch_task_exits_the_session() {
+        let _home = TempHome::new();
+        let (sessions, _backend) = stuck_manager(EventBus::new());
+        let id = create(&sessions, stuck_params()).await;
+        let session = sessions.get(&id).unwrap();
+        // As a dispatch does: turn 1 is taken off the queue and made current.
+        {
+            let mut log = session.lock();
+            log.next_turn = 3;
+            log.current = Some(Current {
+                turn: 1,
+                delivered: false,
+            });
+            log.queue.push_back((2, "queued".into()));
+            log.settle();
+        }
+        let failing = tokio::spawn(async { panic!("dispatch exploded") });
+        session.supervise_dispatch(failing).await;
+
+        assert_eq!(sessions.list()[0].state, SessionState::Exited);
+        let events: Vec<_> = sessions
+            .subscribe(&id, 0)
+            .unwrap()
+            .replay
+            .into_iter()
+            .map(|(_, e)| e)
+            .collect();
+        assert_eq!(events.len(), 4, "{events:?}");
+        assert!(
+            matches!(
+                &events[0],
+                AgentEvent::BackendError { message } if message.contains("dispatch exploded")
+            ),
+            "{events:?}"
+        );
+        assert_eq!(
+            events[1..],
+            [
+                exited_turn(1),
+                exited_turn(2),
+                AgentEvent::SessionExited { code: None },
+            ]
+        );
+    }
+
+    /// Takes the turn off every `UserMessage`.
+    struct StripTurn;
+    impl Interceptor for StripTurn {
+        fn intercept(&self, _: &str, event: AgentEvent) -> Vec<AgentEvent> {
+            match event {
+                AgentEvent::UserMessage { text, .. } => {
+                    vec![AgentEvent::UserMessage { text, turn: None }]
+                }
+                other => vec![other],
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_interceptor_cannot_take_the_turn_off_a_message() {
+        let _home = TempHome::new();
+        let mut bus = EventBus::new();
+        bus.add(Arc::new(StripTurn));
+        let (sessions, backend) = recorder_manager(bus);
+        let id = create(&sessions, recorder_params()).await;
+        sessions.send(&id, "a".into()).await.unwrap();
+        let events = turns(&sessions, &id, 1).await;
+        assert_eq!(
+            events[0].1,
+            AgentEvent::UserMessage {
+                text: "a".into(),
+                turn: Some(1),
+            }
+        );
+        assert_eq!(turn_of(&events[1].1), Some(1));
+        assert_eq!(backend.received(), vec!["a".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn interrupt_spares_the_queued_message() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(Some("slow"))).await;
+        assert_eq!(sessions.send(&id, "hi".into()).await.unwrap(), 2);
+        events_until(&sessions, &id, |e| *e == text("slow", true)).await;
+        sessions.interrupt(&id).await.unwrap();
+
+        let events = turns(&sessions, &id, 2).await;
+        let first_end = position(&events, is_turn_end_of(1));
+        let second_start = position(&events, is_user_message_of(2));
+        let second_end = position(&events, is_turn_end_of(2));
+        assert_eq!(
+            events[first_end].1,
+            AgentEvent::TurnCompleted {
+                is_error: true,
+                result: None,
+                turn: Some(1),
+            }
+        );
+        assert!(first_end < second_start, "{events:?}");
+        assert_eq!(
+            events[second_end].1,
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: Some("echo: hi".into()),
+                turn: Some(2),
+            }
+        );
+        assert!(
+            events.iter().any(|(_, e)| *e == text("echo: hi", false)),
+            "{events:?}"
+        );
+        wait_idle(&sessions).await;
+    }
+
+    /// Starts sessions only once released, and reports whether the backend
+    /// it started was asked to shut down.
+    #[derive(Default)]
+    struct GatedBackend {
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        shut_down: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::backend::Backend for GatedBackend {
+        fn name(&self) -> &'static str {
+            "gated"
+        }
+
+        async fn spawn(&self, _: SessionConfig) -> anyhow::Result<BackendHandle> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            let (commands, mut command_rx) = mpsc::channel(8);
+            let (event_tx, events) = mpsc::channel(8);
+            let shut_down = self.shut_down.clone();
+            tokio::spawn(async move {
+                while let Some(command) = command_rx.recv().await {
+                    if matches!(command, BackendCommand::Shutdown) {
+                        shut_down.notify_one();
+                        break;
+                    }
+                }
+                let _ = event_tx
+                    .send(AgentEvent::SessionExited { code: Some(0) })
+                    .await;
+            });
+            Ok(BackendHandle { commands, events })
+        }
+    }
+
+    /// A create still starting its backend when `close_all` begins is refused
+    /// and its backend shut down, rather than slipping past the close.
+    #[tokio::test]
+    async fn a_create_overtaken_by_close_all_is_refused() {
+        let _home = TempHome::new();
+        let backend = Arc::new(GatedBackend::default());
+        let mut registry = BackendRegistry::new();
+        registry.register(backend.clone());
+        let sessions = Arc::new(SessionManager::new(registry, EventBus::new()));
+        let mut p = params(None);
+        p.backend = "gated".into();
+        let creating = tokio::spawn({
+            let sessions = sessions.clone();
+            async move { sessions.create(p).await }
+        });
+        backend.entered.notified().await;
+        sessions.close_all().await;
+        backend.release.notify_one();
+
+        let refused = creating.await.unwrap().unwrap_err();
+        assert!(matches!(refused, SessionError::ShuttingDown), "{refused:?}");
+        assert!(sessions.list().is_empty());
+        tokio::time::timeout(WAIT, backend.shut_down.notified())
+            .await
+            .expect("the refused session's backend was never shut down");
+        // And from then on, refused at once.
+        let again = sessions.create(params(None)).await.unwrap_err();
+        assert!(matches!(again, SessionError::ShuttingDown), "{again:?}");
+    }
+
+    /// Polls until the listed ids are `expected`.
+    async fn wait_listed(sessions: &SessionManager, expected: &[&str]) {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let listed: Vec<String> = sessions.list().into_iter().map(|s| s.id).collect();
+            if listed == expected {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "listed {listed:?}, expected {expected:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_most_recently_exited_sessions_stay_in_memory() {
+        let home = TempHome::new();
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(FakeBackend));
+        let sessions = SessionManager::with_max_exited(registry, EventBus::new(), 2);
+        let running = create(&sessions, params(None)).await;
+        let mut ids = Vec::new();
+        for _ in 0..4 {
+            ids.push(create(&sessions, params(None)).await);
+        }
+        // Exit order, not creation order, decides: 2, 0, 3, 1.
+        for i in [2, 0, 3, 1] {
+            sessions.close(&ids[i]).await.unwrap();
+        }
+        // The running session is never evicted; the list stays oldest first.
+        wait_listed(&sessions, &[&running, &ids[1], &ids[3]]).await;
+        assert_ne!(sessions.list()[0].state, SessionState::Exited);
+
+        for evicted in [&ids[0], &ids[2]] {
+            let err = sessions.subscribe(evicted, 0).err().unwrap();
+            assert!(matches!(err, SessionError::NotFound(_)), "{err:?}");
+            let log = home
+                .path()
+                .join("sessions")
+                .join(format!("{evicted}.jsonl"));
+            assert!(log.exists(), "the log of {evicted} was removed");
+        }
+    }
+
+    /// Sessions that exit on their own (not through `close`) are evicted too.
+    #[tokio::test]
+    async fn a_crashed_session_is_evicted_by_its_watcher() {
+        let _home = TempHome::new();
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(FakeBackend));
+        let sessions = SessionManager::with_max_exited(registry, EventBus::new(), 1);
+        let first = create(&sessions, params(Some("crash"))).await;
+        events_until(&sessions, &first, is_exit).await;
+        let second = create(&sessions, params(Some("crash"))).await;
+        wait_listed(&sessions, &[&second]).await;
+        assert_eq!(sessions.list()[0].state, SessionState::Exited);
+    }
+
+    #[tokio::test]
+    async fn info_reports_the_model() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        create(&sessions, params(None)).await;
+        assert_eq!(sessions.list()[0].model.as_deref(), Some("fake-1"));
+    }
+
+    // ---- Approvals ----
+
+    fn requested(id: &str) -> AgentEvent {
+        AgentEvent::ApprovalRequested {
+            id: id.into(),
+            tool: "shell".into(),
+            input: serde_json::json!({"command": "echo hi"}),
+        }
+    }
+
+    fn resolved(id: &str, approved: bool) -> AgentEvent {
+        AgentEvent::ApprovalResolved {
+            id: id.into(),
+            approved,
+        }
+    }
+
+    fn is_requested(event: &AgentEvent) -> bool {
+        matches!(event, AgentEvent::ApprovalRequested { .. })
+    }
+
+    fn resolutions(events: &[(u64, AgentEvent)]) -> Vec<AgentEvent> {
+        events
+            .iter()
+            .filter(|(_, e)| matches!(e, AgentEvent::ApprovalResolved { .. }))
+            .map(|(_, e)| e.clone())
+            .collect()
+    }
+
+    fn assert_not_pending(result: Result<(), SessionError>, id: &str) {
+        match result {
+            Err(SessionError::ApprovalNotPending(ref a)) if a == id => {}
+            other => panic!("expected approval {id} not pending, got {other:?}"),
+        }
+    }
+
+    async fn wait_pending(sessions: &SessionManager, n: u32) {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let pending = sessions.list()[0].pending_approvals;
+            if pending == n {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{pending} approvals pending, expected {n}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Asks for approval of each comma-separated id in a message, records
+    /// every command it gets, and ends the turn in error on `Interrupt`. It
+    /// never ends a turn otherwise. The test can emit events of its own.
+    #[derive(Default)]
+    struct Asker {
+        commands: Arc<Mutex<Vec<BackendCommand>>>,
+        events: Mutex<Option<mpsc::Sender<AgentEvent>>>,
+    }
+
+    impl Asker {
+        fn approvals(&self) -> Vec<BackendCommand> {
+            self.commands
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| matches!(c, BackendCommand::Approval { .. }))
+                .cloned()
+                .collect()
+        }
+
+        fn events(&self) -> mpsc::Sender<AgentEvent> {
+            self.events.lock().unwrap().clone().unwrap()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::backend::Backend for Asker {
+        fn name(&self) -> &'static str {
+            "asker"
+        }
+
+        async fn spawn(&self, _: SessionConfig) -> anyhow::Result<BackendHandle> {
+            let (commands, mut command_rx) = mpsc::channel::<BackendCommand>(64);
+            let (event_tx, events) = mpsc::channel(64);
+            *self.events.lock().unwrap() = Some(event_tx.clone());
+            let received = self.commands.clone();
+            tokio::spawn(async move {
+                while let Some(command) = command_rx.recv().await {
+                    received.lock().unwrap().push(command.clone());
+                    let replies = match command {
+                        BackendCommand::UserMessage(text) => {
+                            text.split(',').map(requested).collect()
+                        }
+                        BackendCommand::Interrupt => vec![AgentEvent::TurnCompleted {
+                            is_error: true,
+                            result: None,
+                            turn: None,
+                        }],
+                        BackendCommand::Approval { .. } => vec![],
+                        BackendCommand::Shutdown => break,
+                    };
+                    for reply in replies {
+                        let _ = event_tx.send(reply).await;
+                    }
+                }
+                let _ = event_tx
+                    .send(AgentEvent::SessionExited { code: Some(0) })
+                    .await;
+            });
+            Ok(BackendHandle { commands, events })
+        }
+    }
+
+    fn asker_manager(bus: EventBus) -> (SessionManager, Arc<Asker>) {
+        let backend = Arc::new(Asker::default());
+        let mut registry = BackendRegistry::new();
+        registry.register(backend.clone());
+        (SessionManager::new(registry, bus), backend)
+    }
+
+    fn asker_params() -> SessionCreateParams {
+        let mut p = params(None);
+        p.backend = "asker".into();
+        p
+    }
+
+    async fn wait_approvals_received(backend: &Asker, n: usize) {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while backend.approvals().len() < n {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the backend got {:?}",
+                backend.approvals()
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn approving_resolves_the_approval_and_the_backend_goes_on() {
+        for (approved, reply) in [(true, "approved"), (false, "denied")] {
+            let _home = TempHome::new();
+            let sessions = manager();
+            let id = create(&sessions, params(Some("approve"))).await;
+            events_until(&sessions, &id, is_requested).await;
+            assert_eq!(sessions.list()[0].pending_approvals, 1);
+
+            sessions.approve(&id, "a1".into(), approved).await.unwrap();
+            assert_eq!(sessions.list()[0].pending_approvals, 0);
+            let events = events_until(&sessions, &id, is_turn_end).await;
+            let asked = position(&events, |e| *e == requested("a1"));
+            let answer = position(&events, |e| *e == resolved("a1", approved));
+            let replied = position(&events, |e| *e == text(reply, false));
+            let end = position(&events, is_turn_end_of(1));
+            assert!(
+                asked < answer && answer < replied && replied < end,
+                "{events:?}"
+            );
+            assert_eq!(resolutions(&events).len(), 1, "{events:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn answers_reach_the_backend() {
+        let _home = TempHome::new();
+        let (sessions, backend) = asker_manager(EventBus::new());
+        let id = create(&sessions, asker_params()).await;
+        sessions.send(&id, "x,y".into()).await.unwrap();
+        wait_pending(&sessions, 2).await;
+        sessions.approve(&id, "x".into(), true).await.unwrap();
+        assert_eq!(sessions.list()[0].pending_approvals, 1);
+        sessions.approve(&id, "y".into(), false).await.unwrap();
+        assert_eq!(sessions.list()[0].pending_approvals, 0);
+
+        wait_approvals_received(&backend, 2).await;
+        assert_eq!(
+            backend.approvals(),
+            vec![
+                BackendCommand::Approval {
+                    id: "x".into(),
+                    approved: true
+                },
+                BackendCommand::Approval {
+                    id: "y".into(),
+                    approved: false
+                },
+            ]
+        );
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(
+            resolutions(&events),
+            vec![resolved("x", true), resolved("y", false)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_answer_is_not_pending() {
+        let _home = TempHome::new();
+        let (sessions, backend) = asker_manager(EventBus::new());
+        let id = create(&sessions, asker_params()).await;
+        sessions.send(&id, "x".into()).await.unwrap();
+        wait_pending(&sessions, 1).await;
+        sessions.approve(&id, "x".into(), true).await.unwrap();
+        assert_not_pending(sessions.approve(&id, "x".into(), false).await, "x");
+
+        wait_approvals_received(&backend, 1).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(backend.approvals().len(), 1);
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(resolutions(&events), vec![resolved("x", true)]);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_approval_is_not_pending() {
+        let _home = TempHome::new();
+        let (sessions, backend) = asker_manager(EventBus::new());
+        let id = create(&sessions, asker_params()).await;
+        assert_not_pending(sessions.approve(&id, "nope".into(), true).await, "nope");
+        sessions.send(&id, "x".into()).await.unwrap();
+        wait_pending(&sessions, 1).await;
+        assert_not_pending(sessions.approve(&id, "nope".into(), true).await, "nope");
+        assert_eq!(sessions.list()[0].pending_approvals, 1);
+        assert!(backend.approvals().is_empty());
+        let err = sessions
+            .approve("nope", "x".into(), true)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SessionError::NotFound(_)), "{err:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn of_concurrent_answers_exactly_one_wins() {
+        const ANSWERS: usize = 20;
+        let _home = TempHome::new();
+        let (sessions, backend) = asker_manager(EventBus::new());
+        let sessions = Arc::new(sessions);
+        let id = create(&sessions, asker_params()).await;
+        sessions.send(&id, "x".into()).await.unwrap();
+        wait_pending(&sessions, 1).await;
+
+        let mut answers = JoinSet::new();
+        // Released together, so the answers really race.
+        let start = Arc::new(tokio::sync::Barrier::new(ANSWERS));
+        for i in 0..ANSWERS {
+            let sessions = sessions.clone();
+            let id = id.clone();
+            let start = start.clone();
+            let approved = i % 2 == 0;
+            answers.spawn(async move {
+                start.wait().await;
+                (approved, sessions.approve(&id, "x".into(), approved).await)
+            });
+        }
+        let mut winners = Vec::new();
+        while let Some(answer) = tokio::time::timeout(Duration::from_secs(10), answers.join_next())
+            .await
+            .expect("the answers did not all return")
+        {
+            let (approved, result) = answer.unwrap();
+            match result {
+                Ok(()) => winners.push(approved),
+                Err(error) => assert_not_pending(Err(error), "x"),
+            }
+        }
+        assert_eq!(winners.len(), 1, "{winners:?}");
+        let approved = winners[0];
+
+        wait_approvals_received(&backend, 1).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            backend.approvals(),
+            vec![BackendCommand::Approval {
+                id: "x".into(),
+                approved
+            }]
+        );
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(resolutions(&events), vec![resolved("x", approved)]);
+        assert_eq!(sessions.list()[0].pending_approvals, 0);
+    }
+
+    #[tokio::test]
+    async fn interrupt_cancels_pending_approvals() {
+        let _home = TempHome::new();
+        let (sessions, backend) = asker_manager(EventBus::new());
+        let id = create(&sessions, asker_params()).await;
+        sessions.send(&id, "x,y".into()).await.unwrap();
+        wait_pending(&sessions, 2).await;
+        sessions.interrupt(&id).await.unwrap();
+        assert_eq!(sessions.list()[0].pending_approvals, 0);
+
+        let events = turns(&sessions, &id, 1).await;
+        let tail: Vec<_> = events[events.len() - 3..]
+            .iter()
+            .map(|(_, e)| e.clone())
+            .collect();
+        assert_eq!(
+            tail,
+            vec![
+                resolved("x", false),
+                resolved("y", false),
+                AgentEvent::TurnCompleted {
+                    is_error: true,
+                    result: None,
+                    turn: Some(1),
+                },
+            ]
+        );
+        assert_not_pending(sessions.approve(&id, "x".into(), true).await, "x");
+        // Cancelling sends the backend no answer: the interrupt is enough.
+        assert!(backend.approvals().is_empty());
+    }
+
+    #[tokio::test]
+    async fn interrupt_cancels_the_fake_approval() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(Some("approve"))).await;
+        events_until(&sessions, &id, is_requested).await;
+        sessions.interrupt(&id).await.unwrap();
+        let events = events_until(&sessions, &id, is_turn_end).await;
+        let n = events.len();
+        assert_eq!(events[n - 2].1, resolved("a1", false), "{events:?}");
+        assert_not_pending(sessions.approve(&id, "a1".into(), true).await, "a1");
+        wait_idle(&sessions).await;
+    }
+
+    /// The order on exit: cancelled approvals, then the turns ended in error,
+    /// then `SessionExited`.
+    #[tokio::test]
+    async fn exit_cancels_pending_approvals_before_the_turns_and_session_exited() {
+        let _home = TempHome::new();
+        let (sessions, _backend) = asker_manager(EventBus::new());
+        let id = create(&sessions, asker_params()).await;
+        sessions.send(&id, "x,y".into()).await.unwrap();
+        // Queued behind turn 1, which waits for its approvals.
+        sessions.send(&id, "z".into()).await.unwrap();
+        wait_pending(&sessions, 2).await;
+        sessions.close(&id).await.unwrap();
+
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        let tail: Vec<_> = events[events.len() - 5..]
+            .iter()
+            .map(|(_, e)| e.clone())
+            .collect();
+        assert_eq!(
+            tail,
+            vec![
+                resolved("x", false),
+                resolved("y", false),
+                exited_turn(1),
+                exited_turn(2),
+                AgentEvent::SessionExited { code: Some(0) },
+            ]
+        );
+        assert_eq!(sessions.list()[0].pending_approvals, 0);
+        assert_not_pending(sessions.approve(&id, "x".into(), true).await, "x");
+    }
+
+    /// The same order when the session ends after a panic.
+    #[tokio::test]
+    async fn a_failed_session_cancels_pending_approvals_too() {
+        let _home = TempHome::new();
+        let (sessions, backend) = stuck_manager(EventBus::new());
+        let id = create(&sessions, stuck_params()).await;
+        sessions.send(&id, "first".into()).await.unwrap();
+        backend.events().send(requested("x")).await.unwrap();
+        wait_pending(&sessions, 1).await;
+        let session = sessions.get(&id).unwrap();
+        session.exit_after_failure("broken".into());
+
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        let tail: Vec<_> = events[events.len() - 4..]
+            .iter()
+            .map(|(_, e)| e.clone())
+            .collect();
+        assert_eq!(
+            tail,
+            vec![
+                AgentEvent::BackendError {
+                    message: "broken".into()
+                },
+                resolved("x", false),
+                exited_turn(1),
+                AgentEvent::SessionExited { code: None },
+            ]
+        );
+    }
+
+    /// Some backends resolve an approval themselves: that clears it, and no
+    /// answer is sent back. A resolution of an approval no longer pending
+    /// (here, one a client already answered) is not recorded a second time.
+    #[tokio::test]
+    async fn a_backend_resolution_clears_the_pending_approval() {
+        let _home = TempHome::new();
+        let (sessions, backend) = asker_manager(EventBus::new());
+        let id = create(&sessions, asker_params()).await;
+        sessions.send(&id, "x,y".into()).await.unwrap();
+        wait_pending(&sessions, 2).await;
+        backend.events().send(resolved("x", true)).await.unwrap();
+        wait_pending(&sessions, 1).await;
+        assert_not_pending(sessions.approve(&id, "x".into(), false).await, "x");
+
+        sessions.approve(&id, "y".into(), false).await.unwrap();
+        backend.events().send(resolved("y", true)).await.unwrap();
+        backend.events().send(text("marker", false)).await.unwrap();
+        let events = events_until(&sessions, &id, |e| *e == text("marker", false)).await;
+        assert_eq!(
+            resolutions(&events),
+            vec![resolved("x", true), resolved("y", false)]
+        );
+        wait_approvals_received(&backend, 1).await;
+        assert_eq!(
+            backend.approvals(),
+            vec![BackendCommand::Approval {
+                id: "y".into(),
+                approved: false
+            }]
+        );
+    }
+
+    /// Drops every `ApprovalRequested`.
+    struct DropRequests;
+    impl Interceptor for DropRequests {
+        fn intercept(&self, _: &str, event: AgentEvent) -> Vec<AgentEvent> {
+            if is_requested(&event) {
+                vec![]
+            } else {
+                vec![event]
+            }
+        }
+    }
+
+    /// What is pending is what was recorded: a request the bus dropped is not.
+    #[tokio::test]
+    async fn a_dropped_request_is_not_pending() {
+        let _home = TempHome::new();
+        let mut bus = EventBus::new();
+        bus.add(Arc::new(DropRequests));
+        let (sessions, backend) = asker_manager(bus);
+        let id = create(&sessions, asker_params()).await;
+        sessions.send(&id, "x".into()).await.unwrap();
+        backend.events().send(text("marker", false)).await.unwrap();
+        events_until(&sessions, &id, |e| *e == text("marker", false)).await;
+        assert_eq!(sessions.list()[0].pending_approvals, 0);
+        assert_not_pending(sessions.approve(&id, "x".into(), true).await, "x");
+    }
+
+    /// An answer waiting for room in the backend's command channel when the
+    /// session exits loses to the exit: the approval is resolved once, as
+    /// cancelled, and the answer is told it is no longer pending.
+    #[tokio::test]
+    async fn an_answer_overtaken_by_the_exit_is_not_recorded_twice() {
+        let _home = TempHome::new();
+        let (sessions, backend) = stuck_manager(EventBus::new());
+        let sessions = Arc::new(sessions);
+        let id = create(&sessions, stuck_params()).await;
+        // Fills the only slot.
+        sessions.send(&id, "first".into()).await.unwrap();
+        backend.events().send(requested("x")).await.unwrap();
+        wait_pending(&sessions, 1).await;
+        let answer = tokio::spawn({
+            let sessions = sessions.clone();
+            let id = id.clone();
+            async move { sessions.approve(&id, "x".into(), true).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!answer.is_finished(), "the channel should have been full");
+        backend
+            .events()
+            .send(AgentEvent::SessionExited { code: Some(0) })
+            .await
+            .unwrap();
+
+        let result = tokio::time::timeout(WAIT, answer)
+            .await
+            .expect("the answer waited on after the exit")
+            .unwrap();
+        assert_not_pending(result, "x");
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(resolutions(&events), vec![resolved("x", false)]);
     }
 }

@@ -10,7 +10,7 @@ use h7_protocol::methods::{
     method,
 };
 
-use super::{OnCtrlC, Stop, connect, follow};
+use super::{OnCtrlC, connect, follow};
 
 #[derive(Debug, Args)]
 pub struct RunArgs {
@@ -35,6 +35,13 @@ pub fn run(args: RunArgs) -> anyhow::Result<ExitCode> {
         };
         let cwd = std::path::absolute(&cwd)
             .with_context(|| format!("cannot resolve {}", cwd.display()))?;
+        // The protocol carries paths as JSON strings. Fail here, by name,
+        // rather than with a serialisation error from the request.
+        anyhow::ensure!(
+            cwd.to_str().is_some(),
+            "the working directory {} is not valid Unicode, which H7 cannot pass to the server",
+            cwd.display()
+        );
 
         let mut client = connect(true).await?;
         let created: SessionCreateResult = client
@@ -50,6 +57,7 @@ pub fn run(args: RunArgs) -> anyhow::Result<ExitCode> {
             .await?;
         let session_id = created.session_id;
         eprintln!("session {session_id}");
+        let stop = super::stop_for_run(super::has_turns(&client), created.turn);
 
         let _: SessionSubscribeResult = client
             .request(
@@ -60,13 +68,7 @@ pub fn run(args: RunArgs) -> anyhow::Result<ExitCode> {
                 },
             )
             .await?;
-        let followed = follow(
-            &mut client,
-            &session_id,
-            Stop::TurnCompleted,
-            OnCtrlC::InterruptThenExit,
-        )
-        .await?;
+        let followed = follow(&mut client, &session_id, stop, OnCtrlC::InterruptThenExit).await?;
         Ok(followed.exit_code())
     })
 }

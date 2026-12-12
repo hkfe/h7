@@ -92,18 +92,30 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     })
 }
 
-/// Pipe name without the `\.\pipe\` prefix: `h7-<username>`, plus a hash of
-/// `H7_HOME` when it is set so every test home gets its own pipe.
+/// Pipe name without the `\.\pipe\` prefix: `h7-<username>-<hash>`, plus a
+/// hash of the home when `H7_HOME` is set so every home gets its own pipe.
+///
+/// `<username>` is only there to be readable: it has every character other
+/// than an ASCII letter or digit replaced, so two user names can look the
+/// same in it (`j.smith` and `j_smith`). `<hash>` is of the exact user name
+/// and keeps their pipes apart.
+///
+/// Client and server must derive the same name. Builds from before the user
+/// name hash was added used `h7-<username>` (and hashed `H7_HOME` as written,
+/// not made absolute), so a server started by such a build is not found by a
+/// newer client, and the other way round: stop the old server with the old
+/// build.
 #[cfg(any(windows, test))]
 fn pipe_name(username: &str, h7_home: Option<&std::ffi::OsStr>) -> String {
     let user: String = username
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
+    let user_hash = fnv1a(username.as_bytes());
     match h7_home {
-        None => format!("h7-{user}"),
+        None => format!("h7-{user}-{user_hash:016x}"),
         Some(home) => format!(
-            "h7-{user}-{:016x}",
+            "h7-{user}-{user_hash:016x}-{:016x}",
             fnv1a(home.to_string_lossy().as_bytes())
         ),
     }
@@ -112,7 +124,11 @@ fn pipe_name(username: &str, h7_home: Option<&std::ffi::OsStr>) -> String {
 #[cfg(windows)]
 fn socket_name() -> io::Result<Name<'static>> {
     let username = std::env::var("USERNAME").unwrap_or_else(|_| "user".to_string());
-    let name = pipe_name(&username, std::env::var_os("H7_HOME").as_deref());
+    // The absolute home, as in `paths::home_dir`: the auto-started server is
+    // handed it in that form, and a relative one means a different home in
+    // each working directory.
+    let home = crate::paths::explicit_home();
+    let name = pipe_name(&username, home.as_deref().map(std::path::Path::as_os_str));
     name.to_ns_name::<GenericNamespaced>()
 }
 
@@ -126,7 +142,221 @@ fn socket_name() -> io::Result<Name<'static>> {
     socket_path().to_fs_name::<GenericFilePath>()
 }
 
+/// Who may use the server's named pipe: the user the server runs as, and
+/// nobody else.
+///
+/// The server creates the pipe owned by its user, with an access list that
+/// names only that user ([`owner_only`]); without one, Windows lets every
+/// user on the machine read from it. A client checks who owns the pipe it
+/// has connected to before it sends anything ([`verify_owner`]): a pipe of
+/// this name that another user created first would otherwise be taken for
+/// the server.
+#[cfg(windows)]
+mod pipe_security {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, BorrowedHandle};
+
+    use interprocess::os::windows::security_descriptor::SecurityDescriptor;
+    use widestring::{U16CStr, U16CString};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE, LocalFree,
+    };
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, GetSecurityInfo, SE_KERNEL_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        EqualSid, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER,
+        TokenUser,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    /// A security identifier: a user, here.
+    pub(super) struct Sid {
+        /// Holds the SID. `u64`s rather than bytes, so that it is aligned
+        /// for the `TOKEN_USER` Windows writes in front of a token's SID.
+        buffer: Vec<u64>,
+        /// Where in `buffer` the SID starts, in bytes.
+        offset: usize,
+    }
+
+    impl Sid {
+        /// The user this process runs as.
+        pub(super) fn current_user() -> io::Result<Sid> {
+            let mut token: HANDLE = std::ptr::null_mut();
+            // SAFETY: the pseudo-handle of the current process is always
+            // valid, and `token` is a valid place for the handle.
+            if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let user = Sid::of_token(token);
+            // SAFETY: `token` was opened above and is closed nowhere else.
+            unsafe { CloseHandle(token) };
+            user
+        }
+
+        fn of_token(token: HANDLE) -> io::Result<Sid> {
+            let mut needed = 0u32;
+            // SAFETY: no buffer and a length of 0 are allowed: the call
+            // fails and stores the size it needs in `needed`.
+            if unsafe {
+                GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed)
+            } == 0
+            {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER.cast_signed()) {
+                    return Err(error);
+                }
+            }
+            let words = usize::try_from(needed)
+                .map_err(io::Error::other)?
+                .div_ceil(size_of::<u64>());
+            let mut buffer = vec![0u64; words];
+            let bytes = std::mem::size_of_val(buffer.as_slice());
+            if bytes < size_of::<TOKEN_USER>() {
+                return Err(io::Error::other("no user in the process token"));
+            }
+            // SAFETY: `buffer` is writable for `bytes` bytes, which is what
+            // the call is told (`bytes` came from a `u32`, rounded up by
+            // less than 8).
+            let filled = unsafe {
+                GetTokenInformation(
+                    token,
+                    TokenUser,
+                    buffer.as_mut_ptr().cast(),
+                    u32::try_from(bytes).map_err(io::Error::other)?,
+                    &mut needed,
+                )
+            };
+            if filled == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: the call succeeded, so `buffer` starts with a
+            // `TOKEN_USER`; it is large enough (checked above) and aligned
+            // for one (it is a `u64` buffer).
+            let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+            // The SID follows the `TOKEN_USER` in the same buffer.
+            let offset = (sid as usize)
+                .checked_sub(buffer.as_ptr() as usize)
+                .filter(|offset| *offset < bytes)
+                .ok_or_else(|| io::Error::other("the token's user SID is outside its buffer"))?;
+            Ok(Sid { buffer, offset })
+        }
+
+        fn as_ptr(&self) -> PSID {
+            // Within `buffer`: `offset` was checked when it was computed.
+            self.buffer
+                .as_ptr()
+                .cast::<u8>()
+                .wrapping_add(self.offset)
+                .cast_mut()
+                .cast()
+        }
+
+        /// The SID as text, `S-1-5-21-...`.
+        pub(super) fn string(&self) -> io::Result<String> {
+            let mut text: *mut u16 = std::ptr::null_mut();
+            // SAFETY: `as_ptr` points to a valid SID, and `text` is a valid
+            // place for the pointer to the result.
+            if unsafe { ConvertSidToStringSidW(self.as_ptr(), &mut text) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: on success `text` points to a NUL-terminated string,
+            // which stays allocated until the `LocalFree` below.
+            let string = unsafe { U16CStr::from_ptr_str(text) }.to_string_lossy();
+            // SAFETY: the string was allocated for us with `LocalAlloc` and
+            // is not used after this.
+            unsafe { LocalFree(text.cast()) };
+            Ok(string)
+        }
+    }
+
+    /// A security descriptor for the pipe: owned by `user`, and open to
+    /// `user` alone.
+    pub(super) fn owner_only(user: &Sid) -> io::Result<SecurityDescriptor> {
+        let sid = user.string()?;
+        // `O:` the owner. `D:` the access list: `P`, protected, so that it
+        // is exactly what is written here, and one entry that allows (`A`)
+        // all access (`GA`) to the user. Whoever has no entry has no access.
+        let sddl = format!("O:{sid}D:P(A;;GA;;;{sid})");
+        let sddl = U16CString::from_str(&sddl)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        SecurityDescriptor::deserialize(&sddl)
+    }
+
+    /// Fails with `PermissionDenied` unless the pipe behind `pipe` (either
+    /// end of it) is owned by `expected`.
+    ///
+    /// The owner of a pipe is the user who created its first instance, or
+    /// the owner that user named, and a user can name only itself (or, as an
+    /// administrator, anyone: but an administrator can reach the server's
+    /// memory anyway). So a pipe owned by us was created by us.
+    pub(super) fn verify_owner(pipe: BorrowedHandle<'_>, expected: &Sid) -> io::Result<()> {
+        let mut owner: PSID = std::ptr::null_mut();
+        let mut descriptor = std::ptr::null_mut();
+        // SAFETY: `pipe` is an open handle for as long as it is borrowed;
+        // `owner` and `descriptor` are valid places for the results, and the
+        // parts not asked for may be null.
+        let status = unsafe {
+            GetSecurityInfo(
+                pipe.as_raw_handle(),
+                SE_KERNEL_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut owner,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut descriptor,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status.cast_signed()));
+        }
+        // SAFETY: on success `owner` is null or points to a valid SID inside
+        // `descriptor`, which is still allocated; `expected` is a valid SID.
+        let ours = !owner.is_null() && unsafe { EqualSid(owner, expected.as_ptr()) } != 0;
+        // SAFETY: `descriptor` was allocated for us with `LocalAlloc`;
+        // neither it nor `owner`, which points into it, is used after this.
+        unsafe { LocalFree(descriptor) };
+        if ours {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the H7 pipe is owned by another user; not talking to it",
+            ))
+        }
+    }
+
+    #[cfg(test)]
+    impl Sid {
+        /// The local system account: a user that is never the one running
+        /// the tests' client.
+        pub(super) fn local_system() -> Sid {
+            use windows_sys::Win32::Security::{
+                CreateWellKnownSid, SECURITY_MAX_SID_SIZE, WinLocalSystemSid,
+            };
+            let mut buffer = vec![0u64; (SECURITY_MAX_SID_SIZE as usize).div_ceil(8)];
+            let mut size = SECURITY_MAX_SID_SIZE;
+            // SAFETY: `buffer` is writable for `size` bytes.
+            let made = unsafe {
+                CreateWellKnownSid(
+                    WinLocalSystemSid,
+                    std::ptr::null_mut(),
+                    buffer.as_mut_ptr().cast(),
+                    &mut size,
+                )
+            };
+            assert_ne!(made, 0, "{}", io::Error::last_os_error());
+            Sid { buffer, offset: 0 }
+        }
+    }
+}
+
 /// Creates the home directory if needed and starts listening.
+///
+/// Only the current user can connect: on Unix the socket and the home
+/// directory around it are owner-only; on Windows the pipe is created with a
+/// security descriptor that names the user alone (see `pipe_security`).
 ///
 /// Fails with `ErrorKind::AddrInUse` if a live server already owns the name.
 pub fn bind() -> io::Result<Listener> {
@@ -135,10 +365,15 @@ pub fn bind() -> io::Result<Listener> {
     restrict_home_permissions()?;
     #[cfg(unix)]
     remove_stale_socket()?;
-    let listener = ListenerOptions::new()
-        .name(socket_name()?)
-        .create_tokio()
-        .map_err(map_bind_error)?;
+    let options = ListenerOptions::new().name(socket_name()?);
+    // Without this, every user of the machine could read from the pipe.
+    #[cfg(windows)]
+    let options = {
+        use interprocess::os::windows::local_socket::ListenerOptionsExt as _;
+        let user = pipe_security::Sid::current_user()?;
+        options.security_descriptor(pipe_security::owner_only(&user)?)
+    };
+    let listener = options.create_tokio().map_err(map_bind_error)?;
     #[cfg(unix)]
     restrict_socket_permissions()?;
     Ok(Listener(listener))
@@ -181,11 +416,11 @@ fn restrict_home_permissions() -> io::Result<()> {
 ///   backlog, `EINTR`, ...) says nothing about staleness, so it is returned
 ///   and nothing is deleted.
 ///
-/// This check-delete-bind sequence is not race-free between two servers
-/// starting at once. The server itself takes no lock: only the client
-/// auto-start code serialises starts, by holding the `server.lock` file lock
-/// (see `paths::lock_file`) while it spawns a server and waits for it. Two
-/// servers started by hand at the same moment can still race here.
+/// This check-delete-bind sequence is not race-free by itself between two
+/// servers starting at once: the callers serialise it with the `server.lock`
+/// file lock (see `paths::lock_file`). The server holds it while it binds,
+/// and a client that auto-starts a server holds it, for that server, from
+/// before it spawns it until it accepts connections.
 #[cfg(unix)]
 fn remove_stale_socket() -> io::Result<()> {
     remove_stale_socket_at(&socket_path())
@@ -247,11 +482,25 @@ fn restrict_socket_permissions() -> io::Result<()> {
     std::fs::set_permissions(socket_path(), std::fs::Permissions::from_mode(0o600))
 }
 
+/// Connects to the server of this home.
+///
+/// On Windows, fails with `ErrorKind::PermissionDenied` if the pipe was not
+/// created by the current user (see `pipe_security`). On Unix the socket is
+/// trusted for where it is: inside the home directory, which only its owner
+/// can enter.
 pub async fn connect() -> io::Result<Stream> {
     let result = RawStream::connect(socket_name()?).await;
     #[cfg(unix)]
     let result = result.map_err(map_connect_error);
-    result.map(Stream)
+    let stream = result.map(Stream)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        let RawStream::NamedPipe(pipe) = &stream.0;
+        let user = pipe_security::Sid::current_user()?;
+        pipe_security::verify_owner(pipe.as_handle(), &user)?;
+    }
+    Ok(stream)
 }
 
 #[cfg(test)]
@@ -358,16 +607,166 @@ mod tests {
         assert_eq!(n, 0, "expected end of stream");
     }
 
+    /// What `pipe`'s security descriptor says about its owner and who may
+    /// use it, in the security descriptor string format.
+    #[cfg(windows)]
+    fn owner_and_access(pipe: std::os::windows::io::BorrowedHandle<'_>) -> String {
+        use interprocess::os::windows::security_descriptor::{
+            AsSecurityDescriptorExt, BorrowedSecurityDescriptor,
+        };
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION};
+
+        let parts = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+        let mut descriptor = std::ptr::null_mut();
+        // SAFETY: `pipe` is open while borrowed; only the descriptor is
+        // asked for, and `descriptor` is a valid place for it.
+        let status = unsafe {
+            GetSecurityInfo(
+                pipe.as_raw_handle(),
+                SE_KERNEL_OBJECT,
+                parts,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut descriptor,
+            )
+        };
+        assert_eq!(status, 0, "GetSecurityInfo failed");
+        // SAFETY: `descriptor` is a valid security descriptor until the
+        // `LocalFree` below, and the borrow ends before it.
+        let text = unsafe { BorrowedSecurityDescriptor::from_ptr(descriptor) }
+            .serialize(parts, |text| text.to_string_lossy())
+            .unwrap();
+        // SAFETY: allocated for us with `LocalAlloc`, not used after this.
+        unsafe { LocalFree(descriptor) };
+        text
+    }
+
+    /// "Owned by `user`, all access for `user` and nobody else", written the
+    /// way Windows writes it back: for a well-known account it prints an
+    /// alias (`LA` for the built-in Administrator, as on CI machines) where
+    /// the identifier was given.
+    #[cfg(windows)]
+    fn owner_only_as_windows_writes_it(user: &str) -> String {
+        use interprocess::os::windows::security_descriptor::{
+            AsSecurityDescriptorExt, SecurityDescriptor,
+        };
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION};
+
+        // `FA`, all access to a file, is what the `GA` asked for means for a pipe.
+        let sddl =
+            widestring::U16CString::from_str(format!("O:{user}D:P(A;;FA;;;{user})")).unwrap();
+        SecurityDescriptor::deserialize(&sddl)
+            .unwrap()
+            .serialize(
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                |text| text.to_string_lossy(),
+            )
+            .unwrap()
+    }
+    /// The pipe is owned by the user who runs the server and lets that user
+    /// in and nobody else, and that user's client connects to it.
+    ///
+    /// Not tested, for want of a second account on the test machine: that
+    /// another user is in fact refused by Windows, and that a client refuses
+    /// a pipe another user really created (the next test covers the check
+    /// with a made-up expectation instead).
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_pipe_is_owned_by_and_open_to_the_current_user_only() {
+        use std::os::windows::io::AsHandle;
+        const LIMIT: Duration = Duration::from_secs(5);
+        let _home = TempHome::new();
+        let listener = bind().unwrap();
+        let (client, server) =
+            tokio::time::timeout(LIMIT, async { tokio::join!(connect(), listener.accept()) })
+                .await
+                .expect("connect timed out");
+        let (client, _server) = (
+            client.expect("a same-user client must connect"),
+            server.unwrap(),
+        );
+
+        let user = pipe_security::Sid::current_user()
+            .unwrap()
+            .string()
+            .unwrap();
+        assert!(user.starts_with("S-1-"), "{user}");
+        let RawStream::NamedPipe(pipe) = &client.0;
+        assert_eq!(
+            owner_and_access(pipe.as_handle()),
+            owner_only_as_windows_writes_it(&user)
+        );
+
+        // Every later instance of the pipe is as closed as the first.
+        let (second, server) =
+            tokio::time::timeout(LIMIT, async { tokio::join!(connect(), listener.accept()) })
+                .await
+                .expect("the second connect timed out");
+        let (second, _server) = (second.unwrap(), server.unwrap());
+        let RawStream::NamedPipe(pipe) = &second.0;
+        assert_eq!(
+            owner_and_access(pipe.as_handle()),
+            owner_only_as_windows_writes_it(&user)
+        );
+    }
+
+    /// The client's check of the pipe's owner: it passes for the user who
+    /// created the pipe and fails for any other.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_owner_check_passes_for_us_and_fails_for_another_user() {
+        use std::os::windows::io::AsHandle;
+        let _home = TempHome::new();
+        let listener = bind().unwrap();
+        let (client, server) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                RawStream::connect(socket_name().unwrap()),
+                listener.accept()
+            )
+        })
+        .await
+        .expect("connect timed out");
+        let (client, _server) = (Stream(client.unwrap()), server.unwrap());
+        let RawStream::NamedPipe(pipe) = &client.0;
+
+        let us = pipe_security::Sid::current_user().unwrap();
+        pipe_security::verify_owner(pipe.as_handle(), &us).unwrap();
+        let someone_else = pipe_security::Sid::local_system();
+        let err = pipe_security::verify_owner(pipe.as_handle(), &someone_else)
+            .expect_err("the pipe is not owned by the system account");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err:?}");
+    }
+
     #[test]
     fn pipe_name_is_stable_and_distinct_per_home() {
         use std::ffi::OsStr;
-        assert_eq!(pipe_name("al ice", None), "h7-al_ice");
+        assert_eq!(
+            pipe_name("al ice", None),
+            format!("h7-al_ice-{:016x}", fnv1a(b"al ice"))
+        );
         let a = pipe_name("u", Some(OsStr::new("/tmp/a")));
         assert_eq!(a, pipe_name("u", Some(OsStr::new("/tmp/a"))));
         assert_ne!(a, pipe_name("u", Some(OsStr::new("/tmp/b"))));
-        assert_eq!(a.len(), "h7-u-".len() + 16);
+        assert_eq!(a.len(), "h7-u-".len() + 16 + 1 + 16);
         // Known FNV-1a vector: hash of "a".
         assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
+    }
+
+    /// User names that differ only in characters the pipe name cannot carry
+    /// must not share a pipe.
+    #[test]
+    fn pipe_names_differ_for_users_that_sanitise_alike() {
+        use std::ffi::OsStr;
+        assert_ne!(pipe_name("j.smith", None), pipe_name("j_smith", None));
+        assert_ne!(pipe_name("j smith", None), pipe_name("j-smith", None));
+        let home = Some(OsStr::new("/tmp/a"));
+        assert_ne!(pipe_name("j.smith", home), pipe_name("j_smith", home));
+        assert_eq!(pipe_name("j.smith", None), pipe_name("j.smith", None));
     }
 
     #[cfg(unix)]

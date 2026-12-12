@@ -67,6 +67,10 @@ pub mod code {
     pub const SESSION_NOT_FOUND: i32 = -32002;
     pub const BACKEND_FAILED: i32 = -32003;
     pub const UNKNOWN_BACKEND: i32 = -32004;
+    /// `session.approve` for an approval that is unknown or already answered.
+    pub const APPROVAL_NOT_PENDING: i32 = -32005;
+    /// `session.create` while the server is shutting down.
+    pub const SHUTTING_DOWN: i32 = -32006;
 }
 
 impl Request {

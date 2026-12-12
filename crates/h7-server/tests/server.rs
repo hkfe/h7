@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use h7_protocol::PROTOCOL_VERSION;
@@ -8,12 +8,13 @@ use h7_protocol::codec::{MessageReader, write_message};
 use h7_protocol::event::{AgentEvent, SessionState};
 use h7_protocol::methods::{
     ClientInfo, ClientKind, Empty, HelloParams, HelloResult, ServerStatusResult,
-    SessionCreateResult, SessionEventParams, SessionInfo, SessionListResult, SessionStateParams,
-    SessionSubscribeResult, method,
+    SessionCreateResult, SessionEventParams, SessionInfo, SessionListResult, SessionSendResult,
+    SessionStateParams, SessionSubscribeResult, capability, method,
 };
 use h7_protocol::rpc::{Message, Notification, Outcome, Request, Response, code};
 use h7_protocol::test_support::TempHome;
 use h7_protocol::transport::{Stream, connect};
+use h7_server::backend::fake::STUBBORN_DELAY;
 use h7_server::{ServerConfig, run};
 use serde_json::{Value, json};
 use tokio::io::{ReadHalf, WriteHalf};
@@ -24,12 +25,16 @@ type ServerTask = JoinHandle<anyhow::Result<()>>;
 fn start() -> ServerTask {
     tokio::spawn(run(ServerConfig {
         enable_fake_backend: false,
+        handle_signals: false,
+        take_start_lock: true,
     }))
 }
 
 fn start_fake() -> ServerTask {
     tokio::spawn(run(ServerConfig {
         enable_fake_backend: true,
+        handle_signals: false,
+        take_start_lock: true,
     }))
 }
 
@@ -54,6 +59,8 @@ struct Conn {
     next_id: u64,
     /// Notifications that arrived while waiting for a response.
     inbox: VecDeque<Notification>,
+    /// Responses that arrived while waiting for another one, by id.
+    responses: HashMap<u64, Response>,
 }
 
 impl Conn {
@@ -64,19 +71,35 @@ impl Conn {
             writer: w,
             next_id: 1,
             inbox: VecDeque::new(),
+            responses: HashMap::new(),
         }
     }
 
     async fn request(&mut self, method: &str, params: Value) -> Response {
+        let id = self.start(method, params).await;
+        self.response(id).await
+    }
+
+    /// Sends a request without waiting for its response; returns its id.
+    async fn start(&mut self, method: &str, params: Value) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         let msg = Message::Request(Request::new(id, method, params));
         write_message(&mut self.writer, &msg).await.unwrap();
+        id
+    }
+
+    /// The response to request `id`, keeping other responses and
+    /// notifications that arrive first.
+    async fn response(&mut self, id: u64) -> Response {
+        if let Some(resp) = self.responses.remove(&id) {
+            return resp;
+        }
         loop {
             match self.reader.next().await.unwrap() {
+                Some(Message::Response(resp)) if resp.id == id => return resp,
                 Some(Message::Response(resp)) => {
-                    assert_eq!(resp.id, id);
-                    return resp;
+                    self.responses.insert(resp.id, resp);
                 }
                 Some(Message::Notification(n)) => self.inbox.push_back(n),
                 other => panic!("expected a response, got {other:?}"),
@@ -110,9 +133,10 @@ impl Conn {
         ok(self.request(method::SESSION_SUBSCRIBE, params).await)
     }
 
-    async fn send_text(&mut self, id: &str, text: &str) {
+    async fn send_text(&mut self, id: &str, text: &str) -> u64 {
         let params = json!({"session_id": id, "text": text});
-        let _: Empty = ok(self.request(method::SESSION_SEND, params).await);
+        let result: SessionSendResult = ok(self.request(method::SESSION_SEND, params).await);
+        result.turn.expect("session.send must return the turn")
     }
 
     /// Collects events and states until `done` accepts the stream so far.
@@ -183,7 +207,7 @@ fn err_code(resp: Response) -> i32 {
 }
 
 async fn stop(server: ServerTask) {
-    tokio::time::timeout(Duration::from_secs(2), server)
+    tokio::time::timeout(Duration::from_secs(10), server)
         .await
         .expect("run must finish")
         .unwrap()
@@ -381,6 +405,8 @@ async fn second_server_refuses_to_start() {
 
     let err = run(ServerConfig {
         enable_fake_backend: false,
+        handle_signals: false,
+        take_start_lock: true,
     })
     .await
     .expect_err("second server must not start");
@@ -400,7 +426,14 @@ async fn log_file_records_hello() {
     stop(server).await;
 
     let log = std::fs::read_to_string(home.path().join("logs").join("server.log")).unwrap();
-    assert!(log.contains("hello"), "{log}");
+    // The hello line, with who said it.
+    let pid = format!("pid={}", std::process::id());
+    assert!(
+        log.lines().any(|line| line.contains(" hello ")
+            && line.contains("name=test")
+            && line.contains(&pid)),
+        "{log}"
+    );
 }
 
 fn turn_done(events: &[(u64, AgentEvent)], states: &[SessionState]) -> bool {
@@ -426,7 +459,8 @@ async fn create_subscribe_receives_all_events() {
     assert_eq!(
         events[1].1,
         AgentEvent::UserMessage {
-            text: "hello".into()
+            text: "hello".into(),
+            turn: Some(1),
         }
     );
     assert_eq!(states.last(), Some(&SessionState::Idle));
@@ -729,12 +763,21 @@ async fn backend_crash_mid_turn() {
                     .any(|(_, e)| matches!(e, AgentEvent::SessionExited { .. }))
         })
         .await;
-    let tail: Vec<&AgentEvent> = events.iter().rev().take(2).rev().map(|(_, e)| e).collect();
+    let tail: Vec<&AgentEvent> = events.iter().rev().take(3).rev().map(|(_, e)| e).collect();
     assert!(
         matches!(tail[0], AgentEvent::BackendError { .. }),
         "{events:?}"
     );
-    assert_eq!(*tail[1], AgentEvent::SessionExited { code: Some(1) });
+    // The turn the crash interrupted ends before the session does.
+    assert_eq!(
+        *tail[1],
+        AgentEvent::TurnCompleted {
+            is_error: true,
+            result: Some("session exited".into()),
+            turn: Some(1),
+        }
+    );
+    assert_eq!(*tail[2], AgentEvent::SessionExited { code: Some(1) });
     assert_eq!(states.last(), Some(&SessionState::Exited));
     let list: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
     assert_eq!(list.sessions[0].state, SessionState::Exited);
@@ -839,5 +882,495 @@ async fn disconnected_subscriber_does_not_stall_shutdown() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     b.shutdown().await;
+    stop(server).await;
+}
+
+#[tokio::test]
+async fn hello_advertises_turns_approvals_and_unsubscribe() {
+    let _home = TempHome::new();
+    let server = start();
+    let mut c = Conn::open().await;
+    let hello = c.hello().await;
+    for name in [
+        capability::TURNS,
+        capability::APPROVALS,
+        capability::UNSUBSCRIBE,
+    ] {
+        assert!(
+            hello.capabilities.iter().any(|c| c == name),
+            "{name} missing from {:?}",
+            hello.capabilities
+        );
+    }
+    c.shutdown().await;
+    stop(server).await;
+}
+
+fn is_partial(text: &'static str) -> impl Fn(&[(u64, AgentEvent)], &[SessionState]) -> bool {
+    move |events, _| {
+        events.iter().any(
+            |(_, e)| matches!(e, AgentEvent::AssistantText { text: t, partial: true } if t == text),
+        )
+    }
+}
+
+/// A `session.close` that waits for a slow backend must not hold up the
+/// connection's other requests.
+#[tokio::test]
+async fn a_slow_close_does_not_block_the_connection() {
+    let _home = TempHome::new();
+    let server = start_fake();
+    let mut c = Conn::open().await;
+    c.hello().await;
+    // After `stubborn`, the fake takes 2 s to obey `Shutdown`.
+    let stubborn = c.create(Some("stubborn")).await;
+    c.subscribe(&stubborn, 0).await;
+    c.collect_until(turn_done).await;
+    let slow = c.create(Some("slow")).await;
+    c.subscribe(&slow, 0).await;
+    c.collect_until(is_partial("slow")).await;
+
+    // Checked by order, not by time, so a slow machine cannot fail it: the
+    // close cannot be answered before the backend exits, `STUBBORN_DELAY`
+    // after the close asks it to.
+    let asked = tokio::time::Instant::now();
+    let close = c
+        .start(method::SESSION_CLOSE, json!({"session_id": stubborn}))
+        .await;
+    let status = tokio::time::timeout(WAIT, c.status())
+        .await
+        .expect("no answer to server.status");
+    assert!(
+        !c.responses.contains_key(&close),
+        "server.status waited for session.close"
+    );
+    assert_eq!(status.sessions, 2);
+    let _: Empty = ok(c
+        .request(method::SESSION_INTERRUPT, json!({"session_id": slow}))
+        .await);
+    let (events, _) = c
+        .collect_until(|events, _| {
+            events
+                .iter()
+                .any(|(_, e)| matches!(e, AgentEvent::TurnCompleted { .. }))
+        })
+        .await;
+    assert!(
+        matches!(
+            events.last(),
+            Some((_, AgentEvent::TurnCompleted { is_error: true, .. }))
+        ),
+        "the interrupt was not delivered: {events:?}"
+    );
+
+    let _: Empty = ok(c.response(close).await);
+    assert!(
+        asked.elapsed() >= STUBBORN_DELAY,
+        "session.close answered before the backend could have exited"
+    );
+    c.shutdown().await;
+    stop(server).await;
+}
+
+/// A `session.close` whose client disconnects before the answer still closes
+/// the session.
+#[tokio::test]
+async fn a_close_completes_after_its_client_leaves() {
+    let _home = TempHome::new();
+    let server = start_fake();
+    let mut c = Conn::open().await;
+    c.hello().await;
+    let id = c.create(Some("stubborn")).await;
+    c.subscribe(&id, 0).await;
+    c.collect_until(turn_done).await;
+    c.start(method::SESSION_CLOSE, json!({"session_id": id}))
+        .await;
+    // Long enough for the server to read the request before the hang-up.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(c);
+
+    let mut d = Conn::open().await;
+    d.hello().await;
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let list: SessionListResult = ok(d.request(method::SESSION_LIST, json!({})).await);
+        if list.sessions[0].state == SessionState::Exited {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the session was never closed"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    d.shutdown().await;
+    stop(server).await;
+}
+
+#[tokio::test]
+async fn create_during_shutdown_is_refused() {
+    let _home = TempHome::new();
+    let server = start_fake();
+    let mut c = Conn::open().await;
+    c.hello().await;
+    // Closing it takes 2 s: the shutdown stays in progress that long.
+    let id = c.create(Some("stubborn")).await;
+    c.subscribe(&id, 0).await;
+    c.collect_until(turn_done).await;
+    let shutdown = c.start(method::SERVER_SHUTDOWN, json!({})).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let resp = c
+        .request(
+            method::SESSION_CREATE,
+            json!({"backend": "fake", "cwd": std::env::temp_dir(), "prompt": "hi"}),
+        )
+        .await;
+    assert_eq!(err_code(resp), code::SHUTTING_DOWN);
+    let list: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
+    let ids: Vec<&str> = list.sessions.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, vec![id.as_str()]);
+
+    let _: Empty = ok(c.response(shutdown).await);
+    stop(server).await;
+}
+
+/// The seqs of the `session.event` notifications in `notifications`.
+fn event_seqs<'a>(notifications: impl IntoIterator<Item = &'a Notification>) -> Vec<u64> {
+    notifications
+        .into_iter()
+        .filter(|n| n.method == method::SESSION_EVENT)
+        .map(|n| {
+            serde_json::from_value::<SessionEventParams>(n.params.clone())
+                .unwrap()
+                .seq
+        })
+        .collect()
+}
+
+/// Lets anything still in flight arrive, then flushes it into the inbox
+/// with a round trip.
+async fn settle(c: &mut Conn) {
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    c.status().await;
+}
+
+#[tokio::test]
+async fn subscribing_twice_delivers_each_event_once() {
+    let _home = TempHome::new();
+    let server = start_fake();
+    let mut c = Conn::open().await;
+    c.hello().await;
+    let id = c.create(None).await;
+    // `SessionStarted` (seq 1) is recorded at creation, so neither
+    // subscription replays anything: every event after it is live.
+    c.subscribe(&id, 1).await;
+    c.subscribe(&id, 1).await;
+    c.send_text(&id, "hi").await;
+    let (events, _) = c.collect_until(turn_done).await;
+    settle(&mut c).await;
+
+    let mut seqs: Vec<u64> = events.iter().map(|(s, _)| *s).collect();
+    seqs.extend(event_seqs(&c.inbox));
+    assert_eq!(seqs, (2..=7).collect::<Vec<_>>());
+
+    // A later subscription from further back replaces the first one: it
+    // replays from its own point, once, and nothing else arrives.
+    c.inbox.clear();
+    c.subscribe(&id, 0).await;
+    settle(&mut c).await;
+    assert_eq!(event_seqs(&c.inbox), (1..=7).collect::<Vec<_>>());
+    c.shutdown().await;
+    stop(server).await;
+}
+
+#[tokio::test]
+async fn unsubscribe_stops_only_that_clients_stream() {
+    let _home = TempHome::new();
+    let server = start_fake();
+    let mut a = Conn::open().await;
+    a.hello().await;
+    let mut b = Conn::open().await;
+    b.hello().await;
+    let id = a.create(None).await;
+    a.subscribe(&id, 0).await;
+    b.subscribe(&id, 0).await;
+
+    let _: Empty = ok(a
+        .request(method::SESSION_UNSUBSCRIBE, json!({"session_id": id}))
+        .await);
+    // Whatever arrived before the response is not the test's concern.
+    a.inbox.clear();
+    b.send_text(&id, "hi").await;
+    let (events, _) = b.collect_until(turn_done).await;
+    assert!(
+        events
+            .iter()
+            .any(|(_, e)| matches!(e, AgentEvent::TurnCompleted { .. })),
+        "{events:?}"
+    );
+    settle(&mut a).await;
+    assert!(
+        a.inbox.iter().all(|n| n.method != method::SESSION_EVENT),
+        "events after unsubscribe: {:?}",
+        a.inbox
+    );
+
+    // Unsubscribing again, or from a session never subscribed to, succeeds.
+    let _: Empty = ok(a
+        .request(method::SESSION_UNSUBSCRIBE, json!({"session_id": id}))
+        .await);
+    let _: Empty = ok(a
+        .request(method::SESSION_UNSUBSCRIBE, json!({"session_id": "nope"}))
+        .await);
+    a.shutdown().await;
+    stop(server).await;
+}
+
+/// Over a real connection: the prompt's turn comes back from `session.create`,
+/// a send during a slow turn is queued and answered in its own turn, and the
+/// session list shows the queue and the model.
+#[tokio::test]
+async fn sends_are_queued_and_answered_in_turn() {
+    let _home = TempHome::new();
+    let server = start_fake();
+    let mut c = Conn::open().await;
+    c.hello().await;
+    let params = json!({"backend": "fake", "cwd": std::env::temp_dir(), "prompt": "slow"});
+    let created: SessionCreateResult = ok(c.request(method::SESSION_CREATE, params).await);
+    assert_eq!(created.turn, Some(1));
+    let id = created.session_id;
+    let none: SessionCreateResult = ok(c
+        .request(
+            method::SESSION_CREATE,
+            json!({"backend": "fake", "cwd": std::env::temp_dir()}),
+        )
+        .await);
+    assert_eq!(none.turn, None);
+
+    assert_eq!(c.send_text(&id, "hi").await, 2);
+    let list: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
+    let info = &list.sessions[0];
+    assert_eq!(info.state, SessionState::Running);
+    assert_eq!(info.queued, 1);
+    assert_eq!(info.model.as_deref(), Some("fake-1"));
+
+    c.subscribe(&id, 0).await;
+    let (events, _) = c.collect_until(turns_done(2)).await;
+    let ends: Vec<_> = events
+        .iter()
+        .filter_map(|(_, e)| match e {
+            AgentEvent::TurnCompleted { result, turn, .. } => Some((turn.unwrap(), result.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        vec![
+            (1, Some("echo: slow".to_string())),
+            (2, Some("echo: hi".to_string()))
+        ]
+    );
+    let list: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
+    assert_eq!(list.sessions[0].queued, 0);
+    c.shutdown().await;
+    stop(server).await;
+}
+
+fn approval_requested() -> AgentEvent {
+    AgentEvent::ApprovalRequested {
+        id: "a1".into(),
+        tool: "shell".into(),
+        input: json!({"command": "echo hi"}),
+    }
+}
+
+fn approve_params(id: &str, approved: bool) -> Value {
+    json!({"session_id": id, "approval_id": "a1", "approved": approved})
+}
+
+/// Both subscribers see the request; B's answer wins; both see one
+/// resolution, then the turn's text; A's late answer is refused.
+#[tokio::test]
+async fn the_first_answer_to_an_approval_wins() {
+    let _home = TempHome::new();
+    let server = start_fake();
+    let mut a = Conn::open().await;
+    a.hello().await;
+    let mut b = Conn::open().await;
+    b.hello().await;
+    let id = a.create(None).await;
+    a.subscribe(&id, 0).await;
+    b.subscribe(&id, 0).await;
+    a.send_text(&id, "approve").await;
+
+    let asked = |events: &[(u64, AgentEvent)], _: &[SessionState]| {
+        events.iter().any(|(_, e)| *e == approval_requested())
+    };
+    let (a_asked, _) = a.collect_until(asked).await;
+    let (b_asked, _) = b.collect_until(asked).await;
+    assert_eq!(a_asked, b_asked);
+    let list: SessionListResult = ok(a.request(method::SESSION_LIST, json!({})).await);
+    assert_eq!(list.sessions[0].pending_approvals, 1);
+
+    let _: Empty = ok(b
+        .request(method::SESSION_APPROVE, approve_params(&id, true))
+        .await);
+    let late = a
+        .request(method::SESSION_APPROVE, approve_params(&id, false))
+        .await;
+    assert_eq!(err_code(late), code::APPROVAL_NOT_PENDING);
+
+    let (a_rest, _) = a.collect_until(turns_done(1)).await;
+    let (b_rest, _) = b.collect_until(turns_done(1)).await;
+    assert_eq!(a_rest, b_rest);
+    let rest: Vec<AgentEvent> = a_rest.into_iter().map(|(_, e)| e).collect();
+    assert_eq!(
+        rest,
+        vec![
+            AgentEvent::ApprovalResolved {
+                id: "a1".into(),
+                approved: true,
+            },
+            AgentEvent::AssistantText {
+                text: "approved".into(),
+                partial: false,
+            },
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: Some("approved".into()),
+                turn: Some(1),
+            },
+        ]
+    );
+    let list: SessionListResult = ok(a.request(method::SESSION_LIST, json!({})).await);
+    assert_eq!(list.sessions[0].pending_approvals, 0);
+
+    let unknown = a
+        .request(
+            method::SESSION_APPROVE,
+            json!({"session_id": "nope", "approval_id": "a1", "approved": true}),
+        )
+        .await;
+    assert_eq!(err_code(unknown), code::SESSION_NOT_FOUND);
+    a.shutdown().await;
+    stop(server).await;
+}
+
+/// SplitMix64 with a fixed seed: a stress test must do the same thing on
+/// every run.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, bound: u64) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (z ^ (z >> 31)) % bound
+    }
+}
+
+/// Panics unless `seqs` is exactly 1, 2, ..., `last`.
+fn assert_every_seq_once(seqs: &[u64], last: u64, who: &str) {
+    let wrong = seqs
+        .iter()
+        .zip(1u64..)
+        .find(|(seq, expected)| *seq != expected);
+    if let Some((seq, expected)) = wrong {
+        panic!("{who}: seq {seq} where {expected} belongs");
+    }
+    assert_eq!(seqs.len() as u64, last, "{who}: wrong number of events");
+}
+
+/// Eight clients subscribe at scattered points of one long turn. Whatever
+/// part of the turn each finds already recorded and whatever part it sees
+/// live, it ends with every event exactly once and in order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn subscribers_attaching_mid_turn_see_every_event_once_in_order() {
+    const SUBSCRIBERS: u64 = 8;
+    const TEXTS: u64 = 2000;
+    const LIMIT: Duration = Duration::from_secs(20);
+
+    let _home = TempHome::new();
+    let server = start_fake();
+    // Follows the turn from its start and lets each subscriber go when the
+    // turn has reached that subscriber's point.
+    let mut pilot = Conn::open().await;
+    pilot.hello().await;
+    let id = pilot.create(None).await;
+    pilot.subscribe(&id, 0).await;
+
+    let mut rng = Rng(0x00c0_ffee);
+    let slot = TEXTS / SUBSCRIBERS;
+    let mut waiting = Vec::new();
+    let mut subscribers = Vec::new();
+    for index in 0..SUBSCRIBERS {
+        // One point in each eighth of the turn.
+        let attach_at = index * slot + 1 + rng.below(slot);
+        let (go, gone) = tokio::sync::oneshot::channel::<()>();
+        // Connected before the turn: its point is when it subscribes.
+        let mut conn = Conn::open().await;
+        conn.hello().await;
+        let id = id.clone();
+        subscribers.push(tokio::spawn(async move {
+            gone.await.unwrap();
+            let subscribed = conn.subscribe(&id, 0).await;
+            let (events, _) = conn.collect_until(turns_done(1)).await;
+            let seqs: Vec<u64> = events.iter().map(|(seq, _)| *seq).collect();
+            (subscribed.last_seq, seqs)
+        }));
+        waiting.push((attach_at, Some(go)));
+    }
+
+    pilot.send_text(&id, &format!("drip {TEXTS}")).await;
+    let mut seen = Vec::new();
+    let following = async {
+        loop {
+            let n = pilot.notification().await;
+            if n.method != method::SESSION_EVENT {
+                continue;
+            }
+            let p: SessionEventParams = serde_json::from_value(n.params).unwrap();
+            seen.push(p.seq);
+            for (attach_at, go) in &mut waiting {
+                if p.seq >= *attach_at
+                    && let Some(go) = go.take()
+                {
+                    go.send(()).unwrap();
+                }
+            }
+            if matches!(p.event, AgentEvent::TurnCompleted { .. }) {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(LIMIT, following)
+        .await
+        .expect("the turn did not end in time");
+    let last = *seen.last().unwrap();
+    assert!(last >= TEXTS, "{last}");
+    assert_every_seq_once(&seen, last, "the subscriber from the start");
+
+    let mut attached = Vec::new();
+    for subscriber in subscribers {
+        let (found, seqs) = tokio::time::timeout(LIMIT, subscriber)
+            .await
+            .expect("a subscriber did not finish in time")
+            .unwrap();
+        assert_every_seq_once(
+            &seqs,
+            last,
+            &format!("the subscriber that found {found} events"),
+        );
+        attached.push(found);
+    }
+    // What the test is about: some of them subscribed while the turn ran.
+    assert!(
+        attached.iter().any(|found| *found > 2 && *found < last),
+        "nobody subscribed mid-turn: they found {attached:?} of {last} events"
+    );
+
+    pilot.shutdown().await;
     stop(server).await;
 }

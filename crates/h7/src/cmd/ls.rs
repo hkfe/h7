@@ -6,6 +6,7 @@ use h7_protocol::event::SessionState;
 use h7_protocol::methods::{SessionListResult, method};
 
 use super::connect;
+use crate::render::printable;
 
 pub fn run() -> anyhow::Result<ExitCode> {
     super::runtime()?.block_on(async {
@@ -22,10 +23,10 @@ pub fn run() -> anyhow::Result<ExitCode> {
             .iter()
             .map(|s| {
                 [
-                    s.id.clone(),
-                    s.backend.clone(),
+                    printable(&s.id),
+                    printable(&s.backend),
                     state_name(s.state).to_string(),
-                    s.cwd.display().to_string(),
+                    printable(&s.cwd.display().to_string()),
                 ]
             })
             .collect();
@@ -34,7 +35,8 @@ pub fn run() -> anyhow::Result<ExitCode> {
     })
 }
 
-fn state_name(state: SessionState) -> &'static str {
+/// The name a session state is shown by.
+pub(crate) fn state_name(state: SessionState) -> &'static str {
     match state {
         SessionState::Starting => "starting",
         SessionState::Running => "running",
@@ -45,10 +47,11 @@ fn state_name(state: SessionState) -> &'static str {
 
 /// Left-aligned columns separated by two spaces; the last column is not padded.
 fn table(header: [&str; 4], rows: &[[String; 4]]) -> String {
-    let mut widths = header.map(str::len);
+    // In characters, which is what the padding below counts.
+    let mut widths = header.map(|cell| cell.chars().count());
     for row in rows {
         for (width, cell) in widths.iter_mut().zip(row) {
-            *width = (*width).max(cell.len());
+            *width = (*width).max(cell.chars().count());
         }
     }
     let line = |cells: [&str; 4]| {
@@ -70,6 +73,56 @@ fn table(header: [&str; 4], rows: &[[String; 4]]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A newline would break a row in two and an escape sequence would be
+    /// obeyed by the terminal.
+    #[test]
+    fn control_characters_are_escaped() {
+        assert_eq!(
+            printable("/tmp/a\nb\x1b[31m\tc\u{7f}\u{9b}"),
+            "/tmp/a\\nb\\u{1b}[31m\\tc\\u{7f}\\u{9b}"
+        );
+        assert_eq!(
+            printable("C:\\caf\u{e9} \u{65e5}"),
+            "C:\\caf\u{e9} \u{65e5}"
+        );
+    }
+
+    /// Bidirectional controls would reorder what follows them on screen (a
+    /// path could show as another), and the Unicode line and paragraph
+    /// separators break a line in some terminals.
+    #[test]
+    fn reordering_and_separating_characters_are_escaped() {
+        assert_eq!(
+            printable("/w/a\u{202e}gpj.exe\u{2066}b\u{200f}c\u{2028}d\u{2029}"),
+            "/w/a\\u{202e}gpj.exe\\u{2066}b\\u{200f}c\\u{2028}d\\u{2029}"
+        );
+        // Text that is merely right-to-left is left alone.
+        assert_eq!(
+            printable("/w/\u{5e9}\u{5dc}\u{5d5}\u{5dd}"),
+            "/w/\u{5e9}\u{5dc}\u{5d5}\u{5dd}"
+        );
+    }
+
+    #[test]
+    fn columns_align_by_characters_not_bytes() {
+        let rows = [
+            [
+                "\u{e9}\u{e9}".to_string(),
+                "b".into(),
+                "idle".into(),
+                "/x".into(),
+            ],
+            ["abc".to_string(), "b".into(), "idle".into(), "/y".into()],
+        ];
+        let text = table(["ID", "BACKEND", "STATE", "CWD"], &rows);
+        assert_eq!(
+            text,
+            "ID   BACKEND  STATE  CWD\n\
+             \u{e9}\u{e9}   b        idle   /x\n\
+             abc  b        idle   /y\n"
+        );
+    }
 
     #[test]
     fn table_aligns_columns() {

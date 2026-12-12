@@ -8,16 +8,17 @@ use std::time::{Duration, Instant};
 use h7_protocol::rpc::Message;
 use tokio::sync::mpsc::error::SendTimeoutError;
 use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
 
 use crate::session::SessionManager;
 
 /// How long a client's outbound queue may stay full before the client is
-/// considered stalled and disconnected.
+/// considered stalled and disconnected, unless registration says otherwise.
 pub(crate) const SLOW_CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A connected client. Anything that wants to push a message to the client
-/// (responses, session notifications) sends it through `outbound`, normally
-/// with `ClientHandle::send`, which disconnects a client that stopped reading.
+/// (responses, session notifications) goes through [`ClientHandle::send`],
+/// which disconnects a client that stopped reading.
 ///
 /// A task that keeps a clone of this must stop when `disconnected` fires:
 /// the clone holds `outbound` open, and the client's writer only finishes
@@ -25,12 +26,49 @@ pub(crate) const SLOW_CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct ClientHandle {
     pub id: u64,
-    pub outbound: mpsc::Sender<Message>,
+    outbound: mpsc::Sender<Message>,
+    /// How long `send` waits for room before evicting the client.
+    slow_client_timeout: Duration,
     disconnected: watch::Receiver<bool>,
     evicted: Arc<watch::Sender<bool>>,
+    /// The forwarder task of each session this client is subscribed to.
+    forwarders: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
 }
 
 impl ClientHandle {
+    /// The raw outbound queue, for tests that need to fill it.
+    #[cfg(test)]
+    pub(crate) fn outbound(&self) -> &mpsc::Sender<Message> {
+        &self.outbound
+    }
+
+    fn forwarders(&self) -> MutexGuard<'_, HashMap<String, JoinHandle<()>>> {
+        self.forwarders.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Records `task` as the client's forwarder for `session_id`. The caller
+    /// stops any previous one first (see [`Self::stop_forwarder`]); one still
+    /// found here is aborted. Forgets forwarders that have finished.
+    pub(crate) fn add_forwarder(&self, session_id: String, task: JoinHandle<()>) {
+        let mut forwarders = self.forwarders();
+        forwarders.retain(|_, task| !task.is_finished());
+        if let Some(previous) = forwarders.insert(session_id, task) {
+            previous.abort();
+        }
+    }
+
+    /// Stops the client's forwarder for `session_id`, if it has one, and
+    /// waits until it has stopped: once this returns, it queues nothing more.
+    pub(crate) async fn stop_forwarder(&self, session_id: &str) {
+        // Taken out under the lock, awaited outside it.
+        let task = self.forwarders().remove(session_id);
+        if let Some(task) = task {
+            task.abort();
+            // A cancelled (or, by a bug, panicked) forwarder is equally stopped.
+            let _ = task.await;
+        }
+    }
+
     /// Completes once the client has been unregistered (immediately if it already was).
     pub async fn wait_disconnected(&self) {
         let mut rx = self.disconnected.clone();
@@ -38,21 +76,22 @@ impl ClientHandle {
         let _ = rx.wait_for(|gone| *gone).await;
     }
 
-    /// Queues a message for the client. If the queue stays full for
-    /// [`SLOW_CLIENT_TIMEOUT`], the client has stopped reading: it is evicted
-    /// (its connection closes) and the message is dropped. False if the
-    /// message was not queued.
+    /// Queues a message for the client. If the queue stays full for the
+    /// client's slow-client timeout, the client has stopped reading: it is
+    /// evicted (its connection closes) and the message is dropped. False if
+    /// the message was not queued.
     pub(crate) async fn send(&self, message: Message) -> bool {
         match self
             .outbound
-            .send_timeout(message, SLOW_CLIENT_TIMEOUT)
+            .send_timeout(message, self.slow_client_timeout)
             .await
         {
             Ok(()) => true,
             Err(SendTimeoutError::Timeout(_)) => {
                 tracing::warn!(
                     client_id = self.id,
-                    timeout_s = SLOW_CLIENT_TIMEOUT.as_secs(),
+                    timeout_ms =
+                        u64::try_from(self.slow_client_timeout.as_millis()).unwrap_or(u64::MAX),
                     "client stopped reading; disconnecting it"
                 );
                 self.evicted.send_replace(true);
@@ -109,15 +148,27 @@ impl ServerState {
         self.inner.clients.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Assigns the next client id (starting at 1) and adds the client to the registry.
+    /// Assigns the next client id (starting at 1) and adds the client to the
+    /// registry, with the default slow-client timeout.
     pub fn register_client(&self, outbound: mpsc::Sender<Message>) -> ClientHandle {
+        self.register_client_with(outbound, SLOW_CLIENT_TIMEOUT)
+    }
+
+    /// [`Self::register_client`] with a slow-client timeout of `slow_client_timeout`.
+    pub(crate) fn register_client_with(
+        &self,
+        outbound: mpsc::Sender<Message>,
+        slow_client_timeout: Duration,
+    ) -> ClientHandle {
         let id = self.inner.next_client_id.fetch_add(1, Ordering::Relaxed);
         let (gone, disconnected) = watch::channel(false);
         let handle = ClientHandle {
             id,
             outbound,
+            slow_client_timeout,
             disconnected,
             evicted: Arc::new(watch::channel(false).0),
+            forwarders: Arc::new(Mutex::new(HashMap::new())),
         };
         self.clients().insert(id, (handle.clone(), gone));
         handle
@@ -148,6 +199,11 @@ impl ServerState {
     /// than their sessions exiting.
     pub(crate) fn begin_shutdown(&self) {
         self.inner.closing.send_replace(true);
+    }
+
+    /// True once shutdown has begun.
+    pub(crate) fn is_closing(&self) -> bool {
+        *self.inner.closing.borrow()
     }
 
     /// Completes once shutdown has begun (immediately if it already has).

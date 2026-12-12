@@ -1,0 +1,3364 @@
+//! The TUI state model.
+//!
+//! `App::update` is the only way the state changes. It is pure: no I/O, no
+//! clock reads (time arrives through `App::new` and `Action::Tick`), no
+//! randomness. The runtime turns the returned `Effect`s into client requests
+//! and feeds what comes back in as `Action`s.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
+use h7_protocol::event::{AgentEvent, SessionState};
+use h7_protocol::methods::SessionInfo;
+use serde_json::Value;
+use unicode_segmentation::UnicodeSegmentation;
+
+use super::keys::{self, Command};
+use super::transcript::{self, Item, Transcript, display_width};
+
+/// The capability a server advertises when it supports `session.unsubscribe`.
+/// (Its constant joins `h7_protocol::methods::capability` in another task.)
+const UNSUBSCRIBE: &str = "unsubscribe";
+
+/// How long a failed request's message stays in the status line.
+const FAILURE_SHOWN_FOR: Duration = Duration::from_secs(5);
+
+/// Two Ctrl+C presses this close together quit.
+const DOUBLE_CTRL_C: Duration = Duration::from_secs(2);
+
+/// How long the approval keys (`y`, `n`, Esc, `v`) are ignored after an
+/// approval appears: keys typed ahead of the bar, meant for the input, must
+/// not answer it. Measured on the model's clock, which the runtime sets
+/// before every key and every batch of notifications.
+const APPROVAL_GUARD: Duration = Duration::from_secs(1);
+
+/// Wrapped lines one mouse-wheel step scrolls the transcript.
+const WHEEL_LINES: usize = 3;
+
+/// The most sent inputs the history keeps; older ones are dropped.
+const MAX_HISTORY: usize = 1_000;
+
+/// The status shown while a `Create` is in flight.
+const STARTING_MESSAGE: &str = "starting a session…";
+
+/// The status shown when Enter is pressed in a session that has exited.
+pub const EXITED_MESSAGE: &str = "session has exited — Ctrl+N starts a new one";
+
+/// The most lines the input box grows to.
+pub const MAX_INPUT_LINES: u16 = 8;
+
+/// Rows of the status line.
+pub const STATUS_LINES: u16 = 1;
+
+/// Rows of the approval bar, when one is shown.
+pub const APPROVAL_BAR_LINES: u16 = 1;
+
+/// The status shown after the server connection drops.
+pub const DISCONNECTED_MESSAGE: &str = "server connection closed — press any key to quit";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    Switcher { selected: usize },
+    Approval { approval_id: String },
+    Help,
+    Screensaver,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    Key(KeyEvent),
+    Paste(String),
+    /// New terminal size: (columns, rows).
+    Resize(u16, u16),
+    Mouse(MouseEvent),
+    FocusGained,
+    Tick(Instant),
+    Sessions(Vec<SessionInfo>),
+    Event {
+        session_id: String,
+        seq: u64,
+        event: AgentEvent,
+    },
+    State {
+        session_id: String,
+        state: SessionState,
+    },
+    /// A `Create` succeeded: the id from `SessionCreateResult`.
+    Created {
+        session_id: String,
+    },
+    /// A request failed; `effect` is the one that asked for it.
+    RequestFailed {
+        effect: Effect,
+        message: String,
+    },
+    Disconnected,
+}
+
+/// What the runtime must do. A successful `Create` comes back as
+/// `Action::Created`, any failed request as `Action::RequestFailed` carrying
+/// the effect. After `Close` the runtime fetches the session list again and
+/// feeds it back as `Action::Sessions`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    Send {
+        session_id: String,
+        text: String,
+    },
+    Create {
+        text: Option<String>,
+    },
+    Interrupt {
+        session_id: String,
+    },
+    Approve {
+        session_id: String,
+        approval_id: String,
+        approved: bool,
+    },
+    Subscribe {
+        session_id: String,
+        from_seq: u64,
+    },
+    Unsubscribe {
+        session_id: String,
+    },
+    Close {
+        session_id: String,
+    },
+    RefreshSessions,
+    Quit,
+}
+
+/// The facts the status line shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatusFacts<'a> {
+    pub session_id: Option<&'a str>,
+    pub backend: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub state: Option<SessionState>,
+    /// Messages waiting behind the turn in flight.
+    pub queued: u32,
+    /// Token totals of the active session since it started.
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    /// Cost of the active session, if the backend reports one.
+    pub cost_usd: Option<f64>,
+    /// Position of the active session in the list, from 0.
+    pub active_index: Option<usize>,
+    pub session_count: usize,
+}
+
+/// The approval waiting for an answer in the active session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApprovalPrompt<'a> {
+    pub id: &'a str,
+    pub tool: &'a str,
+    /// One-line summary of the input.
+    pub summary: String,
+    /// The whole input, pretty-printed JSON.
+    pub full_input: String,
+    /// Whether the user asked to see the whole input (`v`).
+    pub show_full: bool,
+}
+
+/// Rows of the input box for an input of `lines` lines: 1 to `MAX_INPUT_LINES`.
+pub fn input_height(lines: usize) -> u16 {
+    u16::try_from(lines)
+        .unwrap_or(MAX_INPUT_LINES)
+        .clamp(1, MAX_INPUT_LINES)
+}
+
+/// Columns the transcript is wrapped to in a terminal of `columns` columns:
+/// all of them (the layout has no side borders). Scroll offsets count lines
+/// wrapped to this width, so the view must wrap to it too.
+pub fn transcript_width(columns: u16) -> u16 {
+    columns
+}
+
+/// Columns of the input prompt (`› `) drawn left of the input text.
+pub const INPUT_PROMPT_WIDTH: u16 = 2;
+
+/// Columns the input text is wrapped to in a terminal of `columns` columns:
+/// all but the prompt, at least 1. The view passes this to
+/// `App::input_layout` and `App::input_rows`.
+pub fn input_width(columns: u16) -> u16 {
+    columns.saturating_sub(INPUT_PROMPT_WIDTH).max(1)
+}
+
+/// Rows left for the transcript in a terminal of `rows` rows: everything but
+/// the input box, the status line and the approval bar (when shown). The view
+/// lays out exactly these heights; the model pages by this many lines.
+pub fn transcript_height(rows: u16, input_lines: usize, approval_bar: bool) -> u16 {
+    let bar = if approval_bar { APPROVAL_BAR_LINES } else { 0 };
+    rows.saturating_sub(input_height(input_lines))
+        .saturating_sub(STATUS_LINES)
+        .saturating_sub(bar)
+}
+
+/// One session as the client sees it.
+#[derive(Debug, Clone)]
+struct Session {
+    info: SessionInfo,
+    transcript: Transcript,
+    /// Wrapped lines between the bottom of the transcript and the bottom of
+    /// the view.
+    scroll: usize,
+    /// Whether the view sticks to the bottom as lines arrive.
+    follow: bool,
+    input_tokens: u64,
+    output_tokens: u64,
+    cost_usd: Option<f64>,
+    /// Requested and not yet resolved, oldest first.
+    approvals: Vec<PendingApproval>,
+}
+
+impl Session {
+    fn new(info: SessionInfo) -> Self {
+        Session {
+            info,
+            transcript: Transcript::default(),
+            scroll: 0,
+            follow: true,
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_usd: None,
+            approvals: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PendingApproval {
+    id: String,
+    tool: String,
+    input: Value,
+}
+
+/// A status-line message; `until` is when a `Tick` clears it (never, if None).
+#[derive(Debug, Clone)]
+struct Status {
+    text: String,
+    until: Option<Instant>,
+}
+
+#[derive(Debug, Clone)]
+pub struct App {
+    cwd: PathBuf,
+    capabilities: Vec<String>,
+    idle_after: Option<Duration>,
+    /// The `--session` id, tried when the first session list arrives.
+    preferred: Option<String>,
+    /// In the server's order.
+    sessions: Vec<Session>,
+    active: Option<String>,
+    /// Whether the first session list has been seen.
+    picked: bool,
+    /// A `Create` is in flight (until `Created` or its failure). The first
+    /// session list does not pick a session meanwhile.
+    awaiting_create: bool,
+    /// A session from `Created` that no list has shown yet: kept (and its
+    /// events applied) until a list shows it.
+    unlisted: Option<String>,
+    input: Input,
+    mode: Mode,
+    /// The mode to return to when the screensaver ends.
+    before_screensaver: Mode,
+    status: Option<Status>,
+    /// The time of the last `Tick` (or of `new`): the model's clock.
+    now: Instant,
+    last_activity: Instant,
+    last_ctrl_c: Option<Instant>,
+    /// When the approval shown in Approval mode appeared (see
+    /// `APPROVAL_GUARD`).
+    approval_shown: Instant,
+    /// The session Ctrl+W asked to close, awaiting y/n.
+    confirm_close: Option<String>,
+    /// Approvals answered here whose resolution has not arrived yet, as
+    /// (session id, approval id).
+    answered: HashSet<(String, String)>,
+    show_full_input: bool,
+    disconnected: bool,
+    /// (columns, rows) from the last `Resize`.
+    size: (u16, u16),
+}
+
+impl App {
+    pub fn new(
+        cwd: PathBuf,
+        capabilities: Vec<String>,
+        idle_after: Option<Duration>,
+        now: Instant,
+    ) -> Self {
+        App {
+            cwd,
+            capabilities,
+            idle_after,
+            preferred: None,
+            sessions: Vec::new(),
+            active: None,
+            picked: false,
+            awaiting_create: false,
+            unlisted: None,
+            input: Input::default(),
+            mode: Mode::Normal,
+            before_screensaver: Mode::Normal,
+            status: None,
+            now,
+            last_activity: now,
+            last_ctrl_c: None,
+            approval_shown: now,
+            confirm_close: None,
+            answered: HashSet::new(),
+            show_full_input: false,
+            disconnected: false,
+            size: (80, 24),
+        }
+    }
+
+    /// Attaches to this session (`--session`) instead of the most recent one
+    /// for the working directory, when the first session list has it.
+    pub fn with_session(mut self, session_id: Option<String>) -> Self {
+        self.preferred = session_id;
+        self
+    }
+
+    pub fn update(&mut self, action: Action) -> Vec<Effect> {
+        let effects = match action {
+            Action::Key(key) => self.key(key),
+            Action::Paste(text) => {
+                let typing = matches!(self.mode, Mode::Normal | Mode::Approval { .. });
+                if self.activity() && typing {
+                    self.input.insert_str(&text);
+                }
+                Vec::new()
+            }
+            Action::Resize(columns, rows) => {
+                self.size = (columns, rows);
+                self.clamp_scroll();
+                Vec::new()
+            }
+            Action::Mouse(mouse) => {
+                if self.activity() {
+                    match mouse.kind {
+                        MouseEventKind::ScrollUp => self.scroll_by(true, WHEEL_LINES),
+                        MouseEventKind::ScrollDown => self.scroll_by(false, WHEEL_LINES),
+                        _ => {}
+                    }
+                }
+                Vec::new()
+            }
+            Action::FocusGained => {
+                self.activity();
+                Vec::new()
+            }
+            Action::Created { session_id } => self.created(session_id),
+            Action::Tick(now) => {
+                self.tick(now);
+                Vec::new()
+            }
+            Action::Sessions(list) => self.sessions_listed(list),
+            Action::Event {
+                session_id,
+                seq,
+                event,
+            } => {
+                self.event(&session_id, seq, &event);
+                Vec::new()
+            }
+            Action::State { session_id, state } => self.state(&session_id, state),
+            Action::RequestFailed { effect, message } => {
+                // Only the failed request is undone.
+                match effect {
+                    // Say another client answered first: show that prompt
+                    // again rather than hide it until a resolution that
+                    // might not come.
+                    Effect::Approve {
+                        session_id,
+                        approval_id,
+                        ..
+                    } => {
+                        self.answered.remove(&(session_id, approval_id));
+                    }
+                    Effect::Create { .. } => self.awaiting_create = false,
+                    _ => {}
+                }
+                let until = self.now + FAILURE_SHOWN_FOR;
+                self.set_status(&message, Some(until));
+                Vec::new()
+            }
+            Action::Disconnected => {
+                self.cancel_close();
+                self.set_status(DISCONNECTED_MESSAGE, None);
+                self.disconnected = true;
+                if self.mode == Mode::Screensaver {
+                    self.leave_screensaver();
+                }
+                Vec::new()
+            }
+        };
+        self.settle_mode();
+        effects
+    }
+
+    /// Records user activity at the model's clock. Returns false when the
+    /// activity only ended the screensaver (and is consumed).
+    fn activity(&mut self) -> bool {
+        self.last_activity = self.now;
+        if self.mode == Mode::Screensaver {
+            self.leave_screensaver();
+            return false;
+        }
+        true
+    }
+
+    fn leave_screensaver(&mut self) {
+        let mut mode = std::mem::replace(&mut self.before_screensaver, Mode::Normal);
+        if let Mode::Switcher { selected } = &mut mode {
+            *selected = (*selected).min(self.sessions.len().saturating_sub(1));
+        }
+        self.mode = mode;
+    }
+
+    fn tick(&mut self, now: Instant) {
+        self.now = now;
+        if self
+            .status
+            .as_ref()
+            .and_then(|s| s.until)
+            .is_some_and(|until| now >= until)
+        {
+            self.status = None;
+        }
+        let idle = self
+            .idle_after
+            .is_some_and(|after| now.saturating_duration_since(self.last_activity) >= after);
+        if idle
+            && self.mode != Mode::Screensaver
+            && !self.disconnected
+            && self.active_pending().is_none()
+        {
+            self.before_screensaver = std::mem::replace(&mut self.mode, Mode::Screensaver);
+        }
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Vec<Effect> {
+        // Windows reports releases as well as presses: only presses and
+        // repeats are keys.
+        if key.kind == KeyEventKind::Release {
+            return Vec::new();
+        }
+        if self.disconnected {
+            return vec![Effect::Quit];
+        }
+        if !self.activity() {
+            return Vec::new();
+        }
+        if self.mode == Mode::Normal
+            && let Some(session_id) = self.confirm_close.clone()
+        {
+            self.cancel_close();
+            let yes = matches!(key.code, KeyCode::Char('y' | 'Y'))
+                && !key.modifiers.contains(KeyModifiers::CONTROL);
+            return if yes {
+                vec![Effect::Close { session_id }]
+            } else {
+                Vec::new()
+            };
+        }
+        let command = keys::map(&key, &self.mode);
+        let answer = matches!(
+            command,
+            Some(Command::Approve | Command::Deny | Command::ToggleInput)
+        );
+        if answer && self.approval_guarded() {
+            // Typed ahead of the bar, most likely for the input: the letter
+            // goes on into it, and nothing is answered.
+            if let Some(c) = keys::typed_char(&key) {
+                self.input.insert_char(c);
+                self.typed_during_approval();
+            }
+            return Vec::new();
+        }
+        match command {
+            Some(command) => self.command(command),
+            None => Vec::new(),
+        }
+    }
+
+    /// Typing into the input while an approval is shown restarts its guard,
+    /// so the keys answer only after `APPROVAL_GUARD` without typing: a `y`
+    /// in the middle of a word ("any") never answers.
+    fn typed_during_approval(&mut self) {
+        if matches!(self.mode, Mode::Approval { .. }) {
+            self.approval_shown = self.now;
+        }
+    }
+
+    /// Whether an approval is shown and appeared, or was typed over, less
+    /// than `APPROVAL_GUARD` ago.
+    fn approval_guarded(&self) -> bool {
+        matches!(self.mode, Mode::Approval { .. })
+            && self.now.saturating_duration_since(self.approval_shown) < APPROVAL_GUARD
+    }
+
+    fn command(&mut self, command: Command) -> Vec<Effect> {
+        match command {
+            Command::Submit => self.submit(),
+            Command::Insert(c) => {
+                self.input.insert_char(c);
+                self.typed_during_approval();
+                Vec::new()
+            }
+            Command::Newline => {
+                self.input.newline();
+                self.typed_during_approval();
+                Vec::new()
+            }
+            Command::Backspace => {
+                self.input.backspace();
+                Vec::new()
+            }
+            Command::Delete => {
+                self.input.delete();
+                Vec::new()
+            }
+            Command::Left => {
+                self.input.left();
+                Vec::new()
+            }
+            Command::Right => {
+                self.input.right();
+                Vec::new()
+            }
+            Command::Home => {
+                self.input.home();
+                Vec::new()
+            }
+            Command::End => {
+                if self.following() {
+                    self.input.end();
+                } else {
+                    self.jump_to_bottom();
+                }
+                Vec::new()
+            }
+            Command::Bottom => {
+                self.jump_to_bottom();
+                Vec::new()
+            }
+            Command::WordLeft => {
+                self.input.word_left();
+                Vec::new()
+            }
+            Command::WordRight => {
+                self.input.word_right();
+                Vec::new()
+            }
+            Command::Up => {
+                self.input.up();
+                Vec::new()
+            }
+            Command::Down => {
+                self.input.down();
+                Vec::new()
+            }
+            Command::Escape => {
+                if let Some(session_id) = self.running_session() {
+                    return vec![Effect::Interrupt { session_id }];
+                }
+                // A session still starting has nothing to interrupt yet; the
+                // input is kept rather than cleared by an early Esc.
+                let starting = self
+                    .active_entry()
+                    .is_some_and(|s| s.info.state == SessionState::Starting);
+                if !starting {
+                    self.input.clear();
+                }
+                Vec::new()
+            }
+            Command::CtrlC => self.ctrl_c(),
+            Command::CtrlD => {
+                if self.input.is_empty() {
+                    vec![Effect::Quit]
+                } else {
+                    Vec::new()
+                }
+            }
+            Command::CloseSession => {
+                if let Some(id) = self.active.clone() {
+                    self.set_status(&close_question(&id), None);
+                    self.confirm_close = Some(id);
+                }
+                Vec::new()
+            }
+            Command::PageUp => {
+                self.scroll_by(true, self.page());
+                Vec::new()
+            }
+            Command::PageDown => {
+                self.scroll_by(false, self.page());
+                Vec::new()
+            }
+            Command::Help => {
+                self.mode = Mode::Help;
+                Vec::new()
+            }
+            Command::Dismiss | Command::Back => {
+                self.mode = Mode::Normal;
+                Vec::new()
+            }
+            Command::SwitcherNew => {
+                self.mode = Mode::Normal;
+                self.create(None)
+            }
+            Command::SwitcherClose => match self.mode {
+                Mode::Switcher { selected } => self
+                    .sessions
+                    .get(selected)
+                    .map(|s| Effect::Close {
+                        session_id: s.info.id.clone(),
+                    })
+                    .into_iter()
+                    .collect(),
+                _ => Vec::new(),
+            },
+            Command::Approve => self.answer(true),
+            Command::Deny => self.answer(false),
+            Command::ToggleInput => {
+                self.show_full_input = !self.show_full_input;
+                Vec::new()
+            }
+            Command::NewSession => self.create(None),
+            Command::OpenSwitcher => {
+                self.mode = Mode::Switcher {
+                    selected: self.active_index().unwrap_or(0),
+                };
+                // Sessions other clients started or closed are only in a
+                // fresh list (`session.state` reaches subscribers only).
+                vec![Effect::RefreshSessions]
+            }
+            Command::SelectPrev | Command::SelectNext => {
+                if let Mode::Switcher { selected } = &mut self.mode {
+                    let last = self.sessions.len().saturating_sub(1);
+                    *selected = if command == Command::SelectPrev {
+                        selected.saturating_sub(1)
+                    } else {
+                        (*selected + 1).min(last)
+                    };
+                }
+                Vec::new()
+            }
+            Command::SwitchTo => {
+                let Mode::Switcher { selected } = self.mode else {
+                    return Vec::new();
+                };
+                self.mode = Mode::Normal;
+                match self.sessions.get(selected) {
+                    Some(session) => {
+                        let id = session.info.id.clone();
+                        self.switch_to(&id)
+                    }
+                    None => Vec::new(),
+                }
+            }
+        }
+    }
+
+    /// Ctrl+C: interrupts a running turn; otherwise quits when the previous
+    /// press was less than 2 s ago. The clock is the last `Tick` (the model
+    /// reads no clock of its own), so "2 s" is as precise as the tick rate.
+    fn ctrl_c(&mut self) -> Vec<Effect> {
+        if let Some(session_id) = self.running_session() {
+            self.last_ctrl_c = None;
+            return vec![Effect::Interrupt { session_id }];
+        }
+        let again = self
+            .last_ctrl_c
+            .is_some_and(|at| self.now.saturating_duration_since(at) < DOUBLE_CTRL_C);
+        if again {
+            return vec![Effect::Quit];
+        }
+        self.last_ctrl_c = Some(self.now);
+        self.set_status("press Ctrl+C again to quit", Some(self.now + DOUBLE_CTRL_C));
+        Vec::new()
+    }
+
+    /// Answers the approval shown in Approval mode. The prompt is hidden at
+    /// once; the session's `ApprovalResolved` removes it for good.
+    fn answer(&mut self, approved: bool) -> Vec<Effect> {
+        let Mode::Approval { approval_id } = &self.mode else {
+            return Vec::new();
+        };
+        let Some(session_id) = self.active.clone() else {
+            return Vec::new();
+        };
+        let approval_id = approval_id.clone();
+        self.answered
+            .insert((session_id.clone(), approval_id.clone()));
+        self.show_full_input = false;
+        self.mode = Mode::Normal;
+        vec![Effect::Approve {
+            session_id,
+            approval_id,
+            approved,
+        }]
+    }
+
+    /// The active session, if a turn is running in it.
+    fn running_session(&self) -> Option<String> {
+        self.active_entry()
+            .filter(|s| s.info.state == SessionState::Running)
+            .map(|s| s.info.id.clone())
+    }
+
+    /// Wrapped lines in one page: the transcript's height.
+    fn page(&self) -> usize {
+        usize::from(self.transcript_height().max(1))
+    }
+
+    /// Scrolls the active transcript `lines` wrapped lines up or down (a
+    /// page, or a mouse-wheel step), never past the top. Scrolled up, the
+    /// view stops following; back at the bottom, it follows again.
+    fn scroll_by(&mut self, up: bool, lines: usize) {
+        let max = self.max_scroll();
+        let Some(session) = self.active_entry_mut() else {
+            return;
+        };
+        if up {
+            session.scroll = session.scroll.saturating_add(lines).min(max);
+        } else {
+            session.scroll = session.scroll.saturating_sub(lines);
+        }
+        session.follow = session.scroll == 0;
+    }
+
+    fn jump_to_bottom(&mut self) {
+        if let Some(session) = self.active_entry_mut() {
+            session.scroll = 0;
+            session.follow = true;
+        }
+    }
+
+    /// Keeps the scroll offset within the transcript after a resize.
+    fn clamp_scroll(&mut self) {
+        let max = self.max_scroll();
+        if let Some(session) = self.active_entry_mut() {
+            session.scroll = session.scroll.min(max);
+            if session.scroll == 0 {
+                session.follow = true;
+            }
+        }
+    }
+
+    /// The furthest the active transcript scrolls up: its wrapped lines
+    /// beyond one screenful.
+    fn max_scroll(&mut self) -> usize {
+        let width = transcript_width(self.size.0);
+        let height = usize::from(self.transcript_height());
+        self.active_entry_mut()
+            .map_or(0, |s| s.transcript.line_count(width))
+            .saturating_sub(height)
+    }
+
+    /// Sends the input, or creates a session with it when there is none.
+    fn submit(&mut self) -> Vec<Effect> {
+        if self.input.text().trim().is_empty() {
+            return Vec::new();
+        }
+        if self
+            .active_entry()
+            .is_some_and(|s| s.info.state == SessionState::Exited)
+        {
+            // Nothing would answer; the input stays for a new session.
+            let until = self.now + FAILURE_SHOWN_FOR;
+            self.set_status(EXITED_MESSAGE, Some(until));
+            return Vec::new();
+        }
+        let text = self.input.take();
+        match self.active.clone() {
+            Some(session_id) => {
+                if let Some(session) = self.active_entry_mut() {
+                    session.scroll = 0;
+                    session.follow = true;
+                }
+                vec![Effect::Send { session_id, text }]
+            }
+            None => self.create(Some(text)),
+        }
+    }
+
+    fn create(&mut self, text: Option<String>) -> Vec<Effect> {
+        self.awaiting_create = true;
+        self.set_status(STARTING_MESSAGE, None);
+        vec![Effect::Create { text }]
+    }
+
+    /// A `Create` succeeded: switches to the new session. A session no list
+    /// has shown yet gets a placeholder entry (so its events are kept) and
+    /// the list is fetched again.
+    fn created(&mut self, id: String) -> Vec<Effect> {
+        self.awaiting_create = false;
+        if self
+            .status
+            .as_ref()
+            .is_some_and(|s| s.text == STARTING_MESSAGE)
+        {
+            self.status = None;
+        }
+        let listed = self.sessions.iter().any(|s| s.info.id == id);
+        if !listed {
+            self.sessions.push(Session::new(SessionInfo {
+                id: id.clone(),
+                backend: String::new(),
+                cwd: self.cwd.clone(),
+                state: SessionState::Starting,
+                created_at_ms: 0,
+                last_seq: 0,
+                queued: 0,
+                pending_approvals: 0,
+                model: None,
+            }));
+            self.unlisted = Some(id.clone());
+        }
+        let mut effects = self.switch_to(&id);
+        if !listed {
+            effects.push(Effect::RefreshSessions);
+        }
+        effects
+    }
+
+    /// Takes a fresh session list: keeps what is known about sessions still
+    /// listed, drops the rest, and on the first list picks the session to
+    /// attach to. A list never switches to a new session by itself: a
+    /// created session arrives as `Action::Created`.
+    fn sessions_listed(&mut self, list: Vec<SessionInfo>) -> Vec<Effect> {
+        let mut known: Vec<Session> = std::mem::take(&mut self.sessions);
+        self.sessions = list
+            .into_iter()
+            .map(
+                |info| match known.iter().position(|s| s.info.id == info.id) {
+                    Some(index) => {
+                        let mut session = known.swap_remove(index);
+                        // The list does not carry what the event stream already
+                        // told us about the model.
+                        let model = info.model.clone().or(session.info.model.take());
+                        session.info = info;
+                        session.info.model = model;
+                        session
+                    }
+                    None => Session::new(info),
+                },
+            )
+            .collect();
+        // A created session missing from a list fetched before it existed
+        // stays, at the end, until a list shows it.
+        if let Some(id) = self.unlisted.take()
+            && !self.sessions.iter().any(|s| s.info.id == id)
+            && let Some(index) = known.iter().position(|s| s.info.id == id)
+        {
+            self.sessions.push(known.swap_remove(index));
+            self.unlisted = Some(id);
+        }
+        if let Some(active) = &self.active
+            && !self.sessions.iter().any(|s| &s.info.id == active)
+        {
+            self.active = None;
+        }
+        if let Some(closing) = &self.confirm_close
+            && !self.sessions.iter().any(|s| &s.info.id == closing)
+        {
+            self.cancel_close();
+        }
+        if let Mode::Switcher { selected } = &mut self.mode {
+            *selected = (*selected).min(self.sessions.len().saturating_sub(1));
+        }
+
+        if self.picked {
+            return Vec::new();
+        }
+        self.picked = true;
+        // Enter (or Ctrl+N) before the first list: the created session will
+        // be the one, not an older one from this list.
+        if self.active.is_some() || self.awaiting_create {
+            return Vec::new();
+        }
+        match self.initial_session() {
+            Some(id) => self.switch_to(&id),
+            None => Vec::new(),
+        }
+    }
+
+    /// The `--session` id if listed, else the most recent live session for
+    /// this working directory.
+    fn initial_session(&mut self) -> Option<String> {
+        if let Some(preferred) = self.preferred.take() {
+            if self.sessions.iter().any(|s| s.info.id == preferred) {
+                return Some(preferred);
+            }
+            let until = self.now + FAILURE_SHOWN_FOR;
+            self.set_status(&format!("no session {preferred}"), Some(until));
+        }
+        self.sessions
+            .iter()
+            .filter(|s| s.info.cwd == self.cwd && s.info.state != SessionState::Exited)
+            .max_by_key(|s| s.info.created_at_ms)
+            .map(|s| s.info.id.clone())
+    }
+
+    /// Makes `id` the active session: unsubscribes from the old one (when the
+    /// server can) and subscribes to the new one after the last event seen.
+    fn switch_to(&mut self, id: &str) -> Vec<Effect> {
+        if self.active.as_deref() == Some(id) {
+            return Vec::new();
+        }
+        let mut effects = Vec::new();
+        if let Some(old) = self.active.take()
+            && self.has_capability(UNSUBSCRIBE)
+        {
+            effects.push(Effect::Unsubscribe { session_id: old });
+        }
+        let from_seq = self
+            .sessions
+            .iter()
+            .find(|s| s.info.id == id)
+            .map_or(0, |s| s.transcript.last_seq());
+        effects.push(Effect::Subscribe {
+            session_id: id.to_owned(),
+            from_seq,
+        });
+        self.active = Some(id.to_owned());
+        self.show_full_input = false;
+        self.cancel_close();
+        effects
+    }
+
+    /// Applies an event to its session's transcript and bookkeeping.
+    fn event(&mut self, session_id: &str, seq: u64, event: &AgentEvent) {
+        let width = transcript_width(self.size.0);
+        let height = usize::from(self.transcript_height());
+        let Some(session) = self.sessions.iter_mut().find(|s| s.info.id == session_id) else {
+            return;
+        };
+        // A scrolled-up view keeps showing the same lines: it moves up by
+        // as many lines as the event adds.
+        // Only items that changed are wrapped again (see
+        // `Transcript::line_count`).
+        let before = (!session.follow).then(|| session.transcript.line_count(width));
+        let dropped = session.transcript.dropped();
+        if !session.transcript.apply(seq, event) {
+            return;
+        }
+        if let Some(before) = before {
+            let after = session.transcript.line_count(width);
+            if session.transcript.dropped() == dropped {
+                session.scroll = session.scroll.saturating_add(after).saturating_sub(before);
+            } else {
+                // The transcript was full and dropped its oldest items. The
+                // offset counts from the bottom, so lines gone from the top
+                // leave it as it is, unless the view was showing them: then
+                // it shows the new top. (The lines this one event added are
+                // not accounted for.)
+                session.scroll = session.scroll.min(after.saturating_sub(height));
+                session.follow = session.scroll == 0;
+            }
+        }
+        match event {
+            AgentEvent::SessionStarted {
+                model: Some(model), ..
+            } => session.info.model = Some(model.clone()),
+            AgentEvent::Usage {
+                input_tokens,
+                output_tokens,
+                cost_usd,
+            } => {
+                session.input_tokens = session.input_tokens.saturating_add(*input_tokens);
+                session.output_tokens = session.output_tokens.saturating_add(*output_tokens);
+                if let Some(cost) = cost_usd {
+                    *session.cost_usd.get_or_insert(0.0) += cost;
+                }
+            }
+            AgentEvent::ApprovalRequested { id, tool, input } => {
+                session.approvals.push(PendingApproval {
+                    id: id.clone(),
+                    tool: transcript::sanitize(tool),
+                    input: input.clone(),
+                });
+            }
+            AgentEvent::ApprovalResolved { id, .. } => {
+                session.approvals.retain(|a| &a.id != id);
+                self.answered.remove(&(session_id.to_owned(), id.clone()));
+            }
+            AgentEvent::SessionExited { .. } => {
+                session.info.state = SessionState::Exited;
+                for approval in session.approvals.drain(..) {
+                    self.answered.remove(&(session_id.to_owned(), approval.id));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A session's new state; the list is fetched again so the queue length
+    /// shown stays current.
+    fn state(&mut self, session_id: &str, state: SessionState) -> Vec<Effect> {
+        match self.sessions.iter_mut().find(|s| s.info.id == session_id) {
+            Some(session) if session.info.state != state => {
+                session.info.state = state;
+                vec![Effect::RefreshSessions]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Puts the mode in step with the active session's pending approval:
+    /// Normal and Approval follow it, and a new approval ends the
+    /// screensaver. The switcher and help are left alone.
+    fn settle_mode(&mut self) {
+        let pending = self.active_pending().map(|a| a.id.clone());
+        let before = self.mode.clone();
+        match (&self.mode, pending) {
+            (Mode::Normal | Mode::Approval { .. }, Some(approval_id)) => {
+                self.mode = Mode::Approval { approval_id };
+            }
+            (Mode::Screensaver, Some(approval_id)) => {
+                self.last_activity = self.now;
+                self.mode = Mode::Approval { approval_id };
+            }
+            (Mode::Approval { .. }, None) => self.mode = Mode::Normal,
+            _ => {}
+        }
+        if self.mode != before && matches!(self.mode, Mode::Approval { .. }) {
+            // A different approval: its keys wait (`APPROVAL_GUARD`), its
+            // input starts folded, and a pending Ctrl+W question gives way
+            // to it.
+            self.approval_shown = self.now;
+            self.show_full_input = false;
+            self.cancel_close();
+        }
+    }
+
+    /// Drops a pending Ctrl+W question, and its status line if still shown.
+    fn cancel_close(&mut self) {
+        if let Some(id) = self.confirm_close.take()
+            && self
+                .status
+                .as_ref()
+                .is_some_and(|s| s.text == close_question(&id))
+        {
+            self.status = None;
+        }
+    }
+
+    /// Shows `text` in the status line until `until` (or until replaced).
+    /// Nothing replaces the disconnection notice.
+    fn set_status(&mut self, text: &str, until: Option<Instant>) {
+        if self.disconnected {
+            return;
+        }
+        self.status = Some(Status {
+            text: text.to_owned(),
+            until,
+        });
+    }
+
+    fn active_entry_mut(&mut self) -> Option<&mut Session> {
+        let id = self.active.as_deref()?;
+        self.sessions.iter_mut().find(|s| s.info.id == id)
+    }
+
+    // ----- read-only accessors for the view -----
+
+    /// The current mode.
+    pub fn mode(&self) -> &Mode {
+        &self.mode
+    }
+
+    /// All sessions, in the server's order.
+    pub fn sessions(&self) -> Vec<&SessionInfo> {
+        self.sessions.iter().map(|s| &s.info).collect()
+    }
+
+    /// Index of the active session in `sessions()`.
+    pub fn active_index(&self) -> Option<usize> {
+        let id = self.active.as_deref()?;
+        self.sessions.iter().position(|s| s.info.id == id)
+    }
+
+    /// The active session's info.
+    pub fn active_session(&self) -> Option<&SessionInfo> {
+        self.active_entry().map(|s| &s.info)
+    }
+
+    /// The active session's transcript items (empty without one).
+    pub fn transcript(&self) -> &[Item] {
+        self.active_entry().map_or(&[], |s| s.transcript.items())
+    }
+
+    /// Wrapped lines the transcript is scrolled up from the bottom.
+    pub fn scroll_offset(&self) -> usize {
+        self.active_entry().map_or(0, |s| s.scroll)
+    }
+
+    /// Whether the transcript follows new lines (not scrolled up).
+    pub fn following(&self) -> bool {
+        self.active_entry().is_none_or(|s| s.follow)
+    }
+
+    /// The input's lines (at least one). For the tests: the view draws
+    /// `input_rows`, which are wrapped.
+    #[cfg(test)]
+    pub fn input_lines(&self) -> Vec<&str> {
+        self.input.lines()
+    }
+
+    /// The input's whole text. For the tests: the view draws `input_rows`.
+    #[cfg(test)]
+    pub fn input_text(&self) -> &str {
+        self.input.text()
+    }
+
+    /// The input cursor: (line, column in display cells). For the tests: the
+    /// view takes the cursor of the wrapped input from `input_layout`.
+    #[cfg(test)]
+    pub fn cursor(&self) -> (usize, usize) {
+        self.input.cursor()
+    }
+
+    /// What the status line shows.
+    pub fn status_facts(&self) -> StatusFacts<'_> {
+        let session = self.active_entry();
+        StatusFacts {
+            session_id: session.map(|s| s.info.id.as_str()),
+            backend: session.map(|s| s.info.backend.as_str()),
+            model: session.and_then(|s| s.info.model.as_deref()),
+            state: session.map(|s| s.info.state),
+            queued: session.map_or(0, |s| s.info.queued),
+            input_tokens: session.map_or(0, |s| s.input_tokens),
+            output_tokens: session.map_or(0, |s| s.output_tokens),
+            cost_usd: session.and_then(|s| s.cost_usd),
+            active_index: self.active_index(),
+            session_count: self.sessions.len(),
+        }
+    }
+
+    /// The first unanswered approval of the active session. The approval bar
+    /// is one row (`summary`); when `show_full` is set (`v`), the view draws
+    /// `full_input` as an overlay above the bar, not inside it.
+    pub fn pending_approval(&self) -> Option<ApprovalPrompt<'_>> {
+        let approval = self.active_pending()?;
+        Some(ApprovalPrompt {
+            id: &approval.id,
+            tool: &approval.tool,
+            summary: transcript::summarize(&approval.input),
+            full_input: serde_json::to_string_pretty(&approval.input)
+                .unwrap_or_else(|_| approval.input.to_string()),
+            show_full: self.show_full_input,
+        })
+    }
+
+    /// The status-line message, if any.
+    pub fn status_message(&self) -> Option<&str> {
+        self.status.as_ref().map(|s| s.text.as_str())
+    }
+
+    /// Whether Ctrl+W is waiting for y/n. For the tests: on screen the
+    /// question is the status message.
+    #[cfg(test)]
+    pub fn confirming_close(&self) -> bool {
+        self.confirm_close.is_some()
+    }
+
+    /// Whether the server connection has closed.
+    pub fn disconnected(&self) -> bool {
+        self.disconnected
+    }
+
+    /// Terminal (columns, rows) from the last `Resize` (80×24 before one).
+    pub fn size(&self) -> (u16, u16) {
+        self.size
+    }
+
+    /// Rows of the input box now, at the last known width (1–8). For the
+    /// tests: the view asks `input_layout` at the width it draws.
+    #[cfg(test)]
+    pub fn input_height(&self) -> u16 {
+        self.input_layout(input_width(self.size.0)).0
+    }
+
+    /// Rows of the transcript now (see `transcript_height`), counting the
+    /// input's wrapped rows at the last known width.
+    pub fn transcript_height(&self) -> u16 {
+        let (rows, _) = self.input.wrapped(input_width(self.size.0));
+        transcript_height(self.size.1, rows.len(), self.active_pending().is_some())
+    }
+
+    /// The input box laid out in `width` cells (pass
+    /// `input_width(columns)`): (rows, cursor row, cursor column). Lines
+    /// longer than `width` wrap by display cells, never inside a grapheme;
+    /// a cursor at the end of a full row sits at the start of the next.
+    /// Rows are 1 to `MAX_INPUT_LINES`; beyond that the input scrolls so the
+    /// cursor row is visible, and the cursor row is counted from the first
+    /// visible row. `input_rows(width)` gives the text of those rows.
+    pub fn input_layout(&self, width: u16) -> (u16, u16, u16) {
+        let (rows, (row, column)) = self.input.wrapped(width);
+        let height = input_height(rows.len());
+        let top = input_top(row, height);
+        let cursor_row = u16::try_from(row - top).unwrap_or(height - 1);
+        let cursor_column = u16::try_from(column).unwrap_or(u16::MAX);
+        (height, cursor_row, cursor_column)
+    }
+
+    /// The visible rows of the input box in `width` cells, as many as
+    /// `input_layout(width).0`.
+    pub fn input_rows(&self, width: u16) -> Vec<String> {
+        let (rows, (row, _)) = self.input.wrapped(width);
+        let height = input_height(rows.len());
+        let top = input_top(row, height);
+        rows.into_iter()
+            .skip(top)
+            .take(usize::from(height))
+            .collect()
+    }
+
+    /// Whether the server advertised `name`.
+    pub fn has_capability(&self, name: &str) -> bool {
+        self.capabilities.iter().any(|c| c == name)
+    }
+
+    // ----- internals -----
+
+    fn active_entry(&self) -> Option<&Session> {
+        let id = self.active.as_deref()?;
+        self.sessions.iter().find(|s| s.info.id == id)
+    }
+
+    fn active_pending(&self) -> Option<&PendingApproval> {
+        let session = self.active_entry()?;
+        session.approvals.iter().find(|a| {
+            !self
+                .answered
+                .iter()
+                .any(|(s, id)| s == &session.info.id && id == &a.id)
+        })
+    }
+}
+
+/// The Ctrl+W question for session `id`.
+fn close_question(id: &str) -> String {
+    format!("close session {id}? y/n")
+}
+
+/// The first visible input row: the fewest rows scrolled so that `cursor_row`
+/// is among the `height` visible ones.
+fn input_top(cursor_row: usize, height: u16) -> usize {
+    cursor_row.saturating_sub(usize::from(height).saturating_sub(1))
+}
+
+/// The input box: a text buffer with a cursor and a history of sent inputs.
+#[derive(Debug, Clone, Default)]
+struct Input {
+    text: String,
+    /// Byte offset into `text`, always on a grapheme boundary.
+    cursor: usize,
+    /// Sent inputs, oldest first.
+    history: Vec<String>,
+    /// The history entry shown, while browsing it.
+    browsing: Option<usize>,
+    /// What was typed before browsing started, restored after the newest entry.
+    draft: String,
+}
+
+impl Input {
+    fn text(&self) -> &str {
+        &self.text
+    }
+
+    fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// The lines of the input; an empty input has one empty line.
+    #[cfg(test)]
+    fn lines(&self) -> Vec<&str> {
+        self.text.split('\n').collect()
+    }
+
+    /// (line, column in display cells) of the cursor.
+    fn cursor(&self) -> (usize, usize) {
+        let before = &self.text[..self.cursor];
+        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+        let line = before.matches('\n').count();
+        (line, display_width(&before[line_start..]))
+    }
+
+    /// Inserts text at the cursor; `\r\n` and `\r` become `\n` (terminals
+    /// paste line breaks as `\r`), and the rest is sanitised
+    /// (`transcript::sanitize`).
+    fn insert_str(&mut self, text: &str) {
+        let text = transcript::sanitize(&text.replace("\r\n", "\n").replace('\r', "\n"));
+        self.text.insert_str(self.cursor, &text);
+        // A combining mark typed after a letter joins its grapheme: the
+        // cursor goes to the end of that grapheme.
+        self.cursor = self.boundary_at_or_after(self.cursor + text.len());
+        self.browsing = None;
+    }
+
+    fn insert_char(&mut self, c: char) {
+        self.insert_str(c.encode_utf8(&mut [0; 4]));
+    }
+
+    fn newline(&mut self) {
+        self.insert_str("\n");
+    }
+
+    fn backspace(&mut self) {
+        let start = self.prev_boundary(self.cursor);
+        self.text.replace_range(start..self.cursor, "");
+        self.cursor = start;
+        self.browsing = None;
+    }
+
+    fn delete(&mut self) {
+        let end = self.next_boundary(self.cursor);
+        self.text.replace_range(self.cursor..end, "");
+        self.browsing = None;
+    }
+
+    fn left(&mut self) {
+        self.cursor = self.prev_boundary(self.cursor);
+    }
+
+    fn right(&mut self) {
+        self.cursor = self.next_boundary(self.cursor);
+    }
+
+    /// To the start of the cursor's line.
+    fn home(&mut self) {
+        self.cursor = self.line_start(self.cursor);
+    }
+
+    /// To the end of the cursor's line.
+    fn end(&mut self) {
+        self.cursor = self.line_end(self.cursor);
+    }
+
+    fn word_left(&mut self) {
+        while self.cursor > 0 && self.grapheme_before().is_some_and(is_space) {
+            self.left();
+        }
+        while self.cursor > 0 && self.grapheme_before().is_some_and(|g| !is_space(g)) {
+            self.left();
+        }
+    }
+
+    fn word_right(&mut self) {
+        let len = self.text.len();
+        while self.cursor < len && self.grapheme_after().is_some_and(is_space) {
+            self.right();
+        }
+        while self.cursor < len && self.grapheme_after().is_some_and(|g| !is_space(g)) {
+            self.right();
+        }
+    }
+
+    /// Older history entry when the input is one line (or a history entry is
+    /// shown), else the line above.
+    fn up(&mut self) {
+        if self.browsing.is_none() && self.text.contains('\n') {
+            let start = self.line_start(self.cursor);
+            if start > 0 {
+                self.move_to_line_above_or_below(start - 1);
+            }
+            return;
+        }
+        let index = match self.browsing {
+            Some(index) => index.saturating_sub(1),
+            None if self.history.is_empty() => return,
+            None => {
+                self.draft = self.text.clone();
+                self.history.len() - 1
+            }
+        };
+        self.show(index);
+    }
+
+    /// Newer history entry (or back to the draft) when the input is one line
+    /// (or a history entry is shown), else the line below.
+    fn down(&mut self) {
+        if self.browsing.is_none() && self.text.contains('\n') {
+            let end = self.line_end(self.cursor);
+            if end < self.text.len() {
+                self.move_to_line_above_or_below(end + 1);
+            }
+            return;
+        }
+        match self.browsing {
+            None => {}
+            Some(index) if index + 1 < self.history.len() => self.show(index + 1),
+            Some(_) => {
+                self.text = std::mem::take(&mut self.draft);
+                self.cursor = self.text.len();
+                self.browsing = None;
+            }
+        }
+    }
+
+    /// Empties the input without recording it.
+    fn clear(&mut self) {
+        self.text.clear();
+        self.cursor = 0;
+        self.browsing = None;
+    }
+
+    /// Empties the input and returns its text, adding it to the history
+    /// unless it is blank or repeats the newest entry.
+    fn take(&mut self) -> String {
+        let text = std::mem::take(&mut self.text);
+        self.clear();
+        if !text.trim().is_empty() && self.history.last() != Some(&text) {
+            self.history.push(text.clone());
+            if self.history.len() > MAX_HISTORY {
+                let excess = self.history.len() - MAX_HISTORY;
+                self.history.drain(..excess);
+            }
+        }
+        text
+    }
+
+    /// The input wrapped to `width` cells (0 counts as 1): every row, and the
+    /// cursor's (row, column in cells). Rows break between graphemes; a
+    /// grapheme wider than `width` gets a row of its own.
+    fn wrapped(&self, width: u16) -> (Vec<String>, (usize, usize)) {
+        let width = usize::from(width.max(1));
+        let mut rows = Vec::new();
+        let mut cursor = (0, 0);
+        let mut line_start = 0;
+        for line in self.text.split('\n') {
+            let mut row = String::new();
+            let mut used = 0;
+            for (offset, grapheme) in line.grapheme_indices(true) {
+                let w = display_width(grapheme);
+                if used + w > width && used > 0 {
+                    rows.push(std::mem::take(&mut row));
+                    used = 0;
+                }
+                if line_start + offset == self.cursor {
+                    cursor = (rows.len(), used);
+                }
+                row.push_str(grapheme);
+                used += w;
+            }
+            if line_start + line.len() == self.cursor {
+                if used >= width {
+                    // At the end of a full row: the next row, which is empty.
+                    rows.push(std::mem::take(&mut row));
+                    used = 0;
+                }
+                cursor = (rows.len(), used);
+            }
+            rows.push(row);
+            line_start += line.len() + 1;
+        }
+        (rows, cursor)
+    }
+
+    fn show(&mut self, index: usize) {
+        if let Some(entry) = self.history.get(index) {
+            self.text = entry.clone();
+            self.cursor = self.text.len();
+            self.browsing = Some(index);
+        }
+    }
+
+    /// Moves the cursor onto the line holding byte `target`, at the display
+    /// column it has now (or the end of that line, if shorter), never inside
+    /// a grapheme.
+    fn move_to_line_above_or_below(&mut self, target: usize) {
+        let (_, column) = self.cursor();
+        let start = self.line_start(target);
+        let end = self.line_end(target);
+        let mut position = start;
+        let mut used = 0;
+        for (offset, grapheme) in self.text[start..end].grapheme_indices(true) {
+            let w = display_width(grapheme);
+            if used + w > column {
+                break;
+            }
+            used += w;
+            position = start + offset + grapheme.len();
+        }
+        self.cursor = position;
+    }
+
+    fn line_start(&self, at: usize) -> usize {
+        self.text[..at].rfind('\n').map_or(0, |i| i + 1)
+    }
+
+    fn line_end(&self, at: usize) -> usize {
+        self.text[at..]
+            .find('\n')
+            .map_or(self.text.len(), |i| at + i)
+    }
+
+    fn prev_boundary(&self, at: usize) -> usize {
+        self.text[..at]
+            .grapheme_indices(true)
+            .next_back()
+            .map_or(0, |(i, _)| i)
+    }
+
+    fn next_boundary(&self, at: usize) -> usize {
+        self.text[at..]
+            .graphemes(true)
+            .next()
+            .map_or(self.text.len(), |g| at + g.len())
+    }
+
+    /// The first grapheme boundary at or after byte `at`.
+    fn boundary_at_or_after(&self, at: usize) -> usize {
+        self.text
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .find(|&i| i >= at)
+            .unwrap_or(self.text.len())
+    }
+
+    fn grapheme_before(&self) -> Option<&str> {
+        self.text[..self.cursor].graphemes(true).next_back()
+    }
+
+    fn grapheme_after(&self) -> Option<&str> {
+        self.text[self.cursor..].graphemes(true).next()
+    }
+}
+
+fn is_space(grapheme: &str) -> bool {
+    grapheme.chars().all(char::is_whitespace)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn typed(text: &str) -> Input {
+        let mut input = Input::default();
+        input.insert_str(text);
+        input
+    }
+
+    /// The cursor sits on a grapheme boundary.
+    fn assert_on_boundary(input: &Input) {
+        let text = input.text();
+        let ok = input.cursor == text.len()
+            || text.grapheme_indices(true).any(|(i, _)| i == input.cursor);
+        assert!(ok, "cursor {} inside a grapheme of {text:?}", input.cursor);
+    }
+
+    #[test]
+    fn typing_inserts_at_the_cursor() {
+        let mut input = typed("helo");
+        input.left();
+        input.insert_char('l');
+        assert_eq!(input.text(), "hello");
+        assert_eq!(input.cursor(), (0, 4));
+        input.end();
+        input.insert_char('!');
+        assert_eq!(input.text(), "hello!");
+        assert_eq!(input.cursor(), (0, 6));
+    }
+
+    #[test]
+    fn newline_splits_lines_and_the_cursor_follows() {
+        let mut input = typed("ab");
+        input.left();
+        input.newline();
+        assert_eq!(input.lines(), ["a", "b"]);
+        assert_eq!(input.cursor(), (1, 0));
+        input.end();
+        assert_eq!(input.cursor(), (1, 1));
+        input.home();
+        input.left();
+        assert_eq!(input.cursor(), (0, 1));
+    }
+
+    #[test]
+    fn backspace_and_delete_remove_whole_graphemes() {
+        let mut input = typed("ae\u{301}👍🏽b");
+        input.backspace();
+        assert_eq!(input.text(), "ae\u{301}👍🏽");
+        input.backspace();
+        assert_eq!(input.text(), "ae\u{301}");
+        input.home();
+        input.delete();
+        assert_eq!(input.text(), "e\u{301}");
+        input.delete();
+        assert_eq!(input.text(), "");
+        input.delete();
+        input.backspace();
+        assert_eq!(input.text(), "");
+        assert_eq!(input.cursor(), (0, 0));
+    }
+
+    #[test]
+    fn backspace_at_a_line_start_joins_lines() {
+        let mut input = typed("a\nb");
+        input.home();
+        input.backspace();
+        assert_eq!(input.text(), "ab");
+        assert_eq!(input.cursor(), (0, 1));
+    }
+
+    #[test]
+    fn left_and_right_step_over_graphemes_and_stop_at_the_ends() {
+        let mut input = typed("你e\u{301}");
+        assert_eq!(input.cursor(), (0, 3));
+        input.left();
+        assert_eq!(input.cursor(), (0, 2));
+        assert_on_boundary(&input);
+        input.left();
+        input.left();
+        assert_eq!(input.cursor(), (0, 0));
+        input.right();
+        assert_eq!(input.cursor(), (0, 2));
+        input.right();
+        input.right();
+        assert_eq!(input.cursor(), (0, 3));
+    }
+
+    #[test]
+    fn home_and_end_stay_on_the_cursor_line() {
+        let mut input = typed("one\ntwo\nthree");
+        input.up();
+        assert_eq!(input.cursor(), (1, 3));
+        input.home();
+        assert_eq!(input.cursor(), (1, 0));
+        input.end();
+        assert_eq!(input.cursor(), (1, 3));
+    }
+
+    #[test]
+    fn word_movement_skips_spaces_then_a_word() {
+        let mut input = typed("cargo test  -p h7");
+        input.word_left();
+        assert_eq!(input.cursor(), (0, 15));
+        input.word_left();
+        assert_eq!(input.cursor(), (0, 12));
+        input.word_left();
+        input.word_left();
+        assert_eq!(input.cursor(), (0, 0));
+        input.word_left();
+        assert_eq!(input.cursor(), (0, 0));
+        input.word_right();
+        assert_eq!(input.cursor(), (0, 5));
+        input.word_right();
+        assert_eq!(input.cursor(), (0, 10));
+        input.word_right();
+        input.word_right();
+        input.word_right();
+        assert_eq!(input.cursor(), (0, 17));
+    }
+
+    #[test]
+    fn paste_inserts_many_lines_and_normalises_line_ends() {
+        let mut input = typed("[]");
+        input.left();
+        input.insert_str("a\r\nb\rc\nd");
+        assert_eq!(input.text(), "[a\nb\nc\nd]");
+        assert_eq!(input.cursor(), (3, 1));
+    }
+
+    #[test]
+    fn up_and_down_on_several_lines_move_between_them() {
+        let mut input = typed("long line\nab");
+        input.up();
+        assert_eq!(input.cursor(), (0, 2));
+        input.end();
+        input.down();
+        assert_eq!(input.cursor(), (1, 2));
+        // The column is a display column: a wide character is not split.
+        let mut input = typed("你好\nabc");
+        input.end();
+        input.left();
+        input.up();
+        assert_eq!(input.cursor(), (0, 2));
+    }
+
+    #[test]
+    fn history_browses_sent_inputs_and_restores_the_draft() {
+        let mut input = Input::default();
+        for sent in ["first", "second"] {
+            input.insert_str(sent);
+            assert_eq!(input.take(), sent);
+        }
+        assert!(input.is_empty());
+        input.insert_str("dra");
+        input.up();
+        assert_eq!(input.text(), "second");
+        assert_eq!(input.cursor(), (0, 6));
+        input.up();
+        assert_eq!(input.text(), "first");
+        input.up();
+        assert_eq!(input.text(), "first");
+        input.down();
+        assert_eq!(input.text(), "second");
+        input.down();
+        assert_eq!(input.text(), "dra");
+        input.down();
+        assert_eq!(input.text(), "dra");
+    }
+
+    #[test]
+    fn history_skips_blank_and_repeated_inputs() {
+        let mut input = Input::default();
+        for sent in ["same", "same", "   "] {
+            input.insert_str(sent);
+            input.take();
+        }
+        input.up();
+        assert_eq!(input.text(), "same");
+        input.up();
+        assert_eq!(input.text(), "same");
+        input.down();
+        assert_eq!(input.text(), "");
+    }
+
+    #[test]
+    fn clear_empties_without_recording() {
+        let mut input = typed("gone");
+        input.clear();
+        assert!(input.is_empty());
+        assert_eq!(input.cursor(), (0, 0));
+        input.up();
+        assert!(input.is_empty());
+    }
+
+    #[test]
+    fn inserting_before_a_combining_mark_moves_past_the_joined_grapheme() {
+        // A lone combining mark is a grapheme of its own; a letter typed
+        // before it joins it, and the cursor must not stop between the two.
+        let mut input = typed("\u{301}");
+        input.home();
+        input.insert_char('e');
+        assert_eq!(input.text(), "e\u{301}");
+        assert_on_boundary(&input);
+        assert_eq!(input.cursor, input.text().len());
+    }
+
+    #[test]
+    fn the_cursor_never_leaves_a_grapheme_boundary() {
+        let mut input = typed("a👍🏽 e\u{301}\n你 x");
+        let moves: [fn(&mut Input); 9] = [
+            Input::left,
+            Input::right,
+            Input::word_left,
+            Input::word_right,
+            Input::home,
+            Input::end,
+            Input::up,
+            Input::down,
+            Input::backspace,
+        ];
+        for round in 0..40 {
+            moves[round % moves.len()](&mut input);
+            assert_on_boundary(&input);
+            if round % 7 == 0 {
+                input.insert_char('\u{301}');
+                assert_on_boundary(&input);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    use serde_json::json;
+
+    use super::*;
+
+    const CWD: &str = "/work/h7";
+
+    fn info(id: &str, cwd: &str, created_at_ms: u64, state: SessionState) -> SessionInfo {
+        SessionInfo {
+            id: id.into(),
+            backend: "claude".into(),
+            cwd: PathBuf::from(cwd),
+            state,
+            created_at_ms,
+            last_seq: 0,
+            queued: 0,
+            pending_approvals: 0,
+            model: None,
+        }
+    }
+
+    fn idle(id: &str, created_at_ms: u64) -> SessionInfo {
+        info(id, CWD, created_at_ms, SessionState::Idle)
+    }
+
+    fn app_with(capabilities: &[&str]) -> (App, Instant) {
+        let t0 = Instant::now();
+        let caps = capabilities.iter().map(|c| (*c).to_owned()).collect();
+        (
+            App::new(PathBuf::from(CWD), caps, Some(Duration::from_secs(300)), t0),
+            t0,
+        )
+    }
+
+    fn app() -> (App, Instant) {
+        app_with(&["turns", "approvals", "unsubscribe"])
+    }
+
+    fn subscribe(id: &str, from_seq: u64) -> Effect {
+        Effect::Subscribe {
+            session_id: id.into(),
+            from_seq,
+        }
+    }
+
+    fn event(id: &str, seq: u64, event: AgentEvent) -> Action {
+        Action::Event {
+            session_id: id.into(),
+            seq,
+            event,
+        }
+    }
+
+    fn user(text: &str) -> AgentEvent {
+        AgentEvent::UserMessage {
+            text: text.into(),
+            turn: None,
+        }
+    }
+
+    fn request(id: &str) -> AgentEvent {
+        AgentEvent::ApprovalRequested {
+            id: id.into(),
+            tool: "shell".into(),
+            input: json!({"command": "echo hi"}),
+        }
+    }
+
+    fn resolved(id: &str, approved: bool) -> AgentEvent {
+        AgentEvent::ApprovalResolved {
+            id: id.into(),
+            approved,
+        }
+    }
+
+    fn key(code: KeyCode) -> Action {
+        Action::Key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn ctrl(c: char) -> Action {
+        Action::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+    }
+
+    fn typed(app: &mut App, text: &str) {
+        for c in text.chars() {
+            assert_eq!(app.update(key(KeyCode::Char(c))), []);
+        }
+    }
+
+    /// An app attached to session "s1" (idle, this cwd) with "s2" also listed.
+    fn attached() -> (App, Instant) {
+        let (mut app, t0) = app();
+        let effects = app.update(Action::Sessions(vec![idle("s1", 2), idle("s2", 1)]));
+        assert_eq!(effects, [subscribe("s1", 0)]);
+        (app, t0)
+    }
+
+    // ----- Step 4: sessions -----
+
+    #[test]
+    fn the_first_list_attaches_to_the_session_asked_for() {
+        let (app, _) = app();
+        let mut app = app.with_session(Some("old".into()));
+        let effects = app.update(Action::Sessions(vec![idle("new", 9), idle("old", 1)]));
+        assert_eq!(effects, [subscribe("old", 0)]);
+        assert_eq!(app.status_facts().session_id, Some("old"));
+        assert_eq!(app.active_index(), Some(1));
+    }
+
+    #[test]
+    fn a_missing_session_asked_for_falls_back_to_the_most_recent() {
+        let (app, _) = app();
+        let mut app = app.with_session(Some("gone".into()));
+        let effects = app.update(Action::Sessions(vec![idle("a", 1)]));
+        assert_eq!(effects, [subscribe("a", 0)]);
+        assert!(app.status_message().is_some_and(|m| m.contains("gone")));
+    }
+
+    #[test]
+    fn otherwise_the_most_recent_live_session_for_this_cwd_is_attached() {
+        let (mut app, _) = app();
+        let effects = app.update(Action::Sessions(vec![
+            idle("older", 1),
+            info("elsewhere", "/other", 9, SessionState::Idle),
+            info("dead", CWD, 8, SessionState::Exited),
+            info("newer", CWD, 5, SessionState::Running),
+            idle("oldest", 0),
+        ]));
+        assert_eq!(effects, [subscribe("newer", 0)]);
+    }
+
+    #[test]
+    fn with_no_session_for_this_cwd_none_is_attached() {
+        let (mut app, _) = app();
+        let effects = app.update(Action::Sessions(vec![info(
+            "elsewhere",
+            "/other",
+            9,
+            SessionState::Idle,
+        )]));
+        assert_eq!(effects, []);
+        assert_eq!(app.active_session(), None);
+        assert_eq!(app.status_facts().session_count, 1);
+        assert_eq!(app.status_facts().active_index, None);
+        // A later refresh does not pick one on its own.
+        assert_eq!(app.update(Action::Sessions(vec![idle("x", 1)])), []);
+        assert_eq!(app.active_session(), None);
+    }
+
+    #[test]
+    fn events_update_only_their_session() {
+        let (mut app, _) = attached();
+        assert_eq!(app.update(event("s1", 1, user("mine"))), []);
+        assert_eq!(app.update(event("s2", 1, user("theirs"))), []);
+        assert_eq!(app.update(event("nope", 1, user("lost"))), []);
+        assert_eq!(app.transcript(), [Item::User("mine".into())]);
+        assert_eq!(app.update(ctrl('s')), [Effect::RefreshSessions]);
+        assert_eq!(app.update(key(KeyCode::Down)), []);
+        assert_eq!(
+            app.update(key(KeyCode::Enter)),
+            [
+                Effect::Unsubscribe {
+                    session_id: "s1".into()
+                },
+                subscribe("s2", 1)
+            ]
+        );
+        assert_eq!(app.transcript(), [Item::User("theirs".into())]);
+    }
+
+    #[test]
+    fn state_changes_update_only_their_session() {
+        let (mut app, _) = attached();
+        let effects = app.update(Action::State {
+            session_id: "s2".into(),
+            state: SessionState::Running,
+        });
+        assert_eq!(effects, [Effect::RefreshSessions]);
+        assert_eq!(app.status_facts().state, Some(SessionState::Idle));
+        assert_eq!(app.sessions()[1].state, SessionState::Running);
+        app.update(Action::State {
+            session_id: "s1".into(),
+            state: SessionState::Running,
+        });
+        assert_eq!(app.status_facts().state, Some(SessionState::Running));
+        // No change, nothing to refresh.
+        let effects = app.update(Action::State {
+            session_id: "s1".into(),
+            state: SessionState::Running,
+        });
+        assert_eq!(effects, []);
+    }
+
+    #[test]
+    fn usage_accumulates_once_per_event() {
+        let (mut app, _) = attached();
+        let usage = |i, o, cost| AgentEvent::Usage {
+            input_tokens: i,
+            output_tokens: o,
+            cost_usd: cost,
+        };
+        app.update(event("s1", 1, usage(100, 20, Some(0.01))));
+        app.update(event("s1", 2, usage(50, 5, None)));
+        app.update(event("s1", 2, usage(50, 5, None)));
+        app.update(event("s1", 3, usage(1, 1, Some(0.02))));
+        app.update(event("s2", 1, usage(999, 999, Some(9.0))));
+        let facts = app.status_facts();
+        assert_eq!((facts.input_tokens, facts.output_tokens), (151, 26));
+        assert!(facts.cost_usd.is_some_and(|c| (c - 0.03).abs() < 1e-9));
+    }
+
+    #[test]
+    fn the_model_comes_from_the_list_or_session_started() {
+        let (mut app, _) = attached();
+        assert_eq!(app.status_facts().model, None);
+        app.update(event(
+            "s1",
+            1,
+            AgentEvent::SessionStarted {
+                backend: "claude".into(),
+                model: Some("opus".into()),
+                backend_session_id: None,
+            },
+        ));
+        assert_eq!(app.status_facts().model, Some("opus"));
+        assert_eq!(app.status_facts().backend, Some("claude"));
+        let mut s1 = idle("s1", 2);
+        s1.queued = 2;
+        s1.model = Some("sonnet".into());
+        app.update(Action::Sessions(vec![s1, idle("s2", 1)]));
+        assert_eq!(app.status_facts().model, Some("sonnet"));
+        assert_eq!(app.status_facts().queued, 2);
+        // The transcript survives a refresh.
+        assert_eq!(app.transcript().len(), 1);
+    }
+
+    #[test]
+    fn an_approval_for_the_active_session_enters_approval_mode() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        assert_eq!(
+            app.mode(),
+            &Mode::Approval {
+                approval_id: "a1".into()
+            }
+        );
+        let prompt = app.pending_approval();
+        assert!(prompt.is_some());
+        if let Some(prompt) = prompt {
+            assert_eq!((prompt.id, prompt.tool), ("a1", "shell"));
+            assert_eq!(prompt.summary, "echo hi");
+            assert!(prompt.full_input.contains("\"command\": \"echo hi\""));
+            assert!(!prompt.show_full);
+        }
+        app.update(event("s1", 2, resolved("a1", true)));
+        assert_eq!(app.mode(), &Mode::Normal);
+        assert_eq!(app.pending_approval(), None);
+    }
+
+    #[test]
+    fn an_approval_for_another_session_waits_until_it_is_active() {
+        let (mut app, _) = attached();
+        app.update(event("s2", 4, request("b1")));
+        assert_eq!(app.mode(), &Mode::Normal);
+        assert_eq!(app.pending_approval(), None);
+        app.update(ctrl('s'));
+        app.update(key(KeyCode::Down));
+        app.update(key(KeyCode::Enter));
+        assert_eq!(
+            app.mode(),
+            &Mode::Approval {
+                approval_id: "b1".into()
+            }
+        );
+    }
+
+    #[test]
+    fn approvals_queue_in_request_order() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        app.update(event("s1", 2, request("a2")));
+        app.update(event("s1", 3, resolved("a1", false)));
+        assert_eq!(
+            app.mode(),
+            &Mode::Approval {
+                approval_id: "a2".into()
+            }
+        );
+        app.update(event("s1", 4, AgentEvent::SessionExited { code: None }));
+        assert_eq!(app.mode(), &Mode::Normal);
+        assert_eq!(app.status_facts().state, Some(SessionState::Exited));
+    }
+
+    #[test]
+    fn switching_without_the_unsubscribe_capability_only_subscribes() {
+        let (mut app, _) = app_with(&["turns"]);
+        app.update(Action::Sessions(vec![idle("s1", 2), idle("s2", 1)]));
+        app.update(event("s2", 1, user("x")));
+        app.update(ctrl('s'));
+        app.update(key(KeyCode::Down));
+        assert_eq!(app.update(key(KeyCode::Enter)), [subscribe("s2", 1)]);
+    }
+
+    #[test]
+    fn switching_to_the_active_session_does_nothing() {
+        let (mut app, _) = attached();
+        app.update(ctrl('s'));
+        assert_eq!(app.mode(), &Mode::Switcher { selected: 0 });
+        assert_eq!(app.update(key(KeyCode::Enter)), []);
+        assert_eq!(app.mode(), &Mode::Normal);
+    }
+
+    fn created(id: &str) -> Action {
+        Action::Created {
+            session_id: id.into(),
+        }
+    }
+
+    fn failed(effect: Effect, message: &str) -> Action {
+        Action::RequestFailed {
+            effect,
+            message: message.into(),
+        }
+    }
+
+    fn unsubscribe(id: &str) -> Effect {
+        Effect::Unsubscribe {
+            session_id: id.into(),
+        }
+    }
+
+    #[test]
+    fn a_created_session_becomes_active() {
+        let (mut app, _) = app();
+        app.update(Action::Sessions(vec![]));
+        typed(&mut app, "hello");
+        assert_eq!(
+            app.update(key(KeyCode::Enter)),
+            [Effect::Create {
+                text: Some("hello".into())
+            }]
+        );
+        assert_eq!(app.input_text(), "");
+        assert!(app.status_message().is_some(), "starting…");
+        let effects = app.update(created("mine"));
+        assert_eq!(effects, [subscribe("mine", 0), Effect::RefreshSessions]);
+        assert_eq!(app.status_facts().session_id, Some("mine"));
+        assert_eq!(app.status_message(), None);
+    }
+
+    #[test]
+    fn a_new_session_replaces_the_active_one_when_created() {
+        let (mut app, _) = attached();
+        assert_eq!(app.update(ctrl('n')), [Effect::Create { text: None }]);
+        // A list never picks a new session by itself, even one for this cwd.
+        assert_eq!(
+            app.update(Action::Sessions(vec![
+                idle("s1", 2),
+                idle("s2", 1),
+                idle("s3", 3)
+            ])),
+            []
+        );
+        assert_eq!(app.status_facts().session_id, Some("s1"));
+        assert_eq!(
+            app.update(created("s3")),
+            [unsubscribe("s1"), subscribe("s3", 0)],
+            "already listed: no refresh needed"
+        );
+        assert_eq!(app.status_facts().session_id, Some("s3"));
+        assert_eq!(app.status_message(), None);
+    }
+
+    #[test]
+    fn a_created_session_not_yet_listed_still_works() {
+        let (mut app, _) = attached();
+        app.update(ctrl('n'));
+        assert_eq!(
+            app.update(created("s3")),
+            [
+                unsubscribe("s1"),
+                subscribe("s3", 0),
+                Effect::RefreshSessions
+            ]
+        );
+        assert_eq!(app.status_facts().session_id, Some("s3"));
+        // Its events are kept before the list shows it ...
+        app.update(event("s3", 1, user("first")));
+        assert_eq!(app.transcript(), [Item::User("first".into())]);
+        // ... a list fetched before it existed does not drop it ...
+        assert_eq!(
+            app.update(Action::Sessions(vec![idle("s1", 2), idle("s2", 1)])),
+            []
+        );
+        assert_eq!(app.status_facts().session_id, Some("s3"));
+        assert_eq!(app.transcript(), [Item::User("first".into())]);
+        // ... and the list that shows it takes over its info.
+        app.update(Action::Sessions(vec![
+            idle("s1", 2),
+            idle("s2", 1),
+            info("s3", CWD, 3, SessionState::Running),
+        ]));
+        assert_eq!(app.status_facts().session_id, Some("s3"));
+        assert_eq!(app.status_facts().state, Some(SessionState::Running));
+        assert_eq!(app.status_facts().session_count, 3);
+        assert_eq!(app.transcript(), [Item::User("first".into())]);
+        // Once listed, it leaves with the list like any other.
+        app.update(Action::Sessions(vec![idle("s1", 2)]));
+        assert_eq!(app.active_session(), None);
+    }
+
+    #[test]
+    fn enter_before_any_list_then_created_attaches_to_the_created_session() {
+        let (mut app, _) = app();
+        typed(&mut app, "hi");
+        assert_eq!(
+            app.update(key(KeyCode::Enter)),
+            [Effect::Create {
+                text: Some("hi".into())
+            }]
+        );
+        assert_eq!(
+            app.update(created("new")),
+            [subscribe("new", 0), Effect::RefreshSessions]
+        );
+        // The first list arrives later and has an older session for this
+        // cwd: the created session stays active.
+        let effects = app.update(Action::Sessions(vec![
+            idle("existing", 9),
+            info("new", CWD, 5, SessionState::Starting),
+        ]));
+        assert_eq!(effects, []);
+        assert_eq!(app.status_facts().session_id, Some("new"));
+    }
+
+    #[test]
+    fn the_first_list_does_not_pick_while_a_create_is_pending() {
+        let (mut app, _) = app();
+        typed(&mut app, "hi");
+        app.update(key(KeyCode::Enter));
+        assert_eq!(app.update(Action::Sessions(vec![idle("existing", 9)])), []);
+        assert_eq!(app.active_session(), None);
+        assert_eq!(
+            app.update(created("new")),
+            [subscribe("new", 0), Effect::RefreshSessions]
+        );
+    }
+
+    #[test]
+    fn a_failed_create_then_a_list_with_a_new_session_does_not_switch() {
+        let (mut app, t0) = attached();
+        app.update(ctrl('n'));
+        tick(&mut app, t0, 1_000);
+        assert_eq!(
+            app.update(failed(Effect::Create { text: None }, "spawn failed")),
+            []
+        );
+        assert_eq!(app.status_message(), Some("spawn failed"));
+        let effects = app.update(Action::Sessions(vec![
+            idle("s1", 2),
+            idle("s2", 1),
+            idle("s9", 9),
+        ]));
+        assert_eq!(effects, []);
+        assert_eq!(app.status_facts().session_id, Some("s1"));
+        tick(&mut app, t0, 6_000);
+        assert_eq!(app.status_message(), None, "the starting status is gone");
+        // Without a session, the next Enter creates again.
+        let (mut fresh, _) = self::app();
+        fresh.update(Action::Sessions(vec![]));
+        typed(&mut fresh, "x");
+        fresh.update(key(KeyCode::Enter));
+        fresh.update(failed(
+            Effect::Create {
+                text: Some("x".into()),
+            },
+            "no",
+        ));
+        assert_eq!(fresh.update(Action::Sessions(vec![idle("other", 1)])), []);
+        assert_eq!(fresh.active_session(), None);
+    }
+
+    #[test]
+    fn an_active_session_that_leaves_the_list_is_dropped() {
+        let (mut app, _) = attached();
+        assert_eq!(app.update(Action::Sessions(vec![idle("s2", 1)])), []);
+        assert_eq!(app.active_session(), None);
+        assert_eq!(app.transcript(), []);
+    }
+
+    // ----- Step 5: keys -----
+
+    fn with(code: KeyCode, modifiers: KeyModifiers) -> Action {
+        Action::Key(KeyEvent::new(code, modifiers))
+    }
+
+    fn released(code: KeyCode) -> Action {
+        let mut key = KeyEvent::new(code, KeyModifiers::NONE);
+        key.kind = KeyEventKind::Release;
+        Action::Key(key)
+    }
+
+    fn tick(app: &mut App, t0: Instant, millis: u64) -> Vec<Effect> {
+        app.update(Action::Tick(t0 + Duration::from_millis(millis)))
+    }
+
+    fn running(app: &mut App, id: &str) {
+        app.update(Action::State {
+            session_id: id.into(),
+            state: SessionState::Running,
+        });
+    }
+
+    fn send(id: &str, text: &str) -> Effect {
+        Effect::Send {
+            session_id: id.into(),
+            text: text.into(),
+        }
+    }
+
+    /// Normal mode: each key's effect on the input (text, cursor) and the
+    /// effects it emits, applied in order to one app.
+    #[test]
+    fn normal_mode_editing_keys() {
+        let (mut app, _) = attached();
+        let none = KeyModifiers::NONE;
+        let table: Vec<(Action, &str, (usize, usize))> = vec![
+            (key(KeyCode::Char('a')), "a", (0, 1)),
+            (key(KeyCode::Char('b')), "ab", (0, 2)),
+            (key(KeyCode::Left), "ab", (0, 1)),
+            (with(KeyCode::Enter, KeyModifiers::SHIFT), "a\nb", (1, 0)),
+            (with(KeyCode::Enter, KeyModifiers::ALT), "a\n\nb", (2, 0)),
+            (ctrl('j'), "a\n\n\nb", (3, 0)),
+            (key(KeyCode::Backspace), "a\n\nb", (2, 0)),
+            (key(KeyCode::Backspace), "a\nb", (1, 0)),
+            (key(KeyCode::Delete), "a\n", (1, 0)),
+            (key(KeyCode::Backspace), "a", (0, 1)),
+            (key(KeyCode::Char(' ')), "a ", (0, 2)),
+            (key(KeyCode::Char('c')), "a c", (0, 3)),
+            (with(KeyCode::Left, KeyModifiers::CONTROL), "a c", (0, 2)),
+            (with(KeyCode::Left, KeyModifiers::CONTROL), "a c", (0, 0)),
+            (with(KeyCode::Right, KeyModifiers::CONTROL), "a c", (0, 1)),
+            (key(KeyCode::End), "a c", (0, 3)),
+            (key(KeyCode::Home), "a c", (0, 0)),
+            (key(KeyCode::Right), "a c", (0, 1)),
+            (
+                with(KeyCode::Char('Z'), KeyModifiers::SHIFT),
+                "aZ c",
+                (0, 2),
+            ),
+            (with(KeyCode::Tab, none), "aZ c", (0, 2)),
+        ];
+        for (action, text, cursor) in table {
+            let label = format!("{action:?}");
+            assert_eq!(app.update(action), [], "{label}");
+            assert_eq!(app.input_text(), text, "{label}");
+            assert_eq!(app.cursor(), cursor, "{label}");
+            assert_eq!(app.mode(), &Mode::Normal, "{label}");
+        }
+    }
+
+    #[test]
+    fn enter_sends_the_input_and_up_recalls_it() {
+        let (mut app, _) = attached();
+        assert_eq!(app.update(key(KeyCode::Enter)), [], "empty input");
+        typed(&mut app, "  ");
+        assert_eq!(app.update(key(KeyCode::Enter)), [], "blank input");
+        app.update(key(KeyCode::Esc));
+        typed(&mut app, "hi");
+        assert_eq!(app.update(key(KeyCode::Enter)), [send("s1", "hi")]);
+        assert_eq!(app.input_text(), "");
+        assert_eq!(app.update(key(KeyCode::Up)), []);
+        assert_eq!(app.input_text(), "hi");
+        assert_eq!(app.update(key(KeyCode::Down)), []);
+        assert_eq!(app.input_text(), "");
+    }
+
+    #[test]
+    fn released_keys_do_nothing() {
+        let (mut app, _) = attached();
+        typed(&mut app, "hi");
+        assert_eq!(app.update(released(KeyCode::Enter)), []);
+        assert_eq!(app.update(released(KeyCode::Char('x'))), []);
+        assert_eq!(app.input_text(), "hi");
+    }
+
+    #[test]
+    fn paste_inserts_all_its_lines() {
+        let (mut app, _) = attached();
+        assert_eq!(app.update(Action::Paste("one\r\ntwo".into())), []);
+        assert_eq!(app.input_lines(), ["one", "two"]);
+        assert_eq!(app.cursor(), (1, 3));
+    }
+
+    #[test]
+    fn esc_interrupts_a_running_turn_or_clears_the_input() {
+        let (mut app, _) = attached();
+        typed(&mut app, "draft");
+        assert_eq!(app.update(key(KeyCode::Esc)), []);
+        assert_eq!(app.input_text(), "");
+        typed(&mut app, "kept");
+        running(&mut app, "s1");
+        assert_eq!(
+            app.update(key(KeyCode::Esc)),
+            [Effect::Interrupt {
+                session_id: "s1".into()
+            }]
+        );
+        assert_eq!(app.input_text(), "kept");
+    }
+
+    #[test]
+    fn ctrl_c_interrupts_a_running_turn() {
+        let (mut app, _) = attached();
+        running(&mut app, "s1");
+        let interrupt = Effect::Interrupt {
+            session_id: "s1".into(),
+        };
+        assert_eq!(app.update(ctrl('c')), std::slice::from_ref(&interrupt));
+        assert_eq!(app.update(ctrl('c')), [interrupt]);
+    }
+
+    #[test]
+    fn ctrl_c_quits_when_pressed_twice_within_two_seconds() {
+        let (mut app, t0) = attached();
+        assert_eq!(app.update(ctrl('c')), []);
+        assert!(app.status_message().is_some_and(|m| m.contains("Ctrl+C")));
+        tick(&mut app, t0, 2_000);
+        assert_eq!(app.update(ctrl('c')), [], "two seconds later is too late");
+        tick(&mut app, t0, 3_900);
+        assert_eq!(app.update(ctrl('c')), [Effect::Quit]);
+        // Without a session at all it quits too.
+        let (mut fresh, _) = self::app();
+        fresh.update(ctrl('c'));
+        assert_eq!(fresh.update(ctrl('c')), [Effect::Quit]);
+    }
+
+    #[test]
+    fn ctrl_d_quits_only_with_an_empty_input() {
+        let (mut app, _) = attached();
+        typed(&mut app, "x");
+        assert_eq!(app.update(ctrl('d')), []);
+        assert_eq!(app.input_text(), "x");
+        app.update(key(KeyCode::Backspace));
+        assert_eq!(app.update(ctrl('d')), [Effect::Quit]);
+    }
+
+    #[test]
+    fn ctrl_w_closes_the_active_session_after_y() {
+        let (mut app, _) = attached();
+        assert_eq!(app.update(ctrl('w')), []);
+        assert!(app.confirming_close());
+        assert!(app.status_message().is_some_and(|m| m.contains("y/n")));
+        assert_eq!(
+            app.update(key(KeyCode::Char('y'))),
+            [Effect::Close {
+                session_id: "s1".into()
+            }]
+        );
+        assert!(!app.confirming_close());
+        assert_eq!(app.status_message(), None);
+        assert_eq!(app.input_text(), "", "the y is not typed");
+    }
+
+    #[test]
+    fn ctrl_w_is_cancelled_by_any_other_key() {
+        let (mut app, _) = attached();
+        for answer in [
+            key(KeyCode::Char('n')),
+            key(KeyCode::Esc),
+            key(KeyCode::Enter),
+        ] {
+            app.update(ctrl('w'));
+            assert_eq!(app.update(answer), []);
+            assert!(!app.confirming_close());
+            assert_eq!(app.status_message(), None);
+            assert_eq!(app.input_text(), "");
+        }
+        // With no session there is nothing to close.
+        let (mut fresh, _) = self::app();
+        fresh.update(Action::Sessions(vec![]));
+        assert_eq!(fresh.update(ctrl('w')), []);
+        assert!(!fresh.confirming_close());
+    }
+
+    #[test]
+    fn ctrl_n_starts_a_session_and_f1_shows_help() {
+        let (mut app, _) = attached();
+        assert_eq!(app.update(ctrl('n')), [Effect::Create { text: None }]);
+        assert_eq!(app.update(key(KeyCode::F(1))), []);
+        assert_eq!(app.mode(), &Mode::Help);
+        // Any key closes help and does nothing else.
+        assert_eq!(app.update(key(KeyCode::Char('q'))), []);
+        assert_eq!(app.mode(), &Mode::Normal);
+        assert_eq!(app.input_text(), "");
+    }
+
+    /// "s1" with ten user messages, in a 20x6 terminal: a 4-line
+    /// transcript showing 19 wrapped lines.
+    fn scrollable() -> (App, Instant) {
+        let (mut app, t0) = attached();
+        app.update(Action::Resize(20, 6));
+        for seq in 1..=10 {
+            app.update(event("s1", seq, user(&format!("m{seq}"))));
+        }
+        assert_eq!(app.transcript_height(), 4);
+        assert_eq!(transcript::wrap(app.transcript(), 20).len(), 19);
+        (app, t0)
+    }
+
+    #[test]
+    fn page_up_scrolls_a_page_and_stops_following() {
+        let (mut app, _) = scrollable();
+        assert!(app.following());
+        assert_eq!(app.update(key(KeyCode::PageUp)), []);
+        assert_eq!(app.scroll_offset(), 4);
+        assert!(!app.following());
+        // New lines do not move a scrolled view: the offset grows with them.
+        app.update(event("s1", 11, user("new")));
+        assert_eq!(app.scroll_offset(), 6);
+        app.update(key(KeyCode::PageDown));
+        assert_eq!(app.scroll_offset(), 2);
+        assert!(!app.following());
+        app.update(key(KeyCode::PageDown));
+        assert_eq!(app.scroll_offset(), 0);
+        assert!(app.following());
+        // Following, new lines keep the bottom in view.
+        app.update(event("s1", 12, user("newer")));
+        assert_eq!(app.scroll_offset(), 0);
+    }
+
+    /// The transcript drops its oldest items when it is full. A view
+    /// scrolled up to them ends up at the new top; one scrolled up only a
+    /// little stays where it is.
+    #[test]
+    fn a_scrolled_view_stays_inside_a_transcript_that_drops_its_oldest_items() {
+        use transcript::MAX_ITEMS;
+        let width = 20;
+        for at_the_top in [true, false] {
+            let (mut app, _) = attached();
+            // Tall, so that a few pages reach the top.
+            app.update(Action::Resize(width, 3_000));
+            for seq in 1..=MAX_ITEMS as u64 {
+                app.update(event("s1", seq, user("m")));
+            }
+            let height = usize::from(app.transcript_height());
+            let lines = transcript::wrap(app.transcript(), width).len();
+            let pages = if at_the_top { lines / height + 1 } else { 1 };
+            for _ in 0..pages {
+                app.update(key(KeyCode::PageUp));
+            }
+            let before = app.scroll_offset();
+            assert_eq!(before, if at_the_top { lines - height } else { height });
+
+            // The item that makes the transcript drop its oldest ones.
+            app.update(event("s1", MAX_ITEMS as u64 + 1, user("m")));
+            let lines = transcript::wrap(app.transcript(), width).len();
+            assert!(app.transcript().len() < MAX_ITEMS);
+            assert!(!app.following(), "top: {at_the_top}");
+            if at_the_top {
+                assert_eq!(app.scroll_offset(), lines - height);
+            } else {
+                // Still the same lines, give or take the new item's two.
+                let offset = app.scroll_offset();
+                assert!((before..=before + 2).contains(&offset), "{offset}");
+            }
+        }
+    }
+
+    #[test]
+    fn scrolling_stops_at_the_top() {
+        let (mut app, _) = scrollable();
+        for _ in 0..10 {
+            app.update(key(KeyCode::PageUp));
+        }
+        assert_eq!(app.scroll_offset(), 15);
+        // A taller terminal shows more, so the top is nearer.
+        app.update(Action::Resize(20, 12));
+        assert_eq!(app.scroll_offset(), 9);
+        app.update(Action::Resize(20, 40));
+        assert_eq!(app.scroll_offset(), 0);
+        assert!(app.following());
+    }
+
+    #[test]
+    fn a_short_transcript_does_not_scroll() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, user("one")));
+        app.update(key(KeyCode::PageUp));
+        assert_eq!(app.scroll_offset(), 0);
+        assert!(app.following());
+    }
+
+    #[test]
+    fn end_jumps_to_the_bottom_and_resumes_following() {
+        let (mut app, _) = scrollable();
+        typed(&mut app, "ab");
+        app.update(key(KeyCode::Home));
+        app.update(key(KeyCode::PageUp));
+        app.update(key(KeyCode::PageUp));
+        assert_eq!(app.update(key(KeyCode::End)), []);
+        assert_eq!(app.scroll_offset(), 0);
+        assert!(app.following());
+        assert_eq!(app.cursor(), (0, 0), "End went to the transcript");
+        // Following already, End moves the input cursor.
+        app.update(key(KeyCode::End));
+        assert_eq!(app.cursor(), (0, 2));
+        // Ctrl+End always goes to the bottom.
+        app.update(key(KeyCode::PageUp));
+        app.update(key(KeyCode::Home));
+        app.update(with(KeyCode::End, KeyModifiers::CONTROL));
+        assert!(app.following());
+        assert_eq!(app.cursor(), (0, 0));
+    }
+
+    #[test]
+    fn sending_returns_to_the_bottom() {
+        let (mut app, _) = scrollable();
+        app.update(key(KeyCode::PageUp));
+        typed(&mut app, "x");
+        app.update(key(KeyCode::Enter));
+        assert_eq!(app.scroll_offset(), 0);
+        assert!(app.following());
+    }
+
+    /// Sessions other clients started or closed are only in a fresh list.
+    #[test]
+    fn opening_the_switcher_asks_for_a_fresh_session_list() {
+        let (mut app, _) = attached();
+        assert_eq!(app.update(ctrl('s')), [Effect::RefreshSessions]);
+        assert_eq!(app.mode(), &Mode::Switcher { selected: 0 });
+        // Not again for what happens inside it.
+        assert_eq!(app.update(key(KeyCode::Down)), []);
+        assert_eq!(app.update(key(KeyCode::Esc)), []);
+        assert_eq!(app.update(ctrl('s')), [Effect::RefreshSessions]);
+    }
+
+    #[test]
+    fn switcher_keys_move_switch_create_close_and_return() {
+        let (mut app, _) = app();
+        app.update(Action::Sessions(vec![
+            idle("s1", 3),
+            idle("s2", 2),
+            idle("s3", 1),
+        ]));
+        assert_eq!(app.update(ctrl('s')), [Effect::RefreshSessions]);
+        let table: Vec<(Action, usize)> = vec![
+            (key(KeyCode::Up), 0),
+            (key(KeyCode::Down), 1),
+            (key(KeyCode::Char('j')), 2),
+            (key(KeyCode::Char('j')), 2),
+            (key(KeyCode::Char('k')), 1),
+            (key(KeyCode::Char('z')), 1),
+        ];
+        for (action, selected) in table {
+            let label = format!("{action:?}");
+            assert_eq!(app.update(action), [], "{label}");
+            assert_eq!(app.mode(), &Mode::Switcher { selected }, "{label}");
+        }
+        assert_eq!(
+            app.update(key(KeyCode::Char('x'))),
+            [Effect::Close {
+                session_id: "s2".into()
+            }]
+        );
+        assert_eq!(app.mode(), &Mode::Switcher { selected: 1 });
+        assert_eq!(app.update(key(KeyCode::Esc)), []);
+        assert_eq!(app.mode(), &Mode::Normal);
+        app.update(ctrl('s'));
+        assert_eq!(
+            app.update(key(KeyCode::Char('n'))),
+            [Effect::Create { text: None }]
+        );
+        assert_eq!(app.mode(), &Mode::Normal);
+        assert_eq!(app.input_text(), "", "keys in the switcher are not typed");
+    }
+
+    #[test]
+    fn approval_keys_answer_the_pending_approval() {
+        let approve = |approval_id: &str, approved| Effect::Approve {
+            session_id: "s1".into(),
+            approval_id: approval_id.into(),
+            approved,
+        };
+        for (answer, approved) in [
+            (key(KeyCode::Char('y')), true),
+            (key(KeyCode::Char('n')), false),
+            (key(KeyCode::Esc), false),
+        ] {
+            let (mut app, _) = attached();
+            app.update(event("s1", 1, request("a1")));
+            past_guard(&mut app);
+            let label = format!("{answer:?}");
+            assert_eq!(app.update(answer), [approve("a1", approved)], "{label}");
+            // Answered here: the prompt goes away before the resolution.
+            assert_eq!(app.mode(), &Mode::Normal, "{label}");
+            assert_eq!(app.pending_approval(), None, "{label}");
+            assert_eq!(app.input_text(), "", "{label}");
+            app.update(event("s1", 2, resolved("a1", approved)));
+            assert_eq!(app.mode(), &Mode::Normal, "{label}");
+        }
+    }
+
+    #[test]
+    fn v_toggles_the_full_input_and_the_next_approval_follows() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        app.update(event("s1", 2, request("a2")));
+        past_guard(&mut app);
+        assert_eq!(app.update(key(KeyCode::Char('v'))), []);
+        assert!(app.pending_approval().is_some_and(|p| p.show_full));
+        app.update(key(KeyCode::Char('v')));
+        assert!(app.pending_approval().is_some_and(|p| !p.show_full));
+        app.update(key(KeyCode::Char('v')));
+        app.update(key(KeyCode::Char('y')));
+        assert_eq!(
+            app.mode(),
+            &Mode::Approval {
+                approval_id: "a2".into()
+            }
+        );
+        assert!(app.pending_approval().is_some_and(|p| !p.show_full));
+        // The answer keys are not typed into the input.
+        assert_eq!(app.input_text(), "");
+    }
+
+    fn approve(session_id: &str, approval_id: &str, approved: bool) -> Effect {
+        Effect::Approve {
+            session_id: session_id.into(),
+            approval_id: approval_id.into(),
+            approved,
+        }
+    }
+
+    fn approval_mode(id: &str) -> Mode {
+        Mode::Approval {
+            approval_id: id.into(),
+        }
+    }
+
+    /// Moves the model's clock `millis` ms on.
+    fn later(app: &mut App, millis: u64) -> Vec<Effect> {
+        let now = app.now + Duration::from_millis(millis);
+        app.update(Action::Tick(now))
+    }
+
+    /// Moves the model's clock past the approval keys' guard.
+    fn past_guard(app: &mut App) {
+        later(app, 1_000);
+    }
+
+    #[test]
+    fn enter_never_answers_an_approval() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        past_guard(&mut app);
+        for enter in [
+            key(KeyCode::Enter),
+            with(KeyCode::Enter, KeyModifiers::SHIFT),
+            with(KeyCode::Enter, KeyModifiers::ALT),
+            with(KeyCode::Enter, KeyModifiers::CONTROL),
+        ] {
+            let label = format!("{enter:?}");
+            assert_eq!(app.update(enter), [], "{label}");
+            assert_eq!(app.mode(), &approval_mode("a1"), "{label}");
+        }
+    }
+
+    #[test]
+    fn approval_keys_do_nothing_for_a_second_after_the_bar_appears() {
+        let (mut app, _) = attached();
+        typed(&mut app, "next ");
+        app.update(event("s1", 1, request("a1")));
+        later(&mut app, 999);
+        for answer in [
+            key(KeyCode::Char('y')),
+            key(KeyCode::Char('n')),
+            key(KeyCode::Esc),
+            key(KeyCode::Char('v')),
+        ] {
+            let label = format!("{answer:?}");
+            assert_eq!(app.update(answer), [], "{label}");
+            assert_eq!(app.mode(), &approval_mode("a1"), "{label}");
+        }
+        assert!(app.pending_approval().is_some_and(|p| !p.show_full));
+        // What was typed meanwhile is kept in the input, not lost.
+        assert_eq!(app.input_text(), "next ynv");
+        // The typing restarted the guard: the keys answer a full second
+        // after the last letter.
+        later(&mut app, 999);
+        assert_eq!(app.update(key(KeyCode::Char('y'))), []);
+        assert_eq!(app.input_text(), "next ynvy");
+        later(&mut app, 1000);
+        assert_eq!(
+            app.update(key(KeyCode::Char('y'))),
+            [approve("s1", "a1", true)]
+        );
+        assert_eq!(app.input_text(), "next ynvy");
+    }
+
+    #[test]
+    fn typing_on_past_the_guard_never_answers_mid_word() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        // Still typing a sentence well after the bar appeared.
+        later(&mut app, 1500);
+        typed(&mut app, "an");
+        later(&mut app, 100);
+        assert_eq!(app.update(key(KeyCode::Char('y'))), []);
+        later(&mut app, 100);
+        assert_eq!(app.update(key(KeyCode::Char('n'))), []);
+        assert_eq!(app.mode(), &approval_mode("a1"));
+        assert_eq!(app.input_text(), "anyn");
+        // A deliberate y after a pause answers.
+        later(&mut app, 1000);
+        assert_eq!(
+            app.update(key(KeyCode::Char('y'))),
+            [approve("s1", "a1", true)]
+        );
+    }
+
+    #[test]
+    fn the_next_approval_starts_its_own_guard() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        app.update(event("s1", 2, request("a2")));
+        past_guard(&mut app);
+        assert_eq!(
+            app.update(key(KeyCode::Char('y'))),
+            [approve("s1", "a1", true)]
+        );
+        assert_eq!(app.mode(), &approval_mode("a2"));
+        // A second y right after the first does not answer a2.
+        assert_eq!(app.update(key(KeyCode::Char('y'))), []);
+        assert_eq!(app.mode(), &approval_mode("a2"));
+        past_guard(&mut app);
+        assert_eq!(
+            app.update(key(KeyCode::Char('n'))),
+            [approve("s1", "a2", false)]
+        );
+    }
+
+    #[test]
+    fn other_keys_type_into_the_input_while_an_approval_waits() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        past_guard(&mut app);
+        typed(&mut app, "ok");
+        app.update(with(KeyCode::Enter, KeyModifiers::SHIFT));
+        typed(&mut app, "b");
+        app.update(key(KeyCode::Backspace));
+        app.update(Action::Paste("pasted".into()));
+        assert_eq!(app.input_text(), "ok\npasted");
+        assert_eq!(app.mode(), &approval_mode("a1"));
+    }
+
+    #[test]
+    fn a_failed_answer_brings_the_prompt_back() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        past_guard(&mut app);
+        app.update(key(KeyCode::Char('y')));
+        assert_eq!(app.mode(), &Mode::Normal);
+        app.update(failed(approve("s1", "a1", true), "approval not pending"));
+        assert_eq!(app.mode(), &approval_mode("a1"));
+        assert_eq!(app.status_message(), Some("approval not pending"));
+    }
+
+    #[test]
+    fn a_failed_answer_restores_only_that_prompt() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        app.update(event("s1", 2, request("a2")));
+        past_guard(&mut app);
+        assert_eq!(
+            app.update(key(KeyCode::Char('y'))),
+            [approve("s1", "a1", true)]
+        );
+        past_guard(&mut app);
+        assert_eq!(
+            app.update(key(KeyCode::Char('n'))),
+            [approve("s1", "a2", false)]
+        );
+        assert_eq!(app.mode(), &Mode::Normal);
+        // Some other request failing restores nothing.
+        app.update(failed(send("s1", "hi"), "send failed"));
+        assert_eq!(app.mode(), &Mode::Normal);
+        assert_eq!(app.status_message(), Some("send failed"));
+        // The second answer failing brings back the second prompt only.
+        app.update(failed(approve("s1", "a2", false), "busy"));
+        assert_eq!(app.mode(), &approval_mode("a2"));
+        past_guard(&mut app);
+        app.update(key(KeyCode::Char('y')));
+        assert_eq!(app.mode(), &Mode::Normal);
+    }
+
+    #[test]
+    fn the_same_approval_id_in_two_sessions_is_answered_separately() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        app.update(event("s2", 1, request("a1")));
+        past_guard(&mut app);
+        assert_eq!(
+            app.update(key(KeyCode::Char('y'))),
+            [approve("s1", "a1", true)]
+        );
+        assert_eq!(app.mode(), &Mode::Normal);
+        app.update(ctrl('s'));
+        app.update(key(KeyCode::Down));
+        app.update(key(KeyCode::Enter));
+        assert_eq!(app.status_facts().session_id, Some("s2"));
+        assert_eq!(app.mode(), &approval_mode("a1"), "s2's a1 is unanswered");
+        past_guard(&mut app);
+        assert_eq!(
+            app.update(key(KeyCode::Char('n'))),
+            [approve("s2", "a1", false)]
+        );
+        // Resolving s2's a1 does not bring back s1's.
+        app.update(event("s2", 2, resolved("a1", false)));
+        app.update(ctrl('s'));
+        app.update(key(KeyCode::Up));
+        app.update(key(KeyCode::Enter));
+        assert_eq!(app.status_facts().session_id, Some("s1"));
+        assert_eq!(app.mode(), &Mode::Normal, "s1's a1 is still answered");
+    }
+
+    #[test]
+    fn ctrl_s_from_approval_mode_opens_the_switcher_and_esc_returns() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        assert_eq!(app.update(ctrl('s')), [Effect::RefreshSessions]);
+        assert_eq!(app.mode(), &Mode::Switcher { selected: 0 });
+        assert_eq!(app.update(key(KeyCode::Esc)), []);
+        assert_eq!(app.mode(), &approval_mode("a1"));
+        // Switching to a session without an approval leaves Approval mode.
+        app.update(ctrl('s'));
+        app.update(key(KeyCode::Down));
+        app.update(key(KeyCode::Enter));
+        assert_eq!(app.mode(), &Mode::Normal);
+    }
+
+    // ----- Step 6: idle -----
+
+    #[test]
+    fn idle_time_starts_the_screensaver() {
+        let (mut app, t0) = attached();
+        assert_eq!(tick(&mut app, t0, 299_999), []);
+        assert_eq!(app.mode(), &Mode::Normal);
+        assert_eq!(tick(&mut app, t0, 300_000), []);
+        assert_eq!(app.mode(), &Mode::Screensaver);
+    }
+
+    #[test]
+    fn no_screensaver_when_idle_is_disabled() {
+        let t0 = Instant::now();
+        let mut app = App::new(PathBuf::from(CWD), Vec::new(), None, t0);
+        tick(&mut app, t0, 10_000_000);
+        assert_eq!(app.mode(), &Mode::Normal);
+    }
+
+    #[test]
+    fn no_screensaver_while_an_approval_waits() {
+        let (mut app, t0) = attached();
+        app.update(event("s1", 1, request("a1")));
+        tick(&mut app, t0, 1_000_000);
+        assert_eq!(
+            app.mode(),
+            &Mode::Approval {
+                approval_id: "a1".into()
+            }
+        );
+        // An approval for another session does not keep it away.
+        let (mut app, t0) = attached();
+        app.update(event("s2", 1, request("b1")));
+        tick(&mut app, t0, 1_000_000);
+        assert_eq!(app.mode(), &Mode::Screensaver);
+    }
+
+    #[test]
+    fn a_key_leaves_the_screensaver_and_is_consumed() {
+        for leave in [
+            key(KeyCode::Enter),
+            key(KeyCode::Char('x')),
+            ctrl('c'),
+            Action::Paste("pasted".into()),
+            mouse(MouseEventKind::Moved),
+            mouse(MouseEventKind::Down(MouseButton::Left)),
+            mouse(MouseEventKind::ScrollUp),
+            Action::FocusGained,
+        ] {
+            let (mut app, t0) = scrollable();
+            typed(&mut app, "draft");
+            tick(&mut app, t0, 300_000);
+            assert_eq!(app.mode(), &Mode::Screensaver);
+            let label = format!("{leave:?}");
+            assert_eq!(app.update(leave), [], "{label}");
+            assert_eq!(app.mode(), &Mode::Normal, "{label}");
+            assert_eq!(app.input_text(), "draft", "{label}");
+            assert_eq!(app.scroll_offset(), 0, "{label}");
+            // The idle timer starts again from the last tick.
+            tick(&mut app, t0, 599_999);
+            assert_eq!(app.mode(), &Mode::Normal, "{label}");
+            tick(&mut app, t0, 600_000);
+            assert_eq!(app.mode(), &Mode::Screensaver, "{label}");
+        }
+    }
+
+    #[test]
+    fn a_released_key_does_not_leave_the_screensaver() {
+        let (mut app, t0) = attached();
+        tick(&mut app, t0, 300_000);
+        app.update(released(KeyCode::Enter));
+        assert_eq!(app.mode(), &Mode::Screensaver);
+    }
+
+    #[test]
+    fn activity_resets_the_idle_timer() {
+        for activity in [
+            key(KeyCode::Char('a')),
+            Action::Paste("p".into()),
+            mouse(MouseEventKind::Moved),
+            mouse(MouseEventKind::ScrollDown),
+            Action::FocusGained,
+        ] {
+            let (mut app, t0) = attached();
+            tick(&mut app, t0, 200_000);
+            let label = format!("{activity:?}");
+            app.update(activity);
+            tick(&mut app, t0, 499_999);
+            assert_eq!(app.mode(), &Mode::Normal, "{label}");
+            tick(&mut app, t0, 500_000);
+            assert_eq!(app.mode(), &Mode::Screensaver, "{label}");
+        }
+    }
+
+    #[test]
+    fn events_are_applied_during_the_screensaver() {
+        let (mut app, t0) = attached();
+        tick(&mut app, t0, 300_000);
+        app.update(event("s1", 1, user("while away")));
+        assert_eq!(app.mode(), &Mode::Screensaver);
+        assert_eq!(app.transcript(), [Item::User("while away".into())]);
+        // An approval for the active session ends it.
+        app.update(event("s1", 2, request("a1")));
+        assert_eq!(
+            app.mode(),
+            &Mode::Approval {
+                approval_id: "a1".into()
+            }
+        );
+    }
+
+    #[test]
+    fn the_screensaver_returns_to_the_mode_it_interrupted() {
+        let (mut app, t0) = attached();
+        app.update(key(KeyCode::F(1)));
+        tick(&mut app, t0, 300_000);
+        assert_eq!(app.mode(), &Mode::Screensaver);
+        app.update(key(KeyCode::Char('x')));
+        assert_eq!(app.mode(), &Mode::Help);
+    }
+
+    // ----- Step 7: failures -----
+
+    #[test]
+    fn disconnection_is_sticky_and_the_next_key_quits() {
+        let (mut app, t0) = attached();
+        assert_eq!(app.update(Action::Disconnected), []);
+        assert!(app.disconnected());
+        assert_eq!(app.status_message(), Some(DISCONNECTED_MESSAGE));
+        tick(&mut app, t0, 3_600_000);
+        assert_eq!(app.mode(), &Mode::Normal, "no screensaver over it");
+        app.update(failed(Effect::RefreshSessions, "late failure"));
+        assert_eq!(app.status_message(), Some(DISCONNECTED_MESSAGE));
+        assert_eq!(app.update(released(KeyCode::Char('a'))), []);
+        assert_eq!(app.update(key(KeyCode::Char('a'))), [Effect::Quit]);
+    }
+
+    #[test]
+    fn disconnection_ends_the_screensaver_and_quits_from_any_mode() {
+        let (mut app, t0) = attached();
+        tick(&mut app, t0, 300_000);
+        app.update(Action::Disconnected);
+        assert_eq!(app.mode(), &Mode::Normal);
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        app.update(Action::Disconnected);
+        assert_eq!(app.update(key(KeyCode::Char('y'))), [Effect::Quit]);
+    }
+
+    #[test]
+    fn a_failed_request_is_shown_for_five_seconds() {
+        let (mut app, t0) = attached();
+        tick(&mut app, t0, 1_000);
+        assert_eq!(app.update(failed(send("s1", "x"), "no such session")), []);
+        assert_eq!(app.status_message(), Some("no such session"));
+        tick(&mut app, t0, 5_999);
+        assert_eq!(app.status_message(), Some("no such session"));
+        tick(&mut app, t0, 6_000);
+        assert_eq!(app.status_message(), None);
+    }
+
+    // ----- Fix round 1 -----
+
+    fn mouse(kind: MouseEventKind) -> Action {
+        Action::Mouse(MouseEvent {
+            kind,
+            column: 3,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        })
+    }
+
+    #[test]
+    fn the_mouse_wheel_scrolls_three_lines() {
+        let (mut app, _) = scrollable();
+        assert_eq!(app.update(mouse(MouseEventKind::ScrollUp)), []);
+        assert_eq!(app.scroll_offset(), 3);
+        assert!(!app.following());
+        app.update(mouse(MouseEventKind::ScrollUp));
+        assert_eq!(app.scroll_offset(), 6);
+        // Other mouse events do not scroll.
+        for kind in [
+            MouseEventKind::Moved,
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+            MouseEventKind::Drag(MouseButton::Left),
+            MouseEventKind::ScrollLeft,
+            MouseEventKind::ScrollRight,
+        ] {
+            assert_eq!(app.update(mouse(kind)), [], "{kind:?}");
+            assert_eq!(app.scroll_offset(), 6, "{kind:?}");
+        }
+        app.update(mouse(MouseEventKind::ScrollDown));
+        assert_eq!(app.scroll_offset(), 3);
+        assert!(!app.following());
+        app.update(mouse(MouseEventKind::ScrollDown));
+        assert_eq!(app.scroll_offset(), 0);
+        assert!(app.following());
+        app.update(mouse(MouseEventKind::ScrollDown));
+        assert_eq!(app.scroll_offset(), 0);
+        // Stops at the top, like paging.
+        for _ in 0..10 {
+            app.update(mouse(MouseEventKind::ScrollUp));
+        }
+        assert_eq!(app.scroll_offset(), 15);
+        assert_eq!(app.input_text(), "");
+    }
+
+    #[test]
+    fn enter_on_an_exited_session_keeps_the_input() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, AgentEvent::SessionExited { code: Some(0) }));
+        typed(&mut app, "hello");
+        assert_eq!(app.update(key(KeyCode::Enter)), []);
+        assert_eq!(app.input_text(), "hello");
+        assert_eq!(
+            app.status_message(),
+            Some("session has exited — Ctrl+N starts a new one")
+        );
+        assert_eq!(app.update(ctrl('n')), [Effect::Create { text: None }]);
+    }
+
+    #[test]
+    fn esc_while_the_session_is_starting_does_nothing() {
+        let (mut app, _) = app();
+        app.update(Action::Sessions(vec![info(
+            "s1",
+            CWD,
+            1,
+            SessionState::Starting,
+        )]));
+        typed(&mut app, "draft");
+        assert_eq!(app.update(key(KeyCode::Esc)), []);
+        assert_eq!(app.input_text(), "draft");
+    }
+
+    #[test]
+    fn a_pending_ctrl_w_is_cancelled_by_an_arriving_approval() {
+        let (mut app, _) = attached();
+        app.update(ctrl('w'));
+        assert!(app.confirming_close());
+        app.update(event("s1", 1, request("a1")));
+        assert!(!app.confirming_close());
+        assert_eq!(app.status_message(), None);
+        assert_eq!(app.mode(), &approval_mode("a1"));
+        // The y answers the approval, not the close question.
+        past_guard(&mut app);
+        assert_eq!(
+            app.update(key(KeyCode::Char('y'))),
+            [approve("s1", "a1", true)]
+        );
+    }
+
+    /// A switch to another session (here: one this UI started earlier) takes
+    /// the Ctrl+W question away with the session it was about.
+    #[test]
+    fn a_pending_ctrl_w_is_cancelled_by_a_switch_to_another_session() {
+        let (mut app, _) = attached();
+        app.update(ctrl('w'));
+        assert!(app.confirming_close());
+        app.update(Action::Created {
+            session_id: "s2".into(),
+        });
+        assert!(!app.confirming_close());
+        assert_eq!(app.status_message(), None);
+        typed(&mut app, "y");
+        assert_eq!(app.input_text(), "y", "the y is typed, not an answer");
+    }
+
+    #[test]
+    fn disconnection_cancels_a_pending_ctrl_w() {
+        let (mut app, _) = attached();
+        app.update(ctrl('w'));
+        app.update(Action::Disconnected);
+        assert!(!app.confirming_close());
+        assert_eq!(app.status_message(), Some(DISCONNECTED_MESSAGE));
+        assert_eq!(app.update(key(KeyCode::Char('y'))), [Effect::Quit]);
+    }
+
+    #[test]
+    fn a_pending_ctrl_w_is_cancelled_when_its_session_leaves_the_list() {
+        let (mut app, _) = attached();
+        app.update(ctrl('w'));
+        assert!(app.confirming_close());
+        app.update(Action::Sessions(vec![idle("s1", 2), idle("s2", 1)]));
+        assert!(app.confirming_close(), "still listed");
+        app.update(Action::Sessions(vec![idle("s2", 1)]));
+        assert!(!app.confirming_close());
+        assert_eq!(app.status_message(), None);
+        typed(&mut app, "y");
+        assert_eq!(app.input_text(), "y", "the y is typed, not an answer");
+    }
+
+    #[test]
+    fn the_switcher_selection_is_clamped_when_the_list_shrinks() {
+        let (mut app, _) = app();
+        app.update(Action::Sessions(vec![
+            idle("s1", 3),
+            idle("s2", 2),
+            idle("s3", 1),
+        ]));
+        app.update(ctrl('s'));
+        app.update(key(KeyCode::Down));
+        app.update(key(KeyCode::Down));
+        assert_eq!(app.mode(), &Mode::Switcher { selected: 2 });
+        app.update(Action::Sessions(vec![idle("s1", 3), idle("s2", 2)]));
+        assert_eq!(app.mode(), &Mode::Switcher { selected: 1 });
+        app.update(Action::Sessions(vec![]));
+        assert_eq!(app.mode(), &Mode::Switcher { selected: 0 });
+        assert_eq!(app.update(key(KeyCode::Enter)), []);
+        assert_eq!(app.update(key(KeyCode::Char('x'))), []);
+    }
+
+    #[test]
+    fn token_totals_saturate() {
+        let (mut app, _) = attached();
+        let usage = AgentEvent::Usage {
+            input_tokens: u64::MAX,
+            output_tokens: u64::MAX - 1,
+            cost_usd: None,
+        };
+        app.update(event("s1", 1, usage.clone()));
+        app.update(event("s1", 2, usage));
+        let facts = app.status_facts();
+        assert_eq!(
+            (facts.input_tokens, facts.output_tokens),
+            (u64::MAX, u64::MAX)
+        );
+    }
+
+    #[test]
+    fn text_typed_or_pasted_is_sanitised() {
+        let (mut app, _) = attached();
+        app.update(Action::Paste("a\tb\u{1b}[0m\r\nc\rd\u{85}".into()));
+        assert_eq!(app.input_text(), "a    b\u{FFFD}[0m\nc\nd\u{FFFD}");
+        app.update(key(KeyCode::Char('\u{7}')));
+        assert_eq!(app.input_text(), "a    b\u{FFFD}[0m\nc\nd\u{FFFD}\u{FFFD}");
+        assert_eq!(app.cursor(), (2, 3));
+    }
+
+    #[test]
+    fn input_layout_wraps_long_lines_by_display_cells() {
+        let (mut app, _) = attached();
+        assert_eq!(app.input_layout(10), (1, 0, 0));
+        assert_eq!(app.input_rows(10), [""]);
+        typed(&mut app, "abcdefghijkl");
+        assert_eq!(app.input_layout(10), (2, 1, 2));
+        assert_eq!(app.input_rows(10), ["abcdefghij", "kl"]);
+        app.update(key(KeyCode::Home));
+        assert_eq!(app.input_layout(10), (2, 0, 0));
+        // A full row with the cursor at its end puts the cursor on a new row.
+        let (mut app, _) = attached();
+        typed(&mut app, "abcdefghij");
+        assert_eq!(app.input_layout(10), (2, 1, 0));
+        assert_eq!(app.input_rows(10), ["abcdefghij", ""]);
+        app.update(key(KeyCode::Left));
+        assert_eq!(app.input_layout(10), (1, 0, 9));
+        // Wide characters are not split across rows.
+        let (mut app, _) = attached();
+        typed(&mut app, "你好世界你");
+        assert_eq!(app.input_layout(5), (3, 2, 2));
+        assert_eq!(app.input_rows(5), ["你好", "世界", "你"]);
+        app.update(key(KeyCode::Left));
+        assert_eq!(app.input_layout(5), (3, 2, 0));
+        // Newlines and wrapping together.
+        let (mut app, _) = attached();
+        app.update(Action::Paste("abcdef\nxy".into()));
+        assert_eq!(app.input_layout(4), (3, 2, 2));
+        assert_eq!(app.input_rows(4), ["abcd", "ef", "xy"]);
+    }
+
+    #[test]
+    fn input_layout_scrolls_to_keep_the_cursor_visible() {
+        let (mut app, _) = attached();
+        app.update(Action::Paste("0\n1\n2\n3\n4\n5\n6\n7\n8\n9".into()));
+        assert_eq!(app.input_layout(20), (MAX_INPUT_LINES, 7, 1));
+        assert_eq!(app.input_rows(20), ["2", "3", "4", "5", "6", "7", "8", "9"]);
+        for _ in 0..9 {
+            app.update(key(KeyCode::Up));
+        }
+        assert_eq!(app.cursor(), (0, 1));
+        assert_eq!(app.input_layout(20), (MAX_INPUT_LINES, 0, 1));
+        assert_eq!(app.input_rows(20)[0], "0");
+        assert_eq!(app.input_rows(20).len(), 8);
+    }
+
+    #[test]
+    fn the_transcript_height_counts_wrapped_input_rows() {
+        let (mut app, _) = attached();
+        app.update(Action::Resize(20, 10));
+        assert_eq!(app.transcript_height(), 8);
+        // 30 cells in an 18-cell input (20 columns less the prompt).
+        typed(&mut app, &"x".repeat(30));
+        assert_eq!(app.input_height(), 2);
+        assert_eq!(app.transcript_height(), 7);
+        app.update(event("s1", 1, request("a1")));
+        assert_eq!(app.transcript_height(), 6, "the approval bar is one row");
+        assert_eq!(input_width(20), 18);
+        assert_eq!(input_width(1), 1);
+    }
+
+    #[test]
+    fn streaming_while_scrolled_up_rewraps_only_the_changed_item() {
+        let (mut app, _) = attached();
+        app.update(Action::Resize(40, 12));
+        for seq in 1..=1_000 {
+            app.update(event("s1", seq, user(&format!("message {seq}"))));
+        }
+        app.update(key(KeyCode::PageUp));
+        let offset = app.scroll_offset();
+        assert!(offset > 0 && !app.following());
+        let before = transcript::wrap(app.transcript(), 40).len();
+        transcript::reset_wrap_calls();
+        for seq in 1_001..=1_100 {
+            app.update(event(
+                "s1",
+                seq,
+                AgentEvent::AssistantText {
+                    text: format!("word{seq} "),
+                    partial: true,
+                },
+            ));
+            app.update(key(KeyCode::PageUp));
+            app.update(key(KeyCode::PageDown));
+        }
+        let calls = transcript::wrap_calls();
+        assert!(calls <= 200, "{calls} items wrapped for 100 chunks");
+        // The view still stays on the same lines as they arrive.
+        let after = transcript::wrap(app.transcript(), 40).len();
+        assert!(after > before + 1, "the streamed text wraps");
+        assert_eq!(app.scroll_offset(), offset + after - before);
+        assert!(!app.following());
+    }
+
+    #[test]
+    fn history_keeps_the_newest_thousand_entries() {
+        let mut input = Input::default();
+        for n in 0..1_005 {
+            input.insert_str(&format!("entry {n}"));
+            input.take();
+        }
+        assert_eq!(input.history.len(), 1_000);
+        assert_eq!(input.history.first().map(String::as_str), Some("entry 5"));
+        assert_eq!(input.history.last().map(String::as_str), Some("entry 1004"));
+    }
+}

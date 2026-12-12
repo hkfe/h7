@@ -4,22 +4,27 @@ use std::time::Duration;
 
 use h7_protocol::codec::{CodecError, MessageReader, write_message};
 use h7_protocol::methods::method;
-use h7_protocol::rpc::{Message, Outcome, Response, RpcError, code};
+use h7_protocol::rpc::{JSONRPC, Message, Outcome, Request, Response, RpcError, code};
 use h7_protocol::transport::Stream;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
-use tokio::task::AbortHandle;
+use tokio::task::{AbortHandle, JoinSet};
+use tracing::instrument::WithSubscriber;
 
 use crate::handlers::{self, Dispatched};
 use crate::state::{ClientHandle, ServerState};
 
 /// Bound of each client's outbound queue. A client whose queue stays full for
 /// `state::SLOW_CLIENT_TIMEOUT` is disconnected.
-const OUTBOUND_QUEUE: usize = 256;
+pub(crate) const OUTBOUND_QUEUE: usize = 256;
 /// How long a closing connection waits for its writer to flush queued messages.
 const WRITER_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a new connection may take to complete the `hello` handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a connection closing at shutdown waits for its long-running
+/// requests to queue their responses. The server's own wait for its
+/// connections (`DRAIN_TIMEOUT` in `lib.rs`) is longer.
+pub(crate) const LONG_REQUEST_GRACE: Duration = Duration::from_secs(1);
 
 /// Serves one client until it disconnects, fails the handshake gate (or does
 /// not say `hello` within `HANDSHAKE_TIMEOUT`), stalls, or the server shuts
@@ -93,6 +98,20 @@ async fn write_loop<W: AsyncWrite + Unpin>(mut writer: W, mut queue: mpsc::Recei
     }
 }
 
+/// Reads and answers requests until the client goes, is evicted, misses the
+/// handshake deadline, or the server shuts down.
+///
+/// Requests are answered in order, except the long-running ones
+/// (`handlers::is_long_running`): each of those runs in a task of its own and
+/// its response is queued whenever it is ready, so it may overtake or be
+/// overtaken by others (ids correlate them). Its effect runs detached, so it
+/// completes even if the client disconnects: a close or a shutdown is not cut
+/// short and a backend is not abandoned half started. Only the delivery of
+/// the response is tied to the connection: when the client's input ends,
+/// they are waited for, since a client may stop sending and still read;
+/// otherwise they are aborted when this returns (after a short grace on
+/// shutdown, so the reply to `server.shutdown` still goes out), which
+/// releases their `ClientHandle` clones and lets the writer finish.
 async fn read_loop<R: AsyncRead + Unpin>(
     state: &ServerState,
     client: &ClientHandle,
@@ -102,19 +121,47 @@ async fn read_loop<R: AsyncRead + Unpin>(
     let mut reader = MessageReader::new(reader);
     let mut greeted = false;
     let handshake_deadline = tokio::time::Instant::now() + handshake_timeout;
+    // Dropping the set aborts whatever is still in it.
+    let mut long_running = JoinSet::new();
+    let mut shutting_down = false;
+    // The client closed its side cleanly: it may still be reading.
+    let mut input_ended = false;
     loop {
         let next = tokio::select! {
             next = reader.next() => next,
-            () = state.wait_shutdown() => break,
+            () = state.wait_shutdown() => {
+                shutting_down = true;
+                break;
+            }
             () = client.wait_evicted() => break,
             () = tokio::time::sleep_until(handshake_deadline), if !greeted => {
                 tracing::warn!(client_id = client.id, "no hello in time; disconnecting");
                 break;
             }
+            Some(joined) = long_running.join_next(), if !long_running.is_empty() => {
+                if let Err(error) = joined {
+                    tracing::error!(client_id = client.id, %error, "a long-running request task failed");
+                }
+                continue;
+            }
         };
         match next {
-            Ok(None) | Err(CodecError::Io(_)) => break,
+            Ok(None) => {
+                input_ended = true;
+                break;
+            }
+            Err(CodecError::Io(_)) => break,
             Ok(Some(Message::Request(request))) => {
+                if request.jsonrpc != JSONRPC {
+                    let error = RpcError::new(
+                        code::INVALID_REQUEST,
+                        format!("`jsonrpc` must be \"{JSONRPC}\""),
+                    );
+                    if !send(state, client, Response::err(request.id, error)).await {
+                        break;
+                    }
+                    continue;
+                }
                 let is_hello = request.method == method::HELLO;
                 if !greeted && !is_hello {
                     let error = RpcError::new(
@@ -123,6 +170,11 @@ async fn read_loop<R: AsyncRead + Unpin>(
                     );
                     send(state, client, Response::err(request.id, error)).await;
                     break;
+                }
+                // Greeted by now: `hello` is not long-running.
+                if handlers::is_long_running(&request.method) {
+                    spawn_long_running(&mut long_running, state, client, request);
+                    continue;
                 }
                 let dispatched = if greeted && is_hello {
                     let error = RpcError::new(code::INVALID_REQUEST, "already initialized");
@@ -150,6 +202,63 @@ async fn read_loop<R: AsyncRead + Unpin>(
             }
         }
     }
+    if input_ended {
+        // A client that only stopped sending still gets the answers to what
+        // it asked. One that has gone altogether costs no more than the wait
+        // for those requests, which end by themselves (their own timeouts):
+        // a response to nobody fails to write and is dropped.
+        let answered = async { while long_running.join_next().await.is_some() {} };
+        tokio::select! {
+            () = answered => {}
+            () = state.wait_shutdown() => shutting_down = true,
+            () = client.wait_evicted() => {}
+        }
+    }
+    if shutting_down {
+        // The shutdown is done, so whatever is still running is close to
+        // done too; this mainly lets the reply to `server.shutdown` out.
+        let drain = async { while long_running.join_next().await.is_some() {} };
+        if tokio::time::timeout(LONG_REQUEST_GRACE, drain)
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                client_id = client.id,
+                "long-running requests still unanswered at shutdown"
+            );
+        }
+    }
+}
+
+/// Runs a long-running request: its effect in a detached task, and in a task
+/// of `set` the wait for it and the queueing of its response.
+fn spawn_long_running(
+    set: &mut JoinSet<()>,
+    state: &ServerState,
+    client: &ClientHandle,
+    request: Request,
+) {
+    let id = request.id;
+    let effect = tokio::spawn(
+        handlers::dispatch_long(state.clone(), client.id, request).with_current_subscriber(),
+    );
+    let (state, client) = (state.clone(), client.clone());
+    set.spawn(
+        async move {
+            let response = match effect.await {
+                Ok(response) => response,
+                Err(error) => {
+                    tracing::error!(client_id = client.id, id, %error, "a request handler failed");
+                    let error = RpcError::new(code::INTERNAL_ERROR, "the request handler failed");
+                    Response::err(id, error)
+                }
+            };
+            // False only if the client is gone or stalled; the read loop
+            // notices that by itself.
+            send(&state, &client, response).await;
+        }
+        .with_current_subscriber(),
+    );
 }
 
 /// False if the client's writer is gone, if the queue stays full long enough
@@ -228,6 +337,135 @@ mod tests {
         assert_eq!(state.client_count(), 0);
     }
 
+    /// A request that does not claim JSON-RPC 2.0 is answered with Invalid
+    /// Request and never dispatched; the connection stays usable.
+    #[tokio::test]
+    async fn a_request_with_another_jsonrpc_version_is_rejected() {
+        let _home = TempHome::new();
+        let state = ServerState::new(SessionManager::new(BackendRegistry::new(), EventBus::new()));
+        let (outbound, mut queue) = mpsc::channel(8);
+        let client = state.register_client(outbound);
+        let hello = HelloParams {
+            protocol_version: PROTOCOL_VERSION,
+            client: ClientInfo {
+                name: "test".into(),
+                version: "0".into(),
+                kind: ClientKind::Other,
+                pid: std::process::id(),
+                cwd: std::env::temp_dir(),
+            },
+            capabilities: vec![],
+        };
+        let hello = serde_json::to_value(hello).unwrap();
+        let mut old_hello = Request::new(1, method::HELLO, hello.clone());
+        old_hello.jsonrpc = "1.0".into();
+        let mut old_status = Request::new(3, method::SERVER_STATUS, json!({}));
+        old_status.jsonrpc = "1.0".into();
+        let (mut input, reader) = tokio::io::duplex(16 * 1024);
+        for request in [
+            old_hello,
+            Request::new(2, method::HELLO, hello),
+            old_status,
+            Request::new(4, method::SERVER_STATUS, json!({})),
+        ] {
+            write_message(&mut input, &Message::Request(request))
+                .await
+                .unwrap();
+        }
+        // End of input ends the loop once all four are answered.
+        drop(input);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            read_loop(&state, &client, reader, HANDSHAKE_TIMEOUT),
+        )
+        .await
+        .expect("the read loop did not finish");
+
+        let mut codes = Vec::new();
+        while let Ok(message) = queue.try_recv() {
+            let Message::Response(response) = message else {
+                panic!("unexpected {message:?}");
+            };
+            let code = match response.outcome {
+                Outcome::Ok(_) => None,
+                Outcome::Err(error) => Some(error.code),
+            };
+            codes.push((response.id, code));
+        }
+        assert_eq!(
+            codes,
+            [
+                (1, Some(code::INVALID_REQUEST)),
+                (2, None),
+                (3, Some(code::INVALID_REQUEST)),
+                (4, None),
+            ]
+        );
+    }
+
+    /// A client that stops sending (half-closes its side) after a long-running
+    /// request still gets that request's response.
+    #[tokio::test]
+    async fn a_long_request_is_answered_after_the_client_stops_sending() {
+        use crate::backend::fake::FakeBackend;
+        use h7_protocol::methods::SessionCreateParams;
+
+        let _home = TempHome::new();
+        let mut registry = BackendRegistry::new();
+        registry.register(std::sync::Arc::new(FakeBackend));
+        let state = ServerState::new(SessionManager::new(registry, EventBus::new()));
+        let (outbound, mut queue) = mpsc::channel(64);
+        let client = state.register_client(outbound);
+        // Takes the fake's `STUBBORN_DELAY` to close: the input ends well
+        // before the close does.
+        let id = state
+            .sessions()
+            .create(SessionCreateParams {
+                backend: "fake".into(),
+                cwd: std::env::temp_dir(),
+                prompt: Some("stubborn".into()),
+                permission_mode: None,
+            })
+            .await
+            .unwrap()
+            .session_id;
+        let hello = HelloParams {
+            protocol_version: PROTOCOL_VERSION,
+            client: ClientInfo {
+                name: "test".into(),
+                version: "0".into(),
+                kind: ClientKind::Other,
+                pid: std::process::id(),
+                cwd: std::env::temp_dir(),
+            },
+            capabilities: vec![],
+        };
+        let (mut input, reader) = tokio::io::duplex(16 * 1024);
+        for request in [
+            Request::new(1, method::HELLO, serde_json::to_value(hello).unwrap()),
+            Request::new(2, method::SESSION_CLOSE, json!({"session_id": id})),
+        ] {
+            write_message(&mut input, &Message::Request(request))
+                .await
+                .unwrap();
+        }
+        drop(input);
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            read_loop(&state, &client, reader, HANDSHAKE_TIMEOUT),
+        )
+        .await
+        .expect("the read loop did not finish");
+
+        let mut answered = Vec::new();
+        while let Ok(message) = queue.try_recv() {
+            if let Message::Response(response) = message {
+                answered.push((response.id, matches!(response.outcome, Outcome::Ok(_))));
+            }
+        }
+        assert_eq!(answered, [(1, true), (2, true)]);
+    }
+
     /// A client that stops reading lets its outbound queue fill up; a request
     /// it sends then must not hold its read loop past shutdown.
     #[tokio::test]
@@ -238,7 +476,7 @@ mod tests {
         let (outbound, _queue) = mpsc::channel(1);
         let client = state.register_client(outbound);
         client
-            .outbound
+            .outbound()
             .send(Message::Notification(Notification::new(
                 "filler",
                 json!({}),

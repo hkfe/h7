@@ -20,7 +20,7 @@ Spec: `docs/superpowers/specs/2026-12-06-h7-architecture-design.md`
 - `thiserror` for library error types, `anyhow` only in the `h7` binary and in `h7-server`'s top-level `run`.
 - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` must pass at the end of every task.
 - TDD: write the failing test, watch it fail, implement, watch it pass, commit.
-- One commit per task minimum, on branch `m1-core-slice`. End every commit message with the line `Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>`.
+- One commit per task minimum, on branch `m1-core-slice`. Commit messages carry no co-author or tooling attribution lines.
 - Never start the real `claude` CLI from automated tests. Only Task 8's manual fixture-recording step and manual smoke check do.
 - Do not push.
 
