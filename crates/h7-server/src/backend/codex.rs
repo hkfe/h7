@@ -113,6 +113,11 @@
 //!   The params' schema is checked against `codex app-server generate-json-schema`;
 //!   the `_meta` keys are from Codex's source as remembered and were never
 //!   recorded (owner manual check).
+//!   H7 has no gate of its own for these calls: the approval and plugin hooks
+//!   run only when Codex sends this request. Under approval policy `never`
+//!   (`full-access`) Codex never sends it and plugin tools run unasked. The MCP
+//!   bridge marks every tool destructive so annotation-based approval in
+//!   `on-request` asks; whether real Codex does is an owner manual check.
 //! - A request H7 does not support (permissions, user input, other elicitation,
 //!   dynamic tools, the legacy approvals, unknown methods) gets an error reply
 //!   (code -32601) and a notice, so the turn never waits for H7.

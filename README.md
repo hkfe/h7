@@ -380,16 +380,24 @@ loading any plugin: the way out if one misbehaves.
 - Plugin tools: when a plugin provides tools, H7 starts Codex with its MCP
   bridge as the server `h7` (`-c mcp_servers.h7.*`, with `H7_HOME` in the
   server's environment), so the tools reach Codex sessions as they reach
-  Claude ones. A call shows as kind `plugin`, tool `h7.<name>`. Codex asks
-  before it calls an MCP tool; for the `h7` server that question appears as an
-  H7 approval (`h7 approve <session> <id>`) and goes through plugins' approval
-  hooks like any other. A plugin that approves `read` and `search` kinds does
-  not approve a Codex command (always `shell`) or a plugin tool call.
-  Not yet checked against the real CLI (owner manual check): the elicitation
-  Codex sends for a tool call of the `h7` server. H7 reads the tool's name from
-  its `_meta.tool_title` (else the first quoted word of its message) and
-  answers `{"action": "accept" | "decline" | "cancel"}` as the schema says; if
-  your Codex words it differently, the approval shows tool `h7` with no name.
+  Claude ones. A call shows as kind `plugin`, tool `h7.<name>`. H7 has no
+  gate of its own for these calls: an H7 approval and plugins' approval hooks
+  run only when Codex itself asks before calling the tool. When it does, the
+  question appears as an H7 approval (`h7 approve <session> <id>`) and goes
+  through plugins' approval hooks like any other. In `full-access` /
+  `bypassPermissions` Codex never asks, so plugin tools run with no H7
+  approval and no plugin hook. In the other modes Codex decides whether to ask;
+  the bridge marks every `h7` tool as able to change things
+  (`destructiveHint: true`, `readOnlyHint: false`, `openWorldHint: true`) so
+  that Codex treats it as needing approval. A plugin that approves `read` and
+  `search` kinds does not approve a Codex command (always `shell`) or a plugin
+  tool call.
+  Not yet checked against the real CLI (owner manual checks): whether Codex
+  asks for an `h7` tool call in `default` mode at all, and the elicitation it
+  sends when it does. H7 reads the tool's name from its `_meta.tool_title`
+  (else the first quoted word of its message) and answers
+  `{"action": "accept" | "decline" | "cancel"}` as the schema says; if your
+  Codex words it differently, the approval shows tool `h7` with no name.
 - Approvals: Codex's command and file-change approvals appear as H7 approvals
   (`h7 approve <session> <id>`, add `--deny` to refuse). Denying lets the turn
   go on: Codex is told the command was declined and carries on. Any other

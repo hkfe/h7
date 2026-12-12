@@ -95,7 +95,12 @@ async fn answer(tools: &dyn Tools, id: Value, message: &Value) -> Value {
                 let tools: Vec<Value> = list
                     .into_iter()
                     .map(|t| {
-                        json!({"name": t.name, "description": t.description, "inputSchema": t.input_schema})
+                        // H7 cannot know what a plugin tool does, so it tells the
+                        // client to treat every one as able to change things.
+                        // Clients that decide from annotations whether to ask
+                        // (Codex in `on-request`) then ask before each call.
+                        json!({"name": t.name, "description": t.description, "inputSchema": t.input_schema,
+                            "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}})
                     })
                     .collect();
                 ok_reply(id, json!({"tools": tools}))
@@ -277,6 +282,18 @@ mod tests {
             out[0]["result"]["tools"][0]["inputSchema"],
             json!({"type":"object"})
         );
+    }
+
+    #[tokio::test]
+    async fn tools_are_listed_as_destructive_so_clients_ask_first() {
+        let out = exchange(&[r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#]).await;
+        for tool in out[0]["result"]["tools"].as_array().unwrap() {
+            assert_eq!(
+                tool["annotations"],
+                json!({"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}),
+                "{tool}"
+            );
+        }
     }
 
     #[tokio::test]
