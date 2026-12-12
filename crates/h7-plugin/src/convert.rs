@@ -42,13 +42,11 @@ pub fn from_lua<T: serde::de::DeserializeOwned>(
     // `detect_mixed_tables` it pads the second with a null and turns `{}`
     // into an array. So the ambiguous tables are refused here first, and
     // what is left means the same to mlua's default rules as to ours.
-    let array_metatable = lua.array_metatable();
-    let mut walk = Walk {
-        array_metatable: &array_metatable,
-        open: HashSet::new(),
-        closed: HashMap::new(),
-    };
-    walk.size(&value, 0)?;
+    if let Value::Table(table) = &value {
+        Walk::new(lua)?.size(table, 0)?;
+    } else {
+        add(0, flat_size(&value)?)?;
+    }
     lua.from_value_with(value, Options::new())
         .map_err(|error| error.to_string())
 }
@@ -56,8 +54,20 @@ pub fn from_lua<T: serde::de::DeserializeOwned>(
 /// Finds the tables that are neither an array nor an object, and measures
 /// the value as mlua would expand it, before mlua builds any of it. Raw
 /// access only: no metamethod of the plugin runs.
-struct Walk<'a> {
-    array_metatable: &'a Table,
+///
+/// Every Luau value the walk holds takes one of mlua's reference slots (about
+/// a million). It recurses inside `for_each`, so it holds the key and value
+/// of one entry per level: O(depth) slots, never O(width). mlua's own
+/// deserializer is the same. Where mlua only has a call that panics when no
+/// slot is left (`Table::metatable`), the walk frees one of its own first.
+struct Walk {
+    /// The array metatable, by identity: it lives in the registry for as long
+    /// as the state, so the pointer stays its own.
+    array_metatable: *const c_void,
+    /// A slot of the walk's own, given up just before `Table::metatable` so
+    /// that mlua reuses it instead of growing its stack (that call panics if
+    /// the stack cannot grow); the metatable then becomes the spare.
+    spare: Option<Table>,
     /// The tables being walked, from the root down: meeting one again is a cycle.
     open: HashSet<*const c_void>,
     /// The tables already walked, with their expanded size: a table reachable
@@ -126,13 +136,34 @@ fn add(total: u64, more: u64) -> Result<u64, String> {
     Ok(sum)
 }
 
-impl Walk<'_> {
-    /// The expanded size of `value`; an error for a table that is not plain
+/// What the walk has counted of one table so far.
+#[derive(Default)]
+struct Counts {
+    keys: u64,
+    /// Keys that are integers >= 1, and the largest of them.
+    indexes: u64,
+    largest: u64,
+    size: u64,
+}
+
+impl Walk {
+    fn new(lua: &Lua) -> Result<Walk, String> {
+        // `Lua::array_metatable` takes its slot with the panicking call too:
+        // a slot taken with a fallible one, then given up, is the one it gets.
+        let slot = lua.create_table().map_err(|error| error.to_string())?;
+        drop(slot);
+        let array_metatable = lua.array_metatable();
+        Ok(Walk {
+            array_metatable: array_metatable.to_pointer(),
+            spare: Some(array_metatable),
+            open: HashSet::new(),
+            closed: HashMap::new(),
+        })
+    }
+
+    /// The expanded size of `table`; an error for a table that is not plain
     /// JSON, or once the size passes `MAX_JSON_BYTES`.
-    fn size(&mut self, value: &Value, depth: usize) -> Result<u64, String> {
-        let Value::Table(table) = value else {
-            return add(0, flat_size(value)?);
-        };
+    fn size(&mut self, table: &Table, depth: usize) -> Result<u64, String> {
         let id = table.to_pointer();
         if let Some(size) = self.closed.get(&id) {
             return Ok(*size);
@@ -145,26 +176,14 @@ impl Walk<'_> {
         if !self.open.insert(id) {
             return Err("the value contains itself".to_owned());
         }
-        // (count of keys, count of keys that are integers >= 1, the largest of those)
-        let (mut keys, mut indexes, mut largest) = (0u64, 0u64, 0u64);
-        let mut size = JSON_VALUE_BYTES as u64;
-        let mut nested = Vec::new();
+        let mut counts = Counts {
+            size: JSON_VALUE_BYTES as u64,
+            ..Counts::default()
+        };
         table
             .for_each(|key: Value, value: Value| {
-                keys += 1;
-                if let Key::Index(index) = key_kind(&key).map_err(mlua::Error::runtime)? {
-                    indexes += 1;
-                    largest = largest.max(index);
-                }
-                let flat = flat_size(&key).and_then(|key_size| add(size, key_size));
-                size = flat.map_err(mlua::Error::runtime)?;
-                if matches!(value, Value::Table(_)) {
-                    nested.push(value);
-                } else {
-                    let flat = flat_size(&value).and_then(|value_size| add(size, value_size));
-                    size = flat.map_err(mlua::Error::runtime)?;
-                }
-                Ok(())
+                self.entry(key, value, depth, &mut counts)
+                    .map_err(mlua::Error::runtime)
             })
             .map_err(|error| match error {
                 mlua::Error::RuntimeError(message) => message,
@@ -174,22 +193,57 @@ impl Walk<'_> {
         // (`h7.json.array`, or an array from Rust; then n may be 0), or not
         // tagged and n > 0. mlua would keep the sequence part of a tagged
         // table and drop the rest.
-        let tagged = table.metatable().as_ref() == Some(self.array_metatable);
-        if tagged || indexes > 0 {
-            if indexes != keys {
+        if counts.indexes > 0 || self.is_tagged(table) {
+            if counts.indexes != counts.keys {
                 return Err("a table has both array and object keys".to_owned());
             }
-            if largest != indexes {
+            if counts.largest != counts.indexes {
                 return Err("an array has holes (nil elements); use h7.null".to_owned());
             }
         }
-        for value in &nested {
-            let nested_size = self.size(value, depth + 1)?;
-            size = add(size, nested_size)?;
-        }
         self.open.remove(&id);
-        self.closed.insert(id, size);
-        Ok(size)
+        self.closed.insert(id, counts.size);
+        Ok(counts.size)
+    }
+
+    /// Checks and counts one entry of a table at `depth`, walking its value
+    /// now, while only this entry's key and value hold slots at this level.
+    fn entry(
+        &mut self,
+        key: Value,
+        value: Value,
+        depth: usize,
+        counts: &mut Counts,
+    ) -> Result<(), String> {
+        counts.keys += 1;
+        if let Key::Index(index) = key_kind(&key)? {
+            counts.indexes += 1;
+            counts.largest = counts.largest.max(index);
+        }
+        counts.size = add(counts.size, flat_size(&key)?)?;
+        drop(key);
+        let value_size = match &value {
+            Value::Table(nested) => self.size(nested, depth + 1)?,
+            flat => flat_size(flat)?,
+        };
+        counts.size = add(counts.size, value_size)?;
+        Ok(())
+    }
+
+    /// True if `table` carries the array metatable.
+    fn is_tagged(&mut self, table: &Table) -> bool {
+        if !table.has_metatable() {
+            return false;
+        }
+        // `Table::metatable` takes the slot just freed rather than growing
+        // mlua's stack, which it does with a call that panics when the stack
+        // is full. It returns `Some` (the table has a metatable), which keeps
+        // that slot as the next spare.
+        self.spare = None;
+        let metatable = table.metatable();
+        let tagged = metatable.as_ref().map(Table::to_pointer) == Some(self.array_metatable);
+        self.spare = metatable;
+        tagged
     }
 }
 
@@ -470,6 +524,152 @@ mod tests {
             assert_eq!(
                 json_of(&state, "return { [1.0] = 'a', [2] = 'b' }").await,
                 Ok(json!(["a", "b"]))
+            );
+        });
+    }
+
+    /// The walk holds Luau references for the tables along one path, not for
+    /// the elements of a wide table: mlua has about 8,000 of them.
+    #[test]
+    fn a_wide_table_of_tables_converts() {
+        on_plugin_thread(|| async {
+            let state = TestState::new();
+            let values = state
+                .run(
+                    "local a = {} for i = 1, 20000 do a[i] = {} end \
+                     local ok, text = pcall(h7.json.encode, a) \
+                     return ok and #text == 2 + 20000 * 3 - 1",
+                    BUDGET,
+                )
+                .await
+                .unwrap();
+            assert_eq!(values.front(), Some(&Value::Boolean(true)));
+            let value = eval(
+                &state,
+                "local e = { type = 'raw', backend = 'x', data = {} } \
+                 for i = 1, 20000 do e.data[i] = {} end return e",
+                (),
+            )
+            .await;
+            match from_lua::<AgentEvent>(&state.lua, value) {
+                Ok(AgentEvent::Raw { data, .. }) => {
+                    assert_eq!(data.as_array().map(Vec::len), Some(20000));
+                }
+                other => panic!("{other:?}"),
+            }
+        });
+    }
+
+    /// Takes every reference slot mlua has (its auxiliary stack, up to
+    /// `LUAI_MAXCSTACK`, a million with the vendored Luau) but about `free`:
+    /// so that a test can reach the limit with a small value. Dropping the
+    /// result gives them back.
+    fn take_slots(lua: &mlua::Lua, free: usize) -> Vec<Value> {
+        let anchor = lua.create_table().unwrap();
+        anchor.raw_set(1, lua.create_table().unwrap()).unwrap();
+        let mut held = Vec::new();
+        // Each read is a new slot, until the stack cannot grow.
+        while let Ok(value) = anchor.raw_get::<Value>(1) {
+            held.push(value);
+        }
+        assert!(held.len() > free, "{} slots", held.len());
+        held.truncate(held.len() - free);
+        held
+    }
+
+    /// With about 8,000 reference slots left, a tagged array of tables whose
+    /// width sweeps past them neither panics the host nor poisons the state:
+    /// the walk holds a slot per level, not per element.
+    #[test]
+    fn widths_around_the_reference_limit_do_not_panic() {
+        on_plugin_thread(|| async {
+            // The slots taken are about 16 MiB of Luau heap.
+            let state = TestState::with(256 * 1024 * 1024, |_| Ok(()));
+            let held = take_slots(&state.lua, 8000);
+            let values = state
+                .run(
+                    "local failed = 0 \
+                     for n = 7800, 8100 do \
+                       local a = h7.json.array({}) for i = 1, n do a[i] = {} end \
+                       if not pcall(h7.json.encode, a) then failed += 1 end \
+                     end \
+                     return failed",
+                    Duration::from_secs(50),
+                )
+                .await
+                .unwrap();
+            assert_eq!(crate::test_util::first_i64(&values), Some(0));
+            // Still usable.
+            assert_eq!(
+                json_of(
+                    &state,
+                    "return h7.json.decode(h7.json.encode({ 1, { a = 2 } }))"
+                )
+                .await,
+                Ok(json!([1, { "a": 2 }]))
+            );
+
+            let build = state.function(
+                "local n = ... local e = { type = 'raw', backend = 'x', data = h7.json.array({}) } \
+                 for i = 1, n do e.data[i] = {} end return e",
+            );
+            for n in 7800..=8100 {
+                let mut values = state.call(&build, n, BUDGET).await.unwrap();
+                let value = values.pop_front().unwrap();
+                match from_lua::<AgentEvent>(&state.lua, value) {
+                    Ok(AgentEvent::Raw { data, .. }) => {
+                        assert_eq!(data.as_array().map(Vec::len), Some(n), "{n}");
+                    }
+                    other => panic!("{n}: {other:?}"),
+                }
+            }
+            drop(held);
+            assert_eq!(
+                json_of(&state, "return { ok = true }").await,
+                Ok(json!({ "ok": true }))
+            );
+        });
+    }
+
+    /// With no slot or only a few left, the conversion fails or succeeds; it
+    /// never reaches a panicking mlua call.
+    #[test]
+    fn a_conversion_without_free_slots_is_an_error_not_a_panic() {
+        on_plugin_thread(|| async {
+            let state = TestState::new();
+            let value = eval(
+                &state,
+                "return { type = 'raw', backend = 'x', data = { \
+                   list = h7.json.array({ {}, h7.json.array({}), { a = 'b' } }), \
+                   n = 1, s = 'text', o = { { 1 } } } }",
+                (),
+            )
+            .await;
+            let mut held = take_slots(&state.lua, 0);
+            let mut converted = false;
+            for free in 0..64 {
+                let event = from_lua::<AgentEvent>(&state.lua, value.clone());
+                let json = from_lua::<Json>(&state.lua, value.clone());
+                assert!(
+                    matches!(event, Ok(AgentEvent::Raw { .. }) | Err(_)),
+                    "{free}"
+                );
+                if let Ok(json) = json {
+                    assert_eq!(
+                        json["data"]["list"],
+                        json!([{}, [], { "a": "b" }]),
+                        "{free}"
+                    );
+                    converted = true;
+                }
+                // One more slot free.
+                held.pop();
+            }
+            drop(held);
+            assert!(converted, "64 free slots are enough");
+            assert_eq!(
+                json_of(&state, "return h7.json.array({ {} })").await,
+                Ok(json!([{}]))
             );
         });
     }
