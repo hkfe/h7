@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="924" height="594" viewBox="0 0 924 594">
+<style>text{font-family:"Cascadia Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px;white-space:pre}</style>
+<rect width="100%" height="100%" rx="6" fill="#0c0c10"/>
+<text x="21" y="292.25" textLength="576" lengthAdjust="spacingAndGlyphs" fill="#868a9c">╭──────────────────────────────────────────────────────────────╮</text>
+<text x="21" y="311.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c">│</text>
+<text x="39" y="311.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#dc7085" font-weight="bold">H7</text>
+<text x="75" y="311.25" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#868a9c">0.1.0</text>
+<text x="120" y="311.25" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   claude · opus</text>
+<text x="462" y="311.25" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#868a9c">/work/project</text>
+<text x="588" y="311.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c">│</text>
+<text x="21" y="330.25" textLength="576" lengthAdjust="spacingAndGlyphs" fill="#868a9c">╰──────────────────────────────────────────────────────────────╯</text>
+<text x="21" y="368.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc7085">▎</text>
+<text x="30" y="368.25" textLength="486" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8"> Why does the config loader ignore H7_HOME on Windows?</text>
+<text x="12" y="406.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">┌</text>
+<text x="21" y="406.25" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#3d4459" font-weight="bold"> Bash</text>
+<text x="75" y="406.25" textLength="837" lengthAdjust="spacingAndGlyphs" fill="#3d4459">────────────────────────────────────────────────────────────────────────────────────────────┐</text>
+<text x="12" y="425.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="21" y="425.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8"> {</text>
+<text x="903" y="425.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="12" y="444.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="21" y="444.25" textLength="432" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   &quot;command&quot;: &quot;rm -rf target/debug/incremental&quot;,</text>
+<text x="903" y="444.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="12" y="463.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="21" y="463.25" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   &quot;timeout&quot;: 60</text>
+<text x="903" y="463.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="12" y="482.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="21" y="482.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8"> }</text>
+<text x="903" y="482.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="12" y="501.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">└</text>
+<text x="21" y="501.25" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#3d4459" font-weight="bold"> v closes</text>
+<text x="111" y="501.25" textLength="801" lengthAdjust="spacingAndGlyphs" fill="#3d4459">────────────────────────────────────────────────────────────────────────────────────────┘</text>
+<text x="12" y="520.25" textLength="711" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" font-weight="bold">Allow Bash: rm -rf target/debug/incremental ?  [y] allow  [n] deny  [v] details</text>
+<text x="12" y="539.25" textLength="756" lengthAdjust="spacingAndGlyphs" fill="#3d4459">────────────────────────────────────────────────────────────────────────────────────</text>
+<text x="768" y="539.25" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#868a9c"> 2/3 sessions</text>
+<text x="894" y="539.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3d4459">──</text>
+<text x="21" y="558.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc7085" font-weight="bold">›</text>
+<text x="39" y="558.25" textLength="324" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-style="italic">ask anything, or type / for commands</text>
+<text x="21" y="577.25" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" font-weight="bold">? needs you</text>
+<text x="147" y="577.25" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8">claude · opus</text>
+<text x="291" y="577.25" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#868a9c">permissions:</text>
+<text x="408" y="577.25" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8">ask first</text>
+</svg>
