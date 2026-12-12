@@ -186,3 +186,21 @@ impl Repo {
         &self.work
     }
 }
+
+/// The folder test registries keep their index in, like the default registry.
+pub const REGISTRY_PATH: &str = "h7-plugins";
+
+/// A registry repository: `h7-plugins/registry.toml` and one file per entry,
+/// committed and pushed.
+pub fn registry_repo(entries: &[crate::index::IndexEntry]) -> Repo {
+    let repo = Repo::new();
+    repo.write(&format!("{REGISTRY_PATH}/registry.toml"), "format = 1\n");
+    for entry in entries {
+        repo.write(
+            &format!("{REGISTRY_PATH}/plugins/{}.toml", entry.name),
+            &toml::to_string(entry).unwrap(),
+        );
+    }
+    repo.commit("registry");
+    repo
+}

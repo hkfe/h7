@@ -5,9 +5,12 @@
 
 pub mod fsutil;
 pub mod git;
+pub mod index;
 pub mod layout;
 pub mod profile;
+pub mod registry;
 pub mod starter;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod tree;
+pub mod version;

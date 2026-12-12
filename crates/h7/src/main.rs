@@ -15,6 +15,7 @@ use cmd::close::CloseArgs;
 use cmd::config::ConfigCommand;
 use cmd::plugin::PluginCommand;
 use cmd::profile::ProfileCommand;
+use cmd::registry::RegistryCommand;
 use cmd::run::RunArgs;
 use cmd::send::SendArgs;
 use cmd::server::ServerCommand;
@@ -63,6 +64,9 @@ enum Command {
     /// Share config.toml, plugins/ and plugins.lock between machines through git.
     #[command(subcommand)]
     Profile(ProfileCommand),
+    /// Manage plugin registries (git repositories of plugin index files).
+    #[command(subcommand)]
+    Registry(RegistryCommand),
     /// Serve plugin tools to an agent CLI over MCP (started by H7 itself).
     #[command(hide = true)]
     McpBridge,
@@ -82,6 +86,7 @@ fn main() -> ExitCode {
         Some(Command::Plugin(command)) => cmd::plugin::run(command),
         Some(Command::Config(command)) => cmd::config::run(command),
         Some(Command::Profile(command)) => cmd::profile::run(command),
+        Some(Command::Registry(command)) => cmd::registry::run(command),
         Some(Command::McpBridge) => cmd::mcp_bridge::run(),
         None if !std::io::stdout().is_terminal() => {
             eprintln!(
