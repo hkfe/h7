@@ -614,3 +614,257 @@ async fn tasks_end_with_the_plugin() {
     tokio::time::sleep(ms(200)).await;
     assert_eq!(TICKS.load(Ordering::SeqCst), stopped);
 }
+
+// ---- UI: widget events and formatters --------------------------------------
+
+/// Session actions with a UI hub; `send` and `notice` are never called here.
+struct UiActions(h7_server::ui::UiHub);
+
+#[async_trait::async_trait]
+impl h7_server::plugins::SessionActions for UiActions {
+    async fn send(&self, _: &str, _: String) -> Result<u64, h7_server::session::SessionError> {
+        Err(h7_server::session::SessionError::ShuttingDown)
+    }
+    fn notice(
+        &self,
+        _: &str,
+        _: h7_protocol::event::NoticeLevel,
+        _: String,
+    ) -> Result<(), h7_server::session::SessionError> {
+        Ok(())
+    }
+    fn ui(&self) -> Option<h7_server::ui::UiHub> {
+        Some(self.0.clone())
+    }
+}
+
+/// `start_with` plus a link to `hub` on the test's runtime.
+async fn start_ui(
+    source: &str,
+    hub: &h7_server::ui::UiHub,
+    tweak: impl FnOnce(&mut InstanceConfig),
+) -> Plugin {
+    let actions = Arc::new(UiActions(hub.clone()));
+    start_with(source, |c| {
+        c.link = Some(h7_plugin::link::SessionLink {
+            runtime: tokio::runtime::Handle::current(),
+            actions,
+        });
+        tweak(c);
+    })
+    .await
+    .unwrap()
+}
+
+fn origin(client: u64, session: &str) -> h7_server::plugins::Origin {
+    h7_server::plugins::Origin {
+        client: Some(client),
+        session: Some(session.into()),
+    }
+}
+
+/// The next toast text the hub broadcast.
+fn next_toast(directed: &mut tokio::sync::broadcast::Receiver<h7_server::ui::Directed>) -> String {
+    match directed.try_recv().expect("a toast").op {
+        h7_protocol::ui::UiOp::Toast { toast } => toast.text,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+const PANEL_WITH_HANDLERS: &str = r#"
+    h7.ui.panel{ id = "l", region = "sidebar",
+        widget = { type = "list", items = { { id = "a", text = "A" } } },
+        on_submit = function(item, ctx)
+            h7.ui.notify(item .. " " .. tostring(ctx.client) .. " " .. tostring(ctx.session))
+        end,
+        on_cancel = function(ctx) h7.ui.notify("closed " .. ctx.client) end }
+"#;
+
+#[tokio::test]
+async fn ui_handlers_run_with_item_and_ctx() {
+    use h7_protocol::ui::UiEvent;
+    let hub = h7_server::ui::UiHub::new();
+    let (_, mut directed) = hub.subscribe();
+    let p = start_ui(PANEL_WITH_HANDLERS, &hub, |_| {}).await;
+    let result = p
+        .ui_event(
+            "l",
+            false,
+            UiEvent::Submit {
+                item: Some("a".into()),
+            },
+            origin(2, "s"),
+        )
+        .await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(next_toast(&mut directed), "a 2 s");
+}
+
+#[tokio::test]
+async fn cancel_handlers_get_only_ctx() {
+    use h7_protocol::ui::UiEvent;
+    let hub = h7_server::ui::UiHub::new();
+    let (_, mut directed) = hub.subscribe();
+    let p = start_ui(PANEL_WITH_HANDLERS, &hub, |_| {}).await;
+    let result = p
+        .ui_event("l", false, UiEvent::Cancel, origin(2, "s"))
+        .await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(next_toast(&mut directed), "closed 2");
+}
+
+#[tokio::test]
+async fn a_missing_handler_is_ok() {
+    use h7_protocol::ui::UiEvent;
+    let hub = h7_server::ui::UiHub::new();
+    let (_, mut directed) = hub.subscribe();
+    let p = start_ui(PANEL_WITH_HANDLERS, &hub, |_| {}).await;
+    let selected = p
+        .ui_event(
+            "l",
+            false,
+            UiEvent::Select { item: "a".into() },
+            origin(2, "s"),
+        )
+        .await;
+    assert_eq!(selected, Ok(()));
+    let unknown = p
+        .ui_event("nope", false, UiEvent::Cancel, origin(2, "s"))
+        .await;
+    assert_eq!(unknown, Ok(()));
+    assert!(directed.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_raising_handler_is_an_error_not_a_fault() {
+    use h7_protocol::ui::UiEvent;
+    let hub = h7_server::ui::UiHub::new();
+    let p = start_ui(
+        r#"h7.ui.panel{ id = "l", region = "sidebar",
+            widget = { type = "list", items = { { id = "a", text = "A" } } },
+            on_submit = function() error("nope") end }"#,
+        &hub,
+        |_| {},
+    )
+    .await;
+    let error = p
+        .ui_event(
+            "l",
+            false,
+            UiEvent::Submit {
+                item: Some("a".into()),
+            },
+            origin(2, "s"),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.contains("nope"), "{error}");
+    assert_eq!(p.faults(), 0);
+}
+
+#[tokio::test]
+async fn a_slow_handler_is_cut_at_the_ui_budget() {
+    use h7_protocol::ui::UiEvent;
+    let hub = h7_server::ui::UiHub::new();
+    let p = start_ui(
+        r#"h7.ui.panel{ id = "l", region = "sidebar",
+            widget = { type = "list", items = { { id = "a", text = "A" } } },
+            on_submit = function() while true do end end }"#,
+        &hub,
+        |c| c.budgets.ui = ms(100),
+    )
+    .await;
+    let started = Instant::now();
+    let error = p
+        .ui_event(
+            "l",
+            false,
+            UiEvent::Submit {
+                item: Some("a".into()),
+            },
+            origin(2, "s"),
+        )
+        .await
+        .unwrap_err();
+    assert!(started.elapsed() < ms(400), "{:?}", started.elapsed());
+    assert!(error.contains("time budget"), "{error}");
+    assert_eq!(p.faults(), 0);
+}
+
+#[tokio::test]
+async fn an_overlay_closes_with_its_event() {
+    use h7_protocol::ui::UiEvent;
+    let hub = h7_server::ui::UiHub::new();
+    let (_, mut directed) = hub.subscribe();
+    let p = start_ui(
+        r#"h7.command({ name = "pick", description = "d" }, function(args, ctx)
+            ctx.overlay({ id = "o", widget = { type = "picker", items = { { id = "x", text = "X" } } },
+                on_submit = function(item, ctx) ctx.notify("got " .. item) end })
+        end)"#,
+        &hub,
+        |_| {},
+    )
+    .await;
+    let opened = p
+        .command_with(
+            "s",
+            "pick",
+            h7_server::plugins::CommandArgs::Text(String::new()),
+            Some(3),
+        )
+        .await;
+    assert_eq!(opened, Ok(()));
+    assert!(hub.get("t/o@3").is_some());
+    let event = UiEvent::Submit {
+        item: Some("x".into()),
+    };
+    assert_eq!(
+        p.ui_event("o", true, event.clone(), origin(3, "s")).await,
+        Ok(())
+    );
+    assert_eq!(next_toast(&mut directed), "got x");
+    // The handlers went with the overlay: a second submit does nothing.
+    assert_eq!(p.ui_event("o", true, event, origin(3, "s")).await, Ok(()));
+    assert!(directed.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn formatters_make_blocks() {
+    use h7_protocol::ui::{Block, Span, StyleToken};
+    let p = start(
+        r#"h7.ui.formatter("r", function(d) return { "n = " .. d.n, { text = "ok", style = "ok" } } end)"#,
+    )
+    .await
+    .unwrap();
+    let block = p.format("r", &json!({ "n": 3 })).await;
+    assert_eq!(
+        block,
+        Some(Block {
+            lines: vec![Span::plain("n = 3"), Span::styled("ok", StyleToken::Ok)]
+        })
+    );
+    assert_eq!(p.format("missing", &json!({})).await, None);
+    assert_eq!(p.faults(), 0);
+}
+
+#[tokio::test]
+async fn a_bad_formatter_is_a_fault() {
+    let p = start_with(
+        r#"
+        h7.ui.formatter("num", function() return 42 end)
+        h7.ui.formatter("raise", function() error("boom") end)
+        h7.ui.formatter("slow", function() while true do end end)
+    "#,
+        |c| c.budgets.format = ms(50),
+    )
+    .await
+    .unwrap();
+    assert_eq!(p.format("num", &json!({})).await, None);
+    assert_eq!(p.faults(), 1);
+    assert_eq!(p.format("raise", &json!({})).await, None);
+    assert_eq!(p.faults(), 2);
+    let started = Instant::now();
+    assert_eq!(p.format("slow", &json!({})).await, None);
+    assert!(started.elapsed() < ms(300), "{:?}", started.elapsed());
+    assert_eq!(p.faults(), 3);
+}

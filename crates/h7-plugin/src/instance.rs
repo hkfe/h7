@@ -19,23 +19,26 @@ use h7_protocol::event::AgentEvent;
 use h7_protocol::plugin::{
     CommandInfo, KeyBinding, PermissionSet, SettingInfo, ToolCallResult, ToolInfo,
 };
+use h7_protocol::ui::{Block, UiEvent};
 use h7_server::bus::{AfterRecord, ServerTopic};
-use h7_server::plugins::{CommandArgs, StatusCx};
+use h7_server::plugins::{CommandArgs, Origin, StatusCx};
 use mlua::{Function, IntoLuaMulti, Lua, MultiValue, Value};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
-use crate::api::ctx::{command_ctx, hook_ctx, status_ctx, tool_ctx};
+use crate::api::ctx::{command_ctx, hook_ctx, status_ctx, tool_ctx, ui_ctx};
 use crate::api::system::SystemState;
+use crate::api::ui::UiCx;
 use crate::api::{self, ApiContext, LogLevel};
 use crate::check::{may_drop, refuse_change};
 use crate::convert::{from_lua, to_lua};
 use crate::error::HandlerError;
 use crate::gate::{Gate, WatchGuard, Watchdog};
 use crate::limits::{
-    COMMAND_BUDGET, COMPLETION_BUDGET, DEFAULT_MEMORY_BYTES, FAULT_LIMIT, HOOK_BUDGET, JOB_QUEUE,
-    LOAD_BUDGET, MAX_COMPLETIONS, MAX_EVENT_BYTES, MAX_MODULE_BYTES, STATUS_BUDGET, STATUS_CHARS,
-    STOP_GRACE, TOOL_BUDGET, TOOL_IO_BYTES, UNRESPONSIVE_AFTER,
+    COMMAND_BUDGET, COMPLETION_BUDGET, DEFAULT_MEMORY_BYTES, FAULT_LIMIT, FORMAT_BUDGET,
+    HOOK_BUDGET, JOB_QUEUE, LOAD_BUDGET, MAX_COMPLETIONS, MAX_EVENT_BYTES, MAX_MODULE_BYTES,
+    STATUS_BUDGET, STATUS_CHARS, STOP_GRACE, TOOL_BUDGET, TOOL_IO_BYTES, UI_BUDGET,
+    UNRESPONSIVE_AFTER,
 };
 use crate::link::SessionLink;
 use crate::permissions::Grants;
@@ -43,6 +46,7 @@ use crate::prelude::{self, Prelude};
 use crate::registry::{Registry, mask_of};
 use crate::sandbox::{self, MemoryLimit};
 use crate::thread::spawn_plugin_thread;
+use crate::ui_spec;
 
 /// How long each kind of call may take, and how a stuck thread is judged.
 #[derive(Debug, Clone)]
@@ -52,6 +56,8 @@ pub struct Budgets {
     pub status: Duration,
     pub command: Duration,
     pub tool: Duration,
+    pub ui: Duration,
+    pub format: Duration,
     pub stop_grace: Duration,
     pub unresponsive_after: Duration,
 }
@@ -64,6 +70,8 @@ impl Default for Budgets {
             status: STATUS_BUDGET,
             command: COMMAND_BUDGET,
             tool: TOOL_BUDGET,
+            ui: UI_BUDGET,
+            format: FORMAT_BUDGET,
             stop_grace: STOP_GRACE,
             unresponsive_after: UNRESPONSIVE_AFTER,
         }
@@ -225,6 +233,7 @@ pub(crate) enum Job {
         session_id: String,
         name: String,
         args: CommandArgs,
+        client: Option<u64>,
         deadline: Instant,
         reply: oneshot::Sender<Result<(), String>>,
     },
@@ -255,6 +264,22 @@ pub(crate) enum Job {
         value: serde_json::Value,
         deadline: Instant,
         faults: Arc<FaultCounter>,
+    },
+    /// A widget event for one of the plugin's panels or overlays.
+    Ui {
+        local: String,
+        overlay: bool,
+        event: UiEvent,
+        origin: Origin,
+        deadline: Instant,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// The formatter of a custom event.
+    Format {
+        name: String,
+        data: serde_json::Value,
+        deadline: Instant,
+        reply: oneshot::Sender<Result<Option<Block>, Fault>>,
     },
     Stop,
 }
@@ -513,7 +538,7 @@ impl PluginHandle {
 
     /// An error or an overrun is `Err(message)`; neither counts as a fault.
     pub async fn command(&self, session_id: &str, name: &str, args: &str) -> Result<(), String> {
-        self.command_with(session_id, name, CommandArgs::Text(args.to_owned()))
+        self.command_with(session_id, name, CommandArgs::Text(args.to_owned()), None)
             .await
     }
 
@@ -523,6 +548,7 @@ impl PluginHandle {
         session_id: &str,
         name: &str,
         args: CommandArgs,
+        client: Option<u64>,
     ) -> Result<(), String> {
         if !self.is_running() {
             return Err(Fault::Stopped.to_string());
@@ -533,6 +559,7 @@ impl PluginHandle {
                 session_id: session_id.to_owned(),
                 name: name.to_owned(),
                 args,
+                client,
                 deadline,
                 reply,
             })
@@ -542,6 +569,61 @@ impl PluginHandle {
             Err(Fault::Timeout) => Err(command_timeout()),
             Err(Fault::QueueFull) => Err("the plugin is busy".to_owned()),
             Err(other) => Err(other.to_string()),
+        }
+    }
+
+    /// Runs the panel's handler for `event`; no handler is `Ok`. Errors and overruns are
+    /// `Err(message)`; neither counts as a fault.
+    pub async fn ui_event(
+        &self,
+        local: &str,
+        overlay: bool,
+        event: UiEvent,
+        origin: Origin,
+    ) -> Result<(), String> {
+        if !self.is_running() {
+            return Err(Fault::Stopped.to_string());
+        }
+        let deadline = Instant::now() + self.budgets.ui;
+        let answer = self
+            .submit(deadline, |reply| Job::Ui {
+                local: local.to_owned(),
+                overlay,
+                event,
+                origin,
+                deadline,
+                reply,
+            })
+            .await;
+        match answer {
+            Ok(result) => result,
+            Err(Fault::Timeout) => Err(ui_timeout()),
+            Err(Fault::QueueFull) => Err("the plugin is busy".to_owned()),
+            Err(other) => Err(other.to_string()),
+        }
+    }
+
+    /// The formatter's block; `None` without a formatter or on a fault (counted, as for hooks).
+    pub async fn format(&self, name: &str, data: &serde_json::Value) -> Option<Block> {
+        if !self.is_running() {
+            return None;
+        }
+        let deadline = Instant::now() + self.budgets.format;
+        let answer = self
+            .submit(deadline, |reply| Job::Format {
+                name: name.to_owned(),
+                data: data.clone(),
+                deadline,
+                reply,
+            })
+            .await
+            .and_then(|result| result);
+        match answer {
+            Ok(block) => block,
+            Err(fault) => {
+                self.note_fault(&fault);
+                None
+            }
         }
     }
 
@@ -651,6 +733,11 @@ impl PluginHandle {
     }
 }
 
+/// What a widget event that overran its budget reports.
+fn ui_timeout() -> String {
+    "the UI handler exceeded its time budget".to_owned()
+}
+
 fn command_timeout() -> String {
     "the command exceeded its time budget".to_owned()
 }
@@ -697,6 +784,7 @@ struct Shared {
     memory_for: Function,
     registry: Rc<RefCell<Registry>>,
     link: Option<SessionLink>,
+    ui: Rc<UiCx>,
     health: Arc<HealthTx>,
 }
 
@@ -831,6 +919,11 @@ async fn load(
     };
     // Timers made while `init.luau` ran start now, on this thread.
     api::system::start_pending(&timers, &lua);
+    let ui = Rc::new(UiCx {
+        name: name.clone(),
+        registry: Rc::clone(&registry),
+        link: link.clone(),
+    });
     let shared = Rc::new(Shared {
         name,
         lua,
@@ -840,6 +933,7 @@ async fn load(
         memory_for,
         registry,
         link,
+        ui,
         health: Arc::clone(health),
     });
     Ok(Ready {
@@ -922,10 +1016,35 @@ impl Shared {
                 session_id,
                 name,
                 args,
+                client,
                 deadline,
                 reply,
             } => {
-                let _ = reply.send(self.command(&session_id, &name, args, deadline).await);
+                let _ = reply.send(
+                    self.command(&session_id, &name, args, client, deadline)
+                        .await,
+                );
+            }
+            Job::Ui {
+                local,
+                overlay,
+                event,
+                origin,
+                deadline,
+                reply,
+            } => {
+                let _ = reply.send(
+                    self.ui_event(&local, overlay, event, origin, deadline)
+                        .await,
+                );
+            }
+            Job::Format {
+                name,
+                data,
+                deadline,
+                reply,
+            } => {
+                let _ = reply.send(self.format(&name, &data, deadline).await);
             }
             Job::Complete {
                 session_id,
@@ -1118,6 +1237,7 @@ impl Shared {
         session_id: &str,
         name: &str,
         args: CommandArgs,
+        client: Option<u64>,
         deadline: Instant,
     ) -> Result<(), String> {
         if Instant::now() >= deadline {
@@ -1131,15 +1251,12 @@ impl Shared {
             .find(|command| command.name == name)
             .map(|command| command.handler.clone())
             .ok_or_else(|| format!("unknown command: /{name}"))?;
-        let ctx = command_ctx(
-            &self.lua,
-            &self.wrap,
-            &self.memory_for,
-            &self.name,
-            session_id,
-            self.link.clone(),
-        )
-        .map_err(|error| error.to_string())?;
+        let origin = Origin {
+            client,
+            session: Some(session_id.to_owned()),
+        };
+        let ctx = ui_ctx(&self.lua, &self.wrap, &self.memory_for, &self.ui, &origin)
+            .map_err(|error| error.to_string())?;
         let args = match args {
             CommandArgs::Text(text) => Value::String(
                 self.lua
@@ -1155,6 +1272,86 @@ impl Shared {
             Err(HandlerError::Budget) => Err(command_timeout()),
             Err(HandlerError::Memory) => Err("the command ran out of memory".to_owned()),
             Err(HandlerError::Poisoned) => Err(Fault::Stopped.to_string()),
+        }
+    }
+
+    async fn ui_event(
+        &self,
+        local: &str,
+        overlay: bool,
+        event: UiEvent,
+        origin: Origin,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        if Instant::now() >= deadline {
+            return Err(ui_timeout());
+        }
+        // An overlay that closes takes its handlers with it. No borrow is held across Luau.
+        let handler = {
+            let mut registry = self.registry.borrow_mut();
+            let closes = overlay && matches!(event, UiEvent::Submit { .. } | UiEvent::Cancel);
+            let map = if overlay {
+                &mut registry.overlays
+            } else {
+                &mut registry.ui
+            };
+            let handlers = if closes {
+                map.remove(local)
+            } else {
+                map.get(local).cloned()
+            };
+            handlers.and_then(|h| h.for_event(&event))
+        };
+        let Some(handler) = handler else {
+            return Ok(());
+        };
+        let ctx = ui_ctx(&self.lua, &self.wrap, &self.memory_for, &self.ui, &origin)
+            .map_err(|error| error.to_string())?;
+        let result = match &event {
+            UiEvent::Cancel => self.call(&handler, (ctx,), deadline).await,
+            UiEvent::Submit { item: None } => {
+                self.call(&handler, (Value::Nil, ctx), deadline).await
+            }
+            UiEvent::Select { item } | UiEvent::Submit { item: Some(item) } => {
+                let item = self
+                    .lua
+                    .create_string(item)
+                    .map_err(|error| error.to_string())?;
+                self.call(&handler, (item, ctx), deadline).await
+            }
+        };
+        match result {
+            Ok(_) => Ok(()),
+            Err(HandlerError::Raised { message, .. }) => Err(message),
+            Err(HandlerError::Budget) => Err(ui_timeout()),
+            Err(HandlerError::Memory) => Err("the UI handler ran out of memory".to_owned()),
+            Err(HandlerError::Poisoned) => Err(Fault::Stopped.to_string()),
+        }
+    }
+
+    async fn format(
+        &self,
+        name: &str,
+        data: &serde_json::Value,
+        deadline: Instant,
+    ) -> Result<Option<Block>, Fault> {
+        if Instant::now() >= deadline {
+            return Err(Fault::Timeout);
+        }
+        let Some(handler) = self.registry.borrow().formatters.get(name).cloned() else {
+            return Ok(None);
+        };
+        let value = to_lua(&self.lua, data).map_err(lua_fault)?;
+        let mut out = self
+            .call(&handler, (value,), deadline)
+            .await
+            .map_err(Fault::from)?;
+        match out.pop_front().unwrap_or(Value::Nil) {
+            Value::Nil => Ok(None),
+            value => {
+                let json: serde_json::Value = from_lua(&self.lua, value).map_err(Fault::Invalid)?;
+                ui_spec::block(&json).map(Some).map_err(Fault::Invalid)
+            }
         }
     }
 

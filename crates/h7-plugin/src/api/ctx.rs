@@ -5,16 +5,19 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use h7_protocol::event::NoticeLevel;
-use h7_server::plugins::{SessionActions, StatusCx, refuse_unasked_mode};
+use h7_protocol::ui::{PanelSpec, Region, is_ui_name, limits as ui_limits, panel_id};
+use h7_server::plugins::{Origin, SessionActions, StatusCx, refuse_unasked_mode};
 use h7_server::session::SessionError;
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
-use super::sessions::{no_server, on_server};
+use super::sessions::{no_server, on_server, text_arg};
+use super::ui::UiCx;
 use super::{core_host_error, host_async_reply, host_fn};
-use crate::convert::to_lua;
+use crate::convert::{from_lua, to_lua};
 use crate::error::{ErrorCode, HostError};
 use crate::link::{AbortOnDrop, SessionLink};
 use crate::prelude::reply;
+use crate::ui_spec::panel_from_lua;
 
 /// `{ session, approve, attach }`; approvals land in `approvals`.
 pub(crate) fn hook_ctx(
@@ -163,6 +166,20 @@ pub(crate) fn command_ctx(
     session: &str,
     link: Option<SessionLink>,
 ) -> mlua::Result<Table> {
+    let ctx = session_ctx(lua, wrap, memory_for, plugin, session, link)?;
+    ctx.set_readonly(true);
+    Ok(ctx)
+}
+
+/// A command's ctx table, not yet read-only: `ui_ctx` adds to it.
+fn session_ctx(
+    lua: &Lua,
+    wrap: &Function,
+    memory_for: &Function,
+    plugin: &str,
+    session: &str,
+    link: Option<SessionLink>,
+) -> mlua::Result<Table> {
     let (send_id, send_link) = (session.to_string(), link.clone());
     // The send waits on the server runtime; the plugin thread only awaits the join handle,
     // and dropping that (budget, poison) aborts the server-side task.
@@ -241,7 +258,6 @@ pub(crate) fn command_ctx(
     if let Some(link) = &link {
         session_facts(lua, &ctx, session, link)?;
     }
-    ctx.set_readonly(true);
     Ok(ctx)
 }
 
@@ -258,6 +274,13 @@ pub(crate) fn tool_ctx(
     if let Some(session) = session {
         return command_ctx(lua, wrap, memory_for, plugin, session, link);
     }
+    let ctx = sessionless_ctx(lua, wrap, memory_for)?;
+    ctx.set_readonly(true);
+    Ok(ctx)
+}
+
+/// A tool ctx without a session, not yet read-only.
+fn sessionless_ctx(lua: &Lua, wrap: &Function, memory_for: &Function) -> mlua::Result<Table> {
     let ctx = lua.create_table()?;
     for name in ["send", "attach", "notice", "set_model", "set_mode"] {
         let refuse = host_fn(lua, |lua, _: MultiValue| {
@@ -269,8 +292,139 @@ pub(crate) fn tool_ctx(
         ctx.set(name, wrap.call::<Function>(refuse)?)?;
     }
     ctx.set("memory", memory_for.call::<Table>(Value::Nil)?)?;
+    Ok(ctx)
+}
+
+/// The ctx of a command, widget event or overlay: the session's (or a session-less one) plus
+/// `{ client, emit, notify, overlay, switch_session }`.
+pub(crate) fn ui_ctx(
+    lua: &Lua,
+    wrap: &Function,
+    memory_for: &Function,
+    ui: &Rc<UiCx>,
+    origin: &Origin,
+) -> mlua::Result<Table> {
+    let ctx = match origin.session.as_deref() {
+        Some(session) => session_ctx(lua, wrap, memory_for, &ui.name, session, ui.link.clone())?,
+        None => sessionless_ctx(lua, wrap, memory_for)?,
+    };
+    let client = origin.client;
+    ctx.set("client", client)?;
+    ctx.set(
+        "emit",
+        wrap.call::<Function>(emit_fn(lua, ui, origin.session.clone())?)?,
+    )?;
+
+    let u = Rc::clone(ui);
+    let notify = host_fn(lua, move |lua, (text, opts): (Value, Value)| {
+        let result = match client {
+            Some(client) => super::ui::notify(&u, Some(client), &text, &opts),
+            None => Err(HostError::invalid_argument("ctx.notify needs a window")),
+        };
+        reply(lua, result)
+    })?;
+    ctx.set("notify", wrap.call::<Function>(notify)?)?;
+
+    let u = Rc::clone(ui);
+    let overlay = host_fn(lua, move |lua, spec: Value| {
+        reply(lua, open_overlay(lua, &u, client, spec))
+    })?;
+    ctx.set("overlay", wrap.call::<Function>(overlay)?)?;
+
+    let u = Rc::clone(ui);
+    let switch = host_fn(lua, move |lua, id: Value| {
+        let result = (|| {
+            let client = client
+                .ok_or_else(|| HostError::invalid_argument("ctx.switch_session needs a window"))?;
+            let id = text_arg(&id, "ctx.switch_session(id): the id")?;
+            super::ui::hub(&u)?.switch_session(client, id);
+            Ok(())
+        })();
+        reply(lua, result)
+    })?;
+    ctx.set("switch_session", wrap.call::<Function>(switch)?)?;
     ctx.set_readonly(true);
     Ok(ctx)
+}
+
+/// `ctx.overlay(spec)`: an overlay on the window that acted.
+fn open_overlay(lua: &Lua, ui: &UiCx, client: Option<u64>, spec: Value) -> Result<(), HostError> {
+    let client = client.ok_or_else(|| HostError::invalid_argument("ctx.overlay needs a window"))?;
+    let Value::Table(spec) = spec else {
+        return Err(HostError::invalid_argument("ctx.overlay(spec): a table"));
+    };
+    let (fields, handlers) = panel_from_lua(lua, &spec)?;
+    if !matches!(fields.region, None | Some(Region::Overlay)) {
+        return Err(HostError::invalid_argument(
+            "ctx.overlay: an overlay has no other region; sidebar and bottom panels use h7.ui.panel",
+        ));
+    }
+    let panel = PanelSpec {
+        id: panel_id(&ui.name, &fields.local, Some(client)),
+        plugin: ui.name.clone(),
+        region: Region::Overlay,
+        title: fields.title,
+        order: fields.order,
+        width: fields.width,
+        height: fields.height,
+        session: fields.session,
+        client: Some(client),
+        events: handlers.events(),
+        widget: fields.widget,
+    };
+    super::ui::hub(ui)?
+        .upsert(panel)
+        .map_err(super::ui::ui_error)?;
+    ui.registry
+        .borrow_mut()
+        .overlays
+        .insert(fields.local, handlers);
+    Ok(())
+}
+
+/// `ctx.emit(name, data)`: checked here, recorded on the server runtime.
+fn emit_fn(lua: &Lua, ui: &UiCx, session: Option<String>) -> mlua::Result<Function> {
+    let (link, plugin) = (ui.link.clone(), ui.name.clone());
+    host_async_reply(lua, move |lua, (name, data): (Value, Value)| {
+        let prepared = (|| {
+            let session = session
+                .clone()
+                .ok_or_else(|| HostError::invalid_argument("ctx.emit needs a session"))?;
+            let name = text_arg(&name, "ctx.emit(name, data): the name")?;
+            if !is_ui_name(&name) {
+                return Err(HostError::invalid_argument(format!(
+                    "ctx.emit: '{name}' is not an event name"
+                )));
+            }
+            let data: serde_json::Value =
+                from_lua(lua, data).map_err(HostError::invalid_argument)?;
+            if serde_json::to_vec(&data).map_or(usize::MAX, |b| b.len())
+                > ui_limits::MAX_CUSTOM_DATA_BYTES
+            {
+                return Err(HostError::invalid_argument(
+                    "ctx.emit: data is over 64 KiB as JSON",
+                ));
+            }
+            let link = link.clone().ok_or_else(no_server)?;
+            Ok((link, session, name, data))
+        })();
+        let plugin = plugin.clone();
+        async move {
+            let (link, session, name, data) = prepared?;
+            let actions = Arc::clone(&link.actions);
+            // On the server runtime: the formatter runs on this plugin's thread, which keeps
+            // serving jobs while this one awaits.
+            let task = AbortOnDrop(
+                link.runtime
+                    .spawn(async move { actions.emit(&session, &plugin, &name, data).await }),
+            );
+            match task.await {
+                Ok(Ok(seq)) => Ok(seq),
+                Ok(Err(error)) => Err(session_host_error(error)),
+                Err(error) => Err(HostError::new(ErrorCode::Internal, error.to_string())),
+            }
+        }
+    })
 }
 
 fn session_host_error(error: SessionError) -> HostError {
@@ -705,6 +859,234 @@ mod tests {
             assert_eq!(values[0].to_string().unwrap(), "s1");
         });
         assert_eq!(*actions.calls.lock().unwrap(), ["notice s1 Info n"]);
+        drop(rt);
+    }
+
+    /// A `UiCx` for `test-plugin` over a link to `actions`.
+    fn ui_cx(link: SessionLink) -> Rc<UiCx> {
+        Rc::new(UiCx {
+            name: "test-plugin".to_owned(),
+            registry: Rc::new(RefCell::new(crate::registry::Registry::default())),
+            link: Some(link),
+        })
+    }
+
+    fn ui_link(
+        rt: &tokio::runtime::Runtime,
+        hub: &h7_server::ui::UiHub,
+    ) -> (Arc<RecordingActions>, SessionLink) {
+        let actions = Arc::new(RecordingActions {
+            ui: Some(hub.clone()),
+            ..RecordingActions::default()
+        });
+        let link = SessionLink {
+            runtime: rt.handle().clone(),
+            actions: actions.clone(),
+        };
+        (actions, link)
+    }
+
+    fn origin(client: Option<u64>, session: Option<&str>) -> Origin {
+        Origin {
+            client,
+            session: session.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn ctx_fields_follow_the_origin() {
+        let rt = runtime();
+        let hub = h7_server::ui::UiHub::new();
+        let (_actions, link) = ui_link(&rt, &hub);
+        on_plugin_thread(move || async move {
+            let st = TestState::with_parts(no_grants(), Some(link.clone()));
+            let ui = ui_cx(link);
+            let ctx = ui_ctx(
+                &st.lua,
+                &st.wrap,
+                &st.memory_for,
+                &ui,
+                &origin(Some(4), Some("a")),
+            )
+            .unwrap();
+            let f = st.function("local ctx = ... return ctx.client, ctx.session");
+            let values = st.call(&f, ctx, SECOND).await.unwrap();
+            assert_eq!(num(&values[0]), Some(4.0));
+            assert_eq!(values[1].to_string().unwrap(), "a");
+
+            let ctx = ui_ctx(&st.lua, &st.wrap, &st.memory_for, &ui, &Origin::default()).unwrap();
+            let f = st.function(
+                r#"local ctx = ...
+                   local function code(f, ...)
+                       local ok, e = pcall(f, ...)
+                       return ok and "ok" or (e.code .. ": " .. e.message)
+                   end
+                   return tostring(ctx.client), tostring(ctx.session),
+                       code(ctx.notify, "x"), code(ctx.emit, "e", {}), code(ctx.send, "x")"#,
+            );
+            let values = st.call(&f, ctx, SECOND).await.unwrap();
+            assert_eq!(values[0].to_string().unwrap(), "nil");
+            assert_eq!(values[1].to_string().unwrap(), "nil");
+            assert_eq!(
+                values[2].to_string().unwrap(),
+                "invalid_argument: ctx.notify needs a window"
+            );
+            assert_eq!(
+                values[3].to_string().unwrap(),
+                "invalid_argument: ctx.emit needs a session"
+            );
+            assert!(
+                values[4]
+                    .to_string()
+                    .unwrap()
+                    .starts_with("invalid_argument")
+            );
+        });
+        drop(rt);
+    }
+
+    #[test]
+    fn an_overlay_goes_to_the_acting_window() {
+        let rt = runtime();
+        let hub = h7_server::ui::UiHub::new();
+        let probe = hub.clone();
+        let (_actions, link) = ui_link(&rt, &hub);
+        on_plugin_thread(move || async move {
+            let registry = Rc::new(RefCell::new(crate::registry::Registry::default()));
+            let st = TestState::with_parts(no_grants(), Some(link.clone()));
+            let ui = Rc::new(UiCx {
+                name: "test-plugin".to_owned(),
+                registry: Rc::clone(&registry),
+                link: Some(link),
+            });
+            let ctx = ui_ctx(
+                &st.lua,
+                &st.wrap,
+                &st.memory_for,
+                &ui,
+                &origin(Some(4), None),
+            )
+            .unwrap();
+            let f = st.function(
+                r#"local ctx = ...
+                   ctx.overlay({ id = "pick",
+                       widget = { type = "picker", items = { { id = "a", text = "A" } } },
+                       on_submit = function() end })
+                   local ok, e = pcall(ctx.overlay, { id = "side", region = "sidebar",
+                       widget = { type = "text", lines = { "x" } } })
+                   return ok and "ok" or e.code"#,
+            );
+            let values = st.call(&f, ctx, SECOND).await.unwrap();
+            assert_eq!(values[0].to_string().unwrap(), "invalid_argument");
+            assert!(registry.borrow().overlays.contains_key("pick"));
+            assert!(!registry.borrow().overlays.contains_key("side"));
+        });
+        let panel = probe.get("test-plugin/pick@4").expect("the overlay");
+        assert_eq!(panel.region, Region::Overlay);
+        assert_eq!(panel.client, Some(4));
+        assert_eq!(panel.events, [h7_protocol::ui::UiEventKind::Submit]);
+        drop(rt);
+    }
+
+    #[test]
+    fn switch_and_notify_are_directed() {
+        let rt = runtime();
+        let hub = h7_server::ui::UiHub::new();
+        let (_state, mut directed) = hub.subscribe();
+        let (_actions, link) = ui_link(&rt, &hub);
+        on_plugin_thread(move || async move {
+            let st = TestState::with_parts(no_grants(), Some(link.clone()));
+            let ui = ui_cx(link);
+            let ctx = ui_ctx(
+                &st.lua,
+                &st.wrap,
+                &st.memory_for,
+                &ui,
+                &origin(Some(4), None),
+            )
+            .unwrap();
+            let f = st.function(
+                r#"local ctx = ...
+                   ctx.switch_session("s9")
+                   ctx.notify("hi", { level = "warn" })"#,
+            );
+            st.call(&f, ctx, SECOND).await.unwrap();
+        });
+        let first = directed.try_recv().unwrap();
+        assert_eq!(first.client, Some(4));
+        match first.op {
+            h7_protocol::ui::UiOp::SwitchSession { session_id } => assert_eq!(session_id, "s9"),
+            other => panic!("unexpected {other:?}"),
+        }
+        let second = directed.try_recv().unwrap();
+        assert_eq!(second.client, Some(4));
+        match second.op {
+            h7_protocol::ui::UiOp::Toast { toast } => {
+                assert_eq!(toast.level, NoticeLevel::Warn);
+                assert_eq!(toast.plugin, "test-plugin");
+                assert_eq!(toast.text, "hi");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        drop(rt);
+    }
+
+    #[test]
+    fn emit_reaches_the_server_with_the_plugin_name() {
+        let rt = runtime();
+        let hub = h7_server::ui::UiHub::new();
+        let (actions, link) = ui_link(&rt, &hub);
+        on_plugin_thread(move || async move {
+            let st = TestState::with_parts(no_grants(), Some(link.clone()));
+            let ui = ui_cx(link);
+            let ctx = ui_ctx(
+                &st.lua,
+                &st.wrap,
+                &st.memory_for,
+                &ui,
+                &origin(None, Some("a")),
+            )
+            .unwrap();
+            let f = st.function(
+                r#"local ctx = ...
+                   local function code(f, ...)
+                       local ok, e = pcall(f, ...)
+                       return ok and "ok" or e.code
+                   end
+                   local seq = ctx.emit("result", { n = 3 })
+                   return seq, code(ctx.emit, "Bad", {}),
+                       code(ctx.emit, "big", { s = string.rep("x", 70000) })"#,
+            );
+            let values = st.call(&f, ctx, SECOND).await.unwrap();
+            assert_eq!(num(&values[0]), Some(7.0));
+            assert_eq!(values[1].to_string().unwrap(), "invalid_argument");
+            assert_eq!(values[2].to_string().unwrap(), "invalid_argument");
+
+            let ctx = ui_ctx(
+                &st.lua,
+                &st.wrap,
+                &st.memory_for,
+                &ui,
+                &origin(None, Some("missing")),
+            )
+            .unwrap();
+            let f = st.function(
+                r#"local ctx = ...
+                   local ok, e = pcall(ctx.emit, "e", {})
+                   return e.code"#,
+            );
+            let values = st.call(&f, ctx, SECOND).await.unwrap();
+            assert_eq!(values[0].to_string().unwrap(), "not_found");
+        });
+        assert_eq!(
+            *actions.emitted.lock().unwrap(),
+            [(
+                "a".to_owned(),
+                "test-plugin".to_owned(),
+                "result".to_owned(),
+                serde_json::json!({ "n": 3 })
+            )]
+        );
         drop(rt);
     }
 }
