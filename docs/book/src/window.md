@@ -53,6 +53,7 @@ A terminal smaller than 40 columns by 8 rows shows only `terminal too small`.
 | Ctrl+Left, Ctrl+Right | Move by word. |
 | Tab | Complete a `/command` name. |
 | F1 | Help: these keys, on screen. |
+| F2 | Focus the next plugin panel (Esc returns to the input). |
 
 Pasted text goes into the input, line breaks included.
 
@@ -142,6 +143,22 @@ Plugins can bind keys to their own commands with `h7.key`: `ctrl+`, `alt+` or
 `shift+` before a letter or digit, or `f1` to `f12`. Bound keys work in every
 window, and the F1 help lists them. No key can be bound to `/help`, `/model`
 or `/mode`.
+
+## Plugin panels
+
+Plugins can add panels to the window: a sidebar at the right edge (shown when
+the terminal is at least 80 columns wide), rows above the input, overlays and
+toasts. Every panel's title carries the name of the plugin that owns it, and
+a plugin's own items in the transcript sit under a `[plugin/name]` line behind
+a `│` gutter, so neither can pass for H7, you or the agent.
+
+- **F2** focuses the next panel; Up, Down, PageUp, PageDown and Enter work in
+  its list, picker or table; **Esc** returns to the input.
+- An overlay takes the keys at once; Esc cancels it. **Ctrl+C** cancels it
+  too and still interrupts the turn or quits, so an overlay can never keep
+  you from either.
+
+See [Plugin UI](plugins/ui.md).
 
 ## Session switcher
 

@@ -65,6 +65,9 @@ send escape sequences (a title change, a clipboard write) to your terminal.
   are never read from a repository. There is no network API.
 - No grant lets a plugin pick a permission mode that does not ask, or relay
   messages past 4 hops.
+- Plugin panels and transcript items always carry the plugin's name, so
+  they cannot pass for H7's own screens or for your or the agent's text. An
+  overlay can always be closed with Esc or Ctrl+C.
 - A plugin hook can turn an allow into a deny, never a deny into an allow,
   and cannot drop approval requests.
 - The plugin sandbox protects the server from a buggy plugin. It is not a

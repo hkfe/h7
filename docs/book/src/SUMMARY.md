@@ -21,6 +21,7 @@
   - [Writing a plugin](plugins/writing.md)
   - [plugin.toml and permissions](plugins/manifest.md)
   - [API reference](plugins/api.md)
+  - [Plugin UI](plugins/ui.md)
   - [Examples](plugins/examples.md)
 - [Profiles and registry](profiles.md)
 

@@ -18,6 +18,7 @@ code you trust.
   may touch, and how you approve it.
 - [API reference](api.md): every `h7.*` function and `ctx` field, organised
   by namespace, with the grant each one needs.
+- [Plugin UI](ui.md): panels, overlays, toasts and custom transcript items.
 - [Examples](examples.md): complete plugins to read and adapt. They are
   examples only; none of them ship with H7.
 
@@ -31,6 +32,7 @@ code you trust.
 | `h7.status(fn)` | A segment in the status line. |
 | `h7.setting(key, spec)` | A setting the user changes in `config.toml` or with `h7 config`. |
 | `h7.key(key, command)` | A key binding in every window. |
+| `h7.ui.*` | Panels, overlays, toasts and custom transcript items (see [Plugin UI](ui.md)). |
 
 With permissions declared in `plugin.toml` and approved by you, a plugin can
 also read and write files, run programs, use a shared memory store, and look

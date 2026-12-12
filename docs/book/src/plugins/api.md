@@ -44,7 +44,8 @@ in the window (at most 100, within 100 ms). At most 8 arguments.
 `tool_call`, `tool_result`, `approval_requested`, `approval_resolved`,
 `usage`, `turn_completed`, `backend_error`, `session_exited`, `raw`, and
 `"*"`; with a memory grant also `memory_changed`. Events H7 records itself
-(`notice`, `context`, `relay`) do not pass through plugins.
+(`notice`, `context`, `relay`, and plugins' `custom` items) do not pass
+through plugins.
 
 | Event | Fields |
 |---|---|
@@ -301,7 +302,16 @@ restart.
 
 ## h7.ui
 
-**Coming in v0.** Declarative UI for plugins: panels in named regions
-(`sidebar`, `bottom`, `overlay`), core widgets (text, list, picker, table,
-progress), notifications, and formatters for a plugin's own event types. The
-built-in screens stay part of H7.
+Panels, overlays, toasts and custom transcript items. No grant needed. See
+[Plugin UI](ui.md) for widgets, keys, an example and the limits.
+
+| Function | Description |
+|---|---|
+| `h7.ui.panel{ id, region, title?, order?, width?, height?, session?, widget, on_select?, on_submit?, on_cancel? }` | Create or replace a `sidebar` or `bottom` panel. |
+| `h7.ui.update(id, widget)` | Replace a panel's widget; sends nothing when nothing changed. |
+| `h7.ui.remove(id)` | Remove a panel. |
+| `h7.ui.notify(text, { level?, timeout_ms? })` | A toast in every window. |
+| `h7.ui.formatter(name, fn)` | While loading: how to show the plugin's custom item `name`. |
+| `ctx.overlay(spec)`, `ctx.notify(text, opts?)` | An overlay or a toast on the window that acted (commands and handlers). |
+| `ctx.emit(name, data)` | Record a custom item in the session (commands and handlers). |
+| `ctx.switch_session(id)` | Make the window that acted show another session (commands and handlers). |
