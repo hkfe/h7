@@ -47,22 +47,13 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
                     };
                     HostError::new(code, format!("json.encode: {error}"))
                 })
-                // Serializing a `serde_json::Value` cannot fail; if it ever
-                // does, the plugin gets an error like any other.
                 .and_then(|json| {
-                    serde_json::to_string(&json).map_err(|error| {
+                    let mut text = Vec::new();
+                    encode_text(&json, &mut text)?;
+                    // serde_json writes UTF-8.
+                    String::from_utf8(text).map_err(|error| {
                         HostError::invalid_argument(format!("json.encode: {error}"))
                     })
-                })
-                // Escapes can make the text longer than the value measured.
-                .and_then(|text| {
-                    if text.len() > MAX_JSON_BYTES {
-                        let error = format!(
-                            "json.encode: the text is too large (more than {MAX_JSON_BYTES} bytes)"
-                        );
-                        return Err(HostError::new(ErrorCode::Limit, error));
-                    }
-                    Ok(text)
                 });
             reply(lua, text)
         })?,
@@ -76,7 +67,8 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
                 return reply::<Value>(lua, Err(HostError::invalid_argument(error)));
             };
             // The text is in the plugin's heap; what it decodes to is built
-            // in Rust first, outside the plugin's memory limit.
+            // in Rust first, outside the plugin's memory limit (up to about
+            // 32 times the text: see `MAX_JSON_BYTES`).
             if text.as_bytes().len() > MAX_JSON_BYTES {
                 let error = format!(
                     "json.decode: the text is too large (more than {MAX_JSON_BYTES} bytes)"
@@ -131,6 +123,42 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
         })?,
     )?;
     Ok(())
+}
+
+/// `json` as text, into `out`; an error as soon as the text would pass
+/// `MAX_JSON_BYTES`, before more of it is written. Escapes can make the text
+/// up to six times longer than the value measured.
+fn encode_text(json: &serde_json::Value, out: &mut Vec<u8>) -> Result<(), HostError> {
+    /// Refuses a write that would take `out` past the limit.
+    struct Capped<'a> {
+        out: &'a mut Vec<u8>,
+        over: bool,
+    }
+    impl std::io::Write for Capped<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.out.len() + bytes.len() > MAX_JSON_BYTES {
+                self.over = true;
+                return Err(std::io::Error::other("the text is too large"));
+            }
+            self.out.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut capped = Capped { out, over: false };
+    match serde_json::to_writer(&mut capped, json) {
+        Ok(()) => Ok(()),
+        Err(_) if capped.over => {
+            let error =
+                format!("json.encode: the text is too large (more than {MAX_JSON_BYTES} bytes)");
+            Err(HostError::new(ErrorCode::Limit, error))
+        }
+        // Serializing a `serde_json::Value` cannot fail otherwise; if it
+        // ever does, the plugin gets an error like any other.
+        Err(error) => Err(HostError::invalid_argument(format!("json.encode: {error}"))),
+    }
 }
 
 /// The values as `print` would show them, joined by tabs, cut to
@@ -269,6 +297,24 @@ mod tests {
                 .unwrap();
             assert_eq!(first_i64(&values), Some(size as i64 - 2));
         });
+    }
+
+    /// A string of control characters is six times longer as JSON text: the
+    /// text is refused as it passes the limit, not built whole first.
+    #[test]
+    fn json_encode_stops_writing_at_the_limit() {
+        use crate::limits::MAX_JSON_BYTES;
+        let json = serde_json::Value::String("\u{1}".repeat(MAX_JSON_BYTES / 2));
+        let mut text = Vec::new();
+        let error = super::encode_text(&json, &mut text).unwrap_err();
+        assert_eq!(error.code, crate::error::ErrorCode::Limit);
+        assert!(error.message.contains("too large"), "{}", error.message);
+        assert!(text.len() <= MAX_JSON_BYTES, "{} bytes written", text.len());
+        // At the limit it is fine.
+        let json = serde_json::Value::String("x".repeat(MAX_JSON_BYTES - 2));
+        let mut text = Vec::new();
+        super::encode_text(&json, &mut text).unwrap();
+        assert_eq!(text.len(), MAX_JSON_BYTES);
     }
 
     #[test]
