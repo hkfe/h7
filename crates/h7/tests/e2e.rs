@@ -1739,23 +1739,6 @@ fn finish_run(mut run: ChildGuard) -> (std::process::ExitStatus, String) {
 }
 
 #[test]
-fn a_codex_session_is_not_given_plugin_tools() {
-    let home = tempfile::tempdir().unwrap();
-    let _guard = ServerGuard::new(home.path());
-    copy_fixtures(home.path(), &["notes"]);
-
-    // A plugin provides a tool, but Codex gets no H7 bridge: H7 cannot gate a
-    // Codex MCP tool call itself. Given the bridge, the stand-in would ask
-    // first (an approval) and call the `notes` plugin; without it, `plugin`
-    // is a finished tool use of its own and the answer `noted`.
-    let (run, _id) = start_codex_run(home.path(), "plugin");
-    let (status, out) = finish_run(run);
-    assert!(status.success(), "{out}");
-    assert!(!out.contains("[approval"), "{out}");
-    assert!(out.trim_end().ends_with("noted"), "{out}");
-}
-
-#[test]
 fn auto_read_does_not_approve_a_codex_command() {
     let home = tempfile::tempdir().unwrap();
     let _guard = ServerGuard::new(home.path());

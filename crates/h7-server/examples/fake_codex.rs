@@ -352,7 +352,6 @@ impl State {
         let unknown = json!([{"type": "unknown", "command": "echo hi"}]);
         let bridge = bridge_from(&self.config.overrides);
         let read = json!([{"type": "read", "command": "cat note.txt", "name": "note.txt", "path": "note.txt"}]);
-        let bridge = bridge_from(&self.config.overrides);
         match text {
             "approve" => {
                 out.push(

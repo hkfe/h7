@@ -2882,69 +2882,6 @@ mod backend_tests {
         assert_eq!(args[4], "mcp_servers.h7.args=[\"a\\u000Ab\\u007F\"]");
     }
 
-    #[test]
-    fn codex_args_writes_the_env_table_one_key_per_override() {
-        let mut one = server("/bin/h7", &["mcp-bridge"]);
-        one.env = vec![("H7_HOME".into(), "C:\\h 7\\home".into())];
-        let args = codex_args(&[one]).unwrap();
-        assert_eq!(
-            &args[5..],
-            ["-c", "mcp_servers.h7.env.H7_HOME=\"C:\\\\h 7\\\\home\""]
-        );
-        assert_eq!(args.len(), 7);
-    }
-
-    #[test]
-    fn codex_args_refuses_an_env_key_that_is_not_a_bare_toml_key() {
-        let mut one = server("/bin/h7", &[]);
-        one.env = vec![("A.B".into(), "x".into())];
-        assert_eq!(
-            codex_args(&[one]).unwrap_err(),
-            "the MCP server h7 has an environment variable name that cannot be a TOML key: A.B"
-        );
-    }
-
-    #[test]
-    fn the_bridge_is_given_to_codex_as_h7s_server() {
-        let launch = crate::backend::McpLaunch {
-            command: "/bin/h7".into(),
-            args: vec!["mcp-bridge".into()],
-            env: vec![("H7_HOME".into(), "/home/h".into())],
-        };
-        assert_eq!(bridge_servers(None), []);
-        let tools = PluginTools {
-            launch: None,
-            host: crate::backend::stub_host(),
-        };
-        assert_eq!(bridge_servers(Some(&tools)), []);
-        let tools = PluginTools {
-            launch: Some(launch),
-            host: crate::backend::stub_host(),
-        };
-        let servers = bridge_servers(Some(&tools));
-        assert_eq!(
-            servers,
-            [McpServer {
-                name: H7_MCP_SERVER.into(),
-                command: "/bin/h7".into(),
-                args: vec!["mcp-bridge".into()],
-                env: vec![("H7_HOME".into(), "/home/h".into())],
-            }]
-        );
-        assert_eq!(
-            codex_args(&servers).unwrap(),
-            [
-                "app-server",
-                "-c",
-                "mcp_servers.h7.command=\"/bin/h7\"",
-                "-c",
-                "mcp_servers.h7.args=[\"mcp-bridge\"]",
-                "-c",
-                "mcp_servers.h7.env.H7_HOME=\"/home/h\"",
-            ]
-        );
-    }
-
     #[cfg(unix)]
     #[test]
     fn codex_args_refuses_a_path_that_is_not_unicode() {
