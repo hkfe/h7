@@ -482,6 +482,7 @@ dependencies = [
  "crossterm",
  "futures-core",
  "h7-client",
+ "h7-plugin",
  "h7-protocol",
  "h7-server",
  "ratatui",

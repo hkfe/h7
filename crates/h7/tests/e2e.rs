@@ -1414,3 +1414,67 @@ fn mcp_bridge_without_a_server_fails_quietly_on_stdout() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+// ---- plugins --------------------------------------------------------------
+
+/// Writes `<home>/plugins/<name>/init.luau`.
+fn plugin(home: &Path, name: &str, source: &str) {
+    let dir = home.join("plugins").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("init.luau"), source).unwrap();
+}
+
+const SHOUT: &str =
+    r#"h7.on("assistant_text", function(e) e.text = string.upper(e.text) return e end)"#;
+
+#[test]
+fn a_plugin_changes_what_run_prints() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    plugin(home.path(), "shout", SHOUT);
+
+    let (output, _) = run_fake(home.path(), "hello");
+    assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
+    assert_eq!(stdout(&output), "> hello\nECHO: HELLO\n");
+}
+
+#[test]
+fn h7_disable_plugins_runs_the_server_without_them() {
+    let home = tempfile::tempdir().unwrap();
+    // Set on every command, the autostarted server included.
+    let off = |args: &[&str]| {
+        h7(home.path())
+            .env("H7_DISABLE_PLUGINS", "1")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let _guard = ServerGuard::new(home.path());
+    plugin(home.path(), "shout", SHOUT);
+
+    let output = off(&["run", "--backend", "fake", "hello"]);
+    assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
+    assert_eq!(stdout(&output), "> hello\necho: hello\n");
+    let stop = off(&["server", "stop"]);
+    assert!(stop.status.success(), "{}", describe(&stop));
+}
+
+#[test]
+fn server_stop_with_a_loaded_plugin_is_prompt() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    plugin(home.path(), "shout", SHOUT);
+
+    let start = h7(home.path()).args(["server", "start"]).output().unwrap();
+    assert!(start.status.success(), "{}", describe(&start));
+    let began = Instant::now();
+    let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
+    assert!(stop.status.success(), "{}", describe(&stop));
+    assert!(
+        began.elapsed() < Duration::from_secs(3),
+        "stop took {:?}",
+        began.elapsed()
+    );
+    let status = h7(home.path()).args(["server", "status"]).output().unwrap();
+    assert_eq!(status.status.code(), Some(1), "{}", describe(&status));
+}

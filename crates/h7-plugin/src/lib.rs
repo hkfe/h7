@@ -5,12 +5,14 @@
 
 pub mod api;
 mod check;
+pub mod config;
 pub mod convert;
 pub mod error;
 pub mod gate;
 pub mod instance;
 pub mod limits;
 pub mod link;
+pub mod manager;
 pub mod prelude;
 pub mod registry;
 pub mod sandbox;
