@@ -595,10 +595,10 @@ asks again. A call outside the grant raises `permission_denied`.
 | Call | Grant | Meaning |
 |---|---|---|
 | `ctx.attach(text)` | none | Queues `text` for the session's next user message; it is recorded as a `context` line. |
-| `ctx.set_model(name)`, `ctx.set_mode(name)` | none | Switches the plugin's own session; checked against `ctx.backend.models` / `.modes`. |
+| `ctx.set_model(name)`, `ctx.set_mode(name)` | none | Switches the plugin's own session; checked against `ctx.backend.models` / `.modes`. A mode that never asks for approval (`bypassPermissions`, `dontAsk`, `full-access`) raises `permission_denied`: only you pick one, with `/mode` or `--permission-mode`. |
 | `ctx.backend`, `ctx.model`, `ctx.mode`, `ctx.cwd` | none | What the session runs on. |
 | `h7.sessions.list()`, `get(id)`, `history(id, from_seq, limit)`, `wait(id, { until, turn, timeout })` | `sessions = "read"` | Look at sessions and wait for a turn. |
-| `h7.sessions.create`, `send`, `interrupt`, `close` | `sessions = "drive"` | Run other sessions. |
+| `h7.sessions.create`, `send`, `interrupt`, `close` | `sessions = "drive"` | Run other sessions, in any folder (the `fs` grants do not limit `cwd`). Their agents ask you before acting as usual: a `permission_mode` that never asks raises `permission_denied`. |
 | `h7.memory.get / set / delete / list / update` and `ctx.memory.*` | `memory = [scopes]` | The memory store. |
 | `h7.on("memory_changed", fn)` | any memory scope | Told when a memory entry changes. |
 | `h7.fs.read / write / list / exists` | `fs.read`, `fs.write` | Files under granted prefixes. |

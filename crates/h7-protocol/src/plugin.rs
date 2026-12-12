@@ -110,7 +110,7 @@ impl PermissionSet {
         match self.sessions {
             SessionAccess::None => {}
             SessionAccess::Read => lines.push("read sessions and their history".into()),
-            SessionAccess::Drive => lines.push("create, drive and read sessions".into()),
+            SessionAccess::Drive => lines.push("create, drive and read sessions in any folder (their agents still ask you before acting)".into()),
         }
         lines.extend(
             self.memory
@@ -501,7 +501,7 @@ mod tests {
                 "read files in ~/b",
                 "read and write files in {data}",
                 "run git",
-                "create, drive and read sessions",
+                "create, drive and read sessions in any folder (their agents still ask you before acting)",
                 "use project memory",
                 "use session memory",
             ]
