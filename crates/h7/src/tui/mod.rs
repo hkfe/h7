@@ -641,9 +641,10 @@ impl Requests {
                     name: name.clone(),
                     args: args.clone(),
                 };
+                let name = name.clone();
                 answer(
                     client.start_request(method::COMMAND_RUN, params),
-                    |_: Empty| None,
+                    move |_: Empty| Some(Outcome::Action(Action::CommandRan { name })),
                 )
             }
             Effect::AttachUi => answer(

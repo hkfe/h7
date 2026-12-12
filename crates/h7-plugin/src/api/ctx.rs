@@ -190,7 +190,8 @@ fn session_ctx(
         }
     })?;
     // `SessionActions::notice` is synchronous and takes only std locks: safe to call from the plugin thread.
-    let (notice_id, notice_link) = (session.to_string(), link.clone());
+    let (notice_id, notice_link, notice_plugin) =
+        (session.to_string(), link.clone(), plugin.to_string());
     let notice = host_fn(lua, move |lua, (text, level): (Value, Option<String>)| {
         let result = (|| {
             let Value::String(text) = text else {
@@ -215,8 +216,10 @@ fn session_ctx(
             let link = notice_link
                 .as_ref()
                 .ok_or_else(|| HostError::new(ErrorCode::Internal, "no server to notify"))?;
+            // Named after the plugin: a plugin's line can never pass for the
+            // core's own (`permissions: bypassPermissions`).
             link.actions
-                .notice(&notice_id, level, text)
+                .notice(&notice_id, level, format!("[{notice_plugin}] {text}"))
                 .map_err(session_host_error)
         })();
         reply(lua, result)
@@ -546,7 +549,11 @@ mod tests {
             assert_eq!(values[1].to_string().unwrap(), "invalid_argument");
             assert_eq!(
                 *probe.calls.lock().unwrap(),
-                ["send s1 hi", "notice s1 Info n", "notice s1 Warn n",]
+                [
+                    "send s1 hi",
+                    "notice s1 Info [test-plugin] n",
+                    "notice s1 Warn [test-plugin] n",
+                ]
             );
             let thread = probe.thread.lock().unwrap().clone().unwrap();
             assert!(!thread.starts_with("h7-plugin"), "{thread}");
@@ -842,7 +849,10 @@ mod tests {
             let values = st.call(&f, ctx, SECOND).await.unwrap();
             assert_eq!(values[0].to_string().unwrap(), "s1");
         });
-        assert_eq!(*actions.calls.lock().unwrap(), ["notice s1 Info n"]);
+        assert_eq!(
+            *actions.calls.lock().unwrap(),
+            ["notice s1 Info [test-plugin] n"]
+        );
         drop(rt);
     }
 

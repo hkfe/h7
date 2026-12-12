@@ -512,7 +512,7 @@ impl Harness {
                 AgentEvent::Notice {
                     level: NoticeLevel::Info,
                     text,
-                } => Some(text.clone()),
+                } => Some(unnamed(text)),
                 _ => None,
             })
             .collect()
@@ -604,7 +604,7 @@ impl Harness {
                 .into_iter()
                 .rev()
                 .find_map(|e| match e {
-                    AgentEvent::Notice { text, .. } => Some(text),
+                    AgentEvent::Notice { text, .. } => Some(unnamed(&text)),
                     _ => None,
                 });
             if let Some(text) = &last
@@ -663,5 +663,17 @@ impl Drop for Harness {
         if let Some(server) = self.server.take() {
             server.abort();
         }
+    }
+}
+
+/// A plugin's notice without the `[plugin] ` the server puts before it, so a
+/// test reads what the plugin said.
+pub fn unnamed(text: &str) -> String {
+    match text
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once("] "))
+    {
+        Some((_, said)) => said.to_owned(),
+        None => text.to_owned(),
     }
 }

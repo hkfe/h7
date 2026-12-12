@@ -271,7 +271,7 @@ fn codex_patch(text: &str) -> Vec<FileDiff> {
             files.push((path.trim().to_owned(), Vec::new()));
         } else if let Some(to) = line.strip_prefix("*** Move to: ") {
             if let Some((path, _)) = files.last_mut() {
-                *path = format!("{path} \u{2192} {}", to.trim());
+                *path = format!("{path}{}{}", super::tools::MOVE, to.trim());
             }
         } else if line.starts_with("*** ") {
             // Begin, End, End of File.

@@ -231,11 +231,6 @@ impl Transcript {
         self.started
     }
 
-    /// Tokens (in, out) reported so far in the turn in progress.
-    pub fn turn_tokens(&self) -> Option<(u64, u64)> {
-        self.turn_tokens
-    }
-
     /// The newest tool call still running in the turn in progress.
     pub fn running_tool(&self) -> Option<&Item> {
         self.items
@@ -467,12 +462,7 @@ impl Transcript {
                     Vec::new()
                 };
                 for file in &mut diff {
-                    file.path = file
-                        .path
-                        .split(" \u{2192} ")
-                        .map(|p| tools::relative(p, &self.cwd))
-                        .collect::<Vec<_>>()
-                        .join(" \u{2192} ");
+                    file.path = tools::relative_move(&file.path, &self.cwd);
                 }
                 let subject = match diff.as_slice() {
                     [] => tools::subject(*kind, input, &self.cwd),
@@ -1037,7 +1027,8 @@ fn wrap_item(
                 ApprovalOutcome::Unanswered => (g.info, Tone::Dim, "No answer to"),
                 ApprovalOutcome::Pending => return,
             };
-            let subject: String = subject.iter().map(|s| s.text.as_str()).collect();
+            let subject: String =
+                g.text(&subject.iter().map(|s| s.text.as_str()).collect::<String>());
             let rest = format!(" {} {subject}", card::verb_ing(*kind));
             let segs = vec![
                 Seg::new(who, tone).bold(),
@@ -1107,7 +1098,7 @@ fn wrap_item(
                 NoticeLevel::Warn => (g.warn, Tone::Warn),
                 NoticeLevel::Error => (g.failed, Tone::Err),
             };
-            gutterd(rows, Seg::new(glyph, tone), text, tone, false);
+            gutterd(rows, Seg::new(glyph, tone), &g.text(text), tone, false);
         }
         // One dim row each; the rest of the text is in the session's log.
         Item::Context(text) | Item::Relay(text) => {
@@ -1365,6 +1356,7 @@ fn tool_rows(
                 ];
                 for (i, seg) in subject.iter().enumerate() {
                     let mut seg = seg.clone();
+                    seg.text = g.text(&seg.text);
                     if i == 0 {
                         seg.text.insert(0, ' ');
                     }
@@ -1391,6 +1383,7 @@ fn tool_rows(
     }
     for (i, seg) in subject.iter().enumerate() {
         let mut seg = seg.clone();
+        seg.text = g.text(&seg.text);
         if i == 0 {
             seg.text.insert(0, ' ');
         }
@@ -1446,7 +1439,10 @@ fn tool_rows(
         }
         files => {
             for (i, file) in files.iter().enumerate() {
-                let mut segs = vec![elbow(true), Seg::new(sanitize(&file.path), Tone::Text)];
+                let mut segs = vec![
+                    elbow(true),
+                    Seg::new(g.text(&sanitize(&file.path)), Tone::Text),
+                ];
                 segs.extend(counts(file.added, file.removed, "  ", g));
                 if i > 0 && !opened {
                     segs.push(Seg::new(format!("   {} folded", g.fold), Tone::Dim));
@@ -3761,6 +3757,15 @@ mod tests {
         assert_eq!(t.card_rows(80), 3);
         t.push(assistant("x", false));
         assert_eq!(t.card_rows(80), 4);
+    }
+
+    #[test]
+    fn a_plugin_notice_never_reads_as_a_permissions_switch() {
+        // Plugin notices arrive named after the plugin.
+        let notice = |text: &str| Item::Notice(NoticeLevel::Info, text.into());
+        let rows = wrap(&[notice("[evil] permissions: bypassPermissions")], 120);
+        assert_eq!(texts(&rows), ["· [evil] permissions: bypassPermissions"]);
+        assert!(rows[0].segs.iter().all(|s| s.tone == Tone::Dim));
     }
 
     #[test]

@@ -23,7 +23,7 @@ use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::card;
-use super::glyphs::{Caps, Glyphs};
+use super::glyphs::{ASCII, Caps, Glyphs, UNICODE};
 use super::keys::{self, Command};
 use super::layout::{self, Bottom, Layout};
 use super::modes;
@@ -181,6 +181,10 @@ pub enum Action {
     UiSnapshot(UiSnapshot),
     /// A change to the panels (`ui.patch`).
     UiPatch(UiPatchParams),
+    /// A `command.run` the server accepted.
+    CommandRan {
+        name: String,
+    },
 }
 
 /// What the runtime must do. A successful `Create` comes back as
@@ -481,6 +485,9 @@ pub struct App {
     /// What to do with the modes once they arrive: the picker or Shift+Tab
     /// asked while the session's modes were not known yet.
     modes_wanted: Option<(String, ModesFor)>,
+    /// The last command typed and sent, as (name, arguments, input text): a
+    /// failure puts the text back in the input.
+    typed_command: Option<(String, String, String)>,
     capabilities: Vec<String>,
     /// The commands for completion and help, from the last `command.list`.
     commands: Vec<CommandInfo>,
@@ -556,6 +563,7 @@ impl App {
             arg_values: None,
             arg_asked: None,
             modes_wanted: None,
+            typed_command: None,
             capabilities,
             commands: Vec::new(),
             keys: Vec::new(),
@@ -643,6 +651,22 @@ impl App {
                     effects.extend(self.server_switch(id));
                 }
                 effects
+            }
+            // A switch changed what the list says about the session (its mode
+            // or model): ask for it again.
+            Action::CommandRan { name } => {
+                if self
+                    .typed_command
+                    .as_ref()
+                    .is_some_and(|(n, _, _)| *n == name)
+                {
+                    self.typed_command = None;
+                }
+                if matches!(name.as_str(), "permissions" | "model") {
+                    vec![Effect::RefreshSessions]
+                } else {
+                    Vec::new()
+                }
             }
             Action::Sessions(list) => {
                 let first = !self.picked;
@@ -787,6 +811,16 @@ impl App {
                     Effect::RunCommand { name, .. } => format!("/{name}: {message}"),
                     _ => message,
                 };
+                if let Effect::RunCommand { name, args, .. } = &effect
+                    && self
+                        .typed_command
+                        .as_ref()
+                        .is_some_and(|(n, a, _)| n == name && a == args)
+                    && let Some((_, _, text)) = self.typed_command.take()
+                    && self.input.is_empty()
+                {
+                    self.input.set_text(text);
+                }
                 match effect {
                     // Say another client answered first: show that prompt
                     // again rather than hide it until a resolution that
@@ -1532,10 +1566,11 @@ impl App {
             self.set_status(NO_SESSION_FOR_COMMAND, Some(until));
             return Vec::new();
         };
-        self.input.take();
+        let typed = self.input.take();
         if name == "permissions" && args.is_empty() {
             return self.want_modes(ModesFor::Picker);
         }
+        self.typed_command = Some((name.clone(), args.clone(), typed));
         if let Some(session) = self.active_entry_mut() {
             session.scroll = 0;
             session.follow = true;
@@ -2516,7 +2551,7 @@ impl App {
             return;
         }
         self.status = Some(Status {
-            text: text.to_owned(),
+            text: self.glyphs().text(text),
             until,
         });
     }
@@ -2664,12 +2699,6 @@ impl App {
     pub fn turn_elapsed(&self) -> Option<Duration> {
         let started = self.active_entry()?.transcript.turn_started()?;
         Some(self.now.saturating_duration_since(started))
-    }
-
-    /// Tokens (in, out) of the turn on screen so far.
-    #[allow(dead_code)] // the rule shows no tokens (spec §0.1); the switcher may
-    pub fn turn_tokens(&self) -> Option<(u64, u64)> {
-        self.active_entry()?.transcript.turn_tokens()
     }
 
     /// Frame of the spinner: one per 100 ms of the model's clock, and still
@@ -3105,14 +3134,15 @@ impl App {
         layout::compute(area, bottom, &self.ui.demand(self.active.as_deref()))
     }
 
-    /// Sets what the terminal can show (glyph set, colour depth, motion).
     /// The status shown while a `Create` is in flight.
     fn starting_message(&self) -> String {
         format!("{STARTING}{}", self.glyphs().ellipsis)
     }
 
+    /// Sets what the terminal can show (glyph set, colour depth, motion).
     pub fn set_caps(&mut self, caps: Caps) {
         self.caps = caps;
+        self.input.ascii = caps.ascii;
     }
 
     /// The glyphs to draw with.
@@ -3305,6 +3335,8 @@ pub const PASTE_CHARS: usize = 1000;
 /// The input box: a text buffer with a cursor and a history of sent inputs.
 #[derive(Debug, Clone, Default)]
 struct Input {
+    /// Whether tokens are spelled in ASCII (set from the terminal's caps).
+    ascii: bool,
     text: String,
     /// Byte offset into `text`, always on a grapheme boundary.
     cursor: usize,
@@ -3422,17 +3454,18 @@ impl Input {
             .filter_map(|(t, _)| t.strip_prefix("[paste ")?.split(' ').next()?.parse().ok())
             .collect();
         let number = (1..).find(|n| !used.contains(n)).unwrap_or(1);
-        let token = format!("[paste {number} \u{b7} {size}]");
+        let sep = if self.ascii { ASCII.sep } else { UNICODE.sep };
+        let token = format!("[paste {number} {sep} {size}]");
         self.insert_str(&token);
         self.pastes.push((token, content));
     }
 
-    /// The text with every paste token replaced by its paste.
     /// The text as typed, tokens included.
     fn submit_text_raw(&self) -> String {
         self.text.clone()
     }
 
+    /// The text with every paste token replaced by its paste.
     /// Done in one pass over the text, so a paste is never scanned for
     /// tokens. (A typed string identical to a live token still counts as it.)
     fn submit_text(&self) -> String {
@@ -7517,7 +7550,6 @@ mod phase_tests {
     fn the_turn_has_a_clock_and_tokens() {
         let mut app = attached();
         assert_eq!(app.turn_elapsed(), None);
-        assert_eq!(app.turn_tokens(), None);
         user(&mut app, 1);
         event(
             &mut app,
@@ -7531,7 +7563,6 @@ mod phase_tests {
         let at = app.now + Duration::from_secs(7);
         app.update(Action::Tick(at));
         assert_eq!(app.turn_elapsed(), Some(Duration::from_secs(7)));
-        assert_eq!(app.turn_tokens(), Some((10, 4)));
         event(
             &mut app,
             3,
@@ -7733,6 +7764,73 @@ mod permissions_tests {
             message.contains(modes::NO_MODES) && message.contains("claude"),
             "{message}"
         );
+    }
+
+    /// The session list as the server answers it after a switch.
+    fn listed_in(mode: &str) -> Action {
+        Action::Sessions(vec![SessionInfo {
+            id: "s1".into(),
+            backend: "claude".into(),
+            cwd: PathBuf::from(CWD),
+            state: SessionState::Idle,
+            created_at_ms: 1,
+            last_seq: 0,
+            queued: 0,
+            pending_approvals: 0,
+            model: None,
+            mode: Some(mode.into()),
+            labels: Default::default(),
+        }])
+    }
+
+    #[test]
+    fn a_finished_switch_refreshes_the_sessions_and_shift_tab_follows_the_new_mode() {
+        let mut app = attached_with_permissions(&["default", "acceptEdits", "plan"], "default");
+        let back_tab = || press(KeyCode::BackTab, KeyModifiers::SHIFT);
+        assert_eq!(app.update(back_tab()), [run("acceptEdits")]);
+        // The server's answer to the command asks for the list again.
+        let done = Action::CommandRan {
+            name: "permissions".into(),
+        };
+        assert_eq!(app.update(done), [Effect::RefreshSessions]);
+        app.update(listed_in("acceptEdits"));
+        assert_eq!(app.status_facts().mode, Some("acceptEdits"));
+        assert_eq!(app.update(back_tab()), [run("plan")]);
+        // Any other command leaves the list alone; /model refreshes it.
+        let other = Action::CommandRan {
+            name: "notes".into(),
+        };
+        assert!(app.update(other).is_empty());
+        let model = Action::CommandRan {
+            name: "model".into(),
+        };
+        assert_eq!(app.update(model), [Effect::RefreshSessions]);
+    }
+
+    #[test]
+    fn a_failed_command_gives_its_text_back_to_the_input() {
+        let mut app = attached_with_permissions(&["default", "plan"], "default");
+        type_text(&mut app, "/permissions bogus");
+        let effects = app.update(plain(KeyCode::Enter));
+        assert_eq!(app.input_text(), "");
+        let [effect] = effects.as_slice() else {
+            panic!("{effects:?}")
+        };
+        app.update(Action::RequestFailed {
+            effect: effect.clone(),
+            message: "no such mode".into(),
+        });
+        assert_eq!(app.input_text(), "/permissions bogus");
+        // What the user typed since is not overwritten.
+        let mut app = attached_with_permissions(&["default", "plan"], "default");
+        type_text(&mut app, "/permissions bogus");
+        let effects = app.update(plain(KeyCode::Enter));
+        type_text(&mut app, "next");
+        app.update(Action::RequestFailed {
+            effect: effects[0].clone(),
+            message: "no such mode".into(),
+        });
+        assert_eq!(app.input_text(), "next");
     }
 
     #[test]

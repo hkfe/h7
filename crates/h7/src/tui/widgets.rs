@@ -338,16 +338,12 @@ pub fn draw_overlay(
         popup::draw_list(buf, card, &seg, &list, theme, g);
         card
     };
-    keys_on_border(
-        buf,
-        card,
-        if picker.is_some() {
-            " enter choose · esc close "
-        } else {
-            " esc close "
-        },
-        theme,
-    );
+    let keys = if picker.is_some() {
+        format!(" enter choose {} esc close ", g.sep)
+    } else {
+        " esc close ".to_owned()
+    };
+    keys_on_border(buf, card, &keys, theme);
     let placeholder = picker?;
     let y = card.y + 1;
     let query = one_line(view.query);

@@ -57,6 +57,20 @@ fn str_of<'a>(input: &'a Value, keys: &[&str]) -> Option<&'a str> {
         .filter(|text| !text.is_empty())
 }
 
+/// Between the old and the new path of a moved file, as the Codex patch
+/// parser writes it (the Unicode arrow with a space each side). Drawn
+/// through `Glyphs::text`, which spells the arrow for the terminal.
+pub const MOVE: &str = " \u{2192} ";
+
+/// `path` (one path, or `old → new` for a move) with each path relative to
+/// `cwd`.
+pub fn relative_move(path: &str, cwd: &Path) -> String {
+    path.split(MOVE)
+        .map(|p| relative(p, cwd))
+        .collect::<Vec<_>>()
+        .join(MOVE)
+}
+
 /// A path relative to `cwd` when it is below it.
 pub fn relative(path: &str, cwd: &Path) -> String {
     let path = path.replace('\\', "/");

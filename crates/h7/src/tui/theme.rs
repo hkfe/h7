@@ -1,7 +1,6 @@
 //! The TUI's colours: foreground tones on the terminal's own background,
 //! with an accent taken from the screensaver's time-of-day palette.
 
-use h7_protocol::event::SessionState;
 use h7_protocol::ui::StyleToken;
 use ratatui::style::{Color, Modifier, Style};
 
@@ -20,7 +19,6 @@ const DARK_BLEND: [f64; 3] = [20.0, 24.0, 40.0];
 
 /// A meaning a piece of text carries; the theme alone maps it to a colour.
 /// Every tone is a foreground: no cell ever gets a background colour.
-#[cfg_attr(not(test), allow(dead_code))] // drawn with once the view uses rows and the footer
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tone {
     /// The terminal's own text colour.
@@ -38,7 +36,7 @@ pub enum Tone {
 }
 
 /// Every text tone; the contrast test walks it.
-#[cfg_attr(not(test), allow(dead_code))] // drawn with once the view uses rows and the footer
+#[cfg(test)]
 pub const TEXT_TONES: &[Tone] = &[
     Tone::Text,
     Tone::Muted,
@@ -62,7 +60,7 @@ pub enum Variant {
 
 /// The backgrounds each variant must stay readable on: the darkest and
 /// lightest common one.
-#[cfg_attr(not(test), allow(dead_code))] // drawn with once the view uses rows and the footer
+#[cfg(test)]
 pub const REFERENCE_BG: &[(Variant, [[u8; 3]; 2])] = &[
     (Variant::Dark, [[0x0f, 0x11, 0x17], [0x1e, 0x1e, 0x1e]]),
     (Variant::Light, [[0xff, 0xff, 0xff], [0xf5, 0xf5, 0xf5]]),
@@ -180,10 +178,6 @@ pub struct Theme {
     pub title: Style,
     /// A message in the status line.
     pub message: Style,
-    pub state_starting: Style,
-    pub state_running: Style,
-    pub state_idle: Style,
-    pub state_exited: Style,
 }
 
 fn color([r, g, b]: [u8; 3]) -> Color {
@@ -269,10 +263,6 @@ impl Theme {
             border: rule,
             title: bold(fg(Tone::Text)),
             message: fg(Tone::Accent),
-            state_starting: fg(Tone::Warn),
-            state_running: fg(Tone::Accent),
-            state_idle: fg(Tone::Ok),
-            state_exited: fg(Tone::Dim),
         }
     }
 
@@ -299,7 +289,6 @@ impl Theme {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     /// The colour of rules and borders: a line, not text.
     pub fn rule(&self) -> Style {
         match self.line {
@@ -308,7 +297,6 @@ impl Theme {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     /// A session's identity colour, from its id alone (FNV-1a into six).
     pub fn swatch(&self, session_id: &str) -> Style {
         let mut hash: u32 = 0x811c_9dc5;
@@ -319,17 +307,6 @@ impl Theme {
         match self.swatches[(hash % 6) as usize] {
             Some(c) => Style::new().fg(c),
             None => Style::new(),
-        }
-    }
-
-    /// The style of a session state (the switcher).
-    #[allow(dead_code)] // the switcher redesign draws states with it
-    pub fn state(&self, state: SessionState) -> Style {
-        match state {
-            SessionState::Starting => self.state_starting,
-            SessionState::Running => self.state_running,
-            SessionState::Idle => self.state_idle,
-            SessionState::Exited => self.state_exited,
         }
     }
 
@@ -388,13 +365,6 @@ fn contrast_rgb(a: [u8; 3], b: [u8; 3]) -> f64 {
 mod tests {
     use super::*;
 
-    const STATES: [SessionState; 4] = [
-        SessionState::Starting,
-        SessionState::Running,
-        SessionState::Idle,
-        SessionState::Exited,
-    ];
-
     /// Relative luminance of an RGB colour (WCAG 2).
     fn luminance(c: Color) -> f64 {
         let Color::Rgb(r, g, b) = c else {
@@ -416,7 +386,6 @@ mod tests {
                 let theme = Theme::new(hour, variant, true);
                 assert!(!theme.color());
                 assert!(TEXT_TONES.iter().all(|t| theme.fg(*t) == Style::default()));
-                assert!(STATES.iter().all(|s| theme.state(*s) == Style::default()));
                 for style in [
                     theme.message,
                     theme.selection,
@@ -584,7 +553,6 @@ mod tests {
             let theme = Theme::for_hour(f64::from(quarter) / 4.0, false);
             let dim = luminance(theme.dim.fg.unwrap());
             assert!(dim < ordinary * 0.75, "dim at {quarter}: {dim:.3}");
-            assert_eq!(theme.state_exited, theme.dim);
         }
     }
 }

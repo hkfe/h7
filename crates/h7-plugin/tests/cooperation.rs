@@ -171,7 +171,7 @@ async fn cancelling_a_workflow_interrupts_its_sessions() {
     assert_eq!(h.last_notice(&s).await, "released cancelled cancelled 0");
     // The report of on_end came first: it ran inside the workflow's finally, before wait returned.
     let events = h.all_events(&s).await;
-    assert!(events.iter().any(|e| matches!(e, AgentEvent::Notice { text, .. } if text == "hold cancelled [stuck=cancelled]")));
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::Notice { text, .. } if text == "[coop-lab] hold cancelled [stuck=cancelled]")));
     // The worker's turn was interrupted: it ended in error, and the session is still there.
     h.wait_event(&worker.id, |e| {
         matches!(e, AgentEvent::TurnCompleted { is_error: true, .. })

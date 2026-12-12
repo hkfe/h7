@@ -109,12 +109,7 @@ pub fn target(kind: ToolKind, tool: &str, input: &Value, cwd: &Path) -> Vec<Seg>
             match files.as_slice() {
                 [] => tools::subject(kind, input, cwd),
                 [one] => {
-                    let path = one
-                        .path
-                        .split(" \u{2192} ")
-                        .map(|p| tools::relative(p, cwd))
-                        .collect::<Vec<_>>()
-                        .join(" \u{2192} ");
+                    let path = tools::relative_move(&one.path, cwd);
                     vec![Seg::new(sanitize(&path), Tone::Text)]
                 }
                 many => vec![Seg::new(format!("{} files", many.len()), Tone::Text)],
@@ -166,9 +161,10 @@ fn bold(text: impl Into<String>) -> Seg {
 }
 
 /// The subject as the question shows it: paths and URLs in the code tone.
-fn coded(segs: &[Seg]) -> Vec<Seg> {
+fn coded(segs: &[Seg], g: &Glyphs) -> Vec<Seg> {
     segs.iter()
         .map(|s| Seg {
+            text: g.text(&s.text),
             tone: if s.tone == Tone::Text {
                 Tone::Code
             } else {
@@ -184,7 +180,7 @@ fn coded(segs: &[Seg]) -> Vec<Seg> {
 /// `this command?` and the subject on its own row.
 pub fn question(agent: &str, prompt: &ApprovalPrompt, width: usize, g: &Glyphs) -> Vec<Vec<Seg>> {
     let verb = verb(prompt.kind);
-    let subject = coded(&prompt.subject);
+    let subject = coded(&prompt.subject, g);
     let mut one = vec![bold(format!("Allow {agent} to {verb} "))];
     one.extend(subject.iter().cloned());
     one.push(bold("?"));

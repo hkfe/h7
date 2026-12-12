@@ -581,7 +581,7 @@ async fn commands_and_tools_through_the_server() {
     h.until("the notice", |h| {
         h.events().contains(&AgentEvent::Notice {
             level: NoticeLevel::Info,
-            text: "hello x".into(),
+            text: "[p] hello x".into(),
         })
     })
     .await;

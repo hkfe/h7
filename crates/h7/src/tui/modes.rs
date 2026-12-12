@@ -2,6 +2,7 @@
 //! does, for the backend names H7 knows (spec §5.4). Anything else shows as
 //! the backend names it.
 
+use super::glyphs::Glyphs;
 use super::popup::Entry;
 
 /// (backend name, label, description).
@@ -91,9 +92,9 @@ pub fn is_bypass(name: &str) -> bool {
 }
 
 /// What the footer says for a mode: bypass spells out that it never asks.
-pub fn footer_label(name: &str) -> String {
+pub fn footer_label(name: &str, g: &Glyphs) -> String {
     if is_bypass(name) {
-        "bypass — never asks".to_owned()
+        format!("bypass {} never asks", g.dash)
     } else {
         label(name).to_owned()
     }
@@ -101,6 +102,7 @@ pub fn footer_label(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::glyphs::UNICODE;
     use super::*;
 
     #[test]
@@ -169,7 +171,10 @@ mod tests {
     fn bypass_never_hides_what_it_means() {
         assert!(is_bypass("bypassPermissions") && is_bypass("full-access"));
         assert!(!is_bypass("acceptEdits"));
-        assert_eq!(footer_label("bypassPermissions"), "bypass — never asks");
-        assert_eq!(footer_label("default"), "ask first");
+        assert_eq!(
+            footer_label("bypassPermissions", &UNICODE),
+            "bypass — never asks"
+        );
+        assert_eq!(footer_label("default", &UNICODE), "ask first");
     }
 }

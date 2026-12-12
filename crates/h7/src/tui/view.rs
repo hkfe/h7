@@ -113,7 +113,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
     } else {
         RuleLabel::None
     };
-    let position = session_position(&app.status_facts());
+    let position = session_position(&app.status_facts(), g);
     if let Some(area) = layout.queued {
         bottom::draw_queued(buf, area, app, theme, g);
     }
@@ -270,7 +270,7 @@ fn draw_no_match(buf: &mut Buffer, layout: &Layout, app: &App, theme: &Theme) {
     }
     let x = transcript.x + 2;
     let room = usize::from(transcript.width.saturating_sub(4));
-    let text = truncate(NO_MATCH, room, app.glyphs());
+    let text = truncate(&app.glyphs().text(NO_MATCH), room, app.glyphs());
     // `enter` is the key: Muted bold; the rest is Dim.
     let (before, key, after) = match text.split_once("enter") {
         Some((before, after)) => (before, "enter", after),
@@ -622,7 +622,7 @@ fn draw_approval_details(
 
 /// Which session of how many is on screen, and the messages queued behind
 /// its turn: `2/3 sessions · 2 queued`. Nothing without sessions.
-fn session_position(facts: &StatusFacts) -> Option<String> {
+fn session_position(facts: &StatusFacts, g: &Glyphs) -> Option<String> {
     let count = facts.session_count;
     if count == 0 {
         return None;
@@ -632,7 +632,7 @@ fn session_position(facts: &StatusFacts) -> Option<String> {
         None => format!("{count} sessions"),
     };
     if facts.queued > 0 {
-        text.push_str(&format!(" · {} queued", facts.queued));
+        text.push_str(&format!(" {} {} queued", g.sep, facts.queued));
     }
     Some(text)
 }
@@ -1706,6 +1706,88 @@ mod tests {
         app.update(key(KeyCode::Esc));
         app.update(Action::Resize(213, 60));
         screens.push(draw(app, 213, 60));
+        // Screens the mockups do not cover: the rest of the glyph users.
+        app.update(Action::Resize(100, 30));
+        events(
+            app,
+            vec![AgentEvent::SessionStarted {
+                backend: "claude".into(),
+                model: Some("opus".into()),
+                backend_session_id: None,
+            }],
+        );
+        let patch = "*** Begin Patch\n*** Update File: old.rs\n*** Move to: new.rs\n@@\n x\n-y\n+z\n*** End Patch";
+        events(
+            app,
+            vec![AgentEvent::ToolCall {
+                id: "t3".into(),
+                name: "apply_patch".into(),
+                kind: ToolKind::Edit,
+                input: json!({"input": patch}),
+            }],
+        );
+        screens.push(draw(app, 100, 30));
+        approval(
+            app,
+            "a2",
+            "apply_patch",
+            ToolKind::Edit,
+            json!({"input": patch}),
+        );
+        screens.push(draw(app, 100, 30));
+        app.update(Action::Tick(app.now() + Duration::from_secs(2)));
+        app.update(key(KeyCode::Char('v')));
+        screens.push(draw(app, 100, 30));
+        app.update(key(KeyCode::Char('n')));
+        // Bypass, and a message queued behind a turn.
+        let mut running = info("s1", CWD, 2, SessionState::Running);
+        running.mode = Some("bypassPermissions".into());
+        running.queued = 1;
+        app.update(Action::Sessions(vec![running]));
+        type_text(app, "later");
+        app.update(key(KeyCode::Enter));
+        screens.push(draw(app, 100, 30));
+        // A paste token, and a command that matches nothing.
+        app.update(Action::Paste("x\n".repeat(30)));
+        screens.push(draw(app, 100, 30));
+        app.update(key(KeyCode::Backspace));
+        type_text(app, "/zz");
+        screens.push(draw(app, 100, 30));
+        for _ in 0..3 {
+            app.update(key(KeyCode::Backspace));
+        }
+        // A plugin's picker.
+        let picker = h7_protocol::ui::PanelSpec {
+            id: h7_protocol::ui::panel_id("p", "pick", Some(1)),
+            plugin: "p".into(),
+            region: h7_protocol::ui::Region::Overlay,
+            title: "Pick".into(),
+            order: 0,
+            width: Some(30),
+            height: None,
+            session: None,
+            client: Some(1),
+            events: vec![h7_protocol::ui::UiEventKind::Submit],
+            widget: h7_protocol::ui::Widget::Picker {
+                placeholder: String::new(),
+                items: vec![h7_protocol::ui::ListItem {
+                    id: "a1".into(),
+                    text: vec![h7_protocol::ui::Span::plain("alpha")],
+                    hint: vec![],
+                }],
+            },
+        };
+        app.update(Action::UiSnapshot(h7_protocol::ui::UiSnapshot {
+            rev: 1,
+            panels: vec![picker],
+        }));
+        screens.push(draw(app, 100, 30));
+        app.update(key(KeyCode::Esc));
+        // An exited session: Enter says so.
+        events(app, vec![AgentEvent::SessionExited { code: Some(1) }]);
+        type_text(app, "again");
+        app.update(key(KeyCode::Enter));
+        screens.push(draw(app, 100, 30));
         screens
     }
 
@@ -1732,6 +1814,44 @@ mod tests {
                     s.text()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn ascii_status_messages_with_no_session_or_no_server_are_ascii() {
+        let ascii = crate::tui::glyphs::Caps {
+            ascii: true,
+            ..Default::default()
+        };
+        let mut app = App::new(
+            PathBuf::from(CWD),
+            ["turns", "commands"].map(str::to_owned).to_vec(),
+            None,
+            Instant::now(),
+        );
+        app.update(Action::Commands {
+            commands: vec![command("permissions", "choose", "h7")],
+            keys: Vec::new(),
+        });
+        app.set_caps(ascii);
+        app.update(Action::Resize(100, 30));
+        type_text(&mut app, "/permissions plan");
+        app.update(key(KeyCode::Enter));
+        let screen = draw_plain(&app, 100, 30);
+        assert!(
+            screen.has("no session - start one first (Ctrl+N)"),
+            "{}",
+            screen.text()
+        );
+        app.update(Action::Disconnected);
+        let screen = draw_plain(&app, 100, 30);
+        assert!(
+            screen.has("server connection closed - press any key"),
+            "{}",
+            screen.text()
+        );
+        for row in &screen.rows {
+            assert!(row.bytes().all(|b| (0x20..=0x7e).contains(&b)), "{row:?}");
         }
     }
 
@@ -1780,7 +1900,7 @@ mod tests {
                 let last = s.last().trim_start();
                 let dot = last.chars().next().unwrap_or(' ');
                 assert!(
-                    ['\u{25cf}', '*', '?', '\u{25cc}', '.'].contains(&dot),
+                    ['\u{25cf}', '*', '?', '\u{25cc}', '.', '\u{25cb}', 'o'].contains(&dot),
                     "{last:?}"
                 );
             }
@@ -1789,6 +1909,50 @@ mod tests {
             assert!(screens[2].has("Permission needed"), "{}", screens[2].text());
             assert!(screens[3].has(" Bash "), "{}", screens[3].text());
             assert!(screens[5].has("Permissions"), "{}", screens[5].text());
+            // The screens the mockups do not cover are on the walk too.
+            let (sep, arrow, dash) = if ascii {
+                ("|", "->", "-")
+            } else {
+                ("\u{b7}", "\u{2192}", "\u{2014}")
+            };
+            let moved = format!("old.rs {arrow} new.rs");
+            assert!(
+                screens[10].has(&format!("claude {sep} opus")),
+                "{}",
+                screens[10].text()
+            );
+            assert!(screens[10].has(&moved), "{}", screens[10].text());
+            assert!(screens[11].has(&moved), "{}", screens[11].text());
+            assert!(
+                screens[13].has(&format!("bypass {dash} never asks")),
+                "{}",
+                screens[13].text()
+            );
+            assert!(
+                screens[13].has(&format!("{sep} 1 queued")),
+                "{}",
+                screens[13].text()
+            );
+            assert!(
+                screens[14].has(&format!("[paste 1 {sep} 30 lines]")),
+                "{}",
+                screens[14].text()
+            );
+            assert!(
+                screens[15].has(&format!("no matching command {sep} enter sends")),
+                "{}",
+                screens[15].text()
+            );
+            assert!(
+                screens[16].has(&format!("enter choose {sep} esc close")),
+                "{}",
+                screens[16].text()
+            );
+            assert!(
+                screens[17].has(&format!("session has exited {dash} Ctrl+N")),
+                "{}",
+                screens[17].text()
+            );
         }
     }
 

@@ -313,9 +313,10 @@ async fn run_command(h: &Harness, name: &str, args: &str) {
 }
 
 fn has_notice(h: &Harness, text: &str) -> bool {
-    h.events().contains(&AgentEvent::Notice {
-        level: NoticeLevel::Info,
-        text: text.into(),
+    // The server names a plugin's notice: `[plugin] text`.
+    h.events().iter().any(|e| {
+        matches!(e, AgentEvent::Notice { level: NoticeLevel::Info, text: said }
+            if said.split_once("] ").is_some_and(|(_, rest)| rest == text))
     })
 }
 

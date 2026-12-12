@@ -52,6 +52,10 @@ pub struct Glyphs {
     pub up: &'static str,
     pub down: &'static str,
     pub sep: &'static str,
+    /// A spoken dash, as in `bypass - never asks`.
+    pub dash: &'static str,
+    /// Where something moved to (`old.rs -> new.rs`).
+    pub arrow: &'static str,
     /// The Up and Down keys, as a footer hint spells them.
     pub updown: &'static str,
     pub bar: &'static str,
@@ -101,6 +105,8 @@ pub static UNICODE: Glyphs = Glyphs {
     up: "↑",
     down: "↓",
     sep: "·",
+    dash: "\u{2014}",
+    arrow: "\u{2192}",
     updown: "↑↓",
     bar: "▎",
     thin_bar: "▏",
@@ -146,6 +152,8 @@ pub static ASCII: Glyphs = Glyphs {
     up: "^",
     down: "v",
     sep: "|",
+    dash: "-",
+    arrow: "->",
     updown: "up/down",
     bar: "|",
     thin_bar: "|",
@@ -171,6 +179,19 @@ impl Glyphs {
     pub fn for_caps(caps: Caps) -> &'static Glyphs {
         if caps.ascii { &ASCII } else { &UNICODE }
     }
+    /// `text` with the symbols the TUI writes into its own sentences (the
+    /// dash, the arrow, the separator dot, the ellipsis) spelled in this set.
+    /// The Unicode set is left as written.
+    pub fn text(&self, text: &str) -> String {
+        if !self.is_ascii() {
+            return text.to_owned();
+        }
+        text.replace('\u{2014}', self.dash)
+            .replace('\u{2192}', self.arrow)
+            .replace('\u{b7}', self.sep)
+            .replace('\u{2026}', self.ellipsis)
+    }
+
     /// Whether this is the ASCII set.
     pub fn is_ascii(&self) -> bool {
         self.h.is_ascii()
@@ -246,6 +267,8 @@ mod tests {
             g.up,
             g.down,
             g.sep,
+            g.dash,
+            g.arrow,
             g.bar,
             g.thin_bar,
             g.guard_on,
@@ -275,6 +298,13 @@ mod tests {
         for g in all(&ASCII).into_iter().chain([ASCII.fold]) {
             assert!(g.bytes().all(|b| (0x20..=0x7e).contains(&b)), "{g:?}");
         }
+    }
+
+    #[test]
+    fn text_is_spelled_in_the_set() {
+        let said = "a \u{2014} b \u{b7} c \u{2192} d\u{2026}";
+        assert_eq!(UNICODE.text(said), said);
+        assert_eq!(ASCII.text(said), "a - b | c -> d...");
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! The H7 screensaver scene: a flat disc of slowly flowing ASCII with the
+//! The H7 screensaver scene: a flat disc of slowly flowing glyphs (ASCII
+//! characters, or braille dots on a terminal that draws them) with the
 //! letters "H7" cut through it as blank terminal, an orbit ring with two
 //! comets chasing round it, and a few twinkling stars behind.
 //!
