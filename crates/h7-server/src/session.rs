@@ -143,6 +143,26 @@
 //! `SessionStarted` (a backend that reports its model again) overrides
 //! `model`, which is the truth. The notice bypasses the bus.
 //!
+//! # Context and relays
+//!
+//! `attach(id, from, text)` queues `(from, text)` on the session (one text at
+//! most [`ATTACH_BYTES`], all pending at most [`ATTACHED_BYTES`], else
+//! `TooLarge`; an exited session refuses). When the next message is delivered,
+//! under the lock where its `UserMessage` is recorded, the queue is drained:
+//! one `Context { text, from }` is recorded per item, in order, right before
+//! the `UserMessage`, and the backend is sent `"<text 1>\n\n<text 2>\n\n<message>"`.
+//! The logged `UserMessage` keeps the user's own text. Contexts bypass the bus,
+//! so an attach during a `user_message` hook joins the message being
+//! dispatched; a message the bus drops leaves the queue for the next one.
+//!
+//! `relay(from, to, text)` computes `hop = from.hop + 1`, where `from.hop` is
+//! the hop of `from`'s turn in flight (or of its last delivered turn when
+//! idle); a message from a user has hop 0. Past [`MAX_HOPS`] nothing is
+//! delivered, `from` records a warning `Notice` and the call fails with
+//! `HopLimit`. Otherwise `from` records a `Relay`, and `to` queues the message
+//! with that hop and records the same `Relay` under the same lock, so it
+//! precedes the `UserMessage`. `from == to` is allowed: the hops end the loop.
+//!
 //! # Exited sessions
 //!
 //! At most [`MAX_EXITED`] exited sessions stay in memory. A watcher task per
@@ -219,6 +239,12 @@ pub struct SessionOptions {
 
 pub const BUS_BACKSTOP: Duration = Duration::from_secs(5);
 /// The result of a turn whose message an interceptor dropped.
+/// The most relays in a chain: a message relayed more often than this is refused.
+pub const MAX_HOPS: u32 = 4;
+/// The longest text one `attach` may add.
+pub const ATTACH_BYTES: usize = 16 * 1024;
+/// The most attached text that may wait for one message.
+pub const ATTACHED_BYTES: usize = 64 * 1024;
 const DROPPED: &str = "message was dropped before reaching the backend";
 /// The result of a turn that was outstanding when the session exited.
 const EXITED: &str = "session exited";
@@ -262,6 +288,10 @@ pub enum SessionError {
     ApprovalNotPending(String),
     #[error("{0}")]
     Unsupported(String),
+    #[error("{0}")]
+    TooLarge(String),
+    #[error("relay from {from} to {to} refused: hop {hop} is more than {MAX_HOPS}")]
+    HopLimit { from: String, to: String, hop: u32 },
 }
 
 /// What the session list mutex guards.
@@ -620,13 +650,47 @@ impl SessionManager {
     /// Records a `Notice` from H7 or a plugin in the session's log. It bypasses
     /// the bus: plugins never see notices, so one cannot loop on another's.
     pub fn notice(&self, id: &str, level: NoticeLevel, text: String) -> Result<(), SessionError> {
-        let session = self.get(id)?;
-        let mut log = session.lock();
-        if log.state == SessionState::Exited {
-            return Err(SessionError::Exited(id.to_string()));
+        self.get(id)?.notice(level, text)
+    }
+
+    /// Queues `text` as context for the session's next message. It is
+    /// recorded as a `Context` event when that message is delivered.
+    pub fn attach(&self, id: &str, from: &str, text: String) -> Result<(), SessionError> {
+        self.get(id)?.attach(from, text)
+    }
+
+    /// Sends `text` from session `from` to session `to` as a message of `to`,
+    /// one hop further along the chain than `from`'s turn. Returns the turn
+    /// of the message in `to`.
+    pub async fn relay(&self, from: &str, to: &str, text: String) -> Result<u64, SessionError> {
+        let source = self.get(from)?;
+        let target = self.get(to)?;
+        if source.is_exited() {
+            return Err(SessionError::Exited(from.to_string()));
         }
-        log.append(AgentEvent::Notice { level, text });
-        Ok(())
+        if target.is_exited() {
+            return Err(SessionError::Exited(to.to_string()));
+        }
+        let hop = source.hop() + 1;
+        if hop > MAX_HOPS {
+            let _ = source.notice(
+                NoticeLevel::Warn,
+                format!("relay to {to} refused: more than {MAX_HOPS} hops"),
+            );
+            return Err(SessionError::HopLimit {
+                from: from.to_string(),
+                to: to.to_string(),
+                hop,
+            });
+        }
+        let relay = AgentEvent::Relay {
+            from: from.to_string(),
+            to: to.to_string(),
+            hop,
+            text: text.clone(),
+        };
+        source.lock().append(relay.clone());
+        target.send_with(text, hop, Some(relay)).await
     }
 
     /// Asks the backend to shut down and waits for it to exit. Closing an
@@ -712,6 +776,15 @@ enum Ingested {
     Exited,
 }
 
+/// A message waiting for its turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Queued {
+    turn: u64,
+    text: String,
+    /// 0 for a user's (or a plugin's own) message; n for the n-th relay in a chain.
+    hop: u32,
+}
+
 /// Everything the session lock guards. See the module docs.
 struct Log {
     state: SessionState,
@@ -724,7 +797,12 @@ struct Log {
     next_turn: u64,
     current: Option<Current>,
     /// Messages waiting for `current` to end, oldest first.
-    queue: VecDeque<(u64, String)>,
+    queue: VecDeque<Queued>,
+    /// The hop of the turn in flight, or of the last delivered one.
+    hop: u32,
+    /// Attached context for the next delivered message: (from, text).
+    context: Vec<(String, String)>,
+    context_bytes: usize,
     /// From the last recorded `SessionStarted`.
     model: Option<String>,
     /// The permission mode: the one the session started with, then the switches.
@@ -878,7 +956,7 @@ impl Log {
         if let Some(current) = self.current.take() {
             self.fail_turn(current.turn, reason);
         }
-        while let Some((turn, _)) = self.queue.pop_front() {
+        while let Some(Queued { turn, .. }) = self.queue.pop_front() {
             self.fail_turn(turn, reason);
         }
     }
@@ -931,6 +1009,9 @@ impl Session {
                 next_turn: 1,
                 current: None,
                 queue: VecDeque::new(),
+                hop: 0,
+                context: Vec::new(),
+                context_bytes: 0,
                 model: None,
                 mode,
                 pending: Vec::new(),
@@ -954,6 +1035,41 @@ impl Session {
 
     fn is_exited(&self) -> bool {
         self.lock().state == SessionState::Exited
+    }
+
+    fn attach(&self, from: &str, text: String) -> Result<(), SessionError> {
+        if text.len() > ATTACH_BYTES {
+            return Err(SessionError::TooLarge(format!(
+                "attached text is {} bytes; at most {ATTACH_BYTES}",
+                text.len()
+            )));
+        }
+        let mut log = self.lock();
+        if log.state == SessionState::Exited {
+            return Err(SessionError::Exited(self.id.clone()));
+        }
+        if log.context_bytes + text.len() > ATTACHED_BYTES {
+            return Err(SessionError::TooLarge(format!(
+                "at most {ATTACHED_BYTES} bytes of context may wait for one message"
+            )));
+        }
+        log.context_bytes += text.len();
+        log.context.push((from.to_string(), text));
+        Ok(())
+    }
+
+    fn hop(&self) -> u32 {
+        self.lock().hop
+    }
+
+    /// Records a notice unless the session has exited.
+    fn notice(&self, level: NoticeLevel, text: String) -> Result<(), SessionError> {
+        let mut log = self.lock();
+        if log.state == SessionState::Exited {
+            return Err(SessionError::Exited(self.id.clone()));
+        }
+        log.append(AgentEvent::Notice { level, text });
+        Ok(())
     }
 
     fn info(&self) -> SessionInfo {
@@ -1228,14 +1344,28 @@ impl Session {
     /// disconnects mid-request, say), the dispatch still finishes, instead of
     /// leaving its turn current forever and the queue stalled behind it.
     async fn send(self: &Arc<Self>, text: String) -> Result<u64, SessionError> {
+        self.send_with(text, 0, None).await
+    }
+
+    /// [`Self::send`] for a message at `hop`; `relay`, if any, is recorded in
+    /// the log under the same lock as the queueing, so it precedes the message.
+    async fn send_with(
+        self: &Arc<Self>,
+        text: String,
+        hop: u32,
+        relay: Option<AgentEvent>,
+    ) -> Result<u64, SessionError> {
         let turn = {
             let mut log = self.lock();
             if log.state == SessionState::Exited {
                 return Err(SessionError::Exited(self.id.clone()));
             }
+            if let Some(relay) = relay {
+                log.append(relay);
+            }
             let turn = log.next_turn;
             log.next_turn += 1;
-            log.queue.push_back((turn, text));
+            log.queue.push_back(Queued { turn, text, hop });
             log.settle();
             turn
         };
@@ -1269,19 +1399,19 @@ impl Session {
     /// dispatch or turn is under way, or the session exits.
     async fn dispatch(self: &Arc<Self>) {
         loop {
-            let (turn, text) = {
+            let (turn, text, hop) = {
                 let mut log = self.lock();
                 if !log.ready_to_dispatch() {
                     return;
                 }
-                let Some((turn, text)) = log.queue.pop_front() else {
+                let Some(Queued { turn, text, hop }) = log.queue.pop_front() else {
                     return;
                 };
                 log.current = Some(Current {
                     turn,
                     delivered: false,
                 });
-                (turn, text)
+                (turn, text, hop)
             };
             let message = AgentEvent::UserMessage {
                 text,
@@ -1335,11 +1465,24 @@ impl Session {
             }
             match (recorded, permit) {
                 (Some(text), Some(permit)) => {
+                    let contexts = std::mem::take(&mut log.context);
+                    log.context_bytes = 0;
+                    let mut delivered = String::new();
+                    for (from, context) in contexts {
+                        delivered.push_str(&context);
+                        delivered.push_str("\n\n");
+                        log.append(AgentEvent::Context {
+                            text: context,
+                            from,
+                        });
+                    }
+                    delivered.push_str(&text);
                     for event in events {
                         log.append(event);
                     }
                     self.apply_after(after);
-                    permit.send(AgentCommand::UserMessage(text));
+                    permit.send(AgentCommand::UserMessage(delivered));
+                    log.hop = hop;
                     log.current = Some(Current {
                         turn,
                         delivered: true,
@@ -3418,7 +3561,11 @@ mod tests {
                 turn: 1,
                 delivered: false,
             });
-            log.queue.push_back((2, "queued".into()));
+            log.queue.push_back(Queued {
+                turn: 2,
+                text: "queued".into(),
+                hop: 0,
+            });
             log.settle();
         }
         let failing = tokio::spawn(async { panic!("dispatch exploded") });
@@ -5105,6 +5252,172 @@ mod tests {
                 .authorize_tool("nope", "echo", serde_json::json!({}))
                 .await,
             Err(SessionError::NotFound(_))
+        ));
+    }
+
+    fn backend_text(events: &[(u64, AgentEvent)]) -> Vec<String> {
+        // The fake echoes the text it was sent: "echo: <text>".
+        events
+            .iter()
+            .filter_map(|(_, e)| match e {
+                AgentEvent::AssistantText {
+                    text,
+                    partial: false,
+                } => text.strip_prefix("echo: ").map(str::to_string),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn attached_context_is_prepended_to_the_next_message_once() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(None)).await;
+        sessions.attach(&id, "memory", "fact one".into()).unwrap();
+        sessions.attach(&id, "h7", "fact two".into()).unwrap();
+        let mut sub = sessions.subscribe(&id, 0).unwrap();
+        sessions.send(&id, "hi".into()).await.unwrap();
+        let events = follow(&mut sub, is_turn_end).await;
+        let at = events
+            .iter()
+            .position(|(_, e)| matches!(e, AgentEvent::UserMessage { .. }))
+            .unwrap();
+        assert_eq!(
+            events[at - 2].1,
+            AgentEvent::Context {
+                text: "fact one".into(),
+                from: "memory".into()
+            }
+        );
+        assert_eq!(
+            events[at - 1].1,
+            AgentEvent::Context {
+                text: "fact two".into(),
+                from: "h7".into()
+            }
+        );
+        assert!(matches!(&events[at].1, AgentEvent::UserMessage { text, .. } if text == "hi"));
+        assert_eq!(
+            backend_text(&events).last().unwrap(),
+            "fact one\n\nfact two\n\nhi"
+        );
+        sessions.send(&id, "again".into()).await.unwrap();
+        let events = follow(&mut sub, is_turn_end).await;
+        assert!(
+            !events
+                .iter()
+                .any(|(_, e)| matches!(e, AgentEvent::Context { .. }))
+        );
+        assert_eq!(backend_text(&events).last().unwrap(), "again");
+    }
+
+    #[tokio::test]
+    async fn attach_limits_and_exited_sessions() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(None)).await;
+        assert!(matches!(
+            sessions.attach(&id, "p", "x".repeat(ATTACH_BYTES + 1)),
+            Err(SessionError::TooLarge(_))
+        ));
+        for _ in 0..(ATTACHED_BYTES / ATTACH_BYTES) {
+            sessions.attach(&id, "p", "x".repeat(ATTACH_BYTES)).unwrap();
+        }
+        assert!(matches!(
+            sessions.attach(&id, "p", "y".into()),
+            Err(SessionError::TooLarge(_))
+        ));
+        sessions.close(&id).await.unwrap();
+        assert!(matches!(
+            sessions.attach(&id, "p", "z".into()),
+            Err(SessionError::Exited(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_relay_is_recorded_in_both_logs_and_delivered() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let a = create(&sessions, params(None)).await;
+        let b = create(&sessions, params(None)).await;
+        let mut sub_a = sessions.subscribe(&a, 0).unwrap();
+        let mut sub_b = sessions.subscribe(&b, 0).unwrap();
+        let turn = sessions.relay(&a, &b, "ping".into()).await.unwrap();
+        let relay = AgentEvent::Relay {
+            from: a.clone(),
+            to: b.clone(),
+            hop: 1,
+            text: "ping".into(),
+        };
+        let in_a = follow(&mut sub_a, |e| matches!(e, AgentEvent::Relay { .. })).await;
+        assert_eq!(in_a.last().unwrap().1, relay);
+        let in_b = follow(&mut sub_b, is_turn_end).await;
+        let at = in_b.iter().position(|(_, e)| *e == relay).unwrap();
+        assert!(
+            matches!(&in_b[at + 1].1, AgentEvent::UserMessage { text, turn: Some(t) } if text == "ping" && *t == turn)
+        );
+    }
+
+    /// a -> b -> a -> b -> a is four hops; the fifth is refused, whatever the plugin wants.
+    #[tokio::test]
+    async fn hops_are_counted_and_the_fifth_is_refused() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let a = create(&sessions, params(None)).await;
+        let b = create(&sessions, params(None)).await;
+        let mut subs = [
+            sessions.subscribe(&a, 0).unwrap(),
+            sessions.subscribe(&b, 0).unwrap(),
+        ];
+        let ids = [a.clone(), b.clone()];
+        for hop in 1..=MAX_HOPS {
+            let (from, to) = ((hop as usize + 1) % 2, hop as usize % 2);
+            sessions
+                .relay(&ids[from], &ids[to], format!("hop {hop}"))
+                .await
+                .unwrap();
+            // The relayed turn must be in flight or done before the next relay reads its hop.
+            follow(&mut subs[to], is_turn_end).await;
+        }
+        // Hops 1 and 3 went to b, hops 2 and 4 to a: a's last delivered turn is hop 4.
+        let error = sessions.relay(&a, &b, "hop 5".into()).await.unwrap_err();
+        assert!(
+            matches!(error, SessionError::HopLimit { hop: 5, .. }),
+            "{error}"
+        );
+        let notice = follow(&mut subs[0], |e| matches!(e, AgentEvent::Notice { .. })).await;
+        assert_eq!(
+            notice.last().unwrap().1,
+            AgentEvent::Notice {
+                level: NoticeLevel::Warn,
+                text: format!("relay to {b} refused: more than 4 hops")
+            }
+        );
+        // A user message resets the count: a may relay again after its own user turn.
+        sessions.send(&a, "user".into()).await.unwrap();
+        follow(&mut subs[0], is_turn_end).await;
+        sessions.relay(&a, &b, "fresh".into()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn relays_to_unknown_or_exited_sessions_fail() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let a = create(&sessions, params(None)).await;
+        assert!(matches!(
+            sessions.relay(&a, "nope", "x".into()).await,
+            Err(SessionError::NotFound(_))
+        ));
+        assert!(matches!(
+            sessions.relay("nope", &a, "x".into()).await,
+            Err(SessionError::NotFound(_))
+        ));
+        let b = create(&sessions, params(None)).await;
+        sessions.close(&b).await.unwrap();
+        assert!(matches!(
+            sessions.relay(&a, &b, "x".into()).await,
+            Err(SessionError::Exited(_))
         ));
     }
 }
