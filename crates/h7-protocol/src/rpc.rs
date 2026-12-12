@@ -81,6 +81,8 @@ pub mod code {
     pub const INVALID_SETTING: i32 = -32010;
     /// `plugin.approve` whose permissions differ from the plugin's `plugin.toml` now.
     pub const APPROVAL_STALE: i32 = -32011;
+    /// `ui.event` for a panel that does not exist or is another window's overlay.
+    pub const UI_PANEL_NOT_FOUND: i32 = -32020;
 }
 
 impl Request {

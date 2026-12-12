@@ -299,7 +299,10 @@ impl Transcript {
                 );
                 self.push(Item::Relay(sanitize(&line)));
             }
-            AgentEvent::Usage { .. } | AgentEvent::Raw { .. } | AgentEvent::Unknown => {}
+            AgentEvent::Usage { .. }
+            | AgentEvent::Raw { .. }
+            | AgentEvent::Custom { .. }
+            | AgentEvent::Unknown => {}
         }
         true
     }

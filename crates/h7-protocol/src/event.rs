@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::ui::Block;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
@@ -90,6 +92,14 @@ pub enum AgentEvent {
         hop: u32,
         text: String,
     },
+    /// A plugin's own event, recorded by the server with the view its formatter made; never passed through plugins.
+    Custom {
+        plugin: String,
+        name: String,
+        data: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<Block>,
+    },
     /// What a client reads for an event type it does not know, sent by a
     /// newer server; its fields are dropped. Clients show nothing for it and
     /// keep going. Only ever produced by deserialisation: a server must never
@@ -99,7 +109,7 @@ pub enum AgentEvent {
 }
 
 /// Every event type, in variant order; the ones in `NOT_HOOKABLE` never pass through plugins.
-pub const EVENT_TYPES: [&str; 15] = [
+pub const EVENT_TYPES: [&str; 16] = [
     "session_started",
     "user_message",
     "assistant_text",
@@ -115,10 +125,11 @@ pub const EVENT_TYPES: [&str; 15] = [
     "notice",
     "context",
     "relay",
+    "custom",
 ];
 
 /// Event types recorded by the server itself: never passed through plugins, refused by h7.on.
-pub const NOT_HOOKABLE: [&str; 3] = ["notice", "context", "relay"];
+pub const NOT_HOOKABLE: [&str; 4] = ["notice", "context", "relay", "custom"];
 
 impl AgentEvent {
     /// The value of the event's `type` field on the wire; "unknown" for `Unknown`.
@@ -139,6 +150,7 @@ impl AgentEvent {
             AgentEvent::Notice { .. } => "notice",
             AgentEvent::Context { .. } => "context",
             AgentEvent::Relay { .. } => "relay",
+            AgentEvent::Custom { .. } => "custom",
             AgentEvent::Unknown => "unknown",
         }
     }
@@ -203,6 +215,7 @@ pub enum SessionState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::{Span, StyleToken};
     use serde_json::json;
 
     #[test]
@@ -273,6 +286,12 @@ mod tests {
                 to: "b".into(),
                 hop: 1,
                 text: "r".into(),
+            },
+            AgentEvent::Custom {
+                plugin: "p".into(),
+                name: "n".into(),
+                data: json!({}),
+                view: None,
             },
         ];
         let names: Vec<&str> = samples.iter().map(AgentEvent::type_name).collect();
@@ -354,6 +373,14 @@ mod tests {
                 to: "s2".into(),
                 hop: 1,
                 text: "what is 2+2?".into(),
+            },
+            AgentEvent::Custom {
+                plugin: "build".into(),
+                name: "result".into(),
+                data: json!({ "ok": true }),
+                view: Some(Block {
+                    lines: vec![Span::styled("build passed", StyleToken::Ok)],
+                }),
             },
         ];
         for event in events {
@@ -664,15 +691,48 @@ mod tests {
                 hop: 0,
                 text: String::new(),
             },
+            AgentEvent::Custom {
+                plugin: String::new(),
+                name: String::new(),
+                data: Value::Null,
+                view: None,
+            },
         ]
         .iter()
         .map(AgentEvent::type_name)
         .collect();
-        assert_eq!(names, ["context", "relay"]);
-        assert_eq!(&EVENT_TYPES[13..], ["context", "relay"]);
+        assert_eq!(names, ["context", "relay", "custom"]);
+        assert_eq!(&EVENT_TYPES[13..], ["context", "relay", "custom"]);
         for name in NOT_HOOKABLE {
             assert!(EVENT_TYPES.contains(&name), "{name}");
         }
+    }
+
+    #[test]
+    fn a_custom_event_round_trips_and_is_unknown_to_nobody() {
+        let event = AgentEvent::Custom {
+            plugin: "build".into(),
+            name: "result".into(),
+            data: json!({ "ok": true }),
+            view: Some(Block {
+                lines: vec![Span::styled("build passed", StyleToken::Ok)],
+            }),
+        };
+        let wire = serde_json::to_value(&event).unwrap();
+        assert_eq!(wire["type"], "custom");
+        assert_eq!(serde_json::from_value::<AgentEvent>(wire).unwrap(), event);
+        assert_eq!(event.type_name(), "custom");
+        assert!(EVENT_TYPES.contains(&"custom"));
+        // No view: the field is left out.
+        let bare = AgentEvent::Custom {
+            plugin: "b".into(),
+            name: "n".into(),
+            data: json!(null),
+            view: None,
+        };
+        assert!(serde_json::to_value(&bare).unwrap().get("view").is_none());
+        // Recorded by the server itself: never passed through plugins.
+        assert!(NOT_HOOKABLE.contains(&"custom"));
     }
 
     /// An M4 client reads the new variants as `Unknown` and keeps going.
