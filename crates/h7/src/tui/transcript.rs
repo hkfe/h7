@@ -10,6 +10,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use super::glyphs::{Glyphs, UNICODE};
+use super::markdown;
 use super::rows::{Row, Seg};
 use super::theme::Tone;
 use super::tools::{self, Output};
@@ -738,12 +739,14 @@ fn wrap_item(items: &[Item], index: usize, width: usize, rows: &mut Vec<Row>, g:
                 ));
             }
         }
-        Item::Assistant { text, .. } => {
+        Item::Assistant { text, partial } => {
             let diamond = Seg::new(g.assistant, Tone::Accent);
-            for (i, (code, line)) in wrap_marked(text, width).into_iter().enumerate() {
-                let tone = if code { Tone::Code } else { Tone::Text };
+            for (i, segs) in markdown::render(text, width, *partial, g)
+                .into_iter()
+                .enumerate()
+            {
                 let gutter = (i == 0).then(|| diamond.clone());
-                rows.push(Row::new(index, gutter, vec![Seg::new(line, tone)]));
+                rows.push(Row::new(index, gutter, segs));
             }
         }
         Item::Tool { .. } => tool_rows(item, fold, index, width, rows, g),
@@ -1062,34 +1065,22 @@ fn head_line(text: &str) -> &str {
 /// between graphemes, and lines inside ``` fences are broken without regard
 /// to words. Tabs become four spaces.
 pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
-    wrap_marked(text, width)
-        .into_iter()
-        .map(|(_, line)| line)
-        .collect()
-}
-
-/// `wrap_text`, with each line marked true when it belongs to a code block.
-fn wrap_marked(text: &str, width: usize) -> Vec<(bool, String)> {
     let width = width.max(1);
     let text = text.replace('\t', "    ");
     if text.is_empty() {
-        return vec![(false, String::new())];
+        return vec![String::new()];
     }
     let mut out = Vec::new();
     let mut in_code = false;
     for line in text.lines() {
         let fence = line.trim_start().starts_with("```");
         if fence || in_code {
-            for piece in hard_wrap(line, width) {
-                out.push((true, piece));
-            }
+            out.extend(hard_wrap(line, width));
             if fence {
                 in_code = !in_code;
             }
         } else {
-            for piece in word_wrap(line, width) {
-                out.push((false, piece));
-            }
+            out.extend(word_wrap(line, width));
         }
     }
     out
@@ -1423,9 +1414,9 @@ mod tests {
                 &rule("session exited (code 2)"),
                 &rule("session exited"),
                 "· note",
-                "◆ ```",
-                "  code",
-                "  ```",
+                "◆ ╭─",
+                "  │ code",
+                "  ╰─",
             ]
         );
     }

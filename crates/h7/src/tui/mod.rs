@@ -13,6 +13,7 @@ pub mod bottom;
 pub mod glyphs;
 pub mod keys;
 pub mod layout;
+pub mod markdown;
 pub mod modes;
 pub mod rows;
 pub mod theme;

@@ -36,26 +36,9 @@ impl Seg {
         Seg { bold: true, ..self }
     }
 
-    #[allow(dead_code)] // markdown emphasis
     pub fn italic(self) -> Seg {
         Seg {
             italic: true,
-            ..self
-        }
-    }
-
-    #[allow(dead_code)] // markdown links
-    pub fn underline(self) -> Seg {
-        Seg {
-            underline: true,
-            ..self
-        }
-    }
-
-    #[allow(dead_code)] // markdown strike-through
-    pub fn strike(self) -> Seg {
-        Seg {
-            strike: true,
             ..self
         }
     }
