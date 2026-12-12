@@ -8,6 +8,7 @@ name: PR hygiene
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
+    branches: [staging, master]
 
 permissions:
   contents: write # push the orphan pr-assets branch
