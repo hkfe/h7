@@ -202,7 +202,8 @@ use crate::backend::{
     PluginTools,
     SessionConfig,
 };
-use crate::bus::{AfterRecord, EventBus, Processed};
+use crate::bus::{AfterRecord, EventBus, Processed, Topics};
+use crate::memory::MemoryStore;
 use crate::plugins::{PluginHost, StatusCx};
 use crate::status;
 use h7_protocol::plugin::StatusSegment;
@@ -373,6 +374,8 @@ pub struct SessionManager {
     /// The longest the bus may take for one event.
     backstop: Duration,
     options: SessionOptions,
+    topics: Topics,
+    memory: Arc<MemoryStore>,
     /// How long `create` waits for `options.ready`.
     ready_timeout: Duration,
     /// How long a gated plugin tool call waits for its approval.
@@ -404,8 +407,15 @@ impl SessionManager {
         max_exited: usize,
         options: SessionOptions,
     ) -> Self {
+        let topics = Topics::new();
+        let memory = Arc::new(MemoryStore::new(
+            h7_protocol::paths::memory_dir(),
+            topics.clone(),
+        ));
         Self {
             registry,
+            topics,
+            memory,
             bus: Arc::new(bus),
             sessions: Arc::new(Mutex::new(Registry::default())),
             max_exited,
@@ -438,6 +448,16 @@ impl SessionManager {
         self
     }
 
+    /// The memory store plugins use.
+    pub fn memory(&self) -> &Arc<MemoryStore> {
+        &self.memory
+    }
+
+    /// Server-wide topics.
+    pub fn topics(&self) -> &Topics {
+        &self.topics
+    }
+
     fn sessions(&self) -> MutexGuard<'_, Registry> {
         lock_registry(&self.sessions)
     }
@@ -449,6 +469,7 @@ impl SessionManager {
         let registry = Arc::downgrade(&self.sessions);
         let id = session.id.clone();
         let max_exited = self.max_exited;
+        let memory = Arc::clone(&self.memory);
         tokio::spawn(
             async move {
                 // Fails only if the session was dropped, which it is not
@@ -457,6 +478,9 @@ impl SessionManager {
                 let exited = state.wait_for(|s| *s == SessionState::Exited).await.is_ok();
                 if exited && let Some(registry) = registry.upgrade() {
                     lock_registry(&registry).note_exit(&id, max_exited);
+                }
+                if exited {
+                    memory.drop_session(&id);
                 }
             }
             .with_current_subscriber(),
@@ -2147,7 +2171,9 @@ mod tests {
     use super::*;
     use crate::backend::fake::FakeBackend;
     use crate::bus::{AfterRecord, Interceptor};
+    use crate::memory::Scope;
     use h7_protocol::event::{NoticeLevel, ToolKind};
+    use serde_json::json;
 
     const WAIT: Duration = Duration::from_secs(5);
 
@@ -5739,5 +5765,23 @@ mod tests {
             sessions.relay(&a, &b, "x".into()).await,
             Err(SessionError::Exited(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn the_session_scope_ends_with_the_session() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(None)).await;
+        let scope = Scope::Session(id.clone());
+        sessions.memory().set(&scope, "k", json!(1), None).unwrap();
+        sessions.close(&id).await.unwrap();
+        // The exit watcher drops it; give it a moment.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while sessions.memory().get(&scope, "k").unwrap().is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 }

@@ -5,6 +5,10 @@
 use std::sync::Arc;
 
 use h7_protocol::event::AgentEvent;
+use serde::Serialize;
+use tokio::sync::broadcast;
+
+use crate::memory::MemoryChange;
 
 /// What hooks asked for that can only happen once the event they saw is recorded.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -64,10 +68,96 @@ impl EventBus {
     }
 }
 
+/// Server-wide news for plugins, beside the per-session events. Never recorded
+/// in a session log and never changed by plugins.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerTopic {
+    MemoryChanged(MemoryChange),
+}
+
+/// The names a plugin can pass to `h7.on` for server topics.
+pub const TOPIC_NAMES: [&str; 1] = ["memory_changed"];
+
+const TOPIC_CAPACITY: usize = 256;
+
+#[derive(Clone)]
+pub struct Topics(broadcast::Sender<ServerTopic>);
+
+impl Topics {
+    pub fn new() -> Self {
+        Self(broadcast::channel(TOPIC_CAPACITY).0)
+    }
+
+    /// Nobody listening is fine.
+    pub fn publish(&self, topic: ServerTopic) {
+        let _ = self.0.send(topic);
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<ServerTopic> {
+        self.0.subscribe()
+    }
+}
+
+impl Default for Topics {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use h7_protocol::plugin::MemoryScope;
     use serde_json::json;
+    use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn topics_reach_every_subscriber() {
+        let topics = Topics::new();
+        let mut a = topics.subscribe();
+        let mut b = topics.subscribe();
+        let change = MemoryChange {
+            scope: MemoryScope::Global,
+            project: None,
+            session: None,
+            key: "k".into(),
+            deleted: false,
+            by: Some("p".into()),
+        };
+        topics.publish(ServerTopic::MemoryChanged(change.clone()));
+        assert_eq!(
+            a.recv().await.unwrap(),
+            ServerTopic::MemoryChanged(change.clone())
+        );
+        assert_eq!(b.recv().await.unwrap(), ServerTopic::MemoryChanged(change));
+        // Publishing with nobody listening is fine.
+        drop((a, b));
+        topics.publish(ServerTopic::MemoryChanged(MemoryChange {
+            scope: MemoryScope::Session,
+            project: None,
+            session: Some("s".into()),
+            key: "k".into(),
+            deleted: true,
+            by: None,
+        }));
+    }
+
+    #[test]
+    fn a_topic_serialises_with_its_name() {
+        let topic = ServerTopic::MemoryChanged(MemoryChange {
+            scope: MemoryScope::Project,
+            project: Some(PathBuf::from("/r")),
+            session: None,
+            key: "k".into(),
+            deleted: false,
+            by: None,
+        });
+        let value = serde_json::to_value(&topic).unwrap();
+        assert_eq!(value["type"], TOPIC_NAMES[0]);
+        assert_eq!(value["scope"], "project");
+        assert_eq!(value["key"], "k");
+    }
 
     fn text(t: &str) -> AgentEvent {
         AgentEvent::AssistantText {
