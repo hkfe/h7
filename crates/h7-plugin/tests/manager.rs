@@ -4,6 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use h7_client::{Client, ClientError, ConnectOptions};
@@ -38,6 +39,7 @@ fn place(home: &TempHome, name: &str, source: &str) {
 /// A running server, a connected client subscribed to one session, and what it has seen.
 struct Harness {
     client: Client,
+    manager: Arc<PluginManager>,
     notifications: mpsc::Receiver<Notification>,
     server: Option<JoinHandle<()>>,
     session: String,
@@ -49,11 +51,12 @@ struct Harness {
 async fn serve() -> Harness {
     let manager = PluginManager::new(ManagerOptions::from_home());
     let mut changes = PluginHost::changes(&*manager);
+    let host = Arc::clone(&manager);
     let server = tokio::spawn(async {
         run(ServerConfig {
             enable_fake_backend: true,
             take_start_lock: true,
-            plugins: Some(manager),
+            plugins: Some(host),
             ..Default::default()
         })
         .await
@@ -102,6 +105,7 @@ async fn serve() -> Harness {
         .unwrap();
     Harness {
         client,
+        manager,
         notifications,
         server: Some(server),
         session: created.session_id,
@@ -814,5 +818,89 @@ async fn no_plugins_dir_is_fine() {
     let mut h = serve().await;
     assert!(h.list().await.is_empty());
     assert_eq!(Harness::last_text(&h.turn("x").await), "echo: x");
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn a_spinning_plugin_does_not_delay_shutdown() {
+    let home = TempHome::new();
+    place(
+        &home,
+        "spin",
+        r#"h7.on("*", function() while true do end end)"#,
+    );
+    let mut h = serve().await;
+    h.turn("x").await;
+    let started = Instant::now();
+    let _: Result<Empty, _> = h.client.request(method::SERVER_SHUTDOWN, json!({})).await;
+    let server = h.server.take().unwrap();
+    tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .expect("the server stops within 3 s")
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+#[tokio::test]
+async fn twenty_plugins_one_interested() {
+    let home = TempHome::new();
+    for i in 0..20 {
+        let source = if i == 7 { BANG } else { "-- nothing to hook" };
+        place(&home, &format!("p{i:02}"), source);
+    }
+    let mut h = serve().await;
+    assert_eq!(h.list().await.len(), 20);
+    let events = h.turn("burst 2000").await;
+    let texts: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::AssistantText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.len(), 2000);
+    for (i, text) in texts.iter().enumerate() {
+        assert_eq!(*text, format!("line {}!", i + 1));
+    }
+    let seqs: Vec<u64> = h.log.iter().map(|(s, _, _)| *s).collect();
+    assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "{seqs:?}");
+    for (name, queued) in h.manager.queued_jobs() {
+        if name == "p07" {
+            assert!(queued >= 2000, "{name}: {queued}");
+        } else {
+            assert_eq!(queued, 0, "{name} was woken");
+        }
+    }
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn twenty_reloads_during_a_turn() {
+    let home = TempHome::new();
+    place(&home, "p", BANG);
+    let mut h = serve().await;
+    let start = h.log.len();
+    h.send("drip 2000").await;
+    for _ in 0..20 {
+        h.reload(Some("p")).await.unwrap();
+    }
+    h.until("the end of the turn", |h| h.ends() == 1).await;
+    let texts: Vec<String> = h.log[start..]
+        .iter()
+        .filter_map(|(_, e, _)| match e {
+            AgentEvent::AssistantText { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.len(), 2000, "none is lost");
+    for (i, text) in texts.iter().enumerate() {
+        let line = format!("line {}", i + 1);
+        assert!(text == &line || text == &format!("{line}!"), "{text}");
+    }
+    let seqs: Vec<u64> = h.log.iter().map(|(s, _, _)| *s).collect();
+    assert!(
+        seqs.iter().copied().eq(1..=seqs.len() as u64),
+        "seqs are 1..=N: {seqs:?}"
+    );
     h.finish().await;
 }

@@ -2,8 +2,8 @@
 
 H7 is a coding-agent CLI written in Rust. It does not talk to model APIs
 itself: it wraps existing agent CLIs (Claude Code first) and puts one server
-and a common client protocol on top of them. A plugin host is planned on top
-of those; it does not exist yet.
+and a common client protocol on top of them. H7 runs Luau plugins the user
+writes, and ships none.
 
 One H7 server runs per machine (per H7 home). It owns the sessions and the
 backend processes; `h7` commands are thin clients that talk to it over a local
@@ -20,7 +20,8 @@ cargo build                    # debug build: target/debug/h7
 cargo install --path crates/h7 # installs `h7` into ~/.cargo/bin
 ```
 
-The `claude` backend needs the Claude Code CLI (`claude`) on `PATH`.
+The `claude` backend needs the Claude Code CLI (`claude`) on `PATH`. Building
+needs a C++17 compiler too, for Luau.
 
 The `codex` backend needs the Codex CLI (`codex`, 0.162.0 or newer) on `PATH`,
 signed in (`codex login`); `H7_CODEX_BIN` names another executable.
@@ -37,6 +38,7 @@ h7 close <SESSION_ID>
 h7 approve <SESSION_ID> <APPROVAL_ID> [--deny]
 h7 server run|start|status|stop|restart
 h7 server logs [-f]
+h7 plugin list|reload|enable|disable
 h7 screensaver [--print] [--rows N] [--aspect R] [--hour H] [--no-color]
 ```
 
@@ -98,7 +100,7 @@ server if none is running.
  > user text
  assistant text, wrapped to the width
  ⏵ tool name (kind)  one-line summary of its input
- · notice (from H7 or, from milestone 4, plugins; none are emitted yet)
+ · notice (from H7 or a plugin)
  ✗ tool error, first line
  Allow shell: echo hi ?  [y] allow  [n] deny  [v] ...      (only while one is pending)
  › the input, 1 to 8 rows
@@ -225,6 +227,117 @@ appears in those modes.
 If the server stops while `run`, `attach` or `send` is following a session,
 the command exits with status 1 and reports `server connection closed`.
 
+## Plugins
+
+H7 ships no plugins and installs none: a fresh home has no `plugins/`
+directory, and H7 never writes one. A plugin is Luau code you write (or take
+from someone you trust: it runs inside the server).
+
+A plugin lives in `<home>/plugins/<name>/init.luau`. The name is 1 to 32
+characters of `a-z`, `0-9`, `_` and `-`, starting with a letter or digit. The
+server loads every enabled plugin when it starts, in name order. Each plugin
+has its own thread and its own Luau state, and `require` resolves inside the
+plugin's own directory only. In this version a plugin has no file, process or
+network access: it can look at the events of sessions, change some of them,
+add slash commands, add tools for the agent and add a status segment.
+Registration happens while `init.luau` runs; what a plugin registers is
+fixed until it is reloaded.
+
+There are four calls.
+
+**`h7.on(event_type, fn)`** calls `fn(event, ctx)` for every event of that
+type (`"tool_call"`, `"approval_requested"`, `"assistant_text"`, ..., or
+`"*"` for all) before it is recorded. Return `nil` to pass the event on
+unchanged, a table to pass a changed event on instead, or `false` to drop it.
+Later plugins see what earlier ones produced. `ctx.session` is the session's
+id and `ctx.approve(id, allowed)` answers an approval request like a user
+would (the first answer wins). A hook cannot change an event's `type`, `id` or
+`kind`, and cannot drop an approval request or an answer: such a change is
+refused and logged, and the event goes on as the plugin received it.
+Interrupt, close and shutdown never pass through plugins, and there is no
+hook for `notice`.
+
+```lua
+h7.on("tool_call", function(event, ctx)
+    h7.log.info(ctx.session .. " called " .. event.name)
+end)
+
+h7.on("assistant_text", function(event)
+    if string.find(event.text, "TODO") then
+        event.text = event.text .. " (a todo was mentioned)"
+        return event
+    end
+end)
+```
+
+**`h7.command(name, fn)`** adds `/name`. Typing `/name args` in the UI calls
+`fn(args, ctx)`. `ctx.session` is the session's id, `ctx.send(text)` sends a
+user message to it and `ctx.notice(text)` puts a notice in it. A plugin cannot
+register `/help`, which is built into H7 (nor any other built-in command;
+later built-ins join that list), and a name an earlier plugin holds is not
+available to a later one. Pass `{ name = ..., description = ... }` instead of
+a name to give the command the line `/help` shows.
+
+```lua
+h7.command({ name = "shout", description = "Send a message in capitals" }, function(args, ctx)
+    ctx.send(string.upper(args))
+    ctx.notice("sent")
+end)
+```
+
+**`h7.tool(spec, fn)`** adds a tool the agent can call. `spec` is
+`{ name, description, input_schema }` (a JSON Schema). `fn(input)` returns a
+string or a table (sent as JSON), or raises an error, which the agent sees as
+the tool's error. The agent calls it as `mcp__h7__<name>`, and the call asks
+for approval like any other tool, with kind `plugin`.
+
+```lua
+h7.tool({
+    name = "word_count",
+    description = "Count the words in a text",
+    input_schema = {
+        type = "object",
+        properties = { text = { type = "string" } },
+        required = { "text" },
+    },
+}, function(input)
+    return { words = #string.split(input.text, " ") }
+end)
+```
+
+**`h7.status(fn)`** adds one segment to the status line. `fn(ctx)` returns a
+short string (at most 32 characters) or `nil` for no segment; it is called
+when the session's state or usage changes.
+
+```lua
+h7.status(function(ctx)
+    return ctx.state
+end)
+```
+
+`h7 plugin list` shows every plugin with its state (`loaded`, `failed`,
+`disabled`), what it registered and, for a failed one, why. `h7 plugin reload
+[name]` starts a plugin again from its files (all plugins without a name),
+`h7 plugin enable <name>` and `h7 plugin disable <name>` turn one on or off;
+the disabled ones are kept in `plugins.json`, so they stay off across
+restarts.
+
+**Budgets and faults.** A hook has 100 ms per event, a command 10 s and a tool
+60 s. A hook that raises or overruns passes the event on unchanged and counts
+a fault; after 5 faults the plugin is `failed` until `h7 plugin reload`. A
+plugin that raises while loading is not loaded. A host panic stops the plugin
+for good, until a reload starts a new one. A command's or tool's own error goes
+back to whoever asked and counts no fault. Whatever a plugin does, the server
+never waits for it longer than its budget.
+
+**Tools reach Claude through `h7 mcp-bridge`**, a process Claude Code starts
+from the `--mcp-config` H7 passes it; it connects back to the server. A
+session that was started while no plugin tool existed has none: start a new
+session after adding the first one.
+
+`H7_DISABLE_PLUGINS=1` in the environment of a server starts it without
+loading any plugin: the way out if one misbehaves.
+
 ## Codex backend
 
 `h7 run --backend codex ...` (or `h7 --backend codex`) drives `codex app-server`.
@@ -280,6 +393,10 @@ Everything lives in the H7 home: `$H7_HOME` if set, otherwise `~/.h7`.
 - `logs/server.log`: the server's log (`h7 server logs` prints its end).
 - `sessions/<id>.jsonl`: one file per session, one `{"seq": N, "event": ...}`
   line per event.
+- `plugins/`: the plugins, one directory each (see Plugins). Made by the
+  user, never by H7.
+- `plugins.json`: which plugins are disabled. Written by `h7 plugin enable`
+  and `h7 plugin disable`.
 
 Setting `H7_HOME` to another directory gives a completely separate server.
 
@@ -350,7 +467,7 @@ Every backend now speaks the same vocabulary inside H7:
   whatever the agent calls it: `read`, `edit`, `shell`, `search`, `web`,
   `plugin` or `other`. The agent's own tool name stays beside it.
 - A new event, `notice` (`level` `info`, `warn` or `error`, and a `text`),
-  carries messages from H7 itself or, later, from plugins.
+  carries messages from H7 itself or from plugins.
 - The UI shows the kind next to each tool call (`⏵ Write (edit)  probe.txt`),
   and shows notices: `info` and `warn` as `·` lines, `error` as a `✗` line.
   `run`, `attach` and `send` print `[notice] ...` on stdout and
@@ -368,7 +485,8 @@ milestone 2 client ignores `kind` and skips `notice` events.
 ## Current limits
 
 - Two real backends: Claude Code and Codex.
-- No plugins yet.
+- No plugin UI beyond commands and status segments. The UI's command list
+  refreshes on start, on `/help` and on Tab.
 - One UI theme, no configuration file: the keys and colours are fixed.
 - The UI shows text as plain wrapped text: no Markdown rendering, no syntax
   highlighting, no diffs.

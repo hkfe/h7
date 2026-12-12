@@ -1558,3 +1558,122 @@ fn plugin_help_lists_the_subcommands() {
         assert!(text.contains(sub), "{text}");
     }
 }
+
+// ---- the test-only example plugins, with the real binary -----------------
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../h7-plugin/tests/plugins/");
+
+/// Copies the named fixture plugins into `<home>/plugins/`, by hand: H7
+/// ships and installs none.
+fn copy_fixtures(home: &Path, names: &[&str]) {
+    for name in names {
+        let dir = home.join("plugins").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(format!("{FIXTURES}{name}/init.luau"), dir.join("init.luau")).unwrap();
+    }
+}
+
+#[test]
+fn the_three_example_plugins_end_to_end() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    copy_fixtures(home.path(), &["redact", "notes", "auto-read"]);
+
+    let list = h7(home.path()).args(["plugin", "list"]).output().unwrap();
+    assert_eq!(list.status.code(), Some(0), "{}", describe(&list));
+    let text = stdout(&list);
+    for name in ["auto-read", "notes", "redact"] {
+        let row = text
+            .lines()
+            .find(|l| l.starts_with(name))
+            .unwrap_or_else(|| panic!("no row for {name}: {text}"));
+        assert!(row.contains("loaded"), "{text}");
+    }
+    let notes = text.lines().find(|l| l.starts_with("notes")).unwrap();
+    assert!(
+        notes.contains("/notes") && notes.contains("note_add"),
+        "{text}"
+    );
+
+    let (output, _) = run_fake(home.path(), "my key is sk-test-1234567890abcdef");
+    assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
+    assert!(
+        stdout(&output).contains("echo: my key is sk-***"),
+        "{}",
+        describe(&output)
+    );
+    // The prompt line is the user's own words; only the agent's lines are masked.
+    assert!(
+        stdout(&output)
+            .lines()
+            .filter(|l| !l.starts_with("> "))
+            .all(|l| !l.contains("sk-test-")),
+        "{}",
+        describe(&output)
+    );
+
+    let (output, _) = run_fake(home.path(), "ask read");
+    assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
+    assert!(
+        stdout(&output).lines().any(|l| l == "approved"),
+        "{}",
+        describe(&output)
+    );
+}
+
+/// What the bridge printed, one JSON value per line, and its exit status.
+fn bridge(home: &Path, lines: &[&str]) -> (Vec<serde_json::Value>, Option<i32>, String) {
+    use std::io::Write;
+    let mut child = h7(home)
+        .arg("mcp-bridge")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        // A server that is not there closes the pipe early: ignore that.
+        let mut stdin = child.stdin.take().unwrap();
+        for line in lines {
+            let _ = writeln!(stdin, "{line}");
+        }
+    }
+    let output = child.wait_with_output().unwrap();
+    let replies = stdout(&output)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+        .collect();
+    (replies, output.status.code(), stderr(&output))
+}
+
+#[test]
+fn the_bridge_serves_a_plugin_tool() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    copy_fixtures(home.path(), &["notes"]);
+    let start = h7(home.path()).args(["server", "start"]).output().unwrap();
+    assert!(start.status.success(), "{}", describe(&start));
+
+    let (replies, code, err) = bridge(
+        home.path(),
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"note_add","arguments":{"text":"x"}}}"#,
+        ],
+    );
+    assert_eq!(code, Some(0), "stderr: {err}");
+    let by_id = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap();
+    let tools = by_id(2)["result"]["tools"].as_array().unwrap().clone();
+    assert!(tools.iter().any(|t| t["name"] == "note_add"), "{tools:?}");
+    let call = &by_id(3)["result"];
+    assert_eq!(call["content"][0]["text"], "saved note 1", "{call}");
+    assert_eq!(call["isError"], false);
+
+    let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
+    assert!(stop.status.success(), "{}", describe(&stop));
+    let (replies, code, err) = bridge(home.path(), &[]);
+    assert_eq!(code, Some(1), "stderr: {err}");
+    assert!(replies.is_empty());
+}

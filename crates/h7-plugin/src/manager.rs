@@ -157,6 +157,17 @@ impl PluginManager {
         })
     }
 
+    /// For each running plugin, how many jobs were ever queued for its thread
+    /// (tests use it to see that a plugin nobody needs is never woken).
+    #[doc(hidden)]
+    pub fn queued_jobs(&self) -> Vec<(String, usize)> {
+        self.chain()
+            .plugins
+            .iter()
+            .map(|p| (p.name().to_owned(), p.queued_jobs()))
+            .collect()
+    }
+
     fn chain(&self) -> Arc<Chain> {
         Arc::clone(&self.chain.read().unwrap_or_else(PoisonError::into_inner))
     }
