@@ -204,3 +204,62 @@ pub fn registry_repo(entries: &[crate::index::IndexEntry]) -> Repo {
     repo.commit("registry");
     repo
 }
+
+/// A plugin source repository with one plugin in folder `path` (`""` = the
+/// root): `init.luau` and, if given, `plugin.toml`. Returns the repo and commit.
+pub fn plugin_repo(path: &str, init: &str, manifest: Option<&str>) -> (Repo, String) {
+    let repo = Repo::new();
+    let at = |name: &str| {
+        if path.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{path}/{name}")
+        }
+    };
+    repo.write(&at("init.luau"), init);
+    if let Some(manifest) = manifest {
+        repo.write(&at("plugin.toml"), manifest);
+    }
+    repo.write("README.md", "not part of the plugin when path is set\n");
+    let commit = repo.commit("plugin");
+    (repo, commit)
+}
+
+/// An index entry for the plugin at `commit:path`, its checksum computed from git objects.
+pub fn entry_for(
+    name: &str,
+    repo: &Repo,
+    path: &str,
+    version: &str,
+    commit: &str,
+    permissions: h7_protocol::plugin::PermissionSet,
+) -> crate::index::IndexEntry {
+    let tree = crate::tree::Tree::from_git(&git(), repo.bare(), commit, path).unwrap();
+    crate::index::IndexEntry {
+        name: name.into(),
+        description: format!("{name} for tests"),
+        source: repo.url(),
+        path: path.into(),
+        versions: vec![crate::index::IndexVersion {
+            version: version.into(),
+            commit: commit.into(),
+            sha256: tree.checksum(),
+            min_h7: "0.1.0".into(),
+            permissions,
+        }],
+    }
+}
+
+/// Stands in for `h7_plugin::permissions::read_manifest` (which this crate
+/// must not link): a `plugin.toml` containing `exec = ["git"]` asks to run
+/// git; any other or none asks for nothing; one containing `broken` fails.
+pub fn fake_permissions(dir: &Path) -> Result<h7_protocol::plugin::PermissionSet, String> {
+    match std::fs::read_to_string(dir.join("plugin.toml")) {
+        Ok(text) if text.contains("broken") => Err("plugin.toml: broken".into()),
+        Ok(text) if text.contains("exec = [\"git\"]") => Ok(h7_protocol::plugin::PermissionSet {
+            exec: vec!["git".into()],
+            ..Default::default()
+        }),
+        _ => Ok(Default::default()),
+    }
+}
