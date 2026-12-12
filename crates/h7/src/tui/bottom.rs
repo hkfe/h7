@@ -35,6 +35,10 @@ pub enum RuleLabel {
     },
     /// The input is a command H7 runs.
     Command,
+    /// Ctrl+R: searching the history for this query.
+    Search {
+        query: String,
+    },
     /// The session on screen is working: spinner, phase and time.
     Working {
         phase: Phase,
@@ -82,11 +86,17 @@ pub fn draw_rule(
         RuleLabel::None => None,
         RuleLabel::Scrolled { below } => Some(format!("{} {below} lines below", g.down)),
         RuleLabel::Command => Some("command".to_owned()),
+        RuleLabel::Search { query } => Some(format!("history {} {query}", g.prompt)),
     };
     if let Some(text) = text {
         let x = area.x.saturating_add(2);
         let shown = format!(" {text} ");
-        put(buf, area, x, y, &shown, theme.fg(Tone::Muted));
+        let tone = if matches!(label, RuleLabel::Search { .. }) {
+            Tone::Accent
+        } else {
+            Tone::Muted
+        };
+        put(buf, area, x, y, &shown, theme.fg(tone));
         left_end = x.saturating_add(u16::try_from(display_width(&shown)).unwrap_or(0));
     }
     if let Some(right) = right {
@@ -96,6 +106,51 @@ pub fn draw_rule(
         if x > left_end {
             put(buf, area, x, y, &shown, theme.fg(Tone::Dim));
         }
+    }
+}
+
+/// The queued messages above the rule: `↳ queued · <first line>` for the
+/// first two, then `+N more`.
+pub fn draw_queued(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme, g: &Glyphs) {
+    let queued = app.queued();
+    let mut rows = area.y..area.bottom();
+    for text in queued.iter().take(2) {
+        let Some(y) = rows.next() else {
+            return;
+        };
+        for x in area.x..area.right() {
+            buf[(x, y)].reset();
+        }
+        let head = format!("{} queued {} ", g.queued, g.sep);
+        let x = area.x.saturating_add(1);
+        put(buf, area, x, y, &head, theme.fg(Tone::Dim));
+        let used = u16::try_from(display_width(&head)).unwrap_or(0);
+        let room = usize::from(area.right().saturating_sub(x.saturating_add(used)));
+        let first = one_line(text.lines().next().unwrap_or(""));
+        put(
+            buf,
+            area,
+            x.saturating_add(used),
+            y,
+            &truncate(&first, room),
+            theme.fg(Tone::Muted),
+        );
+    }
+    if queued.len() > 2
+        && let Some(y) = rows.next()
+    {
+        for x in area.x..area.right() {
+            buf[(x, y)].reset();
+        }
+        let more = format!("+{} more", queued.len() - 2);
+        put(
+            buf,
+            area,
+            area.x.saturating_add(1),
+            y,
+            &more,
+            theme.fg(Tone::Dim),
+        );
     }
 }
 

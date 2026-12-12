@@ -25,6 +25,18 @@ pub enum Command {
     WordLeft,
     /// Ctrl+Right.
     WordRight,
+    /// Ctrl+A: the start of the input line.
+    LineStart,
+    /// Ctrl+E: the end of the input line.
+    LineEnd,
+    /// Ctrl+U: delete back to the start of the line.
+    KillToStart,
+    /// Ctrl+K: delete to the end of the line.
+    KillToEnd,
+    /// Alt+Backspace: delete the word before the cursor.
+    KillWordBack,
+    /// Ctrl+R: search the history of sent inputs.
+    HistorySearch,
     /// History or the line above.
     Up,
     /// History or the line below.
@@ -158,7 +170,18 @@ const NORMAL_HELP: &[(&str, &str)] = &[
         "Ctrl+O, Alt+Up, Alt+Down",
         "hidden rows; previous, next prompt",
     ),
-    ("Up, Down", "input history (Ctrl+Left/Right: by word)"),
+    (
+        "Up, Down, Ctrl+R",
+        "input history, search it (Ctrl+Left/Right: by word)",
+    ),
+    (
+        "Ctrl+A, E, U, K",
+        "line start, end; delete to start, to end",
+    ),
+    (
+        "Alt+Backspace, B, F",
+        "delete word; move back, forward by word",
+    ),
     ("F1, /help", "this help, with the commands"),
     ("F2", "plugin panels"),
     ("Tab", "complete a /command"),
@@ -201,6 +224,7 @@ pub(super) fn typed_char(key: &KeyEvent) -> Option<char> {
 fn normal(key: &KeyEvent) -> Option<Command> {
     use Command::*;
     let ctrl = is_ctrl(key);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
     let newline_mods = KeyModifiers::SHIFT | KeyModifiers::ALT;
     Some(match key.code {
         KeyCode::Enter if key.modifiers.intersects(newline_mods) => Newline,
@@ -215,9 +239,17 @@ fn normal(key: &KeyEvent) -> Option<Command> {
                 's' => OpenSwitcher,
                 'w' => CloseSession,
                 'o' => ExpandAll,
+                'a' => LineStart,
+                'e' => LineEnd,
+                'u' => KillToStart,
+                'k' => KillToEnd,
+                'r' => HistorySearch,
                 _ => return bound(key),
             }
         }
+        KeyCode::Backspace if alt && !ctrl => KillWordBack,
+        KeyCode::Char('b' | 'B') if alt && !ctrl => WordLeft,
+        KeyCode::Char('f' | 'F') if alt && !ctrl => WordRight,
         KeyCode::Backspace => Backspace,
         KeyCode::Delete => Delete,
         KeyCode::Up if ctrl => Browse,
@@ -249,8 +281,9 @@ fn bound(key: &KeyEvent) -> Option<Command> {
 
 /// The keys with a built-in meaning in Normal mode, as binding names: a plugin
 /// binding to one never fires.
-pub const BUILTIN_KEYS: [&str; 9] = [
-    "ctrl+c", "ctrl+d", "ctrl+j", "ctrl+n", "ctrl+o", "ctrl+s", "ctrl+w", "f1", "f2",
+pub const BUILTIN_KEYS: [&str; 16] = [
+    "ctrl+a", "ctrl+c", "ctrl+d", "ctrl+e", "ctrl+j", "ctrl+k", "ctrl+n", "ctrl+o", "ctrl+r",
+    "ctrl+s", "ctrl+u", "ctrl+w", "alt+b", "alt+f", "f1", "f2",
 ];
 
 /// The name a plugin binds `key` by (`ctrl+r`, `alt+shift+x`, `f5`), in the form
@@ -445,9 +478,43 @@ mod tests {
     }
 
     #[test]
+    fn readline_keys_map() {
+        let n = Mode::Normal;
+        assert_eq!(map(&ctrl('a'), &n), Some(Command::LineStart));
+        assert_eq!(map(&ctrl('e'), &n), Some(Command::LineEnd));
+        assert_eq!(map(&ctrl('u'), &n), Some(Command::KillToStart));
+        assert_eq!(map(&ctrl('k'), &n), Some(Command::KillToEnd));
+        assert_eq!(
+            map(&press(KeyCode::Backspace, KeyModifiers::ALT), &n),
+            Some(Command::KillWordBack)
+        );
+        assert_eq!(
+            map(&press(KeyCode::Char('b'), KeyModifiers::ALT), &n),
+            Some(Command::WordLeft)
+        );
+        assert_eq!(
+            map(&press(KeyCode::Char('f'), KeyModifiers::ALT), &n),
+            Some(Command::WordRight)
+        );
+        assert_eq!(map(&ctrl('r'), &n), Some(Command::HistorySearch));
+        assert_eq!(
+            map(&ctrl('w'), &n),
+            Some(Command::CloseSession),
+            "Ctrl+W keeps its meaning"
+        );
+        for name in [
+            "ctrl+a", "ctrl+e", "ctrl+u", "ctrl+k", "ctrl+r", "alt+b", "alt+f",
+        ] {
+            assert!(BUILTIN_KEYS.contains(&name), "{name}");
+        }
+        // Approval mode keeps its keys: Ctrl+U is not a readline key there.
+        assert_ne!(map(&ctrl('u'), &approval()), Some(Command::KillToStart));
+    }
+
+    #[test]
     fn unbuilt_keys_map_to_bound_and_builtins_win() {
         let normal = |key: KeyEvent| map(&key, &Mode::Normal);
-        assert_eq!(normal(ctrl('r')), Some(Command::Bound("ctrl+r".into())));
+        assert_eq!(normal(ctrl('g')), Some(Command::Bound("ctrl+g".into())));
         assert_eq!(normal(ctrl('n')), Some(Command::NewSession));
         assert_eq!(normal(plain(KeyCode::F(1))), Some(Command::Help));
         assert_eq!(normal(plain(KeyCode::F(2))), Some(Command::FocusPanels));

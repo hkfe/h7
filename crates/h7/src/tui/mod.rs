@@ -40,6 +40,7 @@ use crossterm::cursor;
 use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
     EnableFocusChange, EnableMouseCapture, Event, EventStream, KeyEventKind,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::style::ResetColor;
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
@@ -284,6 +285,9 @@ fn startup_aspect(idle_after: Option<Duration>, measure: impl FnOnce() -> f64) -
 /// Whether the terminal is in the state `TerminalGuard::enter` puts it in.
 static TERMINAL_TAKEN: AtomicBool = AtomicBool::new(false);
 
+/// Whether the keyboard enhancement flags were pushed, and so must be popped.
+static KEYBOARD_PUSHED: AtomicBool = AtomicBool::new(false);
+
 /// The terminal taken over for the UI: raw mode, the alternate screen,
 /// bracketed paste, mouse capture and focus reporting. Dropping it puts all
 /// of that back, and so does a panic on any thread while it lives.
@@ -313,6 +317,7 @@ impl TerminalGuard {
             EnableMouseCapture,
             EnableFocusChange
         )?;
+        push_keyboard_enhancement();
         Ok(guard)
     }
 }
@@ -323,6 +328,24 @@ impl Drop for TerminalGuard {
     }
 }
 
+/// Asks a terminal that speaks the kitty keyboard protocol to tell Shift+Enter
+/// from Enter. Not on Windows, whose console reports modifiers already, and
+/// not where the terminal does not answer yes. `restore_terminal` pops it.
+fn push_keyboard_enhancement() {
+    if cfg!(windows) {
+        return;
+    }
+    if !matches!(terminal::supports_keyboard_enhancement(), Ok(true)) {
+        return;
+    }
+    // Set first: a push that half-failed is still popped.
+    KEYBOARD_PUSHED.store(true, Ordering::SeqCst);
+    let _ = crossterm::execute!(
+        io::stdout(),
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    );
+}
+
 /// Undoes `TerminalGuard::enter`, once: the guard and the panic hook may
 /// both get here. Errors are ignored: there is nothing left to do about a
 /// terminal that will not take the sequences.
@@ -331,6 +354,9 @@ fn restore_terminal() {
         return;
     }
     let mut out = io::stdout();
+    if KEYBOARD_PUSHED.swap(false, Ordering::SeqCst) {
+        let _ = crossterm::execute!(out, PopKeyboardEnhancementFlags);
+    }
     let _ = crossterm::execute!(
         out,
         DisableFocusChange,

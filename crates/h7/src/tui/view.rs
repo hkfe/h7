@@ -87,7 +87,12 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
         card::draw_plugin_card(buf, area, prompt, theme, g);
     }
     let phase = app.phase();
-    let label = if phase != Phase::Idle && app.scroll_offset() == 0 && !app.exact_command() {
+    let searching = app.history_search().filter(|_| *app.mode() == Mode::Normal);
+    let label = if let Some((query, _)) = searching {
+        RuleLabel::Search {
+            query: one_line(query),
+        }
+    } else if phase != Phase::Idle && app.scroll_offset() == 0 && !app.exact_command() {
         RuleLabel::Working {
             phase,
             tick: app.spin_frame(),
@@ -104,6 +109,9 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
         RuleLabel::None
     };
     let position = session_position(&app.status_facts());
+    if let Some(area) = layout.queued {
+        bottom::draw_queued(buf, area, app, theme, g);
+    }
     bottom::draw_rule(buf, layout.rule, &label, position.as_deref(), theme, g);
     bottom::draw_input(buf, layout.input, app, theme, g);
     bottom::draw_footer(buf, layout.footer, app, theme, g);
@@ -1000,6 +1008,18 @@ mod tests {
 
     // ----- bottom stack -----
 
+    /// Types `text`, its line breaks as Shift+Enter (a long paste becomes a
+    /// token, which this does not want).
+    fn type_lines(app: &mut App, text: &str) {
+        for c in text.chars() {
+            if c == '\n' {
+                app.update(press(KeyCode::Enter, KeyModifiers::SHIFT));
+            } else {
+                app.update(key(KeyCode::Char(c)));
+            }
+        }
+    }
+
     fn type_text(app: &mut App, text: &str) {
         for c in text.chars() {
             app.update(key(KeyCode::Char(c)));
@@ -1597,7 +1617,7 @@ mod tests {
         for lines in 1..=8u16 {
             let mut app = attached();
             events(&mut app, vec![assistant(&numbered(50))]);
-            app.update(Action::Paste(numbered(usize::from(lines))));
+            type_lines(&mut app, &numbered(usize::from(lines)));
             let screen = resized(&mut app, 80, 24);
             let top = usize::from(24 - 1 - lines);
             assert_eq!(app.transcript_height(), 24 - 2 - lines);
@@ -1613,7 +1633,7 @@ mod tests {
         }
 
         let mut app = attached();
-        app.update(Action::Paste(numbered(11)));
+        type_lines(&mut app, &numbered(11));
         let screen = resized(&mut app, 80, 24);
         assert_eq!(app.transcript_height(), 14);
         assert_eq!(screen.rows[13], "");
@@ -1696,13 +1716,66 @@ mod tests {
     #[test]
     fn a_screen_too_short_for_the_input_keeps_the_cursor_row() {
         let mut app = attached();
-        app.update(Action::Paste(numbered(9)));
+        type_lines(&mut app, &numbered(9));
         // Eight input rows and the footer do not fit in eight rows.
         let screen = resized(&mut app, 40, 8);
         assert_eq!(screen.rows[0], " › line 3");
         assert_eq!(screen.rows[6], "   line 9");
         assert!(screen.rows[7].starts_with(" ● idle"));
         assert_eq!(screen.cursor, Position::new(9, 6));
+    }
+
+    #[test]
+    fn queued_messages_show_above_the_rule() {
+        let mut app = attached();
+        type_text(&mut app, "first");
+        app.update(key(KeyCode::Enter));
+        app.update(Action::State {
+            session_id: "s1".into(),
+            state: SessionState::Running,
+        });
+        type_text(&mut app, "then bump the changelog");
+        app.update(key(KeyCode::Enter));
+        let s = resized(&mut app, 100, 30);
+        assert!(
+            s.rows[26].starts_with(" \u{21b3} queued \u{b7} then bump the changelog"),
+            "{}",
+            s.rows[26]
+        );
+    }
+
+    #[test]
+    fn more_than_two_queued_messages_end_in_a_count() {
+        let mut app = attached();
+        type_text(&mut app, "go");
+        app.update(key(KeyCode::Enter));
+        app.update(Action::State {
+            session_id: "s1".into(),
+            state: SessionState::Running,
+        });
+        for m in ["one", "two", "three", "four"] {
+            type_text(&mut app, m);
+            app.update(key(KeyCode::Enter));
+        }
+        let s = resized(&mut app, 100, 30);
+        assert!(s.rows[24].starts_with(" \u{21b3} queued \u{b7} one"));
+        assert!(s.rows[25].starts_with(" \u{21b3} queued \u{b7} two"));
+        assert!(s.rows[26].starts_with(" +2 more"), "{}", s.rows[26]);
+    }
+
+    #[test]
+    fn the_rule_says_history_while_searching() {
+        let mut app = attached();
+        type_text(&mut app, "cargo test");
+        app.update(key(KeyCode::Enter));
+        app.update(ctrl('r'));
+        type_text(&mut app, "car");
+        let s = resized(&mut app, 100, 30);
+        assert!(
+            s.rows[27].contains("history \u{203a} car"),
+            "{}",
+            s.rows[27]
+        );
     }
 
     // ----- footer -----
@@ -2387,11 +2460,11 @@ mod tests {
     }
 
     #[test]
-    fn help_lists_every_key_at_80_by_28() {
+    fn help_lists_every_key_at_80_by_30() {
         let mut app = attached();
         app.update(key(KeyCode::F(1)));
         assert_eq!(*app.mode(), Mode::Help);
-        let screen = resized(&mut app, 80, 28);
+        let screen = resized(&mut app, 80, 30);
         assert!(screen.has("┌ Keys ─"));
         assert!(screen.has("any key closes"));
         for (title, rows) in keys::HELP {
@@ -2790,14 +2863,14 @@ mod tests {
             plugin: plugin.into(),
         };
         let keys = [
-            binding("ctrl+r", "review", "README.md bugs", "review"),
+            binding("ctrl+g", "review", "README.md bugs", "review"),
             binding("ctrl+n", "notes", "", "p"),
         ];
         let lines = help_lines(86, 60, &[], &keys);
         let texts: Vec<&str> = lines.iter().map(|(_, l)| l.trim()).collect();
         assert!(texts.contains(&"Plugin keys"), "{texts:?}");
         assert!(
-            texts.contains(&"ctrl+r  /review README.md bugs  (review)"),
+            texts.contains(&"ctrl+g  /review README.md bugs  (review)"),
             "{texts:?}"
         );
         assert!(

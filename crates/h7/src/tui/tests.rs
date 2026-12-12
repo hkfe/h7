@@ -1458,7 +1458,7 @@ impl PluginHost for ReviewHost {
     }
     fn keys(&self) -> Vec<KeyBinding> {
         vec![KeyBinding {
-            key: "ctrl+r".into(),
+            key: "ctrl+g".into(),
             command: "review".into(),
             args: "README.md bugs".into(),
             plugin: "r".into(),
@@ -1538,7 +1538,7 @@ async fn completion_key_bindings_and_plugin_approval_work_against_a_server() {
     ui.key(KeyCode::Esc);
 
     // The binding runs its command.
-    ui.ctrl('r');
+    ui.ctrl('g');
     // A path argument is made absolute by the server.
     wait_record(&record, "README.md bugs\"").await;
 

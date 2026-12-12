@@ -335,6 +335,9 @@ struct Session {
     interrupting: bool,
     /// The plugin status segments, from `status.updated`.
     segments: Vec<StatusSegment>,
+    /// Messages sent while a turn ran, oldest first, until the agent starts
+    /// them (their `UserMessage` arrives).
+    queued: Vec<String>,
 }
 
 impl Session {
@@ -351,6 +354,7 @@ impl Session {
             approvals: Vec::new(),
             interrupting: false,
             segments: Vec::new(),
+            queued: Vec::new(),
         }
     }
 }
@@ -373,6 +377,8 @@ struct Status {
 #[derive(Debug, Clone)]
 pub struct App {
     cwd: PathBuf,
+    /// Ctrl+R: searching the input history.
+    search: Option<HistorySearch>,
     capabilities: Vec<String>,
     /// The commands for completion and help, from the last `command.list`.
     commands: Vec<CommandInfo>,
@@ -440,6 +446,7 @@ impl App {
     ) -> Self {
         App {
             cwd,
+            search: None,
             capabilities,
             commands: Vec::new(),
             keys: Vec::new(),
@@ -486,7 +493,7 @@ impl App {
             Action::Paste(text) => {
                 let typing = matches!(self.mode, Mode::Normal | Mode::Approval { .. });
                 if self.activity() && typing && !self.ui.paste(&text, self.active.as_deref()) {
-                    self.input.insert_str(&text);
+                    self.input.paste(&text);
                 }
                 Vec::new()
             }
@@ -775,7 +782,42 @@ impl App {
     }
 
     fn command(&mut self, command: Command) -> Vec<Effect> {
+        if self.search.is_some() {
+            if self.mode != Mode::Normal {
+                self.search = None;
+            } else if let Some(effects) = self.search_command(&command) {
+                return effects;
+            }
+        }
         match command {
+            Command::LineStart => {
+                self.input.home();
+                Vec::new()
+            }
+            Command::LineEnd => {
+                self.input.end();
+                Vec::new()
+            }
+            Command::KillToStart => {
+                self.input.kill_to_start();
+                Vec::new()
+            }
+            Command::KillToEnd => {
+                self.input.kill_to_end();
+                Vec::new()
+            }
+            Command::KillWordBack => {
+                self.input.kill_word_back();
+                Vec::new()
+            }
+            Command::HistorySearch => {
+                self.search = Some(HistorySearch {
+                    query: String::new(),
+                    hit: None,
+                    draft: self.input.text().to_owned(),
+                });
+                Vec::new()
+            }
             Command::Submit => self.submit(),
             Command::Complete => self.complete(),
             Command::Bound(name) => self.bound(&name),
@@ -1409,6 +1451,9 @@ impl App {
                 if let Some(session) = self.active_entry_mut() {
                     session.scroll = 0;
                     session.follow = true;
+                    if session.info.state == SessionState::Running {
+                        session.queued.push(text.clone());
+                    }
                 }
                 vec![Effect::Send { session_id, text }]
             }
@@ -1590,6 +1635,14 @@ impl App {
         if !applied {
             return;
         }
+        if let AgentEvent::UserMessage { text, .. } = event
+            && session
+                .queued
+                .first()
+                .is_some_and(|q| q.trim() == text.trim())
+        {
+            session.queued.remove(0);
+        }
         let moved = session.transcript.dropped() - dropped;
         if moved > 0
             && self.active.as_deref() == Some(session_id)
@@ -1672,6 +1725,9 @@ impl App {
                 session.info.state = state;
                 if state != SessionState::Running {
                     session.interrupting = false;
+                }
+                if state == SessionState::Exited {
+                    session.queued.clear();
                 }
                 vec![Effect::RefreshSessions]
             }
@@ -1917,6 +1973,89 @@ impl App {
         self.input.lines()
     }
 
+    /// Rows the queued-message preview takes above the status rule: two
+    /// messages and a `+N more` row at most.
+    pub fn queued_rows(&self) -> u16 {
+        let n = self.active_entry().map_or(0, |s| s.queued.len());
+        let shown = n.min(2) + usize::from(n > 2);
+        u16::try_from(shown).unwrap_or(3)
+    }
+
+    /// The messages queued behind the running turn of the active session.
+    pub fn queued(&self) -> &[String] {
+        self.active_entry().map_or(&[], |s| s.queued.as_slice())
+    }
+
+    /// The history search in progress: (query, whether it found an entry).
+    pub fn history_search(&self) -> Option<(&str, bool)> {
+        self.search
+            .as_ref()
+            .map(|s| (s.query.as_str(), s.hit.is_some()))
+    }
+
+    /// What a key does while the history search is on, or `None` to let it
+    /// end the search and act as usual.
+    fn search_command(&mut self, command: &Command) -> Option<Vec<Effect>> {
+        let search = self.search.as_mut()?;
+        match command {
+            Command::Insert(c) => {
+                search.query.push(*c);
+                let from = self.input.history.len();
+                self.search_from(from);
+            }
+            Command::Backspace => {
+                search.query.pop();
+                let from = self.input.history.len();
+                self.search_from(from);
+            }
+            Command::HistorySearch => {
+                let from = search.hit.unwrap_or(self.input.history.len());
+                self.search_from(from);
+            }
+            Command::Escape => {
+                if let Some(search) = self.search.take() {
+                    self.input.set_text(search.draft);
+                }
+            }
+            Command::Submit => self.search = None,
+            _ => {
+                self.search = None;
+                return None;
+            }
+        }
+        Some(Vec::new())
+    }
+
+    /// Shows the newest history entry before index `from` that holds the
+    /// query, or the draft when the query is empty or nothing holds it.
+    fn search_from(&mut self, from: usize) {
+        let Some(search) = self.search.as_mut() else {
+            return;
+        };
+        let needle = search.query.to_lowercase();
+        let found = if needle.is_empty() {
+            None
+        } else {
+            self.input.history[..from.min(self.input.history.len())]
+                .iter()
+                .rposition(|entry| entry.to_lowercase().contains(&needle))
+        };
+        match found {
+            Some(index) => {
+                search.hit = Some(index);
+                let entry = self.input.history[index].clone();
+                self.input.set_text(entry);
+            }
+            None if needle.is_empty() => {
+                search.hit = None;
+                let draft = search.draft.clone();
+                self.input.set_text(draft);
+            }
+            // Nothing older: the entry shown stays.
+            None => {}
+        }
+    }
+
     /// The input's whole text (the view draws `input_rows`).
     pub fn input_text(&self) -> &str {
         self.input.text()
@@ -2124,7 +2263,7 @@ impl App {
         let bottom = Bottom {
             input_rows: self.input_layout(input_width(area.width)).0,
             card_rows: self.card_rows(area.width),
-            queued_rows: 0,
+            queued_rows: self.queued_rows(),
         };
         layout::compute(area, bottom, &self.ui.demand(self.active.as_deref()))
     }
@@ -2262,6 +2401,19 @@ fn input_top(cursor_row: usize, height: u16) -> usize {
     cursor_row.saturating_sub(usize::from(height).saturating_sub(1))
 }
 
+/// Ctrl+R: the query, the history entry shown for it and the draft to bring
+/// back on Esc.
+#[derive(Debug, Clone)]
+struct HistorySearch {
+    query: String,
+    hit: Option<usize>,
+    draft: String,
+}
+
+/// A paste over this many lines, or this many characters, becomes a token.
+pub const PASTE_LINES: usize = 5;
+pub const PASTE_CHARS: usize = 1000;
+
 /// The input box: a text buffer with a cursor and a history of sent inputs.
 #[derive(Debug, Clone, Default)]
 struct Input {
@@ -2274,6 +2426,9 @@ struct Input {
     browsing: Option<usize>,
     /// What was typed before browsing started, restored after the newest entry.
     draft: String,
+    /// Large pastes, as (token text in `text`, the pasted text). The token
+    /// moves and deletes as one grapheme and is sent as the paste.
+    pastes: Vec<(String, String)>,
 }
 
 /// `/name args` when `input` is a slash command: Some((name, args)), the
@@ -2335,6 +2490,73 @@ impl Input {
 
     fn newline(&mut self) {
         self.insert_str("\n");
+    }
+
+    /// Inserts pasted text; a large paste becomes one token (`[paste 1 ·
+    /// 120 lines]`) that stands for it until the input is sent.
+    fn paste(&mut self, text: &str) {
+        let content = transcript::sanitize(&text.replace("\r\n", "\n").replace('\r', "\n"));
+        let lines = content.lines().count();
+        let chars = content.chars().count();
+        if lines <= PASTE_LINES && chars <= PASTE_CHARS {
+            self.insert_str(&content);
+            return;
+        }
+        let size = if lines > PASTE_LINES {
+            format!("{lines} lines")
+        } else {
+            format!("{chars} chars")
+        };
+        let token = format!("[paste {} \u{b7} {size}]", self.pastes.len() + 1);
+        self.insert_str(&token);
+        self.pastes.push((token, content));
+    }
+
+    /// The text with every paste token replaced by its paste.
+    fn submit_text(&self) -> String {
+        let mut text = self.text.clone();
+        for (token, content) in &self.pastes {
+            text = text.replace(token.as_str(), content);
+        }
+        text
+    }
+
+    /// The byte ranges of the paste tokens in the text.
+    fn token_ranges(&self) -> Vec<(usize, usize)> {
+        self.pastes
+            .iter()
+            .flat_map(|(token, _)| {
+                self.text
+                    .match_indices(token.as_str())
+                    .map(|(start, _)| (start, start + token.len()))
+            })
+            .collect()
+    }
+
+    /// Deletes back to the start of the cursor's line.
+    fn kill_to_start(&mut self) {
+        let start = self.line_start(self.cursor);
+        self.text.replace_range(start..self.cursor, "");
+        self.cursor = start;
+        self.browsing = None;
+    }
+
+    /// Deletes to the end of the cursor's line; at its end, the line break.
+    fn kill_to_end(&mut self) {
+        let mut end = self.line_end(self.cursor);
+        if end == self.cursor && end < self.text.len() {
+            end += 1;
+        }
+        self.text.replace_range(self.cursor..end, "");
+        self.browsing = None;
+    }
+
+    /// Deletes the word before the cursor (and the spaces between).
+    fn kill_word_back(&mut self) {
+        let end = self.cursor;
+        self.word_left();
+        self.text.replace_range(self.cursor..end, "");
+        self.browsing = None;
     }
 
     fn backspace(&mut self) {
@@ -2434,12 +2656,13 @@ impl Input {
         self.text.clear();
         self.cursor = 0;
         self.browsing = None;
+        self.pastes.clear();
     }
 
     /// Empties the input and returns its text, adding it to the history
     /// unless it is blank or repeats the newest entry.
     fn take(&mut self) -> String {
-        let text = std::mem::take(&mut self.text);
+        let text = self.submit_text();
         self.clear();
         if !text.trim().is_empty() && self.history.last() != Some(&text) {
             self.history.push(text.clone());
@@ -2527,6 +2750,13 @@ impl Input {
     }
 
     fn prev_boundary(&self, at: usize) -> usize {
+        if let Some((start, _)) = self
+            .token_ranges()
+            .into_iter()
+            .find(|&(start, end)| start < at && at <= end)
+        {
+            return start;
+        }
         self.text[..at]
             .grapheme_indices(true)
             .next_back()
@@ -2534,6 +2764,13 @@ impl Input {
     }
 
     fn next_boundary(&self, at: usize) -> usize {
+        if let Some((_, end)) = self
+            .token_ranges()
+            .into_iter()
+            .find(|&(start, end)| start <= at && at < end)
+        {
+            return end;
+        }
         self.text[at..]
             .graphemes(true)
             .next()
@@ -2578,6 +2815,24 @@ mod tests {
         let ok = input.cursor == text.len()
             || text.grapheme_indices(true).any(|(i, _)| i == input.cursor);
         assert!(ok, "cursor {} inside a grapheme of {text:?}", input.cursor);
+    }
+
+    #[test]
+    fn a_paste_token_moves_and_deletes_as_one_grapheme() {
+        let mut input = typed("a");
+        input.paste(&"x\n".repeat(10));
+        input.insert_char('b');
+        assert_eq!(input.text(), "a[paste 1 \u{b7} 10 lines]b");
+        input.left();
+        input.left();
+        assert_eq!(input.cursor(), (0, 1));
+        input.right();
+        input.delete();
+        assert_eq!(input.text(), "a[paste 1 \u{b7} 10 lines]");
+        assert_eq!(input.submit_text(), format!("a{}", "x\n".repeat(10)));
+        // Words and kills treat it as one too.
+        input.kill_word_back();
+        assert_eq!(input.text(), "");
     }
 
     #[test]
@@ -2903,6 +3158,126 @@ mod model_tests {
         let effects = app.update(Action::Sessions(vec![idle("s1", 2), idle("s2", 1)]));
         assert_eq!(effects, [subscribe("s1", 0)]);
         (app, t0)
+    }
+
+    // ----- Task 12: readline keys, history search, paste tokens, queue -----
+
+    fn alt_key(code: KeyCode) -> Action {
+        Action::Key(KeyEvent::new(code, KeyModifiers::ALT))
+    }
+
+    /// Types `text` and presses Enter; the effects of the Enter.
+    fn send_msg(app: &mut App, text: &str) -> Vec<Effect> {
+        typed(app, text);
+        app.update(key(KeyCode::Enter))
+    }
+
+    #[test]
+    fn kill_keys_edit_the_line() {
+        let (mut app, _) = attached();
+        typed(&mut app, "hello brave world");
+        app.update(alt_key(KeyCode::Backspace));
+        assert_eq!(app.input_text(), "hello brave ");
+        app.update(ctrl('a'));
+        app.update(ctrl('k'));
+        assert_eq!(app.input_text(), "");
+        typed(&mut app, "abc def");
+        app.update(alt_key(KeyCode::Char('b')));
+        app.update(ctrl('k'));
+        assert_eq!(app.input_text(), "abc ");
+        typed(&mut app, "x");
+        app.update(ctrl('u'));
+        assert_eq!(app.input_text(), "");
+        typed(&mut app, "ab");
+        app.update(ctrl('a'));
+        typed(&mut app, "x");
+        app.update(ctrl('e'));
+        typed(&mut app, "y");
+        assert_eq!(app.input_text(), "xaby");
+    }
+
+    #[test]
+    fn history_search_previews_and_enter_only_fills_the_input() {
+        let (mut app, _) = attached();
+        let mut sent = 0;
+        for m in ["cargo test", "git status", "cargo fmt"] {
+            sent += send_msg(&mut app, m).len();
+        }
+        assert_eq!(sent, 3);
+        app.update(ctrl('r'));
+        typed(&mut app, "cargo");
+        assert_eq!(app.input_text(), "cargo fmt");
+        app.update(ctrl('r'));
+        assert_eq!(app.input_text(), "cargo test");
+        let effects = app.update(key(KeyCode::Enter));
+        assert_eq!(app.input_text(), "cargo test");
+        assert!(effects.is_empty(), "enter did not send: {effects:?}");
+        assert!(app.history_search().is_none());
+    }
+
+    #[test]
+    fn escape_ends_history_search_and_restores_the_draft() {
+        let (mut app, _) = attached();
+        send_msg(&mut app, "cargo test");
+        typed(&mut app, "draft");
+        app.update(ctrl('r'));
+        typed(&mut app, "cargo");
+        assert_eq!(app.input_text(), "cargo test");
+        assert_eq!(app.history_search().map(|s| s.0), Some("cargo"));
+        app.update(key(KeyCode::Esc));
+        assert_eq!(app.input_text(), "draft");
+        assert!(app.history_search().is_none());
+    }
+
+    #[test]
+    fn a_large_paste_becomes_one_token_and_is_sent_whole() {
+        let (mut app, _) = attached();
+        let text: String = (0..120).map(|i| format!("line {i}\n")).collect();
+        let effects = app.update(Action::Paste(text.clone()));
+        assert!(effects.is_empty());
+        assert_eq!(app.input_text(), "[paste 1 \u{b7} 120 lines]");
+        app.update(key(KeyCode::Backspace));
+        assert_eq!(app.input_text(), "", "the token goes whole");
+        app.update(Action::Paste(text.clone()));
+        let effects = app.update(key(KeyCode::Enter));
+        assert_eq!(effects, [send("s1", &text)]);
+        assert_eq!(app.input_text(), "");
+    }
+
+    #[test]
+    fn a_small_paste_stays_text() {
+        let (mut app, _) = attached();
+        app.update(Action::Paste("one\ntwo".into()));
+        assert_eq!(app.input_text(), "one\ntwo");
+    }
+
+    #[test]
+    fn messages_sent_while_running_preview_until_they_start() {
+        let (mut app, _) = attached();
+        send_msg(&mut app, "first");
+        assert_eq!(app.queued_rows(), 0, "idle: nothing queues");
+        running(&mut app, "s1");
+        send_msg(&mut app, "then bump the changelog");
+        assert_eq!(app.queued_rows(), 1);
+        app.update(event(
+            "s1",
+            1,
+            AgentEvent::UserMessage {
+                text: "then bump the changelog".into(),
+                turn: Some(2),
+            },
+        ));
+        assert_eq!(app.queued_rows(), 0);
+    }
+
+    #[test]
+    fn queued_rows_show_two_and_a_count() {
+        let (mut app, _) = attached();
+        running(&mut app, "s1");
+        for m in ["a", "b", "c", "d"] {
+            send_msg(&mut app, m);
+        }
+        assert_eq!(app.queued_rows(), 3);
     }
 
     fn turn_events(first: u64, id: &str) -> Vec<Action> {
@@ -4617,7 +4992,16 @@ mod model_tests {
     #[test]
     fn input_layout_scrolls_to_keep_the_cursor_visible() {
         let (mut app, _) = attached();
-        app.update(Action::Paste("0\n1\n2\n3\n4\n5\n6\n7\n8\n9".into()));
+        // Typed with Shift+Enter: a paste this long would become a token.
+        for (i, c) in "0123456789".chars().enumerate() {
+            if i > 0 {
+                app.update(Action::Key(KeyEvent::new(
+                    KeyCode::Enter,
+                    KeyModifiers::SHIFT,
+                )));
+            }
+            typed(&mut app, &c.to_string());
+        }
         assert_eq!(app.input_layout(20), (MAX_INPUT_LINES, 7, 1));
         assert_eq!(app.input_rows(20), ["2", "3", "4", "5", "6", "7", "8", "9"]);
         for _ in 0..9 {
@@ -5018,11 +5402,11 @@ mod model_tests {
         let mut app = completing_app();
         app.update(Action::Commands {
             commands: vec![review_command()],
-            keys: vec![binding("ctrl+r", "review", "README.md bugs")],
+            keys: vec![binding("ctrl+g", "review", "README.md bugs")],
         });
         assert_eq!(
             app.update(Action::Key(KeyEvent::new(
-                KeyCode::Char('r'),
+                KeyCode::Char('g'),
                 KeyModifiers::CONTROL
             ))),
             vec![Effect::RunCommand {
