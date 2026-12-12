@@ -74,7 +74,7 @@ pub fn render(
             writeln!(err, "[error] {}", text(message, on_err))
         }
         // The input as compact JSON, so a script can answer with `h7 approve`.
-        AgentEvent::ApprovalRequested { id, tool, input } => writeln!(
+        AgentEvent::ApprovalRequested { id, tool, input, .. } => writeln!(
             out,
             "[approval {}] {} {}",
             field(id, on_out),
@@ -107,6 +107,7 @@ pub fn render(
         | AgentEvent::TurnCompleted { .. }
         | AgentEvent::Raw { .. }
         // An event type from a newer server.
+        | AgentEvent::Notice { .. }
         | AgentEvent::Unknown => Ok(()),
     }
 }
@@ -131,6 +132,7 @@ fn text(text: &str, terminal: bool) -> Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
+    use h7_protocol::event::ToolKind;
     use serde_json::json;
 
     use super::*;
@@ -184,6 +186,7 @@ mod tests {
         let event = AgentEvent::ToolCall {
             id: "1".into(),
             name: "Read".into(),
+            kind: ToolKind::Other,
             input: json!({"path": "x"}),
         };
         assert_eq!(rendered(&event), ("[tool] Read\n".into(), String::new()));
@@ -252,6 +255,7 @@ mod tests {
         let requested = AgentEvent::ApprovalRequested {
             id: "a1".into(),
             tool: "shell".into(),
+            kind: ToolKind::Other,
             input: json!({"command": "echo hi"}),
         };
         assert_eq!(
@@ -333,6 +337,7 @@ mod tests {
         let approval = AgentEvent::ApprovalRequested {
             id: format!("a\n1{osc}"),
             tool: format!("sh\tell{osc}"),
+            kind: ToolKind::Other,
             input: json!({ "command": format!("x\u{9b}{osc}") }),
         };
         assert_eq!(
@@ -352,6 +357,7 @@ mod tests {
         let tool = AgentEvent::ToolCall {
             id: "1".into(),
             name: format!("Read{osc}"),
+            kind: ToolKind::Other,
             input: json!({}),
         };
         assert_eq!(rendered_to(&tool, BOTH).0, format!("[tool] Read{shown}\n"));

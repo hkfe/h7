@@ -20,28 +20,38 @@ pub struct SessionConfig {
     pub permission_mode: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BackendCommand {
-    UserMessage(String),
-    Interrupt,
-    /// A client's answer to the backend's `ApprovalRequested { id, .. }`.
-    Approval {
-        id: String,
-        approved: bool,
-    },
-    Shutdown,
+/// What a session asks of its backend; defined in `h7-protocol` so that the
+/// plugin host can name it too.
+pub use h7_protocol::command::AgentCommand;
+
+/// What a backend can do, beyond running a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackendInfo {
+    pub name: &'static str,
+    /// Whether the backend's agent can be given extra tools over MCP (used
+    /// for plugin tools from Milestone 4).
+    pub tool_injection: bool,
 }
 
 /// A running backend session. Its `events` stream ends with `SessionExited`,
 /// after which the backend closes the channel.
 pub struct BackendHandle {
-    pub commands: mpsc::Sender<BackendCommand>,
+    pub commands: mpsc::Sender<AgentCommand>,
     pub events: mpsc::Receiver<AgentEvent>,
 }
 
 #[async_trait::async_trait]
 pub trait Backend: Send + Sync {
     fn name(&self) -> &'static str;
+
+    /// What the backend can do. By default: its name, and no tool injection.
+    fn describe(&self) -> BackendInfo {
+        BackendInfo {
+            name: self.name(),
+            tool_injection: false,
+        }
+    }
+
     async fn spawn(&self, config: SessionConfig) -> anyhow::Result<BackendHandle>;
 }
 
@@ -63,5 +73,49 @@ impl BackendRegistry {
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn Backend>> {
         self.backends.get(name).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A backend that keeps the default description.
+    struct Plain;
+
+    #[async_trait::async_trait]
+    impl Backend for Plain {
+        fn name(&self) -> &'static str {
+            "plain"
+        }
+
+        async fn spawn(&self, _: SessionConfig) -> anyhow::Result<BackendHandle> {
+            anyhow::bail!("never spawned")
+        }
+    }
+
+    #[test]
+    fn backends_describe_themselves() {
+        assert_eq!(
+            claude::ClaudeBackend.describe(),
+            BackendInfo {
+                name: "claude",
+                tool_injection: true,
+            }
+        );
+        assert_eq!(
+            fake::FakeBackend.describe(),
+            BackendInfo {
+                name: "fake",
+                tool_injection: true,
+            }
+        );
+        assert_eq!(
+            Plain.describe(),
+            BackendInfo {
+                name: "plain",
+                tool_injection: false,
+            }
+        );
     }
 }

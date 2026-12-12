@@ -186,7 +186,9 @@ impl Transcript {
                 self.push(Item::User(sanitize(text)));
             }
             AgentEvent::AssistantText { text, partial } => self.assistant_text(text, *partial),
-            AgentEvent::ToolCall { id, name, input } => {
+            AgentEvent::ToolCall {
+                id, name, input, ..
+            } => {
                 self.close_partial();
                 self.push(Item::Tool {
                     id: id.clone(),
@@ -215,7 +217,9 @@ impl Transcript {
                     self.touch(index);
                 }
             }
-            AgentEvent::ApprovalRequested { id, tool, input } => {
+            AgentEvent::ApprovalRequested {
+                id, tool, input, ..
+            } => {
                 self.close_partial();
                 self.push(Item::Approval {
                     id: id.clone(),
@@ -257,7 +261,11 @@ impl Transcript {
                 self.close_partial();
                 self.push(Item::Exited(*code));
             }
-            AgentEvent::Usage { .. } | AgentEvent::Raw { .. } | AgentEvent::Unknown => {}
+            // Notices are shown from Task 4 on.
+            AgentEvent::Usage { .. }
+            | AgentEvent::Raw { .. }
+            | AgentEvent::Notice { .. }
+            | AgentEvent::Unknown => {}
         }
         true
     }
@@ -695,6 +703,7 @@ pub fn display_width(text: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use h7_protocol::event::ToolKind;
     use serde_json::json;
 
     use super::*;
@@ -956,6 +965,7 @@ mod tests {
             AgentEvent::ToolCall {
                 id: "t1".into(),
                 name: "Bash".into(),
+                kind: ToolKind::Other,
                 input: json!({"command": "ls"}),
             },
             text("b", true),
@@ -969,6 +979,7 @@ mod tests {
         let call = |id: &str| AgentEvent::ToolCall {
             id: id.into(),
             name: "Bash".into(),
+            kind: ToolKind::Other,
             input: json!({"command": "ls -la"}),
         };
         let t = applied(&[
@@ -1020,6 +1031,7 @@ mod tests {
         let request = |id: &str| AgentEvent::ApprovalRequested {
             id: id.into(),
             tool: "shell".into(),
+            kind: ToolKind::Other,
             input: json!({"command": "echo hi"}),
         };
         let t = applied(&[
@@ -1175,6 +1187,7 @@ mod tests {
             AgentEvent::ToolCall {
                 id: "t1".into(),
                 name: "Ba\u{1b}sh".into(),
+                kind: ToolKind::Other,
                 input: json!({"command": "ls\t-la\u{0}"}),
             },
             AgentEvent::ToolResult {
@@ -1249,6 +1262,7 @@ mod tests {
             AgentEvent::ToolCall {
                 id: "t1".into(),
                 name: "Bash".into(),
+                kind: ToolKind::Other,
                 input: json!({"command": "ls"}),
             },
             AgentEvent::ToolResult {
@@ -1330,6 +1344,7 @@ mod tests {
             &AgentEvent::ToolCall {
                 id: "t1".into(),
                 name: "Bash".into(),
+                kind: ToolKind::Other,
                 input: json!({"command": "ls"}),
             },
         );

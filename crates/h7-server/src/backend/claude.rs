@@ -122,11 +122,11 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use h7_protocol::event::AgentEvent;
+use h7_protocol::event::{AgentEvent, ToolKind};
 use serde_json::{Value, json};
 
 use super::process::{ProcessSpec, spawn_json_lines};
-use super::{Backend, BackendHandle, SessionConfig};
+use super::{Backend, BackendHandle, BackendInfo, SessionConfig};
 
 const BACKEND: &str = "claude";
 /// Permission modes in which the CLI never asks: `bypassPermissions` allows
@@ -169,6 +169,14 @@ pub struct ClaudeBackend;
 impl Backend for ClaudeBackend {
     fn name(&self) -> &'static str {
         BACKEND
+    }
+
+    /// Claude Code takes extra tools from MCP servers (`--mcp-config`).
+    fn describe(&self) -> BackendInfo {
+        BackendInfo {
+            name: BACKEND,
+            tool_injection: true,
+        }
     }
 
     /// Starts `claude` from PATH. On Windows a `.cmd` shim is run through
@@ -265,6 +273,7 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
             Some("tool_use") => Some(AgentEvent::ToolCall {
                 id: string(&block["id"])?,
                 name: string(&block["name"])?,
+                kind: ToolKind::Other,
                 input: block["input"].clone(),
             }),
             _ => None,
@@ -320,7 +329,12 @@ fn permission_request(value: &Value) -> Option<AgentEvent> {
     let tool = string(&request["tool_name"])?;
     let input = request["input"].clone();
     keep_input(&id, &input);
-    Some(AgentEvent::ApprovalRequested { id, tool, input })
+    Some(AgentEvent::ApprovalRequested {
+        id,
+        tool,
+        kind: ToolKind::Other,
+        input,
+    })
 }
 
 /// Maps each block of `message.content` with `map`; the flag is false if
@@ -515,7 +529,10 @@ mod tests {
         let call = position(&events, "ToolCall", |e| {
             matches!(e, AgentEvent::ToolCall { .. })
         });
-        let AgentEvent::ToolCall { id, name, input } = &events[call] else {
+        let AgentEvent::ToolCall {
+            id, name, input, ..
+        } = &events[call]
+        else {
             unreachable!()
         };
         assert_eq!(name, "Read");
@@ -713,6 +730,7 @@ mod tests {
         AgentEvent::ApprovalRequested {
             id: id.into(),
             tool: "Write".into(),
+            kind: ToolKind::Other,
             input: serde_json::json!({"file_path": "REDACTED_PATH\\probe.txt", "content": "hi"}),
         }
     }

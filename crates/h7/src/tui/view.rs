@@ -602,7 +602,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use h7_protocol::event::{AgentEvent, SessionState};
+    use h7_protocol::event::{AgentEvent, SessionState, ToolKind};
     use h7_protocol::methods::SessionInfo;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -750,6 +750,7 @@ mod tests {
         AgentEvent::ApprovalRequested {
             id: "a1".into(),
             tool: "shell".into(),
+            kind: ToolKind::Other,
             input: json!({"command": "echo hi", "timeout": 5}),
         }
     }
@@ -782,11 +783,13 @@ mod tests {
                 AgentEvent::ToolCall {
                     id: "t1".into(),
                     name: "shell".into(),
+                    kind: ToolKind::Other,
                     input: json!({"command": "ls -la"}),
                 },
                 AgentEvent::ToolCall {
                     id: "t2".into(),
                     name: "read".into(),
+                    kind: ToolKind::Other,
                     input: json!({"file_path": "missing.txt"}),
                 },
                 AgentEvent::ToolResult {
@@ -1134,6 +1137,7 @@ mod tests {
             vec![AgentEvent::ApprovalRequested {
                 id: "a1".into(),
                 tool: "shell".into(),
+                kind: ToolKind::Other,
                 input: json!({"command": "cargo ".repeat(40)}),
             }],
         );
@@ -1184,6 +1188,7 @@ mod tests {
             vec![AgentEvent::ApprovalRequested {
                 id: "a1".into(),
                 tool: "shell".into(),
+                kind: ToolKind::Other,
                 input: input.into(),
             }],
         );
@@ -1486,6 +1491,7 @@ mod tests {
                 AgentEvent::ToolCall {
                     id: "t1".into(),
                     name: "shell".into(),
+                    kind: ToolKind::Other,
                     input: json!({"command": "cargo test ".repeat(30)}),
                 },
                 AgentEvent::ToolResult {

@@ -293,6 +293,20 @@ it. A milestone 1 `h7 run` or `h7 send` then waits until the request is
 answered from a milestone 2 client (`h7 approve`, or the UI) or the turn is
 interrupted.
 
+## What changed in milestone 3
+
+Every backend now speaks the same vocabulary inside H7:
+
+- Tool calls and approval requests carry a `kind` saying what the tool does,
+  whatever the agent calls it: `read`, `edit`, `shell`, `search`, `web`,
+  `plugin` or `other`. The agent's own tool name stays beside it.
+- A new event, `notice` (`level` `info`, `warn` or `error`, and a `text`),
+  carries messages from H7 itself or, later, from plugins.
+
+The protocol version is still 1. Both changes are additive: an event without
+`kind` (a session log or a milestone 2 server) reads as kind `other`, and a
+milestone 2 client ignores `kind` and skips `notice` events.
+
 ## Current limits
 
 - One real backend: Claude Code.

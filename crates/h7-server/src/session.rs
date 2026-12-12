@@ -32,7 +32,7 @@
 //! client already did, say) is not recorded at all, so each request is
 //! resolved at most once in the log. `approve` reserves a slot in the command
 //! channel first, then, under the lock, checks that the approval is pending,
-//! records `ApprovalResolved` and sends `BackendCommand::Approval` on the
+//! records `ApprovalResolved` and sends `AgentCommand::Approval` on the
 //! slot: the check-and-remove is atomic, so the first answer wins and later
 //! ones get `ApprovalNotPending`. A backend's own `ApprovalResolved` clears
 //! the entry too, with nothing sent back.
@@ -121,7 +121,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tracing::instrument::WithSubscriber;
 
-use crate::backend::{BackendCommand, BackendHandle, BackendRegistry, SessionConfig};
+use crate::backend::{AgentCommand, BackendHandle, BackendRegistry, SessionConfig};
 use crate::bus::EventBus;
 
 /// Live updates a subscriber may fall behind by before it starts losing them.
@@ -429,7 +429,7 @@ struct Session {
     cwd: PathBuf,
     created_at_ms: u64,
     bus: Arc<EventBus>,
-    commands: mpsc::Sender<BackendCommand>,
+    commands: mpsc::Sender<AgentCommand>,
     log: Mutex<Log>,
     /// Mirrors `Log::state` so `close` can wait for `Exited` without the lock.
     state: watch::Receiver<SessionState>,
@@ -600,7 +600,7 @@ impl Session {
         id: String,
         backend: String,
         cwd: PathBuf,
-        commands: mpsc::Sender<BackendCommand>,
+        commands: mpsc::Sender<AgentCommand>,
         bus: Arc<EventBus>,
     ) -> Self {
         let (live, _) = broadcast::channel(LIVE_CAPACITY);
@@ -772,7 +772,7 @@ impl Session {
             log.set_state(SessionState::Exited);
         }
         drop(log);
-        if let Err(error) = self.commands.try_send(BackendCommand::Shutdown) {
+        if let Err(error) = self.commands.try_send(AgentCommand::Shutdown) {
             tracing::warn!(
                 session_id = %self.id,
                 %error,
@@ -914,7 +914,7 @@ impl Session {
                     for event in events {
                         log.append(event);
                     }
-                    permit.send(BackendCommand::UserMessage(text));
+                    permit.send(AgentCommand::UserMessage(text));
                     log.current = Some(Current {
                         turn,
                         delivered: true,
@@ -941,7 +941,7 @@ impl Session {
     /// Waits for a slot in the backend's command channel, without the lock;
     /// `None` if the session exits first. An exited backend may never free a
     /// slot, so the exit ends the wait.
-    async fn reserve(&self) -> Option<Result<mpsc::Permit<'_, BackendCommand>, SessionError>> {
+    async fn reserve(&self) -> Option<Result<mpsc::Permit<'_, AgentCommand>, SessionError>> {
         let mut state = self.state.clone();
         tokio::select! {
             reserved = self.commands.reserve() => Some(reserved.map_err(|_| self.closed_error())),
@@ -964,7 +964,7 @@ impl Session {
             return Err(exited());
         }
         log.cancel_approvals();
-        permit.send(BackendCommand::Interrupt);
+        permit.send(AgentCommand::Interrupt);
         Ok(())
     }
 
@@ -995,7 +995,7 @@ impl Session {
         });
         debug_assert!(recorded, "checked pending under this lock");
         // Milestone 3: the answer will pass through the bus (to-backend direction) here.
-        permit.send(BackendCommand::Approval {
+        permit.send(AgentCommand::Approval {
             id: approval_id,
             approved,
         });
@@ -1008,7 +1008,7 @@ impl Session {
         let shutdown = async {
             if !self.is_exited() {
                 // A closed channel means the backend is already going away.
-                let _ = self.commands.send(BackendCommand::Shutdown).await;
+                let _ = self.commands.send(AgentCommand::Shutdown).await;
             }
             // Neither sender is dropped before the state is `Exited`, so these
             // only return once the session has exited and its log is written.
@@ -1032,12 +1032,12 @@ impl Session {
 /// Shuts down a backend started for a session that was then refused. Its
 /// events are read (and dropped) until it is gone, so it never blocks on a
 /// full event channel, for at most [`CLOSE_TIMEOUT`].
-fn abandon(commands: mpsc::Sender<BackendCommand>, mut events: mpsc::Receiver<AgentEvent>) {
+fn abandon(commands: mpsc::Sender<AgentCommand>, mut events: mpsc::Receiver<AgentEvent>) {
     tokio::spawn(
         async move {
             let stop = async {
                 // A closed channel means the backend is already going away.
-                let _ = commands.send(BackendCommand::Shutdown).await;
+                let _ = commands.send(AgentCommand::Shutdown).await;
                 drop(commands);
                 while events.recv().await.is_some() {}
             };
@@ -1184,6 +1184,7 @@ mod tests {
     use super::*;
     use crate::backend::fake::FakeBackend;
     use crate::bus::Interceptor;
+    use h7_protocol::event::ToolKind;
 
     const WAIT: Duration = Duration::from_secs(5);
 
@@ -1736,7 +1737,7 @@ mod tests {
     /// out, so the test can end the session and nothing closes on its own.
     #[derive(Default)]
     struct StuckBackend {
-        ends: Mutex<Vec<(mpsc::Receiver<BackendCommand>, mpsc::Sender<AgentEvent>)>>,
+        ends: Mutex<Vec<(mpsc::Receiver<AgentCommand>, mpsc::Sender<AgentEvent>)>>,
     }
 
     impl StuckBackend {
@@ -2086,7 +2087,7 @@ mod tests {
             tokio::spawn(async move {
                 while let Some(command) = command_rx.recv().await {
                     match command {
-                        BackendCommand::UserMessage(text) => {
+                        AgentCommand::UserMessage(text) => {
                             received.lock().unwrap().push(text);
                             let done = AgentEvent::TurnCompleted {
                                 is_error: false,
@@ -2097,8 +2098,8 @@ mod tests {
                                 break;
                             }
                         }
-                        BackendCommand::Interrupt | BackendCommand::Approval { .. } => {}
-                        BackendCommand::Shutdown => break,
+                        AgentCommand::Interrupt | AgentCommand::Approval { .. } => {}
+                        AgentCommand::Shutdown => break,
                     }
                 }
                 let _ = event_tx
@@ -2310,7 +2311,7 @@ mod tests {
         assert!(gave_up.is_err(), "the channel should have been full");
         // Make room: the backend reads turn 1's message.
         let first = backend.ends.lock().unwrap()[0].0.try_recv().unwrap();
-        assert!(matches!(first, BackendCommand::UserMessage(ref t) if t == "first"));
+        assert!(matches!(first, AgentCommand::UserMessage(ref t) if t == "first"));
 
         let deadline = tokio::time::Instant::now() + WAIT;
         loop {
@@ -2322,7 +2323,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         let second = backend.ends.lock().unwrap()[0].0.try_recv().unwrap();
-        assert!(matches!(second, BackendCommand::UserMessage(ref t) if t == "second"));
+        assert!(matches!(second, AgentCommand::UserMessage(ref t) if t == "second"));
     }
 
     /// Panics on every `UserMessage` whose text is `boom`.
@@ -2371,7 +2372,7 @@ mod tests {
             *self.stopped.lock().unwrap() = Some(stopped_rx);
             tokio::spawn(async move {
                 while let Some(command) = command_rx.recv().await {
-                    if matches!(command, BackendCommand::Shutdown) {
+                    if matches!(command, AgentCommand::Shutdown) {
                         break;
                     }
                 }
@@ -2602,7 +2603,7 @@ mod tests {
             let shut_down = self.shut_down.clone();
             tokio::spawn(async move {
                 while let Some(command) = command_rx.recv().await {
-                    if matches!(command, BackendCommand::Shutdown) {
+                    if matches!(command, AgentCommand::Shutdown) {
                         shut_down.notify_one();
                         break;
                     }
@@ -2719,6 +2720,7 @@ mod tests {
         AgentEvent::ApprovalRequested {
             id: id.into(),
             tool: "shell".into(),
+            kind: ToolKind::Shell,
             input: serde_json::json!({"command": "echo hi"}),
         }
     }
@@ -2769,17 +2771,17 @@ mod tests {
     /// never ends a turn otherwise. The test can emit events of its own.
     #[derive(Default)]
     struct Asker {
-        commands: Arc<Mutex<Vec<BackendCommand>>>,
+        commands: Arc<Mutex<Vec<AgentCommand>>>,
         events: Mutex<Option<mpsc::Sender<AgentEvent>>>,
     }
 
     impl Asker {
-        fn approvals(&self) -> Vec<BackendCommand> {
+        fn approvals(&self) -> Vec<AgentCommand> {
             self.commands
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|c| matches!(c, BackendCommand::Approval { .. }))
+                .filter(|c| matches!(c, AgentCommand::Approval { .. }))
                 .cloned()
                 .collect()
         }
@@ -2796,7 +2798,7 @@ mod tests {
         }
 
         async fn spawn(&self, _: SessionConfig) -> anyhow::Result<BackendHandle> {
-            let (commands, mut command_rx) = mpsc::channel::<BackendCommand>(64);
+            let (commands, mut command_rx) = mpsc::channel::<AgentCommand>(64);
             let (event_tx, events) = mpsc::channel(64);
             *self.events.lock().unwrap() = Some(event_tx.clone());
             let received = self.commands.clone();
@@ -2804,16 +2806,14 @@ mod tests {
                 while let Some(command) = command_rx.recv().await {
                     received.lock().unwrap().push(command.clone());
                     let replies = match command {
-                        BackendCommand::UserMessage(text) => {
-                            text.split(',').map(requested).collect()
-                        }
-                        BackendCommand::Interrupt => vec![AgentEvent::TurnCompleted {
+                        AgentCommand::UserMessage(text) => text.split(',').map(requested).collect(),
+                        AgentCommand::Interrupt => vec![AgentEvent::TurnCompleted {
                             is_error: true,
                             result: None,
                             turn: None,
                         }],
-                        BackendCommand::Approval { .. } => vec![],
-                        BackendCommand::Shutdown => break,
+                        AgentCommand::Approval { .. } => vec![],
+                        AgentCommand::Shutdown => break,
                     };
                     for reply in replies {
                         let _ = event_tx.send(reply).await;
@@ -2892,11 +2892,11 @@ mod tests {
         assert_eq!(
             backend.approvals(),
             vec![
-                BackendCommand::Approval {
+                AgentCommand::Approval {
                     id: "x".into(),
                     approved: true
                 },
-                BackendCommand::Approval {
+                AgentCommand::Approval {
                     id: "y".into(),
                     approved: false
                 },
@@ -2985,7 +2985,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(
             backend.approvals(),
-            vec![BackendCommand::Approval {
+            vec![AgentCommand::Approval {
                 id: "x".into(),
                 approved
             }]
@@ -3128,7 +3128,7 @@ mod tests {
         wait_approvals_received(&backend, 1).await;
         assert_eq!(
             backend.approvals(),
-            vec![BackendCommand::Approval {
+            vec![AgentCommand::Approval {
                 id: "y".into(),
                 approved: false
             }]

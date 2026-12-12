@@ -981,7 +981,9 @@ impl App {
                     *session.cost_usd.get_or_insert(0.0) += cost;
                 }
             }
-            AgentEvent::ApprovalRequested { id, tool, input } => {
+            AgentEvent::ApprovalRequested {
+                id, tool, input, ..
+            } => {
                 session.approvals.push(PendingApproval {
                     id: id.clone(),
                     tool: transcript::sanitize(tool),
@@ -1776,6 +1778,7 @@ mod tests {
 #[cfg(test)]
 mod model_tests {
     use crossterm::event::{MouseButton, MouseEventKind};
+    use h7_protocol::event::ToolKind;
     use serde_json::json;
 
     use super::*;
@@ -1839,6 +1842,7 @@ mod model_tests {
         AgentEvent::ApprovalRequested {
             id: id.into(),
             tool: "shell".into(),
+            kind: ToolKind::Other,
             input: json!({"command": "echo hi"}),
         }
     }
