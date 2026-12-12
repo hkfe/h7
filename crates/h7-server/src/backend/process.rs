@@ -382,6 +382,8 @@ impl Driver {
                         let out = lock(&self.codec).approval(&id, approved);
                         self.apply(out, "approval answer");
                     }
+                    // Task 2 of M5.
+                    Some(AgentCommand::SetModel(_) | AgentCommand::SetMode(_)) => {}
                     Some(AgentCommand::Shutdown) | None => {
                         if command.is_none() {
                             commands_open = false;

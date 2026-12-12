@@ -77,6 +77,10 @@ pub mod code {
     pub const PLUGIN_NOT_FOUND: i32 = -32008;
     /// A command raised or overran; a reload or enable failed to load.
     pub const PLUGIN_FAILED: i32 = -32009;
+    /// `config.get`/`config.set` of an unknown key or a value of the wrong type.
+    pub const INVALID_SETTING: i32 = -32010;
+    /// `plugin.approve` whose permissions differ from the plugin's `plugin.toml` now.
+    pub const APPROVAL_STALE: i32 = -32011;
 }
 
 impl Request {

@@ -9,6 +9,8 @@ pub enum PluginState {
     Loaded,
     Disabled,
     Failed,
+    /// Its `plugin.toml` asks for permissions nobody approved yet; not loaded.
+    NeedsApproval,
     #[serde(other)]
     Unknown,
 }
@@ -26,6 +28,133 @@ pub struct PluginInfo {
     pub tools: Vec<String>,
     #[serde(default)]
     pub status: bool,
+    /// What the plugin asks for, if it declares any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<PermissionSet>,
+}
+
+/// How far a plugin may reach into other sessions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionAccess {
+    #[default]
+    None,
+    Read,
+    Drive,
+}
+
+/// A memory scope a plugin may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryScope {
+    Global,
+    Project,
+    Session,
+}
+
+impl MemoryScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Project => "project",
+            Self::Session => "session",
+        }
+    }
+}
+
+/// What a plugin may do beyond pure computation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionSet {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fs_read: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fs_write: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exec: Vec<String>,
+    #[serde(default)]
+    pub sessions: SessionAccess,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory: Vec<MemoryScope>,
+}
+
+impl PermissionSet {
+    pub fn is_empty(&self) -> bool {
+        self.fs_read.is_empty()
+            && self.fs_write.is_empty()
+            && self.exec.is_empty()
+            && self.sessions == SessionAccess::None
+            && self.memory.is_empty()
+    }
+
+    /// Sorted and deduplicated: two sets asking for the same are equal.
+    pub fn normalized(mut self) -> Self {
+        for list in [&mut self.fs_read, &mut self.fs_write, &mut self.exec] {
+            list.sort();
+            list.dedup();
+        }
+        self.memory.sort();
+        self.memory.dedup();
+        self
+    }
+
+    /// One line per grant, for prompts: "read files in {project}", "run git", ...
+    pub fn describe(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        lines.extend(self.fs_read.iter().map(|p| format!("read files in {p}")));
+        lines.extend(
+            self.fs_write
+                .iter()
+                .map(|p| format!("read and write files in {p}")),
+        );
+        lines.extend(self.exec.iter().map(|p| format!("run {p}")));
+        match self.sessions {
+            SessionAccess::None => {}
+            SessionAccess::Read => lines.push("read sessions and their history".into()),
+            SessionAccess::Drive => lines.push("create, drive and read sessions".into()),
+        }
+        lines.extend(
+            self.memory
+                .iter()
+                .map(|s| format!("use {} memory", s.as_str())),
+        );
+        lines
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginApproveParams {
+    pub name: String,
+    pub permissions: PermissionSet,
+    pub approved: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginApprovalNeededParams {
+    pub plugin: PluginInfo,
+}
+
+/// What a command argument holds, for completion. A kind this build does not know reads as `String`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArgKind {
+    Enum,
+    Session,
+    Path,
+    Rest,
+    #[serde(other)]
+    String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArgSpec {
+    pub name: String,
+    pub kind: ArgKind,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<String>,
+    #[serde(default)]
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49,11 +178,38 @@ pub struct CommandInfo {
     pub name: String,
     pub description: String,
     pub plugin: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<ArgSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeyBinding {
+    pub key: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: String,
+    pub plugin: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommandListResult {
     pub commands: Vec<CommandInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<KeyBinding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommandCompleteParams {
+    pub session_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub args: String,
+}
+
+/// Each candidate replaces the last word of `args`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommandCompleteResult {
+    pub candidates: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -145,10 +301,113 @@ pub fn is_tool_name(name: &str) -> bool {
     chars_match(name, 64, ok, ok)
 }
 
-/// Commands built into H7's core (handled by clients, listed in their help). A plugin
-/// can never register one of these names, so a built-in command is never shadowed.
-/// M5 adds `model` and `mode` here (spec section 9.1).
-pub const BUILTIN_COMMANDS: [&str; 1] = ["help"];
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingKind {
+    Boolean,
+    Number,
+    Enum,
+    #[serde(other)]
+    String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SettingInfo {
+    pub plugin: String,
+    pub key: String,
+    pub kind: SettingKind,
+    pub default: Value,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub values: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigEntry {
+    /// `plugins.<plugin>.<key>`.
+    pub key: String,
+    pub value: Value,
+    pub is_set: bool,
+    pub setting: SettingInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigListResult {
+    pub entries: Vec<ConfigEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigGetParams {
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigSetParams {
+    pub key: String,
+    /// `None`: back to the default.
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+/// `CommandInfo.plugin` of the built-in commands.
+pub const BUILTIN_PLUGIN: &str = "h7";
+
+/// Commands built into H7: `help` is each client's own, `model` and `mode` run in the
+/// server (`command.run`). A plugin can never register one of these names, so a built-in
+/// command is never shadowed.
+pub const BUILTIN_COMMANDS: [&str; 3] = ["help", "model", "mode"];
+
+/// The built-ins a client handles itself; the rest go to `command.run`.
+pub const CLIENT_COMMANDS: [&str; 1] = ["help"];
+
+/// `ctrl+r`, `alt+shift+x`, `f5`... normalised (lower case, modifiers in the order ctrl,
+/// alt, shift); `None` if invalid.
+pub fn normalize_key(key: &str) -> Option<String> {
+    let lower = key.to_ascii_lowercase();
+    let mut parts: Vec<&str> = lower.split('+').collect();
+    let last = parts.pop()?;
+    let (mut ctrl, mut alt, mut shift) = (false, false, false);
+    for part in parts {
+        let flag = match part {
+            "ctrl" => &mut ctrl,
+            "alt" => &mut alt,
+            "shift" => &mut shift,
+            _ => return None,
+        };
+        if *flag {
+            return None;
+        }
+        *flag = true;
+    }
+    let function_key = last
+        .strip_prefix('f')
+        .and_then(|n| n.parse::<u8>().ok())
+        .is_some_and(|n| (1..=12).contains(&n));
+    let plain = last.len() == 1
+        && last
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    if !(function_key || (plain && (ctrl || alt))) {
+        return None;
+    }
+    let mut out = String::new();
+    for (on, name) in [(ctrl, "ctrl+"), (alt, "alt+"), (shift, "shift+")] {
+        if on {
+            out.push_str(name);
+        }
+    }
+    out.push_str(last);
+    Some(out)
+}
+
+/// `^[a-z][a-z0-9_]{0,31}$`: setting keys.
+pub fn is_setting_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    matches!(chars.next(), Some('a'..='z'))
+        && key.len() <= 32
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
 
 #[cfg(test)]
 mod tests {
@@ -167,7 +426,8 @@ mod tests {
                 detail: None,
                 commands: vec![],
                 tools: vec![],
-                status: false
+                status: false,
+                permissions: None
             }
         );
         let info: PluginInfo =
@@ -220,5 +480,114 @@ mod tests {
         assert!(is_tool_name("note_add") && is_tool_name("A-1") && is_tool_name(&"a".repeat(64)));
         assert!(!is_tool_name("") && !is_tool_name("a.b") && !is_tool_name(&"a".repeat(65)));
         assert!(BUILTIN_COMMANDS.iter().all(|c| is_command_name(c)));
+    }
+
+    #[test]
+    fn a_permission_set_is_normalized_and_described() {
+        let set = PermissionSet {
+            fs_read: vec!["~/b".into(), "{project}".into(), "~/b".into()],
+            fs_write: vec!["{data}".into()],
+            exec: vec!["git".into()],
+            sessions: SessionAccess::Drive,
+            memory: vec![MemoryScope::Session, MemoryScope::Project],
+        }
+        .normalized();
+        assert_eq!(set.fs_read, ["{project}", "~/b"]);
+        assert_eq!(set.memory, [MemoryScope::Project, MemoryScope::Session]);
+        assert_eq!(
+            set.describe(),
+            [
+                "read files in {project}",
+                "read files in ~/b",
+                "read and write files in {data}",
+                "run git",
+                "create, drive and read sessions",
+                "use project memory",
+                "use session memory",
+            ]
+        );
+        assert!(PermissionSet::default().is_empty());
+        assert!(!set.is_empty());
+        assert_eq!(
+            serde_json::to_value(PermissionSet {
+                exec: vec!["git".into()],
+                ..Default::default()
+            })
+            .unwrap(),
+            json!({"exec": ["git"], "sessions": "none"})
+        );
+    }
+
+    #[test]
+    fn needs_approval_is_a_state_older_clients_read_as_unknown() {
+        assert_eq!(
+            serde_json::to_value(PluginState::NeedsApproval).unwrap(),
+            json!("needs_approval")
+        );
+        let newer: PluginState = serde_json::from_value(json!("quarantined")).unwrap();
+        assert_eq!(newer, PluginState::Unknown);
+    }
+
+    #[test]
+    fn m4_shapes_still_read() {
+        let info: CommandInfo =
+            serde_json::from_value(json!({"name": "notes", "description": "", "plugin": "p"}))
+                .unwrap();
+        assert!(info.args.is_empty());
+        let list: CommandListResult = serde_json::from_value(json!({"commands": []})).unwrap();
+        assert!(list.keys.is_empty());
+        let call: ToolCallParams = serde_json::from_value(json!({"name": "t"})).unwrap();
+        assert_eq!(call.session_id, None);
+        let plugin: PluginInfo =
+            serde_json::from_value(json!({"name": "p", "state": "loaded"})).unwrap();
+        assert_eq!(plugin.permissions, None);
+    }
+
+    #[test]
+    fn an_unknown_arg_kind_reads_as_string() {
+        let spec: ArgSpec = serde_json::from_value(json!({"name": "x", "kind": "color"})).unwrap();
+        assert_eq!(spec.kind, ArgKind::String);
+        let spec: ArgSpec = serde_json::from_value(
+            json!({"name": "m", "kind": "enum", "values": ["a"], "optional": true}),
+        )
+        .unwrap();
+        assert_eq!(
+            (spec.kind, spec.optional, spec.values.len()),
+            (ArgKind::Enum, true, 1)
+        );
+    }
+
+    #[test]
+    fn keys_are_normalized() {
+        assert_eq!(normalize_key("Ctrl+R").as_deref(), Some("ctrl+r"));
+        assert_eq!(normalize_key("shift+alt+x").as_deref(), Some("alt+shift+x"));
+        assert_eq!(
+            normalize_key("ctrl+alt+shift+9").as_deref(),
+            Some("ctrl+alt+shift+9")
+        );
+        assert_eq!(normalize_key("f5").as_deref(), Some("f5"));
+        assert_eq!(normalize_key("ctrl+f12").as_deref(), Some("ctrl+f12"));
+        for bad in [
+            "r",
+            "ctrl+",
+            "ctrl+ctrl+r",
+            "meta+r",
+            "ctrl+rr",
+            "f13",
+            "f0",
+            "ctrl+\u{e9}",
+            "",
+        ] {
+            assert_eq!(normalize_key(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn builtin_names_are_reserved() {
+        assert_eq!(BUILTIN_COMMANDS, ["help", "model", "mode"]);
+        assert_eq!(CLIENT_COMMANDS, ["help"]);
+        assert!(CLIENT_COMMANDS.iter().all(|c| BUILTIN_COMMANDS.contains(c)));
+        assert!(is_setting_key("interval_ms"));
+        assert!(!is_setting_key("Interval") && !is_setting_key("1x") && !is_setting_key(""));
     }
 }

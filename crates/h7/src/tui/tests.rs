@@ -1000,6 +1000,7 @@ fn recording_server(cwd: &Path) -> (mpsc::UnboundedReceiver<String>, JoinHandle<
         queued: 0,
         pending_approvals: 0,
         model: None,
+        mode: None,
     };
     let sessions = vec![session("a", 2), session("b", 1)];
     let task = tokio::spawn(async move {
@@ -1238,6 +1239,7 @@ impl PluginHost for HelloHost {
             name: "hello".into(),
             description: "Greets".into(),
             plugin: "stub".into(),
+            args: vec![],
         }]
     }
     async fn run_command(

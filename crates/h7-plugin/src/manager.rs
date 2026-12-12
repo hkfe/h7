@@ -74,6 +74,7 @@ impl Chain {
                         name: name.clone(),
                         description: description.clone(),
                         plugin: plugin.name().to_owned(),
+                        args: vec![],
                     },
                     Arc::clone(plugin),
                 ));
@@ -93,6 +94,7 @@ impl Chain {
                 commands: held_commands,
                 tools: held_tools,
                 status: loaded.status,
+                permissions: None,
             });
         }
         (
@@ -114,6 +116,7 @@ fn failed(name: &str, detail: String) -> PluginInfo {
         commands: Vec::new(),
         tools: Vec::new(),
         status: false,
+        permissions: None,
     }
 }
 
@@ -125,6 +128,7 @@ fn disabled(name: &str) -> PluginInfo {
         commands: Vec::new(),
         tools: Vec::new(),
         status: false,
+        permissions: None,
     }
 }
 

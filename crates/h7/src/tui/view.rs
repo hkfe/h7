@@ -728,6 +728,7 @@ mod tests {
             queued: 0,
             pending_approvals: 0,
             model: Some("opus".into()),
+            mode: None,
         }
     }
 
@@ -1745,6 +1746,7 @@ mod tests {
             name: name.into(),
             description: description.into(),
             plugin: "p".into(),
+            args: vec![],
         };
         let commands = [command("notes", "List saved notes"), command("bare", "")];
         let lines = help_lines(86, 60, &commands);

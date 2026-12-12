@@ -182,6 +182,7 @@ fn plugin_error(error: PluginError) -> RpcError {
 fn command_list(state: &ServerState) -> Result<Value, RpcError> {
     to_value(CommandListResult {
         commands: plugins(state)?.commands(),
+        keys: vec![],
     })
 }
 

@@ -78,6 +78,18 @@ pub enum AgentEvent {
         level: NoticeLevel,
         text: String,
     },
+    /// Context a plugin (or H7) attached; recorded right before the user message it was prepended to.
+    Context {
+        text: String,
+        from: String,
+    },
+    /// A message delivered from one session to another. Recorded in both logs.
+    Relay {
+        from: String,
+        to: String,
+        hop: u32,
+        text: String,
+    },
     /// What a client reads for an event type it does not know, sent by a
     /// newer server; its fields are dropped. Clients show nothing for it and
     /// keep going. Only ever produced by deserialisation: a server must never
@@ -86,8 +98,8 @@ pub enum AgentEvent {
     Unknown,
 }
 
-/// Every event type a plugin can name, in variant order; `notice` never passes through plugins.
-pub const EVENT_TYPES: [&str; 13] = [
+/// Every event type, in variant order; the ones in `NOT_HOOKABLE` never pass through plugins.
+pub const EVENT_TYPES: [&str; 15] = [
     "session_started",
     "user_message",
     "assistant_text",
@@ -101,7 +113,12 @@ pub const EVENT_TYPES: [&str; 13] = [
     "session_exited",
     "raw",
     "notice",
+    "context",
+    "relay",
 ];
+
+/// Event types recorded by the server itself: never passed through plugins, refused by h7.on.
+pub const NOT_HOOKABLE: [&str; 3] = ["notice", "context", "relay"];
 
 impl AgentEvent {
     /// The value of the event's `type` field on the wire; "unknown" for `Unknown`.
@@ -120,6 +137,8 @@ impl AgentEvent {
             AgentEvent::SessionExited { .. } => "session_exited",
             AgentEvent::Raw { .. } => "raw",
             AgentEvent::Notice { .. } => "notice",
+            AgentEvent::Context { .. } => "context",
+            AgentEvent::Relay { .. } => "relay",
             AgentEvent::Unknown => "unknown",
         }
     }
@@ -245,6 +264,16 @@ mod tests {
                 level: NoticeLevel::Info,
                 text: "n".into(),
             },
+            AgentEvent::Context {
+                text: "c".into(),
+                from: "h7".into(),
+            },
+            AgentEvent::Relay {
+                from: "a".into(),
+                to: "b".into(),
+                hop: 1,
+                text: "r".into(),
+            },
         ];
         let names: Vec<&str> = samples.iter().map(AgentEvent::type_name).collect();
         assert_eq!(names, EVENT_TYPES);
@@ -315,6 +344,16 @@ mod tests {
             AgentEvent::Notice {
                 level: NoticeLevel::Warn,
                 text: "plugin slow".into(),
+            },
+            AgentEvent::Context {
+                text: "remember: tabs".into(),
+                from: "memory".into(),
+            },
+            AgentEvent::Relay {
+                from: "s1".into(),
+                to: "s2".into(),
+                hop: 1,
+                text: "what is 2+2?".into(),
             },
         ];
         for event in events {
@@ -588,5 +627,75 @@ mod tests {
                 text: "t".into(),
             }
         );
+    }
+
+    #[test]
+    fn context_and_relay_on_the_wire() {
+        let context = AgentEvent::Context {
+            text: "t".into(),
+            from: "h7".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&context).unwrap(),
+            json!({"type": "context", "text": "t", "from": "h7"})
+        );
+        let relay = AgentEvent::Relay {
+            from: "a".into(),
+            to: "b".into(),
+            hop: 2,
+            text: "x".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&relay).unwrap(),
+            json!({"type": "relay", "from": "a", "to": "b", "hop": 2, "text": "x"})
+        );
+    }
+
+    #[test]
+    fn every_variant_has_its_type_name_in_event_types() {
+        let names: Vec<&str> = [
+            AgentEvent::Context {
+                text: String::new(),
+                from: String::new(),
+            },
+            AgentEvent::Relay {
+                from: String::new(),
+                to: String::new(),
+                hop: 0,
+                text: String::new(),
+            },
+        ]
+        .iter()
+        .map(AgentEvent::type_name)
+        .collect();
+        assert_eq!(names, ["context", "relay"]);
+        assert_eq!(&EVENT_TYPES[13..], ["context", "relay"]);
+        for name in NOT_HOOKABLE {
+            assert!(EVENT_TYPES.contains(&name), "{name}");
+        }
+    }
+
+    /// An M4 client reads the new variants as `Unknown` and keeps going.
+    #[test]
+    fn older_readers_skip_the_new_variants() {
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum M4Event {
+            #[allow(dead_code)]
+            Notice { text: String },
+            #[serde(other)]
+            Unknown,
+        }
+        let line = serde_json::to_string(&AgentEvent::Relay {
+            from: "a".into(),
+            to: "b".into(),
+            hop: 1,
+            text: "x".into(),
+        })
+        .unwrap();
+        assert!(matches!(
+            serde_json::from_str::<M4Event>(&line).unwrap(),
+            M4Event::Unknown
+        ));
     }
 }

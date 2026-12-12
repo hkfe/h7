@@ -275,7 +275,12 @@ impl Transcript {
                     NoticeLevel::Error => Item::Error(sanitize(text)),
                 });
             }
-            AgentEvent::Usage { .. } | AgentEvent::Raw { .. } | AgentEvent::Unknown => {}
+            // Task 15 of M5 renders `Context` and `Relay`.
+            AgentEvent::Usage { .. }
+            | AgentEvent::Raw { .. }
+            | AgentEvent::Context { .. }
+            | AgentEvent::Relay { .. }
+            | AgentEvent::Unknown => {}
         }
         true
     }
