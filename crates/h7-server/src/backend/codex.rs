@@ -1170,6 +1170,8 @@ impl Backend for CodexBackend {
             name: BACKEND,
             tool_injection: true,
             gate_tools: true,
+            models: &[],
+            modes: &[],
         }
     }
 

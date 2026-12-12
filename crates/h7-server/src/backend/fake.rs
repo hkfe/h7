@@ -35,6 +35,11 @@ use tracing::instrument::WithSubscriber;
 
 use super::{AgentCommand, Backend, BackendHandle, BackendInfo, PluginTools, SessionConfig};
 
+/// The models the fake can switch to.
+pub const MODELS: &[&str] = &["fake-1", "fake-2"];
+/// The modes the fake can switch to.
+pub const MODES: &[&str] = &["default", "plan"];
+
 const CHANNEL_CAPACITY: usize = 64;
 /// How long a `slow` turn waits between its partial and final text.
 const SLOW_DELAY: Duration = Duration::from_millis(500);
@@ -65,6 +70,8 @@ impl Backend for FakeBackend {
             name: "fake",
             tool_injection: true,
             gate_tools: false,
+            models: MODELS,
+            modes: MODES,
         }
     }
 
@@ -98,8 +105,14 @@ async fn script(
             Some(AgentCommand::Interrupt) => continue,
             // Nothing pending between turns.
             Some(AgentCommand::Approval { .. }) => continue,
-            // Task 2 of M5.
-            Some(AgentCommand::SetModel(_) | AgentCommand::SetMode(_)) => continue,
+            Some(AgentCommand::SetModel(name)) => {
+                echo_switch(&events, "set_model", name).await;
+                continue;
+            }
+            Some(AgentCommand::SetMode(name)) => {
+                echo_switch(&events, "set_mode", name).await;
+                continue;
+            }
             Some(AgentCommand::Shutdown) => {
                 if stubborn {
                     tokio::time::sleep(STUBBORN_DELAY).await;
@@ -148,7 +161,7 @@ async fn script(
                     input: serde_json::json!({"command": "echo hi"}),
                 })
                 .await;
-            let reply = match wait_answer(&mut commands, APPROVAL_ID).await {
+            let reply = match wait_answer(&mut commands, &events, APPROVAL_ID).await {
                 ApprovalOutcome::Answered(true) => "approved",
                 ApprovalOutcome::Answered(false) => "denied",
                 ApprovalOutcome::Interrupted => {
@@ -198,7 +211,7 @@ async fn script(
                             input: serde_json::json!({"command": "echo hi"}),
                         })
                         .await;
-                    match wait_answer(&mut commands, APPROVAL_ID).await {
+                    match wait_answer(&mut commands, &events, APPROVAL_ID).await {
                         ApprovalOutcome::Answered(_) => {}
                         ApprovalOutcome::Interrupted => {
                             let _ = events
@@ -232,7 +245,7 @@ async fn script(
                 .await;
         }
         if text == "slow" {
-            match wait_slow(&mut commands).await {
+            match wait_slow(&mut commands, &events).await {
                 SlowOutcome::Finished => {}
                 SlowOutcome::Interrupted => {
                     let _ = events
@@ -310,6 +323,18 @@ fn tool_turn(id: String) -> [AgentEvent; 4] {
     ]
 }
 
+/// The fake's answer to a model or mode switch.
+async fn echo_switch(events: &mpsc::Sender<AgentEvent>, key: &str, name: String) {
+    let mut data = serde_json::Map::new();
+    data.insert(key.to_owned(), Value::String(name));
+    let _ = events
+        .send(AgentEvent::Raw {
+            backend: "fake".into(),
+            data: Value::Object(data),
+        })
+        .await;
+}
+
 enum SlowOutcome {
     Finished,
     Interrupted,
@@ -318,7 +343,10 @@ enum SlowOutcome {
 
 /// Waits `SLOW_DELAY`, watching for commands. Messages that arrive meanwhile
 /// are dropped: the fake handles one turn at a time.
-async fn wait_slow(commands: &mut mpsc::Receiver<AgentCommand>) -> SlowOutcome {
+async fn wait_slow(
+    commands: &mut mpsc::Receiver<AgentCommand>,
+    events: &mpsc::Sender<AgentEvent>,
+) -> SlowOutcome {
     let delay = tokio::time::sleep(SLOW_DELAY);
     tokio::pin!(delay);
     loop {
@@ -327,13 +355,9 @@ async fn wait_slow(commands: &mut mpsc::Receiver<AgentCommand>) -> SlowOutcome {
             command = commands.recv() => match command {
                 Some(AgentCommand::Interrupt) => return SlowOutcome::Interrupted,
                 Some(AgentCommand::Shutdown) => return SlowOutcome::Exit(Some(0)),
-                Some(
-                    AgentCommand::UserMessage(_)
-                    | AgentCommand::Approval { .. }
-                    // Task 2 of M5.
-                    | AgentCommand::SetModel(_)
-                    | AgentCommand::SetMode(_),
-                ) => {}
+                Some(AgentCommand::SetModel(name)) => echo_switch(events, "set_model", name).await,
+                Some(AgentCommand::SetMode(name)) => echo_switch(events, "set_mode", name).await,
+                Some(AgentCommand::UserMessage(_) | AgentCommand::Approval { .. }) => {}
                 None => return SlowOutcome::Exit(None),
             },
         }
@@ -348,7 +372,11 @@ enum ApprovalOutcome {
 
 /// Waits for the answer to approval `id`. Answers to other ids and
 /// messages that arrive meanwhile are dropped.
-async fn wait_answer(commands: &mut mpsc::Receiver<AgentCommand>, id: &str) -> ApprovalOutcome {
+async fn wait_answer(
+    commands: &mut mpsc::Receiver<AgentCommand>,
+    events: &mpsc::Sender<AgentEvent>,
+    id: &str,
+) -> ApprovalOutcome {
     loop {
         match commands.recv().await {
             Some(AgentCommand::Approval {
@@ -357,13 +385,9 @@ async fn wait_answer(commands: &mut mpsc::Receiver<AgentCommand>, id: &str) -> A
             }) if answered == id => {
                 return ApprovalOutcome::Answered(approved);
             }
-            Some(
-                AgentCommand::Approval { .. }
-                | AgentCommand::UserMessage(_)
-                // Task 2 of M5.
-                | AgentCommand::SetModel(_)
-                | AgentCommand::SetMode(_),
-            ) => {}
+            Some(AgentCommand::SetModel(name)) => echo_switch(events, "set_model", name).await,
+            Some(AgentCommand::SetMode(name)) => echo_switch(events, "set_mode", name).await,
+            Some(AgentCommand::Approval { .. } | AgentCommand::UserMessage(_)) => {}
             Some(AgentCommand::Interrupt) => return ApprovalOutcome::Interrupted,
             Some(AgentCommand::Shutdown) => return ApprovalOutcome::Exit(Some(0)),
             None => return ApprovalOutcome::Exit(None),
@@ -414,7 +438,7 @@ async fn call_tool(
         ],
     )
     .await;
-    match wait_answer(commands, CALL_ID).await {
+    match wait_answer(commands, events, CALL_ID).await {
         ApprovalOutcome::Answered(true) => {
             let result = tools.host.call_tool(name, input).await;
             let reply = format!("tool: {}", result.text);
@@ -487,7 +511,7 @@ async fn ask(
         ],
     )
     .await;
-    let reply = match wait_answer(commands, ASK_ID).await {
+    let reply = match wait_answer(commands, events, ASK_ID).await {
         ApprovalOutcome::Answered(true) => "approved",
         ApprovalOutcome::Answered(false) => "denied",
         ApprovalOutcome::Interrupted => {
@@ -575,6 +599,27 @@ mod tests {
 
     async fn send(handle: &BackendHandle, command: AgentCommand) {
         handle.commands.send(command).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn set_model_and_mode_are_echoed_as_raw() {
+        // `spawn()` has already taken the `SessionStarted`.
+        let mut h = spawn().await;
+        send(&h, AgentCommand::SetModel("fake-2".into())).await;
+        send(&h, AgentCommand::SetMode("plan".into())).await;
+        assert_eq!(
+            next_n(&mut h, 2).await,
+            vec![
+                AgentEvent::Raw {
+                    backend: "fake".into(),
+                    data: json!({"set_model": "fake-2"})
+                },
+                AgentEvent::Raw {
+                    backend: "fake".into(),
+                    data: json!({"set_mode": "plan"})
+                },
+            ]
+        );
     }
 
     fn partial(text: &str) -> AgentEvent {

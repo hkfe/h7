@@ -91,9 +91,16 @@
 //! permission requests over stdout as above (`--help` does not list it, but
 //! documents `--permission-prompts host`, the default, as "the SDK host or
 //! --permission-prompt-tool"; the recorded runs used it, and what the CLI
-//! does without it was not recorded). [`claude_args`] passes it unless the session's permission mode never
-//! prompts (`bypassPermissions`, `dontAsk`), in which case the arguments are
-//! as in Milestone 1.
+//! does without it was not recorded). Since Milestone 5 [`claude_args`] always
+//! passes it, because a session may switch modes; the CLI simply never asks
+//! in `bypassPermissions` or `dontAsk`.
+//!
+//! # Model and mode
+//!
+//! [`set_model_line`] and [`set_mode_line`] build `control_request` lines
+//! (`set_model`, `set_permission_mode`) with ids `h7-set-model-<n>` and
+//! `h7-set-mode-<n>`. The CLI's `control_response` is recorded as `Raw`
+//! (the unchanged parse path).
 //!
 //! # Fixtures
 //!
@@ -155,9 +162,10 @@ use super::process::{
 use super::{Backend, BackendHandle, BackendInfo, SessionConfig};
 
 const BACKEND: &str = "claude";
-/// Permission modes in which the CLI never asks: `bypassPermissions` allows
-/// everything, `dontAsk` denies whatever is not allowed by a rule.
-const NEVER_PROMPTING_MODES: [&str; 2] = ["bypassPermissions", "dontAsk"];
+/// The model aliases a session can switch to.
+pub const MODELS: &[&str] = &["sonnet", "opus", "haiku"];
+/// The permission modes a session can switch to.
+pub const MODES: &[&str] = &["default", "acceptEdits", "plan", "bypassPermissions"];
 /// The reason given to the CLI (and so to the model) for a denied tool.
 const DENIED: &str = "denied by user";
 
@@ -223,6 +231,14 @@ impl LineCodec for ClaudeCodec {
     fn approval(&mut self, id: &str, approved: bool) -> CodecOutput {
         CodecOutput::line(self.approval_line(id, approved))
     }
+
+    fn set_model(&mut self, model: &str) -> Option<CodecOutput> {
+        Some(CodecOutput::line(set_model_line(model)))
+    }
+
+    fn set_mode(&mut self, mode: &str) -> Option<CodecOutput> {
+        Some(CodecOutput::line(set_mode_line(mode)))
+    }
 }
 
 pub struct ClaudeBackend;
@@ -241,6 +257,8 @@ impl Backend for ClaudeBackend {
             name: BACKEND,
             tool_injection: true,
             gate_tools: false,
+            models: MODELS,
+            modes: MODES,
         }
     }
 
@@ -276,13 +294,7 @@ pub fn claude_args(config: &SessionConfig) -> Vec<String> {
     if let Some(launch) = config.tools.as_ref().and_then(|t| t.launch.as_ref()) {
         args.splice(1..1, ["--mcp-config".to_string(), launch.config_json()]);
     }
-    let never_prompts = config
-        .permission_mode
-        .as_deref()
-        .is_some_and(|mode| NEVER_PROMPTING_MODES.contains(&mode));
-    if !never_prompts {
-        args.extend(["--permission-prompt-tool".to_string(), "stdio".to_string()]);
-    }
+    args.extend(["--permission-prompt-tool".to_string(), "stdio".to_string()]);
     if let Some(mode) = &config.permission_mode {
         args.extend(["--permission-mode".to_string(), mode.clone()]);
     }
@@ -452,16 +464,30 @@ impl ClaudeCodec {
     }
 }
 
+static NEXT_CONTROL: AtomicU64 = AtomicU64::new(1);
+
+fn control_request(prefix: &str, request: Value) -> String {
+    let id = NEXT_CONTROL.fetch_add(1, Ordering::Relaxed);
+    json!({"type": "control_request", "request_id": format!("h7-{prefix}-{id}"), "request": request})
+        .to_string()
+}
+
 /// One stdin line (no trailing newline) that interrupts the running turn.
 pub fn interrupt_line() -> String {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    json!({
-        "type": "control_request",
-        "request_id": format!("h7-interrupt-{id}"),
-        "request": {"subtype": "interrupt"},
-    })
-    .to_string()
+    control_request("interrupt", json!({"subtype": "interrupt"}))
+}
+
+/// One stdin line (no trailing newline) that switches the model.
+pub fn set_model_line(model: &str) -> String {
+    control_request("set-model", json!({"subtype": "set_model", "model": model}))
+}
+
+/// One stdin line (no trailing newline) that switches the permission mode.
+pub fn set_mode_line(mode: &str) -> String {
+    control_request(
+        "set-mode",
+        json!({"subtype": "set_permission_mode", "mode": mode}),
+    )
 }
 
 #[cfg(test)]
@@ -826,14 +852,66 @@ mod tests {
         assert_eq!(claude_args(&config(Some("acceptEdits"))), expected);
     }
 
-    /// Modes in which the CLI never prompts keep the Milestone 1 arguments.
+    /// A session may switch from a mode that never prompts to one that does, so
+    /// prompts always come over stdio.
     #[test]
-    fn args_with_a_mode_that_never_prompts() {
-        for mode in ["bypassPermissions", "dontAsk"] {
-            let mut expected = BASE_ARGS.map(String::from).to_vec();
-            expected.extend(["--permission-mode".into(), mode.into()]);
-            assert_eq!(claude_args(&config(Some(mode))), expected, "{mode}");
+    fn args_route_prompts_over_stdio_in_every_mode() {
+        for mode in [
+            None,
+            Some("default"),
+            Some("bypassPermissions"),
+            Some("dontAsk"),
+        ] {
+            let args = claude_args(&config(mode));
+            let at = args
+                .iter()
+                .position(|a| a == "--permission-prompt-tool")
+                .unwrap();
+            assert_eq!(args[at + 1], "stdio", "{mode:?}");
         }
+    }
+
+    #[test]
+    fn set_model_and_mode_are_control_requests() {
+        let model: Value = serde_json::from_str(&set_model_line("opus")).unwrap();
+        assert_eq!(model["type"], "control_request");
+        assert_eq!(
+            model["request"],
+            json!({"subtype": "set_model", "model": "opus"})
+        );
+        assert!(
+            model["request_id"]
+                .as_str()
+                .unwrap()
+                .starts_with("h7-set-model-")
+        );
+        let mode: Value = serde_json::from_str(&set_mode_line("plan")).unwrap();
+        assert_eq!(
+            mode["request"],
+            json!({"subtype": "set_permission_mode", "mode": "plan"})
+        );
+        assert!(
+            mode["request_id"]
+                .as_str()
+                .unwrap()
+                .starts_with("h7-set-mode-")
+        );
+        assert_ne!(
+            serde_json::from_str::<Value>(&set_mode_line("plan")).unwrap()["request_id"],
+            mode["request_id"]
+        );
+        // The codec writes them.
+        let mut codec = ClaudeCodec::default();
+        let line = codec.set_model("haiku").unwrap().lines.remove(0);
+        assert_eq!(
+            serde_json::from_str::<Value>(&line).unwrap()["request"]["model"],
+            "haiku"
+        );
+        let line = codec.set_mode("plan").unwrap().lines.remove(0);
+        assert_eq!(
+            serde_json::from_str::<Value>(&line).unwrap()["request"]["mode"],
+            "plan"
+        );
     }
 
     const APPROVAL_ALLOW: &str = include_str!("../../tests/fixtures/claude/approval_allow.jsonl");

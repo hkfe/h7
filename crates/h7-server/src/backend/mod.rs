@@ -126,6 +126,10 @@ pub struct BackendInfo {
     /// one whose own permission prompt already reaches H7 as an approval
     /// (Claude Code's `can_use_tool`), where a second prompt would ask twice.
     pub gate_tools: bool,
+    /// The model names the backend can switch to (empty: it cannot switch).
+    pub models: &'static [&'static str],
+    /// The mode names the backend can switch to (empty: it cannot switch).
+    pub modes: &'static [&'static str],
 }
 
 /// A running backend session. Its `events` stream ends with `SessionExited`,
@@ -145,6 +149,8 @@ pub trait Backend: Send + Sync {
             name: self.name(),
             tool_injection: false,
             gate_tools: false,
+            models: &[],
+            modes: &[],
         }
     }
 
@@ -330,6 +336,8 @@ mod tests {
                 // Claude Code asks itself (`can_use_tool`); H7 asking too
                 // would prompt twice.
                 gate_tools: false,
+                models: claude::MODELS,
+                modes: claude::MODES
             }
         );
         assert_eq!(
@@ -339,6 +347,8 @@ mod tests {
                 tool_injection: true,
                 // Codex may call an MCP tool without asking: H7 asks itself.
                 gate_tools: true,
+                models: &[],
+                modes: &[]
             }
         );
         assert_eq!(
@@ -351,6 +361,8 @@ mod tests {
                 name: "fake",
                 tool_injection: true,
                 gate_tools: false,
+                models: &["fake-1", "fake-2"],
+                modes: &["default", "plan"]
             }
         );
         assert_eq!(
@@ -359,6 +371,8 @@ mod tests {
                 name: "plain",
                 tool_injection: false,
                 gate_tools: false,
+                models: &[],
+                modes: &[]
             }
         );
         for grace in [

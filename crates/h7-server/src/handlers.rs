@@ -280,6 +280,7 @@ fn session_error(error: SessionError) -> RpcError {
         SessionError::Backend(_) | SessionError::Exited(_) => code::BACKEND_FAILED,
         SessionError::ShuttingDown => code::SHUTTING_DOWN,
         SessionError::ApprovalNotPending(_) => code::APPROVAL_NOT_PENDING,
+        SessionError::Unsupported(_) => code::INVALID_PARAMS,
     };
     RpcError::new(code, error.to_string())
 }
