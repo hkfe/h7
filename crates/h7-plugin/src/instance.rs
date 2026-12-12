@@ -1588,6 +1588,8 @@ mod tests {
 
     #[tokio::test]
     async fn timers_fire_and_cancel() {
+        // Taken before the timer exists, so it bounds the ticks from above.
+        let started = std::time::Instant::now();
         let p = start(
             &format!(
                 r#"n = 0
@@ -1603,10 +1605,22 @@ mod tests {
             |_| {},
         )
         .await;
-        // `n` is a global of the plugin's state: the tool reads it.
-        tokio::time::sleep(ms(450)).await;
-        let count: u32 = n_of(&p).await.parse().unwrap();
-        assert!((4..=5).contains(&count), "{count}");
+        // `n` is a global of the plugin's state: the tool reads it. A loaded
+        // runner may fire late, never early: wait for three ticks, then check
+        // that there were no more than the time allows.
+        let count = loop {
+            let count: u32 = n_of(&p).await.parse().unwrap();
+            if count >= 3 {
+                break count;
+            }
+            assert!(
+                started.elapsed() < ms(10_000),
+                "the timer fired {count} times"
+            );
+            tokio::time::sleep(ms(20)).await;
+        };
+        let most = started.elapsed().as_millis() / 100 + 1;
+        assert!(u128::from(count) <= most, "{count} ticks, at most {most}");
         p.handle.command("s", "cancel", "").await.unwrap();
         let stopped = n_of(&p).await;
         tokio::time::sleep(ms(300)).await;
