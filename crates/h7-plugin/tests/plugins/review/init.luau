@@ -15,4 +15,4 @@ end)
 h7.command("plain", function(args, ctx) ctx.notice("plain:" .. args) end)
 
 h7.key("ctrl+r", "review", "README.md bugs")
-h7.key("alt+m", "model")
+h7.key("alt+p", "plain")
