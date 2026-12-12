@@ -1273,7 +1273,7 @@ mod tests {
             r#"{"id":0,"result":{"action":"accept","content":null}}"#,
         );
         assert_eq!(names(&out), ["serverRequest/resolved"]);
-        let jobs: Vec<BridgeCall> = s.jobs.drain(..).collect();
+        let jobs: Vec<BridgeCall> = std::mem::take(&mut s.jobs);
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].tool, "note_add");
         assert_eq!(jobs[0].arguments, json!({"text": "from codex"}));
