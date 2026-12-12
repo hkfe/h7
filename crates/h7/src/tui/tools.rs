@@ -79,16 +79,19 @@ fn command_text(input: &Value) -> Option<String> {
             .join(" "),
         _ => return None,
     };
-    let text = text
+    let wrapped = text
         .strip_prefix("bash -lc ")
-        .or_else(|| text.strip_prefix("bash -c "))
-        .unwrap_or(&text);
-    let text = text.trim();
-    let text = text
-        .strip_prefix('"')
-        .and_then(|t| t.strip_suffix('"'))
-        .or_else(|| text.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')))
-        .unwrap_or(text);
+        .or_else(|| text.strip_prefix("bash -c "));
+    let text = wrapped.unwrap_or(&text).trim();
+    // Quotes are the shell's wrapper only after `bash -lc`.
+    let text = match wrapped {
+        Some(_) => text
+            .strip_prefix('"')
+            .and_then(|t| t.strip_suffix('"'))
+            .or_else(|| text.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')))
+            .unwrap_or(text),
+        None => text,
+    };
     Some(sanitize(
         &text.split(['\n', '\r']).collect::<Vec<_>>().join(" "),
     ))
@@ -217,9 +220,9 @@ pub fn strip_ansi(text: &str) -> String {
     out
 }
 
-/// The text of a tool result: a string, the first of `content`, `output`,
-/// `stdout`, `stderr` that are there (all of them, in that order), or an
-/// array of text blocks.
+/// The text of a tool result: a string; an object's `content`, `output`,
+/// `stdout` and `stderr` that are there, joined in that order; or an array
+/// of text blocks.
 fn text_of(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
@@ -452,9 +455,11 @@ pub fn duration_tone(took: Duration) -> Tone {
 
 /// `0.4s`, `12s`, `1m 05s`, `1h 02m`.
 pub fn compact_duration(took: Duration) -> String {
-    let secs = took.as_secs();
-    if secs < 10 {
-        format!("{:.1}s", took.as_secs_f64())
+    let tenths = (took.as_millis() + 50) / 100;
+    // Decided on the rounded value: 9.97 s is `10s`, not `10.0s`.
+    let secs = took.as_secs().max(if tenths >= 100 { 10 } else { 0 });
+    if tenths < 100 {
+        format!("{}.{}s", tenths / 10, tenths % 10)
     } else if secs < 60 {
         format!("{secs}s")
     } else if secs < 3600 {
@@ -545,6 +550,18 @@ mod tests {
                 (" x", Tone::Code, false),
             ]
         );
+    }
+
+    #[test]
+    fn quotes_are_stripped_only_after_bash_lc() {
+        let text = |c: &str| {
+            subject(ToolKind::Shell, &json!({ "command": c }), Path::new("/w"))
+                .into_iter()
+                .map(|s| s.text)
+                .collect::<String>()
+        };
+        assert_eq!(text("\"a\" b \"c\""), "\"a\" b \"c\"");
+        assert_eq!(text("bash -lc \"a b\""), "a b");
     }
 
     #[test]
@@ -709,6 +726,8 @@ mod tests {
     fn durations_are_compact_and_coloured_by_length() {
         assert_eq!(compact_duration(Duration::from_millis(420)), "0.4s");
         assert_eq!(compact_duration(Duration::from_secs(12)), "12s");
+        assert_eq!(compact_duration(Duration::from_millis(9970)), "10s");
+        assert_eq!(compact_duration(Duration::from_millis(9940)), "9.9s");
         assert_eq!(compact_duration(Duration::from_secs(65)), "1m 05s");
         assert_eq!(compact_duration(Duration::from_secs(3720)), "1h 02m");
         assert_eq!(duration_tone(Duration::from_secs(9)), Tone::Dim);

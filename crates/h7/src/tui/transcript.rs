@@ -183,6 +183,8 @@ impl Transcript {
             self.items[0] = notice;
             self.touch(0);
         }
+        // The first item kept may have been folded into a run that is cut.
+        self.touch(1);
     }
 
     /// Wrapped lines of all the items at `width`, the same as
@@ -2166,7 +2168,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_line_shows_the_kind_unless_it_is_other() {
+    fn verbs_and_subjects_follow_the_kind_and_other_keeps_its_name() {
         let tool = |name: &str, kind| {
             tool_item("t".into(), name.into(), kind, "x".into(), ToolStatus::Done)
         };
@@ -2398,6 +2400,56 @@ mod tests {
         let rows = texts(&wrap_tail(t.items(), 60, 10, &UNICODE));
         assert_eq!(&rows[2..], ["✓ Explored 3 files, 1 search"]);
         assert_eq!(t.line_count(60), wrap(t.items(), 60).len());
+    }
+
+    #[test]
+    fn eviction_inside_a_folded_run_keeps_the_line_count_right() {
+        let mut t = Transcript::default();
+        let mut seq = 0;
+        let mut apply = |t: &mut Transcript, e: AgentEvent| {
+            seq += 1;
+            t.apply(seq, &e);
+        };
+        for n in 0..MAX_ITEMS - 1 {
+            let id = format!("t{n}");
+            apply(
+                &mut t,
+                tool_call(&id, "Read", ToolKind::Read, json!({"file_path": "a.rs"})),
+            );
+            apply(
+                &mut t,
+                AgentEvent::ToolResult {
+                    id,
+                    output: json!("x"),
+                    is_error: false,
+                },
+            );
+            if n >= (MAX_ITEMS - 1) / 2 {
+                break;
+            }
+        }
+        // Fill with reads until an eviction happens mid-run; the call that
+        // causes it is counted before its result can touch the run.
+        let mut n = MAX_ITEMS;
+        t.line_count(60);
+        while t.dropped() == 0 {
+            let id = format!("u{n}");
+            n += 1;
+            apply(
+                &mut t,
+                tool_call(&id, "Read", ToolKind::Read, json!({"file_path": "b.rs"})),
+            );
+            assert_eq!(t.line_count(60), wrap(t.items(), 60).len());
+            apply(
+                &mut t,
+                AgentEvent::ToolResult {
+                    id,
+                    output: json!("x"),
+                    is_error: false,
+                },
+            );
+            t.line_count(60);
+        }
     }
 
     #[test]
