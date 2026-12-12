@@ -29,6 +29,7 @@ use crate::config;
 use crate::plugins::{CommandArgs, PluginError, PluginHost};
 use crate::session::{SessionError, SessionUpdate, Subscription};
 use crate::state::{ClientHandle, ServerState};
+use crate::ui;
 
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -142,6 +143,13 @@ pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Reque
             sessions: state.sessions().list(),
         }),
         method::SESSION_SUBSCRIBE => match session_subscribe(state, client, request.params).await {
+            Ok((result, go)) => {
+                after_response = Some(go);
+                Ok(result)
+            }
+            Err(error) => Err(error),
+        },
+        method::UI_ATTACH => match ui_attach(state, client).await {
             Ok((result, go)) => {
                 after_response = Some(go);
                 Ok(result)
@@ -616,6 +624,41 @@ async fn session_subscribe(
     Ok((result, go))
 }
 
+/// Starts this client's UI forwarder (replacing any) and answers with the snapshot.
+async fn ui_attach(
+    state: &ServerState,
+    client: &ClientHandle,
+) -> Result<(Value, oneshot::Sender<()>), RpcError> {
+    plugins(state)?;
+    client.stop_forwarder(ui::FORWARDER_KEY).await;
+    let hub = state.ui().clone();
+    // Subscribe before the snapshot: a change in between is seen by the forwarder.
+    let (revs, directed) = hub.subscribe();
+    let snapshot = hub.snapshot(client.id);
+    let sent = snapshot
+        .panels
+        .iter()
+        .map(|p| (p.id.clone(), p.clone()))
+        .collect();
+    let result = to_value(snapshot)?;
+    let (go, go_rx) = oneshot::channel();
+    let forwarder = ui::forward(hub.clone(), client.clone(), sent, revs, directed, go_rx);
+    let (task_state, task_client) = (state.clone(), client.clone());
+    let task = tokio::spawn(
+        async move {
+            tokio::select! {
+                biased;
+                () = task_state.wait_closing() => {}
+                () = task_client.wait_disconnected() => hub.remove_client(task_client.id),
+                () = forwarder => {}
+            }
+        }
+        .with_current_subscriber(),
+    );
+    client.add_forwarder(ui::FORWARDER_KEY.to_owned(), task);
+    Ok((result, go))
+}
+
 /// Stops this client's forwarder for the session, if it has one. Succeeds
 /// either way; once the response is queued, no further notification for the
 /// session follows it.
@@ -629,7 +672,7 @@ async fn session_unsubscribe(client: &ClientHandle, params: Value) -> Result<Val
 /// stalled and was evicted (see `ClientHandle::send`), or if the notification
 /// cannot be serialised: skipping it would leave a gap the client cannot
 /// detect, so the forwarder stops instead.
-async fn push<P: Serialize>(client: &ClientHandle, method: &str, params: P) -> bool {
+pub(crate) async fn push<P: Serialize>(client: &ClientHandle, method: &str, params: P) -> bool {
     let params = match serde_json::to_value(params) {
         Ok(params) => params,
         Err(error) => {
@@ -792,6 +835,7 @@ fn hello(state: &ServerState, client: &ClientHandle, params: Value) -> Result<Va
         capabilities.push(capability::PLUGINS.to_string());
         capabilities.push(capability::PLUGIN_APPROVALS.to_string());
         capabilities.push(capability::CONFIG.to_string());
+        capabilities.push(capability::UI.to_string());
     }
     to_value(HelloResult {
         protocol_version: PROTOCOL_VERSION,
