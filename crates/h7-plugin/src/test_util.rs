@@ -356,6 +356,7 @@ impl h7_server::plugins::SessionActions for RecordingActions {
         Ok(h7_server::backend::BackendInfo {
             name: "fake",
             tool_injection: false,
+            gate_tools: false,
             models: &["fake-1", "fake-2"],
             modes: &[],
         })

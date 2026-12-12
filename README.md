@@ -248,9 +248,11 @@ A plugin lives in `<home>/plugins/<name>/init.luau`. The name is 1 to 32
 characters of `a-z`, `0-9`, `_` and `-`, starting with a letter or digit. The
 server loads every enabled plugin when it starts, in name order. Each plugin
 has its own thread and its own Luau state, and `require` resolves inside the
-plugin's own directory only. In this version a plugin has no file, process or
-network access: it can look at the events of sessions, change some of them,
-add slash commands, add tools for the agent and add a status segment.
+plugin's own directory only. A plugin has no file or process access
+without a grant: it can look at the events of sessions, change
+some of them, add slash commands, add tools for the agent and add a status
+segment; with grants in its `plugin.toml` (see "What changed in milestone 5")
+it can also use files and programs. Network access does not exist yet.
 Registration happens while `init.luau` runs; what a plugin registers is
 fixed until it is reloaded.
 
@@ -453,8 +455,12 @@ Everything lives in the H7 home: `$H7_HOME` if set, otherwise `~/.h7`.
   line per event.
 - `plugins/`: the plugins, one directory each (see Plugins). Made by the
   user, never by H7.
-- `plugins.json`: which plugins are disabled. Written by `h7 plugin enable`
-  and `h7 plugin disable`.
+- `plugins.json`: which plugins are disabled and which permission lists the
+  user approved. Written by `h7 plugin enable`, `disable`, `approve` and `deny`.
+- `config.toml`: the values of plugin settings (`[plugins.<name>]`).
+- `memory/`: the memory store (`global.json`, `project/`, `session/`).
+- `plugin-data/<name>/`: a plugin's own data directory (`{data}`), created on
+  first use.
 
 Setting `H7_HOME` to another directory gives a completely separate server.
 
@@ -549,11 +555,112 @@ The protocol version is still 1. Both changes are additive: an event without
 `kind` (a session log or a milestone 2 server) reads as kind `other`, and a
 milestone 2 client ignores `kind` and skips `notice` events.
 
+## What changed in milestone 5
+
+Milestone 5 adds the mechanisms a plugin needs; it adds no plugin. **H7 ships
+no plugins.** The examples in `crates/h7-plugin/tests/plugins/` (`ask`,
+`observer`, `files`, `git-status`, `notes-memory`, ...) are test fixtures: H7
+never installs, embeds or documents them as something to install. They are
+there to read as examples of the API.
+
+**Built-in commands.** `/model [name]` and `/mode [name]` switch the model and
+the permission mode of the session (without a name they list what the backend
+offers). Together with `/help` they are the only built-in commands, and a
+plugin cannot register their names. H7 has no memory, ask or git-status
+feature of its own: `crates/h7-plugin/tests/plugins/` shows how to write them.
+
+**Permissions.** A plugin may carry a `plugin.toml` next to `init.luau`:
+
+```toml
+[plugin]
+description = "Shows the git branch in the status line"   # optional
+
+[permissions]
+fs = { read = ["{project}"], write = ["{data}"] }          # absolute, ~/..., {plugin}, {data}, {project}
+exec = ["git"]                                            # program names (PATH) or absolute paths
+sessions = "read"                                         # "none" (default) | "read" | "drive"
+memory = ["project"]                                      # "global" | "project" | "session"
+network = false                                           # reserved: true fails the load
+```
+
+Unknown keys fail the load. A plugin without permissions loads as before. One
+that asks for permissions does not run at all until you approve exactly that
+list: the TUI shows an approval bar (`a` approve, `d` deny, `Esc` later), and
+`h7 plugin approve <name>` (asks y/N; `--yes` skips it) and `h7 plugin deny
+<name>` do it from a script. Any change of the list, even a narrower one,
+asks again. A call outside the grant raises `permission_denied`.
+
+**The API added.**
+
+| Call | Grant | Meaning |
+|---|---|---|
+| `ctx.attach(text)` | none | Queues `text` for the session's next user message; it is recorded as a `context` line. |
+| `ctx.set_model(name)`, `ctx.set_mode(name)` | none | Switches the plugin's own session; checked against `ctx.backend.models` / `.modes`. |
+| `ctx.backend`, `ctx.model`, `ctx.mode`, `ctx.cwd` | none | What the session runs on. |
+| `h7.sessions.list()`, `get(id)`, `history(id, from_seq, limit)`, `wait(id, { until, turn, timeout })` | `sessions = "read"` | Look at sessions and wait for a turn. |
+| `h7.sessions.create`, `send`, `interrupt`, `close` | `sessions = "drive"` | Run other sessions. |
+| `h7.memory.get / set / delete / list / update` and `ctx.memory.*` | `memory = [scopes]` | The memory store. |
+| `h7.on("memory_changed", fn)` | any memory scope | Told when a memory entry changes. |
+| `h7.fs.read / write / list / exists` | `fs.read`, `fs.write` | Files under granted prefixes. |
+| `h7.exec(program, args, opts)` | `exec = [programs]` | Runs a program: `{ code, stdout, stderr, truncated, timed_out }`. |
+| `h7.after(ms, fn)`, `h7.every(ms, fn)` | none | Timers; the handle has `:cancel()`. |
+| `h7.status_changed()` | none | Asks for the status segments to be recomputed. |
+| `h7.setting(key, spec)`, `h7.settings.get(key)` | none | Settings (see Settings). |
+| `h7.command(name, { description, args }, fn)` | none | Declared arguments (`path`, `enum`, `rest`, ...) with `complete = fn(prefix, ctx)`. |
+| `h7.key(key, command, args)` | none | Binds a key in clients to a command (at load time). |
+| `h7.tool({ ..., timeout_ms }, fn(input, ctx))` | none | Tools get a `ctx` and a timeout up to 600 000 ms. |
+
+Examples, all from the test plugins:
+
+```lua
+-- ask: start a helper agent, relay a question, wait for its answer
+local helper = h7.sessions.create({ backend = me.backend, cwd = me.cwd })
+local turn = h7.sessions.send(helper, input.question, { from = ctx.session })
+local done = h7.sessions.wait(helper, { turn = turn })
+h7.sessions.close(helper)
+
+-- notes-memory: project memory, shared by every session in the project
+ctx.memory.set("project", "notes-memory/note/000001", "we use tabs")
+for _, key in ctx.memory.list("project", "notes-memory/note/") do ... end
+
+-- git-status: a timer refreshes a cache the fast status function reads
+local out = h7.exec("git", { "rev-parse", "--abbrev-ref", "HEAD" }, { cwd = cwd, timeout = 2000 })
+h7.every(200, refresh)
+
+-- review: declared arguments and a key
+h7.command("review", { args = { { name = "file", type = "path" } } }, function(args, ctx) ... end)
+h7.key("ctrl+r", "review", "README.md bugs")
+```
+
+**Memory.** Three scopes: `global`, `project` (the project is the nearest
+ancestor of the session's directory that holds a `.git`, else the directory
+itself) and `session` (deleted when its session exits). A key is at most 256
+bytes and a value at most 64 KiB of JSON; a scope holds at most 4 MiB (session:
+1 MiB) and `list` returns at most 1000 keys. Scopes are shared between plugins,
+so use a `<plugin>/...` key prefix. Files are under `<home>/memory/`.
+
+**Cross-agent messages.** `h7.sessions.send(to, text, { from = id })` delivers
+a message from one session to another and records a `relay` event in both
+logs. A chain of relays stops after 4 hops; a user's message resets the count.
+A send without `from` starts at hop 0 and is rate-limited instead (120 per
+minute per plugin).
+
+**Settings.** `[plugins.<name>]` in `config.toml`; `h7 config get|set|unset`.
+`h7 config set` rewrites the file without its comments.
+
+**`h7.exec`** kills the whole process tree on timeout, when the job's budget
+ends or when the plugin stops. Each of stdout and stderr is capped at 1 MiB.
+
+The protocol version is still 1: everything is an added method, field or
+capability, and a plugin without `plugin.toml` behaves as before.
+
 ## Current limits
 
 - Two real backends: Claude Code and Codex.
-- No plugin UI beyond commands and status segments. The UI's command list
-  refreshes on start, on `/help` and on Tab.
+- No network API for plugins, and path grants are prefixes, not globs.
+- No plugin UI beyond commands, status segments and key bindings (M8). The
+  UI's command list refreshes on start, on `/help`, on Tab and when a plugin
+  changes it.
 - One UI theme, no configuration file: the keys and colours are fixed.
 - The UI shows text as plain wrapped text: no Markdown rendering, no syntax
   highlighting, no diffs.

@@ -1687,7 +1687,12 @@ fn copy_fixtures(home: &Path, names: &[&str]) {
     for name in names {
         let dir = home.join("plugins").join(name);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::copy(format!("{FIXTURES}{name}/init.luau"), dir.join("init.luau")).unwrap();
+        for part in ["init.luau", "plugin.toml"] {
+            let from = format!("{FIXTURES}{name}/{part}");
+            if Path::new(&from).exists() {
+                std::fs::copy(&from, dir.join(part)).unwrap();
+            }
+        }
     }
 }
 
@@ -1943,5 +1948,73 @@ fn config_without_plugins_says_so() {
         stderr(&output).contains("the server runs without plugins"),
         "{}",
         describe(&output)
+    );
+}
+
+#[test]
+fn permissions_and_settings_end_to_end() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    copy_fixtures(home.path(), &["observer", "configurable"]);
+
+    let list = h7(home.path()).args(["plugin", "list"]).output().unwrap();
+    assert_eq!(list.status.code(), Some(0), "{}", describe(&list));
+    let text = stdout(&list);
+    let row = |name: &str| {
+        text.lines()
+            .find(|l| l.starts_with(name))
+            .unwrap_or_else(|| panic!("no row for {name}: {text}"))
+            .to_owned()
+    };
+    assert!(row("observer").contains("needs_approval"), "{text}");
+    assert!(
+        text.contains("asks to: read sessions and their history"),
+        "{text}"
+    );
+    assert!(row("configurable").contains("loaded"), "{text}");
+
+    let approve = h7(home.path())
+        .args(["plugin", "approve", "observer", "--yes"])
+        .output()
+        .unwrap();
+    assert_eq!(approve.status.code(), Some(0), "{}", describe(&approve));
+    assert!(
+        stdout(&approve).contains("approved observer (loaded)"),
+        "{}",
+        describe(&approve)
+    );
+
+    let get = h7(home.path()).args(["config", "get"]).output().unwrap();
+    assert_eq!(get.status.code(), Some(0), "{}", describe(&get));
+    assert_eq!(stdout(&get).lines().count(), 3, "{}", describe(&get));
+    for key in ["greeting", "level", "loud"] {
+        assert!(
+            stdout(&get).contains(&format!("plugins.configurable.{key}")),
+            "{}",
+            describe(&get)
+        );
+    }
+
+    let (output, _) = run_fake(home.path(), "hello");
+    assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
+    assert!(
+        stdout(&output).contains("echo: hello"),
+        "{}",
+        describe(&output)
+    );
+    let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
+    assert!(stop.status.success(), "{}", describe(&stop));
+
+    // Without plugins there is nothing to configure.
+    let off = h7(home.path())
+        .env("H7_DISABLE_PLUGINS", "1")
+        .args(["config", "get"])
+        .output()
+        .unwrap();
+    assert_eq!(off.status.code(), Some(1), "{}", describe(&off));
+    assert!(
+        stderr(&off).contains("the server runs without plugins"),
+        "{}",
+        describe(&off)
     );
 }

@@ -23,7 +23,8 @@ use h7_protocol::methods::{
 };
 use h7_protocol::plugin::{
     CommandCompleteParams, CommandCompleteResult, CommandListResult, CommandRunParams, ConfigEntry,
-    ConfigListResult, KeyBinding, PluginListResult, StatusSegment, StatusUpdatedParams,
+    ConfigListResult, KeyBinding, PluginApproveParams, PluginListResult, PluginState,
+    StatusSegment, StatusUpdatedParams,
 };
 use h7_protocol::rpc::{RpcError, code};
 use h7_protocol::test_support::TempHome;
@@ -60,7 +61,7 @@ struct Harness {
 }
 
 /// Copies the named fixture plugins into the home and approves what each one's `plugin.toml` asks for.
-fn install(home: &TempHome, names: &[&str]) {
+fn install(home: &TempHome, names: &[&str], approve: bool) {
     let options = ManagerOptions::from_home();
     let mut file = PluginsFile::default();
     for name in names {
@@ -72,7 +73,7 @@ fn install(home: &TempHome, names: &[&str]) {
                 std::fs::copy(&from, dir.join(part)).unwrap();
             }
         }
-        if let Some(manifest) = read_manifest(&dir).unwrap() {
+        if let Some(manifest) = read_manifest(&dir).unwrap().filter(|_| approve) {
             file.approved
                 .insert((*name).to_owned(), manifest.permissions);
         }
@@ -82,8 +83,17 @@ fn install(home: &TempHome, names: &[&str]) {
 
 impl Harness {
     async fn start(names: &[&str]) -> Harness {
+        Harness::start_with(names, true).await
+    }
+
+    /// Like `start`, but nothing is approved: `plugins.json` carries no grants.
+    async fn start_unapproved(names: &[&str]) -> Harness {
+        Harness::start_with(names, false).await
+    }
+
+    async fn start_with(names: &[&str], approve: bool) -> Harness {
         let home = TempHome::new();
-        install(&home, names);
+        install(&home, names, approve);
         let manager = PluginManager::new(ManagerOptions::from_home());
         let mut changes = PluginHost::changes(&*manager);
         let host = Arc::clone(&manager);
@@ -974,4 +984,97 @@ async fn keys_are_listed_and_changes_are_announced() {
         .unwrap();
     h.expect_notification(method::COMMAND_CHANGED, Duration::from_secs(1))
         .await;
+}
+
+#[tokio::test]
+async fn every_test_plugin_loads_together() {
+    let names = [
+        "ask",
+        "configurable",
+        "files",
+        "git-status",
+        "looper",
+        "memory-watch",
+        "notes-memory",
+        "observer",
+        "review",
+        "redact",
+        "notes",
+        "auto-read",
+    ];
+    let h = Harness::start(&names).await;
+    let list: PluginListResult = h.request(method::PLUGIN_LIST, json!({})).await.unwrap();
+    for info in &list.plugins {
+        assert_eq!(info.state, PluginState::Loaded, "{info:?}");
+    }
+    let mut sorted = names.to_vec();
+    sorted.sort();
+    assert_eq!(
+        list.plugins
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        sorted
+    );
+    // Built-ins come first and no plugin took one of their names.
+    let commands: CommandListResult = h.request(method::COMMAND_LIST, json!({})).await.unwrap();
+    assert_eq!(
+        commands.commands[..2]
+            .iter()
+            .map(|c| (c.name.as_str(), c.plugin.as_str()))
+            .collect::<Vec<_>>(),
+        [("model", "h7"), ("mode", "h7")]
+    );
+    let s = h.session().await;
+    let events = h.turn(&s, "hello").await;
+    assert!(matches!(
+        events.last(),
+        Some(AgentEvent::TurnCompleted {
+            is_error: false,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn an_unapproved_plugin_runs_nothing() {
+    let h = Harness::start_unapproved(&["files"]).await;
+    let list: PluginListResult = h.request(method::PLUGIN_LIST, json!({})).await.unwrap();
+    let files = list.plugins.iter().find(|p| p.name == "files").unwrap();
+    assert_eq!(files.state, PluginState::NeedsApproval, "{files:?}");
+    let asked = files
+        .permissions
+        .clone()
+        .expect("it lists what it asks for");
+    assert!(!asked.is_empty());
+    let commands: CommandListResult = h.request(method::COMMAND_LIST, json!({})).await.unwrap();
+    assert!(
+        commands.commands.iter().all(|c| c.plugin != "files"),
+        "{commands:?}"
+    );
+    let s = h.session().await;
+    // Its timers never tick: the plugin is not running.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let error = h.run_command(&s, "ticks", "").await.unwrap_err();
+    assert_eq!(error.code, code::UNKNOWN_COMMAND, "{error:?}");
+
+    // Approving it starts it; its timers count from the approval, not from the server's start.
+    let _: Empty = h
+        .request(
+            method::PLUGIN_APPROVE,
+            serde_json::to_value(PluginApproveParams {
+                name: "files".into(),
+                permissions: asked,
+                approved: true,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let list: PluginListResult = h.request(method::PLUGIN_LIST, json!({})).await.unwrap();
+    let files = list.plugins.iter().find(|p| p.name == "files").unwrap();
+    assert_eq!(files.state, PluginState::Loaded, "{files:?}");
+    h.run_command(&s, "ticks", "").await.unwrap();
+    let n: u32 = h.last_notice(&s).await.parse().unwrap();
+    assert!(n < 110, "counted from the approval: {n}");
 }
