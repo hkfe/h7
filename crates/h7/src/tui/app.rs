@@ -678,11 +678,26 @@ impl App {
         if matches!(self.mode, Mode::Normal | Mode::Approval { .. }) {
             // Before the approval keys and the plugin bar: an overlay takes
             // every key, so a `y` or an `a` lands in the picker's query.
+            // Ctrl+C only closes it on the way: interrupt always wins.
             let session = self.active.clone();
-            if let UiKey::Handled(events) = self.ui.key(&key, session.as_deref(), self.now) {
-                return events.into_iter().map(Effect::UiEvent).collect();
+            match self.ui.key(&key, session.as_deref(), self.now) {
+                UiKey::Handled(events) => {
+                    return events.into_iter().map(Effect::UiEvent).collect();
+                }
+                UiKey::Passed(events) => {
+                    let mut effects: Vec<Effect> =
+                        events.into_iter().map(Effect::UiEvent).collect();
+                    effects.extend(self.key_after_ui(key));
+                    return effects;
+                }
+                UiKey::Unhandled => {}
             }
         }
+        self.key_after_ui(key)
+    }
+
+    /// The rest of `key`, once plugin panels and overlays have passed on it.
+    fn key_after_ui(&mut self, key: KeyEvent) -> Vec<Effect> {
         if let Some(effects) = self.plugin_key(&key) {
             return effects;
         }
@@ -4603,6 +4618,70 @@ mod model_tests {
             );
             assert!(app.pending_approval().is_some());
             assert!(app.ui().top_overlay(Some("s1")).is_none());
+        }
+
+        fn is_cancel(effect: &Effect) -> bool {
+            matches!(
+                effect,
+                Effect::UiEvent(UiEventParams {
+                    event: UiEvent::Cancel,
+                    ..
+                })
+            )
+        }
+
+        /// A plugin whose `on_cancel` opens the overlay again: every Ctrl+C
+        /// closes it and the next patch brings it back. Ctrl+C still
+        /// interrupts the running turn.
+        #[test]
+        fn ctrl_c_interrupts_through_an_overlay_that_keeps_coming_back() {
+            let (mut app, _) = ui_app();
+            running(&mut app, "s1");
+            for _ in 0..3 {
+                app.update(snapshot(vec![picker(3)]));
+                assert!(app.ui().top_overlay(Some("s1")).is_some());
+                let effects = app.update(ctrl('c'));
+                assert!(effects.first().is_some_and(is_cancel), "{effects:?}");
+                assert!(
+                    effects.contains(&Effect::Interrupt {
+                        session_id: "s1".into()
+                    }),
+                    "{effects:?}"
+                );
+                assert!(app.ui().top_overlay(Some("s1")).is_none());
+            }
+        }
+
+        #[test]
+        fn double_ctrl_c_quits_through_an_overlay_that_keeps_coming_back() {
+            let (mut app, _) = ui_app();
+            app.update(snapshot(vec![picker(3)]));
+            let effects = app.update(ctrl('c'));
+            assert!(
+                matches!(effects.as_slice(), [e] if is_cancel(e)),
+                "{effects:?}"
+            );
+            app.update(snapshot(vec![picker(3)]));
+            let effects = app.update(ctrl('c'));
+            assert!(effects.first().is_some_and(is_cancel), "{effects:?}");
+            assert_eq!(effects.last(), Some(&Effect::Quit), "{effects:?}");
+        }
+
+        #[test]
+        fn a_plugin_binding_to_f2_never_fires() {
+            let (mut app, _) = ui_app();
+            app.update(Action::Commands {
+                commands: vec![],
+                keys: vec![binding("f2", "mine", "")],
+            });
+            app.update(snapshot(vec![list(
+                "a",
+                Region::Sidebar,
+                3,
+                vec![UiEventKind::Submit],
+            )]));
+            assert_eq!(app.update(key(KeyCode::F(2))), []);
+            assert_eq!(app.ui().focus(), Some("p/a"));
         }
 
         #[test]
