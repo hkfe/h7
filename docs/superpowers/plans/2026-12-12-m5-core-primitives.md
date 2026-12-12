@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The core gains the mechanisms every ambitious plugin needs (permissions with user approval, a shared memory store, context injection, a sessions API with cross-agent delivery and a hop limit, files and programs under grants, timers, settings in `config.toml`, model and mode switching, declared command arguments with completion, key bindings), all exposed through `h7.*` and checked against each plugin's `plugin.toml`; the user-facing commands `/model`, `/mode`, `/remember` and `/recall` are built into the core; H7 ships no plugin, and every API is proven by test-only plugins against the fake backend.
+**Goal:** The core gains the mechanisms every ambitious plugin needs (permissions with user approval, a shared memory store, context injection, a sessions API with cross-agent delivery and a hop limit, files and programs under grants, timers, settings in `config.toml`, model and mode switching, declared command arguments with completion, key bindings), all exposed through `h7.*` and checked against each plugin's `plugin.toml`; the user-facing commands `/model` and `/mode` are built into the core; H7 ships no plugin, and every API is proven by test-only plugins against the fake backend.
 
 **Architecture:** Mechanism, storage, delivery and security live in Rust; behaviour and policy in plugins (spec §9). `h7-server` grows the stores and mechanisms (`memory.rs`, `config.rs`, `exec.rs`, `project.rs`, `args.rs`, `commands.rs`, server topics in `bus.rs`, relay/attach/wait/history/model/mode in `session.rs`) and exposes them to the plugin host through the M4 `SessionActions` trait, extended with default methods so M4's test stubs keep compiling. `h7-plugin` reads `plugin.toml`, holds a plugin's `Grants`, refuses calls outside them, and adds the new `h7.*` functions; the `PluginManager` keeps a plugin unloaded (`needs_approval`) until the user approves its permission list through `plugin.approve` (TUI prompt, or `h7 plugin approve <name>`). The server's command table holds the built-in commands next to the plugins' commands; plugins cannot take a built-in name.
 
@@ -10,7 +10,7 @@
 
 Spec: `docs/superpowers/specs/2026-12-12-h7-simple-architecture.md` §2 (the four rules, binding), §9 and §9.1. The M1/M2 contracts, M3's plan (`docs/superpowers/plans/2026-12-12-m3-shared-language.md` on `m3-agent-model`) and M4's plan (`docs/superpowers/plans/2026-12-12-m4-plugins.md` on `m4-plugins-plan`) stay binding except where this plan changes them.
 
-**Owner decisions applied on top of §9.1 (2026-12-12):** H7 ships **no** plugins. The `memory`, `ask` and `git-status` plugins of §9.1 are not shipped: their behaviour is written as test-only plugins under `crates/h7-plugin/tests/plugins/`, never installed, copied into a home or embedded in the binary. The user-facing commands §9.1 gave to plugins (`/model`, `/mode`, and the `memory` plugin's `/remember` and `/recall`) are **built-in core commands** in the server's command table; a plugin cannot register, shadow or rebind their names.
+**Owner decisions applied on top of §9.1 (2026-12-12):** H7 ships **no** plugins. The `memory`, `ask` and `git-status` plugins of §9.1 are not shipped: their behaviour is written as test-only plugins under `crates/h7-plugin/tests/plugins/`, never installed, copied into a home or embedded in the binary. The model and mode switches §9.1 gave to plugins as commands, `/model` and `/mode`, are **built-in core commands** in the server's command table; a plugin cannot register, shadow or rebind their names. The `memory` plugin's `/remember` and `/recall` are **not** built in: memory, ask and git-status are rejected as shipped functionality, so that behaviour exists only inside the test-only `notes-memory` plugin.
 
 ## Global Constraints
 
@@ -81,7 +81,7 @@ crates/h7-server/
   src/memory.rs                (new)         MemoryStore: scopes, versions, limits, durable files
   src/config.rs                (new)         ConfigStore: config.toml, plugin settings
   src/args.rs                  (new)         declared argument parsing, usage, completion
-  src/commands.rs              (new)         built-in commands: model, mode, remember, recall
+  src/commands.rs              (new)         built-in commands: model, mode
   src/bus.rs                                 + ServerTopic, Topics
   src/session.rs                             model/mode, attach, relay + hops, wait, history, reserved ids
   src/plugins.rs                             SessionActions + PluginHost extended; CoreError; ServerActions
@@ -196,7 +196,7 @@ pub struct ConfigSetParams { pub key: String, #[serde(default)] pub value: Optio
 /// `CommandInfo.plugin` of the built-in commands.
 pub const BUILTIN_PLUGIN: &str = "h7";
 /// Names no plugin may register: clients' own `help`, and the built-in commands.
-pub const RESERVED_COMMANDS: [&str; 5] = ["help", "model", "mode", "remember", "recall"];
+pub const RESERVED_COMMANDS: [&str; 3] = ["help", "model", "mode"];
 /// `ctrl+r`, `alt+shift+x`, `f5`… normalised (lower case, modifiers in the order ctrl, alt, shift); None if invalid.
 pub fn normalize_key(key: &str) -> Option<String>;
 /// `^[a-z][a-z0-9_]{0,31}$`: setting keys.
@@ -511,9 +511,7 @@ and at the end of `mod tests`:
 
     #[test]
     fn builtin_names_are_reserved() {
-        for name in ["help", "model", "mode", "remember", "recall"] {
-            assert!(RESERVED_COMMANDS.contains(&name));
-        }
+        assert_eq!(RESERVED_COMMANDS, ["help", "model", "mode"]);
         assert!(is_setting_key("interval_ms"));
         assert!(!is_setting_key("Interval") && !is_setting_key("1x") && !is_setting_key(""));
     }
@@ -2219,17 +2217,15 @@ git commit -m "Server: run programs in a killable process tree, output capped"
 - Test: unit tests in `args.rs`, `commands.rs`; `crates/h7-server/tests/server.rs` (built-ins without a plugin host); `tests/plugin_host.rs` (built-ins beside a host)
 
 **Interfaces:**
-- Consumes: Task 1 (`ArgSpec`, `ArgKind`, `CommandInfo.args`, `CommandComplete*`, `BUILTIN_PLUGIN`, capabilities), Task 2 (`set_model`, `set_mode`, `backend_info`), Task 3 (`attach`), Task 4 (`project_root`), Task 5 (`MemoryStore`); M4 handlers `command.list` / `command.run`.
-- Produces: `args::{split_words, usage, ArgCx, parse_args, Completion, complete}`; `commands::{builtin_commands, is_builtin, run_builtin, complete_builtin, NOTES_PREFIX}`; `plugins::CommandArgs`; `PluginHost::run_command(&self, session_id, name, args: CommandArgs)`; handlers: `command.list` = built-ins then plugins' commands; `command.run` runs a built-in, or parses declared arguments then calls the host; `command.complete`; `commands` and `completion` advertised always.
+- Consumes: Task 1 (`ArgSpec`, `ArgKind`, `CommandInfo.args`, `CommandComplete*`, `BUILTIN_PLUGIN`, capabilities), Task 2 (`set_model`, `set_mode`, `backend_info`); M4 handlers `command.list` / `command.run`.
+- Produces: `args::{split_words, usage, ArgCx, parse_args, Completion, complete}`; `commands::{builtin_commands, is_builtin, run_builtin, complete_builtin}`; `plugins::CommandArgs`; `PluginHost::run_command(&self, session_id, name, args: CommandArgs)`; handlers: `command.list` = built-ins then plugins' commands; `command.run` runs a built-in, or parses declared arguments then calls the host; `command.complete`; `commands` and `completion` advertised always.
 
-Built-in commands (spec §9.1 gave them to plugins; owner decision: core):
+Built-in commands (spec §9.1 gave them to plugins; owner decision: core; there are exactly two):
 
 | Command | Arguments | Effect |
 |---|---|---|
 | `/model [model]` | `model`: enum, optional; values = the session backend's `models` | No argument: a notice `model: <current or "default"> (models: a, b, c)`. Else `set_model`. |
 | `/mode [mode]` | `mode`: enum, optional; values = `modes` | As `/model` with modes. |
-| `/remember <text…>` | `text`: rest | Stores `text` in the session's **project** memory under `h7/notes/<ms>-<n>` (`by: None`); notice `remembered (N notes in this project)`. |
-| `/recall [query…]` | `query`: rest, optional | Lists the project's notes (containing `query`, case-insensitive, oldest first) in a notice, and attaches them (`from: "h7"`) to the next message as `Notes the user asked you to recall:\n- …`; `no notes` (nothing attached) if none. |
 
 Argument rules (`args.rs`): words are split on whitespace; `"double quoted"` groups a word, `\"` is a quote inside. Arguments bind in order. `rest` takes the remaining text verbatim (trimmed) and must be last. `enum` must be one of its values (`ArgCx::enum_values` gives the values when `ArgSpec.values` is empty: the built-ins use it for models and modes). `session` must name a listed session. `path` is resolved against the session's cwd into an absolute path (it need not exist). A missing required argument, an extra word, or a bad value fails with `usage: /<name> <arg> [optional] <rest…>` plus a reason. Completion: the last word of the input is completed for the argument it falls in: `enum` values, `session` ids, `path` entries (directories end in `/`, relative to the cwd, hidden entries only when the prefix starts with `.`), all filtered by prefix and sorted; `string` and `rest` arguments answer `Completion::Ask { arg, prefix }`, which the handler sends to the plugin host (Task 14); a built-in never asks.
 
@@ -2327,10 +2323,9 @@ mod tests {
         assert_eq!(names, [
             ("model".to_string(), "h7".to_string(), 1),
             ("mode".to_string(), "h7".to_string(), 1),
-            ("remember".to_string(), "h7".to_string(), 1),
-            ("recall".to_string(), "h7".to_string(), 1),
         ]);
-        assert!(is_builtin("model") && !is_builtin("help") && !is_builtin("notes"));
+        assert!(is_builtin("model") && is_builtin("mode"));
+        assert!(!is_builtin("help") && !is_builtin("remember") && !is_builtin("recall"));
     }
 
     #[tokio::test]
@@ -2349,32 +2344,6 @@ mod tests {
         assert_eq!(complete_builtin(&sessions, &id, "model", "fake-").unwrap(), ["fake-1", "fake-2"]);
     }
 
-    #[tokio::test]
-    async fn remember_and_recall_use_project_memory_and_attach() {
-        let _home = TempHome::new();
-        let project = tempfile::tempdir().unwrap();
-        std::fs::create_dir(project.path().join(".git")).unwrap();
-        let sessions = manager();
-        let p = SessionCreateParams { cwd: project.path().to_path_buf(), ..params(None) };
-        let a = create(&sessions, p.clone()).await;
-        run_builtin(&sessions, &a, "remember", "we use tabs").await.unwrap();
-        run_builtin(&sessions, &a, "remember", "  the API is v2  ").await.unwrap();
-        assert_eq!(last_notice(&sessions, &a), "remembered (2 notes in this project)");
-        // Another session in the same project sees the notes.
-        let b = create(&sessions, p).await;
-        run_builtin(&sessions, &b, "recall", "api").await.unwrap();
-        assert_eq!(last_notice(&sessions, &b), "- the API is v2");
-        let mut sub = sessions.subscribe(&b, 0).unwrap();
-        sessions.send(&b, "go".into()).await.unwrap();
-        let events = events_until(&mut sub, is_turn_end).await;
-        assert!(events.iter().any(|(_, e)| *e == AgentEvent::Context {
-            text: "Notes the user asked you to recall:\n- the API is v2".into(), from: "h7".into() }));
-        let error = run_builtin(&sessions, &a, "remember", "").await.unwrap_err();
-        assert_eq!(error.message, "usage: /remember <text…> (missing text)");
-        let elsewhere = create(&sessions, params(None)).await;
-        run_builtin(&sessions, &elsewhere, "recall", "").await.unwrap();
-        assert_eq!(last_notice(&sessions, &elsewhere), "no notes");
-    }
 ```
 
 (`last_notice` reads `sessions.history(id, 0, HISTORY_LIMIT)` and returns the text of the last `Notice`; `manager`, `create`, `params`, `events_until`, `is_turn_end` are copied from `session.rs`'s tests into a small `#[cfg(test)] pub(crate) mod test_sessions` in `session.rs` so both modules use them — move them there rather than duplicating.)
@@ -2386,7 +2355,7 @@ mod tests {
 async fn builtin_commands_work_without_plugins() {
     // ServerConfig { enable_fake_backend: true, ..Default::default() }, a client with capabilities ["commands", "completion"].
     // hello lists "commands" and "completion" but not "plugins", "plugin_approvals", "config".
-    // command.list -> the four built-ins (plugin "h7"), keys empty.
+    // command.list -> the two built-ins, model and mode (plugin "h7"), keys empty.
     // command.run { name: "model", args: "fake-2" } -> {}; session.list shows model fake-2.
     // command.complete { name: "mode", args: "p" } -> { candidates: ["plan"] }.
     // command.run { name: "nope" } -> UNKNOWN_COMMAND "unknown command: /nope".
@@ -2394,7 +2363,7 @@ async fn builtin_commands_work_without_plugins() {
 }
 ```
 
-Write it in full with the `Conn` helper. In `tests/plugin_host.rs` (M4), update `hello_advertises_commands_and_plugins_only_with_a_host`: without a host the capabilities are exactly `["turns", "approvals", "unsubscribe", "commands", "completion"]` and `command.list` answers the built-ins (no longer `METHOD_NOT_FOUND`); `plugin.list` and `tool.list` still answer `METHOD_NOT_FOUND`. Add: with the `StubHost`, `command.list` lists the four built-ins first, then the stub's `hello`; a stub command named `model` (make the stub's `commands()` also return one) is not listed and `command.run model` runs the built-in.
+Write it in full with the `Conn` helper. In `tests/plugin_host.rs` (M4), update `hello_advertises_commands_and_plugins_only_with_a_host`: without a host the capabilities are exactly `["turns", "approvals", "unsubscribe", "commands", "completion"]` and `command.list` answers the built-ins (no longer `METHOD_NOT_FOUND`); `plugin.list` and `tool.list` still answer `METHOD_NOT_FOUND`. Add: with the `StubHost`, `command.list` lists the two built-ins first, then the stub's `hello`; a stub command named `model` (make the stub's `commands()` also return one) is not listed and `command.run model` runs the built-in.
 
 - [ ] **Step 3: Run them to see them fail**
 
@@ -2457,8 +2426,6 @@ pub fn usage(name: &str, args: &[ArgSpec]) -> String {
 //! the plugins' commands, come first in `command.list`, and no plugin can take
 //! their names (`RESERVED_COMMANDS`).
 
-pub const NOTES_PREFIX: &str = "h7/notes/";
-
 pub fn builtin_commands() -> Vec<CommandInfo> {
     let arg = |name: &str, kind, optional, description: &str| ArgSpec {
         name: name.into(), kind, description: description.into(), values: vec![], optional,
@@ -2469,13 +2436,11 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
     vec![
         info("model", "Show or switch the agent's model", vec![arg("model", ArgKind::Enum, true, "a model of this agent")]),
         info("mode", "Show or switch the agent's mode", vec![arg("mode", ArgKind::Enum, true, "a mode of this agent")]),
-        info("remember", "Save a note for this project", vec![arg("text", ArgKind::Rest, false, "the note")]),
-        info("recall", "Show this project's notes and give them to the agent", vec![arg("query", ArgKind::Rest, true, "only notes containing this")]),
     ]
 }
 
 pub fn is_builtin(name: &str) -> bool {
-    matches!(name, "model" | "mode" | "remember" | "recall")
+    matches!(name, "model" | "mode")
 }
 
 pub(crate) async fn run_builtin(sessions: &SessionManager, session_id: &str, name: &str, input: &str) -> Result<(), RpcError> {
@@ -2503,38 +2468,12 @@ pub(crate) async fn run_builtin(sessions: &SessionManager, session_id: &str, nam
                 notice(format!("{name}: {current} ({name}s: {})", values(&spec.args[0]).join(", ")))
             }
         },
-        "remember" => {
-            let scope = Scope::Project(sessions.project_root(session_id).map_err(session_error)?);
-            let note = text("text").unwrap_or_default();
-            let key = format!("{NOTES_PREFIX}{:013}-{:04}", now_ms(), next_note());
-            sessions.memory().set(&scope, &key, Value::String(note), None).map_err(memory_error)?;
-            let count = sessions.memory().list(&scope, NOTES_PREFIX).map_err(memory_error)?.len();
-            notice(format!("remembered ({count} {} in this project)", if count == 1 { "note" } else { "notes" }))
-        }
-        "recall" => {
-            let scope = Scope::Project(sessions.project_root(session_id).map_err(session_error)?);
-            let query = text("query").unwrap_or_default().to_lowercase();
-            let mut notes = Vec::new();
-            for key in sessions.memory().list(&scope, NOTES_PREFIX).map_err(memory_error)? {
-                if let Some(Entry { value: Value::String(note), .. }) = sessions.memory().get(&scope, &key).map_err(memory_error)?
-                    && note.to_lowercase().contains(&query)
-                {
-                    notes.push(format!("- {note}"));
-                }
-            }
-            if notes.is_empty() {
-                return notice("no notes".into());
-            }
-            let list = notes.join("\n");
-            sessions.attach(session_id, BUILTIN_PLUGIN, format!("Notes the user asked you to recall:\n{list}")).map_err(session_error)?;
-            notice(list)
-        }
         _ => unreachable!("checked by builtin_commands"),
     }
 }
 ```
 
-(Replace the final `unreachable!` with an `Err(RpcError::new(code::UNKNOWN_COMMAND, …))` to keep clippy's `unreachable` policy and the no-panic rule; `next_note()` is an `AtomicU32` counter, `now_ms()` exists in `session.rs` — make it `pub(crate)`. `session_error` is the existing handler mapping, made `pub(crate)`; `memory_error` maps every `MemoryError` to `INVALID_PARAMS` with its message.) `complete_builtin(sessions, id, name, input) -> Result<Vec<String>, RpcError>` runs `args::complete` with the same `ArgCx` and returns `Done` lists (built-ins never `Ask`).
+(Replace the final `unreachable!` with an `Err(RpcError::new(code::UNKNOWN_COMMAND, …))` to keep the no-panic rule. `session_error` is the existing handler mapping, made `pub(crate)`.) `complete_builtin(sessions, id, name, input) -> Result<Vec<String>, RpcError>` runs `args::complete` with the same `ArgCx` and returns `Done` lists (built-ins never `Ask`).
 
 `plugins.rs`:
 
@@ -2566,7 +2505,7 @@ Expected: PASS.
 ```bash
 cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 git add crates/h7-server
-git commit -m "Server: built-in /model, /mode, /remember, /recall; declared arguments and completion"
+git commit -m "Server: built-in /model and /mode; declared arguments and completion"
 ```
 
 ---
@@ -3328,6 +3267,29 @@ h7.tool({
     return h7.json.array(ctx.memory.list("project", "notes-memory/"))
 end)
 
+-- Test-only: what §9.1 described as /remember and /recall. Not built into H7.
+h7.command("remember", { description = "Save a note for this project", args = {
+    { name = "text", type = "rest" },
+} }, function(args, ctx)
+    local n = ctx.memory.update("project", "notes-memory/count", function(old) return (old or 0) + 1 end)
+    ctx.memory.set("project", string.format("notes-memory/note/%06d", n), args.text)
+    ctx.notice("remembered")
+end)
+
+h7.command("recall", function(_, ctx)
+    local lines = {}
+    for _, key in ctx.memory.list("project", "notes-memory/note/") do
+        table.insert(lines, "- " .. ctx.memory.get("project", key))
+    end
+    if #lines == 0 then
+        ctx.notice("no notes")
+        return
+    end
+    local text = table.concat(lines, "\n")
+    ctx.attach("Notes the user asked you to recall:\n" .. text)
+    ctx.notice(text)
+end)
+
 h7.command("count", function(_, ctx)
     local n = ctx.memory.update("project", "notes-memory/count", function(old) return (old or 0) + 1 end)
     ctx.notice("count " .. n)
@@ -3405,10 +3367,28 @@ async fn memory_changes_reach_hooked_plugins() {
     let heard = h.poll_notice(&s, "heard", |t| t.contains("project:notes-memory/count")).await;
     assert!(heard.contains("global:poked:memory-watch"), "{heard}");
     assert!(heard.contains("project:notes-memory/count:notes-memory"), "{heard}");
-    // H7's own writes (/remember) are heard too, signed nil.
+    // The test plugin's /remember writes are heard too, signed by it.
     h.run_command(&s, "remember", "x").await.unwrap();
-    let heard = h.poll_notice(&s, "heard", |t| t.contains("h7/notes/")).await;
-    assert!(heard.contains(":nil"), "{heard}");
+    let heard = h.poll_notice(&s, "heard", |t| t.contains("notes-memory/note/")).await;
+    assert!(heard.contains("project:notes-memory/note/000002:notes-memory"), "{heard}");
+}
+
+#[tokio::test]
+async fn remember_and_recall_live_only_in_the_test_plugin() {
+    let h = Harness::start(&["notes-memory"]).await;
+    let project = h.project_dir();
+    let a = h.session_in(&project).await;
+    h.run_command(&a, "remember", "we use tabs").await.unwrap();
+    let b = h.session_in(&project).await;
+    h.run_command(&b, "recall", "").await.unwrap();
+    assert_eq!(h.last_notice(&b).await, "- we use tabs");
+    let events = h.turn(&b, "go").await;
+    assert!(events.contains(&AgentEvent::Context {
+        text: "Notes the user asked you to recall:\n- we use tabs".into(), from: "notes-memory".into() }));
+    // Without the plugin, H7 has no such commands.
+    let bare = Harness::start(&[]).await;
+    let s = bare.session().await;
+    assert_eq!(bare.run_command(&s, "remember", "x").await.unwrap_err().code, code::UNKNOWN_COMMAND);
 }
 ```
 
@@ -3838,7 +3818,8 @@ h7.key("alt+m", "model")
 //   the ArgSpecs (kinds, values, optional) and one completer for "note".
 // bad_arg_specs: enum without values; rest not last; required after optional; complete on an enum; 9 args;
 //   unknown type "color"; arg name "Bad" -> invalid_argument (limit for 9).
-// builtin_names_are_refused: h7.command("model", f), h7.command("recall", f) -> invalid_argument "is built into H7".
+// builtin_names_are_refused: h7.command("model", f), h7.command("mode", f) -> invalid_argument "is built into H7";
+//   h7.command("remember", f) and h7.command("recall", f) are accepted (not built in).
 // keys: h7.key("Ctrl+R", "review", "a b") -> KeyBinding { key: "ctrl+r", command: "review", args: "a b", plugin };
 //   h7.key("r", "x") and h7.key("ctrl+r", "Bad Name") -> invalid_argument; the 17th -> limit; after load -> invalid_argument.
 ```
@@ -4083,7 +4064,7 @@ async fn every_test_plugin_loads_together() {
     assert_eq!(list.plugins.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), sorted);
     // Built-ins come first and no plugin took one of their names.
     let commands: CommandListResult = h.request(method::COMMAND_LIST, json!({})).await.unwrap();
-    assert_eq!(commands.commands[..4].iter().map(|c| c.plugin.as_str()).collect::<Vec<_>>(), ["h7"; 4]);
+    assert_eq!(commands.commands[..2].iter().map(|c| (c.name.as_str(), c.plugin.as_str())).collect::<Vec<_>>(), [("model", "h7"), ("mode", "h7")]);
     let s = h.session().await;
     let events = h.turn(&s, "hello").await;
     assert!(matches!(events.last(), Some(AgentEvent::TurnCompleted { is_error: false, .. })));
@@ -4112,7 +4093,7 @@ Expected: FAIL before the move of M4's examples; PASS after.
 
 Add "What changed in milestone 5" after milestone 4's section:
 - H7 ships no plugins; the plugin API is complete enough to write them (link to `crates/h7-plugin/tests/plugins/` as examples, saying they are test fixtures, not installed).
-- Built-in commands `/model`, `/mode`, `/remember`, `/recall`, with what they do; plugins cannot take these names.
+- Built-in commands `/model` and `/mode`, with what they do; plugins cannot take these names. H7 has no memory, ask or status plugins of its own; the test fixtures show how to write them.
 - Permissions: `plugin.toml` (the file format block from Shared contracts), the approval prompt in the TUI and `h7 plugin approve <name>` / `deny`; a changed list asks again; calls outside the grant raise `permission_denied`.
 - The API table of Shared contracts ("Plugin API (Luau), additions"), each with one short example taken from the test plugins.
 - Memory: scopes, project = nearest `.git` ancestor, limits, files under `<home>/memory/`, session scope deleted on exit.
@@ -4127,7 +4108,7 @@ Debug build, scratch `H7_HOME`, the `ask` and `observer` test plugins copied in 
 1. In the TUI, `/model haiku` then a one-line prompt: the reply comes; `h7 ls` shows model `haiku`. Record what the CLI answered to `set_model` (the `control_response` in the log).
 2. `/mode plan` then "create a file x.txt": the agent plans instead of writing. Record the `control_response` to `set_permission_mode`.
 3. Start with `--permission-mode bypassPermissions`, then `/mode default`, then "create a file y.txt": an approval is asked (the stdio prompt tool is always passed).
-4. `/remember we use tabs`, then `/recall`, then "what do we use for indentation?": the answer uses the note (a `context` line is shown before the message).
+4. With the `notes-memory` test plugin copied in and approved: `/remember we use tabs`, then `/recall`, then "what do we use for indentation?": the answer uses the note (a `context` line from `notes-memory` is shown before the message).
 5. "Use the ask_agent tool to ask another agent what 2+2 is, then tell me its answer": an approval for `mcp__h7__ask_agent`; after approving, the helper session appears in `h7 ls`, answers, is closed; `relay` lines show in both transcripts.
 
 Write what was observed (protocol answers, any difference from the assumed request shapes) into the "Model and mode" section of `claude.rs`'s module docs. If the CLI rejects `set_model` or `set_permission_mode`, or prompts do not arrive in `bypassPermissions` → `default`, stop and report BLOCKED with the evidence rather than working around it.
@@ -4163,8 +4144,8 @@ Dependencies: 1 —; 2 ← 1; 3 ← 2; 4 ← 3; 5 ← 1, 4 (`project_root` in it
 
 ## Done when
 
-- Every §9.1 primitive works against the fake backend through a test-only plugin in `crates/h7-plugin/tests/plugins/`: permissions and approval (`files`, unapproved), memory and `memory_changed` (`notes-memory`, `memory-watch`), `ctx.attach` (`observer`, `/recall`), the sessions API and `wait` (`ask`, `observer`), relays and the hop limit (`looper`), `fs`/`exec`/timers (`files`, `git-status`), settings (`configurable`), model and mode (`/model`, `/mode`, `observer`), declared arguments, completion and keys (`review`).
-- `/model`, `/mode`, `/remember`, `/recall` are built in, listed first, work without any plugin host, and no plugin can take their names.
+- Every §9.1 primitive works against the fake backend through a test-only plugin in `crates/h7-plugin/tests/plugins/`: permissions and approval (`files`, unapproved), memory and `memory_changed` (`notes-memory`, `memory-watch`), `ctx.attach` (`observer`, `notes-memory`'s `/recall`), the sessions API and `wait` (`ask`, `observer`), relays and the hop limit (`looper`), `fs`/`exec`/timers (`files`, `git-status`), settings (`configurable`), model and mode (`/model`, `/mode`, `observer`), declared arguments, completion and keys (`review`).
+- `/model` and `/mode` are the only built-in commands; they are listed first, work without any plugin host, and no plugin can take their names. `/remember` and `/recall` exist only in the test-only `notes-memory` plugin.
 - H7 ships no plugin (`tests/not_shipped.rs`); `examples/plugins/` no longer exists.
 - A plugin with permissions runs nothing until approved; a changed `plugin.toml` asks again; a call outside the grant raises `permission_denied`.
 - An M4 client and an M4 plugin (no `plugin.toml`) behave as before; `PROTOCOL_VERSION` is 1.
@@ -4172,12 +4153,12 @@ Dependencies: 1 —; 2 ← 1; 3 ← 2; 4 ← 3; 5 ← 1, 4 (`project_root` in it
 
 ## Decisions made while planning
 
-1. **No shipped plugins; built-in commands instead** (owner, 2026-12-12). §9.1's `memory`, `ask` and `git-status` exist only as test fixtures; `/model` and `/mode` (§9.1: "ship as plugin commands") and the `memory` plugin's `/remember` and `/recall` are built into the server's command table. `RESERVED_COMMANDS` grows to five names. M4's three example plugins are moved under the test fixtures for the same reason. The `memory_read` / `memory_write` agent tools are not built in (the decision covers commands; tools are behaviour a plugin adds).
+1. **No shipped plugins; only `/model` and `/mode` built in** (owner, 2026-12-12). §9.1's `memory`, `ask` and `git-status` are rejected as shipped functionality and exist only as test fixtures, including the `memory` plugin's `/remember` and `/recall` (in `notes-memory`) and its `memory_read` / `memory_write` tools. `/model` and `/mode` (§9.1: "ship as plugin commands") are built into the server's command table. `RESERVED_COMMANDS` is `help`, `model`, `mode`. M4's three example plugins are moved under the test fixtures for the same reason.
 2. **`commands` and `completion` are advertised without a plugin host**, because the built-ins exist without one; this changes M4's `hello_advertises_commands_and_plugins_only_with_a_host` expectation (Task 7). Additive for clients.
 3. **Approval is asked through the protocol, not by the server itself**: a `plugin.approval_needed` notification (capability `plugin_approvals`) and the `plugin.approve` method, used by the TUI's prompt bar and by `h7 plugin approve <name>` (interactive y/N or `--yes`) / `h7 plugin deny <name>`. `plugin.approve` carries the permission set the user saw; a different current `plugin.toml` is `APPROVAL_STALE`, so the user never approves something they were not shown. There is no install command (M4 has none), so "at install" is "at first load".
 4. **Any change of the permission list asks again**, even a narrower one; until approved the plugin does not run at all (no partial grants).
 5. **`plugin.toml` rejects unknown keys** and `network = true`; path grants are canonical prefixes with four placeholders (`~`, `{plugin}`, `{data}`, `{project}`), no globs (no glob dependency); `{project}` means the project of any open session; `exec` grants name programs exactly (resolved on PATH at call time) or give absolute paths.
-6. **Memory scopes are shared between plugins** (the spec says "shared memory store"); the grant is per scope; a key convention (`<plugin>/…`, `h7/notes/` for the built-ins) avoids clashes. `update` is optimistic (version compare-and-set, 8 retries) so no lock is ever held while plugin code runs.
+6. **Memory scopes are shared between plugins** (the spec says "shared memory store"); the grant is per scope; a key convention (`<plugin>/…`) avoids clashes. `update` is optimistic (version compare-and-set, 8 retries) so no lock is ever held while plugin code runs.
 7. **The session scope is deleted when its session exits**: sessions do not outlive the server, so their scope would be unreachable.
 8. **`memory_changed` is a server topic beside the per-session bus** (`bus::Topics`), delivered to plugins only, not recorded, not sent to clients; hooking it needs some memory grant.
 9. **`Relay` carries the text too** (`{ from, to, hop, text }`; the spec lists `from, to, hop`): without it the sender's log would not say what was sent. The hop of a message is the sender's current (or last delivered) turn's hop plus one; a user's message resets it to 0. Sends without `from` are plain messages at hop 0, rate-limited per plugin; that, and not the hop count, is what bounds a plugin that deliberately omits `from`.
