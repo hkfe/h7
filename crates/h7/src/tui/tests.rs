@@ -27,9 +27,13 @@ use h7_protocol::plugin::{
 use h7_protocol::rpc::{Message, Response, RpcError, code};
 use h7_protocol::test_support::TempHome;
 use h7_protocol::transport;
+use h7_protocol::ui::{
+    ListItem, PanelSpec, Region, Span, Toast, UiEvent, UiEventKind, Widget, panel_id,
+};
 use h7_server::ServerConfig;
 use h7_server::bus::{AfterRecord, Interceptor};
-use h7_server::plugins::{CommandArgs, PluginError, PluginHost, SessionActions, StatusCx};
+use h7_server::plugins::{CommandArgs, Origin, PluginError, PluginHost, SessionActions, StatusCx};
+use h7_server::ui::UiHub;
 use ratatui::backend::{ClearType, TestBackend, WindowSize};
 use ratatui::buffer::Cell;
 use ratatui::layout::{Position, Size};
@@ -1511,4 +1515,248 @@ async fn wait_record(record: &Arc<Mutex<Vec<String>>>, wanted: &str) {
     if timeout(WAIT, found).await.is_err() {
         panic!("never recorded {wanted:?}: {:?}", record.lock().unwrap());
     }
+}
+
+/// A plugin host that shows panels through the server's UI hub and records
+/// the events its panels receive.
+struct PanelHost {
+    actions: Mutex<Option<Arc<dyn SessionActions>>>,
+    changes: watch::Sender<u64>,
+    seen: Mutex<Vec<(Origin, UiEvent)>>,
+}
+
+impl PanelHost {
+    fn new() -> Arc<PanelHost> {
+        Arc::new(PanelHost {
+            actions: Mutex::new(None),
+            changes: watch::channel(0).0,
+            seen: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// The server's hub, once it has started the host.
+    async fn hub(&self) -> UiHub {
+        timeout(WAIT, async {
+            loop {
+                let hub = self
+                    .actions
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .and_then(|actions| actions.ui());
+                match hub {
+                    Some(hub) => return hub,
+                    None => tokio::task::yield_now().await,
+                }
+            }
+        })
+        .await
+        .expect("the server did not start the host")
+    }
+
+    fn seen(&self) -> Vec<(Origin, UiEvent)> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+fn list_items(items: &[(&str, &str)]) -> Vec<ListItem> {
+    items
+        .iter()
+        .map(|(id, text)| ListItem {
+            id: (*id).into(),
+            text: vec![Span::plain(*text)],
+            hint: Vec::new(),
+        })
+        .collect()
+}
+
+fn stub_panel(region: Region, local: &str, client: Option<u64>, widget: Widget) -> PanelSpec {
+    PanelSpec {
+        id: panel_id("stub", local, client),
+        plugin: "stub".into(),
+        region,
+        title: if region == Region::Overlay {
+            "Pick".into()
+        } else {
+            "Things".into()
+        },
+        order: 0,
+        width: None,
+        height: None,
+        session: None,
+        client,
+        events: vec![UiEventKind::Submit, UiEventKind::Cancel],
+        widget,
+    }
+}
+
+#[async_trait::async_trait]
+impl PluginHost for PanelHost {
+    async fn start(&self, actions: Arc<dyn SessionActions>) {
+        *self.actions.lock().unwrap() = Some(actions);
+    }
+    async fn stop(&self) {}
+    fn interceptor(&self) -> Arc<dyn Interceptor> {
+        Arc::new(PassThrough)
+    }
+    fn commands(&self) -> Vec<CommandInfo> {
+        vec![CommandInfo {
+            name: "pick".into(),
+            description: "Picks".into(),
+            plugin: "stub".into(),
+            args: vec![],
+        }]
+    }
+    async fn run_command(
+        &self,
+        _: &str,
+        name: &str,
+        _: CommandArgs,
+        client: Option<u64>,
+    ) -> Result<(), PluginError> {
+        if name != "pick" {
+            return Err(PluginError::UnknownCommand(name.into()));
+        }
+        let hub = self.hub().await;
+        hub.upsert(stub_panel(
+            Region::Overlay,
+            "pick",
+            client,
+            Widget::Picker {
+                placeholder: "search".into(),
+                items: list_items(&[("a", "alpha"), ("b", "beta")]),
+            },
+        ))
+        .map_err(|e| PluginError::Failed(e.to_string()))
+    }
+    fn tools(&self) -> Vec<ToolInfo> {
+        Vec::new()
+    }
+    async fn call_tool(&self, _: Option<&str>, name: &str, _: serde_json::Value) -> ToolCallResult {
+        ToolCallResult {
+            text: format!("unknown tool: {name}"),
+            is_error: true,
+        }
+    }
+    async fn status(&self, _: &StatusCx) -> Vec<StatusSegment> {
+        Vec::new()
+    }
+    fn list(&self) -> Vec<PluginInfo> {
+        Vec::new()
+    }
+    async fn reload(&self, _: Option<&str>) -> Result<Vec<PluginInfo>, PluginError> {
+        Ok(Vec::new())
+    }
+    async fn set_enabled(&self, name: &str, _: bool) -> Result<PluginInfo, PluginError> {
+        Err(PluginError::NotFound(name.into()))
+    }
+    fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+    async fn ui_event(
+        &self,
+        origin: &Origin,
+        _: &PanelSpec,
+        event: UiEvent,
+    ) -> Result<(), PluginError> {
+        self.seen
+            .lock()
+            .unwrap()
+            .push((origin.clone(), event.clone()));
+        let item = match &event {
+            UiEvent::Submit { item: Some(item) } | UiEvent::Select { item } => item.clone(),
+            _ => String::new(),
+        };
+        self.hub().await.toast(
+            origin.client,
+            Toast {
+                plugin: "stub".into(),
+                text: format!("got {item}"),
+                level: NoticeLevel::Info,
+                timeout_ms: 5_000,
+            },
+        );
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_panels_reach_the_screen_and_choices_reach_the_plugin() {
+    let host = PanelHost::new();
+    let server = Server::start_with(Some(host.clone())).await;
+    let hub = host.hub().await;
+    let things = |items: &[(&str, &str)]| Widget::List {
+        items: list_items(items),
+        empty: String::new(),
+    };
+    hub.upsert(stub_panel(
+        Region::Sidebar,
+        "s",
+        None,
+        things(&[("a", "alpha"), ("b", "beta")]),
+    ))
+    .unwrap();
+
+    let mut ui = Ui::open(server.cwd()).await;
+    ui.resize(100, 30);
+    ui.wait_for(&["┌ stub: Things", "alpha"]).await;
+
+    hub.update_widget(
+        "stub/s",
+        things(&[("a", "alpha"), ("b", "beta"), ("c", "gamma")]),
+    )
+    .unwrap();
+    ui.wait_for(&["gamma"]).await;
+
+    ui.key(KeyCode::F(2));
+    ui.key(KeyCode::Down);
+    ui.key(KeyCode::Enter);
+    ui.wait_for(&["stub: got b"]).await;
+    assert!(
+        host.seen().iter().any(|(_, e)| *e
+            == UiEvent::Submit {
+                item: Some("b".into())
+            }),
+        "{:?}",
+        host.seen()
+    );
+
+    hub.remove_plugin("stub");
+    ui.wait("the panel gone", |rows| !has(rows, "Things")).await;
+
+    ui.quit().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_overlay_from_a_command_is_modal_on_its_window() {
+    let host = PanelHost::new();
+    let server = Server::start_with(Some(host.clone())).await;
+    let mut ui = Ui::open(server.cwd()).await;
+    ui.say("hi");
+    ui.wait_for(&["echo: hi", "idle"]).await;
+
+    ui.say("/pick");
+    ui.wait_for(&["stub: Pick", "alpha", "beta"]).await;
+    ui.type_text("be");
+    ui.wait("the list filtered", |rows| {
+        has(rows, "beta") && !has(rows, "alpha")
+    })
+    .await;
+    ui.key(KeyCode::Enter);
+    ui.wait("the overlay closed", |rows| !has(rows, "stub: Pick"))
+        .await;
+
+    let seen = host.seen();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(
+        seen[0].1,
+        UiEvent::Submit {
+            item: Some("b".into())
+        }
+    );
+    assert!(seen[0].0.client.is_some(), "{seen:?}");
+
+    ui.quit().await;
+    server.stop().await;
 }
