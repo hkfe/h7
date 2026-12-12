@@ -469,7 +469,12 @@ fn help_lines(width: usize, height: usize, commands: &[CommandInfo]) -> Vec<(boo
             ((*title).to_owned(), rows)
         })
         .collect();
-    let mut rows = vec![("/help".to_owned(), "this help".to_owned())];
+    // `/help` is in the Normal section already. On a server with commands
+    // every `/name` is one, so the section says how to send a slash as text.
+    let mut rows = vec![(
+        "//text".to_owned(),
+        "send /text to the agent; an unknown /name is an error".to_owned(),
+    )];
     rows.extend(commands.iter().map(|command| {
         let description = one_line(&command.description);
         let description = if description.trim().is_empty() {
@@ -497,8 +502,13 @@ fn help_lines(width: usize, height: usize, commands: &[CommandInfo]) -> Vec<(boo
             .first()
             .map_or_else(Vec::new, |e| section(e, width));
         for pair in sections.get(1..).unwrap_or(&[]).chunks(2) {
+            // A section with no partner keeps the whole width.
+            if pair.len() == 1 {
+                lines.extend(section(&pair[0], width));
+                continue;
+            }
             let left = section(&pair[0], half);
-            let right = pair.get(1).map_or_else(Vec::new, |e| section(e, half));
+            let right = section(&pair[1], half);
             for row in 0..left.len().max(right.len()) {
                 let cell = |side: &[(bool, String)]| side.get(row).cloned().unwrap_or_default();
                 let ((title, left), (_, right)) = (cell(&left), cell(&right));
@@ -1410,6 +1420,12 @@ mod tests {
         }
         assert!(screen.has(&format!("│ Normal{}│", " ".repeat(71))));
         assert!(screen.has(&format!("  {}  send (starts a", pad("Enter", 30))));
+        // The `//` escape is shown whole, in the full width.
+        assert!(
+            screen.has("//text  send /text to the agent; an unknown /name is an error"),
+            "{}",
+            screen.text()
+        );
         // Nothing is left out.
         assert!(!screen.has("│ … "), "{}", screen.text());
         // The status line is still there under the overlay.
@@ -1420,7 +1436,7 @@ mod tests {
     fn help_is_one_column_where_that_fits() {
         let lines = help_lines(86, 60, &[]);
         // The sections, their titles, the blank lines between them and the
-        // Commands section (a title and `/help`).
+        // Commands section (a title and the `//` escape).
         let rows: usize = keys::HELP.iter().map(|(_, rows)| rows.len() + 1).sum();
         assert_eq!(lines.len(), rows + keys::HELP.len() + 2);
         for (_, section) in keys::HELP {
@@ -1745,8 +1761,21 @@ mod tests {
                     && line.len() >= name.len() + 2 + what.len() + 2
             })
         };
-        assert!(row("/help", "this help"), "{lines:?}");
+        assert!(row("//text", "an unknown /name is an error"), "{lines:?}");
         assert!(row("/notes", "List saved notes"), "{lines:?}");
         assert!(row("/bare", "(no description)"), "{lines:?}");
+    }
+
+    #[test]
+    fn help_tells_how_to_send_a_slash_to_the_agent() {
+        // On a server with commands, `/word` never reaches the agent: the
+        // help says that an unknown name is an error and how to escape it.
+        let lines = help_lines(86, 60, &[]);
+        let escape = lines
+            .iter()
+            .find(|(_, line)| line.trim_start().starts_with("//text"));
+        let (_, line) = escape.unwrap_or_else(|| panic!("{lines:?}"));
+        assert!(line.contains("send /text to the agent"), "{line}");
+        assert!(line.contains("unknown /name is an error"), "{line}");
     }
 }

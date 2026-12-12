@@ -149,6 +149,16 @@ switches to the selected session, `n` starts a new one, `x` closes the
 selected one, Esc goes back. Pasted text goes into the input, line breaks
 included.
 
+Input that starts with `/name` runs an H7 command, not a message: `/help`
+(built in; it shows the keys and the commands there are) or a command a
+plugin added (see Plugins below). Tab completes a command's name. A name that
+is neither is an error (`unknown command: /name` in the status line) and
+nothing reaches the agent, even with no plugin installed. To send a line that
+starts with a slash, such as an agent's own `/compact`, type `//`: `//text`
+sends `/text` to the agent as it is. This holds on every server with plugins
+on, which is the default; on a server started with `H7_DISABLE_PLUGINS=1`
+(see Plugins) input goes to the agent unchanged, slash and all.
+
 Quitting the UI leaves its sessions running on the server; `h7`, `h7 attach`
 or another `h7` in a second terminal picks them up again. Two UIs on the same
 session show the same transcript.
@@ -277,6 +287,10 @@ register `/help`, which is built into H7 (nor any other built-in command;
 later built-ins join that list), and a name an earlier plugin holds is not
 available to a later one. Pass `{ name = ..., description = ... }` instead of
 a name to give the command the line `/help` shows.
+
+While plugins are on, the UI takes every `/name ...` input as a command,
+whether or not a plugin added that name: an unknown name is an error and is
+not sent to the agent. `//text` sends `/text` to the agent as it is.
 
 ```lua
 h7.command({ name = "shout", description = "Send a message in capitals" }, function(args, ctx)
