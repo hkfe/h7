@@ -10,9 +10,12 @@
 
 pub mod app;
 pub mod keys;
+pub mod layout;
 pub mod theme;
 pub mod transcript;
+pub mod ui;
 pub mod view;
+pub mod widgets;
 
 use std::any::Any;
 use std::future::{Future, poll_fn};
