@@ -142,6 +142,14 @@ async fn a_missing_init_fails_the_load() {
 }
 
 #[tokio::test]
+async fn require_of_the_standard_library_points_at_h7() {
+    for name in ["@h7/mailbox", "@x"] {
+        let error = start(&format!("require({name:?})")).await.err().unwrap();
+        assert!(error.contains("h7.mailbox"), "{error}");
+    }
+}
+
+#[tokio::test]
 async fn require_stays_inside_the_plugin() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("util.luau"), "return { n = 7 }").unwrap();

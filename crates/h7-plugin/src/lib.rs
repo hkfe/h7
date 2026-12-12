@@ -17,6 +17,7 @@ pub mod permissions;
 pub mod prelude;
 pub mod registry;
 pub mod sandbox;
+mod stdlib;
 pub mod thread;
 
 #[cfg(test)]
