@@ -9,10 +9,10 @@ use h7_protocol::methods::{
     capability, method,
 };
 use h7_protocol::plugin::{
-    CommandCompleteParams, CommandCompleteResult, CommandListResult, CommandRunParams,
-    PluginApprovalNeededParams, PluginApproveParams, PluginListResult, PluginNameParams,
-    PluginReloadParams, PluginState, StatusSegment, StatusUpdatedParams, ToolCallParams,
-    ToolCallResult, ToolListResult,
+    CommandCompleteParams, CommandCompleteResult, CommandListResult, CommandRunParams, ConfigEntry,
+    ConfigGetParams, ConfigListResult, ConfigSetParams, PluginApprovalNeededParams,
+    PluginApproveParams, PluginListResult, PluginNameParams, PluginReloadParams, PluginState,
+    SettingInfo, StatusSegment, StatusUpdatedParams, ToolCallParams, ToolCallResult, ToolListResult,
 };
 use h7_protocol::rpc::{Message, Notification, Request, Response, RpcError, code};
 use serde::Serialize;
@@ -24,6 +24,7 @@ use tracing::instrument::WithSubscriber;
 
 use crate::args::{ArgCx, Completion, complete, parse_args};
 use crate::commands::{builtin_commands, complete_builtin, is_builtin, run_builtin};
+use crate::config;
 use crate::plugins::{CommandArgs, PluginError, PluginHost};
 use crate::session::{SessionError, SessionUpdate, Subscription};
 use crate::state::{ClientHandle, ServerState};
@@ -154,6 +155,9 @@ pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Reque
         method::COMMAND_COMPLETE => command_complete(state, request.params).await,
         method::PLUGIN_LIST => plugin_list(state),
         method::TOOL_LIST => tool_list(state),
+        method::CONFIG_LIST => config_list(state),
+        method::CONFIG_GET => config_get(state, request.params),
+        method::CONFIG_SET => config_set(state, request.params),
         other => Err(RpcError::new(
             code::METHOD_NOT_FOUND,
             format!("unknown method: {other}"),
@@ -214,6 +218,64 @@ fn tool_list(state: &ServerState) -> Result<Value, RpcError> {
     to_value(ToolListResult {
         tools: plugins(state)?.tools(),
     })
+}
+
+fn invalid_setting(message: String) -> RpcError {
+    RpcError::new(code::INVALID_SETTING, message)
+}
+
+/// The declared setting named by a `plugins.<plugin>.<key>` key.
+fn find_setting(host: &Arc<dyn PluginHost>, key: &str) -> Result<SettingInfo, RpcError> {
+    host.settings()
+        .into_iter()
+        .find(|s| format!("plugins.{}.{}", s.plugin, s.key) == key)
+        .ok_or_else(|| invalid_setting(format!("unknown setting {key} (is its plugin loaded?)")))
+}
+
+fn config_entry(state: &ServerState, setting: SettingInfo) -> ConfigEntry {
+    let stored = state
+        .config()
+        .plugin_value(&setting.plugin, &setting.key)
+        .filter(|value| config::fits(&setting, value));
+    ConfigEntry {
+        key: format!("plugins.{}.{}", setting.plugin, setting.key),
+        is_set: stored.is_some(),
+        value: stored.unwrap_or_else(|| setting.default.clone()),
+        setting,
+    }
+}
+
+fn config_list(state: &ServerState) -> Result<Value, RpcError> {
+    let mut entries: Vec<ConfigEntry> = plugins(state)?
+        .settings()
+        .into_iter()
+        .map(|setting| config_entry(state, setting))
+        .collect();
+    entries.sort_by(|a, b| a.key.cmp(&b.key));
+    to_value(ConfigListResult { entries })
+}
+
+fn config_get(state: &ServerState, params: Value) -> Result<Value, RpcError> {
+    let params: ConfigGetParams = parse(params)?;
+    let setting = find_setting(plugins(state)?, &params.key)?;
+    to_value(config_entry(state, setting))
+}
+
+fn config_set(state: &ServerState, params: Value) -> Result<Value, RpcError> {
+    let params: ConfigSetParams = parse(params)?;
+    let setting = find_setting(plugins(state)?, &params.key)?;
+    let value = match &params.value {
+        None => None,
+        Some(text) => Some(
+            config::parse_setting(&setting, text)
+                .map_err(|reason| invalid_setting(format!("{}: {reason}", params.key)))?,
+        ),
+    };
+    state
+        .config()
+        .set_plugin_value(&setting.plugin, &setting.key, value)
+        .map_err(|error| invalid_setting(error.to_string()))?;
+    to_value(Empty {})
 }
 
 /// The session ids and cwd a command's arguments are parsed against.
@@ -714,6 +776,7 @@ fn hello(state: &ServerState, client: &ClientHandle, params: Value) -> Result<Va
     if state.plugins().is_some() {
         capabilities.push(capability::PLUGINS.to_string());
         capabilities.push(capability::PLUGIN_APPROVALS.to_string());
+        capabilities.push(capability::CONFIG.to_string());
     }
     to_value(HelloResult {
         protocol_version: PROTOCOL_VERSION,

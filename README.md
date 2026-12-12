@@ -39,6 +39,7 @@ h7 approve <SESSION_ID> <APPROVAL_ID> [--deny]
 h7 server run|start|status|stop|restart
 h7 server logs [-f]
 h7 plugin list|reload|enable|disable
+h7 config get [key] | set <key> <value> | unset <key>
 h7 screensaver [--print] [--rows N] [--aspect R] [--hour H] [--no-color]
 ```
 
@@ -373,6 +374,20 @@ client like `h7` itself: it can answer approvals and run plugin commands.
 
 `H7_DISABLE_PLUGINS=1` in the environment of a server starts it without
 loading any plugin: the way out if one misbehaves.
+
+### Settings
+
+A plugin declares settings while it loads (`h7.setting(key, { type, default,
+description })`; type is `boolean`, `number`, `string` or `enum` with `values`)
+and reads the current value with `h7.settings.get(key)`. The user's values are
+in `<home>/config.toml`, one `[plugins.<plugin>]` table per plugin. The file is
+read again whenever it changes, so a hand edit or `h7 config set` takes effect
+without a restart. `h7 config get` lists the settings of the loaded plugins,
+`h7 config set plugins.<plugin>.<key> <value>` changes one and `h7 config unset
+<key>` returns it to its default. `config set` rewrites the whole file and does
+not keep comments; a `config.toml` that does not parse is never overwritten (the
+defaults apply and `config set` refuses until it is fixed or removed). A stored
+value of the wrong type reads as the default.
 
 ## Codex backend
 

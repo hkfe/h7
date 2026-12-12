@@ -1869,3 +1869,79 @@ fn auto_read_does_not_approve_a_codex_command() {
     assert!(status.success(), "{out}");
     assert!(out.contains("[approval 0]"), "{out}");
 }
+
+#[test]
+fn config_get_set_unset_with_a_plugin_that_declares_settings() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    copy_fixtures(home.path(), &["configurable"]);
+    let config = |args: &[&str]| {
+        let mut full = vec!["config"];
+        full.extend_from_slice(args);
+        h7(home.path()).args(full).output().unwrap()
+    };
+
+    let all = config(&["get"]);
+    assert_eq!(all.status.code(), Some(0), "{}", describe(&all));
+    let text = stdout(&all);
+    let keys: Vec<&str> = text
+        .lines()
+        .map(|l| l.split(" = ").next().unwrap())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "plugins.configurable.greeting",
+            "plugins.configurable.level",
+            "plugins.configurable.loud"
+        ],
+        "{text}"
+    );
+
+    let set = config(&["set", "plugins.configurable.loud", "true"]);
+    assert_eq!(set.status.code(), Some(0), "{}", describe(&set));
+    assert!(
+        stdout(&set).starts_with("plugins.configurable.loud = true"),
+        "{}",
+        describe(&set)
+    );
+    let get = config(&["get", "plugins.configurable.loud"]);
+    assert_eq!(stdout(&get), stdout(&set));
+    let file = std::fs::read_to_string(home.path().join("config.toml")).unwrap();
+    assert!(
+        file.contains("[plugins.configurable]") && file.contains("loud = true"),
+        "{file}"
+    );
+
+    let unset = config(&["unset", "plugins.configurable.loud"]);
+    assert_eq!(unset.status.code(), Some(0), "{}", describe(&unset));
+    assert_eq!(
+        stdout(&unset).trim_end(),
+        "plugins.configurable.loud = false  (default)"
+    );
+
+    let bad = config(&["set", "plugins.configurable.level", "max"]);
+    assert_eq!(bad.status.code(), Some(1), "{}", describe(&bad));
+    assert!(
+        stderr(&bad).contains("expected one of: low, high"),
+        "{}",
+        describe(&bad)
+    );
+}
+
+#[test]
+fn config_without_plugins_says_so() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    let output = h7(home.path())
+        .env("H7_DISABLE_PLUGINS", "1")
+        .args(["config", "get"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+    assert!(
+        stderr(&output).contains("the server runs without plugins"),
+        "{}",
+        describe(&output)
+    );
+}

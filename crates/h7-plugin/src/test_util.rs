@@ -251,6 +251,8 @@ pub struct RecordingActions {
     pub topics: h7_server::bus::Topics,
     /// A real store, when made with `with_memory`.
     pub store: Option<Arc<h7_server::memory::MemoryStore>>,
+    /// What `setting` returns, by key.
+    pub settings: std::sync::Mutex<std::collections::HashMap<String, serde_json::Value>>,
 }
 
 impl RecordingActions {
@@ -437,6 +439,10 @@ impl h7_server::plugins::SessionActions for RecordingActions {
 
     fn memory(&self) -> Option<Arc<h7_server::memory::MemoryStore>> {
         self.store.clone()
+    }
+
+    fn setting(&self, _plugin: &str, key: &str) -> Option<serde_json::Value> {
+        self.settings.lock().unwrap().get(key).cloned()
     }
 
     fn topics(&self) -> Option<tokio::sync::broadcast::Receiver<h7_server::bus::ServerTopic>> {

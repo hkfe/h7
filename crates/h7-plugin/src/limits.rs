@@ -80,6 +80,7 @@ pub const UPDATE_RETRIES: u32 = 8;
 pub const MAX_HOOKS: usize = 64;
 pub const MAX_COMMANDS: usize = 32;
 pub const MAX_TOOLS: usize = 32;
+pub const MAX_SETTINGS: usize = 32;
 pub const COMMAND_DESCRIPTION_CHARS: usize = 120;
 pub const TOOL_DESCRIPTION_BYTES: usize = 2048;
 pub const TOOL_SCHEMA_BYTES: usize = 64 * 1024;

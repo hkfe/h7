@@ -11,6 +11,7 @@ use tokio::sync::mpsc::error::SendTimeoutError;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
+use crate::config::ConfigStore;
 use crate::plugins::PluginHost;
 use crate::session::SessionManager;
 
@@ -137,6 +138,7 @@ struct Inner {
     clients: Mutex<HashMap<u64, (ClientHandle, watch::Sender<bool>)>>,
     sessions: SessionManager,
     plugins: Option<Arc<dyn PluginHost>>,
+    config: ConfigStore,
     /// Set when shutdown begins, before sessions are closed.
     closing: watch::Sender<bool>,
     /// Set once sessions are closed: connections and the accept loop stop.
@@ -172,6 +174,7 @@ impl ServerState {
                 clients: Mutex::new(HashMap::new()),
                 sessions,
                 plugins,
+                config: ConfigStore::new(h7_protocol::paths::config_file()),
                 closing: watch::channel(false).0,
                 shutdown: watch::channel(false).0,
             }),
@@ -227,6 +230,11 @@ impl ServerState {
 
     pub fn plugins(&self) -> Option<&Arc<dyn PluginHost>> {
         self.inner.plugins.as_ref()
+    }
+
+    /// The user's `config.toml`.
+    pub fn config(&self) -> &ConfigStore {
+        &self.inner.config
     }
 
     /// A handle that does not keep the state alive.

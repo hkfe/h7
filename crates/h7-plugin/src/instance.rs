@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::FutureExt;
 use h7_protocol::event::AgentEvent;
-use h7_protocol::plugin::{PermissionSet, ToolCallResult, ToolInfo};
+use h7_protocol::plugin::{PermissionSet, SettingInfo, ToolCallResult, ToolInfo};
 use h7_server::bus::{AfterRecord, ServerTopic};
 use h7_server::plugins::StatusCx;
 use mlua::{Function, IntoLuaMulti, Lua, MultiValue, Value};
@@ -113,6 +113,8 @@ pub struct Loaded {
     pub status: bool,
     /// The server topics (`memory_changed`) some handler takes, each once.
     pub topics: Vec<String>,
+    /// The settings the plugin declared.
+    pub settings: Vec<SettingInfo>,
 }
 
 impl From<&Registry> for Loaded {
@@ -127,6 +129,7 @@ impl From<&Registry> for Loaded {
             tools: registry.tools.iter().map(|t| t.info.clone()).collect(),
             tool_timeouts: registry.tools.iter().map(|t| t.timeout).collect(),
             status: registry.status.is_some(),
+            settings: registry.settings.clone(),
             topics: {
                 let mut names: Vec<String> = Vec::new();
                 for topic in &registry.topics {

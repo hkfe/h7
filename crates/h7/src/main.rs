@@ -12,6 +12,7 @@ use clap::{Parser, Subcommand};
 use cmd::approve::ApproveArgs;
 use cmd::attach::AttachArgs;
 use cmd::close::CloseArgs;
+use cmd::config::ConfigCommand;
 use cmd::plugin::PluginCommand;
 use cmd::run::RunArgs;
 use cmd::send::SendArgs;
@@ -55,6 +56,9 @@ enum Command {
     /// Manage plugins.
     #[command(subcommand)]
     Plugin(PluginCommand),
+    /// Read and change settings.
+    #[command(subcommand)]
+    Config(ConfigCommand),
     /// Serve plugin tools to an agent CLI over MCP (started by H7 itself).
     #[command(hide = true)]
     McpBridge,
@@ -72,6 +76,7 @@ fn main() -> ExitCode {
         Some(Command::Approve(args)) => cmd::approve::run(args),
         Some(Command::Server(command)) => cmd::server::run(command),
         Some(Command::Plugin(command)) => cmd::plugin::run(command),
+        Some(Command::Config(command)) => cmd::config::run(command),
         Some(Command::McpBridge) => cmd::mcp_bridge::run(),
         None if !std::io::stdout().is_terminal() => {
             eprintln!(
