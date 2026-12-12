@@ -1,9 +1,64 @@
 # Contributing
 
+## Setup
+
+- **Rust stable**, edition 2024 (developed with 1.95), with the `rustfmt` and
+  `clippy` components: `rustup component add rustfmt clippy`.
+- **A C++17 compiler**, for Luau (built by the `mlua` dependency): MSVC
+  Build Tools on Windows, `clang` or `gcc` on Linux, the Xcode command line
+  tools on macOS.
+- **Platforms**: Windows, Linux and macOS are all first-class. CI runs on
+  all three, and a change that works on one only is not done.
+- `gh`, signed in, if you want to run `scripts/pr-label-and-preview.sh`.
+
+You do not need `claude` or `codex` installed to build or test. You need one
+of them only to try H7 by hand.
+
+## Build, test, lint
+
+CI (`.github/workflows/ci.yml`) runs exactly these, on `ubuntu-latest`,
+`windows-latest` and `macos-latest`:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Run all three before you push. `cargo build` gives a debug binary at
+`target/debug/h7`; use that while developing.
+
+## Repository layout
+
+| Path | Owns |
+| --- | --- |
+| `crates/h7-protocol` | Wire types and framing: JSON-RPC messages, methods, events, commands, `PROTOCOL_VERSION`, the pipe/socket transport and paths. No I/O policy. |
+| `crates/h7-server` | The server: connections, sessions and their numbered logs, the event bus, approvals, the turn queue, plugin wiring, and the backends in `src/backend/` (`claude`, `codex`, `fake`, process-tree handling). |
+| `crates/h7-client` | Client library: connect (auto-starting the server), handshake, typed requests, the notification stream. |
+| `crates/h7-plugin` | The Luau plugin host: sandbox, limits, per-plugin threads, the `h7.*` API. The only crate that depends on `mlua`. Its test-only example plugins live in `tests/plugins/`. |
+| `crates/h7` | The `h7` binary: subcommands (`src/cmd/`), the terminal UI (`src/tui/`), rendering, the screensaver. |
+| `docs/superpowers/specs/` | Design specs. |
+| `docs/superpowers/plans/` | Milestone implementation plans. |
+| `scripts/` | Repository tooling (bash). |
+| `.github/` | CI, PR hygiene and release workflows, the PR template. |
+
+`README.md` is the user guide, `RELEASING.md` the branch model and release
+process, `SECURITY.md` the security policy and threat model, `AGENTS.md` the
+instructions for AI coding agents.
+
+## Branches
+
+Branch from `staging` and open the PR into `staging`. Only release and
+hotfix PRs go into `master` (see `RELEASING.md`). Every PR is merged with a
+**merge commit**; never squash or rebase-merge. Never force-push `master` or
+`staging`.
+
 ## Pull requests
 
 - **Keep them small.** One change per PR, so it can be reviewed in one
   sitting. Split refactors from behaviour changes. Fill in the template.
+- **Write the title for the changelog.** The PR title becomes the CHANGELOG
+  line.
 - **Green before review.** `cargo fmt --all --check`,
   `cargo clippy --workspace --all-targets -- -D warnings` and
   `cargo test --workspace` must pass; CI runs them on Linux, Windows and macOS.
@@ -22,6 +77,7 @@
   needed), commits the SVGs to the `pr-assets` branch and fills in the
   "UI preview" section of the PR body, adding the `ui-preview` label. If a
   change adds a screen, add a scene to `crates/h7/src/tui/snapshot.rs`.
+- **Merge commits only.** Merge with *Create a merge commit*.
 
 To render the previews yourself:
 
@@ -35,3 +91,54 @@ To label (and preview) a PR by hand, with `gh` signed in:
 scripts/pr-label-and-preview.sh 42          # labels, and previews if the UI changed
 scripts/pr-label-and-preview.sh --labels-only 42
 ```
+
+## Commit messages
+
+Plain imperative sentences, with an optional area prefix as in the history:
+`TUI: typing restarts the approval guard`, `Tests: give the plugin hook
+budget test slack for loaded runners`. Say what changes and, in the body if
+needed, why. No attribution trailers: no `Co-Authored-By`, no "generated
+with" lines, in commits or PR descriptions.
+
+## Tests
+
+- **Never run the real `claude` or `codex` CLI in automated tests.** Use the
+  in-process `fake` backend (registered only when the server runs with
+  `H7_ENABLE_FAKE_BACKEND=1`) or a scripted stand-in process such as
+  `crates/h7-server/examples/fake_codex.rs`.
+- **No network in tests.** Tests talk only to their own server over its local
+  pipe or socket.
+- **Isolate state.** Each test uses its own temporary `H7_HOME`; never touch
+  `~/.h7` or a running server.
+- **Sanitize fixtures.** Recorded transcripts and other fixtures carry no
+  user names, home directory paths, email addresses, API keys, tokens or
+  account ids. Replace them with neutral placeholders before committing.
+- New behaviour comes with a test; a fixed bug with a test that failed before
+  the fix.
+
+## H7 ships no plugins
+
+H7 installs no plugins and embeds none in the binary. The example plugins
+(`redact`, `notes`, `auto-read`, ...) are test fixtures in
+`crates/h7-plugin/tests/plugins/` that prove the plugin API; they are never
+installed. A feature users need out of the box goes into the core; a
+behaviour or policy belongs in a plugin the user writes.
+
+## Tooling
+
+Repository tooling is Rust (a test, an example or a small binary) or a short
+bash script that runs in Git Bash and on Linux. Do not add Python or Node
+scripts or dependencies. (`.github/scripts/release.py` predates this rule; do
+not add to it.)
+
+## Docs
+
+A user-visible change (a command, flag, key, output format, config, file in
+the H7 home, protocol method or plugin API) updates the docs in the same PR:
+`README.md` for users, the spec when it changes a design decision, and
+`CHANGELOG.md` under `## [Unreleased]` when the PR title alone does not say
+enough.
+
+## Security
+
+Report vulnerabilities privately; see `SECURITY.md`.
