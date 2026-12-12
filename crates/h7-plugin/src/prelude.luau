@@ -55,6 +55,10 @@ local h7 = {
     },
     now = raw.now,
     sleep = wrap(raw.sleep),
+    on = wrap(raw.on),
+    command = wrap(raw.command),
+    tool = wrap(raw.tool),
+    status = wrap(raw.status),
 }
 
-return h7, invoke
+return h7, invoke, wrap

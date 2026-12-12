@@ -15,10 +15,12 @@ use mlua::{Function, IntoLuaMulti, Lua, MultiValue};
 use crate::api::{self, ApiContext, LogLevel};
 use crate::error::HandlerError;
 use crate::gate::Gate;
+use crate::registry::Registry;
 use crate::thread::spawn_plugin_thread;
 use crate::{prelude, sandbox};
 
 pub const MS: Duration = Duration::from_millis(1);
+pub const SECOND: Duration = Duration::from_secs(1);
 
 /// No test may hang the suite: a sandbox escape or an endless loop ends here.
 const TEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -107,6 +109,8 @@ pub struct TestState {
     pub lua: Lua,
     pub gate: Arc<Gate>,
     pub shim: Function,
+    pub wrap: Function,
+    pub registry: Rc<RefCell<Registry>>,
     pub logged: Logged,
     dir: tempfile::TempDir,
 }
@@ -122,18 +126,22 @@ impl TestState {
         let dir = tempfile::tempdir().unwrap();
         let logged = Logged::default();
         let sink = Rc::clone(&logged);
+        let registry = Rc::new(RefCell::new(Registry::default()));
         let cx = Rc::new(ApiContext {
             name: "test-plugin".into(),
             version: "1.2.3".into(),
             dir: dir.path().to_path_buf(),
-            data_dir: dir.path().join("data"),
             log: Box::new(move |level, line| sink.borrow_mut().push((level, line))),
+            registry: Rc::clone(&registry),
+            link: None,
         });
         let mut shim = None;
+        let mut wrap = None;
         let (lua, gate) = sandbox::build(dir.path(), memory_bytes, |lua| {
             let prelude = api::install(lua, cx)?;
             extra(lua)?;
             shim = Some(prelude.invoke);
+            wrap = Some(prelude.wrap);
             Ok(prelude.h7)
         })
         .expect("build the state");
@@ -141,9 +149,19 @@ impl TestState {
             lua,
             gate,
             shim: shim.expect("the API was installed"),
+            wrap: wrap.expect("the API was installed"),
+            registry,
             logged,
             dir,
         }
+    }
+
+    pub fn open_registry(&self) {
+        self.registry.borrow_mut().open = true;
+    }
+
+    pub fn close_registry(&self) {
+        self.registry.borrow_mut().open = false;
     }
 
     pub fn dir(&self) -> &Path {

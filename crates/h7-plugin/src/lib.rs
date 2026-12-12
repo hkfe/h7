@@ -8,7 +8,9 @@ pub mod convert;
 pub mod error;
 pub mod gate;
 pub mod limits;
+pub mod link;
 pub mod prelude;
+pub mod registry;
 pub mod sandbox;
 pub mod thread;
 

@@ -106,8 +106,9 @@ fn main() {
             name: "probe".into(),
             version: "0.0.0".into(),
             dir: dir.clone(),
-            data_dir: dir.clone(),
             log: Box::new(|_, _| {}),
+            registry: Default::default(),
+            link: None,
         });
         let mut shim = None;
         let (lua, gate) = sandbox::build(&dir, MEMORY_BYTES, |lua| {

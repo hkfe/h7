@@ -376,8 +376,9 @@ fn plugin(plugin_dir: &Path, memory_bytes: usize) -> Plugin {
         name: "test-plugin".into(),
         version: "0.0.1".into(),
         dir: plugin_dir.to_path_buf(),
-        data_dir: plugin_dir.join("data"),
         log: Box::new(|_, _| {}),
+        registry: Default::default(),
+        link: None,
     });
     let mut shim = None;
     let (lua, gate) = sandbox::build(plugin_dir, memory_bytes, |lua| {

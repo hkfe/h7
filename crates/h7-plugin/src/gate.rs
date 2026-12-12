@@ -663,8 +663,9 @@ mod tests {
                 name: "unwatched".into(),
                 version: "0.0.0".into(),
                 dir: dir.path().to_path_buf(),
-                data_dir: dir.path().to_path_buf(),
                 log: Box::new(|_, _| {}),
+                registry: Default::default(),
+                link: None,
             });
             let mut shim = None;
             let (lua, gate) = sandbox::build(dir.path(), 64 * 1024 * 1024, |lua| {

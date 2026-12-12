@@ -15,17 +15,20 @@ use crate::sandbox::{MemoryLimit, load_text};
 
 const PRELUDE: &str = include_str!("prelude.luau");
 
-/// What the prelude returns: the public `h7` table and the `invoke` shim.
+/// What the prelude returns: the public `h7` table, the `invoke` shim and `wrap`
+/// (which turns a host function's `(ok, value)` answer into a return or a raise).
 pub struct Prelude {
     pub h7: Table,
     pub invoke: Function,
+    pub wrap: Function,
 }
 
-/// Runs prelude.luau with (raw, null, array_mt) and returns the public table and the shim.
+/// Runs prelude.luau with (raw, null, array_mt) and returns the public table, the shim and `wrap`.
 pub fn load(lua: &Lua, raw: Table) -> mlua::Result<Prelude> {
     let chunk = load_text(lua, PRELUDE.as_bytes(), "=h7/prelude")?;
-    let (h7, invoke) = chunk.call::<(Table, Function)>((raw, lua.null(), lua.array_metatable()))?;
-    Ok(Prelude { h7, invoke })
+    let (h7, invoke, wrap) =
+        chunk.call::<(Table, Function, Function)>((raw, lua.null(), lua.array_metatable()))?;
+    Ok(Prelude { h7, invoke, wrap })
 }
 
 /// For raw host functions: `Ok(v)` becomes `(true, v…)`, `Err(HostError)` becomes `(false, { code, message })`.

@@ -16,7 +16,6 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
     plugin.set("name", cx.name.as_str())?;
     plugin.set("version", cx.version.as_str())?;
     plugin.set("dir", cx.dir.to_string_lossy())?;
-    plugin.set("data_dir", cx.data_dir.to_string_lossy())?;
     raw.set("plugin", plugin)?;
 
     let context = Rc::clone(cx);
@@ -327,7 +326,7 @@ mod tests {
                 .as_millis() as f64;
             let values = state
                 .run(
-                    "return h7.now(), h7.plugin.name, h7.plugin.version, h7.plugin.dir, h7.plugin.data_dir, h7.api",
+                    "return h7.now(), h7.plugin.name, h7.plugin.version, h7.plugin.dir, h7.api",
                     BUDGET,
                 )
                 .await
@@ -352,7 +351,6 @@ mod tests {
                     "test-plugin".to_owned(),
                     "1.2.3".to_owned(),
                     state.dir().to_string_lossy().into_owned(),
-                    state.dir().join("data").to_string_lossy().into_owned(),
                     "1".to_owned(),
                 ]
             );

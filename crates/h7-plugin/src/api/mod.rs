@@ -5,6 +5,7 @@
 //! `Lua::create_function` directly: they are what keeps a panic of the host
 //! out of the plugin's reach.
 
+use std::cell::RefCell;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
@@ -15,9 +16,13 @@ use futures_util::FutureExt;
 use mlua::{FromLuaMulti, Function, IntoLuaMulti, Lua, MultiValue, Table};
 
 use crate::gate::{Gate, PANIC_MESSAGE};
-use crate::prelude::{self, Prelude};
+use crate::link::SessionLink;
+use crate::prelude::{self, Prelude, reply};
+use crate::registry::Registry;
 
 pub mod basics;
+pub(crate) mod ctx;
+pub mod register;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -33,9 +38,12 @@ pub struct ApiContext {
     pub name: String,
     pub version: String,
     pub dir: PathBuf,
-    pub data_dir: PathBuf,
     /// Where `h7.log.*` and `print` go. Lines are at most `LOG_LINE_BYTES` long.
     pub log: Box<dyn Fn(LogLevel, String)>,
+    /// What the plugin registers; open only while `init.luau` runs.
+    pub registry: Rc<RefCell<Registry>>,
+    /// `None` in unit tests: `ctx.send` and `ctx.notice` raise `internal`.
+    pub link: Option<SessionLink>,
 }
 
 /// Builds `raw`, loads the prelude, sets the global `print` to `h7.log.info`, stores `cx` as app data.
@@ -45,6 +53,7 @@ pub struct ApiContext {
 pub fn install(lua: &Lua, cx: Rc<ApiContext>) -> mlua::Result<Prelude> {
     let raw = lua.create_table()?;
     basics::install(lua, &raw, &cx)?;
+    register::install(lua, &raw, &cx)?;
     let prelude = prelude::load(lua, raw)?;
     let log: Table = prelude.h7.get("log")?;
     lua.globals().set("print", log.get::<Function>("info")?)?;
@@ -138,6 +147,29 @@ where
                     Err(mlua::Error::runtime(PANIC_MESSAGE))
                 }
             }
+        }
+    })
+}
+
+/// `host_async_fn` for functions that fail with a `HostError`: the result reaches Luau as
+/// `(true, value)` or `(false, { code, message })`, for the prelude's `wrap`.
+pub fn host_async_reply<F, A, FR, R>(lua: &Lua, f: F) -> mlua::Result<Function>
+where
+    F: Fn(&Lua, A) -> FR + 'static,
+    A: FromLuaMulti + 'static,
+    FR: Future<Output = Result<R, crate::error::HostError>> + 'static,
+    R: IntoLuaMulti + 'static,
+{
+    host_async_fn(lua, move |lua, args: A| {
+        let weak = lua.weak(); // never a strong Lua inside the future
+        let future = f(&lua, args);
+        drop(lua);
+        async move {
+            let result = future.await;
+            let lua = weak
+                .try_upgrade()
+                .ok_or_else(|| mlua::Error::runtime("the plugin's state is gone"))?;
+            reply(&lua, result)
         }
     })
 }
