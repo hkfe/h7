@@ -38,6 +38,24 @@ pub enum ApprovalOutcome {
     Denied,
 }
 
+/// What the rows of things still running need: the model's clock and the
+/// spinner frame.
+#[derive(Debug, Clone, Copy)]
+pub struct Live {
+    pub now: Option<Instant>,
+    pub tick: u64,
+    pub reduced: bool,
+}
+
+impl Live {
+    /// A frozen picture: no clock, the first frame.
+    pub const NONE: Live = Live {
+        now: None,
+        tick: 0,
+        reduced: false,
+    };
+}
+
 /// One entry of a session's transcript.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
@@ -201,6 +219,42 @@ impl Transcript {
         self.last_seq
     }
 
+    /// When this client saw the turn in progress begin (None for a replayed
+    /// turn, or none in progress).
+    pub fn turn_started(&self) -> Option<Instant> {
+        self.started
+    }
+
+    /// Tokens (in, out) reported so far in the turn in progress.
+    pub fn turn_tokens(&self) -> Option<(u64, u64)> {
+        self.turn_tokens
+    }
+
+    /// The newest tool call still running in the turn in progress.
+    pub fn running_tool(&self) -> Option<&Item> {
+        self.items
+            .iter()
+            .rev()
+            .take_while(|item| !matches!(item, Item::User { .. } | Item::TurnEnd { .. }))
+            .find(|item| {
+                matches!(
+                    item,
+                    Item::Tool {
+                        status: ToolStatus::Running,
+                        ..
+                    }
+                )
+            })
+    }
+
+    /// Whether the last item is assistant text still being streamed.
+    pub fn writing(&self) -> bool {
+        matches!(
+            self.items.last(),
+            Some(Item::Assistant { partial: true, .. })
+        )
+    }
+
     /// How many of the oldest items have been dropped so far.
     pub fn dropped(&self) -> usize {
         self.dropped
@@ -277,6 +331,7 @@ impl Transcript {
                         &mut scratch,
                         &open,
                         &UNICODE,
+                        &Live::NONE,
                     );
                     *count = Some(scratch.len());
                     scratch.len()
@@ -726,7 +781,7 @@ pub fn wrap_open(items: &[Item], width: u16, open: &Expansion) -> Vec<Row> {
     let width = usize::from(width.max(1));
     let mut rows = Vec::new();
     for index in 0..items.len() {
-        wrap_item(items, index, width, &mut rows, open, &UNICODE);
+        wrap_item(items, index, width, &mut rows, open, &UNICODE, &Live::NONE);
     }
     rows
 }
@@ -735,12 +790,25 @@ pub fn wrap_open(items: &[Item], width: u16, open: &Expansion) -> Vec<Row> {
 /// the last `at_least` rows or more, all of them if there are fewer. Only
 /// the items those rows come from are wrapped, so drawing the bottom of a
 /// long transcript does not cost its length.
+#[cfg(test)]
 pub fn wrap_tail(
     items: &[Item],
     width: u16,
     at_least: usize,
     open: &Expansion,
     g: &Glyphs,
+) -> Vec<Row> {
+    wrap_tail_live(items, width, at_least, open, g, &Live::NONE)
+}
+
+/// `wrap_tail` with the clock of what is still running.
+pub fn wrap_tail_live(
+    items: &[Item],
+    width: u16,
+    at_least: usize,
+    open: &Expansion,
+    g: &Glyphs,
+    live: &Live,
 ) -> Vec<Row> {
     let width = usize::from(width.max(1));
     // The rows of each item wrapped, newest item first.
@@ -751,7 +819,7 @@ pub fn wrap_tail(
             break;
         }
         let mut rows = Vec::new();
-        wrap_item(items, index, width, &mut rows, open, g);
+        wrap_item(items, index, width, &mut rows, open, g, live);
         count += rows.len();
         wrapped.push(rows);
     }
@@ -872,6 +940,7 @@ fn wrap_item(
     rows: &mut Vec<Row>,
     open: &Expansion,
     g: &Glyphs,
+    live: &Live,
 ) {
     #[cfg(test)]
     WRAP_CALLS.with(|calls| calls.set(calls.get() + 1));
@@ -920,7 +989,7 @@ fn wrap_item(
                 rows.push(Row::new(index, gutter, segs));
             }
         }
-        Item::Tool { .. } => tool_rows(items, fold, index, opened, width, rows, g),
+        Item::Tool { .. } => tool_rows(items, fold, index, opened, width, rows, g, live),
         Item::Approval {
             tool,
             summary,
@@ -1202,6 +1271,7 @@ pub(super) fn fit_segs(segs: Vec<Seg>, width: usize, g: &Glyphs) -> Vec<Seg> {
 
 /// The rows of a tool call: the state glyph, the verb and the subject, then
 /// the failure reason or the preview of the output behind an elbow.
+#[allow(clippy::too_many_arguments)]
 fn tool_rows(
     items: &[Item],
     fold: Fold,
@@ -1210,6 +1280,7 @@ fn tool_rows(
     width: usize,
     rows: &mut Vec<Row>,
     g: &Glyphs,
+    live: &Live,
 ) {
     let item = &items[index];
     let Item::Tool {
@@ -1219,6 +1290,7 @@ fn tool_rows(
         diff,
         status,
         output,
+        started,
         took,
         ..
     } = item
@@ -1265,7 +1337,7 @@ fn tool_rows(
     }
     let running = *status == ToolStatus::Running;
     let (glyph, tone) = match status {
-        ToolStatus::Running => (g.spin(0, false), Tone::Accent),
+        ToolStatus::Running => (g.spin(live.tick, live.reduced), Tone::Accent),
         ToolStatus::Done => (g.done, Tone::Ok),
         ToolStatus::Failed(_) => (g.failed, Tone::Err),
         ToolStatus::Interrupted => (g.interrupted, Tone::Dim),
@@ -1293,12 +1365,22 @@ fn tool_rows(
         ));
     }
     let mut row = Row::new(index, Some(Seg::new(glyph, tone)), fit_segs(segs, width, g));
-    if tools::shows_duration(*kind, *took, running)
+    // A running call counts from when this client saw it begin.
+    let took = if running {
+        started
+            .zip(live.now)
+            .map(|(start, now)| now.saturating_duration_since(start))
+    } else {
+        *took
+    };
+    // A call that has only just begun has no time to show yet.
+    let took = took.filter(|took| !running || *took >= Duration::from_secs(1));
+    if tools::shows_duration(*kind, took, running)
         && let Some(took) = took
     {
         row.meta = Some(Seg::new(
-            tools::compact_duration(*took),
-            tools::duration_tone(*took),
+            tools::compact_duration(took),
+            tools::duration_tone(took),
         ));
     }
     rows.push(row);

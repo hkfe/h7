@@ -242,6 +242,18 @@ pub struct StatusFacts<'a> {
     pub segments: &'a [StatusSegment],
 }
 
+/// What the session on screen is doing (spec §0.1): the status rule says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Phase {
+    Idle,
+    Starting,
+    Thinking,
+    Writing,
+    Tool { verb: String, subject: String },
+    Waiting,
+    Stopping,
+}
+
 /// The approval waiting for an answer in the active session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApprovalPrompt<'a> {
@@ -322,6 +334,8 @@ struct Session {
     cost_usd: Option<f64>,
     /// Requested and not yet resolved, oldest first.
     approvals: Vec<PendingApproval>,
+    /// An interrupt was sent and the turn has not ended yet.
+    interrupting: bool,
     /// The plugin status segments, from `status.updated`.
     segments: Vec<StatusSegment>,
 }
@@ -338,6 +352,7 @@ impl Session {
             output_tokens: 0,
             cost_usd: None,
             approvals: Vec::new(),
+            interrupting: false,
             segments: Vec::new(),
         }
     }
@@ -395,6 +410,8 @@ pub struct App {
     status: Option<Status>,
     /// The time of the last `Tick` (or of `new`): the model's clock.
     now: Instant,
+    /// When the model was made: the spinner counts frames from it.
+    born: Instant,
     last_activity: Instant,
     last_ctrl_c: Option<Instant>,
     /// When the approval shown in Approval mode appeared (see
@@ -444,6 +461,7 @@ impl App {
             before_screensaver: Mode::Normal,
             status: None,
             now,
+            born: now,
             last_activity: now,
             last_ctrl_c: None,
             approval_shown: now,
@@ -826,7 +844,7 @@ impl App {
             }
             Command::Escape => {
                 if let Some(session_id) = self.running_session() {
-                    return vec![Effect::Interrupt { session_id }];
+                    return self.interrupt(session_id);
                 }
                 // A session still starting has nothing to interrupt yet; the
                 // input is kept rather than cleared by an early Esc.
@@ -981,13 +999,22 @@ impl App {
         }
     }
 
+    /// Asks the server to stop the turn; the phase reads `Stopping` until it
+    /// ends.
+    fn interrupt(&mut self, session_id: String) -> Vec<Effect> {
+        if let Some(session) = self.sessions.iter_mut().find(|s| s.info.id == session_id) {
+            session.interrupting = true;
+        }
+        vec![Effect::Interrupt { session_id }]
+    }
+
     /// Ctrl+C: interrupts a running turn; otherwise quits when the previous
     /// press was less than 2 s ago. The clock is the last `Tick` (the model
     /// reads no clock of its own), so "2 s" is as precise as the tick rate.
     fn ctrl_c(&mut self) -> Vec<Effect> {
         if let Some(session_id) = self.running_session() {
             self.last_ctrl_c = None;
-            return vec![Effect::Interrupt { session_id }];
+            return self.interrupt(session_id);
         }
         let again = self
             .last_ctrl_c
@@ -1623,8 +1650,10 @@ impl App {
                 session.approvals.retain(|a| &a.id != id);
                 self.answered.remove(&(session_id.to_owned(), id.clone()));
             }
+            AgentEvent::TurnCompleted { .. } => session.interrupting = false,
             AgentEvent::SessionExited { .. } => {
                 session.info.state = SessionState::Exited;
+                session.interrupting = false;
                 for approval in session.approvals.drain(..) {
                     self.answered.remove(&(session_id.to_owned(), approval.id));
                 }
@@ -1639,6 +1668,9 @@ impl App {
         match self.sessions.iter_mut().find(|s| s.info.id == session_id) {
             Some(session) if session.info.state != state => {
                 session.info.state = state;
+                if state != SessionState::Running {
+                    session.interrupting = false;
+                }
                 vec![Effect::RefreshSessions]
             }
             _ => Vec::new(),
@@ -1722,6 +1754,99 @@ impl App {
     /// The active session's info.
     pub fn active_session(&self) -> Option<&SessionInfo> {
         self.active_entry().map(|s| &s.info)
+    }
+
+    /// The model's clock: the time of the last tick.
+    pub fn now(&self) -> Instant {
+        self.now
+    }
+
+    /// What the session on screen is doing.
+    pub fn phase(&self) -> Phase {
+        let Some(session) = self.active_entry() else {
+            return Phase::Idle;
+        };
+        let state = session.info.state;
+        if state == SessionState::Exited {
+            return Phase::Idle;
+        }
+        if self.active_pending().is_some() {
+            return Phase::Waiting;
+        }
+        if session.interrupting && state == SessionState::Running {
+            return Phase::Stopping;
+        }
+        if state == SessionState::Starting {
+            return Phase::Starting;
+        }
+        if state != SessionState::Running {
+            return Phase::Idle;
+        }
+        if let Some(Item::Tool {
+            name,
+            kind,
+            subject,
+            ..
+        }) = session.transcript.running_tool()
+        {
+            return Phase::Tool {
+                verb: super::tools::verb(*kind, name, true),
+                subject: subject.iter().map(|seg| seg.text.as_str()).collect(),
+            };
+        }
+        if session.transcript.writing() {
+            return Phase::Writing;
+        }
+        Phase::Thinking
+    }
+
+    /// Whether the session on screen is doing anything.
+    pub fn is_working(&self) -> bool {
+        self.phase() != Phase::Idle
+    }
+
+    /// How long the turn on screen has run, if this client saw it begin.
+    pub fn turn_elapsed(&self) -> Option<Duration> {
+        let started = self.active_entry()?.transcript.turn_started()?;
+        Some(self.now.saturating_duration_since(started))
+    }
+
+    /// Tokens (in, out) of the turn on screen so far.
+    #[allow(dead_code)] // the rule shows no tokens (spec §0.1); the switcher may
+    pub fn turn_tokens(&self) -> Option<(u64, u64)> {
+        self.active_entry()?.transcript.turn_tokens()
+    }
+
+    /// Frame of the spinner: one per 100 ms of the model's clock, and still
+    /// under reduced motion.
+    pub fn spin_frame(&self) -> u64 {
+        if self.caps.reduced_motion {
+            return 0;
+        }
+        let millis = self.now.saturating_duration_since(self.born).as_millis();
+        u64::try_from(millis / 100).unwrap_or(0)
+    }
+
+    /// What a tick changes on screen while something works: the spinner
+    /// frame, or under reduced motion the elapsed seconds.
+    pub fn working_step(&self) -> u64 {
+        if !self.is_working() {
+            return 0;
+        }
+        if self.caps.reduced_motion {
+            return self.turn_elapsed().map_or(0, |d| d.as_secs());
+        }
+        self.spin_frame()
+    }
+
+    /// Whether the terminal asked for less motion.
+    pub fn reduced_motion(&self) -> bool {
+        self.caps.reduced_motion
+    }
+
+    /// Terminal capabilities.
+    pub fn caps(&self) -> Caps {
+        self.caps
     }
 
     /// The active session's transcript items (empty without one).
@@ -5348,5 +5473,208 @@ mod model_tests {
             app.update(snapshot(vec![]));
             assert_eq!(app.ui().toasts().len(), 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod phase_tests {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use h7_protocol::event::ToolKind;
+    use serde_json::json;
+
+    use super::*;
+
+    fn attached() -> App {
+        let mut app = App::new(
+            PathBuf::from("/work/h7"),
+            vec!["turns".into(), "approvals".into()],
+            None,
+            Instant::now(),
+        );
+        let info = SessionInfo {
+            id: "s1".into(),
+            backend: "claude".into(),
+            cwd: PathBuf::from("/work/h7"),
+            state: SessionState::Idle,
+            created_at_ms: 1,
+            last_seq: 0,
+            queued: 0,
+            pending_approvals: 0,
+            model: None,
+            mode: None,
+            labels: Default::default(),
+        };
+        app.update(Action::Sessions(vec![info]));
+        app
+    }
+
+    fn event(app: &mut App, seq: u64, event: AgentEvent) {
+        app.update(Action::Event {
+            session_id: "s1".into(),
+            seq,
+            event,
+        });
+    }
+
+    fn state(app: &mut App, state: SessionState) {
+        app.update(Action::State {
+            session_id: "s1".into(),
+            state,
+        });
+    }
+
+    fn user(app: &mut App, seq: u64) {
+        event(
+            app,
+            seq,
+            AgentEvent::UserMessage {
+                text: "go".into(),
+                turn: Some(1),
+            },
+        );
+        state(app, SessionState::Running);
+    }
+
+    fn esc() -> KeyEvent {
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn the_phase_follows_activity() {
+        let mut app = attached();
+        assert_eq!(app.phase(), Phase::Idle);
+        assert!(!app.is_working());
+        user(&mut app, 1);
+        assert_eq!(app.phase(), Phase::Thinking);
+        assert!(app.is_working());
+        event(
+            &mut app,
+            2,
+            AgentEvent::AssistantText {
+                text: "a".into(),
+                partial: true,
+            },
+        );
+        assert_eq!(app.phase(), Phase::Writing);
+        event(
+            &mut app,
+            3,
+            AgentEvent::ToolCall {
+                id: "t1".into(),
+                name: "Bash".into(),
+                kind: ToolKind::Shell,
+                input: json!({"command": "cargo test"}),
+            },
+        );
+        assert_eq!(
+            app.phase(),
+            Phase::Tool {
+                verb: "Running".into(),
+                subject: "cargo test".into()
+            }
+        );
+        event(
+            &mut app,
+            4,
+            AgentEvent::ApprovalRequested {
+                id: "a1".into(),
+                tool: "Bash".into(),
+                kind: ToolKind::Shell,
+                input: json!({}),
+            },
+        );
+        assert_eq!(app.phase(), Phase::Waiting);
+        let later = app.now + APPROVAL_GUARD;
+        app.update(Action::Tick(later));
+        app.key(esc());
+        event(
+            &mut app,
+            5,
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: None,
+                turn: Some(1),
+            },
+        );
+        state(&mut app, SessionState::Idle);
+        assert_eq!(app.phase(), Phase::Idle);
+        assert!(!app.is_working());
+    }
+
+    #[test]
+    fn stopping_lasts_until_the_turn_ends() {
+        let mut app = attached();
+        user(&mut app, 1);
+        let effects = app.key(esc());
+        assert_eq!(
+            effects,
+            [Effect::Interrupt {
+                session_id: "s1".into()
+            }]
+        );
+        assert_eq!(app.phase(), Phase::Stopping);
+        event(
+            &mut app,
+            2,
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: None,
+                turn: Some(1),
+            },
+        );
+        assert_ne!(app.phase(), Phase::Stopping);
+        state(&mut app, SessionState::Idle);
+        assert_eq!(app.phase(), Phase::Idle);
+    }
+
+    #[test]
+    fn a_starting_session_is_working() {
+        let mut app = attached();
+        state(&mut app, SessionState::Starting);
+        assert_eq!(app.phase(), Phase::Starting);
+    }
+
+    #[test]
+    fn the_turn_has_a_clock_and_tokens() {
+        let mut app = attached();
+        assert_eq!(app.turn_elapsed(), None);
+        assert_eq!(app.turn_tokens(), None);
+        user(&mut app, 1);
+        event(
+            &mut app,
+            2,
+            AgentEvent::Usage {
+                input_tokens: 10,
+                output_tokens: 4,
+                cost_usd: None,
+            },
+        );
+        let at = app.now + Duration::from_secs(7);
+        app.update(Action::Tick(at));
+        assert_eq!(app.turn_elapsed(), Some(Duration::from_secs(7)));
+        assert_eq!(app.turn_tokens(), Some((10, 4)));
+        event(
+            &mut app,
+            3,
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: None,
+                turn: Some(1),
+            },
+        );
+        assert_eq!(app.turn_elapsed(), None);
+    }
+
+    #[test]
+    fn the_spinner_frame_follows_the_clock_and_stands_still_when_reduced() {
+        let mut app = attached();
+        let t0 = app.now;
+        app.update(Action::Tick(t0 + Duration::from_millis(250)));
+        assert_eq!(app.spin_frame(), 2);
+        app.set_caps(Caps {
+            reduced_motion: true,
+            ..Caps::default()
+        });
+        assert_eq!(app.spin_frame(), 0);
     }
 }

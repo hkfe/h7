@@ -1,16 +1,19 @@
 //! The bottom stack: the status rule, the input and the footer (spec §3, §6).
 //! Nothing here sets a background.
 
+use std::time::Duration;
+
 use h7_protocol::event::SessionState;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 
-use super::app::{App, Hint, INPUT_PROMPT_WIDTH, MAX_HINTS, input_width};
-use super::glyphs::Glyphs;
+use super::app::{App, Hint, INPUT_PROMPT_WIDTH, MAX_HINTS, Phase, input_width};
+use super::glyphs::{Caps, Glyphs};
 use super::modes;
 use super::rows::Seg;
-use super::theme::{Theme, Tone};
+use super::theme::{Theme, Tone, Variant};
+use super::tools::compact_duration;
 use super::transcript::{display_width, truncate};
 use super::view::{one_line, put};
 
@@ -31,6 +34,13 @@ pub enum RuleLabel {
     },
     /// The input is a command H7 runs.
     Command,
+    /// The session on screen is working: spinner, phase and time.
+    Working {
+        phase: Phase,
+        tick: u64,
+        elapsed: Option<Duration>,
+        caps: Caps,
+    },
 }
 
 /// The status rule: `─` across in the line colour, the label from column 1
@@ -51,12 +61,31 @@ pub fn draw_rule(
         buf[(x, y)].reset();
         buf[(x, y)].set_symbol(g.h).set_style(theme.rule());
     }
+    let mut left_end = area.x.saturating_add(1);
     let text = match label {
+        RuleLabel::Working {
+            phase,
+            tick,
+            elapsed,
+            caps,
+        } => {
+            left_end = draw_working(
+                buf,
+                area,
+                phase,
+                *tick,
+                *elapsed,
+                *caps,
+                right.is_some(),
+                theme,
+                g,
+            );
+            None
+        }
         RuleLabel::None => None,
         RuleLabel::Scrolled { below } => Some(format!("{} {below} lines below", g.down)),
         RuleLabel::Command => Some("command".to_owned()),
     };
-    let mut left_end = area.x.saturating_add(1);
     if let Some(text) = text {
         let x = area.x.saturating_add(2);
         let shown = format!(" {text} ");
@@ -323,4 +352,95 @@ pub fn draw_footer(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme, g: &G
         put(buf, area, x, y, hint.word, theme.fg(Tone::Dim));
         x = x.saturating_add(u16::try_from(display_width(hint.word)).unwrap_or(0));
     }
+}
+
+/// The words of a phase, and the tone its spinner has.
+fn phase_text(phase: &Phase) -> (String, Tone) {
+    match phase {
+        Phase::Idle => (String::new(), Tone::Dim),
+        Phase::Starting => ("starting".to_owned(), Tone::Accent),
+        Phase::Thinking => ("thinking".to_owned(), Tone::Accent),
+        Phase::Writing => ("writing".to_owned(), Tone::Accent),
+        Phase::Tool { verb, subject } if subject.is_empty() => (verb.clone(), Tone::Accent),
+        Phase::Tool { verb, subject } => (format!("{verb} {subject}"), Tone::Accent),
+        Phase::Waiting => ("waiting for you".to_owned(), Tone::Warn),
+        Phase::Stopping => ("stopping".to_owned(), Tone::Accent),
+    }
+}
+
+/// Draws ` <spin> <phase>  <time> ` from column 1 of the rule and returns
+/// the column after it. No keys and no tokens (spec 0.1). With colour and
+/// motion a four-cell band of the phase text sweeps across in white (black
+/// on light backgrounds) every two seconds.
+#[allow(clippy::too_many_arguments)]
+fn draw_working(
+    buf: &mut Buffer,
+    area: Rect,
+    phase: &Phase,
+    tick: u64,
+    elapsed: Option<Duration>,
+    caps: Caps,
+    has_right: bool,
+    theme: &Theme,
+    g: &Glyphs,
+) -> u16 {
+    let y = area.y;
+    let (text, tone) = phase_text(phase);
+    let waiting = *phase == Phase::Waiting;
+    let glyph = if waiting {
+        g.pending
+    } else {
+        g.spin(tick, caps.reduced_motion)
+    };
+    let time = elapsed.map(compact_duration);
+    let time_width = time.as_deref().map_or(0, |t| display_width(t) + 2);
+    // ` ⠋ ` before, ` ` after, and room for the sessions count on the right.
+    let reserved = 5 + time_width + if has_right { 24 } else { 0 };
+    let room = usize::from(area.width).saturating_sub(reserved).max(1);
+    let text = one_line(&text);
+    let text = truncate(&text, room);
+    let blank = Style::new();
+    put(buf, area, area.x.saturating_add(1), y, " ", blank);
+    let mut x = area.x.saturating_add(2);
+    put(buf, area, x, y, glyph, theme.fg(tone));
+    put(buf, area, x.saturating_add(1), y, " ", blank);
+    x = x.saturating_add(2);
+    let base = theme
+        .fg(if waiting { Tone::Warn } else { Tone::Text })
+        .add_modifier(Modifier::BOLD);
+    let len = display_width(&text);
+    let shimmer = theme.color() && caps.truecolor && !caps.reduced_motion && !waiting;
+    let band_start = if shimmer {
+        let phase_ms = (tick % 20) as i64 * 100;
+        Some(phase_ms * (len as i64 + 4) / 2000 - 4)
+    } else {
+        None
+    };
+    let white = match theme.variant() {
+        Variant::Dark => ratatui::style::Color::Rgb(255, 255, 255),
+        Variant::Light => ratatui::style::Color::Rgb(0, 0, 0),
+    };
+    let mut at = 0usize;
+    for ch in text.chars() {
+        let mut style = base;
+        if let Some(start) = band_start
+            && (at as i64) >= start
+            && (at as i64) < start + 4
+        {
+            style = style.fg(white);
+        }
+        let mut one = [0u8; 4];
+        put(buf, area, x, y, ch.encode_utf8(&mut one), style);
+        let w = display_width(ch.encode_utf8(&mut one));
+        x = x.saturating_add(u16::try_from(w).unwrap_or(1));
+        at += w;
+    }
+    if let Some(time) = time {
+        put(buf, area, x, y, "  ", blank);
+        x = x.saturating_add(2);
+        put(buf, area, x, y, &time, theme.fg(Tone::Dim));
+        x = x.saturating_add(u16::try_from(display_width(&time)).unwrap_or(0));
+    }
+    put(buf, area, x, y, " ", blank);
+    x.saturating_add(1)
 }

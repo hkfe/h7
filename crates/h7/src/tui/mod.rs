@@ -44,6 +44,7 @@ use crossterm::style::ResetColor;
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use futures_core::Stream;
 use h7_client::{Client, ClientError};
+use h7_protocol::event::AgentEvent;
 use h7_protocol::methods::{
     Empty, SessionApproveParams, SessionCreateParams, SessionCreateResult, SessionEventParams,
     SessionIdParams, SessionInfo, SessionListResult, SessionSendParams, SessionSendResult,
@@ -72,6 +73,34 @@ pub type TermEvent = Event;
 
 /// How often the model is told the time when nothing else happens.
 const TICK: Duration = Duration::from_millis(250);
+
+/// How often it does while something works: the spinner moves at 10 frames
+/// a second.
+pub const TICK_FAST: Duration = Duration::from_millis(100);
+
+/// How often the model is told the time now: fast while the session on screen
+/// works (the spinner and the clocks move), unless the terminal asked for less
+/// motion, which only needs the seconds.
+fn tick_interval(app: &App) -> Duration {
+    if app.is_working() && !app.reduced_motion() {
+        TICK_FAST
+    } else {
+        TICK
+    }
+}
+
+/// Whether `action` is what the bell is for (a turn ended, an approval was
+/// asked) while the bell is on and the terminal is not in focus.
+fn rings(bell: bool, focused: bool, action: &Action) -> bool {
+    bell && !focused
+        && matches!(
+            action,
+            Action::Event {
+                event: AgentEvent::TurnCompleted { .. } | AgentEvent::ApprovalRequested { .. },
+                ..
+            }
+        )
+}
 
 /// The most notifications applied between two redraws, so that a long replay
 /// neither draws once per event nor keeps the screen from updating.
@@ -119,6 +148,9 @@ pub struct Options {
     pub no_color: bool,
     /// What the terminal can show: glyph set, colour depth, motion.
     pub caps: glyphs::Caps,
+    /// Ring the terminal bell when a turn ends or an approval is asked while
+    /// the terminal is not in focus (`H7_BELL=1`).
+    pub bell: bool,
     /// Dark or light terminal background.
     pub variant: theme::Variant,
     /// The session to attach to at start (`--session`).
@@ -188,6 +220,7 @@ pub fn run(args: TuiArgs) -> anyhow::Result<()> {
             idle_after,
             no_color: args.no_color || std::env::var_os("NO_COLOR").is_some(),
             caps: glyphs::Caps::detect(|k| std::env::var(k).ok(), args.ascii, cfg!(windows)),
+            bell: std::env::var("H7_BELL").is_ok_and(|v| !v.is_empty() && v != "0"),
             variant: theme::Variant::detect(
                 |k| std::env::var(k).ok(),
                 args.theme.as_deref().and_then(theme::Variant::parse),
@@ -679,7 +712,7 @@ fn shows(action: &Action, before: &Glance, app: &App) -> bool {
 
 /// What a tick or a mouse event can change on screen: the mode, the status
 /// message and how far the transcript is scrolled.
-type Glance = (Mode, Option<String>, usize, usize);
+type Glance = (Mode, Option<String>, usize, usize, u64);
 
 fn glance(app: &App) -> Glance {
     (
@@ -687,6 +720,7 @@ fn glance(app: &App) -> Glance {
         app.status_message().map(str::to_owned),
         app.scroll_offset(),
         app.ui().toasts().len(),
+        app.working_step(),
     )
 }
 
@@ -757,8 +791,10 @@ where
     // The model picks its session from the first list.
     requests.start(Effect::RefreshSessions);
 
-    let mut tick = tokio::time::interval(TICK);
+    let mut tick_every = tick_interval(&app);
+    let mut tick = tokio::time::interval(tick_every);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut focused = true;
     let mut theme = Theme::new(clock.hour(), options.variant, options.no_color);
     let mut animation = Animation::new(options.aspect);
     let mut showing: Option<Showing> = None;
@@ -810,6 +846,14 @@ where
             None => {}
         }
 
+        // Fast ticks while something works, slow ones otherwise.
+        let wanted = tick_interval(&app);
+        if wanted != tick_every {
+            tick_every = wanted;
+            tick = tokio::time::interval(wanted);
+            tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        }
+
         let next_frame = showing.as_ref().map(|shown| shown.next_frame);
         let wake = tokio::select! {
             event = next(&mut input) => Wake::Input(event),
@@ -828,6 +872,11 @@ where
                 return Err(error).context("cannot read from the terminal");
             }
             Wake::Input(Some(Ok(event))) => {
+                match event {
+                    Event::FocusLost => focused = false,
+                    Event::FocusGained => focused = true,
+                    _ => {}
+                }
                 // The screensaver is still on screen, closing, but the model
                 // is back in the mode under it: keys, pastes and the mouse
                 // would act on a UI the user cannot see yet. They are
@@ -911,6 +960,10 @@ where
             let before = glance(&app);
             let effects = app.update(action);
             dirty |= shows(&kept, &before, &app);
+            if rings(options.bell, focused, &kept) {
+                let mut out = io::stdout();
+                let _ = out.write_all(b"\x07").and_then(|()| out.flush());
+            }
             for effect in effects {
                 if effect == Effect::Quit {
                     return Ok(());

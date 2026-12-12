@@ -15,7 +15,7 @@ use ratatui::widgets::{Block, Clear, Widget};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::app::{
-    App, ApprovalPrompt, INPUT_PROMPT_WIDTH, Mode, PluginPrompt, StatusFacts, input_width,
+    App, ApprovalPrompt, INPUT_PROMPT_WIDTH, Mode, Phase, PluginPrompt, StatusFacts, input_width,
     transcript_width,
 };
 use super::widgets::{self, PanelView};
@@ -92,7 +92,15 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
         draw_plugin_bar(buf, bar, prompt, theme);
     }
     let g = app.glyphs();
-    let label = if app.scroll_offset() > 0 {
+    let phase = app.phase();
+    let label = if phase != Phase::Idle && app.scroll_offset() == 0 && !app.exact_command() {
+        RuleLabel::Working {
+            phase,
+            tick: app.spin_frame(),
+            elapsed: app.turn_elapsed(),
+            caps: app.caps(),
+        }
+    } else if app.scroll_offset() > 0 {
         RuleLabel::Scrolled {
             below: app.scroll_offset(),
         }
@@ -186,7 +194,13 @@ fn draw_transcript(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
     // the whole transcript is wrapped only when it is scrolled to the top.
     let shown = app.scroll_offset().saturating_add(height);
     let width = transcript_width(area.width);
-    let mut lines = transcript::wrap_tail(app.transcript(), width, shown, &app.expansion(), g);
+    let live = transcript::Live {
+        now: Some(app.now()),
+        tick: app.spin_frame(),
+        reduced: app.reduced_motion(),
+    };
+    let mut lines =
+        transcript::wrap_tail_live(app.transcript(), width, shown, &app.expansion(), g, &live);
     // Fewer lines than asked for are the whole transcript: the session card
     // goes above it (and a blank row between them), and counts as rows.
     if lines.len() < shown {
@@ -1834,7 +1848,7 @@ mod tests {
             screen.rows[20],
             "Allow shell: echo hi ?  [y] allow  [n] deny  [v] details"
         );
-        assert!(screen.rows[21].starts_with("──"), "the rule");
+        assert!(screen.rows[21].starts_with("─"), "the rule");
         assert!(screen.rows[22].starts_with(" › "));
         assert!(!screen.last().contains("help"), "no hints under a card");
         assert!(!screen.has("timeout"));
@@ -2697,5 +2711,97 @@ mod tests {
             assert_eq!(cell.bg, ratatui::style::Color::Reset);
             assert!(cell.modifier.is_empty());
         }
+    }
+
+    // ----- the working indicator -----
+
+    fn start_turn(app: &mut App) {
+        events(app, vec![user("go")]);
+        app.update(Action::State {
+            session_id: "s1".into(),
+            state: SessionState::Running,
+        });
+    }
+
+    #[test]
+    fn the_rule_carries_spinner_phase_and_time_and_the_footer_the_keys() {
+        let mut app = attached();
+        start_turn(&mut app);
+        events(
+            &mut app,
+            vec![AgentEvent::ToolCall {
+                id: "t1".into(),
+                name: "Bash".into(),
+                kind: ToolKind::Shell,
+                input: json!({"command": "cargo test"}),
+            }],
+        );
+        let at = app.now() + Duration::from_secs(12);
+        app.update(Action::Tick(at));
+        let s = resized(&mut app, 100, 30);
+        let rule = &s.rows[27];
+        assert!(rule.starts_with("─ ⠋ Running cargo test  12s"), "{rule}");
+        assert!(
+            !rule.contains("esc") && !rule.contains("↑"),
+            "no keys or tokens in the rule"
+        );
+        assert!(s.last().contains("esc stop"));
+        // The running tool row shows the same clock.
+        let row = &s.rows[s.row_with("Running cargo test")];
+        assert!(row.contains("12s"), "{row}");
+    }
+
+    #[test]
+    fn reduced_motion_shows_a_still_glyph() {
+        let mut app = attached();
+        app.set_caps(crate::tui::glyphs::Caps {
+            reduced_motion: true,
+            ..Default::default()
+        });
+        start_turn(&mut app);
+        let s = resized(&mut app, 100, 30);
+        assert!(s.rows[27].starts_with("─ ◌ thinking"), "{}", s.rows[27]);
+        assert!(s.rows[28].contains("type to queue a message for after this turn"));
+    }
+
+    #[test]
+    fn waiting_says_so_in_the_rule() {
+        let mut app = attached();
+        start_turn(&mut app);
+        events(&mut app, vec![request()]);
+        let s = resized(&mut app, 100, 30);
+        assert!(s.rows[27].contains("waiting for you"), "{}", s.rows[27]);
+    }
+
+    #[test]
+    fn the_shimmer_needs_colour_and_motion() {
+        let mut app = attached();
+        start_turn(&mut app);
+        let white = |app: &App, truecolor: bool| {
+            let mut app = app.clone();
+            app.set_caps(crate::tui::glyphs::Caps {
+                truecolor,
+                ..Default::default()
+            });
+            app.update(Action::Resize(100, 30));
+            let s = render_with(&app, 100, 30, &Theme::for_hour(12.0, false));
+            s.buffer
+                .content()
+                .iter()
+                .filter(|c| c.fg == ratatui::style::Color::Rgb(255, 255, 255))
+                .count()
+        };
+        // 1 s into the sweep the band sits inside the text.
+        let at = app.now() + Duration::from_millis(1000);
+        app.update(Action::Tick(at));
+        assert!(white(&app, true) > 0);
+        assert_eq!(white(&app, false), 0);
+    }
+
+    #[test]
+    fn an_idle_rule_has_no_indicator() {
+        let mut app = attached();
+        let s = resized(&mut app, 100, 30);
+        assert!(!s.rows[27].contains("thinking"));
     }
 }

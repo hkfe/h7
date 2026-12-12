@@ -266,6 +266,7 @@ impl Ui {
             idle_after: None,
             no_color: true,
             caps: crate::tui::glyphs::Caps::default(),
+            bell: false,
             variant: crate::tui::theme::Variant::Dark,
             session: None,
             aspect: 2.0,
@@ -1000,6 +1001,7 @@ async fn a_failed_request_comes_back_with_the_effect_that_failed() {
         idle_after: None,
         no_color: true,
         caps: crate::tui::glyphs::Caps::default(),
+        bell: false,
         variant: crate::tui::theme::Variant::Dark,
         session: None,
         aspect: 2.0,
@@ -1225,6 +1227,7 @@ async fn a_failed_list_after_a_close_is_reported_as_a_failed_list() {
         idle_after: None,
         no_color: true,
         caps: crate::tui::glyphs::Caps::default(),
+        bell: false,
         variant: crate::tui::theme::Variant::Dark,
         session: None,
         aspect: 2.0,
@@ -1816,4 +1819,76 @@ async fn an_overlay_from_a_command_is_modal_on_its_window() {
 
     ui.quit().await;
     server.stop().await;
+}
+
+#[test]
+fn the_ui_ticks_fast_only_while_working() {
+    use super::app::App;
+    let mut app = App::new(PathBuf::from("/w"), Vec::new(), None, Instant::now());
+    assert_eq!(super::tick_interval(&app), Duration::from_millis(250));
+    app.update(super::app::Action::Sessions(vec![
+        h7_protocol::methods::SessionInfo {
+            id: "s1".into(),
+            backend: "claude".into(),
+            cwd: PathBuf::from("/w"),
+            state: h7_protocol::event::SessionState::Running,
+            created_at_ms: 1,
+            last_seq: 0,
+            queued: 0,
+            pending_approvals: 0,
+            model: None,
+            mode: None,
+            labels: Default::default(),
+        },
+    ]));
+    assert_eq!(super::tick_interval(&app), super::TICK_FAST);
+    assert!(super::TICK_FAST <= Duration::from_millis(100));
+    app.set_caps(super::glyphs::Caps {
+        reduced_motion: true,
+        ..Default::default()
+    });
+    assert_eq!(super::tick_interval(&app), Duration::from_millis(250));
+    app.update(super::app::Action::State {
+        session_id: "s1".into(),
+        state: h7_protocol::event::SessionState::Idle,
+    });
+    app.set_caps(Default::default());
+    assert_eq!(super::tick_interval(&app), Duration::from_millis(250));
+}
+
+#[test]
+fn the_bell_rings_for_turn_ends_and_approvals_while_unfocused() {
+    use h7_protocol::event::{AgentEvent, ToolKind};
+    let done = super::app::Action::Event {
+        session_id: "s1".into(),
+        seq: 1,
+        event: AgentEvent::TurnCompleted {
+            is_error: false,
+            result: None,
+            turn: None,
+        },
+    };
+    let ask = super::app::Action::Event {
+        session_id: "s1".into(),
+        seq: 2,
+        event: AgentEvent::ApprovalRequested {
+            id: "a".into(),
+            tool: "t".into(),
+            kind: ToolKind::Other,
+            input: serde_json::json!({}),
+        },
+    };
+    let text = super::app::Action::Event {
+        session_id: "s1".into(),
+        seq: 3,
+        event: AgentEvent::AssistantText {
+            text: "x".into(),
+            partial: false,
+        },
+    };
+    assert!(super::rings(true, false, &done));
+    assert!(super::rings(true, false, &ask));
+    assert!(!super::rings(true, false, &text));
+    assert!(!super::rings(true, true, &done), "focused");
+    assert!(!super::rings(false, false, &done), "bell off");
 }

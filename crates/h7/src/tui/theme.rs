@@ -294,6 +294,11 @@ impl Theme {
         self.color
     }
 
+    /// The background this theme is for.
+    pub fn variant(&self) -> Variant {
+        self.variant
+    }
+
     /// A tone as a foreground style; `Style::default()` without colour.
     pub fn fg(&self, tone: Tone) -> Style {
         match self.tones[index(tone)] {
