@@ -15,7 +15,7 @@ use ratatui::widgets::{Block, Clear, Widget};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::app::{
-    App, ApprovalPrompt, INPUT_PROMPT_WIDTH, Mode, Phase, PluginPrompt, StatusFacts, input_width,
+    App, ApprovalPrompt, INPUT_PROMPT_WIDTH, Mode, Phase, StatusFacts, input_width,
     transcript_width,
 };
 use super::widgets::{self, PanelView};
@@ -23,6 +23,7 @@ use h7_protocol::methods::ROLE_LABEL;
 use h7_protocol::plugin::{CommandInfo, KeyBinding};
 
 use super::bottom::{self, RuleLabel};
+use super::card;
 use super::glyphs::Glyphs;
 use super::keys;
 use super::rows::{self, Row, Seg};
@@ -40,13 +41,6 @@ pub const TOO_SMALL: &str = "terminal too small";
 /// What the first-run card says typing does, before the directory.
 #[cfg_attr(not(test), allow(dead_code))] // the end-to-end tests wait for it
 pub const EMPTY_HINT: &str = "Type a message below to start a session in";
-
-/// The keys named at the right of the approval bar, and their short form
-/// for where the long one would leave the question under
-/// `APPROVAL_QUESTION_WIDTH` cells.
-const APPROVAL_KEYS: &str = "[y] allow  [n] deny  [v] details";
-const APPROVAL_KEYS_SHORT: &str = "[y] [n] [v]";
-const APPROVAL_QUESTION_WIDTH: usize = 20;
 
 /// The most cells of a session id the status line and the switcher show.
 const ID_WIDTH: usize = 12;
@@ -85,13 +79,13 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
             widgets::draw_panel(buf, *rect, &view, theme);
         }
     }
-    if let (Some(bar), Some(prompt)) = (layout.card, &approval) {
-        draw_approval_bar(buf, bar, prompt, theme);
-    }
-    if let (Some(bar), Some(prompt)) = (layout.card, &plugin) {
-        draw_plugin_bar(buf, bar, prompt, theme);
-    }
     let g = app.glyphs();
+    if let (Some(area), Some(prompt)) = (layout.card, &approval) {
+        card::draw_card(buf, area, prompt, theme, g);
+    }
+    if let (Some(area), Some(prompt)) = (layout.card, &plugin) {
+        card::draw_plugin_card(buf, area, prompt, theme, g);
+    }
     let phase = app.phase();
     let label = if phase != Phase::Idle && app.scroll_offset() == 0 && !app.exact_command() {
         RuleLabel::Working {
@@ -447,37 +441,8 @@ fn tilde(path: &Path) -> String {
     }
 }
 
-fn draw_approval_bar(buf: &mut Buffer, area: Rect, prompt: &ApprovalPrompt, theme: &Theme) {
-    buf.set_style(area, theme.approval_bar);
-    let question = format!("Allow {}: {}", one_line(prompt.tool), prompt.summary);
-    // The keys stay on screen whatever the length of the summary.
-    let room = |keys| usize::from(area.width).saturating_sub(display_width(keys) + 4);
-    let keys = if room(APPROVAL_KEYS) >= APPROVAL_QUESTION_WIDTH {
-        APPROVAL_KEYS
-    } else {
-        APPROVAL_KEYS_SHORT
-    };
-    let text = format!("{} ?  {keys}", truncate(&question, room(keys)));
-    put(buf, area, area.x, area.y, &text, theme.approval_bar);
-}
-
-/// The plugin approval bar: what the plugin asks for, cut to leave the keys.
-fn draw_plugin_bar(buf: &mut Buffer, area: Rect, prompt: &PluginPrompt, theme: &Theme) {
-    buf.set_style(area, theme.approval_bar);
-    let full = prompt.text();
-    let text = if display_width(&full) <= usize::from(area.width) {
-        full
-    } else {
-        let keys = PluginPrompt::keys();
-        let room = usize::from(area.width).saturating_sub(display_width(keys) + 3);
-        let head = format!("plugin {} asks to: {}", one_line(prompt.name), prompt.asks);
-        format!("{}   {keys}", truncate(&head, room))
-    };
-    put(buf, area, area.x, area.y, &text, theme.approval_bar);
-}
-
 /// The whole input of the pending approval (`v`), in a box at the bottom of
-/// the transcript, right above the approval bar.
+/// the transcript, right above the approval card.
 fn draw_approval_details(buf: &mut Buffer, area: Rect, prompt: &ApprovalPrompt, theme: &Theme) {
     if area.height < 3 || area.width < 5 {
         return;
@@ -1833,25 +1798,260 @@ mod tests {
 
     // ----- approval -----
 
+    fn approval(app: &mut App, id: &str, tool: &str, kind: ToolKind, input: serde_json::Value) {
+        events(
+            app,
+            vec![AgentEvent::ApprovalRequested {
+                id: id.into(),
+                tool: tool.into(),
+                kind,
+                input,
+            }],
+        );
+    }
+
+    fn app_now(app: &App) -> Instant {
+        app.now()
+    }
+
+    fn plain(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
     #[test]
-    fn the_approval_bar_appears_only_while_one_is_pending() {
+    fn the_card_asks_one_question_and_lists_its_keys() {
+        let mut app = attached();
+        approval(
+            &mut app,
+            "a1",
+            "Bash",
+            ToolKind::Shell,
+            json!({"command": "cargo test --workspace"}),
+        );
+        past_guard(&mut app);
+        let s = resized(&mut app, 100, 30);
+        let top = s.row_with("Permission needed");
+        assert!(
+            s.rows[top].starts_with(" ╭ Permission needed"),
+            "{}",
+            s.text()
+        );
+        assert!(s.rows[top + 2].contains("Allow Claude to run cargo test --workspace?"));
+        let keys = s.row_with("y allow");
+        assert!(s.rows[keys].contains("n deny") && s.rows[keys].contains("v show full input"));
+        assert!(s.rows[keys].contains("enter never allows"));
+        assert!(
+            !s.has("Waiting for you"),
+            "no pending row while the card is up"
+        );
+        assert!(
+            app.hints().is_empty(),
+            "the card lists the keys; the footer shows none"
+        );
+        assert!(s.rows[27].contains("waiting for you"), "{}", s.text());
+    }
+
+    #[test]
+    fn during_the_guard_the_keys_are_dim_and_a_bar_fills() {
+        let mut app = attached();
+        approval(
+            &mut app,
+            "a1",
+            "Bash",
+            ToolKind::Shell,
+            json!({"command": "ls"}),
+        );
+        app.update(Action::Tick(app_now(&app) + Duration::from_millis(400)));
+        let s = resized(&mut app, 100, 30);
+        assert!(s.has("keys unlock ▰▰▱▱▱"), "{}", s.text());
+        past_guard(&mut app);
+        assert!(!render(&app, 100, 30).has("keys unlock"));
+    }
+
+    #[test]
+    fn an_edit_approval_names_the_file_and_previews_its_diff() {
+        let mut app = attached();
+        approval(
+            &mut app,
+            "a1",
+            "Edit",
+            ToolKind::Edit,
+            json!({"file_path": "/work/project/a.rs", "old_string": "x = 1", "new_string": "x = 2"}),
+        );
+        let s = resized(&mut app, 100, 30);
+        assert!(s.has("Allow Claude to edit a.rs?"), "{}", s.text());
+        assert!(s.has("− x = 1") && s.has("+ x = 2"), "{}", s.text());
+    }
+
+    #[test]
+    fn a_long_subject_moves_to_its_own_row() {
+        let long = format!("cargo test {}", "--flag ".repeat(20));
+        let mut app = attached();
+        approval(
+            &mut app,
+            "a1",
+            "Bash",
+            ToolKind::Shell,
+            json!({"command": long}),
+        );
+        let s = resized(&mut app, 80, 24);
+        let q = s.row_with("Allow Claude to run this command?");
+        assert!(s.rows[q + 1].contains("cargo test --flag"), "{}", s.text());
+    }
+
+    #[test]
+    fn several_pending_say_which_one() {
+        let mut app = attached();
+        approval(
+            &mut app,
+            "a1",
+            "Bash",
+            ToolKind::Shell,
+            json!({"command": "ls"}),
+        );
+        approval(
+            &mut app,
+            "a2",
+            "Bash",
+            ToolKind::Shell,
+            json!({"command": "pwd"}),
+        );
+        assert!(resized(&mut app, 100, 30).has("1 of 2"));
+    }
+
+    #[test]
+    fn answered_approvals_leave_receipts() {
+        let mut app = attached();
+        approval(
+            &mut app,
+            "a1",
+            "Bash",
+            ToolKind::Shell,
+            json!({"command": "ls"}),
+        );
+        past_guard(&mut app);
+        app.update(Action::Key(plain(KeyCode::Char('y'))));
+        events(
+            &mut app,
+            vec![AgentEvent::ApprovalResolved {
+                id: "a1".into(),
+                approved: true,
+            }],
+        );
+        assert!(resized(&mut app, 100, 30).has("✓ You allowed running ls"));
+        approval(
+            &mut app,
+            "a2",
+            "Bash",
+            ToolKind::Shell,
+            json!({"command": "rm -rf target"}),
+        );
+        past_guard(&mut app);
+        app.update(Action::Key(plain(KeyCode::Char('n'))));
+        events(
+            &mut app,
+            vec![AgentEvent::ApprovalResolved {
+                id: "a2".into(),
+                approved: false,
+            }],
+        );
+        assert!(render(&app, 100, 30).has("✗ You denied running rm -rf target"));
+    }
+
+    #[test]
+    fn the_card_fits_80x24_and_the_input_stays_visible() {
+        let mut app = attached();
+        approval(
+            &mut app,
+            "a1",
+            "Edit",
+            ToolKind::Edit,
+            json!({"file_path": "a.rs", "old_string": "a\nb\nc\nd\ne\nf\ng\nh\ni", "new_string": "A\nB\nC\nD\nE\nF\nG\nH\nI"}),
+        );
+        let s = resized(&mut app, 80, 24);
+        let top = s.row_with("Permission needed");
+        assert!(
+            24 - top <= 8 + 3,
+            "card at most a third, then rule, input, footer"
+        );
+        assert!(s.rows[22].contains("›"), "{}", s.text());
+        assert!(s.has("y allow"), "the keys stay on a clamped card");
+    }
+
+    #[test]
+    fn a_plugin_approval_uses_the_same_card_with_its_own_keys() {
+        use h7_protocol::plugin::{PermissionSet, PluginInfo, PluginState};
+        let mut app = attached();
+        app.update(Action::PluginApprovalNeeded(PluginInfo {
+            name: "g".into(),
+            state: PluginState::NeedsApproval,
+            detail: None,
+            commands: vec![],
+            tools: vec![],
+            status: false,
+            permissions: Some(PermissionSet {
+                exec: vec!["git".into()],
+                ..PermissionSet::default()
+            }),
+        }));
+        past_guard(&mut app);
+        let s = resized(&mut app, 100, 30);
+        assert!(s.has("Permission needed"), "{}", s.text());
+        assert!(s.has("Allow plugin g these permissions?"));
+        assert!(s.has("run git"));
+        let keys = s.row_with("a approve");
+        assert!(s.rows[keys].contains("d deny"));
+        assert!(!s.rows[keys].contains("y allow"));
+    }
+
+    #[test]
+    fn the_card_never_sets_a_background() {
+        let mut app = attached();
+        approval(
+            &mut app,
+            "a1",
+            "Bash",
+            ToolKind::Shell,
+            json!({"command": "ls"}),
+        );
+        for _ in 0..2 {
+            let s = resized(&mut app, 100, 30);
+            for y in 0..30 {
+                for x in 0..100 {
+                    assert_eq!(s.buffer[(x, y)].bg, Color::Reset, "{x},{y}");
+                }
+            }
+            past_guard(&mut app);
+        }
+    }
+
+    #[test]
+    fn the_card_appears_only_while_one_is_pending() {
         let mut app = attached();
         events(&mut app, vec![assistant(&numbered(50))]);
         let screen = resized(&mut app, 80, 24);
-        assert!(!screen.has("[y] allow"));
+        assert!(!screen.has("y allow") && !screen.has("Permission needed"));
 
         events(&mut app, vec![request()]);
         let screen = render(&app, 80, 24);
-        assert_eq!(app.transcript_height(), 20);
-        assert_eq!(screen.rows[19], " ? Allow shell: echo hi");
-        assert_eq!(
-            screen.rows[20],
-            "Allow shell: echo hi ?  [y] allow  [n] deny  [v] details"
+        // Eight rows of card: border, blank, question, summary, blank, keys,
+        // blank, border; then the rule, the input and the footer.
+        assert_eq!(app.transcript_height(), 13);
+        assert!(screen.rows[13].starts_with(" ╭ Permission needed"));
+        assert!(screen.rows[15].contains("Allow Claude to use shell?"));
+        assert!(screen.rows[16].contains("echo hi"));
+        assert!(
+            screen.rows[18].contains("y allow") && screen.rows[18].contains("v show full input")
         );
+        assert!(screen.rows[20].starts_with(" ╰─"));
         assert!(screen.rows[21].starts_with("─"), "the rule");
         assert!(screen.rows[22].starts_with(" › "));
         assert!(!screen.last().contains("help"), "no hints under a card");
         assert!(!screen.has("timeout"));
+        assert!(
+            !screen.has("Allow shell"),
+            "no pending row in the transcript"
+        );
 
         events(
             &mut app,
@@ -1861,8 +2061,8 @@ mod tests {
             }],
         );
         let screen = render(&app, 80, 24);
-        assert!(!screen.has("[y] allow"));
-        assert_eq!(screen.rows[20], " ✓ Allowed shell: echo hi");
+        assert!(!screen.has("y allow") && !screen.has("Permission needed"));
+        assert_eq!(screen.rows[20], " ✓ You allowed using shell");
     }
 
     #[test]
@@ -1878,40 +2078,40 @@ mod tests {
             }],
         );
         let screen = resized(&mut app, 60, 24);
-        let bar = &screen.rows[20];
-        assert_eq!(
-            bar,
-            "Allow shell: cargo carg… ?  [y] allow  [n] deny  [v] details"
-        );
-        assert_eq!(display_width(bar), 60);
-        // Narrower still, the keys shrink before the question does.
+        let keys = screen.row_with("y allow");
+        assert!(screen.rows[keys].contains("n deny"));
+        assert!(screen.rows[keys].contains("v show full input"));
+        assert_eq!(display_width(&screen.rows[keys]), 59, "inside the card");
+        // Narrower still, the keys are cut before the card is.
         let screen = resized(&mut app, 40, 24);
-        assert_eq!(screen.rows[20], "Allow shell: cargo cargo… ?  [y] [n] [v]");
-        assert_eq!(display_width(&screen.rows[20]), 40);
+        let keys = screen.row_with("y allow");
+        assert!(screen.rows[keys].contains("n deny"), "{}", screen.text());
+        assert!(display_width(&screen.rows[keys]) <= 39);
     }
 
     #[test]
-    fn v_shows_the_full_input_above_the_bar() {
+    fn v_shows_the_full_input_above_the_card() {
         let mut app = attached();
         events(&mut app, vec![assistant(&numbered(50)), request()]);
         past_guard(&mut app);
         app.update(key(KeyCode::Char('v')));
         let screen = resized(&mut app, 80, 24);
-        // A box of the four lines of JSON, ending right above the bar.
-        assert!(screen.rows[14].starts_with("┌ shell ─"));
+        // A box of the four lines of JSON, ending right above the card.
+        assert!(screen.rows[7].starts_with("┌ shell ─"), "{}", screen.text());
         let inside = |text: &str| format!("│ {} │", pad(text, 76));
-        assert_eq!(screen.rows[15], inside("{"));
-        assert_eq!(screen.rows[16], inside("  \"command\": \"echo hi\","));
-        assert_eq!(screen.rows[17], inside("  \"timeout\": 5"));
-        assert_eq!(screen.rows[18], inside("}"));
-        assert!(screen.rows[19].starts_with("└ v closes ─"));
-        assert!(screen.rows[20].starts_with("Allow shell: echo hi ?"));
-        assert_eq!(screen.rows[13], "   line 46");
+        assert_eq!(screen.rows[8], inside("{"));
+        assert_eq!(screen.rows[9], inside("  \"command\": \"echo hi\","));
+        assert_eq!(screen.rows[10], inside("  \"timeout\": 5"));
+        assert_eq!(screen.rows[11], inside("}"));
+        assert!(screen.rows[12].starts_with("└ v closes ─"));
+        assert!(screen.rows[13].starts_with(" ╭ Permission needed"));
+        assert!(screen.has("v hide full input"));
+        assert_eq!(screen.rows[6], "   line 44");
 
         app.update(key(KeyCode::Char('v')));
         let screen = render(&app, 80, 24);
         assert!(!screen.has("timeout"));
-        assert_eq!(screen.rows[19], " ? Allow shell: echo hi");
+        assert!(screen.has("v show full input"));
     }
 
     #[test]
@@ -1930,14 +2130,16 @@ mod tests {
         );
         past_guard(&mut app);
         app.update(key(KeyCode::Char('v')));
-        let screen = resized(&mut app, 40, 8);
-        // Four transcript rows: the borders and two rows inside.
+        let screen = resized(&mut app, 40, 14);
+        // Seven transcript rows above a card of four: the borders and five
+        // rows inside.
         assert!(screen.rows[0].starts_with("┌ shell ─"));
         let inside = |text: &str| format!("│ {} │", pad(text, 36));
         assert_eq!(screen.rows[1], inside("{"));
-        assert_eq!(screen.rows[2], inside("…"));
-        assert!(screen.rows[3].starts_with("└ v closes ─"));
-        assert!(screen.rows[4].starts_with("Allow shell:"));
+        assert_eq!(screen.rows[5], inside("…"));
+        assert!(screen.rows[6].starts_with("└ v closes ─"));
+        assert!(screen.rows[7].starts_with(" ╭ Permission needed"));
+        assert!(screen.rows[9].contains("y allow"), "{}", screen.text());
     }
 
     // ----- overlays -----

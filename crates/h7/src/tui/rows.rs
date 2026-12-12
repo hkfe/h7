@@ -44,7 +44,7 @@ impl Seg {
     }
 
     /// The style this seg is drawn in: its tone's colour and its modifiers.
-    fn style(&self, theme: &Theme) -> Style {
+    pub(super) fn style(&self, theme: &Theme) -> Style {
         // Without colour the tone is plain; modifiers stay (they are not
         // colours).
         let style = theme.fg(self.tone);

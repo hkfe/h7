@@ -10,6 +10,7 @@ use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use super::card;
 use super::diff::{self, FileDiff};
 use super::glyphs::{Glyphs, UNICODE};
 use super::markdown;
@@ -86,6 +87,9 @@ pub enum Item {
         id: String,
         tool: String,
         summary: String,
+        kind: ToolKind,
+        /// What the call acts on, for the receipt.
+        subject: Vec<Seg>,
         outcome: ApprovalOutcome,
     },
     /// A backend error, or the reason a turn failed.
@@ -519,13 +523,18 @@ impl Transcript {
                 }
             }
             AgentEvent::ApprovalRequested {
-                id, tool, input, ..
+                id,
+                tool,
+                kind,
+                input,
             } => {
                 self.close_partial();
                 self.push(Item::Approval {
                     id: id.clone(),
                     tool: sanitize(tool),
                     summary: summarize(input),
+                    kind: *kind,
+                    subject: card::target(*kind, &sanitize(tool), input, &self.cwd),
                     outcome: ApprovalOutcome::Pending,
                 });
             }
@@ -849,6 +858,8 @@ fn has_rows(item: &Item) -> bool {
         Item::TurnEnd {
             took, tools, cost, ..
         } => took.is_some() || *tools > 0 || cost.is_some(),
+        // The card asks while it is pending; only the answer is a row.
+        Item::Approval { outcome, .. } => *outcome != ApprovalOutcome::Pending,
         _ => true,
     }
 }
@@ -991,38 +1002,27 @@ fn wrap_item(
         }
         Item::Tool { .. } => tool_rows(items, fold, index, opened, width, rows, g, live),
         Item::Approval {
-            tool,
-            summary,
+            kind,
+            subject,
             outcome,
             ..
         } => {
-            let (gutter, tone, bold, text) = match outcome {
-                ApprovalOutcome::Pending => (
-                    g.pending,
-                    Tone::Warn,
-                    true,
-                    format!("Allow {tool}: {summary}"),
-                ),
-                ApprovalOutcome::Approved => (
-                    g.done,
-                    Tone::Ok,
-                    false,
-                    format!("Allowed {tool}: {summary}"),
-                ),
-                ApprovalOutcome::Denied => (
-                    g.failed,
-                    Tone::Err,
-                    false,
-                    format!("Denied {tool}: {summary}"),
-                ),
+            // A pending one is the card's (`has_rows`); an answered one is a receipt.
+            let (gutter, tone, who) = match outcome {
+                ApprovalOutcome::Approved => (g.done, Tone::Ok, "You allowed"),
+                ApprovalOutcome::Denied => (g.failed, Tone::Err, "You denied"),
+                ApprovalOutcome::Pending => return,
             };
-            let mut gutter = Seg::new(gutter, tone);
-            let mut seg = Seg::new(truncate(&text, width), tone);
-            if bold {
-                gutter = gutter.bold();
-                seg = seg.bold();
-            }
-            rows.push(Row::new(index, Some(gutter), vec![seg]));
+            let subject: String = subject.iter().map(|s| s.text.as_str()).collect();
+            let rest = format!(" {} {subject}", card::verb_ing(*kind));
+            let segs = vec![
+                Seg::new(who, tone).bold(),
+                Seg::new(
+                    truncate(&rest, width.saturating_sub(display_width(who))),
+                    tone,
+                ),
+            ];
+            rows.push(Row::new(index, Some(Seg::new(gutter, tone)), segs));
         }
         Item::Error(message) => {
             gutterd(
@@ -1819,18 +1819,24 @@ mod tests {
                 id: "a".into(),
                 tool: "shell".into(),
                 summary: "echo hi".into(),
+                kind: ToolKind::Other,
+                subject: vec![Seg::new("shell", Tone::Text)],
                 outcome: ApprovalOutcome::Pending,
             },
             Item::Approval {
                 id: "b".into(),
                 tool: "shell".into(),
                 summary: "rm".into(),
+                kind: ToolKind::Other,
+                subject: vec![Seg::new("shell", Tone::Text)],
                 outcome: ApprovalOutcome::Approved,
             },
             Item::Approval {
                 id: "c".into(),
                 tool: "shell".into(),
                 summary: "rm".into(),
+                kind: ToolKind::Other,
+                subject: vec![Seg::new("shell", Tone::Text)],
                 outcome: ApprovalOutcome::Denied,
             },
             Item::Error("boom".into()),
@@ -1852,9 +1858,8 @@ mod tests {
             [
                 "⠋ Read src/main.rs",
                 "✓ Read b",
-                "? Allow shell: echo hi",
-                "✓ Allowed shell: rm",
-                "✗ Denied shell: rm",
+                "✓ You allowed using shell",
+                "✗ You denied using shell",
                 "✗ boom",
                 &rule("session exited (code 2)"),
                 &rule("session exited"),
@@ -2137,6 +2142,8 @@ mod tests {
             id: id.into(),
             tool: "shell".into(),
             summary: "echo hi".into(),
+            kind: ToolKind::Other,
+            subject: vec![Seg::new("shell", Tone::Text)],
             outcome,
         };
         assert_eq!(

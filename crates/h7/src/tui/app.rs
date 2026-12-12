@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
-use h7_protocol::event::{AgentEvent, SessionState};
+use h7_protocol::event::{AgentEvent, SessionState, ToolKind};
 use h7_protocol::methods::{SessionInfo, capability};
 use h7_protocol::plugin::{
     BUILTIN_COMMANDS, CLIENT_COMMANDS, CommandInfo, KeyBinding, PermissionSet, PluginInfo,
@@ -21,9 +21,11 @@ use ratatui::layout::Rect;
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::card;
 use super::glyphs::{Caps, Glyphs};
 use super::keys::{self, Command};
 use super::layout::{self, Bottom, Layout};
+use super::rows::Seg;
 use super::transcript::{self, Expansion, Item, Transcript, display_width};
 use super::ui::{UiKey, UiState};
 
@@ -41,7 +43,7 @@ const DOUBLE_CTRL_C: Duration = Duration::from_secs(2);
 /// approval appears: keys typed ahead of the bar, meant for the input, must
 /// not answer it. Measured on the model's clock, which the runtime sets
 /// before every key and every batch of notifications.
-const APPROVAL_GUARD: Duration = Duration::from_secs(1);
+pub const APPROVAL_GUARD: Duration = Duration::from_secs(1);
 
 /// Wrapped lines one mouse-wheel step scrolls the transcript.
 const WHEEL_LINES: usize = 3;
@@ -61,14 +63,8 @@ pub const EXITED_MESSAGE: &str = "session has exited — Ctrl+N starts a new one
 /// The most lines the input box grows to.
 pub const MAX_INPUT_LINES: u16 = 8;
 
-/// The keys of the plugin approval bar.
-const PLUGIN_KEYS: &str = "a approve · d deny · Esc later";
-
 /// The most completion candidates the status line lists.
 const MAX_LISTED_CANDIDATES: usize = 8;
-
-/// Rows of the approval bar, when one is shown.
-pub const APPROVAL_BAR_LINES: u16 = 1;
 
 /// The most hints the footer shows.
 pub const MAX_HINTS: usize = 3;
@@ -265,6 +261,17 @@ pub struct ApprovalPrompt<'a> {
     pub full_input: String,
     /// Whether the user asked to see the whole input (`v`).
     pub show_full: bool,
+    pub kind: ToolKind,
+    pub input: &'a Value,
+    /// What the call acts on: the command, the path, the URL, the tool.
+    pub subject: Vec<Seg>,
+    /// The session backend's display name (`Claude`).
+    pub agent: String,
+    /// Which pending approval this is (1 = the oldest) and how many wait.
+    pub index: usize,
+    pub count: usize,
+    /// How long its keys are still locked (zero once they answer).
+    pub guard_left: Duration,
 }
 
 /// A plugin waiting for its permissions to be approved.
@@ -273,21 +280,8 @@ pub struct PluginPrompt<'a> {
     pub name: &'a str,
     /// What it asks to do, as one line.
     pub asks: String,
-}
-
-impl PluginPrompt<'_> {
-    /// The text of the bar.
-    pub fn text(&self) -> String {
-        format!(
-            "plugin {} asks to: {}   {PLUGIN_KEYS}",
-            self.name, self.asks
-        )
-    }
-
-    /// The keys part of the bar: always shown whole.
-    pub fn keys() -> &'static str {
-        PLUGIN_KEYS
-    }
+    /// How long its keys are still locked (zero once they answer).
+    pub guard_left: Duration,
 }
 
 /// Rows of the input box for an input of `lines` lines: 1 to `MAX_INPUT_LINES`.
@@ -362,6 +356,7 @@ impl Session {
 struct PendingApproval {
     id: String,
     tool: String,
+    kind: ToolKind,
     input: Value,
 }
 
@@ -1638,11 +1633,15 @@ impl App {
                 }
             }
             AgentEvent::ApprovalRequested {
-                id, tool, input, ..
+                id,
+                tool,
+                kind,
+                input,
             } => {
                 session.approvals.push(PendingApproval {
                     id: id.clone(),
                     tool: transcript::sanitize(tool),
+                    kind: *kind,
                     input: input.clone(),
                 });
             }
@@ -1961,6 +1960,7 @@ impl App {
     /// `full_input` as an overlay above the bar, not inside it.
     pub fn pending_approval(&self) -> Option<ApprovalPrompt<'_>> {
         let approval = self.active_pending()?;
+        let session = self.active_entry()?;
         Some(ApprovalPrompt {
             id: &approval.id,
             tool: &approval.tool,
@@ -1968,6 +1968,22 @@ impl App {
             full_input: serde_json::to_string_pretty(&approval.input)
                 .unwrap_or_else(|_| approval.input.to_string()),
             show_full: self.show_full_input,
+            kind: approval.kind,
+            input: &approval.input,
+            subject: card::target(
+                approval.kind,
+                &approval.tool,
+                &approval.input,
+                &session.info.cwd,
+            ),
+            agent: card::agent_name(&session.info.backend),
+            index: 1,
+            count: session
+                .approvals
+                .iter()
+                .filter(|a| !self.is_answered(&session.info.id, &a.id))
+                .count(),
+            guard_left: self.approval_guard_left(),
         })
     }
 
@@ -1990,7 +2006,44 @@ impl App {
         Some(PluginPrompt {
             name: &info.name,
             asks: transcript::sanitize(&asks).replace('\n', " "),
+            guard_left: self.plugin_guard_left(),
         })
+    }
+
+    /// Rows the card needs at `width`: a tool's or a plugin's approval, else
+    /// none. The layout clamps it.
+    pub fn card_rows(&self, width: u16) -> u16 {
+        if let Some(prompt) = self.pending_approval() {
+            card::card_height(&prompt, width)
+        } else if let Some(prompt) = self.plugin_prompt() {
+            card::plugin_card_height(&prompt, width)
+        } else {
+            0
+        }
+    }
+
+    /// How long the pending approval's keys stay locked.
+    fn approval_guard_left(&self) -> Duration {
+        if matches!(self.mode, Mode::Approval { .. }) {
+            APPROVAL_GUARD.saturating_sub(self.now.saturating_duration_since(self.approval_shown))
+        } else {
+            Duration::ZERO
+        }
+    }
+
+    /// How long the plugin approval's keys stay locked.
+    fn plugin_guard_left(&self) -> Duration {
+        self.plugin_shown
+            .as_ref()
+            .map_or(Duration::ZERO, |(_, at)| {
+                APPROVAL_GUARD.saturating_sub(self.now.saturating_duration_since(*at))
+            })
+    }
+
+    fn is_answered(&self, session: &str, approval: &str) -> bool {
+        self.answered
+            .iter()
+            .any(|(s, id)| s == session && id == approval)
     }
 
     /// Whether the approval bar row is on screen: a tool's or a plugin's.
@@ -2057,11 +2110,7 @@ impl App {
     pub fn layout_in(&self, area: Rect) -> Layout {
         let bottom = Bottom {
             input_rows: self.input_layout(input_width(area.width)).0,
-            card_rows: if self.approval_bar() {
-                APPROVAL_BAR_LINES
-            } else {
-                0
-            },
+            card_rows: self.card_rows(area.width),
             queued_rows: 0,
         };
         layout::compute(area, bottom, &self.ui.demand(self.active.as_deref()))
@@ -4579,7 +4628,11 @@ mod model_tests {
         assert_eq!(app.input_height(), 2);
         assert_eq!(app.transcript_height(), 6);
         app.update(event("s1", 1, request("a1")));
-        assert_eq!(app.transcript_height(), 5, "the approval bar is one row");
+        assert_eq!(
+            app.transcript_height(),
+            2,
+            "the card takes four rows of ten"
+        );
         assert_eq!(input_width(20), 17);
         assert_eq!(input_width(1), 1);
     }
@@ -5066,8 +5119,8 @@ mod model_tests {
         let mut app = completing_app();
         app.update(Action::PluginApprovalNeeded(git_plugin("g")));
         assert_eq!(
-            app.plugin_prompt().map(|p| p.text()),
-            Some("plugin g asks to: run git   a approve · d deny · Esc later".to_owned())
+            app.plugin_prompt().map(|p| (p.name.to_owned(), p.asks)),
+            Some(("g".to_owned(), "run git".to_owned()))
         );
         assert!(app.approval_bar());
         // Typing is not an answer: the bar's keys apply on an empty input only.

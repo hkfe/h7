@@ -549,20 +549,20 @@ async fn an_approval_is_asked_for_in_the_bar_and_y_grants_it() {
     let mut ui = Ui::open(server.cwd()).await;
 
     ui.say("approve");
-    let rows = ui.wait_for(&["[y] allow", "shell", "echo hi"]).await;
+    let rows = ui.wait_for(&["y allow", "run echo hi"]).await;
     assert!(!has(&rows, "approved"), "{rows:#?}");
 
     // A y typed within a second of the bar appearing goes to the input.
     ui.key(KeyCode::Char('y'));
     ui.taken_all().await;
     let rows = ui.wait_for(&["› y"]).await;
-    assert!(has(&rows, "[y] allow"), "{rows:#?}");
+    assert!(has(&rows, "y allow"), "{rows:#?}");
     ui.key(KeyCode::Backspace);
     ui.clock.advance(Duration::from_secs(1));
     ui.key(KeyCode::Char('y'));
     let rows = ui
         .wait("the approval's answer", |rows| {
-            has(rows, "approved") && has(rows, "idle") && !has(rows, "[y] allow")
+            has(rows, "approved") && has(rows, "idle") && !has(rows, "y allow")
         })
         .await;
     // `y` answered the approval; it was not typed into the input.
@@ -1529,7 +1529,7 @@ async fn completion_key_bindings_and_plugin_approval_work_against_a_server() {
     ui.wait_for(&["echo: hi", "idle"]).await;
 
     // The plugin bar asks about `g`.
-    ui.wait_for(&["plugin g asks to: run git"]).await;
+    ui.wait_for(&["Allow plugin g these permissions?"]).await;
 
     // Tab completes the last argument through the server.
     ui.type_text("/review src/ tests q");
