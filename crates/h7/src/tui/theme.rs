@@ -288,7 +288,6 @@ impl Theme {
         Theme::new(hour, Variant::Dark, no_color)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     /// Whether this theme has colours.
     pub fn color(&self) -> bool {
         self.color

@@ -1886,9 +1886,63 @@ fn the_bell_rings_for_turn_ends_and_approvals_while_unfocused() {
             partial: false,
         },
     };
-    assert!(super::rings(true, false, &done));
-    assert!(super::rings(true, false, &ask));
-    assert!(!super::rings(true, false, &text));
-    assert!(!super::rings(true, true, &done), "focused");
-    assert!(!super::rings(false, false, &done), "bell off");
+    assert!(super::rings(true, false, true, &done));
+    assert!(super::rings(true, false, true, &ask));
+    assert!(!super::rings(true, false, true, &text));
+    assert!(!super::rings(true, true, true, &done), "focused");
+    assert!(!super::rings(false, false, true, &done), "bell off");
+    assert!(!super::rings(true, false, false, &done), "replayed");
+}
+
+#[tokio::test]
+async fn the_ticker_runs_fast_while_working_and_slow_when_idle() {
+    use super::app::{Action, App};
+    use h7_protocol::event::SessionState;
+    let session = |state| h7_protocol::methods::SessionInfo {
+        id: "s1".into(),
+        backend: "claude".into(),
+        cwd: PathBuf::from("/w"),
+        state,
+        created_at_ms: 1,
+        last_seq: 0,
+        queued: 0,
+        pending_approvals: 0,
+        model: None,
+        mode: None,
+        labels: Default::default(),
+    };
+    let mut app = App::new(PathBuf::from("/w"), Vec::new(), None, Instant::now());
+    app.update(Action::Sessions(vec![session(SessionState::Idle)]));
+    let mut ticker = super::Ticker::new(super::tick_interval(&app));
+    // The gap between two ticks, after the one a new timer fires at once.
+    async fn gap(ticker: &mut super::Ticker) -> Duration {
+        ticker.tick().await;
+        let from = Instant::now();
+        ticker.tick().await;
+        from.elapsed()
+    }
+    assert!(gap(&mut ticker).await >= Duration::from_millis(240), "idle");
+    app.update(Action::State {
+        session_id: "s1".into(),
+        state: SessionState::Running,
+    });
+    assert!(ticker.retune(super::tick_interval(&app)));
+    let fast = gap(&mut ticker).await;
+    assert!(
+        fast >= Duration::from_millis(90) && fast < Duration::from_millis(240),
+        "working: {fast:?}"
+    );
+    app.update(Action::State {
+        session_id: "s1".into(),
+        state: SessionState::Idle,
+    });
+    assert!(ticker.retune(super::tick_interval(&app)));
+    assert!(
+        gap(&mut ticker).await >= Duration::from_millis(240),
+        "idle again"
+    );
+    assert!(
+        !ticker.retune(super::tick_interval(&app)),
+        "no change, no new timer"
+    );
 }

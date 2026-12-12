@@ -16,6 +16,7 @@ use super::theme::{Theme, Tone, Variant};
 use super::tools::compact_duration;
 use super::transcript::{display_width, truncate};
 use super::view::{one_line, put};
+use unicode_segmentation::UnicodeSegmentation;
 
 pub const PLACEHOLDER: &str = "ask anything, or type / for commands";
 pub const PLACEHOLDER_RUNNING: &str = "type to queue a message for after this turn";
@@ -69,17 +70,13 @@ pub fn draw_rule(
             elapsed,
             caps,
         } => {
-            left_end = draw_working(
-                buf,
-                area,
+            let rule = Working {
                 phase,
-                *tick,
-                *elapsed,
-                *caps,
-                right.is_some(),
-                theme,
-                g,
-            );
+                tick: *tick,
+                elapsed: *elapsed,
+                caps: *caps,
+            };
+            left_end = draw_working(buf, area, &rule, right.is_some(), theme, g);
             None
         }
         RuleLabel::None => None,
@@ -372,18 +369,27 @@ fn phase_text(phase: &Phase) -> (String, Tone) {
 /// the column after it. No keys and no tokens (spec 0.1). With colour and
 /// motion a four-cell band of the phase text sweeps across in white (black
 /// on light backgrounds) every two seconds.
-#[allow(clippy::too_many_arguments)]
-fn draw_working(
-    buf: &mut Buffer,
-    area: Rect,
-    phase: &Phase,
+struct Working<'a> {
+    phase: &'a Phase,
     tick: u64,
     elapsed: Option<Duration>,
     caps: Caps,
+}
+
+fn draw_working(
+    buf: &mut Buffer,
+    area: Rect,
+    rule: &Working,
     has_right: bool,
     theme: &Theme,
     g: &Glyphs,
 ) -> u16 {
+    let Working {
+        phase,
+        tick,
+        elapsed,
+        caps,
+    } = *rule;
     let y = area.y;
     let (text, tone) = phase_text(phase);
     let waiting = *phase == Phase::Waiting;
@@ -421,7 +427,7 @@ fn draw_working(
         Variant::Light => ratatui::style::Color::Rgb(0, 0, 0),
     };
     let mut at = 0usize;
-    for ch in text.chars() {
+    for ch in text.graphemes(true) {
         let mut style = base;
         if let Some(start) = band_start
             && (at as i64) >= start
@@ -429,9 +435,8 @@ fn draw_working(
         {
             style = style.fg(white);
         }
-        let mut one = [0u8; 4];
-        put(buf, area, x, y, ch.encode_utf8(&mut one), style);
-        let w = display_width(ch.encode_utf8(&mut one));
+        put(buf, area, x, y, ch, style);
+        let w = display_width(ch);
         x = x.saturating_add(u16::try_from(w).unwrap_or(1));
         at += w;
     }

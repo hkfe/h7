@@ -82,17 +82,41 @@ pub const TICK_FAST: Duration = Duration::from_millis(100);
 /// works (the spinner and the clocks move), unless the terminal asked for less
 /// motion, which only needs the seconds.
 fn tick_interval(app: &App) -> Duration {
-    if app.is_working() && !app.reduced_motion() {
-        TICK_FAST
-    } else {
-        TICK
+    if app.animating() { TICK_FAST } else { TICK }
+}
+
+/// The loop's timer, which `retune` sets to the pace the model asks for.
+struct Ticker {
+    every: Duration,
+    interval: tokio::time::Interval,
+}
+
+impl Ticker {
+    fn new(every: Duration) -> Ticker {
+        let mut interval = tokio::time::interval(every);
+        interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        Ticker { every, interval }
+    }
+
+    /// Changes the pace; true if it was not already that.
+    fn retune(&mut self, every: Duration) -> bool {
+        if every == self.every {
+            return false;
+        }
+        *self = Ticker::new(every);
+        true
+    }
+
+    async fn tick(&mut self) {
+        self.interval.tick().await;
     }
 }
 
 /// Whether `action` is what the bell is for (a turn ended, an approval was
 /// asked) while the bell is on and the terminal is not in focus.
-fn rings(bell: bool, focused: bool, action: &Action) -> bool {
+fn rings(bell: bool, focused: bool, live: bool, action: &Action) -> bool {
     bell && !focused
+        && live
         && matches!(
             action,
             Action::Event {
@@ -791,9 +815,7 @@ where
     // The model picks its session from the first list.
     requests.start(Effect::RefreshSessions);
 
-    let mut tick_every = tick_interval(&app);
-    let mut tick = tokio::time::interval(tick_every);
-    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut tick = Ticker::new(tick_interval(&app));
     let mut focused = true;
     let mut theme = Theme::new(clock.hour(), options.variant, options.no_color);
     let mut animation = Animation::new(options.aspect);
@@ -847,12 +869,7 @@ where
         }
 
         // Fast ticks while something works, slow ones otherwise.
-        let wanted = tick_interval(&app);
-        if wanted != tick_every {
-            tick_every = wanted;
-            tick = tokio::time::interval(wanted);
-            tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        }
+        tick.retune(tick_interval(&app));
 
         let next_frame = showing.as_ref().map(|shown| shown.next_frame);
         let wake = tokio::select! {
@@ -860,7 +877,7 @@ where
             notification = notification(&mut notifications) => Wake::Notification(notification),
             Some(outcome) = answered.recv() => Wake::Outcome(outcome),
             Some(finished) = requests.tasks.join_next() => Wake::Finished(finished),
-            _ = tick.tick() => Wake::Tick,
+            () = tick.tick() => Wake::Tick,
             () = frame_due(next_frame) => Wake::Frame,
         };
 
@@ -960,7 +977,13 @@ where
             let before = glance(&app);
             let effects = app.update(action);
             dirty |= shows(&kept, &before, &app);
-            if rings(options.bell, focused, &kept) {
+            let live = match &kept {
+                Action::Event {
+                    session_id, seq, ..
+                } => app.is_live(session_id, *seq),
+                _ => false,
+            };
+            if rings(options.bell, focused, live, &kept) {
                 let mut out = io::stdout();
                 let _ = out.write_all(b"\x07").and_then(|()| out.flush());
             }

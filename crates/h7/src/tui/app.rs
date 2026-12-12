@@ -1827,16 +1827,40 @@ impl App {
         u64::try_from(millis / 100).unwrap_or(0)
     }
 
-    /// What a tick changes on screen while something works: the spinner
-    /// frame, or under reduced motion the elapsed seconds.
-    pub fn working_step(&self) -> u64 {
-        if !self.is_working() {
-            return 0;
-        }
+    /// Whether anything on screen moves between frames: a spinner turns while
+    /// the session works, unless motion is reduced, or it only waits for the
+    /// user and no running tool row spins.
+    pub fn animating(&self) -> bool {
         if self.caps.reduced_motion {
-            return self.turn_elapsed().map_or(0, |d| d.as_secs());
+            return false;
         }
-        self.spin_frame()
+        match self.phase() {
+            Phase::Idle => false,
+            Phase::Waiting => self
+                .active_entry()
+                .is_some_and(|s| s.transcript.running_tool().is_some()),
+            _ => true,
+        }
+    }
+
+    /// What a tick changes on screen while something works: the spinner
+    /// frame, or when nothing animates the elapsed seconds.
+    pub fn working_step(&self) -> u64 {
+        if self.animating() {
+            self.spin_frame()
+        } else if self.is_working() {
+            self.turn_elapsed().map_or(0, |d| d.as_secs())
+        } else {
+            0
+        }
+    }
+
+    /// Whether event `seq` of a session arrived live, not in a replay.
+    pub fn is_live(&self, session_id: &str, seq: u64) -> bool {
+        self.sessions
+            .iter()
+            .find(|s| s.info.id == session_id)
+            .is_some_and(|s| seq > s.replay_until)
     }
 
     /// Whether the terminal asked for less motion.
@@ -5676,5 +5700,29 @@ mod phase_tests {
             ..Caps::default()
         });
         assert_eq!(app.spin_frame(), 0);
+    }
+
+    #[test]
+    fn waiting_alone_does_not_animate_and_replays_are_not_live() {
+        let mut app = attached();
+        user(&mut app, 1);
+        event(
+            &mut app,
+            2,
+            AgentEvent::ApprovalRequested {
+                id: "a1".into(),
+                tool: "Bash".into(),
+                kind: ToolKind::Shell,
+                input: json!({}),
+            },
+        );
+        assert_eq!(app.phase(), Phase::Waiting);
+        assert!(!app.animating());
+        let before = app.working_step();
+        let at = app.now + Duration::from_millis(300);
+        app.update(Action::Tick(at));
+        assert_eq!(app.working_step(), before, "no redraw churn");
+        assert!(app.is_live("s1", 1));
+        assert!(!app.is_live("nope", 1));
     }
 }
