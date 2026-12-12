@@ -8,7 +8,7 @@ pub mod run;
 pub mod send;
 pub mod server;
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
 use anyhow::{Context, bail};
@@ -19,7 +19,7 @@ use h7_protocol::methods::{
 };
 use tokio::signal::ctrl_c;
 
-use crate::render::render;
+use crate::render::{Terminals, render};
 
 /// Exit status of a command stopped by Ctrl+C (128 + SIGINT).
 const EXIT_INTERRUPTED: u8 = 130;
@@ -273,10 +273,16 @@ pub async fn follow(
     }
 }
 
+/// Writes `event`; text from the backend shown on a terminal has its control
+/// characters escaped.
 fn render_event(event: &AgentEvent) -> io::Result<()> {
     let mut out = io::stdout().lock();
     let mut err = io::stderr().lock();
-    render(event, &mut out, &mut err)?;
+    let terminals = Terminals {
+        out: out.is_terminal(),
+        err: err.is_terminal(),
+    };
+    render(event, &mut out, &mut err, terminals)?;
     out.flush()
 }
 

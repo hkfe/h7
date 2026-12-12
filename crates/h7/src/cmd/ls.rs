@@ -6,6 +6,7 @@ use h7_protocol::event::SessionState;
 use h7_protocol::methods::{SessionListResult, method};
 
 use super::connect;
+use crate::render::printable;
 
 pub fn run() -> anyhow::Result<ExitCode> {
     super::runtime()?.block_on(async {
@@ -42,33 +43,6 @@ pub(crate) fn state_name(state: SessionState) -> &'static str {
         SessionState::Idle => "idle",
         SessionState::Exited => "exited",
     }
-}
-
-/// `text` with its control characters written as escapes (`\n`, `\u{1b}`).
-/// These values come from the server and from directory names: printed as
-/// they are, a newline would break the table and an escape sequence would be
-/// carried out by the terminal. The same goes for the bidirectional
-/// formatting characters, which reorder what follows them on screen, and the
-/// Unicode line and paragraph separators.
-fn printable(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_control() || is_bidi_or_separator(c) {
-            out.extend(c.escape_default());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// The bidirectional formatting characters (marks, embeddings, overrides and
-/// isolates) and U+2028/U+2029.
-fn is_bidi_or_separator(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-    )
 }
 
 /// Left-aligned columns separated by two spaces; the last column is not padded.

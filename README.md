@@ -51,6 +51,12 @@ h7 screensaver [--print] [--rows N] [--aspect R] [--hour H] [--no-color]
   turn (exit 1 if that turn ends in error). Ctrl+C interrupts the turn once its
   message has been printed; before that, Ctrl+C stops waiting without
   interrupting anything, and the message stays queued (or its turn runs).
+
+  `run`, `attach` and `send` print what the agent says as it is when their
+  output goes to a file or a pipe. On a terminal they write control
+  characters as escapes (`\u{1b}`, `\r`), keeping line breaks and tabs, so
+  an agent cannot send the terminal escape sequences (a title change, a
+  clipboard write).
 - `h7 ls` lists sessions: id, backend, state, working directory.
 - `h7 close` shuts a session's backend down.
 - `h7 approve` answers a pending approval (see below): it approves, or denies
