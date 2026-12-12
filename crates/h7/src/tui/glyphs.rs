@@ -1,10 +1,6 @@
 //! Every glyph the TUI draws, in a Unicode and an ASCII set, and the terminal
 //! capabilities that choose between them (spec §10).
 
-// The view starts drawing with these when the transcript moves to rows; until
-// then only the tests use them.
-#![allow(dead_code)]
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Caps {
     pub ascii: bool,

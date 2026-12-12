@@ -20,6 +20,7 @@ use super::widgets::{self, PanelView};
 use h7_protocol::methods::ROLE_LABEL;
 use h7_protocol::plugin::{CommandInfo, KeyBinding};
 
+use super::bottom::{self, RuleLabel};
 use super::keys;
 use super::rows;
 use super::theme::Theme;
@@ -36,9 +37,6 @@ pub const TOO_SMALL: &str = "terminal too small";
 
 /// Shown under the H7 mark while there is no session.
 pub const EMPTY_HINT: &str = "Type a message and press Enter to start a session";
-
-/// Drawn left of the first input row; `INPUT_PROMPT_WIDTH` cells wide.
-const PROMPT: &str = "› ";
 
 /// The keys named at the right of the approval bar, and their short form
 /// for where the long one would leave the question under
@@ -84,14 +82,26 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
             widgets::draw_panel(buf, *rect, &view, theme);
         }
     }
-    if let (Some(bar), Some(prompt)) = (layout.approval, &approval) {
+    if let (Some(bar), Some(prompt)) = (layout.card, &approval) {
         draw_approval_bar(buf, bar, prompt, theme);
     }
-    if let (Some(bar), Some(prompt)) = (layout.approval, &plugin) {
+    if let (Some(bar), Some(prompt)) = (layout.card, &plugin) {
         draw_plugin_bar(buf, bar, prompt, theme);
     }
-    draw_input(buf, layout.input, app, theme);
-    draw_status(buf, layout.status, app, theme);
+    let g = app.glyphs();
+    let label = if app.scroll_offset() > 0 {
+        RuleLabel::Scrolled {
+            below: app.scroll_offset(),
+        }
+    } else if app.exact_command() {
+        RuleLabel::Command
+    } else {
+        RuleLabel::None
+    };
+    let position = session_position(&app.status_facts());
+    bottom::draw_rule(buf, layout.rule, &label, position.as_deref(), theme, g);
+    bottom::draw_input(buf, layout.input, app, theme, g);
+    bottom::draw_footer(buf, layout.footer, app, theme, g);
     widgets::draw_toasts(buf, layout.transcript, ui.toasts(), theme);
     if let Some(spec) = ui.top_overlay(session) {
         let view = PanelView {
@@ -149,7 +159,7 @@ fn cursor_position(app: &App, area: Rect) -> Option<Position> {
     if input.is_empty() {
         return None;
     }
-    let row = cursor_row.saturating_sub(input_skip(cursor_row, input.height));
+    let row = cursor_row.saturating_sub(bottom::input_skip(cursor_row, input.height));
     let x = input
         .x
         .saturating_add(INPUT_PROMPT_WIDTH)
@@ -157,13 +167,6 @@ fn cursor_position(app: &App, area: Rect) -> Option<Position> {
         .min(input.right() - 1);
     let y = input.y.saturating_add(row).min(input.bottom() - 1);
     Some(Position::new(x, y))
-}
-
-/// Input rows left out above when only `height` of them fit on the screen,
-/// so that the cursor's row is among those drawn. Zero unless the terminal
-/// is too short for the rows the model laid out.
-fn input_skip(cursor_row: u16, height: u16) -> u16 {
-    cursor_row.saturating_sub(height.saturating_sub(1))
 }
 
 fn draw_transcript(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
@@ -265,116 +268,25 @@ fn draw_approval_details(buf: &mut Buffer, area: Rect, prompt: &ApprovalPrompt, 
     draw_lines(buf, inner, &lines, theme.assistant);
 }
 
-fn draw_input(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
-    let width = input_width(area.width);
-    let (_, cursor_row, _) = app.input_layout(width);
-    let skip = usize::from(input_skip(cursor_row, area.height));
-    put(buf, area, area.x, area.y, PROMPT, theme.prompt);
-    let rows = app.input_rows(width);
-    for (y, row) in (area.y..area.bottom()).zip(rows.iter().skip(skip)) {
-        put(
-            buf,
-            area,
-            area.x + INPUT_PROMPT_WIDTH,
-            y,
-            row,
-            theme.assistant,
-        );
-    }
-}
-
-fn draw_status(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
-    if area.is_empty() {
-        return;
-    }
-    let facts = app.status_facts();
-    let width = usize::from(area.width);
-    let right = status_right(&facts);
-    let right_width = display_width(&right);
-    let room = width.saturating_sub(right_width + 2);
-
-    let message = app.status_message().map(one_line);
-    // A message is worth more than the session count: it takes the whole
-    // line when it needs it.
-    let show_right = right_width <= width
-        && message
-            .as_deref()
-            .is_none_or(|message| display_width(message) <= room);
-    let room = if show_right { room } else { width };
-
-    match &message {
-        Some(message) => {
-            put(
-                buf,
-                area,
-                area.x,
-                area.y,
-                &truncate(message, room),
-                theme.message,
-            );
-        }
-        None => {
-            let left = truncate(&status_left(&facts), room);
-            put(buf, area, area.x, area.y, &left, theme.status);
-            if let Some(state) = facts.state.filter(|_| facts.session_id.is_some()) {
-                buf.set_style(Rect::new(area.x, area.y, 1, 1), theme.state(state));
-            }
-        }
-    }
-    if show_right {
-        let x = area.right() - cells(right_width);
-        put(buf, area, x, area.y, &right, theme.status);
-    }
-}
-
-/// `● a1b2c3  claude · opus  running  +2 queued  1.2k↑ 3.4k↓ $0.04  3 notes`:
-/// the last are the plugins' segments.
-fn status_left(facts: &StatusFacts) -> String {
-    let Some(id) = facts.session_id else {
-        return "no session".to_owned();
-    };
-    let mut parts = vec![format!("● {}", truncate(&one_line(id), ID_WIDTH))];
-    let agent = [facts.backend, facts.model]
-        .into_iter()
-        .flatten()
-        .map(one_line)
-        .filter(|name| !name.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
-    if !agent.is_empty() {
-        parts.push(agent);
-    }
-    if let Some(state) = facts.state {
-        parts.push(state_name(state).to_owned());
-    }
-    if facts.queued > 0 {
-        parts.push(format!("+{} queued", facts.queued));
-    }
-    let mut usage = Vec::new();
-    if facts.input_tokens > 0 || facts.output_tokens > 0 {
-        usage.push(format!("{}↑", compact(facts.input_tokens)));
-        usage.push(format!("{}↓", compact(facts.output_tokens)));
-    }
-    if let Some(cost) = facts.cost_usd {
-        usage.push(format!("${cost:.2}"));
-    }
-    if !usage.is_empty() {
-        parts.push(usage.join(" "));
-    }
-    parts.extend(facts.segments.iter().map(|segment| one_line(&segment.text)));
-    parts.join("  ")
-}
-
-/// `2/3 sessions   F1 help`.
-fn status_right(facts: &StatusFacts) -> String {
+/// Which session of how many is on screen, and the messages queued behind
+/// its turn: `2/3 sessions · 2 queued`. Nothing without sessions.
+fn session_position(facts: &StatusFacts) -> Option<String> {
     let count = facts.session_count;
-    match facts.active_index {
-        Some(index) => format!("{}/{count} sessions   F1 help", index.saturating_add(1)),
-        None => format!("{count} sessions   F1 help"),
+    if count == 0 {
+        return None;
     }
+    let mut text = match facts.active_index {
+        Some(index) => format!("{}/{count} sessions", index.saturating_add(1)),
+        None => format!("{count} sessions"),
+    };
+    if facts.queued > 0 {
+        text.push_str(&format!(" · {} queued", facts.queued));
+    }
+    Some(text)
 }
 
 /// A count in at most a few cells: `999`, `1.2k`, `3.4M`. Rounded down.
+#[cfg_attr(not(test), allow(dead_code))] // the switcher shows usage with it
 fn compact(count: u64) -> String {
     const UNITS: [(u64, &str); 4] = [
         (1_000_000_000_000, "T"),
@@ -728,6 +640,9 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::style::{Color, Modifier};
+
+    use super::super::app::{Hint, MAX_HINTS};
+    use super::super::theme::Tone;
     use serde_json::json;
 
     use super::super::app::Action;
@@ -894,6 +809,207 @@ mod tests {
         Action::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
     }
 
+    // ----- bottom stack -----
+
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.update(key(KeyCode::Char(c)));
+        }
+    }
+
+    fn attached_in_mode(mode: &str) -> App {
+        let mut app = app();
+        let mut s1 = info("s1", CWD, 2, SessionState::Idle);
+        s1.mode = Some(mode.into());
+        app.update(Action::Sessions(vec![s1]));
+        app
+    }
+
+    fn attached_with_segment(text: &str) -> App {
+        let mut app = attached();
+        app.update(Action::Status {
+            session_id: "s1".into(),
+            segments: vec![StatusSegment {
+                plugin: "p".into(),
+                text: text.into(),
+            }],
+        });
+        app
+    }
+
+    #[test]
+    fn idle_screen_has_rule_input_and_footer_hints() {
+        let mut app = attached();
+        let s = resized(&mut app, 100, 30);
+        assert!(s.rows[27].starts_with("────"), "rule: {:?}", s.rows[27]);
+        assert!(s.rows[27].ends_with(" 2/3 sessions ──"), "{:?}", s.rows[27]);
+        assert!(
+            s.rows[28].starts_with(" › ask anything, or type / for commands"),
+            "{:?}",
+            s.rows[28]
+        );
+        assert!(
+            s.last()
+                .starts_with(" ● idle   claude · opus   permissions: ask first"),
+            "{:?}",
+            s.last()
+        );
+        assert!(
+            s.last().ends_with("/ commands   ctrl+s sessions   f1 help"),
+            "{:?}",
+            s.last()
+        );
+        let coloured = render_with(&app, 100, 30, &Theme::for_hour(12.0, false));
+        assert!(
+            coloured
+                .buffer
+                .content()
+                .iter()
+                .all(|c| c.bg == Color::Reset),
+            "one background"
+        );
+    }
+
+    #[test]
+    fn the_footer_always_shows_the_mode_and_bypass_in_the_error_colour() {
+        let mut app = attached_in_mode("bypassPermissions");
+        app.update(Action::Resize(100, 30));
+        let theme = Theme::for_hour(12.0, false);
+        let s = render_with(&app, 100, 30, &theme);
+        let row = s.last();
+        let at = row
+            .find("permissions: bypass — never asks")
+            .expect("mode shown");
+        let x = cells(display_width(&row[..at])) + 14;
+        let cell = &s.buffer[(x, 29)];
+        assert_eq!(cell.fg, theme.fg(Tone::Err).fg.unwrap());
+        assert!(cell.modifier.contains(Modifier::BOLD));
+        assert!(
+            resized(&mut app, 60, 24)
+                .last()
+                .contains("bypass — never asks"),
+            "the label never drops"
+        );
+    }
+
+    #[test]
+    fn never_more_than_three_hints() {
+        let mut app = attached();
+        let mut seen = vec![("idle", app.hints())];
+        type_text(&mut app, "hi");
+        seen.push(("typing", app.hints()));
+        app.update(key(KeyCode::Backspace));
+        app.update(key(KeyCode::Backspace));
+        app.update(ctrl('s'));
+        seen.push(("switcher", app.hints()));
+        app.update(key(KeyCode::Esc));
+        app.update(key(KeyCode::F(1)));
+        seen.push(("help", app.hints()));
+        for (state, hints) in seen {
+            assert!(hints.len() <= MAX_HINTS, "{state}: {hints:?}");
+        }
+    }
+
+    #[test]
+    fn hints_follow_the_state() {
+        let mut app = attached();
+        assert_eq!(
+            app.hints()[0],
+            Hint {
+                key: "/",
+                word: "commands"
+            }
+        );
+        type_text(&mut app, "hi");
+        assert_eq!(
+            app.hints()[0],
+            Hint {
+                key: "enter",
+                word: "send"
+            }
+        );
+        app.update(key(KeyCode::Backspace));
+        app.update(key(KeyCode::Backspace));
+        app.update(Action::Sessions(vec![info(
+            "s1",
+            CWD,
+            2,
+            SessionState::Running,
+        )]));
+        assert_eq!(
+            app.hints()[0],
+            Hint {
+                key: "esc",
+                word: "stop"
+            }
+        );
+        app.update(Action::Sessions(vec![info(
+            "s1",
+            CWD,
+            2,
+            SessionState::Idle,
+        )]));
+        app.update(ctrl('c'));
+        assert!(app.quit_armed());
+        assert_eq!(
+            app.hints(),
+            [Hint {
+                key: "ctrl+c",
+                word: "again to quit"
+            }]
+        );
+    }
+
+    #[test]
+    fn only_an_exact_command_labels_the_rule() {
+        let mut app = attached();
+        type_text(&mut app, "/hel");
+        assert!(!resized(&mut app, 100, 30).rows[27].contains("command"));
+        type_text(&mut app, "p");
+        let rule = render(&app, 100, 30).rows[27].clone();
+        assert!(rule.starts_with("── command ─"), "{rule:?}");
+    }
+
+    #[test]
+    fn the_footer_drops_hints_then_segments_but_keeps_the_mode() {
+        let mut app = attached_with_segment("notes:3");
+        let wide = resized(&mut app, 100, 30);
+        assert!(
+            wide.last().contains("permissions: ask first   notes:3"),
+            "{:?}",
+            wide.last()
+        );
+        let medium = resized(&mut app, 80, 24);
+        assert!(medium.last().contains("notes:3"), "{:?}", medium.last());
+        assert!(
+            !medium.last().contains("permissions:"),
+            "{:?}",
+            medium.last()
+        );
+        assert!(
+            medium.last().ends_with("ctrl+s sessions"),
+            "{:?}",
+            medium.last()
+        );
+        let narrow = resized(&mut app, 50, 24);
+        assert!(!narrow.last().contains("notes:3"), "{:?}", narrow.last());
+        assert!(narrow.last().contains("ask first"));
+        assert!(
+            !narrow.last().contains("s1"),
+            "the session id is not in the footer"
+        );
+    }
+
+    #[test]
+    fn a_message_replaces_the_hints_but_never_the_mode() {
+        let mut app = attached();
+        app.update(Action::Resize(100, 30));
+        app.update(ctrl('w'));
+        let s = render(&app, 100, 30);
+        assert!(s.last().contains("ask first"), "{:?}", s.last());
+        assert!(!s.last().contains("f1 help"), "{:?}", s.last());
+    }
+
     // ----- transcript -----
 
     #[test]
@@ -1004,10 +1120,11 @@ mod tests {
         events(&mut app, vec![assistant(&numbered(50))]);
         let screen = resized(&mut app, 80, 24);
         let height = usize::from(app.transcript_height());
-        assert_eq!(height, 22);
-        assert_eq!(screen.rows[0], "   line 29");
+        assert_eq!(height, 21);
+        assert_eq!(screen.rows[0], "   line 30");
         assert_eq!(screen.rows[height - 1], "   line 50");
-        assert_eq!(screen.rows[height], "›");
+        assert!(screen.rows[height].starts_with("──"), "the rule");
+        assert!(screen.rows[height + 1].starts_with(" › "), "the input");
 
         events(&mut app, vec![assistant("the newest line")]);
         let screen = render(&app, 80, 24);
@@ -1020,16 +1137,21 @@ mod tests {
         events(&mut app, vec![assistant(&numbered(50))]);
         app.update(Action::Resize(80, 24));
         app.update(key(KeyCode::PageUp));
-        assert_eq!(app.scroll_offset(), 22);
+        assert_eq!(app.scroll_offset(), 21);
         let screen = render(&app, 80, 24);
-        assert_eq!(screen.rows[0], "   line 7");
-        assert_eq!(screen.rows[21], "   line 28");
+        assert_eq!(screen.rows[0], "   line 9");
+        assert_eq!(screen.rows[20], "   line 29");
+        assert!(
+            screen.rows[21].starts_with("── ↓ 21 lines below ─"),
+            "{:?}",
+            screen.rows[21]
+        );
 
         app.update(key(KeyCode::PageUp));
-        assert_eq!(app.scroll_offset(), 28);
+        assert_eq!(app.scroll_offset(), 29);
         let screen = render(&app, 80, 24);
         assert_eq!(screen.rows[0], "   line 1");
-        assert_eq!(screen.rows[21], "   line 22");
+        assert_eq!(screen.rows[20], "   line 21");
     }
 
     #[test]
@@ -1039,12 +1161,12 @@ mod tests {
         app.update(Action::Resize(80, 24));
         app.update(key(KeyCode::PageUp));
         app.update(key(KeyCode::PageUp));
-        assert_eq!(app.scroll_offset(), 28);
-        // A taller screen than the model was told of: 38 transcript rows, so
-        // the furthest the 50 lines scroll is 12.
+        assert_eq!(app.scroll_offset(), 29);
+        // A taller screen than the model was told of: 37 transcript rows, so
+        // the furthest the 50 lines scroll is 13.
         let screen = render(&app, 80, 40);
         assert_eq!(screen.rows[0], "   line 1");
-        assert_eq!(screen.rows[37], "   line 38");
+        assert_eq!(screen.rows[36], "   line 37");
         // And one that holds the whole transcript.
         let screen = render(&app, 80, 60);
         assert_eq!(screen.rows[0], "   line 1");
@@ -1062,34 +1184,35 @@ mod tests {
             app.update(Action::Paste(numbered(usize::from(lines))));
             let screen = resized(&mut app, 80, 24);
             let top = usize::from(24 - 1 - lines);
-            assert_eq!(app.transcript_height(), 24 - 1 - lines);
-            assert_eq!(screen.rows[top - 1], "   line 50");
-            assert_eq!(screen.rows[top], "› line 1");
+            assert_eq!(app.transcript_height(), 24 - 2 - lines);
+            assert!(screen.rows[top - 1].starts_with("──"), "the rule");
+            assert_eq!(screen.rows[top - 2], "   line 50");
+            assert_eq!(screen.rows[top], " › line 1");
             for line in 1..usize::from(lines) {
-                assert_eq!(screen.rows[top + line], format!("  line {}", line + 1));
+                assert_eq!(screen.rows[top + line], format!("   line {}", line + 1));
             }
-            assert!(screen.rows[23].starts_with("● s1"));
-            // "line N" is six cells, after the two of the prompt.
-            assert_eq!(screen.cursor, Position::new(8, 22));
+            assert!(screen.rows[23].starts_with(" ● idle"));
+            // "line N" is six cells, after the three of the prompt.
+            assert_eq!(screen.cursor, Position::new(9, 22));
         }
 
         let mut app = attached();
         app.update(Action::Paste(numbered(11)));
         let screen = resized(&mut app, 80, 24);
-        assert_eq!(app.transcript_height(), 15);
-        assert_eq!(screen.rows[14], "");
-        assert_eq!(screen.rows[15], "› line 4");
-        assert_eq!(screen.rows[22], "  line 11");
-        assert_eq!(screen.cursor, Position::new(9, 22));
+        assert_eq!(app.transcript_height(), 14);
+        assert_eq!(screen.rows[13], "");
+        assert_eq!(screen.rows[15], " › line 4");
+        assert_eq!(screen.rows[22], "   line 11");
+        assert_eq!(screen.cursor, Position::new(10, 22));
 
         // Moving up scrolls the input back.
         for _ in 0..9 {
             app.update(key(KeyCode::Up));
         }
         let screen = render(&app, 80, 24);
-        assert_eq!(screen.rows[15], "› line 1");
-        assert_eq!(screen.rows[22], "  line 8");
-        assert_eq!(screen.cursor, Position::new(8, 16));
+        assert_eq!(screen.rows[15], " › line 1");
+        assert_eq!(screen.rows[22], "   line 8");
+        assert_eq!(screen.cursor, Position::new(9, 16));
     }
 
     #[test]
@@ -1097,35 +1220,40 @@ mod tests {
         let mut app = attached();
         app.update(Action::Paste("你好a".into()));
         let screen = resized(&mut app, 80, 24);
-        assert_eq!(screen.rows[22], "› 你好a");
-        assert_eq!(screen.cursor, Position::new(7, 22));
+        assert_eq!(screen.rows[22], " › 你好a");
+        assert_eq!(screen.cursor, Position::new(8, 22));
         app.update(key(KeyCode::Left));
         app.update(key(KeyCode::Left));
         let screen = render(&app, 80, 24);
-        assert_eq!(screen.cursor, Position::new(4, 22));
+        assert_eq!(screen.cursor, Position::new(5, 22));
         let area = Rect::new(0, 0, 80, 24);
-        assert_eq!(cursor_position(&app, area), Some(Position::new(4, 22)));
+        assert_eq!(cursor_position(&app, area), Some(Position::new(5, 22)));
     }
 
     #[test]
     fn a_long_input_line_wraps_and_the_cursor_follows() {
         let mut app = attached();
-        // 40 columns leave 38 for the text.
-        app.update(Action::Paste("x".repeat(38)));
+        // 40 columns leave 37 for the text.
+        app.update(Action::Paste("x".repeat(37)));
         let screen = resized(&mut app, 40, 12);
-        assert_eq!(screen.rows[9], format!("› {}", "x".repeat(38)));
+        assert_eq!(screen.rows[9], format!(" › {}", "x".repeat(37)));
         assert_eq!(screen.rows[10], "");
-        assert_eq!(screen.cursor, Position::new(2, 10));
+        assert_eq!(screen.cursor, Position::new(3, 10));
 
         app.update(Action::Paste("好好".into()));
         let screen = render(&app, 40, 12);
-        assert_eq!(screen.rows[10], "  好好");
-        assert_eq!(screen.cursor, Position::new(6, 10));
+        assert_eq!(screen.rows[10], "   好好");
+        assert_eq!(screen.cursor, Position::new(7, 10));
     }
 
     #[test]
     fn the_prompt_is_as_wide_as_the_model_says() {
-        assert_eq!(display_width(PROMPT), usize::from(INPUT_PROMPT_WIDTH));
+        // The inset, the one-cell prompt glyph and a space.
+        let app = attached();
+        assert_eq!(
+            1 + display_width(app.glyphs().prompt) + 1,
+            usize::from(INPUT_PROMPT_WIDTH)
+        );
     }
 
     #[test]
@@ -1153,18 +1281,18 @@ mod tests {
     fn a_screen_too_short_for_the_input_keeps_the_cursor_row() {
         let mut app = attached();
         app.update(Action::Paste(numbered(9)));
-        // Eight input rows and the status line do not fit in eight rows.
+        // Eight input rows and the footer do not fit in eight rows.
         let screen = resized(&mut app, 40, 8);
-        assert_eq!(screen.rows[0], "› line 3");
-        assert_eq!(screen.rows[6], "  line 9");
-        assert!(screen.rows[7].starts_with("● s1"));
-        assert_eq!(screen.cursor, Position::new(8, 6));
+        assert_eq!(screen.rows[0], " › line 3");
+        assert_eq!(screen.rows[6], "   line 9");
+        assert!(screen.rows[7].starts_with(" ● idle"));
+        assert_eq!(screen.cursor, Position::new(9, 6));
     }
 
-    // ----- status line -----
+    // ----- footer -----
 
     #[test]
-    fn the_status_line_shows_the_session_and_its_usage() {
+    fn the_footer_shows_state_agent_and_mode_and_the_rule_the_sessions() {
         let mut app = app();
         let mut active = info("a1b2c3", CWD, 2, SessionState::Running);
         active.queued = 2;
@@ -1173,76 +1301,62 @@ mod tests {
             active,
             info("s2", "/elsewhere", 3, SessionState::Idle),
         ]));
-        for (seq, (input_tokens, output_tokens, cost_usd)) in
-            (1..).zip([(1_000, 3_000, Some(0.03)), (234, 456, Some(0.012))])
-        {
-            app.update(Action::Event {
-                session_id: "a1b2c3".into(),
-                seq,
-                event: AgentEvent::Usage {
-                    input_tokens,
-                    output_tokens,
-                    cost_usd,
-                },
-            });
-        }
         let screen = resized(&mut app, 100, 24);
-        let left = "● a1b2c3  claude · opus  running  +2 queued  1.2k↑ 3.4k↓ $0.04";
-        let right = "2/3 sessions   F1 help";
-        assert!(screen.last().starts_with(left), "{}", screen.last());
-        assert!(screen.last().ends_with(right), "{}", screen.last());
-        assert_eq!(display_width(screen.last()), 100);
-
-        // Too narrow for everything: the left gives way, the right stays.
-        let screen = resized(&mut app, 60, 24);
         assert!(
             screen
                 .last()
-                .starts_with("● a1b2c3  claude · opus  running")
+                .starts_with(" ◌ working   claude · opus   permissions: ask first"),
+            "{}",
+            screen.last()
         );
-        assert!(screen.last().contains("…  2/3 sessions   F1 help"));
+        assert!(screen.last().ends_with("esc stop"), "{}", screen.last());
+        assert!(
+            screen.rows[21].ends_with(" 2/3 sessions · 2 queued ──"),
+            "{}",
+            screen.rows[21]
+        );
+        assert!(!screen.has("a1b2c3"), "no session id on screen");
     }
 
     #[test]
-    fn the_status_line_leaves_out_what_is_not_known() {
+    fn the_footer_leaves_out_what_is_not_known() {
         let empty = app();
-        let mut app = attached();
-        let screen = resized(&mut app, 80, 24);
-        assert!(screen.last().starts_with("● s1  claude · opus  idle     "));
-        assert!(screen.last().ends_with("2/3 sessions   F1 help"));
-
         let screen = render(&empty, 80, 24);
-        assert!(screen.last().starts_with("no session   "));
-        assert!(screen.last().ends_with("0 sessions   F1 help"));
+        assert!(
+            screen.last().starts_with(" ○ no session"),
+            "{}",
+            screen.last()
+        );
+        assert!(!screen.rows[21].contains("sessions"), "{}", screen.rows[21]);
     }
 
     #[test]
     fn the_dot_takes_the_colour_of_the_state() {
         let theme = Theme::for_hour(12.0, false);
         let screen = render_with(&attached(), 80, 24, &theme);
-        assert_eq!(screen.buffer[(0, 23)].symbol(), "●");
-        assert_eq!(screen.buffer[(0, 23)].fg, theme.state_idle.fg.unwrap());
-        assert_eq!(screen.buffer[(2, 23)].fg, theme.status.fg.unwrap());
+        assert_eq!(screen.buffer[(1, 23)].symbol(), "●");
+        assert_eq!(screen.buffer[(1, 23)].fg, theme.fg(Tone::Ok).fg.unwrap());
+        assert_eq!(
+            screen.buffer[(10, 23)].fg,
+            theme.fg(Tone::Muted).fg.unwrap()
+        );
     }
 
     #[test]
-    fn a_status_message_replaces_the_facts() {
+    fn a_status_message_replaces_the_hints_not_the_facts() {
         let mut app = attached();
         app.update(ctrl('c'));
         let message = app.status_message().unwrap().to_owned();
         let screen = resized(&mut app, 80, 24);
-        assert!(screen.last().starts_with(&message));
-        assert!(!screen.last().contains('●'));
-        assert!(screen.last().ends_with("2/3 sessions   F1 help"));
+        assert!(screen.last().starts_with(" ● idle"), "{}", screen.last());
+        assert!(screen.last().ends_with(&message), "{}", screen.last());
 
-        // A message too long to share the line takes all of it.
+        // A message too long for what is left is cut; the mode stays.
         app.update(Action::Disconnected);
-        let message = app.status_message().unwrap().to_owned();
         let screen = resized(&mut app, 50, 24);
-        assert_eq!(screen.last(), message);
-        let screen = resized(&mut app, 40, 24);
-        assert!(screen.last().starts_with("server connection closed"));
-        assert!(screen.last().ends_with('…'));
+        assert!(screen.last().contains("ask first"), "{}", screen.last());
+        assert!(screen.last().contains("server conn"), "{}", screen.last());
+        assert!(screen.last().ends_with('…'), "{}", screen.last());
     }
 
     #[test]
@@ -1273,13 +1387,15 @@ mod tests {
 
         events(&mut app, vec![request()]);
         let screen = render(&app, 80, 24);
-        assert_eq!(app.transcript_height(), 21);
-        assert_eq!(screen.rows[20], " ? Allow shell: echo hi");
+        assert_eq!(app.transcript_height(), 20);
+        assert_eq!(screen.rows[19], " ? Allow shell: echo hi");
         assert_eq!(
-            screen.rows[21],
+            screen.rows[20],
             "Allow shell: echo hi ?  [y] allow  [n] deny  [v] details"
         );
-        assert_eq!(screen.rows[22], "›");
+        assert!(screen.rows[21].starts_with("──"), "the rule");
+        assert!(screen.rows[22].starts_with(" › "));
+        assert!(!screen.last().contains("help"), "no hints under a card");
         assert!(!screen.has("timeout"));
 
         events(
@@ -1291,7 +1407,7 @@ mod tests {
         );
         let screen = render(&app, 80, 24);
         assert!(!screen.has("[y] allow"));
-        assert_eq!(screen.rows[21], " ✓ Allowed shell: echo hi");
+        assert_eq!(screen.rows[20], " ✓ Allowed shell: echo hi");
     }
 
     #[test]
@@ -1307,7 +1423,7 @@ mod tests {
             }],
         );
         let screen = resized(&mut app, 60, 24);
-        let bar = &screen.rows[21];
+        let bar = &screen.rows[20];
         assert_eq!(
             bar,
             "Allow shell: cargo carg… ?  [y] allow  [n] deny  [v] details"
@@ -1315,8 +1431,8 @@ mod tests {
         assert_eq!(display_width(bar), 60);
         // Narrower still, the keys shrink before the question does.
         let screen = resized(&mut app, 40, 24);
-        assert_eq!(screen.rows[21], "Allow shell: cargo cargo… ?  [y] [n] [v]");
-        assert_eq!(display_width(&screen.rows[21]), 40);
+        assert_eq!(screen.rows[20], "Allow shell: cargo cargo… ?  [y] [n] [v]");
+        assert_eq!(display_width(&screen.rows[20]), 40);
     }
 
     #[test]
@@ -1327,20 +1443,20 @@ mod tests {
         app.update(key(KeyCode::Char('v')));
         let screen = resized(&mut app, 80, 24);
         // A box of the four lines of JSON, ending right above the bar.
-        assert!(screen.rows[15].starts_with("┌ shell ─"));
+        assert!(screen.rows[14].starts_with("┌ shell ─"));
         let inside = |text: &str| format!("│ {} │", pad(text, 76));
-        assert_eq!(screen.rows[16], inside("{"));
-        assert_eq!(screen.rows[17], inside("  \"command\": \"echo hi\","));
-        assert_eq!(screen.rows[18], inside("  \"timeout\": 5"));
-        assert_eq!(screen.rows[19], inside("}"));
-        assert!(screen.rows[20].starts_with("└ v closes ─"));
-        assert!(screen.rows[21].starts_with("Allow shell: echo hi ?"));
-        assert_eq!(screen.rows[14], "   line 45");
+        assert_eq!(screen.rows[15], inside("{"));
+        assert_eq!(screen.rows[16], inside("  \"command\": \"echo hi\","));
+        assert_eq!(screen.rows[17], inside("  \"timeout\": 5"));
+        assert_eq!(screen.rows[18], inside("}"));
+        assert!(screen.rows[19].starts_with("└ v closes ─"));
+        assert!(screen.rows[20].starts_with("Allow shell: echo hi ?"));
+        assert_eq!(screen.rows[13], "   line 45");
 
         app.update(key(KeyCode::Char('v')));
         let screen = render(&app, 80, 24);
         assert!(!screen.has("timeout"));
-        assert_eq!(screen.rows[20], " ? Allow shell: echo hi");
+        assert_eq!(screen.rows[19], " ? Allow shell: echo hi");
     }
 
     #[test]
@@ -1360,14 +1476,13 @@ mod tests {
         past_guard(&mut app);
         app.update(key(KeyCode::Char('v')));
         let screen = resized(&mut app, 40, 8);
-        // Five transcript rows: the borders and three rows inside.
+        // Four transcript rows: the borders and two rows inside.
         assert!(screen.rows[0].starts_with("┌ shell ─"));
         let inside = |text: &str| format!("│ {} │", pad(text, 36));
         assert_eq!(screen.rows[1], inside("{"));
-        assert_eq!(screen.rows[2], inside("  \"key00\": 0,"));
-        assert_eq!(screen.rows[3], inside("…"));
-        assert!(screen.rows[4].starts_with("└ v closes ─"));
-        assert!(screen.rows[5].starts_with("Allow shell:"));
+        assert_eq!(screen.rows[2], inside("…"));
+        assert!(screen.rows[3].starts_with("└ v closes ─"));
+        assert!(screen.rows[4].starts_with("Allow shell:"));
     }
 
     // ----- overlays -----
@@ -1518,7 +1633,9 @@ mod tests {
         assert!(
             screen
                 .last()
-                .starts_with("● s\u{fffd}[2J1  cl\u{fffd}aude x · op\u{fffd}us  idle")
+                .starts_with(" ● idle   cl\u{fffd}aude x · op\u{fffd}us"),
+            "{}",
+            screen.last()
         );
 
         app.update(ctrl('s'));
@@ -1554,8 +1671,8 @@ mod tests {
         );
         // Nothing is left out.
         assert!(!screen.has("│ … "), "{}", screen.text());
-        // The status line is still there under the overlay.
-        assert!(screen.last().ends_with("F1 help"));
+        // The footer is still there under the overlay.
+        assert!(screen.last().starts_with(" ● idle"), "{}", screen.last());
     }
 
     #[test]
@@ -1625,7 +1742,11 @@ mod tests {
             let screen = resized(app, 40, 8);
             assert!(!screen.has(TOO_SMALL));
         }
-        assert!(resized(&mut fixtures[0], 40, 8).last().ends_with("F1 help"));
+        assert!(
+            resized(&mut fixtures[0], 40, 8)
+                .last()
+                .contains("ask first")
+        );
         assert_eq!(resized(&mut fixtures[0], 7, 1).rows, ["termina"]);
     }
 
@@ -1650,8 +1771,8 @@ mod tests {
             let glyphs: String = cells.iter().map(|&(glyph, _)| char::from(glyph)).collect();
             assert_eq!(row.trim(), glyphs.trim());
         }
-        assert_eq!(screen.rows[22], "›");
-        assert!(screen.rows[hint + 1..22].iter().all(String::is_empty));
+        assert_eq!(screen.rows[22], " › type a message to start a session here");
+        assert!(screen.rows[hint + 1..21].iter().all(String::is_empty));
     }
 
     #[test]
@@ -1675,11 +1796,10 @@ mod tests {
     fn where_the_mark_does_not_fit_the_hint_stands_alone() {
         let mut app = app();
         let screen = resized(&mut app, 40, 8);
-        // Six transcript rows; the hint wraps to two, centred.
+        // Five transcript rows; the hint wraps to two, centred.
         assert_eq!(
-            screen.rows[..6],
+            screen.rows[..5],
             [
-                "",
                 "",
                 "Type a message and press Enter to start",
                 &format!("{:>24}", "a session"),
@@ -1694,7 +1814,7 @@ mod tests {
         let mut app = attached();
         let screen = resized(&mut app, 80, 24);
         assert!(!screen.has("Type a message"));
-        assert!(screen.rows[..22].iter().all(String::is_empty));
+        assert!(screen.rows[..21].iter().all(String::is_empty));
     }
 
     // ----- any size -----
@@ -1827,48 +1947,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    fn facts<'a>(segments: &'a [StatusSegment]) -> StatusFacts<'a> {
-        StatusFacts {
-            session_id: Some("a1b2c3"),
-            backend: Some("fake"),
-            model: Some("fake-1"),
-            state: Some(SessionState::Idle),
-            queued: 0,
-            input_tokens: 0,
-            output_tokens: 0,
-            cost_usd: None,
-            active_index: Some(0),
-            session_count: 1,
-            segments,
-        }
-    }
-
-    fn segment(plugin: &str, text: &str) -> StatusSegment {
-        StatusSegment {
-            plugin: plugin.into(),
-            text: text.into(),
-        }
-    }
-
-    #[test]
-    fn segments_follow_the_built_in_facts() {
-        let segments = [segment("p", "3 notes"), segment("q", "ok")];
-        assert_eq!(
-            status_left(&facts(&segments)),
-            "● a1b2c3  fake · fake-1  idle  3 notes  ok"
-        );
-        assert_eq!(status_left(&facts(&[])), "● a1b2c3  fake · fake-1  idle");
-    }
-
-    #[test]
-    fn a_segment_is_drawn_on_one_line() {
-        let segments = [segment("p", "a\nb")];
-        assert_eq!(
-            status_left(&facts(&segments)),
-            "● a1b2c3  fake · fake-1  idle  a b"
-        );
     }
 
     #[test]

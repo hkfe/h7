@@ -9,9 +9,11 @@
 //! `run` gives it the real terminal.
 
 pub mod app;
+pub mod bottom;
 pub mod glyphs;
 pub mod keys;
 pub mod layout;
+pub mod modes;
 pub mod rows;
 pub mod theme;
 pub mod transcript;
@@ -113,7 +115,6 @@ pub struct Options {
     pub idle_after: Option<Duration>,
     pub no_color: bool,
     /// What the terminal can show: glyph set, colour depth, motion.
-    #[allow(dead_code)] // read by the view once it draws rows
     pub caps: glyphs::Caps,
     /// Dark or light terminal background.
     pub variant: theme::Variant,
@@ -742,6 +743,7 @@ where
         clock.now(),
     )
     .with_session(options.session.clone());
+    app.set_caps(options.caps);
     let size = terminal.size()?;
     app.update(Action::Resize(size.width, size.height));
 

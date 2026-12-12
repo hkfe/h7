@@ -345,7 +345,8 @@ impl Theme {
         &self.palette
     }
 
-    /// The style of a session state (the status line's dot, the switcher).
+    /// The style of a session state (the switcher).
+    #[allow(dead_code)] // the switcher redesign draws states with it
     pub fn state(&self, state: SessionState) -> Style {
         match state {
             SessionState::Starting => self.state_starting,

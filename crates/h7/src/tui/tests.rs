@@ -456,8 +456,9 @@ fn count(rows: &[String], needle: &str) -> usize {
 }
 
 /// The rows of the transcript on a screen with a one-row input.
+/// The transcript's rows: all but the rule, the input and the footer.
 fn transcript(rows: &[String]) -> &[String] {
-    &rows[..rows.len() - 2]
+    &rows[..rows.len() - 3]
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -474,7 +475,10 @@ async fn typing_a_message_with_no_session_creates_one() {
     // The message went with the session's creation, not a second time.
     assert_eq!(count(&rows, "> hello"), 1, "{rows:#?}");
     // The input is empty again.
-    assert_eq!(rows[rows.len() - 2], "›", "{rows:#?}");
+    assert!(
+        rows[rows.len() - 2].starts_with(" › ask anything"),
+        "{rows:#?}"
+    );
 
     ui.quit().await;
     server.stop().await;
@@ -546,7 +550,10 @@ async fn an_approval_is_asked_for_in_the_bar_and_y_grants_it() {
         })
         .await;
     // `y` answered the approval; it was not typed into the input.
-    assert_eq!(rows[rows.len() - 2], "›", "{rows:#?}");
+    assert!(
+        rows[rows.len() - 2].starts_with(" › ask anything"),
+        "{rows:#?}"
+    );
 
     ui.quit().await;
     server.stop().await;
@@ -724,7 +731,10 @@ async fn the_screensaver_shows_when_idle_and_a_key_brings_the_transcript_back() 
         .advance_until(|rows| has(rows, "echo: hello") && has(rows, "1/1 sessions"))
         .await;
     // The key was consumed: it only ended the screensaver.
-    assert_eq!(rows[rows.len() - 2], "›", "{rows:#?}");
+    assert!(
+        rows[rows.len() - 2].starts_with(" › ask anything"),
+        "{rows:#?}"
+    );
 
     // The UI takes input as before.
     ui.say("more");
@@ -776,7 +786,7 @@ async fn nothing_is_drawn_while_nothing_changes_with(no_color: bool) {
     let server = Server::start().await;
     let mut ui = Ui::open_with(server.cwd(), |options| options.no_color = no_color).await;
     ui.say("hello");
-    ui.wait_for(&["echo: hello", "idle", "1↑"]).await;
+    ui.wait_for(&["echo: hello", "idle"]).await;
 
     // Let the answers to the last requests (the session list) arrive, then
     // watch a few ticks go by. A late answer would only add draws, so this
@@ -797,7 +807,7 @@ async fn nothing_is_drawn_while_nothing_changes_with(no_color: bool) {
     // And a change is drawn.
     let before = ui.draws();
     ui.key(KeyCode::Char('z'));
-    ui.wait("the typed letter", |rows| rows[rows.len() - 2] == "› z")
+    ui.wait("the typed letter", |rows| rows[rows.len() - 2] == " › z")
         .await;
     assert!(ui.draws() > before);
 
@@ -828,10 +838,7 @@ async fn a_session_asked_for_by_id_is_the_one_attached_to() {
     let server = Server::start().await;
     let mut first = Ui::open(server.cwd()).await;
     first.say("one");
-    let rows = first.wait_for(&["echo: one", "1/1 sessions", "idle"]).await;
-    // The status line starts `● <id>`, the id cut short if it is long.
-    let shown = rows[rows.len() - 1].split_whitespace().nth(1).unwrap();
-    let shown = shown.trim_end_matches('…').to_owned();
+    first.wait_for(&["echo: one", "1/1 sessions", "idle"]).await;
     first.ctrl('n');
     first
         .wait("the new session", |rows| {
@@ -846,12 +853,19 @@ async fn a_session_asked_for_by_id_is_the_one_attached_to() {
         .await
         .expect("timed out listing the sessions")
         .unwrap();
+    // The first session made: the older of the two.
+    let first_made = listed
+        .sessions
+        .iter()
+        .min_by_key(|session| session.created_at_ms)
+        .map(|session| session.id.clone())
+        .expect("two sessions");
     let older: Vec<&SessionInfo> = listed
         .sessions
         .iter()
-        .filter(|session| session.id.starts_with(&shown))
+        .filter(|session| session.id == first_made)
         .collect();
-    assert_eq!(older.len(), 1, "{shown}: {listed:#?}");
+    assert_eq!(older.len(), 1, "{listed:#?}");
 
     // The older session, by id, rather than the most recent one.
     let mut second = Ui::open_with(server.cwd(), |options| {
@@ -926,14 +940,19 @@ async fn input_during_the_closing_animation_is_dropped() {
     let rows = ui
         .advance_until(|rows| has(rows, "echo: hello") && has(rows, "1/1 sessions"))
         .await;
-    assert_eq!(rows[rows.len() - 2], "›", "{rows:#?}");
+    assert!(
+        rows[rows.len() - 2].starts_with(" › ask anything"),
+        "{rows:#?}"
+    );
     assert_eq!(count(&rows, ">"), 1, "something was sent: {rows:#?}");
 
     // Once the transcript is back, input counts again.
     ui.key(KeyCode::Char('z'));
-    ui.wait("the typed letter", |rows| rows[rows.len() - 2] != "›")
-        .await;
-    assert_eq!(ui.rows()[ROWS as usize - 2], "› z");
+    ui.wait("the typed letter", |rows| {
+        !rows[rows.len() - 2].starts_with(" › ask anything")
+    })
+    .await;
+    assert_eq!(ui.rows()[ROWS as usize - 2], " › z");
 
     ui.key(KeyCode::Backspace);
     ui.quit().await;

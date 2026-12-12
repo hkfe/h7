@@ -21,8 +21,9 @@ use ratatui::layout::Rect;
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::glyphs::{Caps, Glyphs};
 use super::keys::{self, Command};
-use super::layout::{self, Layout};
+use super::layout::{self, Bottom, Layout};
 use super::transcript::{self, Item, Transcript, display_width};
 use super::ui::{UiKey, UiState};
 
@@ -60,9 +61,6 @@ pub const EXITED_MESSAGE: &str = "session has exited — Ctrl+N starts a new one
 /// The most lines the input box grows to.
 pub const MAX_INPUT_LINES: u16 = 8;
 
-/// Rows of the status line.
-pub const STATUS_LINES: u16 = 1;
-
 /// The keys of the plugin approval bar.
 const PLUGIN_KEYS: &str = "a approve · d deny · Esc later";
 
@@ -71,6 +69,20 @@ const MAX_LISTED_CANDIDATES: usize = 8;
 
 /// Rows of the approval bar, when one is shown.
 pub const APPROVAL_BAR_LINES: u16 = 1;
+
+/// The most hints the footer shows.
+pub const MAX_HINTS: usize = 3;
+
+/// A key and what it does, as the footer shows it (`esc stop`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hint {
+    pub key: &'static str,
+    pub word: &'static str,
+}
+
+const fn hint(key: &'static str, word: &'static str) -> Hint {
+    Hint { key, word }
+}
 
 /// The status shown after the server connection drops.
 pub const DISCONNECTED_MESSAGE: &str = "server connection closed — press any key to quit";
@@ -205,6 +217,8 @@ pub struct StatusFacts<'a> {
     pub session_id: Option<&'a str>,
     pub backend: Option<&'a str>,
     pub model: Option<&'a str>,
+    /// The session's permission mode, as the backend names it.
+    pub mode: Option<&'a str>,
     pub state: Option<SessionState>,
     /// Messages waiting behind the turn in flight.
     pub queued: u32,
@@ -272,23 +286,13 @@ pub fn transcript_width(columns: u16) -> u16 {
 }
 
 /// Columns of the input prompt (`› `) drawn left of the input text.
-pub const INPUT_PROMPT_WIDTH: u16 = 2;
+pub const INPUT_PROMPT_WIDTH: u16 = 3;
 
 /// Columns the input text is wrapped to in a terminal of `columns` columns:
 /// all but the prompt, at least 1. The view passes this to
 /// `App::input_layout` and `App::input_rows`.
 pub fn input_width(columns: u16) -> u16 {
     columns.saturating_sub(INPUT_PROMPT_WIDTH).max(1)
-}
-
-/// Rows left for the transcript in a terminal of `rows` rows: everything but
-/// the input box, the status line and the approval bar (when shown). The view
-/// lays out exactly these heights; the model pages by this many lines.
-pub fn transcript_height(rows: u16, input_lines: usize, approval_bar: bool) -> u16 {
-    let bar = if approval_bar { APPROVAL_BAR_LINES } else { 0 };
-    rows.saturating_sub(input_height(input_lines))
-        .saturating_sub(STATUS_LINES)
-        .saturating_sub(bar)
 }
 
 /// One session as the client sees it.
@@ -395,6 +399,8 @@ pub struct App {
     disconnected: bool,
     /// (columns, rows) from the last `Resize`.
     size: (u16, u16),
+    /// What the terminal can show.
+    caps: Caps,
 }
 
 impl App {
@@ -434,6 +440,7 @@ impl App {
             show_full_input: false,
             disconnected: false,
             size: (80, 24),
+            caps: Caps::default(),
         }
     }
 
@@ -1576,8 +1583,7 @@ impl App {
         self.input.lines()
     }
 
-    /// The input's whole text. For the tests: the view draws `input_rows`.
-    #[cfg(test)]
+    /// The input's whole text (the view draws `input_rows`).
     pub fn input_text(&self) -> &str {
         self.input.text()
     }
@@ -1596,6 +1602,7 @@ impl App {
             session_id: session.map(|s| s.info.id.as_str()),
             backend: session.map(|s| s.info.backend.as_str()),
             model: session.and_then(|s| s.info.model.as_deref()),
+            mode: session.and_then(|s| s.info.mode.as_deref()),
             state: session.map(|s| s.info.state),
             queued: session.map_or(0, |s| s.info.queued),
             input_tokens: session.map_or(0, |s| s.input_tokens),
@@ -1711,12 +1718,78 @@ impl App {
     /// The screen laid out in `area` (the view passes the frame's area; the
     /// model uses its size).
     pub fn layout_in(&self, area: Rect) -> Layout {
-        layout::compute(
-            area,
-            self.input_layout(input_width(area.width)).0,
-            self.approval_bar(),
-            &self.ui.demand(self.active.as_deref()),
-        )
+        let bottom = Bottom {
+            input_rows: self.input_layout(input_width(area.width)).0,
+            card_rows: if self.approval_bar() {
+                APPROVAL_BAR_LINES
+            } else {
+                0
+            },
+            queued_rows: 0,
+        };
+        layout::compute(area, bottom, &self.ui.demand(self.active.as_deref()))
+    }
+
+    /// Sets what the terminal can show (glyph set, colour depth, motion).
+    pub fn set_caps(&mut self, caps: Caps) {
+        self.caps = caps;
+    }
+
+    /// The glyphs to draw with.
+    pub fn glyphs(&self) -> &'static Glyphs {
+        Glyphs::for_caps(self.caps)
+    }
+
+    /// Whether one Ctrl+C was pressed and a second within `DOUBLE_CTRL_C`
+    /// quits.
+    pub fn quit_armed(&self) -> bool {
+        self.last_ctrl_c
+            .is_some_and(|at| self.now.saturating_duration_since(at) < DOUBLE_CTRL_C)
+    }
+
+    /// Whether the input's first word is exactly a command H7 runs.
+    pub fn exact_command(&self) -> bool {
+        let Some((name, _)) = parse_command(self.input.text()) else {
+            return false;
+        };
+        CLIENT_COMMANDS.contains(&name.as_str())
+            || BUILTIN_COMMANDS.contains(&name.as_str())
+            || self.commands.iter().any(|c| c.name == name)
+    }
+
+    /// Footer hints for the current state, most important first (spec §6),
+    /// never more than `MAX_HINTS`. None while an approval waits: its own
+    /// keys are on screen.
+    pub fn hints(&self) -> Vec<Hint> {
+        let hints = match &self.mode {
+            Mode::Switcher { .. } => vec![hint("↑↓", "choose"), hint("esc", "back")],
+            Mode::Help => vec![hint("esc", "close")],
+            Mode::Screensaver => Vec::new(),
+            Mode::Normal | Mode::Approval { .. } => {
+                if self.approval_bar() {
+                    Vec::new()
+                } else if self.quit_armed() {
+                    vec![hint("ctrl+c", "again to quit")]
+                } else if self.scroll_offset() > 0 {
+                    vec![hint("end", "jump to latest")]
+                } else if !self.input.is_empty() {
+                    if self.exact_command() {
+                        vec![hint("enter", "run"), hint("tab", "complete")]
+                    } else {
+                        vec![hint("enter", "send"), hint("shift+enter", "new line")]
+                    }
+                } else if self.status_facts().state == Some(SessionState::Running) {
+                    vec![hint("esc", "stop")]
+                } else {
+                    vec![
+                        hint("/", "commands"),
+                        hint("ctrl+s", "sessions"),
+                        hint("f1", "help"),
+                    ]
+                }
+            }
+        };
+        hints.into_iter().take(MAX_HINTS).collect()
     }
 
     /// The server asked this window to show `id`: now if listed, else after
@@ -3034,11 +3107,11 @@ mod model_tests {
         assert_eq!(app.input_text(), "");
     }
 
-    /// "s1" with ten user messages, in a 20x6 terminal: a 4-line
+    /// "s1" with ten user messages, in a 20x7 terminal: a 4-line
     /// transcript showing 19 wrapped lines.
     fn scrollable() -> (App, Instant) {
         let (mut app, t0) = attached();
-        app.update(Action::Resize(20, 6));
+        app.update(Action::Resize(20, 7));
         for seq in 1..=10 {
             app.update(event("s1", seq, user(&format!("m{seq}"))));
         }
@@ -3114,7 +3187,7 @@ mod model_tests {
         }
         assert_eq!(app.scroll_offset(), 15);
         // A taller terminal shows more, so the top is nearer.
-        app.update(Action::Resize(20, 12));
+        app.update(Action::Resize(20, 13));
         assert_eq!(app.scroll_offset(), 9);
         app.update(Action::Resize(20, 40));
         assert_eq!(app.scroll_offset(), 0);
@@ -3868,14 +3941,14 @@ mod model_tests {
     fn the_transcript_height_counts_wrapped_input_rows() {
         let (mut app, _) = attached();
         app.update(Action::Resize(20, 10));
-        assert_eq!(app.transcript_height(), 8);
-        // 30 cells in an 18-cell input (20 columns less the prompt).
+        assert_eq!(app.transcript_height(), 7);
+        // 30 cells in a 17-cell input (20 columns less the prompt).
         typed(&mut app, &"x".repeat(30));
         assert_eq!(app.input_height(), 2);
-        assert_eq!(app.transcript_height(), 7);
+        assert_eq!(app.transcript_height(), 6);
         app.update(event("s1", 1, request("a1")));
-        assert_eq!(app.transcript_height(), 6, "the approval bar is one row");
-        assert_eq!(input_width(20), 18);
+        assert_eq!(app.transcript_height(), 5, "the approval bar is one row");
+        assert_eq!(input_width(20), 17);
         assert_eq!(input_width(1), 1);
     }
 
@@ -4559,11 +4632,11 @@ mod model_tests {
             for seq in 1..=60 {
                 app.update(event("s1", seq, user(&format!("m{seq}"))));
             }
-            assert_eq!(app.transcript_height(), 28);
+            assert_eq!(app.transcript_height(), 27);
             app.update(snapshot(vec![list("a", Region::Sidebar, 3, vec![])]));
             let layout = app.layout_in(Rect::new(0, 0, 100, 30));
             assert_eq!(layout.transcript.width, 70);
-            assert_eq!(app.transcript_height(), 28);
+            assert_eq!(app.transcript_height(), 27);
             let mut bottom = list("b", Region::Bottom, 20, vec![]);
             bottom.height = Some(5);
             app.update(snapshot(vec![
@@ -4571,10 +4644,10 @@ mod model_tests {
                 bottom,
             ]));
             let rows = app.layout_in(Rect::new(0, 0, 100, 30)).bottom[0].1.height;
-            assert_eq!(app.transcript_height(), 28 - rows);
+            assert_eq!(app.transcript_height(), 27 - rows);
             let page = usize::from(app.transcript_height());
             app.update(key(KeyCode::PageUp));
-            assert_eq!(app.transcript_height(), 28 - 7);
+            assert_eq!(app.transcript_height(), 27 - 7);
             assert_eq!(app.scroll_offset(), page);
         }
 
