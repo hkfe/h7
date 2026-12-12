@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use h7_profile::git::Git;
 use h7_profile::layout::Layout;
-use h7_profile::profile::{self, ProfileStatus};
+use h7_profile::profile::{self, Drift, ProfileStatus};
 
 #[derive(Debug, clap::Subcommand)]
 pub enum ProfileCommand {
@@ -72,8 +72,22 @@ pub fn run(command: ProfileCommand) -> anyhow::Result<ExitCode> {
         ProfileCommand::Pull => {
             let report = profile::pull(&layout, &git)?;
             println!("profile up to date");
-            if report.lock_changed {
-                println!("plugins.lock changed: `h7 plugin sync` installs and removes to match");
+            let lock = &report.lock;
+            if !lock.is_empty() {
+                let mut parts = Vec::new();
+                for (label, names) in [
+                    ("added", &lock.added),
+                    ("changed", &lock.changed),
+                    ("removed", &lock.removed),
+                ] {
+                    if !names.is_empty() {
+                        parts.push(format!("{label} {}", names.join(", ")));
+                    }
+                }
+                println!(
+                    "plugins.lock: {}; `h7 plugin sync` installs and removes to match",
+                    parts.join("; ")
+                );
             }
             println!("changed plugins take effect after `h7 plugin reload`");
             Ok(ExitCode::SUCCESS)
@@ -145,6 +159,24 @@ pub fn status_text(status: &ProfileStatus, home: &Path) -> String {
             path.display()
         ));
     }
+    if !status.plugins.is_empty() {
+        text.push_str("plugins:\n");
+        for p in &status.plugins {
+            let state = match p.drift {
+                Drift::Ok => "installed",
+                Drift::Missing => "missing (h7 plugin sync)",
+                Drift::Modified => "edited by hand",
+                Drift::Unlisted => "not in plugins.lock (h7 plugin sync removes it)",
+                Drift::Local => "your own",
+            };
+            let version = p
+                .version
+                .as_deref()
+                .map(|v| format!(" {v}"))
+                .unwrap_or_default();
+            text.push_str(&format!("  {}{version}  {state}\n", p.name));
+        }
+    }
     text
 }
 
@@ -166,6 +198,7 @@ mod tests {
             changes: vec![" M config.toml".into()],
             ahead_behind: Some((1, 0)),
             ignored_legacy: vec![PathBuf::from("/h/plugins")],
+            plugins: vec![],
         }
     }
 
@@ -196,6 +229,30 @@ mod tests {
             status_text(&s, std::path::Path::new("/h")),
             "no profile: H7 reads config.toml and plugins/ from /h\n\
              `h7 profile init` makes one; `h7 profile clone <url>` fetches one\n"
+        );
+    }
+
+    #[test]
+    fn status_text_lists_plugins_against_the_lock() {
+        use h7_profile::profile::{Drift, PluginStatus};
+        let mut s = base();
+        s.changes.clear();
+        s.ignored_legacy.clear();
+        s.plugins = vec![
+            PluginStatus {
+                name: "a".into(),
+                drift: Drift::Ok,
+                version: Some("1.0.0".into()),
+            },
+            PluginStatus {
+                name: "mine".into(),
+                drift: Drift::Local,
+                version: None,
+            },
+        ];
+        assert!(
+            status_text(&s, std::path::Path::new("/h"))
+                .ends_with("plugins:\n  a 1.0.0  installed\n  mine  your own\n")
         );
     }
 }

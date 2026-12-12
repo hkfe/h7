@@ -56,6 +56,12 @@ pub enum PluginCommand {
     },
     /// Remove a plugin installed from a registry (its data in plugin-data/ stays).
     Remove { name: String },
+    /// Make plugins/ match plugins.lock: install what is missing, remove what h7 installed and the lock dropped.
+    Sync {
+        /// Also replace plugin folders that were edited by hand.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
@@ -66,6 +72,7 @@ pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
             return super::install::update(plugin.as_deref(), force);
         }
         PluginCommand::Remove { name } => return super::install::remove(&name),
+        PluginCommand::Sync { force } => return super::install::sync(force),
         other => other,
     };
     super::runtime()?.block_on(async {
@@ -162,7 +169,8 @@ pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
             PluginCommand::Search { .. }
             | PluginCommand::Install { .. }
             | PluginCommand::Update { .. }
-            | PluginCommand::Remove { .. } => {
+            | PluginCommand::Remove { .. }
+            | PluginCommand::Sync { .. } => {
                 anyhow::bail!("internal error: plugin command dispatched twice")
             }
         }

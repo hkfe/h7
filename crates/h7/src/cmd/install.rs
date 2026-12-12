@@ -370,6 +370,47 @@ pub fn remove(name: &str) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+pub fn sync(force: bool) -> anyhow::Result<ExitCode> {
+    let layout = Layout::current();
+    let git = Git::from_env();
+    let report = Installer::new(&layout, &git, &read_permissions).sync(force)?;
+    for placed in &report.installed {
+        println!(
+            "installed {} {}",
+            printable(&placed.name),
+            printable(&placed.version)
+        );
+    }
+    for name in &report.removed {
+        println!("removed {} (no longer in plugins.lock)", printable(name));
+    }
+    for name in &report.modified {
+        println!(
+            "{}: edited by hand, left alone (--force replaces it)",
+            printable(name)
+        );
+    }
+    for name in &report.kept {
+        println!(
+            "{}: no longer in plugins.lock but edited by hand, kept",
+            printable(name)
+        );
+    }
+    for (name, error) in &report.failed {
+        eprintln!("h7: {}: {}", printable(name), printable(error));
+    }
+    if report.installed.is_empty() && report.removed.is_empty() && report.failed.is_empty() {
+        println!("plugins match plugins.lock");
+    }
+    activate(&report.installed, Activate::Enable)?;
+    forget_in_server(&report.removed)?;
+    Ok(if report.failed.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use h7_profile::index::{Hit, IndexEntry, IndexVersion};
