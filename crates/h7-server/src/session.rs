@@ -1035,7 +1035,7 @@ impl Session {
             approved,
         });
         debug_assert!(recorded, "checked pending under this lock");
-        // Milestone 3: the answer will pass through the bus (to-backend direction) here.
+        // Milestone 4: the answer will pass through the bus (to-backend direction) here.
         permit.send(AgentCommand::Approval {
             id: approval_id,
             approved,

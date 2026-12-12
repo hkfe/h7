@@ -95,7 +95,7 @@ server if none is running.
  > user text
  assistant text, wrapped to the width
  ⏵ tool name (kind)  one-line summary of its input
- · notice (from H7: session start, dropped events, plugins later)
+ · notice (from H7 or, from milestone 4, plugins; none are emitted yet)
  ✗ tool error, first line
  Allow shell: echo hi ?  [y] allow  [n] deny  [v] ...      (only while one is pending)
  › the input, 1 to 8 rows
@@ -314,7 +314,7 @@ Every backend now speaks the same vocabulary inside H7:
   `[approval]` lines are unchanged.
 - The server checks what each backend sends before recording it: a tool
   result for a tool call the agent never made, or the answer to a permission
-  request it never asked (or already answered), is replaced in the session by
+  request it never asked (or one it resolves twice), is replaced in the session by
   an error saying what was dropped, and the session goes on.
 
 The protocol version is still 1. Both changes are additive: an event without
