@@ -172,7 +172,6 @@ pub(crate) fn widget(value: &Value) -> Result<Widget, String> {
 }
 
 /// A formatter's result: a string (one line), or an array of lines, each a string or { text, style }.
-#[allow(dead_code)] // used by the formatter call in a later task
 pub(crate) fn block(value: &Value) -> Result<Block, String> {
     let lines = match value {
         Value::String(_) => vec![span(value)?],
