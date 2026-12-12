@@ -9,7 +9,10 @@ use std::time::Duration;
 use h7_protocol::PROTOCOL_VERSION;
 use h7_protocol::codec::{MessageReader, write_message};
 use h7_protocol::event::{AgentEvent, NoticeLevel};
-use h7_protocol::methods::{ClientInfo, ClientKind, Empty, HelloParams, HelloResult, method};
+use h7_protocol::methods::{
+    ClientInfo, ClientKind, Empty, HelloParams, HelloResult, SessionCreateResult,
+    SessionEventParams, SessionSubscribeResult, method,
+};
 use h7_protocol::plugin::{
     CommandInfo, PluginInfo, PluginState, StatusSegment, ToolCallResult, ToolInfo,
 };
@@ -18,7 +21,7 @@ use h7_protocol::test_support::TempHome;
 use h7_protocol::transport::{Stream, connect};
 use h7_protocol::ui::*;
 use h7_server::bus::{AfterRecord, Interceptor};
-use h7_server::plugins::{CommandArgs, PluginError, PluginHost, SessionActions, StatusCx};
+use h7_server::plugins::{CommandArgs, Origin, PluginError, PluginHost, SessionActions, StatusCx};
 use h7_server::ui::UiHub;
 use h7_server::{ServerConfig, run};
 use serde_json::{Value, json};
@@ -48,6 +51,7 @@ impl Interceptor for Pass {
 struct StubHost {
     actions: Mutex<Option<Arc<dyn SessionActions>>>,
     changes: watch::Sender<u64>,
+    calls: Mutex<Vec<String>>,
 }
 
 impl StubHost {
@@ -64,6 +68,10 @@ impl StubHost {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
     }
 
     async fn hub(&self) -> UiHub {
@@ -92,8 +100,45 @@ impl PluginHost for StubHost {
         _session_id: &str,
         name: &str,
         _args: CommandArgs,
+        client: Option<u64>,
     ) -> Result<(), PluginError> {
-        Err(PluginError::UnknownCommand(name.into()))
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("run {name} client={client:?}"));
+        if name == "hello" {
+            Ok(())
+        } else {
+            Err(PluginError::UnknownCommand(name.into()))
+        }
+    }
+
+    async fn ui_event(
+        &self,
+        origin: &Origin,
+        panel: &PanelSpec,
+        event: UiEvent,
+    ) -> Result<(), PluginError> {
+        self.calls.lock().unwrap().push(format!(
+            "ui {} {} client={} session={}",
+            panel.id,
+            serde_json::to_string(&event).unwrap(),
+            origin.client.unwrap(),
+            origin.session.clone().unwrap_or_default()
+        ));
+        if matches!(&event, UiEvent::Submit { item: Some(i) } if i == "boom") {
+            return Err(PluginError::Failed("boom".into()));
+        }
+        Ok(())
+    }
+
+    async fn format(&self, plugin: &str, name: &str, data: &Value) -> Option<Block> {
+        (plugin == "stub" && name == "result").then(|| Block {
+            lines: vec![Span::styled(
+                format!("result: {}", data["n"]),
+                StyleToken::Ok,
+            )],
+        })
     }
 
     fn tools(&self) -> Vec<ToolInfo> {
@@ -540,5 +585,213 @@ async fn ui_needs_a_plugin_host() {
     let mut c = Conn::open().await;
     let hello = c.hello(&["commands"]).await;
     assert!(hello.capabilities.contains(&"ui".to_string()));
+    shutdown(c, server).await;
+}
+
+fn with_events(mut panel: PanelSpec, events: &[UiEventKind]) -> PanelSpec {
+    panel.events = events.to_vec();
+    panel
+}
+
+fn event_params(panel: &str, session: &str, event: UiEvent) -> Value {
+    serde_json::to_value(UiEventParams {
+        panel: panel.into(),
+        session_id: Some(session.into()),
+        event,
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_widget_event_reaches_the_owner_with_its_origin() {
+    let _home = TempHome::new();
+    let host = Arc::new(StubHost::default());
+    let server = start(Some(host.clone()));
+    let hub = host.hub().await;
+    hub.upsert(with_events(text("stub", "a", "x"), &[UiEventKind::Submit]))
+        .unwrap();
+    let mut c = Conn::open().await;
+    let id = c.hello(&["commands"]).await.client_id;
+    attach(&mut c).await;
+    let params = event_params(
+        "stub/a",
+        "s1",
+        UiEvent::Submit {
+            item: Some("x".into()),
+        },
+    );
+    let _: Empty = ok(c.request(method::UI_EVENT, params).await);
+    assert_eq!(
+        host.calls(),
+        vec![format!(
+            "ui stub/a {{\"kind\":\"submit\",\"item\":\"x\"}} client={id} session=s1"
+        )]
+    );
+    shutdown(c, server).await;
+}
+
+#[tokio::test]
+async fn events_for_missing_or_foreign_panels_are_refused() {
+    let _home = TempHome::new();
+    let host = Arc::new(StubHost::default());
+    let server = start(Some(host.clone()));
+    let hub = host.hub().await;
+    let mut a = Conn::open().await;
+    a.hello(&["commands"]).await;
+    let mut b = Conn::open().await;
+    let b_id = b.hello(&["commands"]).await.client_id;
+    hub.upsert(with_events(
+        overlay("stub", "pick", b_id),
+        &[UiEventKind::Cancel],
+    ))
+    .unwrap();
+
+    let none = event_params("stub/none", "s1", UiEvent::Cancel);
+    let (c1, _) = err(a.request(method::UI_EVENT, none).await);
+    assert_eq!(c1, code::UI_PANEL_NOT_FOUND);
+    let foreign = event_params(&format!("stub/pick@{b_id}"), "s1", UiEvent::Cancel);
+    let (c2, _) = err(a.request(method::UI_EVENT, foreign).await);
+    assert_eq!(c2, code::UI_PANEL_NOT_FOUND);
+    // The refused event neither ran the handler nor closed B's overlay.
+    assert!(host.calls().is_empty());
+    assert!(hub.get(&format!("stub/pick@{b_id}")).is_some());
+    drop(b);
+    shutdown(a, server).await;
+}
+
+#[tokio::test]
+async fn an_overlay_goes_on_submit_or_cancel_even_if_the_handler_fails() {
+    let _home = TempHome::new();
+    let host = Arc::new(StubHost::default());
+    let server = start(Some(host.clone()));
+    let hub = host.hub().await;
+    let mut a = Conn::open().await;
+    let a_id = a.hello(&["commands"]).await.client_id;
+    attach(&mut a).await;
+
+    let first = with_events(overlay("stub", "one", a_id), &[UiEventKind::Submit]);
+    let first_id = first.id.clone();
+    hub.upsert(first).unwrap();
+    let _ = patch(&mut a).await;
+    let params = event_params(
+        &first_id,
+        "s1",
+        UiEvent::Submit {
+            item: Some("boom".into()),
+        },
+    );
+    let (code_, message) = err(a.request(method::UI_EVENT, params).await);
+    assert_eq!(code_, code::PLUGIN_FAILED);
+    assert_eq!(message, "boom");
+    assert!(hub.get(&first_id).is_none());
+    let p = patch(&mut a).await;
+    assert_eq!(p.ops, vec![UiOp::Remove { id: first_id }]);
+
+    let second = overlay("stub", "two", a_id);
+    let second_id = second.id.clone();
+    hub.upsert(second).unwrap();
+    let _ = patch(&mut a).await;
+    let before = host.calls().len();
+    let _: Empty = ok(a
+        .request(
+            method::UI_EVENT,
+            event_params(&second_id, "s1", UiEvent::Cancel),
+        )
+        .await);
+    assert_eq!(host.calls().len(), before);
+    assert!(hub.get(&second_id).is_none());
+    shutdown(a, server).await;
+}
+
+#[tokio::test]
+async fn an_event_the_panel_does_not_handle_is_ignored() {
+    let _home = TempHome::new();
+    let host = Arc::new(StubHost::default());
+    let server = start(Some(host.clone()));
+    let hub = host.hub().await;
+    hub.upsert(with_events(text("stub", "a", "x"), &[UiEventKind::Submit]))
+        .unwrap();
+    let mut c = Conn::open().await;
+    c.hello(&["commands"]).await;
+    let params = event_params("stub/a", "s1", UiEvent::Select { item: "x".into() });
+    let _: Empty = ok(c.request(method::UI_EVENT, params).await);
+    assert!(host.calls().is_empty());
+    shutdown(c, server).await;
+}
+
+async fn create_session(c: &mut Conn) -> String {
+    let params = json!({"backend": "fake", "cwd": std::env::temp_dir()});
+    let result: SessionCreateResult = ok(c.request(method::SESSION_CREATE, params).await);
+    result.session_id
+}
+
+#[tokio::test]
+async fn a_command_knows_its_client() {
+    let _home = TempHome::new();
+    let host = Arc::new(StubHost::default());
+    let server = start(Some(host.clone()));
+    let mut c = Conn::open().await;
+    let id = c.hello(&["commands"]).await.client_id;
+    let session = create_session(&mut c).await;
+    let params = json!({"session_id": session, "name": "hello", "args": ""});
+    let _: Empty = ok(c.request(method::COMMAND_RUN, params).await);
+    assert_eq!(host.calls(), vec![format!("run hello client=Some({id})")]);
+    shutdown(c, server).await;
+}
+
+#[tokio::test]
+async fn custom_events_are_formatted_once_and_recorded() {
+    let _home = TempHome::new();
+    let host = Arc::new(StubHost::default());
+    let server = start(Some(host.clone()));
+    let actions = host.actions().await;
+    let mut c = Conn::open().await;
+    c.hello(&["commands"]).await;
+    let session = create_session(&mut c).await;
+    let first = actions
+        .emit(&session, "stub", "result", json!({"n": 3}))
+        .await
+        .unwrap();
+    let second = actions
+        .emit(&session, "stub", "other", json!({}))
+        .await
+        .unwrap();
+    assert!(second > first);
+
+    // Replay from 0 reads both back from the log.
+    let params = json!({"session_id": session, "from_seq": 0});
+    let _: SessionSubscribeResult = ok(c.request(method::SESSION_SUBSCRIBE, params).await);
+    let mut customs = Vec::new();
+    while customs.len() < 2 {
+        let n = c.notification().await;
+        if n.method != method::SESSION_EVENT {
+            continue;
+        }
+        let p: SessionEventParams = serde_json::from_value(n.params).unwrap();
+        if let AgentEvent::Custom { .. } = p.event {
+            customs.push((p.seq, p.event));
+        }
+    }
+    assert_eq!(customs[0].0, first);
+    assert_eq!(
+        customs[0].1,
+        AgentEvent::Custom {
+            plugin: "stub".into(),
+            name: "result".into(),
+            data: json!({"n": 3}),
+            view: Some(Block {
+                lines: vec![Span::styled("result: 3", StyleToken::Ok)]
+            }),
+        }
+    );
+    assert_eq!(
+        customs[1].1,
+        AgentEvent::Custom {
+            plugin: "stub".into(),
+            name: "other".into(),
+            data: json!({}),
+            view: None,
+        }
+    );
     shutdown(c, server).await;
 }

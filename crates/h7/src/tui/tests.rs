@@ -1256,6 +1256,7 @@ impl PluginHost for HelloHost {
         session_id: &str,
         name: &str,
         args: CommandArgs,
+        _client: Option<u64>,
     ) -> Result<(), PluginError> {
         let CommandArgs::Text(args) = args else {
             return Err(PluginError::Failed("text only".into()));
@@ -1370,7 +1371,13 @@ impl PluginHost for ReviewHost {
             ],
         }]
     }
-    async fn run_command(&self, _: &str, name: &str, args: CommandArgs) -> Result<(), PluginError> {
+    async fn run_command(
+        &self,
+        _: &str,
+        name: &str,
+        args: CommandArgs,
+        _: Option<u64>,
+    ) -> Result<(), PluginError> {
         let args = match args {
             CommandArgs::Text(text) => text,
             CommandArgs::Declared(map) => map

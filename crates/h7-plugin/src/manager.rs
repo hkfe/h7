@@ -496,7 +496,10 @@ impl PluginHost for PluginManager {
         session_id: &str,
         name: &str,
         args: CommandArgs,
+        client: Option<u64>,
     ) -> Result<(), PluginError> {
+        // Task 5 passes the client on to the plugin's command call.
+        let _ = client;
         let chain = self.chain();
         let Some((_, plugin)) = chain.commands.iter().find(|(c, _)| c.name == name) else {
             return Err(PluginError::UnknownCommand(name.to_owned()));

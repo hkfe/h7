@@ -201,6 +201,7 @@ use h7_protocol::methods::{
 };
 use h7_protocol::paths;
 use serde::Serialize;
+use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
@@ -780,6 +781,30 @@ impl SessionManager {
         self.get(id)?.notice(level, text)
     }
 
+    /// Records a plugin's custom event, with the view its formatter makes of
+    /// `data`. Like `notice`, it bypasses the bus: plugins never see custom events.
+    pub async fn emit_custom(
+        &self,
+        id: &str,
+        plugin: &str,
+        name: &str,
+        data: Value,
+    ) -> Result<u64, SessionError> {
+        let session = self.get(id)?;
+        // Format first, outside every lock: the formatter runs on the plugin's thread.
+        let view = match &self.options.plugins {
+            Some(host) => host.format(plugin, name, &data).await,
+            None => None,
+        };
+        let event = AgentEvent::Custom {
+            plugin: plugin.to_owned(),
+            name: name.to_owned(),
+            data,
+            view,
+        };
+        session.record_direct(event)
+    }
+
     /// Queues `text` as context for the session's next message. It is
     /// recorded as a `Context` event when that message is delivered.
     pub fn attach(&self, id: &str, from: &str, text: String) -> Result<(), SessionError> {
@@ -1237,14 +1262,21 @@ impl Session {
         self.lock().hop
     }
 
-    /// Records a notice unless the session has exited.
-    fn notice(&self, level: NoticeLevel, text: String) -> Result<(), SessionError> {
+    /// Records `event` unless the session has exited; returns its seq.
+    /// Never through the bus.
+    fn record_direct(&self, event: AgentEvent) -> Result<u64, SessionError> {
         let mut log = self.lock();
         if log.state == SessionState::Exited {
             return Err(SessionError::Exited(self.id.clone()));
         }
-        log.append(AgentEvent::Notice { level, text });
-        Ok(())
+        log.append(event);
+        Ok(log.last_seq())
+    }
+
+    /// Records a notice unless the session has exited.
+    fn notice(&self, level: NoticeLevel, text: String) -> Result<(), SessionError> {
+        self.record_direct(AgentEvent::Notice { level, text })
+            .map(drop)
     }
 
     fn info(&self) -> SessionInfo {
@@ -5699,6 +5731,48 @@ mod tests {
                 .authorize_tool("nope", "echo", serde_json::json!({}))
                 .await,
             Err(SessionError::NotFound(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_custom_event_is_recorded_and_returns_its_seq() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(None)).await;
+        let seq = sessions
+            .emit_custom(&id, "p", "result", json!({ "n": 1 }))
+            .await
+            .unwrap();
+        let replay = sessions.subscribe(&id, 0).unwrap().replay;
+        let (last, event) = replay.last().unwrap();
+        assert_eq!(*last, seq);
+        // No plugin host: no formatter, no view.
+        assert_eq!(
+            *event,
+            AgentEvent::Custom {
+                plugin: "p".into(),
+                name: "result".into(),
+                data: json!({ "n": 1 }),
+                view: None
+            }
+        );
+        assert!(matches!(
+            sessions
+                .emit_custom("nope", "p", "result", json!(null))
+                .await,
+            Err(SessionError::NotFound(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_custom_event_for_an_exited_session_fails() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(None)).await;
+        sessions.close(&id).await.unwrap();
+        assert!(matches!(
+            sessions.emit_custom(&id, "p", "result", json!(null)).await,
+            Err(SessionError::Exited(_))
         ));
     }
 

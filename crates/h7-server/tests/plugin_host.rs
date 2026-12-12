@@ -154,6 +154,7 @@ impl PluginHost for StubHost {
         session_id: &str,
         name: &str,
         args: CommandArgs,
+        _client: Option<u64>,
     ) -> Result<(), PluginError> {
         let args = match args {
             CommandArgs::Text(text) => text,
