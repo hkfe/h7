@@ -241,8 +241,8 @@ fn draw_widget(buf: &mut Buffer, inner: Rect, view: &PanelView, theme: &Theme) {
     }
 }
 
-/// Rows `shown` (indices into `items`), the selected one kept in view; `▸`
-/// and the selection style when focused.
+/// Rows `shown` (indices into `items`), the selected one kept in view; `›`
+/// and the selection style (bold) when focused.
 fn draw_rows(
     buf: &mut Buffer,
     inner: Rect,
@@ -261,7 +261,7 @@ fn draw_rows(
         if focused && row == selected {
             buf.set_style(Rect::new(inner.x, y, inner.width, 1), theme.selection);
             // The marker says it without colour too (NO_COLOR).
-            put(buf, inner, inner.x, y, "▸ ", theme.selection);
+            put(buf, inner, inner.x, y, "› ", theme.selection);
         }
         let hint_width = spans_width(&item.hint).min(width / 2);
         let text_room = width.saturating_sub(2 + hint_width + usize::from(hint_width > 0));
@@ -335,7 +335,7 @@ fn draw_table(
     for (y, (index, row)) in (body.y..body.bottom()).zip(rows.iter().enumerate().skip(top)) {
         if view.focused && index == selected {
             buf.set_style(Rect::new(body.x, y, body.width, 1), theme.selection);
-            put(buf, body, body.x, y, "▸ ", theme.selection);
+            put(buf, body, body.x, y, "› ", theme.selection);
         }
         let mut x = body.x + 2;
         for (cell, width) in row.cells.iter().zip(&widths) {
@@ -465,7 +465,7 @@ mod tests {
             true,
         );
         // 4 inner rows: the selection (item 10) is the last of them.
-        assert!(r[4].contains("▸ item 10"), "{r:?}");
+        assert!(r[4].contains("› item 10"), "{r:?}");
         // `draw_box` leaves one blank cell inside each side border.
         assert!(r[4].trim_end().ends_with("idle │"), "{r:?}");
         let unfocused = draw(
@@ -478,7 +478,7 @@ mod tests {
             1,
             false,
         );
-        assert!(!unfocused.iter().any(|l| l.contains('▸')));
+        assert!(!unfocused.iter().any(|l| l.contains('›')));
     }
 
     #[test]
@@ -589,7 +589,7 @@ mod tests {
         );
         let r = rows(&buf);
         assert!(r.iter().any(|l| l.contains("› 3")));
-        assert!(r.iter().any(|l| l.contains("▸ item 3")));
+        assert!(r.iter().any(|l| l.contains("› item 3")));
         assert!(!r.iter().any(|l| l.contains("item 2")));
         assert!(at.is_some());
     }

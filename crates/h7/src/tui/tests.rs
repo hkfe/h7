@@ -1377,7 +1377,7 @@ async fn a_plugin_command_runs_and_its_status_segment_is_shown() {
     // Tab completes, and /help lists the command the server gave.
     ui.type_text("/hel");
     ui.key(KeyCode::Tab);
-    ui.wait_for(&["› /hel", "/help /hello"]).await;
+    ui.wait_for(&["› /hello"]).await;
     ui.key(KeyCode::Esc);
     // Taller than the default: the server's built-in /model and /mode come first.
     ui.resize(COLUMNS, 40);

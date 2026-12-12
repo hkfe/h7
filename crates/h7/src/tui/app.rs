@@ -13,8 +13,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent
 use h7_protocol::event::{AgentEvent, SessionState, ToolKind};
 use h7_protocol::methods::{SessionInfo, capability};
 use h7_protocol::plugin::{
-    BUILTIN_COMMANDS, CLIENT_COMMANDS, CommandInfo, KeyBinding, PermissionSet, PluginInfo,
-    StatusSegment, is_command_name,
+    ArgKind, BUILTIN_COMMANDS, BUILTIN_PLUGIN, CLIENT_COMMANDS, CommandInfo, KeyBinding,
+    PermissionSet, PluginInfo, StatusSegment, is_command_name,
 };
 use h7_protocol::ui::{UiEventParams, UiPatchParams, UiSnapshot};
 use ratatui::layout::Rect;
@@ -25,6 +25,7 @@ use super::card;
 use super::glyphs::{Caps, Glyphs};
 use super::keys::{self, Command};
 use super::layout::{self, Bottom, Layout};
+use super::popup::{self, BUILTIN_TAG, Completion, Entry};
 use super::rows::Seg;
 use super::transcript::{self, Expansion, Item, Transcript, display_width};
 use super::ui::{UiKey, UiState};
@@ -374,11 +375,54 @@ struct Status {
     until: Option<Instant>,
 }
 
+/// The completion popup: what `App::popup` says the view should list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PopupModel {
+    /// The card's title.
+    pub title: String,
+    pub entries: Vec<Entry>,
+    /// From `popup::rank`; never empty.
+    pub ranked: Vec<(usize, Vec<usize>)>,
+    /// An index into `ranked`.
+    pub selected: usize,
+    pub completion: Completion,
+    /// Where the token being completed starts, in the input's bytes.
+    start: usize,
+}
+
+impl PopupModel {
+    /// Only a hint about the argument (a `string` or a `rest`): it takes no
+    /// keys and has no footer.
+    pub fn is_hint(&self) -> bool {
+        self.entries.iter().all(|e| e.disabled.is_some())
+    }
+
+    /// The highlighted entry and its ranking, unless it cannot be picked.
+    fn picked(&self) -> Option<(&Entry, &[usize])> {
+        let (index, matched) = self.ranked.get(self.selected)?;
+        let entry = self.entries.get(*index)?;
+        entry
+            .disabled
+            .is_none()
+            .then_some((entry, matched.as_slice()))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct App {
     cwd: PathBuf,
     /// Ctrl+R: searching the input history.
     search: Option<HistorySearch>,
+    /// The popup's highlighted row, for the input text it was set at.
+    popup_selected: (String, usize),
+    /// The input text Esc closed the popup at: it stays closed until the
+    /// text changes.
+    popup_dismissed: Option<String>,
+    /// Values an enum argument is missing from `command.list`, fetched from
+    /// the server: (the input asked at, the candidates).
+    arg_values: Option<(String, Vec<String>)>,
+    /// What is being fetched for `arg_values`.
+    arg_asked: Option<String>,
     capabilities: Vec<String>,
     /// The commands for completion and help, from the last `command.list`.
     commands: Vec<CommandInfo>,
@@ -447,6 +491,10 @@ impl App {
         App {
             cwd,
             search: None,
+            popup_selected: (String::new(), 0),
+            popup_dismissed: None,
+            arg_values: None,
+            arg_asked: None,
             capabilities,
             commands: Vec::new(),
             keys: Vec::new(),
@@ -566,7 +614,13 @@ impl App {
             }
             Action::CommandsChanged => vec![Effect::ListCommands],
             Action::Completions { input, candidates } => {
-                self.completions(&input, &candidates);
+                // Asked for the popup: its values, not an edit of the input.
+                if self.arg_asked.as_ref() == Some(&input) {
+                    self.arg_asked = None;
+                    self.arg_values = Some((input, candidates));
+                } else {
+                    self.completions(&input, &candidates);
+                }
                 Vec::new()
             }
             Action::PluginApprovalNeeded(info) => {
@@ -759,10 +813,19 @@ impl App {
             }
             return Vec::new();
         }
-        match command {
-            Some(command) => self.command(command),
-            None => Vec::new(),
+        let Some(command) = command else {
+            return Vec::new();
+        };
+        let mut effects = self.command(command);
+        if self
+            .popup_dismissed
+            .as_deref()
+            .is_some_and(|text| text != self.input.text())
+        {
+            self.popup_dismissed = None;
         }
+        effects.extend(self.popup_fetch());
+        effects
     }
 
     /// Typing into the input while an approval is shown restarts its guard,
@@ -788,6 +851,14 @@ impl App {
             } else if let Some(effects) = self.search_command(&command) {
                 return effects;
             }
+        }
+        if matches!(
+            command,
+            Command::Up | Command::Down | Command::Complete | Command::Escape | Command::Submit
+        ) && let Some(popup) = self.popup().filter(|p| !p.is_hint())
+            && let Some(effects) = self.popup_command(&command, &popup)
+        {
+            return effects;
         }
         match command {
             Command::LineStart => {
@@ -1264,6 +1335,275 @@ impl App {
         vec![Effect::RunCommand {
             session_id,
             name,
+            args,
+        }]
+    }
+
+    /// The keys the open popup takes; None leaves the key to the input.
+    fn popup_command(&mut self, command: &Command, popup: &PopupModel) -> Option<Vec<Effect>> {
+        let text = self.input.text().to_owned();
+        let count = popup.ranked.len();
+        match command {
+            Command::Up | Command::Down => {
+                let next = if *command == Command::Up {
+                    popup.selected.checked_sub(1).unwrap_or(count - 1)
+                } else {
+                    (popup.selected + 1) % count
+                };
+                self.popup_selected = (text, next);
+                Some(Vec::new())
+            }
+            Command::Escape => {
+                self.popup_dismissed = Some(text);
+                Some(Vec::new())
+            }
+            Command::Complete => {
+                let (entry, _) = popup.picked()?;
+                self.popup_pick(popup, &entry.label);
+                let refresh = matches!(popup.completion, Completion::Commands { .. });
+                Some(if refresh {
+                    vec![Effect::ListCommands]
+                } else {
+                    Vec::new()
+                })
+            }
+            Command::Submit => {
+                if !matches!(popup.completion, Completion::Commands { .. })
+                    || self.exact_command()
+                    || self.input.cursor != text.len()
+                {
+                    return None;
+                }
+                // The highlighted row is explicit intent: run it, unless it
+                // needs an argument first.
+                let (entry, _) = popup.picked()?;
+                let name = entry.label.trim_start_matches('/').to_owned();
+                let needs_arg = self
+                    .commands
+                    .iter()
+                    .find(|c| c.name == name)
+                    .is_some_and(|c| c.args.iter().any(|a| !a.optional));
+                if needs_arg {
+                    self.popup_pick(popup, &entry.label);
+                    return Some(Vec::new());
+                }
+                self.input.set_text(format!("/{name}"));
+                Some(self.submit())
+            }
+            _ => None,
+        }
+    }
+
+    /// Replaces the token being completed with `label` and a space.
+    fn popup_pick(&mut self, popup: &PopupModel, label: &str) {
+        let end = self.input.cursor;
+        let start = popup.start.min(end);
+        let inserted = format!("{label} ");
+        self.input.text.replace_range(start..end, &inserted);
+        self.input.cursor = start + inserted.len();
+        self.input.browsing = None;
+        self.popup_selected = (String::new(), 0);
+    }
+
+    /// The completion popup for the input, if one is open: the commands
+    /// matching `/pre`, or the values of the argument being typed.
+    pub fn popup(&self) -> Option<PopupModel> {
+        if self.mode != Mode::Normal
+            || self.search.is_some()
+            || self.disconnected
+            || !self.has_capability(capability::COMMANDS)
+            || self.ui.focus().is_some()
+            || self.ui.top_overlay(self.active.as_deref()).is_some()
+        {
+            return None;
+        }
+        let text = self.input.text();
+        if self.popup_dismissed.as_deref() == Some(text) {
+            return None;
+        }
+        let completion = popup::completion_at(text, self.input.cursor)?;
+        let facts = self.status_facts();
+        let (title, entries, query) = match &completion {
+            Completion::Commands { query } => {
+                let tag = |plugin: &str| {
+                    if plugin == BUILTIN_PLUGIN {
+                        BUILTIN_TAG.to_owned()
+                    } else {
+                        plugin.to_owned()
+                    }
+                };
+                let mut entries = vec![Entry {
+                    label: "/help".into(),
+                    detail: "show the keys and the commands".into(),
+                    tag: BUILTIN_TAG.into(),
+                    current: false,
+                    disabled: None,
+                }];
+                entries.extend(self.commands.iter().map(|c| Entry {
+                    label: format!("/{}", c.name),
+                    detail: c.description.clone(),
+                    tag: tag(&c.plugin),
+                    current: false,
+                    disabled: None,
+                }));
+                ("Commands".to_owned(), entries, query.clone())
+            }
+            Completion::Arg {
+                command,
+                index,
+                query,
+            } => {
+                let info = self.commands.iter().find(|c| c.name == *command)?;
+                let spec = info
+                    .args
+                    .get(*index)
+                    .or_else(|| info.args.last().filter(|a| a.kind == ArgKind::Rest))?;
+                let title = format!("/{command} {}", spec.name);
+                let hint = |spec: &h7_protocol::plugin::ArgSpec| Entry {
+                    label: format!("<{}>", spec.name),
+                    detail: spec.description.clone(),
+                    tag: String::new(),
+                    current: false,
+                    disabled: Some("type a value".into()),
+                };
+                let entries = match spec.kind {
+                    ArgKind::Enum => {
+                        let values = if spec.values.is_empty() {
+                            let asked = self.popup_asked(command, *index);
+                            self.arg_values
+                                .as_ref()
+                                .filter(|(at, _)| *at == asked)
+                                .map(|(_, v)| v.clone())
+                                .unwrap_or_default()
+                        } else {
+                            spec.values.clone()
+                        };
+                        let now = match spec.name.as_str() {
+                            "model" => facts.model,
+                            "mode" | "permissions" => facts.mode,
+                            _ => None,
+                        };
+                        if values.is_empty() {
+                            vec![hint(spec)]
+                        } else {
+                            values
+                                .into_iter()
+                                .map(|value| Entry {
+                                    current: now == Some(value.as_str()),
+                                    label: value,
+                                    detail: String::new(),
+                                    tag: String::new(),
+                                    disabled: None,
+                                })
+                                .collect()
+                        }
+                    }
+                    ArgKind::Session => self
+                        .sessions
+                        .iter()
+                        .map(|s| Entry {
+                            label: s.info.id.clone(),
+                            detail: match s.info.model.as_deref() {
+                                Some(model) => format!("{} {} {model}", s.info.backend, "·"),
+                                None => s.info.backend.clone(),
+                            },
+                            tag: s
+                                .info
+                                .cwd
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                            current: Some(s.info.id.as_str()) == self.active.as_deref(),
+                            disabled: None,
+                        })
+                        .collect(),
+                    // The path walker comes later.
+                    ArgKind::Path => return None,
+                    ArgKind::Rest | ArgKind::String => vec![hint(spec)],
+                };
+                (title, entries, query.clone())
+            }
+            Completion::Path { .. } => return None,
+        };
+        let ranked = if entries.iter().all(|e| e.disabled.is_some()) {
+            (0..entries.len()).map(|i| (i, Vec::new())).collect()
+        } else {
+            popup::rank(&entries, &query)
+        };
+        if ranked.is_empty() {
+            return None;
+        }
+        let selected = if self.popup_selected.0 == text {
+            self.popup_selected.1.min(ranked.len() - 1)
+        } else {
+            0
+        };
+        // A command's label carries its slash, which the query leaves out.
+        let slash = usize::from(matches!(completion, Completion::Commands { .. }));
+        let start = self.input.cursor - query.len() - slash;
+        Some(PopupModel {
+            title,
+            entries,
+            ranked,
+            selected,
+            completion,
+            start,
+        })
+    }
+
+    /// The input a fetch for the values of argument `index` of `/command`
+    /// asks at: the words before it.
+    fn popup_asked(&self, command: &str, index: usize) -> String {
+        let text = &self.input.text()[..self.input.cursor];
+        let args = text
+            .strip_prefix('/')
+            .and_then(|rest| rest.split_once(char::is_whitespace))
+            .map_or("", |(_, args)| args);
+        let done: Vec<&str> = args.split_whitespace().take(index).collect();
+        let before = if done.is_empty() {
+            String::new()
+        } else {
+            format!("{} ", done.join(" "))
+        };
+        format!("/{command} {before}")
+    }
+
+    /// Asks the server for the values of an enum argument the command list
+    /// did not carry (the models and modes of the session's agent), once.
+    fn popup_fetch(&mut self) -> Vec<Effect> {
+        let Some(PopupModel {
+            completion: Completion::Arg { command, index, .. },
+            ..
+        }) = self.popup()
+        else {
+            return Vec::new();
+        };
+        let Some(session_id) = self.active.clone() else {
+            return Vec::new();
+        };
+        let missing = self
+            .commands
+            .iter()
+            .find(|c| c.name == command)
+            .and_then(|c| c.args.get(index))
+            .is_some_and(|a| a.kind == ArgKind::Enum && a.values.is_empty());
+        if !missing || !self.has_capability(capability::COMPLETION) {
+            return Vec::new();
+        }
+        let asked = self.popup_asked(&command, index);
+        if self.arg_values.as_ref().is_some_and(|(at, _)| *at == asked)
+            || self.arg_asked.as_ref() == Some(&asked)
+        {
+            return Vec::new();
+        }
+        let args = asked
+            .strip_prefix(&format!("/{command} "))
+            .unwrap_or_default()
+            .to_owned();
+        self.arg_asked = Some(asked);
+        vec![Effect::Complete {
+            session_id,
+            name: command,
             args,
         }]
     }
@@ -2312,6 +2652,12 @@ impl App {
                     Vec::new()
                 } else if self.quit_armed() {
                     vec![hint("ctrl+c", "again to quit")]
+                } else if self.popup().is_some_and(|p| !p.is_hint()) {
+                    vec![
+                        hint("tab", "complete"),
+                        hint("enter", "run"),
+                        hint("esc", "close"),
+                    ]
                 } else if self.scroll_offset() > 0 {
                     vec![hint("end", "jump to latest")]
                 } else if !self.input.is_empty() {
@@ -5389,12 +5735,18 @@ mod model_tests {
             cmd_info("note-add", ""),
             cmd_info("help-me", ""),
         ]));
+        // Several match: the popup's highlighted row is the one completed
+        // (prefix matches by name), and Down picks the next.
         typed(&mut app, "/no");
         assert_eq!(app.update(key(KeyCode::Tab)), vec![Effect::ListCommands]);
-        assert_eq!(app.input_text(), "/note");
-        assert_eq!(app.status_message(), Some("/notes /note-add"));
-        typed(&mut app, "s");
-        assert_eq!(app.input_text(), "/notes");
+        assert_eq!(app.input_text(), "/note-add ");
+        app.update(key(KeyCode::Esc));
+        typed(&mut app, "/no");
+        app.update(key(KeyCode::Down));
+        app.update(key(KeyCode::Tab));
+        assert_eq!(app.input_text(), "/notes ");
+        app.update(key(KeyCode::Esc));
+        typed(&mut app, "/notes");
         app.update(key(KeyCode::Tab));
         assert_eq!(app.input_text(), "/notes ");
         let mut app2 = attached_with(&["commands"]);
@@ -5406,6 +5758,80 @@ mod model_tests {
         typed(&mut app2, "zz");
         app2.update(key(KeyCode::Tab));
         assert_eq!(app2.input_text(), "/help-me zz");
+    }
+
+    fn enum_arg(command: &str, values: &[&str]) -> CommandInfo {
+        let mut info = cmd_info(command, "pick one");
+        info.args = vec![h7_protocol::plugin::ArgSpec {
+            name: "which".into(),
+            kind: ArgKind::Enum,
+            description: "one of them".into(),
+            values: values.iter().map(|v| (*v).to_owned()).collect(),
+            optional: false,
+        }];
+        info
+    }
+
+    #[test]
+    fn a_command_that_needs_an_argument_is_completed_not_run_by_enter() {
+        let mut app = attached_with(&["commands"]);
+        app.update(commands_action(vec![enum_arg("pick", &["a", "b"])]));
+        typed(&mut app, "/pi");
+        assert_eq!(app.update(key(KeyCode::Enter)), Vec::new());
+        assert_eq!(app.input_text(), "/pick ");
+    }
+
+    #[test]
+    fn up_and_down_keep_browsing_history_when_no_popup_is_open() {
+        let mut app = attached_with(&["commands"]);
+        typed(&mut app, "first");
+        app.update(key(KeyCode::Enter));
+        app.update(key(KeyCode::Up));
+        assert_eq!(app.input_text(), "first");
+    }
+
+    #[test]
+    fn the_popup_is_off_without_the_commands_capability_and_while_dismissed() {
+        let mut app = attached_with(&[]);
+        typed(&mut app, "/he");
+        assert!(app.popup().is_none());
+        let mut app = attached_with(&["commands"]);
+        typed(&mut app, "/he");
+        assert!(app.popup().is_some());
+        app.update(key(KeyCode::Esc));
+        assert!(app.popup().is_none());
+        typed(&mut app, "l");
+        assert!(app.popup().is_some());
+    }
+
+    #[test]
+    fn argument_values_missing_from_the_list_are_fetched_once_and_fill_the_popup() {
+        let mut app = attached_with(&["commands", "completion"]);
+        app.update(commands_action(vec![enum_arg("pick", &[])]));
+        typed(&mut app, "/pick");
+        let effects = app.update(key(KeyCode::Char(' ')));
+        assert_eq!(
+            effects,
+            vec![Effect::Complete {
+                session_id: "s1".into(),
+                name: "pick".into(),
+                args: String::new()
+            }]
+        );
+        // Asked once, and the answer is not an edit of the input.
+        assert!(app.popup().is_some_and(|p| p.is_hint()));
+        assert!(app.update(key(KeyCode::Char('x'))).is_empty());
+        app.update(key(KeyCode::Backspace));
+        app.update(Action::Completions {
+            input: "/pick ".into(),
+            candidates: vec!["alpha".into(), "beta".into()],
+        });
+        assert_eq!(app.input_text(), "/pick ");
+        let popup = app.popup().expect("popup");
+        assert_eq!(popup.entries.len(), 2);
+        app.update(key(KeyCode::Down));
+        app.update(key(KeyCode::Tab));
+        assert_eq!(app.input_text(), "/pick beta ");
     }
 
     #[test]

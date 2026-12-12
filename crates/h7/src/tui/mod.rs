@@ -17,6 +17,7 @@ pub mod keys;
 pub mod layout;
 pub mod markdown;
 pub mod modes;
+pub mod popup;
 pub mod rows;
 pub mod theme;
 pub mod tools;

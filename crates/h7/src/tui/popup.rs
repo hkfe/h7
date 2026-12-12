@@ -1,0 +1,401 @@
+//! The one list every popup and picker draws: the slash popup, argument
+//! completion and (later) the permissions picker and the session switcher.
+//! A rounded `line` card with no fill; the selected row has an accent `›`
+//! (ASCII `>`) and bold text, never a background.
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+
+use super::glyphs::Glyphs;
+use super::rows::Seg;
+use super::theme::{Theme, Tone};
+use super::transcript::{display_width, truncate};
+use super::view::{cells, one_line, put};
+
+/// The most rows a popup shows before it says `N of M`.
+pub const POPUP_ROWS: usize = 6;
+
+/// Descriptions hide under this many columns.
+pub const DETAIL_MIN_COLUMNS: u16 = 60;
+
+/// The tag of a built-in command.
+pub const BUILTIN_TAG: &str = "built-in";
+
+/// The tag of the entry that is in effect now.
+pub const CURRENT_TAG: &str = "(current)";
+
+/// One row of a list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub label: String,
+    pub detail: String,
+    pub tag: String,
+    pub current: bool,
+    /// Why the row cannot be picked; it draws dim and gets no `›`.
+    pub disabled: Option<String>,
+}
+
+/// Fuzzy subsequence match (case-insensitive): the char indices of `label`
+/// the query matched, when every query char appears in order.
+pub fn fuzzy(label: &str, query: &str) -> Option<Vec<usize>> {
+    let mut wanted = query.chars().flat_map(char::to_lowercase).peekable();
+    let mut found = Vec::new();
+    for (i, c) in label.chars().enumerate() {
+        let Some(&next) = wanted.peek() else { break };
+        if c.to_lowercase().next() == Some(next) {
+            found.push(i);
+            wanted.next();
+        }
+    }
+    wanted.peek().is_none().then_some(found)
+}
+
+/// Entries matching `query`, as (index into `entries`, matched char indices):
+/// prefix matches first, then by where the match starts, then by label. An
+/// empty query keeps the order given.
+pub fn rank(entries: &[Entry], query: &str) -> Vec<(usize, Vec<usize>)> {
+    if query.is_empty() {
+        return (0..entries.len()).map(|i| (i, Vec::new())).collect();
+    }
+    let lower = query.to_lowercase();
+    let mut hits: Vec<(bool, usize, usize, Vec<usize>)> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, entry)| {
+            let found = fuzzy(&entry.label, query)?;
+            let prefix = entry
+                .label
+                .trim_start_matches('/')
+                .to_lowercase()
+                .starts_with(&lower);
+            Some((!prefix, found.first().copied().unwrap_or(0), i, found))
+        })
+        .collect();
+    hits.sort_by(|a, b| {
+        (a.0, a.1)
+            .cmp(&(b.0, b.1))
+            .then_with(|| entries[a.2].label.cmp(&entries[b.2].label))
+    });
+    hits.into_iter().map(|(_, _, i, f)| (i, f)).collect()
+}
+
+/// What a list draws.
+pub struct ListView<'a> {
+    pub entries: &'a [Entry],
+    /// From `rank`.
+    pub ranked: &'a [(usize, Vec<usize>)],
+    /// An index into `ranked`.
+    pub selected: usize,
+    pub max_rows: usize,
+    pub show_detail: bool,
+}
+
+impl ListView<'_> {
+    fn shown(&self) -> usize {
+        self.ranked.len().min(self.max_rows)
+    }
+
+    /// Rows the card takes: the entries, a blank row above and below them,
+    /// and the borders. 0 when nothing is listed.
+    pub fn height(&self) -> u16 {
+        match self.shown() {
+            0 => 0,
+            n => cells(n + 4),
+        }
+    }
+}
+
+/// Draws a rounded `line` card from the top of `area` (its cells reset, no
+/// fill) with the entries inside; the selected one has an accent `›` and a
+/// bold label and detail. Returns the rows used.
+pub fn draw_list(
+    buf: &mut Buffer,
+    area: Rect,
+    title: &[Seg],
+    view: &ListView,
+    theme: &Theme,
+    g: &Glyphs,
+) -> u16 {
+    let shown = view.shown();
+    let area = area.intersection(buf.area);
+    let card = Rect::new(area.x, area.y, area.width, view.height().min(area.height));
+    if shown == 0 || card.width < 12 || card.height < 3 {
+        return 0;
+    }
+    for y in card.y..card.bottom() {
+        for x in card.x..card.right() {
+            buf[(x, y)].reset();
+        }
+    }
+    let border = theme.rule();
+    let left = card.x;
+    let right = card.right() - 1;
+    let last = card.bottom() - 1;
+    let line = g.h.repeat(usize::from(card.width) - 2);
+    put(buf, card, left, card.y, g.tl, border);
+    put(buf, card, left + 1, card.y, &line, border);
+    put(buf, card, right, card.y, g.tr, border);
+    put(buf, card, left, last, g.bl, border);
+    put(buf, card, left + 1, last, &line, border);
+    put(buf, card, right, last, g.br, border);
+    for y in card.y + 1..last {
+        put(buf, card, left, y, g.v, border);
+        put(buf, card, right, y, g.v, border);
+    }
+    let mut x = left + 2;
+    put(buf, card, left + 1, card.y, " ", border);
+    for seg in title {
+        let text = one_line(&seg.text);
+        put(buf, card, x, card.y, &text, seg.style(theme));
+        x = x.saturating_add(cells(display_width(&text)));
+    }
+    put(buf, card, x, card.y, " ", border);
+    if view.ranked.len() > shown {
+        let text = format!(
+            " {} of {} ",
+            view.selected.min(view.ranked.len() - 1) + 1,
+            view.ranked.len()
+        );
+        let at = right.saturating_sub(cells(display_width(&text)) + 1);
+        put(buf, card, at, last, &text, theme.fg(Tone::Dim));
+    }
+
+    let selected = view.selected.min(view.ranked.len() - 1);
+    let top = (selected + 1).saturating_sub(shown);
+    let label_width = view
+        .ranked
+        .iter()
+        .map(|(i, _)| display_width(&one_line(&view.entries[*i].label)))
+        .max()
+        .unwrap_or(0);
+    let label_x = left + 4;
+    let detail_x = label_x.saturating_add(cells(label_width + 2));
+    let tag_end = card.right().saturating_sub(3);
+    let bold = Modifier::BOLD;
+    for (row, (index, matched)) in view.ranked.iter().enumerate().skip(top).take(shown) {
+        let y = card.y + 2 + cells(row - top);
+        if y >= last {
+            break;
+        }
+        let entry = &view.entries[*index];
+        let on = row == selected && entry.disabled.is_none();
+        if on {
+            put(
+                buf,
+                card,
+                left + 2,
+                y,
+                g.prompt,
+                theme.fg(Tone::Accent).add_modifier(bold),
+            );
+        }
+        let (text_tone, detail_tone) = if entry.disabled.is_some() {
+            (Tone::Dim, Tone::Dim)
+        } else if on {
+            (Tone::Text, Tone::Text)
+        } else {
+            (Tone::Text, Tone::Muted)
+        };
+        let (tag, tag_style) = if entry.current {
+            (CURRENT_TAG.to_owned(), theme.fg(Tone::Ok))
+        } else {
+            (one_line(&entry.tag), theme.fg(Tone::Dim))
+        };
+        let tag_width = display_width(&tag);
+        let tag_x = tag_end.saturating_sub(cells(tag_width));
+        let label_room = usize::from(
+            (if tag_width > 0 {
+                tag_x.saturating_sub(1)
+            } else {
+                tag_end
+            })
+            .saturating_sub(label_x),
+        );
+        let mut at = label_x;
+        let mut used = 0;
+        for (i, c) in one_line(&entry.label).chars().enumerate() {
+            let w = display_width(c.encode_utf8(&mut [0; 4]));
+            if used + w > label_room {
+                break;
+            }
+            let hit = matched.contains(&i);
+            let mut style: Style = theme.fg(if hit && on { Tone::Accent } else { text_tone });
+            if on || hit {
+                style = style.add_modifier(bold);
+            }
+            put(buf, card, at, y, c.encode_utf8(&mut [0; 4]), style);
+            at = at.saturating_add(cells(w));
+            used += w;
+        }
+        if view.show_detail && !entry.detail.is_empty() {
+            let end = if tag_width > 0 {
+                tag_x.saturating_sub(2)
+            } else {
+                tag_end
+            };
+            let room = usize::from(end.saturating_sub(detail_x));
+            let mut style = theme.fg(detail_tone);
+            if on {
+                style = style.add_modifier(bold);
+            }
+            if room > 0 {
+                put(
+                    buf,
+                    card,
+                    detail_x,
+                    y,
+                    &truncate(&one_line(&entry.detail), room),
+                    style,
+                );
+            }
+        }
+        if tag_width > 0 && tag_x > label_x {
+            put(buf, card, tag_x, y, &tag, tag_style);
+        }
+    }
+    card.height
+}
+
+/// What the input asks to complete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Completion {
+    /// `/pre`: a command name.
+    Commands { query: String },
+    /// `/name a b pre`: the argument at `index`.
+    Arg {
+        command: String,
+        index: usize,
+        query: String,
+    },
+    /// `@pre`: a path under the session's directory.
+    Path { query: String },
+}
+
+/// What the input asks to complete at `cursor` (a byte offset), if anything.
+/// `//text` and `/path/x` are plain text.
+pub fn completion_at(input: &str, cursor: usize) -> Option<Completion> {
+    let mut end = cursor.min(input.len());
+    while !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    let before = &input[..end];
+    if before.starts_with("//") {
+        return None;
+    }
+    if let Some(rest) = before.strip_prefix('/') {
+        if before.contains('\n') {
+            return None;
+        }
+        let Some(split) = rest.find(char::is_whitespace) else {
+            return (!rest.contains('/')).then(|| Completion::Commands {
+                query: rest.to_owned(),
+            });
+        };
+        let (name, args) = rest.split_at(split);
+        if name.contains('/') {
+            return None;
+        }
+        let trailing = args.ends_with(char::is_whitespace);
+        let words: Vec<&str> = args.split_whitespace().collect();
+        let (index, query) = match (trailing, words.split_last()) {
+            (false, Some((last, done))) => (done.len(), (*last).to_owned()),
+            _ => (words.len(), String::new()),
+        };
+        return Some(Completion::Arg {
+            command: name.to_owned(),
+            index,
+            query,
+        });
+    }
+    let token = before.rsplit(char::is_whitespace).next().unwrap_or("");
+    token.strip_prefix('@').map(|query| Completion::Path {
+        query: query.to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuzzy_matches_subsequences() {
+        assert_eq!(fuzzy("/model", "mo"), Some(vec![1, 2]));
+        assert_eq!(fuzzy("/memo", "mo"), Some(vec![1, 4]));
+        assert_eq!(fuzzy("/help", "mo"), None);
+    }
+
+    fn e(l: &str) -> Entry {
+        Entry {
+            label: l.into(),
+            detail: String::new(),
+            tag: String::new(),
+            current: false,
+            disabled: None,
+        }
+    }
+
+    #[test]
+    fn prefix_matches_rank_first() {
+        let entries = [e("/memo"), e("/timeout"), e("/model"), e("/permissions")];
+        let order: Vec<&str> = rank(&entries, "mo")
+            .iter()
+            .map(|(i, _)| entries[*i].label.as_str())
+            .collect();
+        assert_eq!(order, ["/model", "/memo", "/timeout", "/permissions"]);
+    }
+
+    #[test]
+    fn an_empty_query_keeps_the_given_order() {
+        let entries = [e("opus"), e("sonnet"), e("haiku")];
+        let order: Vec<usize> = rank(&entries, "").iter().map(|(i, _)| *i).collect();
+        assert_eq!(order, [0, 1, 2]);
+    }
+
+    #[test]
+    fn completion_knows_commands_arguments_and_paths() {
+        assert_eq!(
+            completion_at("/mo", 3),
+            Some(Completion::Commands { query: "mo".into() })
+        );
+        assert_eq!(
+            completion_at("/model so", 9),
+            Some(Completion::Arg {
+                command: "model".into(),
+                index: 0,
+                query: "so".into()
+            })
+        );
+        assert_eq!(
+            completion_at("look at @src/ma", 15),
+            Some(Completion::Path {
+                query: "src/ma".into()
+            })
+        );
+        assert_eq!(completion_at("//literal", 9), None);
+        assert_eq!(completion_at("hello", 5), None);
+        assert_eq!(completion_at("/usr/bin", 8), None);
+        assert_eq!(
+            completion_at("/", 1),
+            Some(Completion::Commands {
+                query: String::new()
+            })
+        );
+        assert_eq!(
+            completion_at("/x a b", 6),
+            Some(Completion::Arg {
+                command: "x".into(),
+                index: 1,
+                query: "b".into()
+            })
+        );
+        assert_eq!(
+            completion_at("/model ", 7),
+            Some(Completion::Arg {
+                command: "model".into(),
+                index: 0,
+                query: String::new()
+            })
+        );
+    }
+}

@@ -26,7 +26,9 @@ use super::bottom::{self, RuleLabel};
 use super::card;
 use super::glyphs::Glyphs;
 use super::keys;
-use super::rows::{self, Row, Seg};
+use super::layout::Layout;
+use super::popup;
+use super::rows::{self, READ_WIDTH, Row, Seg};
 use super::theme::{Theme, Tone};
 use super::transcript::{self, Item, display_width, truncate, wrap_text};
 use crate::cmd::ls::state_name;
@@ -115,6 +117,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
     bottom::draw_rule(buf, layout.rule, &label, position.as_deref(), theme, g);
     bottom::draw_input(buf, layout.input, app, theme, g);
     bottom::draw_footer(buf, layout.footer, app, theme, g);
+    draw_popup(buf, &layout, app, theme);
     widgets::draw_toasts(buf, layout.transcript, ui.toasts(), theme);
     if let Some(spec) = ui.top_overlay(session) {
         let view = PanelView {
@@ -137,6 +140,58 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
     if let Some(position) = cursor_position(app, area) {
         frame.set_cursor_position(position);
     }
+}
+
+/// The completion popup, over the transcript and just above the rule.
+fn draw_popup(buf: &mut Buffer, layout: &Layout, app: &App, theme: &Theme) {
+    let Some(model) = app.popup() else {
+        return;
+    };
+    let transcript = layout.transcript;
+    if model.is_hint() {
+        // One dim row: what the argument is, no keys of its own.
+        let hint = model
+            .entries
+            .iter()
+            .map(|e| format!("{} {}", e.label, e.detail));
+        let text = hint.collect::<Vec<_>>().join("  ");
+        if layout.rule.y > transcript.y {
+            for x in transcript.x..transcript.right() {
+                buf[(x, layout.rule.y - 1)].reset();
+            }
+            put(
+                buf,
+                transcript,
+                transcript.x + 2,
+                layout.rule.y - 1,
+                &truncate(
+                    &one_line(&text),
+                    usize::from(transcript.width.saturating_sub(4)),
+                ),
+                theme.fg(Tone::Dim),
+            );
+        }
+        return;
+    }
+    let room = usize::from(layout.rule.y.saturating_sub(transcript.y)).saturating_sub(4);
+    let list = popup::ListView {
+        entries: &model.entries,
+        ranked: &model.ranked,
+        selected: model.selected,
+        max_rows: popup::POPUP_ROWS.min(room),
+        show_detail: transcript.width >= popup::DETAIL_MIN_COLUMNS,
+    };
+    let height = list.height();
+    let width = transcript
+        .width
+        .saturating_sub(2)
+        .min(cells(READ_WIDTH + 3));
+    if height == 0 || width == 0 {
+        return;
+    }
+    let area = Rect::new(transcript.x + 1, layout.rule.y - height, width, height);
+    let title = [Seg::new(model.title.as_str(), Tone::Muted).bold()];
+    popup::draw_list(buf, area, &title, &list, theme, app.glyphs());
 }
 
 fn too_small(area: Rect) -> bool {
@@ -2980,7 +3035,7 @@ mod tests {
             assert!(cursor_position(&app, Rect::new(0, 0, 100, 30)).is_some());
             app.update(key(KeyCode::F(2)));
             assert_eq!(cursor_position(&app, Rect::new(0, 0, 100, 30)), None);
-            assert!(render(&app, 100, 30).has("▸"));
+            assert!(render(&app, 100, 30).has("›"));
         }
 
         #[test]
@@ -3058,9 +3113,9 @@ mod tests {
             resized(&mut app, 100, 30);
             app.update(key(KeyCode::F(2)));
             let screen = render_with(&app, 100, 30, &Theme::for_hour(12.0, true));
-            let row = screen.row_with("▸");
+            let row = screen.row_with("›");
             let x = screen.rows[row]
-                .find('▸')
+                .find('›')
                 .map(|i| screen.rows[row][..i].chars().count());
             let cell = &screen.buffer[(
                 u16::try_from(x.unwrap_or(0)).unwrap_or(0),
@@ -3162,5 +3217,196 @@ mod tests {
         let mut app = attached();
         let s = resized(&mut app, 100, 30);
         assert!(!s.rows[27].contains("thinking"));
+    }
+
+    // ----- slash popup -----
+
+    fn command(name: &str, description: &str, plugin: &str) -> h7_protocol::plugin::CommandInfo {
+        h7_protocol::plugin::CommandInfo {
+            name: name.into(),
+            description: description.into(),
+            plugin: plugin.into(),
+            args: Vec::new(),
+        }
+    }
+
+    fn with_commands(list: Vec<h7_protocol::plugin::CommandInfo>) -> App {
+        let capabilities = [
+            "turns",
+            "approvals",
+            "unsubscribe",
+            "commands",
+            "completion",
+        ];
+        let mut app = App::new(
+            PathBuf::from(CWD),
+            capabilities.map(str::to_owned).to_vec(),
+            None,
+            Instant::now(),
+        );
+        app.update(Action::Sessions(vec![info(
+            "s1",
+            CWD,
+            2,
+            SessionState::Idle,
+        )]));
+        app.update(Action::Commands {
+            commands: list,
+            keys: Vec::new(),
+        });
+        app
+    }
+
+    fn attached_with_commands(list: &[(&str, &str, &str)]) -> App {
+        with_commands(
+            list.iter()
+                .map(|(name, description, plugin)| {
+                    // The server calls the built-ins by this plugin name.
+                    let plugin = if *plugin == "core" { "h7" } else { plugin };
+                    command(name, description, plugin)
+                })
+                .collect(),
+        )
+    }
+
+    fn attached_with_model_arg(values: &[&str], current: &str) -> App {
+        let mut model = command("model", "switch the model", "h7");
+        model.args = vec![h7_protocol::plugin::ArgSpec {
+            name: "model".into(),
+            kind: h7_protocol::plugin::ArgKind::Enum,
+            description: "a model of this agent".into(),
+            values: values.iter().map(|v| (*v).to_owned()).collect(),
+            optional: true,
+        }];
+        let mut app = with_commands(vec![model]);
+        let mut s1 = info("s1", CWD, 2, SessionState::Idle);
+        s1.model = Some(current.into());
+        app.update(Action::Sessions(vec![s1]));
+        app
+    }
+
+    #[test]
+    fn typing_a_slash_opens_the_popup_above_the_rule() {
+        let mut app = attached_with_commands(&[
+            ("model", "switch the model", "core"),
+            (
+                "permissions",
+                "choose when Claude asks before acting",
+                "core",
+            ),
+            ("notes", "list saved notes", "notes"),
+        ]);
+        type_text(&mut app, "/m");
+        let s = resized(&mut app, 100, 30);
+        let first = s.row_with("› /model");
+        assert!(
+            first < 26 && s.rows[first - 2].contains("╭ Commands"),
+            "{}",
+            s.text()
+        );
+        assert!(
+            s.rows[first].contains("switch the model")
+                && s.rows[first].trim_end().ends_with("built-in  │"),
+            "{}",
+            s.text()
+        );
+        assert!(s.has("/permissions") && !s.has("/notes"));
+        assert!(
+            s.last().ends_with("tab complete   enter run   esc close"),
+            "{:?}",
+            s.last()
+        );
+        assert!(
+            s.buffer.content().iter().all(|c| c.bg == Color::Reset),
+            "no popup fill"
+        );
+    }
+
+    #[test]
+    fn tab_completes_and_enum_arguments_list_their_values() {
+        let mut app = attached_with_model_arg(&["opus", "sonnet", "haiku"], "opus");
+        type_text(&mut app, "/mod");
+        app.update(key(KeyCode::Tab));
+        assert_eq!(app.input_text(), "/model ");
+        let s = resized(&mut app, 100, 30);
+        assert!(
+            s.has("opus") && s.has("(current)") && s.has("sonnet"),
+            "{}",
+            s.text()
+        );
+    }
+
+    #[test]
+    fn esc_closes_the_popup_until_the_input_changes() {
+        let mut app = attached_with_commands(&[("model", "switch the model", "core")]);
+        type_text(&mut app, "/m");
+        app.update(key(KeyCode::Esc));
+        assert!(!resized(&mut app, 100, 30).has("switch the model"));
+        assert_eq!(
+            app.input_text(),
+            "/m",
+            "esc closed the popup, it did not clear the input"
+        );
+        type_text(&mut app, "o");
+        assert!(render(&app, 100, 30).has("switch the model"));
+    }
+
+    #[test]
+    fn descriptions_hide_under_sixty_columns() {
+        let mut app = attached_with_commands(&[("model", "switch the model", "core")]);
+        type_text(&mut app, "/m");
+        assert!(!resized(&mut app, 59, 24).has("switch the model"));
+        assert!(resized(&mut app, 60, 24).has("switch the model"));
+    }
+
+    #[test]
+    fn the_selection_moves_and_enter_runs_the_highlighted_command() {
+        let mut app = attached_with_commands(&[
+            ("model", "switch the model", "core"),
+            ("memo", "save a note", "notes"),
+        ]);
+        type_text(&mut app, "/m");
+        // Equal prefix matches go by name: memo, then model.
+        assert!(render(&app, 100, 30).has("› /memo"));
+        app.update(key(KeyCode::Down));
+        let s = resized(&mut app, 100, 30);
+        assert!(s.has("› /model") && !s.has("› /memo"), "{}", s.text());
+        let effects = app.update(key(KeyCode::Enter));
+        assert!(
+            effects.iter().any(|e| matches!(
+                e,
+                crate::tui::app::Effect::RunCommand { name, .. } if name == "model"
+            )),
+            "{effects:?}"
+        );
+    }
+
+    #[test]
+    fn more_matches_than_rows_say_which_one_is_selected() {
+        let list: Vec<(String, String, String)> = (0..9)
+            .map(|n| (format!("cmd{n}"), "does it".to_owned(), "p".to_owned()))
+            .collect();
+        let refs: Vec<(&str, &str, &str)> = list
+            .iter()
+            .map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str()))
+            .collect();
+        let mut app = attached_with_commands(&refs);
+        type_text(&mut app, "/c");
+        let s = resized(&mut app, 100, 30);
+        assert!(s.has("1 of 9"), "{}", s.text());
+        assert!(s.has("/cmd5") && !s.has("/cmd6"));
+    }
+
+    #[test]
+    fn the_ascii_popup_selects_with_a_greater_than() {
+        let mut app = attached_with_commands(&[("model", "switch the model", "core")]);
+        app.set_caps(crate::tui::glyphs::Caps {
+            ascii: true,
+            ..Default::default()
+        });
+        type_text(&mut app, "/m");
+        let s = resized(&mut app, 100, 30);
+        assert!(s.has("> /model"), "{}", s.text());
+        assert!(s.buffer.content().iter().all(|c| c.symbol().is_ascii()));
     }
 }
