@@ -208,7 +208,7 @@ use tracing::instrument::WithSubscriber;
 
 use crate::backend::conform::{Conform, Violation};
 use crate::backend::{
-    AgentCommand, BackendHandle, BackendInfo, BackendRegistry, H7_MCP_SERVER, McpLaunch,
+    AgentCommand, Backend, BackendHandle, BackendInfo, BackendRegistry, H7_MCP_SERVER, McpLaunch,
     PluginTools, SessionConfig,
 };
 use crate::bus::{AfterRecord, EventBus, Processed, Topics};
@@ -582,6 +582,7 @@ impl SessionManager {
             permission_mode: params.permission_mode.clone(),
             tools,
         };
+        let describer = Arc::clone(&backend);
         let BackendHandle {
             commands,
             mut events,
@@ -607,7 +608,7 @@ impl SessionManager {
                 params.cwd,
                 info.gate_tools,
                 params.permission_mode,
-                info,
+                describer,
                 commands,
                 self.bus.clone(),
                 close_timeout,
@@ -760,7 +761,7 @@ impl SessionManager {
 
     /// What the session's backend can do.
     pub fn backend_info(&self, id: &str) -> Result<BackendInfo, SessionError> {
-        Ok(self.get(id)?.backend_info)
+        Ok(self.get(id)?.backend_info())
     }
 
     /// Switches the session's model to `name`, one of its backend's models.
@@ -860,8 +861,10 @@ enum Switch {
 pub(crate) struct Session {
     id: String,
     backend: String,
-    /// What the backend can do (`info` is taken by the method).
-    backend_info: BackendInfo,
+    /// The session's backend, asked what it can do at each use: a backend's
+    /// lists can change after the session starts (Codex learns its models
+    /// from `model/list`).
+    describer: Arc<dyn Backend>,
     cwd: PathBuf,
     /// H7 asks for approval of the agent's plugin tool calls itself.
     gate_tools: bool,
@@ -1147,7 +1150,7 @@ impl Session {
         cwd: PathBuf,
         gate_tools: bool,
         mode: Option<String>,
-        backend_info: BackendInfo,
+        describer: Arc<dyn Backend>,
         commands: mpsc::Sender<AgentCommand>,
         bus: Arc<EventBus>,
         close_timeout: Duration,
@@ -1162,7 +1165,7 @@ impl Session {
         Self {
             id,
             backend,
-            backend_info,
+            describer,
             cwd,
             gate_tools,
             created_at_ms: now_ms(),
@@ -1758,23 +1761,29 @@ impl Session {
         }
     }
 
+    /// What the session's backend can do now.
+    fn backend_info(&self) -> BackendInfo {
+        self.describer.describe()
+    }
+
     /// Validates a model or mode switch against the backend's lists, hands it
     /// to the backend and records it, in one critical section.
     async fn switch(&self, what: Switch, name: String) -> Result<(), SessionError> {
+        let info = self.backend_info();
         let (allowed, noun) = match what {
-            Switch::Model => (self.backend_info.models, "model"),
-            Switch::Mode => (self.backend_info.modes, "mode"),
+            Switch::Model => (info.models, "model"),
+            Switch::Mode => (info.modes, "mode"),
         };
         if allowed.is_empty() {
             return Err(SessionError::Unsupported(format!(
                 "{} cannot switch {noun}s",
-                self.backend_info.name
+                info.name
             )));
         }
         if !allowed.contains(&name.as_str()) {
             return Err(SessionError::Unsupported(format!(
                 "{} has no {noun} '{name}' ({noun}s: {})",
-                self.backend_info.name,
+                info.name,
                 allowed.join(", ")
             )));
         }
