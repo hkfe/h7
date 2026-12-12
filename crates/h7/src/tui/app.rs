@@ -479,6 +479,7 @@ impl App {
             // goes on into it, and nothing is answered.
             if let Some(c) = keys::typed_char(&key) {
                 self.input.insert_char(c);
+                self.typed_during_approval();
             }
             return Vec::new();
         }
@@ -488,8 +489,17 @@ impl App {
         }
     }
 
-    /// Whether an approval is shown and appeared less than `APPROVAL_GUARD`
-    /// ago.
+    /// Typing into the input while an approval is shown restarts its guard,
+    /// so the keys answer only after `APPROVAL_GUARD` without typing: a `y`
+    /// in the middle of a word ("any") never answers.
+    fn typed_during_approval(&mut self) {
+        if matches!(self.mode, Mode::Approval { .. }) {
+            self.approval_shown = self.now;
+        }
+    }
+
+    /// Whether an approval is shown and appeared, or was typed over, less
+    /// than `APPROVAL_GUARD` ago.
     fn approval_guarded(&self) -> bool {
         matches!(self.mode, Mode::Approval { .. })
             && self.now.saturating_duration_since(self.approval_shown) < APPROVAL_GUARD
@@ -500,10 +510,12 @@ impl App {
             Command::Submit => self.submit(),
             Command::Insert(c) => {
                 self.input.insert_char(c);
+                self.typed_during_approval();
                 Vec::new()
             }
             Command::Newline => {
                 self.input.newline();
+                self.typed_during_approval();
                 Vec::new()
             }
             Command::Backspace => {
@@ -2750,12 +2762,38 @@ mod model_tests {
         assert!(app.pending_approval().is_some_and(|p| !p.show_full));
         // What was typed meanwhile is kept in the input, not lost.
         assert_eq!(app.input_text(), "next ynv");
-        later(&mut app, 1);
+        // The typing restarted the guard: the keys answer a full second
+        // after the last letter.
+        later(&mut app, 999);
+        assert_eq!(app.update(key(KeyCode::Char('y'))), []);
+        assert_eq!(app.input_text(), "next ynvy");
+        later(&mut app, 1000);
         assert_eq!(
             app.update(key(KeyCode::Char('y'))),
             [approve("s1", "a1", true)]
         );
-        assert_eq!(app.input_text(), "next ynv");
+        assert_eq!(app.input_text(), "next ynvy");
+    }
+
+    #[test]
+    fn typing_on_past_the_guard_never_answers_mid_word() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, request("a1")));
+        // Still typing a sentence well after the bar appeared.
+        later(&mut app, 1500);
+        typed(&mut app, "an");
+        later(&mut app, 100);
+        assert_eq!(app.update(key(KeyCode::Char('y'))), []);
+        later(&mut app, 100);
+        assert_eq!(app.update(key(KeyCode::Char('n'))), []);
+        assert_eq!(app.mode(), &approval_mode("a1"));
+        assert_eq!(app.input_text(), "anyn");
+        // A deliberate y after a pause answers.
+        later(&mut app, 1000);
+        assert_eq!(
+            app.update(key(KeyCode::Char('y'))),
+            [approve("s1", "a1", true)]
+        );
     }
 
     #[test]

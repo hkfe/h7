@@ -91,7 +91,7 @@ const SWITCHER_HELP: &[(&str, &str)] = &[
 
 /// The keys of the approval bar.
 const APPROVAL_HELP: &[(&str, &str)] = &[
-    ("y", "allow (not Enter; keys wait 1 s)"),
+    ("y", "allow (not Enter; after 1 s without typing)"),
     ("n, Esc", "deny"),
     ("v", "show or hide the full input"),
     ("Ctrl+S", "switch session"),

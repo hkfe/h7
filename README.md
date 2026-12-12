@@ -197,8 +197,9 @@ bar above the input, `Allow <tool>: <summary> ?  [y] allow  [n] deny  [v]`:
 `y` allows, `n` or Esc denies, `v` shows or hides the request's whole input,
 pretty-printed. Enter never allows, so a message being typed when the bar
 appears cannot answer it; for the same reason `y`, `n`, Esc and `v` do
-nothing for one second after a request appears (and after the next one
-replaces it), and letters typed in that second go into the input. Other
+nothing until one second has passed without typing since a request
+appeared (or the next one replaced it), and letters typed meanwhile go into
+the input, so a `y` in the middle of a word never answers. Other
 typing and pastes go on into the input while the bar is up (Enter does not
 send meanwhile); Ctrl+S and PageUp/PageDown still work. An approval answered
 elsewhere (another UI, `h7 approve`) clears the bar in every UI.
