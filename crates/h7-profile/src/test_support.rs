@@ -157,6 +157,23 @@ impl Repo {
             .unwrap();
     }
 
+    /// Stages a symbolic-link entry `name` -> `target` without touching the
+    /// file system (works on Windows). Commit it with [`Repo::commit_index`].
+    pub fn add_symlink_entry(&self, name: &str, target: &str) {
+        let blob = self.work.join(".h7-link-target");
+        std::fs::write(&blob, target).unwrap();
+        let oid = git()
+            .run_text(Some(&self.work), ["hash-object", "-w", path_str(&blob)])
+            .unwrap();
+        std::fs::remove_file(&blob).unwrap();
+        let info = format!("120000,{oid},{name}");
+        git()
+            .run(
+                Some(&self.work),
+                ["update-index", "--add", "--cacheinfo", info.as_str()],
+            )
+            .unwrap();
+    }
     pub fn url(&self) -> String {
         file_url(&self.bare)
     }
