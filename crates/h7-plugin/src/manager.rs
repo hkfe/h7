@@ -13,7 +13,7 @@ use h7_protocol::plugin::{
     CommandInfo, PluginInfo, PluginState, StatusSegment, ToolCallResult, ToolInfo,
 };
 use h7_server::bus::{AfterRecord, Interceptor};
-use h7_server::plugins::{PluginError, PluginHost, SessionActions, StatusCx};
+use h7_server::plugins::{CommandArgs, PluginError, PluginHost, SessionActions, StatusCx};
 use tokio::sync::watch;
 use tracing::instrument::WithSubscriber;
 
@@ -359,14 +359,19 @@ impl PluginHost for PluginManager {
         &self,
         session_id: &str,
         name: &str,
-        args: &str,
+        args: CommandArgs,
     ) -> Result<(), PluginError> {
+        let CommandArgs::Text(args) = args else {
+            return Err(PluginError::Failed(
+                "declared arguments arrive in a later task".into(),
+            ));
+        };
         let chain = self.chain();
         let Some((_, plugin)) = chain.commands.iter().find(|(c, _)| c.name == name) else {
             return Err(PluginError::UnknownCommand(name.to_owned()));
         };
         plugin
-            .command(session_id, name, args)
+            .command(session_id, name, &args)
             .await
             .map_err(PluginError::Failed)
     }

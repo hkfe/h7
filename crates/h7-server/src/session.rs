@@ -2161,6 +2161,97 @@ fn now_ms() -> u64 {
 }
 
 #[cfg(test)]
+pub(crate) mod test_sessions {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::backend::fake::FakeBackend;
+    use crate::bus::EventBus;
+
+    pub(crate) const WAIT: Duration = Duration::from_secs(5);
+
+    pub(crate) fn manager_with(bus: EventBus) -> SessionManager {
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(FakeBackend));
+        SessionManager::new(registry, bus)
+    }
+
+    pub(crate) fn manager() -> SessionManager {
+        manager_with(EventBus::new())
+    }
+
+    /// Creates a session and returns its id.
+    pub(crate) async fn create(sessions: &SessionManager, params: SessionCreateParams) -> String {
+        sessions.create(params).await.unwrap().session_id
+    }
+
+    pub(crate) fn params(prompt: Option<&str>) -> SessionCreateParams {
+        SessionCreateParams {
+            backend: "fake".into(),
+            cwd: std::env::temp_dir(),
+            prompt: prompt.map(str::to_string),
+            permission_mode: None,
+        }
+    }
+
+    /// Replay from seq 1, then live events, up to and including the first one matching `stop`.
+    pub(crate) async fn events_until(
+        sessions: &SessionManager,
+        id: &str,
+        stop: fn(&AgentEvent) -> bool,
+    ) -> Vec<(u64, AgentEvent)> {
+        let Subscription {
+            replay, mut live, ..
+        } = sessions.subscribe(id, 0).unwrap();
+        let mut events = replay;
+        while !events.iter().any(|(_, e)| stop(e)) {
+            let update = tokio::time::timeout(WAIT, live.recv())
+                .await
+                .expect("timed out waiting for an event")
+                .unwrap();
+            if let SessionUpdate::Event { seq, event } = update {
+                events.push((seq, event));
+            }
+        }
+        events
+    }
+
+    /// The events of `sub` (its replay first, then live ones), up to and including the first one
+    /// matching `stop`. `sub` keeps its place, so the next call continues after that event.
+    pub(crate) async fn follow(
+        sub: &mut Subscription,
+        stop: fn(&AgentEvent) -> bool,
+    ) -> Vec<(u64, AgentEvent)> {
+        let mut events = Vec::new();
+        while !sub.replay.is_empty() {
+            let (seq, event) = sub.replay.remove(0);
+            let done = stop(&event);
+            events.push((seq, event));
+            if done {
+                return events;
+            }
+        }
+        loop {
+            let update = tokio::time::timeout(WAIT, sub.live.recv())
+                .await
+                .expect("timed out waiting for an event")
+                .unwrap();
+            if let SessionUpdate::Event { seq, event } = update {
+                let done = stop(&event);
+                events.push((seq, event));
+                if done {
+                    return events;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn is_turn_end(event: &AgentEvent) -> bool {
+        matches!(event, AgentEvent::TurnCompleted { .. })
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
     use std::time::Duration;
@@ -2168,14 +2259,13 @@ mod tests {
     use h7_protocol::test_support::TempHome;
     use tokio::sync::broadcast::error::TryRecvError;
 
+    use super::test_sessions::*;
     use super::*;
     use crate::backend::fake::FakeBackend;
     use crate::bus::{AfterRecord, Interceptor};
     use crate::memory::Scope;
     use h7_protocol::event::{NoticeLevel, ToolKind};
     use serde_json::json;
-
-    const WAIT: Duration = Duration::from_secs(5);
 
     /// A manager with `extra` registered beside the fake backend.
     fn manager_with_backend(extra: Arc<dyn crate::backend::Backend>) -> SessionManager {
@@ -2198,12 +2288,6 @@ mod tests {
             *self.0.lock().unwrap() = Some(config.session_id.clone());
             FakeBackend.spawn(config).await
         }
-    }
-
-    fn manager_with(bus: EventBus) -> SessionManager {
-        let mut registry = BackendRegistry::new();
-        registry.register(Arc::new(FakeBackend));
-        SessionManager::new(registry, bus)
     }
 
     /// A manager whose `create` waits for `ready`, at most `timeout`.
@@ -2240,24 +2324,6 @@ mod tests {
         let started = tokio::time::Instant::now();
         sessions.create(params(None)).await.unwrap();
         assert!(started.elapsed() >= Duration::from_millis(200));
-    }
-
-    fn manager() -> SessionManager {
-        manager_with(EventBus::new())
-    }
-
-    /// Creates a session and returns its id.
-    async fn create(sessions: &SessionManager, params: SessionCreateParams) -> String {
-        sessions.create(params).await.unwrap().session_id
-    }
-
-    fn params(prompt: Option<&str>) -> SessionCreateParams {
-        SessionCreateParams {
-            backend: "fake".into(),
-            cwd: std::env::temp_dir(),
-            prompt: prompt.map(str::to_string),
-            permission_mode: None,
-        }
     }
 
     /// Records whether each session it starts was given plugin tools, and
@@ -2359,58 +2425,6 @@ mod tests {
         assert!(sessions.sessions().reserved.is_empty());
     }
 
-    /// Replay from seq 1, then live events, up to and including the first one matching `stop`.
-    async fn events_until(
-        sessions: &SessionManager,
-        id: &str,
-        stop: fn(&AgentEvent) -> bool,
-    ) -> Vec<(u64, AgentEvent)> {
-        let Subscription {
-            replay, mut live, ..
-        } = sessions.subscribe(id, 0).unwrap();
-        let mut events = replay;
-        while !events.iter().any(|(_, e)| stop(e)) {
-            let update = tokio::time::timeout(WAIT, live.recv())
-                .await
-                .expect("timed out waiting for an event")
-                .unwrap();
-            if let SessionUpdate::Event { seq, event } = update {
-                events.push((seq, event));
-            }
-        }
-        events
-    }
-
-    /// The events of `sub` (its replay first, then live ones), up to and including the first one
-    /// matching `stop`. `sub` keeps its place, so the next call continues after that event.
-    async fn follow(
-        sub: &mut Subscription,
-        stop: fn(&AgentEvent) -> bool,
-    ) -> Vec<(u64, AgentEvent)> {
-        let mut events = Vec::new();
-        while !sub.replay.is_empty() {
-            let (seq, event) = sub.replay.remove(0);
-            let done = stop(&event);
-            events.push((seq, event));
-            if done {
-                return events;
-            }
-        }
-        loop {
-            let update = tokio::time::timeout(WAIT, sub.live.recv())
-                .await
-                .expect("timed out waiting for an event")
-                .unwrap();
-            if let SessionUpdate::Event { seq, event } = update {
-                let done = stop(&event);
-                events.push((seq, event));
-                if done {
-                    return events;
-                }
-            }
-        }
-    }
-
     #[tokio::test]
     async fn the_model_switches_and_is_recorded() {
         let _home = TempHome::new();
@@ -2472,10 +2486,6 @@ mod tests {
         let id = create(&sessions, p).await;
         assert_eq!(sessions.list()[0].mode.as_deref(), Some("plan"));
         assert_eq!(sessions.backend_info(&id).unwrap().name, "fake");
-    }
-
-    fn is_turn_end(event: &AgentEvent) -> bool {
-        matches!(event, AgentEvent::TurnCompleted { .. })
     }
 
     fn is_exit(event: &AgentEvent) -> bool {

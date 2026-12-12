@@ -9,8 +9,9 @@ use h7_protocol::methods::{
     capability, method,
 };
 use h7_protocol::plugin::{
-    CommandListResult, CommandRunParams, PluginListResult, PluginNameParams, PluginReloadParams,
-    StatusSegment, StatusUpdatedParams, ToolCallParams, ToolCallResult, ToolListResult,
+    CommandCompleteParams, CommandCompleteResult, CommandListResult, CommandRunParams,
+    PluginListResult, PluginNameParams, PluginReloadParams, StatusSegment, StatusUpdatedParams,
+    ToolCallParams, ToolCallResult, ToolListResult,
 };
 use h7_protocol::rpc::{Message, Notification, Request, Response, RpcError, code};
 use serde::Serialize;
@@ -20,7 +21,9 @@ use std::sync::Arc;
 use tokio::sync::{broadcast, oneshot};
 use tracing::instrument::WithSubscriber;
 
-use crate::plugins::{PluginError, PluginHost};
+use crate::args::{ArgCx, Completion, complete, parse_args};
+use crate::commands::{builtin_commands, complete_builtin, is_builtin, run_builtin};
+use crate::plugins::{CommandArgs, PluginError, PluginHost};
 use crate::session::{SessionError, SessionUpdate, Subscription};
 use crate::state::{ClientHandle, ServerState};
 
@@ -139,6 +142,7 @@ pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Reque
         method::SESSION_INTERRUPT => session_interrupt(state, request.params).await,
         method::SESSION_APPROVE => session_approve(state, request.params).await,
         method::COMMAND_LIST => command_list(state),
+        method::COMMAND_COMPLETE => command_complete(state, request.params).await,
         method::PLUGIN_LIST => plugin_list(state),
         method::TOOL_LIST => tool_list(state),
         other => Err(RpcError::new(
@@ -180,10 +184,14 @@ fn plugin_error(error: PluginError) -> RpcError {
 }
 
 fn command_list(state: &ServerState) -> Result<Value, RpcError> {
-    to_value(CommandListResult {
-        commands: plugins(state)?.commands(),
-        keys: vec![],
-    })
+    let mut commands = builtin_commands();
+    let mut keys = Vec::new();
+    if let Some(host) = state.plugins() {
+        // A plugin cannot take a built-in's name; this is a defence in depth.
+        commands.extend(host.commands().into_iter().filter(|c| !is_builtin(&c.name)));
+        keys = host.keys();
+    }
+    to_value(CommandListResult { commands, keys })
 }
 
 fn plugin_list(state: &ServerState) -> Result<Value, RpcError> {
@@ -198,22 +206,94 @@ fn tool_list(state: &ServerState) -> Result<Value, RpcError> {
     })
 }
 
+/// The session ids and cwd a command's arguments are parsed against.
+fn session_facts(
+    state: &ServerState,
+    session_id: &str,
+) -> Result<(Vec<String>, std::path::PathBuf), RpcError> {
+    let list = state.sessions().list();
+    let cwd = list
+        .iter()
+        .find(|s| s.id == session_id)
+        .map(|s| s.cwd.clone())
+        .ok_or_else(|| session_error(SessionError::NotFound(session_id.to_string())))?;
+    Ok((list.into_iter().map(|s| s.id).collect(), cwd))
+}
+
 async fn command_run(state: &ServerState, params: Value) -> Result<Value, RpcError> {
     let params: CommandRunParams = parse(params)?;
-    let host = plugins(state)?;
     // An unknown session is the caller's mistake, whatever the command.
-    if !state
-        .sessions()
-        .list()
-        .iter()
-        .any(|s| s.id == params.session_id)
-    {
-        return Err(session_error(SessionError::NotFound(params.session_id)));
+    let (ids, cwd) = session_facts(state, &params.session_id)?;
+    if is_builtin(&params.name) {
+        run_builtin(
+            state.sessions(),
+            &params.session_id,
+            &params.name,
+            &params.args,
+        )
+        .await?;
+        return to_value(Empty {});
     }
-    host.run_command(&params.session_id, &params.name, &params.args)
+    let host = state.plugins().ok_or_else(|| {
+        RpcError::new(
+            code::UNKNOWN_COMMAND,
+            format!("unknown command: /{}", params.name),
+        )
+    })?;
+    // A name the host does not list still goes to it, which answers `UnknownCommand`.
+    let info = host.commands().into_iter().find(|c| c.name == params.name);
+    let args = match info.filter(|c| !c.args.is_empty()) {
+        None => CommandArgs::Text(params.args.clone()),
+        Some(info) => {
+            let cx = ArgCx {
+                cwd: &cwd,
+                sessions: &ids,
+                enum_values: &|_| Vec::new(),
+            };
+            CommandArgs::Declared(
+                parse_args(&params.name, &info.args, &params.args, &cx)
+                    .map_err(|usage| RpcError::new(code::INVALID_PARAMS, usage))?,
+            )
+        }
+    };
+    host.run_command(&params.session_id, &params.name, args)
         .await
         .map_err(plugin_error)?;
     to_value(Empty {})
+}
+
+async fn command_complete(state: &ServerState, params: Value) -> Result<Value, RpcError> {
+    let params: CommandCompleteParams = parse(params)?;
+    let (ids, cwd) = session_facts(state, &params.session_id)?;
+    let candidates = if is_builtin(&params.name) {
+        complete_builtin(
+            state.sessions(),
+            &params.session_id,
+            &params.name,
+            &params.args,
+        )?
+    } else if let Some(host) = state.plugins() {
+        match host.commands().into_iter().find(|c| c.name == params.name) {
+            None => Vec::new(),
+            Some(info) => {
+                let cx = ArgCx {
+                    cwd: &cwd,
+                    sessions: &ids,
+                    enum_values: &|_| Vec::new(),
+                };
+                match complete(&info.args, &params.args, &cx) {
+                    Completion::Done(list) => list,
+                    Completion::Ask { arg, prefix } => {
+                        host.complete(&params.session_id, &params.name, &arg, &prefix)
+                            .await
+                    }
+                }
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    to_value(CommandCompleteResult { candidates })
 }
 
 async fn plugin_reload(state: &ServerState, params: Value) -> Result<Value, RpcError> {
@@ -273,7 +353,7 @@ async fn tool_call(state: &ServerState, params: Value) -> Result<Value, RpcError
     to_value(host.call_tool(&params.name, params.input).await)
 }
 
-fn session_error(error: SessionError) -> RpcError {
+pub(crate) fn session_error(error: SessionError) -> RpcError {
     let code = match &error {
         SessionError::NotFound(_) => code::SESSION_NOT_FOUND,
         SessionError::UnknownBackend(_) => code::UNKNOWN_BACKEND,
@@ -561,9 +641,10 @@ fn hello(state: &ServerState, client: &ClientHandle, params: Value) -> Result<Va
         capability::TURNS.to_string(),
         capability::APPROVALS.to_string(),
         capability::UNSUBSCRIBE.to_string(),
+        capability::COMMANDS.to_string(),
+        capability::COMPLETION.to_string(),
     ];
     if state.plugins().is_some() {
-        capabilities.push(capability::COMMANDS.to_string());
         capabilities.push(capability::PLUGINS.to_string());
     }
     to_value(HelloResult {

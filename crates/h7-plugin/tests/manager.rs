@@ -456,9 +456,10 @@ async fn commands_and_tools_through_the_server() {
         .request(method::COMMAND_LIST, json!({}))
         .await
         .unwrap();
-    assert_eq!(commands.commands.len(), 1);
-    assert_eq!(commands.commands[0].name, "hello");
-    assert_eq!(commands.commands[0].plugin, "p");
+    // The built-ins come first, then the plugins' commands.
+    assert_eq!(commands.commands.len(), 3);
+    assert_eq!(commands.commands[2].name, "hello");
+    assert_eq!(commands.commands[2].plugin, "p");
     let q = h.info("q").await.unwrap();
     assert_eq!(q.state, PluginState::Loaded);
     assert!(q.commands.is_empty() && q.tools.is_empty());

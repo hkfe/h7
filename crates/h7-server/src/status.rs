@@ -70,7 +70,7 @@ mod tests {
     use crate::backend::BackendRegistry;
     use crate::backend::fake::FakeBackend;
     use crate::bus::{EventBus, Interceptor};
-    use crate::plugins::{PluginError, SessionActions, StatusCx};
+    use crate::plugins::{CommandArgs, PluginError, SessionActions, StatusCx};
     use crate::session::{SessionManager, SessionOptions};
 
     const WAIT: Duration = Duration::from_secs(5);
@@ -110,7 +110,7 @@ mod tests {
         fn commands(&self) -> Vec<CommandInfo> {
             Vec::new()
         }
-        async fn run_command(&self, _: &str, _: &str, _: &str) -> Result<(), PluginError> {
+        async fn run_command(&self, _: &str, _: &str, _: CommandArgs) -> Result<(), PluginError> {
             Ok(())
         }
         fn tools(&self) -> Vec<ToolInfo> {
