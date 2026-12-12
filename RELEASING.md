@@ -15,7 +15,8 @@ feature/x ──PR──► staging ──"Release vX.Y.Z" PR──► master �
 ```
 
 - Branch features from `staging` and open the PR into `staging`. CI (fmt,
-  clippy, tests on Linux, Windows and macOS) must pass before it merges.
+  clippy, tests on Linux, Windows and macOS, for the parts the PR touches; see
+  [CONTRIBUTING.md](CONTRIBUTING.md#ci)) must pass before it merges.
 - Nothing reaches `master` except a release PR or a hotfix PR.
 - The PR title becomes the CHANGELOG line, so write it for a reader of the
   changelog.
@@ -143,9 +144,14 @@ These live in GitHub, not in files, so the workflows cannot set them.
    - *Restrict deletions*, *Block force pushes*;
    - *Require a pull request before merging* (approvals: 0 for a solo
      project, more for a team);
-   - *Require status checks to pass*, with the CI checks
+   - *Require status checks to pass*, with the single CI check **`ci-result`**
+     (it appears in the picker after CI has run once on any branch). Do not
+     require the individual jobs (`fmt and clippy`, `test (...)`,
+     `actionlint`, `docs`): CI skips the ones a change does not need, and a
+     required check that is skipped leaves the PR waiting. `ci-result` fails
+     if any job failed or was cancelled and passes otherwise. If the old
      `check (ubuntu-latest)`, `check (windows-latest)`, `check (macos-latest)`
-     (they appear in the picker after CI has run once on any branch).
+     checks are still required, remove them: those jobs no longer exist.
    - Do **not** add a bypass for GitHub Actions on these branches: the
      workflows never push to `master` or `staging`, only to `release/*` and
      `back-merge/*` branches and tags.
@@ -159,12 +165,16 @@ These live in GitHub, not in files, so the workflows cannot set them.
 
 ## Files
 
-- `.github/workflows/ci.yml`: fmt, clippy, tests; on pushes to `master` and
-  `staging`, on every PR, and when started by the release workflows.
+- `.github/workflows/ci.yml`: fmt, clippy, tests, actionlint, docs links; on
+  pushes to `master` and `staging`, on every PR (only the jobs the change
+  needs), and when started by the release workflows (everything: they use
+  `gh workflow run`, and a dispatched run always runs every job).
 - `.github/workflows/prepare-release.yml`: *Prepare release* (manual).
 - `.github/workflows/tag-release.yml`: *Tag release* (push to `master`).
 - `.github/workflows/release.yml`: *Release* (called by *Tag release*;
   manual for retries).
+- `.github/scripts/check-md-links.sh`: relative-link check for Markdown (CI
+  `docs` job).
 - `.github/scripts/release.py`: version arithmetic, `Cargo.toml` and
   `CHANGELOG.md` edits (`python3 .github/scripts/release.py --help`).
 - `CHANGELOG.md`: written by *Prepare release*; add notes under
