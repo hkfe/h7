@@ -1,6 +1,7 @@
 //! The TUI's colours, taken from the screensaver's time-of-day palette.
 
 use h7_protocol::event::SessionState;
+use h7_protocol::ui::StyleToken;
 use ratatui::style::{Color, Modifier, Style};
 
 use super::transcript::LineKind;
@@ -166,6 +167,21 @@ impl Theme {
             SessionState::Running => self.state_running,
             SessionState::Idle => self.state_idle,
             SessionState::Exited => self.state_exited,
+        }
+    }
+
+    /// The style a plugin's style token names.
+    #[allow(dead_code)] // Used by the widgets once panels are wired in.
+    pub fn token(&self, token: StyleToken) -> Style {
+        match token {
+            StyleToken::Text => self.assistant,
+            StyleToken::Dim => self.dim,
+            StyleToken::Accent => self.prompt,
+            StyleToken::Title => self.title,
+            StyleToken::Code => self.code,
+            StyleToken::Ok => self.tool_done,
+            StyleToken::Warn => self.approval_pending,
+            StyleToken::Error => self.error,
         }
     }
 
@@ -459,5 +475,26 @@ mod tests {
             assert_eq!(theme.status, theme.dim);
             assert_eq!(theme.state_exited, theme.dim);
         }
+    }
+
+    #[test]
+    fn every_style_token_reads_on_black() {
+        for hour in 0..24 {
+            let theme = Theme::for_hour(f64::from(hour), false);
+            for token in StyleToken::ALL {
+                if let Some(Color::Rgb(r, g, b)) = theme.token(token).fg {
+                    assert!(
+                        contrast_on_black([r, g, b]) >= MIN_CONTRAST,
+                        "{token:?} at {hour}h"
+                    );
+                }
+            }
+        }
+        let plain = Theme::for_hour(12.0, true);
+        assert!(
+            StyleToken::ALL
+                .iter()
+                .all(|t| plain.token(*t) == Style::new())
+        );
     }
 }

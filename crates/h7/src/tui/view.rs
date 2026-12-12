@@ -13,10 +13,11 @@ use ratatui::widgets::{Block, Clear, Widget};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::app::{
-    APPROVAL_BAR_LINES, App, ApprovalPrompt, INPUT_PROMPT_WIDTH, Mode, PluginPrompt, STATUS_LINES,
-    StatusFacts, input_width, transcript_height, transcript_width,
+    App, ApprovalPrompt, INPUT_PROMPT_WIDTH, Mode, PluginPrompt, StatusFacts, input_width,
+    transcript_width,
 };
 use h7_protocol::methods::ROLE_LABEL;
+use super::layout::{self, Demand};
 use h7_protocol::plugin::{CommandInfo, KeyBinding};
 
 use super::keys;
@@ -64,7 +65,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
     let approval = app.pending_approval();
     let plugin = app.plugin_prompt();
     let (input_rows, _, _) = app.input_layout(input_width(area.width));
-    let regions = regions(area, input_rows, app.approval_bar());
+    let regions = layout::compute(area, input_rows, app.approval_bar(), &Demand::default());
 
     draw_transcript(buf, regions.transcript, app, theme);
     if let (Some(bar), Some(prompt)) = (regions.approval, &approval) {
@@ -96,49 +97,13 @@ fn too_small(area: Rect) -> bool {
     area.width < MIN_COLUMNS || area.height < MIN_ROWS
 }
 
-/// The screen from top to bottom: transcript, approval bar (when one is
-/// pending), input, status line.
-struct Regions {
-    transcript: Rect,
-    approval: Option<Rect>,
-    input: Rect,
-    status: Rect,
-}
-
-/// Splits `area` into the heights the model lays out: `input_rows` is the
-/// first field of `App::input_layout`.
-fn regions(area: Rect, input_rows: u16, approval: bool) -> Regions {
-    let bar_height = if approval { APPROVAL_BAR_LINES } else { 0 };
-    let transcript_height = transcript_height(area.height, usize::from(input_rows), approval);
-    // On a terminal too short for the whole input box the transcript is
-    // already empty, and the input gets the rows that are left.
-    let input_height = area
-        .height
-        .saturating_sub(STATUS_LINES)
-        .saturating_sub(bar_height)
-        .saturating_sub(transcript_height)
-        .min(input_rows);
-
-    let row = |y: u16, height: u16| Rect::new(area.x, y, area.width, height).intersection(area);
-    let transcript = row(area.y, transcript_height);
-    let bar = row(transcript.bottom(), bar_height);
-    let input = row(bar.bottom(), input_height);
-    let status = row(input.bottom(), STATUS_LINES);
-    Regions {
-        transcript,
-        approval: approval.then_some(bar),
-        input,
-        status,
-    }
-}
-
 /// Where the terminal cursor goes: in the input, while it takes typing.
 fn cursor_position(app: &App, area: Rect) -> Option<Position> {
     if too_small(area) || *app.mode() != Mode::Normal || app.disconnected() {
         return None;
     }
     let (input_rows, cursor_row, cursor_column) = app.input_layout(input_width(area.width));
-    let input = regions(area, input_rows, app.approval_bar()).input;
+    let input = layout::compute(area, input_rows, app.approval_bar(), &Demand::default()).input;
     if input.is_empty() {
         return None;
     }
@@ -596,7 +561,13 @@ fn help_lines(
 
 /// Clears `frame` and draws a thin border with a title above and a hint
 /// below. Returns the area inside, one cell clear of the side borders.
-fn draw_box(buf: &mut Buffer, frame: Rect, title: &str, hint: &str, theme: &Theme) -> Rect {
+pub(super) fn draw_box(
+    buf: &mut Buffer,
+    frame: Rect,
+    title: &str,
+    hint: &str,
+    theme: &Theme,
+) -> Rect {
     let frame = frame.intersection(buf.area);
     if frame.width < 2 || frame.height < 2 {
         return Rect::default();
@@ -639,7 +610,7 @@ fn draw_lines(buf: &mut Buffer, area: Rect, lines: &[String], style: Style) {
 
 /// Writes `text` at (`x`, `y`), cut at the right edge of `area`; nothing when
 /// the position is outside `area` or the buffer.
-fn put(buf: &mut Buffer, area: Rect, x: u16, y: u16, text: &str, style: Style) {
+pub(super) fn put(buf: &mut Buffer, area: Rect, x: u16, y: u16, text: &str, style: Style) {
     let area = area.intersection(buf.area);
     if !area.contains(Position::new(x, y)) {
         return;
@@ -648,7 +619,7 @@ fn put(buf: &mut Buffer, area: Rect, x: u16, y: u16, text: &str, style: Style) {
 }
 
 /// A `width` x `height` rectangle in the middle of `area`, no larger than it.
-fn centered(area: Rect, width: u16, height: u16) -> Rect {
+pub(super) fn centered(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width);
     let height = height.min(area.height);
     Rect::new(
@@ -660,20 +631,20 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
 }
 
 /// A cell count as the terminal counts them.
-fn cells(count: usize) -> u16 {
+pub(super) fn cells(count: usize) -> u16 {
     u16::try_from(count).unwrap_or(u16::MAX)
 }
 
 /// Text from outside (ids, backend and model names, paths, messages) made
 /// safe for a single row: control characters replaced, line breaks turned
 /// into spaces.
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     transcript::sanitize(text).replace('\n', " ")
 }
 
 /// `text` cut or padded with spaces to exactly `width` cells (one less when
 /// a wide character would straddle the edge).
-fn pad(text: &str, width: usize) -> String {
+pub(super) fn pad(text: &str, width: usize) -> String {
     let mut out = truncate(text, width);
     let used = display_width(&out);
     out.extend(std::iter::repeat_n(' ', width.saturating_sub(used)));
