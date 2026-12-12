@@ -19,7 +19,7 @@ use crate::layout::Layout;
 use crate::lock::{LockError, Locked, Lockfile};
 use crate::profile::{ProfileError, write_gitignore};
 use crate::registry::fetch_git;
-use crate::tree::{MARKER, Tree, TreeError, hex, validate_path};
+use crate::tree::{MARKER, Tree, TreeError, checksum_dir, hex, validate_path};
 
 /// Reads the permissions a plugin folder asks for (`plugin.toml`); the binary
 /// passes `h7_plugin::permissions::read_manifest`.
@@ -322,6 +322,79 @@ impl<'a> Installer<'a> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateOutcome {
+    UpToDate {
+        version: String,
+    },
+    Updated {
+        from: String,
+        placed: Placed,
+        /// The new `plugin.toml` asks for something else: the server will ask again.
+        permissions_changed: bool,
+    },
+}
+
+impl Installer<'_> {
+    /// Moves installed plugin `name` to `resolved` (newer or older). A folder
+    /// edited by hand (checksum differs from the lock) is refused unless `force`.
+    pub fn update(
+        &self,
+        name: &str,
+        resolved: &Resolved,
+        force: bool,
+    ) -> Result<UpdateOutcome, InstallError> {
+        let _lock = InstallLock::acquire(self.layout)?;
+        let mut lock = Lockfile::load(&self.layout.lock_file())?;
+        let Some(current) = lock.plugins.get(name).cloned() else {
+            return Err(InstallError::NotInstalled(name.to_owned()));
+        };
+        let next = Locked::from_resolved(resolved);
+        let dir = self.layout.plugins_dir().join(name);
+        let present = dir.exists();
+        let same_tree = next.commit == current.commit && next.sha256 == current.sha256;
+        if same_tree && present {
+            return Ok(UpdateOutcome::UpToDate {
+                version: current.version,
+            });
+        }
+        if present && !force && checksum_dir(&dir).ok().as_deref() != Some(current.sha256.as_str())
+        {
+            return Err(InstallError::Modified(name.to_owned()));
+        }
+        let before = present
+            .then(|| {
+                (self.read_permissions)(&dir)
+                    .ok()
+                    .map(PermissionSet::normalized)
+            })
+            .flatten();
+        let placed = self.place(name, &next, Some(&resolved.version.permissions), present)?;
+        let permissions_changed = before.as_ref() != Some(&placed.permissions);
+        lock.plugins.insert(name.to_owned(), next);
+        self.save_lock(&lock)?;
+        Ok(UpdateOutcome::Updated {
+            from: current.version,
+            placed,
+            permissions_changed,
+        })
+    }
+
+    /// Removes an installed plugin's folder and lock entry. A plugin that is
+    /// not in the lock is the user's own and is never touched.
+    pub fn remove(&self, name: &str) -> Result<Locked, InstallError> {
+        let _lock = InstallLock::acquire(self.layout)?;
+        let mut lock = Lockfile::load(&self.layout.lock_file())?;
+        let Some(locked) = lock.plugins.remove(name) else {
+            return Err(InstallError::NotInstalled(name.to_owned()));
+        };
+        let dir = self.layout.plugins_dir().join(name);
+        remove_tree(&dir).map_err(io_error(&dir))?;
+        self.save_lock(&lock)?;
+        Ok(locked)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -528,5 +601,125 @@ mod tests {
         assert!(matches!(error, InstallError::BadSource(_)), "{error:?}");
         let error = fetch_tree(&layout, &git(), &repo.url(), "", "HEAD").unwrap_err();
         assert!(matches!(error, InstallError::BadSource(_)), "{error:?}");
+    }
+
+    use crate::test_support::Repo;
+
+    /// Version 1.0.0 then 1.1.0 of `hello` in one source repo; 1.1.0 asks to run git.
+    fn two_versions() -> (Repo, IndexEntry) {
+        let repo = Repo::new();
+        repo.write("init.luau", "return 1\n");
+        let c1 = repo.commit("1.0.0");
+        repo.write("init.luau", "return 2\n");
+        repo.write("plugin.toml", "[permissions]\nexec = [\"git\"]\n");
+        let c2 = repo.commit("1.1.0");
+        let mut entry = entry_for("hello", &repo, "", "1.0.0", &c1, PermissionSet::default());
+        let newer = entry_for("hello", &repo, "", "1.1.0", &c2, git_perms());
+        entry.versions.push(newer.versions[0].clone());
+        (repo, entry)
+    }
+
+    fn at(entry: &IndexEntry, version: usize) -> Resolved {
+        Resolved {
+            registry: "local".into(),
+            entry: entry.clone(),
+            version: entry.versions[version].clone(),
+        }
+    }
+
+    #[test]
+    fn update_replaces_the_tree_and_reports_new_permissions() {
+        crate::skip_without_git!();
+        let (_dir, layout) = home();
+        let (_repo, entry) = two_versions();
+        let installer = Installer::new(&layout, &git(), &fake_permissions);
+        installer.install(&at(&entry, 0)).unwrap();
+        assert_eq!(
+            installer.update("hello", &at(&entry, 0), false).unwrap(),
+            UpdateOutcome::UpToDate {
+                version: "1.0.0".into()
+            }
+        );
+        let UpdateOutcome::Updated {
+            from,
+            placed,
+            permissions_changed,
+        } = installer.update("hello", &at(&entry, 1), false).unwrap()
+        else {
+            panic!("not updated");
+        };
+        assert_eq!((from.as_str(), placed.version.as_str()), ("1.0.0", "1.1.0"));
+        assert!(permissions_changed);
+        assert_eq!(
+            std::fs::read_to_string(placed.dir.join("init.luau")).unwrap(),
+            "return 2\n"
+        );
+        assert_eq!(
+            Lockfile::load(&layout.lock_file()).unwrap().plugins["hello"].version,
+            "1.1.0"
+        );
+        let names: Vec<String> = std::fs::read_dir(layout.plugins_dir())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["hello"], "no staging or old folder left");
+        // Downgrade to a pinned version works the same way.
+        assert!(matches!(
+            installer.update("hello", &at(&entry, 0), false),
+            Ok(UpdateOutcome::Updated { .. })
+        ));
+    }
+
+    #[test]
+    fn update_refuses_a_hand_edited_plugin_without_force() {
+        crate::skip_without_git!();
+        let (_dir, layout) = home();
+        let (_repo, entry) = two_versions();
+        let installer = Installer::new(&layout, &git(), &fake_permissions);
+        installer.install(&at(&entry, 0)).unwrap();
+        std::fs::write(
+            layout.plugins_dir().join("hello").join("init.luau"),
+            "edited",
+        )
+        .unwrap();
+        assert!(matches!(
+            installer.update("hello", &at(&entry, 1), false),
+            Err(InstallError::Modified(_))
+        ));
+        assert!(matches!(
+            installer.update("hello", &at(&entry, 1), true),
+            Ok(UpdateOutcome::Updated { .. })
+        ));
+    }
+
+    #[test]
+    fn remove_deletes_the_folder_and_the_lock_entry_only_for_installed_plugins() {
+        crate::skip_without_git!();
+        let (_dir, layout) = home();
+        let (_repo, entry) = two_versions();
+        let installer = Installer::new(&layout, &git(), &fake_permissions);
+        assert!(matches!(
+            installer.update("hello", &at(&entry, 0), false),
+            Err(InstallError::NotInstalled(_))
+        ));
+        installer.install(&at(&entry, 0)).unwrap();
+        let removed = installer.remove("hello").unwrap();
+        assert_eq!(removed.version, "1.0.0");
+        assert!(!layout.plugins_dir().join("hello").exists());
+        assert!(
+            Lockfile::load(&layout.lock_file())
+                .unwrap()
+                .plugins
+                .is_empty()
+        );
+        std::fs::create_dir_all(layout.plugins_dir().join("mine")).unwrap();
+        assert!(matches!(
+            installer.remove("mine"),
+            Err(InstallError::NotInstalled(_))
+        ));
+        assert!(
+            layout.plugins_dir().join("mine").exists(),
+            "the user's own plugin is never touched"
+        );
     }
 }

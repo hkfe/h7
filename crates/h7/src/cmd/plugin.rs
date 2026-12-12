@@ -47,12 +47,25 @@ pub enum PluginCommand {
     Search { query: String },
     /// Install a plugin from a registry: [registry/]name[@version].
     Install { plugin: String },
+    /// Update installed plugins from the cached indexes (all, or one; name@version pins a version).
+    Update {
+        plugin: Option<String>,
+        /// Replace a plugin folder that was edited by hand.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Remove a plugin installed from a registry (its data in plugin-data/ stays).
+    Remove { name: String },
 }
 
 pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
     let command = match command {
         PluginCommand::Search { query } => return super::install::search(&query),
         PluginCommand::Install { plugin } => return super::install::install(&plugin),
+        PluginCommand::Update { plugin, force } => {
+            return super::install::update(plugin.as_deref(), force);
+        }
+        PluginCommand::Remove { name } => return super::install::remove(&name),
         other => other,
     };
     super::runtime()?.block_on(async {
@@ -146,7 +159,10 @@ pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
                 Ok(ExitCode::SUCCESS)
             }
             // Dispatched above, before connecting.
-            PluginCommand::Search { .. } | PluginCommand::Install { .. } => {
+            PluginCommand::Search { .. }
+            | PluginCommand::Install { .. }
+            | PluginCommand::Update { .. }
+            | PluginCommand::Remove { .. } => {
                 anyhow::bail!("internal error: plugin command dispatched twice")
             }
         }

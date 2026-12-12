@@ -178,3 +178,68 @@ fn registry_entry_prints_a_valid_entry() {
     );
     assert_eq!(parsed.description, "Says hello", "from plugin.toml");
 }
+
+#[test]
+fn update_asks_again_for_new_permissions_and_remove_forgets_the_approval() {
+    if !have_git() {
+        eprintln!("skipped: git is not installed");
+        return;
+    }
+    let source = Repo::new();
+    source.write("init.luau", INIT);
+    let c1 = source.commit("1.0.0");
+    source.write("plugin.toml", MANIFEST);
+    let c2 = source.commit("1.1.0");
+    let mut entry = entry_for("hello", &source, "", "1.0.0", &c1, PermissionSet::default());
+    let perms = PermissionSet {
+        exec: vec!["git".into()],
+        ..Default::default()
+    };
+    let newer = entry_for("hello", &source, "", "1.1.0", &c2, perms);
+    let v1_only = registry_repo(std::slice::from_ref(&entry));
+    entry.versions.push(newer.versions[0].clone());
+
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let _server = ServerGuard(home);
+    ok(home, &["registry", "remove", "default"]);
+    ok(
+        home,
+        &[
+            "registry",
+            "add",
+            "local",
+            &v1_only.url(),
+            "--path",
+            "h7-plugins",
+        ],
+    );
+    ok(home, &["plugin", "install", "hello"]);
+    assert!(
+        ok(home, &["plugin", "list"]).contains("loaded"),
+        "1.0.0 asks for nothing"
+    );
+
+    // The registry gains 1.1.0; nothing changes until the user fetches and updates.
+    v1_only.write(
+        "h7-plugins/plugins/hello.toml",
+        &toml::to_string(&entry).unwrap(),
+    );
+    v1_only.commit("1.1.0");
+    assert!(ok(home, &["plugin", "update"]).contains("up to date"));
+    ok(home, &["registry", "update"]);
+    let updated = ok(home, &["plugin", "update"]);
+    assert!(updated.contains("hello: 1.0.0 -> 1.1.0"), "{updated}");
+    assert!(updated.contains("now asks to: run git"), "{updated}");
+    assert!(ok(home, &["plugin", "list"]).contains("needs_approval"));
+    ok(home, &["plugin", "approve", "hello", "--yes"]);
+
+    let removed = ok(home, &["plugin", "remove", "hello"]);
+    assert!(removed.contains("removed hello"), "{removed}");
+    assert!(!home.join("plugins").join("hello").exists());
+    let approvals = std::fs::read_to_string(home.join("plugins.json")).unwrap();
+    assert!(
+        !approvals.contains("\"hello\":"),
+        "approval forgotten: {approvals}"
+    );
+}
