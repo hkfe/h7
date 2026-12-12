@@ -412,11 +412,12 @@ value of the wrong type reads as the default.
 - `/mode` and `/model` work as with Claude. `/mode` takes `default`,
   `read-only` or `full-access` (the rows above; the Claude names are accepted
   at session creation only). Nothing selects `full-access` except naming it.
-  `/model` takes a model Codex lists (`model/list`, visible models, asked once
-  per server after the first Codex session opens its thread and then cached).
-  Until that answer arrives, and if Codex gives none, the list is the short
-  fallback `gpt-5-codex`, `gpt-5`; a session captures the list when it is
-  created, so the first Codex session of a server offers the fallback. A
+  `/model` takes a model Codex lists (`model/list`, visible models, asked
+  when a Codex session opens its thread and the server has no list yet, then
+  cached). H7 guesses no model name: until that answer arrives, or if Codex
+  gives none, `/model <name>` says Codex cannot switch models (a failed list
+  is asked again by the next session). Sessions read the list live, so the
+  first Codex session can switch as soon as Codex has answered. A
   switch is sent with the next turn (`model`, `approvalPolicy`,
   `sandboxPolicy` on `turn/start`): no restart, and a turn already running is
   not affected. Tab completion lists the same names. Owner manual check: with

@@ -94,6 +94,16 @@ pub(crate) async fn run_builtin(
         .find(|c| c.name == name)
         .ok_or_else(|| unknown(name))?;
     let facts = facts(sessions, session_id)?;
+    // A backend with no names to offer cannot switch: say so, rather than
+    // "must be one of" an empty list.
+    if facts.values(&spec.args[0]).is_empty() && !input.trim().is_empty() {
+        let value = input.trim().to_string();
+        return match name {
+            "model" => sessions.set_model(session_id, value).await,
+            _ => sessions.set_mode(session_id, value).await,
+        }
+        .map_err(session_error);
+    }
     let values = |s: &ArgSpec| facts.values(s);
     let cx = ArgCx {
         cwd: &facts.cwd,

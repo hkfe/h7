@@ -103,11 +103,13 @@
 //! ever widens it, and the Claude mode names are accepted at session creation
 //! only (see [`policy_for`]), not as switch targets.
 //!
-//! Models come from Codex's `model/list` (visible models, by `id`), asked once
-//! per backend after the first thread opens and cached for the life of the
-//! server. [`FALLBACK_MODELS`] is what a backend reports until then, and for
-//! good when Codex does not answer. A session captures the list when it is
-//! created, so the very first session of a server sees the fallback list.
+//! Models come from Codex's `model/list` (visible models, by `id`), asked
+//! after a thread opens while the backend has no list yet, and cached for the
+//! life of the server. H7 guesses no model name: until Codex answers (or if
+//! it never does) the list is empty and `/model` says Codex cannot switch
+//! models; a failed `model/list` is asked again when the next thread opens.
+//! Sessions read the list live from the backend, so the first session can
+//! switch as soon as its thread's `model/list` has answered.
 //!
 //! # What H7 writes
 //!
@@ -179,9 +181,6 @@ const BACKEND: &str = "codex";
 
 /// The mode names a session can switch to; see "Models and modes".
 pub const MODES: &[&str] = &["default", "read-only", "full-access"];
-
-/// The models reported until (or unless) `model/list` answers.
-pub const FALLBACK_MODELS: &[&str] = &["gpt-5-codex", "gpt-5"];
 
 /// The model names learned from Codex's `model/list`, shared by the sessions
 /// of one backend. Set once; the names live as long as the program (one
@@ -1310,7 +1309,7 @@ impl Backend for CodexBackend {
             name: BACKEND,
             tool_injection: true,
             gate_tools: true,
-            models: self.models.get().unwrap_or(FALLBACK_MODELS),
+            models: self.models.get().unwrap_or(&[]),
             modes: MODES,
             asking_modes: ASKING_MODES,
         }
@@ -3818,18 +3817,18 @@ mod backend_tests {
     }
 
     #[test]
-    fn describe_lists_modes_and_fallback_models() {
+    fn describe_lists_modes_and_no_model_until_codex_answers() {
         let info = CodexBackend::new().describe();
         assert_eq!(info.modes, ["default", "read-only", "full-access"]);
-        assert_eq!(info.models, FALLBACK_MODELS);
-        assert!(!info.models.is_empty());
+        // No model name is guessed: Codex's own `model/list` is the only source.
+        assert!(info.models.is_empty(), "{:?}", info.models);
     }
 
     #[tokio::test]
-    async fn model_list_replaces_the_fallback_for_later_sessions() {
+    async fn model_list_fills_the_models() {
         let _home = TempHome::new();
         let backend = backend(&[]);
-        assert_eq!(backend.describe().models, FALLBACK_MODELS);
+        assert!(backend.describe().models.is_empty());
         let mut handle = backend.spawn(config()).await.unwrap();
         say(&handle, "hello").await;
         turn(&mut handle).await;
@@ -3839,13 +3838,26 @@ mod backend_tests {
     }
 
     #[tokio::test]
-    async fn a_failed_model_list_leaves_the_fallback() {
+    async fn a_failed_model_list_leaves_no_model_to_switch_to() {
+        use crate::commands::run_builtin;
+        let _home = TempHome::new();
         let backend = backend(&["--fail", "model-list"]);
-        let mut handle = backend.spawn(config()).await.unwrap();
-        say(&handle, "hello").await;
-        turn(&mut handle).await;
-        assert_eq!(backend.describe().models, FALLBACK_MODELS);
-        shut_down(handle).await;
+        let sessions = manager(backend);
+        let id = sessions.create(params("hello")).await.unwrap().session_id;
+        turns_done(&sessions, &id, 1).await;
+        assert!(sessions.backend_info(&id).unwrap().models.is_empty());
+        let error = run_builtin(&sessions, &id, "model", "gpt-5-codex")
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:?}").contains("cannot switch models"),
+            "{error:?}"
+        );
+        // Modes do not depend on Codex's answer.
+        run_builtin(&sessions, &id, "mode", "read-only")
+            .await
+            .unwrap();
+        sessions.close(&id).await.unwrap();
     }
 
     #[tokio::test]
@@ -3861,9 +3873,11 @@ mod backend_tests {
             result_of(&events, 1),
             "settings: model=- approval=- sandbox=-"
         );
-        // The first session learned nothing yet; ask for a name it can take.
+        // The first session sees Codex's list as soon as it answers, not the
+        // (empty) list from before its thread opened.
         let info = sessions.backend_info(&id).unwrap();
-        let model = info.models[0];
+        assert_eq!(info.models, ["fake-codex-1", "fake-codex-2"]);
+        let model = info.models[1];
         run_builtin(&sessions, &id, "model", model).await.unwrap();
         run_builtin(&sessions, &id, "mode", "read-only")
             .await
@@ -3928,6 +3942,8 @@ mod backend_tests {
         let _home = TempHome::new();
         let sessions = manager(backend(&[]));
         let id = sessions.create(params("hello")).await.unwrap().session_id;
+        // Once Codex has listed its models.
+        turns_done(&sessions, &id, 1).await;
         for (cmd, name) in [
             ("model", "no-such-model"),
             ("mode", "bypassPermissions"),
@@ -3966,7 +3982,9 @@ mod backend_tests {
         run_builtin(&sessions, &id, "mode", "full-access")
             .await
             .unwrap();
-        run_builtin(&sessions, &id, "model", "gpt-5").await.unwrap();
+        run_builtin(&sessions, &id, "model", "fake-codex-1")
+            .await
+            .unwrap();
         // The running turn is untouched.
         sessions.interrupt(&id).await.unwrap();
         let events = turns_done(&sessions, &id, 1).await;
@@ -3981,7 +3999,7 @@ mod backend_tests {
         let events = turns_done(&sessions, &id, 2).await;
         assert_eq!(
             result_of(&events, 2),
-            "settings: model=gpt-5 approval=never sandbox=dangerFullAccess"
+            "settings: model=fake-codex-1 approval=never sandbox=dangerFullAccess"
         );
         sessions.close(&id).await.unwrap();
     }
