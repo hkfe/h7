@@ -152,6 +152,7 @@ fn info(id: &str, cwd: &str, created_at_ms: u64, state: SessionState) -> Session
         pending_approvals: 0,
         model: Some("opus".into()),
         mode: None,
+        labels: Default::default(),
     }
 }
 
