@@ -377,11 +377,13 @@ loading any plugin: the way out if one misbehaves.
   itself parses as a read or a search (Codex's own classification stays in the
   tool input as `commandActions`). File changes are `edit`, web searches `web`,
   calls to Codex's own MCP servers `other`.
+- A plugin that approves `read` and `search` kinds does not approve a Codex
+  command: every one is `shell`.
 - Approvals: Codex's command and file-change approvals appear as H7 approvals
   (`h7 approve <session> <id>`, add `--deny` to refuse). Denying lets the turn
   go on: Codex is told the command was declined and carries on. Any other
-  Codex prompt (for instance an MCP elicitation) is refused automatically and
-  H7 shows a notice.
+  Codex prompt (for instance a prompt from an MCP server) is refused
+  automatically and H7 shows a notice.
 - Interrupt: Ctrl+C or an interrupt cancels pending approvals and then
   interrupts the turn; the session stays usable.
 - Usage shows token counts and no cost: Codex reports none.
@@ -392,7 +394,12 @@ loading any plugin: the way out if one misbehaves.
 - Your Codex configuration applies, including the MCP servers it lists. Tool
   calls of those MCP servers are not confined by the Codex sandbox.
 - Plugin tools (`h7.tool`) are not given to Codex sessions: Codex would run
-  them without asking H7 for approval. They reach Claude sessions only.
+  them without asking H7 for approval. They reach Claude sessions only. H7
+  has no gate of its own for an MCP tool call made by Codex, and whether Codex
+  asks before calling one in `default` mode has not been checked against the
+  real CLI, so Codex does not get H7's MCP bridge until an `h7` tool call
+  through Codex is shown to raise an H7 approval of kind `plugin` before it
+  runs.
 - On Windows, a failed command with `setup refresh had errors` is a problem of
   the Codex sandbox on that machine. It is fixed in Codex, not in H7.
 - Closing a session can take up to 10 s: H7 closes Codex's input and waits for

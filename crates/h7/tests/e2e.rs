@@ -1677,3 +1677,91 @@ fn the_bridge_serves_a_plugin_tool() {
     assert_eq!(code, Some(1), "stderr: {err}");
     assert!(replies.is_empty());
 }
+
+// ---- plugin tools and plugins with the Codex backend ---------------------
+
+/// Starts `h7 run --backend codex <prompt>` and returns it with its session id.
+fn start_codex_run(home: &Path, prompt: &str) -> (ChildGuard, String) {
+    use std::io::{BufRead, BufReader};
+    let mut run = ChildGuard(
+        h7_codex(home)
+            .args(["run", "--backend", "codex", prompt])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut run_stderr = BufReader::new(run.0.stderr.take().unwrap());
+    let mut line = String::new();
+    run_stderr.read_line(&mut line).unwrap();
+    let id = line
+        .trim()
+        .strip_prefix("session ")
+        .unwrap_or_else(|| panic!("no session line: {line:?}"))
+        .to_string();
+    (run, id)
+}
+
+/// Answers approval `approval` of session `id` once it is pending.
+fn answer_approval(home: &Path, id: &str, approval: &str, extra: &[&str]) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let out = h7_codex(home)
+            .args(["approve", id, approval])
+            .args(extra)
+            .output()
+            .unwrap();
+        if out.status.success() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{}", describe(&out));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The text `run` printed, once it has exited.
+fn finish_run(mut run: ChildGuard) -> (std::process::ExitStatus, String) {
+    let status = exited_within(&mut run.0, Duration::from_secs(30))
+        .expect("run did not exit after the approval");
+    let mut out = String::new();
+    run.0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    (status, out)
+}
+
+#[test]
+fn a_codex_session_is_not_given_plugin_tools() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    copy_fixtures(home.path(), &["notes"]);
+
+    // A plugin provides a tool, but Codex gets no H7 bridge: H7 cannot gate a
+    // Codex MCP tool call itself. Given the bridge, the stand-in would ask
+    // first (an approval) and call the `notes` plugin; without it, `plugin`
+    // is a finished tool use of its own and the answer `noted`.
+    let (run, _id) = start_codex_run(home.path(), "plugin");
+    let (status, out) = finish_run(run);
+    assert!(status.success(), "{out}");
+    assert!(!out.contains("[approval"), "{out}");
+    assert!(out.trim_end().ends_with("noted"), "{out}");
+}
+
+#[test]
+fn auto_read_does_not_approve_a_codex_command() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    copy_fixtures(home.path(), &["auto-read"]);
+
+    // Every Codex command is `shell`, so a plugin that approves reads leaves
+    // it for the user.
+    let (run, id) = start_codex_run(home.path(), "approve");
+    std::thread::sleep(Duration::from_millis(700));
+    answer_approval(home.path(), &id, "0", &[]);
+    let (status, out) = finish_run(run);
+    assert!(status.success(), "{out}");
+    assert!(out.contains("[approval 0]"), "{out}");
+}
