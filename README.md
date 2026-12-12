@@ -369,9 +369,12 @@ so you are asked once. Only an approval (yours or a plugin hook's) runs the
 tool; a deny, an interrupt, the session closing, or no answer within 60 s
 means the tool does not run and Codex gets an error result.
 
-A plugin tool runs only for a session's agent: the server refuses a call from
-a bridge that names no session (one started by hand, or from a shell command
-the agent runs, which does not get the bridge's environment). This gate is
+A plugin tool runs only for a session's agent: each session's bridge gets a
+random token from the server, the server knows the session of a call by that
+token alone (never by a session id the caller claims), and it refuses a call
+without a live token (from a bridge started by hand, or from a shell command
+the agent runs, which does not get the bridge's environment, or after the
+session has ended). This gate is
 about what the agent does through its MCP tools; it is not a sandbox. Any
 program running as you that can reach the server (its pipe or socket) is a
 client like `h7` itself: it can answer approvals and run plugin commands.

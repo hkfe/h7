@@ -102,6 +102,10 @@ approval records grants nothing.
   sandbox.
 - A plugin tool runs only for a session's own agent: a bridge that names no
   session is refused.
+- Each session's bridge gets a per-session token (32 random bytes from the
+  OS, kept only in memory, never logged or written to disk, revoked when the
+  session ends). The server takes a tool call's session from that token
+  alone and refuses a call that claims a session without a live token.
 
 ### H7 holds no API keys
 

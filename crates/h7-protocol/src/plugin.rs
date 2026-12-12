@@ -249,12 +249,18 @@ pub struct ToolCallParams {
     pub name: String,
     #[serde(default)]
     pub input: Value,
-    /// The session whose agent made the call (the bridge reads it from
-    /// `H7_SESSION`). The server refuses a call without one. For a backend
-    /// whose agent may run a plugin tool without asking first, the server
-    /// asks for approval in this session before it runs the tool.
+    /// A session the caller claims. Never trusted: the server takes the
+    /// session from `bridge_token` and refuses a call that names a session
+    /// without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// The secret the server gave the bridge of one session (the bridge reads
+    /// it from `H7_BRIDGE_TOKEN`; capability `bridge_token`). The server runs
+    /// the call for that session, and refuses a call without a live token.
+    /// For a backend whose agent may run a plugin tool without asking first,
+    /// the server asks for approval in the session before it runs the tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge_token: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -455,9 +461,12 @@ mod tests {
             serde_json::to_value(&call).unwrap(),
             json!({"name":"t","input":null})
         );
+        assert_eq!(call.bridge_token, None);
         let call: ToolCallParams =
-            serde_json::from_value(json!({"name":"t","session_id":"s1"})).unwrap();
+            serde_json::from_value(json!({"name":"t","session_id":"s1","bridge_token":"k"}))
+                .unwrap();
         assert_eq!(call.session_id.as_deref(), Some("s1"));
+        assert_eq!(call.bridge_token.as_deref(), Some("k"));
     }
 
     #[test]

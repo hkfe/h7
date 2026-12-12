@@ -88,6 +88,9 @@ pub mod capability {
     pub const CONFIG: &str = "config";
     /// Plugin UI: `ui.attach`, `ui.event`, `ui.patch`. Advertised only with a plugin host.
     pub const UI: &str = "ui";
+    /// `tool.call` takes the session from `ToolCallParams.bridge_token`, never
+    /// from a claimed `session_id`. Advertised only with a plugin host.
+    pub const BRIDGE_TOKEN: &str = "bridge_token";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -432,6 +435,7 @@ mod tests {
             ),
             ("completion", "plugin_approvals", "config")
         );
+        assert_eq!(capability::BRIDGE_TOKEN, "bridge_token");
     }
 
     #[test]

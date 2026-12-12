@@ -18,7 +18,7 @@ use h7_protocol::methods::{
 use h7_protocol::plugin::{
     CommandListResult, CommandRunParams, PermissionSet, PluginApprovalNeededParams,
     PluginApproveParams, PluginInfo, PluginListResult, PluginNameParams, PluginReloadParams,
-    PluginState, StatusUpdatedParams, ToolCallParams, ToolCallResult, ToolListResult,
+    PluginState, StatusUpdatedParams, ToolCallResult, ToolListResult,
 };
 use h7_protocol::rpc::{Notification, code};
 use h7_protocol::test_support::TempHome;
@@ -605,18 +605,12 @@ async fn commands_and_tools_through_the_server() {
         .unwrap();
     assert_eq!(tools.tools.len(), 1);
     assert_eq!(tools.tools[0].description, "echoes");
+    // Straight to the host: a `tool.call` needs the bridge token of a
+    // session, which only the bridge the agent starts is given.
     let called: ToolCallResult = h
-        .client
-        .request(
-            method::TOOL_CALL,
-            ToolCallParams {
-                name: "echo".into(),
-                input: json!({"text": "direct"}),
-                session_id: Some(h.session.clone()),
-            },
-        )
-        .await
-        .unwrap();
+        .manager
+        .call_tool(Some(&h.session), "echo", json!({"text": "direct"}))
+        .await;
     assert_eq!(
         called,
         ToolCallResult {
@@ -625,17 +619,9 @@ async fn commands_and_tools_through_the_server() {
         }
     );
     let missing: ToolCallResult = h
-        .client
-        .request(
-            method::TOOL_CALL,
-            ToolCallParams {
-                name: "nope".into(),
-                input: json!({}),
-                session_id: Some(h.session.clone()),
-            },
-        )
-        .await
-        .unwrap();
+        .manager
+        .call_tool(Some(&h.session), "nope", json!({}))
+        .await;
     assert_eq!(
         missing,
         ToolCallResult {

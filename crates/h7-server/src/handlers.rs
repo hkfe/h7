@@ -511,23 +511,41 @@ fn pending_approvals(state: &ServerState, client: &ClientHandle) -> Option<onesh
     Some(go)
 }
 
-/// Runs a plugin tool for the agent of the session the call names (the
-/// bridge reads it from `H7_SESSION`). A call that names no session is
-/// refused: plugin tools run only for a session's agent, through its gate.
-/// A named session must exist, and the call runs only once it allows it: for
-/// a backend that gates tools, that is after an approval of kind `plugin` in
+/// Runs a plugin tool for the agent of the session whose bridge token the
+/// call presents (the bridge reads it from `H7_BRIDGE_TOKEN`). The session
+/// comes from the token only: a claimed `session_id` is never trusted, and a
+/// call that names a session without a live token is refused, as is a call
+/// with no session at all: plugin tools run only for a session's agent,
+/// through its gate. The call runs only once the session allows it: for a
+/// backend that gates tools, that is after an approval of kind `plugin` in
 /// the session (see "Plugin tool gate" in `session.rs`). A denied call does
 /// not run; the agent gets an error result saying so. A call for an unknown
 /// tool is answered by the host without asking.
 async fn tool_call(state: &ServerState, params: Value) -> Result<Value, RpcError> {
     let params: ToolCallParams = parse(params)?;
     let host = loaded_plugins(state).await?;
-    let Some(session_id) = &params.session_id else {
-        return Err(RpcError::new(
-            code::INVALID_PARAMS,
-            "tool.call needs a session_id: plugin tools run only for a session's agent",
-        ));
+    let session_id = match (&params.bridge_token, &params.session_id) {
+        (Some(token), _) => state.sessions().session_for_token(token).ok_or_else(|| {
+            RpcError::new(
+                code::INVALID_PARAMS,
+                "tool.call: the bridge token is not valid (its session may have ended)",
+            )
+        })?,
+        (None, Some(_)) => {
+            return Err(RpcError::new(
+                code::INVALID_PARAMS,
+                "tool.call names a session but has no bridge token: \
+                 only the bridge H7 started for a session may call for it",
+            ));
+        }
+        (None, None) => {
+            return Err(RpcError::new(
+                code::INVALID_PARAMS,
+                "tool.call needs a session's bridge token: plugin tools run only for a session's agent",
+            ));
+        }
     };
+    let session_id = &session_id;
     if host.tools().iter().any(|t| t.name == params.name) {
         let allowed = state
             .sessions()
@@ -885,6 +903,7 @@ fn hello(state: &ServerState, client: &ClientHandle, params: Value) -> Result<Va
         capabilities.push(capability::PLUGIN_APPROVALS.to_string());
         capabilities.push(capability::CONFIG.to_string());
         capabilities.push(capability::UI.to_string());
+        capabilities.push(capability::BRIDGE_TOKEN.to_string());
     }
     to_value(HelloResult {
         protocol_version: PROTOCOL_VERSION,
@@ -912,6 +931,94 @@ mod tests {
     use crate::session::SessionManager;
 
     const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// A server with the fake backend, the stub plugin host and a bridge, so
+    /// that every session it creates gets a bridge token.
+    fn bridged_state() -> ServerState {
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(FakeBackend));
+        let host = crate::backend::stub_host();
+        let options = crate::session::SessionOptions {
+            plugins: Some(Arc::clone(&host)),
+            bridge: Some(crate::backend::McpLaunch::bridge(std::path::PathBuf::from(
+                "/bin/h7",
+            ))),
+            ..Default::default()
+        };
+        ServerState::with_plugins(
+            SessionManager::with_options(registry, EventBus::new(), options),
+            Some(host),
+        )
+    }
+
+    async fn new_session(state: &ServerState) -> String {
+        state
+            .sessions()
+            .create(SessionCreateParams {
+                backend: "fake".into(),
+                cwd: std::env::temp_dir(),
+                prompt: None,
+                permission_mode: None,
+            })
+            .await
+            .unwrap()
+            .session_id
+    }
+
+    async fn whoami(state: &ServerState, params: Value) -> Result<String, RpcError> {
+        let mut params = params;
+        params["name"] = json!("whoami");
+        let result: ToolCallResult =
+            serde_json::from_value(tool_call(state, params).await?).unwrap();
+        Ok(result.text)
+    }
+
+    #[tokio::test]
+    async fn a_tool_call_runs_for_the_session_of_its_bridge_token() {
+        let _home = TempHome::new();
+        let state = bridged_state();
+        let a = new_session(&state).await;
+        let b = new_session(&state).await;
+        let token = state.sessions().bridge_token_of(&a).expect("a token");
+        assert_eq!(
+            whoami(&state, json!({"bridge_token": token}))
+                .await
+                .unwrap(),
+            a
+        );
+        // A claimed session is ignored: the token decides.
+        let claimed = json!({"bridge_token": token, "session_id": b});
+        assert_eq!(whoami(&state, claimed).await.unwrap(), a);
+    }
+
+    #[tokio::test]
+    async fn a_forged_session_id_is_refused() {
+        let _home = TempHome::new();
+        let state = bridged_state();
+        let id = new_session(&state).await;
+        for params in [
+            json!({"session_id": id}),
+            json!({"session_id": id, "bridge_token": "0".repeat(64)}),
+            json!({"session_id": id, "bridge_token": ""}),
+            json!({}),
+        ] {
+            let error = whoami(&state, params.clone()).await.unwrap_err();
+            assert_eq!(error.code, code::INVALID_PARAMS, "{params}: {error:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bridge_token_is_dead_once_its_session_ends() {
+        let _home = TempHome::new();
+        let state = bridged_state();
+        let id = new_session(&state).await;
+        let token = state.sessions().bridge_token_of(&id).expect("a token");
+        state.sessions().close(&id).await.unwrap();
+        let error = whoami(&state, json!({"bridge_token": token}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, code::INVALID_PARAMS, "{error:?}");
+    }
 
     #[tokio::test]
     async fn status_counts_sessions_and_shutdown_closes_them() {

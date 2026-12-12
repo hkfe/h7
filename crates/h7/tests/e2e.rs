@@ -1748,6 +1748,7 @@ fn bridge(home: &Path, lines: &[&str]) -> (Vec<serde_json::Value>, Option<i32>, 
     let mut child = h7(home)
         .arg("mcp-bridge")
         .env_remove("H7_SESSION")
+        .env_remove("H7_BRIDGE_TOKEN")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1768,9 +1769,10 @@ fn bridge(home: &Path, lines: &[&str]) -> (Vec<serde_json::Value>, Option<i32>, 
     (replies, output.status.code(), stderr(&output))
 }
 
-/// Started outside a session (no `H7_SESSION`, as from a shell the agent
-/// runs), the bridge lists plugin tools but runs none: the server refuses a
-/// call that names no session, so no call skips the session's approval.
+/// Started outside a session (no `H7_BRIDGE_TOKEN`, as from a shell the
+/// agent runs), the bridge lists plugin tools but runs none: the server
+/// refuses a call without a session's bridge token, so no call skips the
+/// session's approval.
 #[test]
 fn the_bridge_runs_no_plugin_tool_outside_a_session() {
     let home = tempfile::tempdir().unwrap();

@@ -27,6 +27,10 @@ pub const H7_MCP_SERVER: &str = "h7";
 
 /// The environment variable that names a bridge's session.
 pub const SESSION_ENV: &str = "H7_SESSION";
+/// The environment variable that holds a bridge's token: the secret the
+/// server takes the session of each `tool.call` from (see "Plugin tool gate"
+/// in `session.rs`).
+pub const BRIDGE_TOKEN_ENV: &str = "H7_BRIDGE_TOKEN";
 
 use crate::plugins::PluginHost;
 #[cfg(test)]
@@ -70,11 +74,34 @@ impl std::fmt::Debug for PluginTools {
 pub use h7_protocol::command::AgentCommand;
 
 /// How the agent CLI starts `h7 mcp-bridge`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct McpLaunch {
     pub command: PathBuf,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+}
+
+/// Leaves out the bridge token, so that it never reaches a log.
+impl std::fmt::Debug for McpLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env: Vec<(&str, &str)> = self
+            .env
+            .iter()
+            .map(|(k, v)| {
+                let v = if k == BRIDGE_TOKEN_ENV {
+                    "<redacted>"
+                } else {
+                    v
+                };
+                (k.as_str(), v)
+            })
+            .collect();
+        f.debug_struct("McpLaunch")
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env", &env)
+            .finish()
+    }
 }
 
 impl McpLaunch {
@@ -87,11 +114,13 @@ impl McpLaunch {
         }
     }
 
-    /// The launch for one session: `H7_SESSION` tells the bridge which
-    /// session its calls come from, so the server can gate them there.
-    pub fn for_session(&self, session_id: &str) -> McpLaunch {
+    /// The launch for one session: `H7_BRIDGE_TOKEN` is the secret the
+    /// server knows the session's calls by, so it can gate them there;
+    /// `H7_SESSION` names the session, for information only.
+    pub fn for_session(&self, session_id: &str, token: &str) -> McpLaunch {
         let mut launch = self.clone();
         launch.env.push((SESSION_ENV.into(), session_id.into()));
+        launch.env.push((BRIDGE_TOKEN_ENV.into(), token.into()));
         launch
     }
 
@@ -336,13 +365,30 @@ mod tests {
     fn a_session_launch_names_its_session() {
         let _home = TempHome::new();
         let base = McpLaunch::bridge(PathBuf::from("/bin/h7"));
-        let launch = base.for_session("s1");
+        let launch = base.for_session("s1", "k1");
         assert_eq!(launch.command, base.command);
         assert_eq!(launch.args, base.args);
         assert_eq!(launch.env[..1], base.env[..]);
         assert_eq!(launch.env[1], ("H7_SESSION".to_string(), "s1".to_string()));
+        assert_eq!(
+            launch.env[2],
+            ("H7_BRIDGE_TOKEN".to_string(), "k1".to_string())
+        );
         let config: Value = serde_json::from_str(&launch.config_json()).unwrap();
         assert_eq!(config["mcpServers"]["h7"]["env"]["H7_SESSION"], "s1");
+        assert_eq!(config["mcpServers"]["h7"]["env"]["H7_BRIDGE_TOKEN"], "k1");
+    }
+
+    #[test]
+    fn a_launch_never_shows_its_token_in_debug_output() {
+        let _home = TempHome::new();
+        let launch = McpLaunch::bridge(PathBuf::from("/bin/h7")).for_session("s1", "secret-k1");
+        let shown = format!("{launch:?}");
+        assert!(!shown.contains("secret-k1"), "{shown}");
+        assert!(
+            shown.contains("H7_BRIDGE_TOKEN") && shown.contains("s1"),
+            "{shown}"
+        );
     }
 
     /// A backend that keeps the default description.
