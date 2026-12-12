@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="432" viewBox="0 0 720 432">
+<title>H7 Horizon: 80x24</title>
+<style>text{font-family:"JetBrains Mono","Cascadia Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px;white-space:pre}</style>
+<rect width="720" height="432" fill="#0f1117"/>
+<rect x="9" y="162" width="2.25" height="18" fill="#9b8cff"/>
+<path d="M36 225H36A4.5 4.5 0 0 0 31.5 229.5V234" stroke="#868a9c" stroke-width="1.1" fill="none"/>
+<path d="M36 225H45" stroke="#868a9c" stroke-width="1.1" fill="none"/>
+<path d="M31.5 234V252" stroke="#868a9c" stroke-width="1.1" fill="none"/>
+<path d="M31.5 252V270" stroke="#868a9c" stroke-width="1.1" fill="none"/>
+<path d="M31.5 270V274.5A4.5 4.5 0 0 0 36 279H36" stroke="#868a9c" stroke-width="1.1" fill="none"/>
+<path d="M36 279H45" stroke="#868a9c" stroke-width="1.1" fill="none"/>
+<g fill="#9b8cff"><circle cx="11.6" cy="317.1" r="1.25"/><circle cx="15.4" cy="308.8" r="1.25"/><circle cx="15.4" cy="312.9" r="1.25"/><circle cx="15.4" cy="317.1" r="1.25"/></g>
+<path d="M0 387H9" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<g fill="#9b8cff"><circle cx="20.6" cy="389.1" r="1.25"/><circle cx="24.4" cy="380.8" r="1.25"/><circle cx="24.4" cy="384.9" r="1.25"/><circle cx="24.4" cy="389.1" r="1.25"/></g>
+<path d="M234 387H243" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M243 387H252" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M252 387H261" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M261 387H270" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M270 387H279" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M279 387H288" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M288 387H297" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M297 387H306" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M306 387H315" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M315 387H324" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M324 387H333" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M333 387H342" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M342 387H351" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M351 387H360" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M360 387H369" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M369 387H378" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M378 387H387" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M387 387H396" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M396 387H405" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M405 387H414" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M414 387H423" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M423 387H432" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M432 387H441" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M441 387H450" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M450 387H459" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M459 387H468" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M468 387H477" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M477 387H486" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M486 387H495" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M495 387H504" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M504 387H513" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M513 387H522" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M522 387H531" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M531 387H540" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M540 387H549" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M549 387H558" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M558 387H567" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M567 387H576" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M576 387H585" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M585 387H594" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M594 387H603" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M603 387H612" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M612 387H621" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M621 387H630" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M630 387H639" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M639 387H648" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M648 387H657" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M657 387H666" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M666 387H675" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M675 387H684" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M684 387H693" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M693 387H702" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M702 387H711" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<path d="M711 387H720" stroke="#3d4459" stroke-width="1.1" fill="none"/>
+<g fill="#9b8cff"><circle cx="11.6" cy="425.1" r="1.25"/><circle cx="15.4" cy="416.8" r="1.25"/><circle cx="15.4" cy="420.9" r="1.25"/><circle cx="15.4" cy="425.1" r="1.25"/></g>
+<text x="27" y="175.5" textLength="342" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">how does the hub batch status updates?</text>
+<text x="9" y="211.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#9b8cff" font-weight="bold" xml:space="preserve">◆</text>
+<text x="27" y="211.5" textLength="549" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">It keeps the newest value per segment and flushes on a timer:</text>
+<text x="54" y="229.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">rust</text>
+<text x="45" y="247.5" textLength="441" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">const UI_FLUSH: Duration = Duration::from_millis(</text>
+<text x="486" y="247.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">50</text>
+<text x="504" y="247.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">);</text>
+<text x="45" y="265.5" textLength="369" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-style="italic" xml:space="preserve">// one send per window, newest value wins</text>
+<text x="27" y="319.5" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve">Reading</text>
+<text x="99" y="319.5" textLength="270" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">crates/h7-server/src/status.rs</text>
+<text x="9" y="355.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-weight="bold" xml:space="preserve">·</text>
+<text x="27" y="355.5" textLength="189" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">plugin notes reloaded</text>
+<text x="36" y="391.5" textLength="153" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve">Reading status.rs</text>
+<text x="207" y="391.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">3s</text>
+<text x="9" y="409.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#9b8cff" font-weight="bold" xml:space="preserve">›</text>
+<text x="27" y="409.5" textLength="207" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-style="italic" xml:space="preserve">type to queue a message</text>
+<text x="27" y="427.5" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#9b8cff" xml:space="preserve">working</text>
+<text x="117" y="427.5" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">claude · opus</text>
+<text x="261" y="427.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">ask first</text>
+<text x="639" y="427.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold" xml:space="preserve">esc</text>
+<text x="675" y="427.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">stop</text>
+</svg>
