@@ -4,11 +4,14 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use h7_protocol::paths::{PROFILE_DIR, SHAREABLE};
+use h7_protocol::plugin::is_plugin_name;
 
 use crate::fsutil::{remove_tree, unique_suffix, write_atomic};
 use crate::git::{Git, GitError};
 use crate::layout::Layout;
+use crate::lock::{LockDiff, LockError, Lockfile, diff};
 use crate::starter::write_starter_config;
+use crate::tree::{MARKER, checksum_dir};
 
 pub const GITIGNORE_BEGIN: &str = "# >>> h7: installed plugins, fetched again from plugins.lock";
 pub const GITIGNORE_END: &str = "# <<< h7";
@@ -30,6 +33,14 @@ pub enum ProfileError {
     NotARepo(PathBuf),
     #[error("the profile has no remote named origin; add one with `git -C {} remote add origin <url>`", .0.display())]
     NoRemote(PathBuf),
+    #[error(transparent)]
+    Lock(#[from] LockError),
+    #[error(
+        "plugins/{} installed by h7 but no longer in plugins.lock would be committed; \
+         run `h7 plugin sync` first",
+        .0.join(", plugins/")
+    )]
+    Unlisted(Vec<String>),
     #[error("{0:?} is not a git URL H7 accepts")]
     BadUrl(String),
     #[error(transparent)]
@@ -170,6 +181,8 @@ pub struct ProfileStatus {
     /// Commits only here, commits only upstream; `None` without an upstream.
     pub ahead_behind: Option<(u32, u32)>,
     pub ignored_legacy: Vec<PathBuf>,
+    /// Plugin folders and lock entries, compared.
+    pub plugins: Vec<PluginStatus>,
 }
 
 pub fn status(layout: &Layout, git: &Git) -> Result<ProfileStatus, ProfileError> {
@@ -183,7 +196,11 @@ pub fn status(layout: &Layout, git: &Git) -> Result<ProfileStatus, ProfileError>
         changes: Vec::new(),
         ahead_behind: None,
         ignored_legacy: layout.ignored_legacy(),
+        plugins: Vec::new(),
     };
+    if status.in_use {
+        status.plugins = plugin_status(layout)?;
+    }
     // `.git` itself, not `rev-parse`: a home inside another repository must
     // not count as a profile repository.
     if !status.in_use || !dir.join(".git").exists() {
@@ -282,18 +299,18 @@ pub fn clone(layout: &Layout, git: &Git, url: &str) -> Result<CloneReport, Profi
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct PullReport {
-    pub lock_changed: bool,
+    pub lock: LockDiff,
 }
 
-/// `git pull --ff-only`. Reports whether `plugins.lock` changed; installs nothing.
+/// `git pull --ff-only`. Reports what changed in `plugins.lock`; installs nothing.
 pub fn pull(layout: &Layout, git: &Git) -> Result<PullReport, ProfileError> {
     let dir = repo_dir(layout)?;
     let lock = dir.join("plugins.lock");
-    let before = std::fs::read(&lock).ok();
+    let before = Lockfile::load(&lock)?;
     git.run_visible(Some(&dir), ["pull", "--quiet", "--ff-only"])?;
-    let after = std::fs::read(&lock).ok();
+    let after = Lockfile::load(&lock)?;
     Ok(PullReport {
-        lock_changed: before != after,
+        lock: diff(&before, &after),
     })
 }
 
@@ -311,6 +328,14 @@ pub fn push(layout: &Layout, git: &Git, message: Option<&str>) -> Result<PushRep
     {
         return Err(ProfileError::NoRemote(dir));
     }
+    let unlisted: Vec<String> = plugin_status(layout)?
+        .into_iter()
+        .filter(|s| s.drift == Drift::Unlisted)
+        .map(|s| s.name)
+        .collect();
+    if !unlisted.is_empty() {
+        return Err(ProfileError::Unlisted(unlisted));
+    }
     git.run(Some(&dir), ["add", "-A"])?;
     let committed = !git
         .run_text(Some(&dir), ["status", "--porcelain"])?
@@ -321,6 +346,70 @@ pub fn push(layout: &Layout, git: &Git, message: Option<&str>) -> Result<PushRep
     }
     git.run_visible(Some(&dir), ["push", "--quiet", "-u", "origin", "HEAD"])?;
     Ok(PushReport { committed })
+}
+
+/// One plugin folder or lock entry, compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drift {
+    /// Installed and identical to the lock.
+    Ok,
+    /// In the lock, no folder: `h7 plugin sync` installs it.
+    Missing,
+    /// In the lock, folder edited by hand.
+    Modified,
+    /// Installed by h7 (marker present) but not in the lock: `sync` removes it.
+    Unlisted,
+    /// The user's own plugin: no marker, not in the lock. Committed with the profile.
+    Local,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginStatus {
+    pub name: String,
+    pub drift: Drift,
+    /// From the lock.
+    pub version: Option<String>,
+}
+
+/// Every lock entry and plugin folder, by name.
+pub fn plugin_status(layout: &Layout) -> Result<Vec<PluginStatus>, ProfileError> {
+    let lock = Lockfile::load(&layout.lock_file())?;
+    let plugins = layout.plugins_dir();
+    let mut names: std::collections::BTreeSet<String> = lock.plugins.keys().cloned().collect();
+    if let Ok(entries) = std::fs::read_dir(&plugins) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir()
+                && let Ok(name) = entry.file_name().into_string()
+                && is_plugin_name(&name)
+            {
+                names.insert(name);
+            }
+        }
+    }
+    Ok(names
+        .into_iter()
+        .map(|name| {
+            let dir = plugins.join(&name);
+            let locked = lock.plugins.get(&name);
+            let drift = match (locked, dir.is_dir()) {
+                (Some(_), false) => Drift::Missing,
+                (Some(locked), true) => {
+                    if checksum_dir(&dir).ok().as_deref() == Some(locked.sha256.as_str()) {
+                        Drift::Ok
+                    } else {
+                        Drift::Modified
+                    }
+                }
+                (None, _) if dir.join(MARKER).is_file() => Drift::Unlisted,
+                (None, _) => Drift::Local,
+            };
+            PluginStatus {
+                version: locked.map(|l| l.version.clone()),
+                name,
+                drift,
+            }
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -482,8 +571,10 @@ mod tests {
 
         std::fs::write(a.profile_dir().join("plugins.lock"), "format = 1\n").unwrap();
         push(&a, &git(), Some("lock")).unwrap();
-        assert!(pull(&b, &git()).unwrap().lock_changed);
-        assert!(!pull(&b, &git()).unwrap().lock_changed);
+        assert!(
+            pull(&b, &git()).unwrap().lock.is_empty(),
+            "an empty lock adds nothing"
+        );
         assert!(b.profile_dir().join("plugins.lock").is_file());
     }
 
@@ -532,5 +623,42 @@ mod tests {
             push(&layout, &git(), None),
             Err(ProfileError::NoRemote(_))
         ));
+    }
+
+    #[test]
+    fn push_refuses_while_an_unlisted_installed_plugin_would_be_committed() {
+        crate::skip_without_git!();
+        let (_a, a, _remote, _url) = home_with_remote();
+        let dir = a.plugins_dir().join("gone");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("init.luau"), "").unwrap();
+        std::fs::write(dir.join(crate::tree::MARKER), "x\n").unwrap();
+        let error = push(&a, &git(), None).unwrap_err();
+        assert!(
+            matches!(error, ProfileError::Unlisted(ref names) if names == &["gone"]),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn pull_reports_lock_changes_by_name() {
+        crate::skip_without_git!();
+        let (_a, a, _remote, url) = home_with_remote();
+        push(&a, &git(), None).unwrap();
+        let (_b, b) = home();
+        clone(&b, &git(), &url).unwrap();
+        std::fs::write(
+            a.profile_dir().join("plugins.lock"),
+            format!(
+                "format = 1\n[plugins.hello]\nversion = \"1.0.0\"\nregistry = \"r\"\nsource = \"file:///x\"\ncommit = \"{}\"\nsha256 = \"{}\"\n",
+                "1".repeat(40),
+                "2".repeat(64)
+            ),
+        )
+        .unwrap();
+        push(&a, &git(), None).unwrap();
+        let report = pull(&b, &git()).unwrap();
+        assert_eq!(report.lock.added, ["hello"]);
+        assert!(pull(&b, &git()).unwrap().lock.is_empty());
     }
 }

@@ -17,6 +17,7 @@ use crate::git::{Git, GitError};
 use crate::index::{Resolved, is_hex, validate_url};
 use crate::layout::Layout;
 use crate::lock::{LockError, Locked, Lockfile};
+use crate::profile::{Drift, plugin_status};
 use crate::profile::{ProfileError, write_gitignore};
 use crate::registry::fetch_git;
 use crate::tree::{MARKER, Tree, TreeError, checksum_dir, hex, validate_path};
@@ -396,6 +397,60 @@ impl Installer<'_> {
     }
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SyncReport {
+    /// Fetched and placed (missing, or replaced with --force).
+    pub installed: Vec<Placed>,
+    /// Installed by h7, gone from the lock, untouched since: deleted.
+    pub removed: Vec<String>,
+    /// In the lock but edited by hand: left alone (without --force).
+    pub modified: Vec<String>,
+    /// Installed by h7, gone from the lock, but edited since: kept.
+    pub kept: Vec<String>,
+    /// Plugin name and why it could not be installed; the others still are.
+    pub failed: Vec<(String, String)>,
+}
+
+impl Installer<'_> {
+    /// Makes `plugins/` match `plugins.lock`. Never touches the user's own
+    /// plugins. Verifies every tree it places against the lock's checksum.
+    pub fn sync(&self, force: bool) -> Result<SyncReport, InstallError> {
+        let _lock = InstallLock::acquire(self.layout)?;
+        let lock = Lockfile::load(&self.layout.lock_file())?;
+        let mut report = SyncReport::default();
+        for status in plugin_status(self.layout)? {
+            let name = status.name;
+            let dir = self.layout.plugins_dir().join(&name);
+            match status.drift {
+                Drift::Ok | Drift::Local => {}
+                Drift::Modified if !force => report.modified.push(name),
+                Drift::Missing | Drift::Modified => {
+                    // Missing and Modified only come from names in the lock.
+                    let Some(locked) = lock.plugins.get(&name) else {
+                        continue;
+                    };
+                    match self.place(&name, locked, None, dir.exists()) {
+                        Ok(placed) => report.installed.push(placed),
+                        Err(error) => report.failed.push((name, error.to_string())),
+                    }
+                }
+                Drift::Unlisted => {
+                    let marker = std::fs::read_to_string(dir.join(MARKER)).unwrap_or_default();
+                    if checksum_dir(&dir).ok().as_deref() == Some(marker.trim()) {
+                        remove_tree(&dir).map_err(io_error(&dir))?;
+                        report.removed.push(name);
+                    } else {
+                        report.kept.push(name);
+                    }
+                }
+            }
+        }
+        // The .gitignore block follows the lock (it may have come from another machine).
+        self.save_lock(&lock)?;
+        Ok(report)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -722,5 +777,103 @@ mod tests {
             layout.plugins_dir().join("mine").exists(),
             "the user's own plugin is never touched"
         );
+    }
+
+    use crate::profile::{Drift, plugin_status};
+
+    #[test]
+    fn sync_installs_missing_removes_unlisted_and_leaves_edits_and_own_plugins() {
+        crate::skip_without_git!();
+        let (_dir, layout) = home();
+        let (r1, c1) = plugin_repo("", "return 1\n", None);
+        let (r2, c2) = plugin_repo("", "return 2\n", None);
+        let (r3, c3) = plugin_repo("", "return 3\n", None);
+        let installer = Installer::new(&layout, &git(), &fake_permissions);
+        for (name, repo, commit) in [("a", &r1, &c1), ("b", &r2, &c2), ("c", &r3, &c3)] {
+            let entry = entry_for(name, repo, "", "1.0.0", commit, PermissionSet::default());
+            installer.install(&resolved(entry)).unwrap();
+        }
+        std::fs::create_dir_all(layout.plugins_dir().join("mine")).unwrap();
+        std::fs::write(layout.plugins_dir().join("mine").join("init.luau"), "").unwrap();
+        // a: deleted by hand; b: edited by hand; c: dropped from the lock (as after a pull).
+        std::fs::remove_dir_all(layout.plugins_dir().join("a")).unwrap();
+        std::fs::write(layout.plugins_dir().join("b").join("init.luau"), "edited").unwrap();
+        let mut lock = Lockfile::load(&layout.lock_file()).unwrap();
+        lock.plugins.remove("c");
+        lock.save(&layout.lock_file()).unwrap();
+
+        let drift: Vec<(String, Drift)> = plugin_status(&layout)
+            .unwrap()
+            .into_iter()
+            .map(|s| (s.name, s.drift))
+            .collect();
+        assert_eq!(
+            drift,
+            [
+                ("a".to_owned(), Drift::Missing),
+                ("b".to_owned(), Drift::Modified),
+                ("c".to_owned(), Drift::Unlisted),
+                ("mine".to_owned(), Drift::Local),
+            ]
+        );
+
+        let report = installer.sync(false).unwrap();
+        assert_eq!(
+            report
+                .installed
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
+            ["a"]
+        );
+        assert_eq!(report.removed, ["c"]);
+        assert_eq!(report.modified, ["b"]);
+        assert!(report.failed.is_empty());
+        assert!(layout.plugins_dir().join("a").join(MARKER).is_file());
+        assert!(!layout.plugins_dir().join("c").exists());
+        assert!(layout.plugins_dir().join("mine").exists());
+        assert_eq!(
+            std::fs::read_to_string(layout.plugins_dir().join("b").join("init.luau")).unwrap(),
+            "edited"
+        );
+
+        let forced = installer.sync(true).unwrap();
+        assert_eq!(
+            forced
+                .installed
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
+            ["b"]
+        );
+        assert!(
+            plugin_status(&layout)
+                .unwrap()
+                .iter()
+                .all(|s| matches!(s.drift, Drift::Ok | Drift::Local))
+        );
+    }
+
+    #[test]
+    fn sync_keeps_an_unlisted_folder_that_was_edited() {
+        crate::skip_without_git!();
+        let (_dir, layout) = home();
+        let (repo, commit) = plugin_repo("", "return 1\n", None);
+        let installer = Installer::new(&layout, &git(), &fake_permissions);
+        installer
+            .install(&resolved(entry_for(
+                "c",
+                &repo,
+                "",
+                "1.0.0",
+                &commit,
+                PermissionSet::default(),
+            )))
+            .unwrap();
+        std::fs::write(layout.plugins_dir().join("c").join("init.luau"), "mine now").unwrap();
+        std::fs::remove_file(layout.lock_file()).unwrap();
+        let report = installer.sync(false).unwrap();
+        assert_eq!(report.kept, ["c"]);
+        assert!(layout.plugins_dir().join("c").exists());
     }
 }
