@@ -867,6 +867,42 @@ async fn core_actions_reach_the_sessions() {
 }
 
 #[tokio::test]
+async fn plugins_cannot_pick_a_mode_that_never_asks() {
+    let _home = TempHome::new();
+    let stub = Arc::new(StubHost::default());
+    let server = start(Some(stub.clone()));
+    let mut c = Conn::open().await;
+    c.hello(&[]).await;
+    let actions = stub.actions().await;
+    let new = |mode: Option<&str>| SessionCreateParams {
+        backend: "fake".into(),
+        cwd: std::env::temp_dir(),
+        prompt: None,
+        permission_mode: mode.map(str::to_string),
+    };
+    let a = actions.create(new(None)).await.unwrap();
+    // A mode that never asks would let a plugin run anything through the agent
+    // without the user's approval: refused before the backend's own list.
+    for mode in ["bypassPermissions", "dontAsk", "full-access"] {
+        let error = actions.set_mode(&a, mode.into()).await.unwrap_err();
+        assert!(
+            matches!(error, CoreError::Denied(_)) && error.to_string().contains("never asks"),
+            "{mode}: {error}"
+        );
+        let error = actions.create(new(Some(mode))).await.unwrap_err();
+        assert!(
+            matches!(error, CoreError::Denied(_)) && error.to_string().contains("never asks"),
+            "{mode}: {error}"
+        );
+    }
+    assert_eq!(actions.list().len(), 1);
+    // Modes that still ask stay open to plugins.
+    actions.set_mode(&a, "plan".into()).await.unwrap();
+    actions.create(new(Some("plan"))).await.unwrap();
+    shutdown(c, server).await;
+}
+
+#[tokio::test]
 async fn tool_calls_carry_their_session() {
     let _home = TempHome::new();
     let stub = Arc::new(StubHost::default());

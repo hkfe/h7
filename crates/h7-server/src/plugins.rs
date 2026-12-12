@@ -43,8 +43,33 @@ pub enum CoreError {
     Memory(#[from] MemoryError),
     #[error("{0}")]
     Invalid(String),
+    /// Something plugins may never do, whatever their grants.
+    #[error("{0}")]
+    Denied(String),
     #[error("not available in this server")]
     Unavailable,
+}
+
+/// Permission modes in which a backend never asks for approval: Claude Code's
+/// `bypassPermissions` and `dontAsk`, Codex's `full-access` (approval policy
+/// `never`). A plugin can neither switch a session to one nor start a session
+/// in one: with `send` it could then have the agent run anything without the
+/// user's approval, beyond its own `exec` grant. Only the user picks them, with
+/// `/mode` or `--permission-mode`.
+pub const UNPROMPTED_MODES: &[&str] = &["bypassPermissions", "dontAsk", "full-access"];
+
+/// Refuses `mode` if it is one of [`UNPROMPTED_MODES`] (compared ignoring case).
+pub fn refuse_unprompted_mode(mode: &str) -> Result<(), CoreError> {
+    if UNPROMPTED_MODES
+        .iter()
+        .any(|m| m.eq_ignore_ascii_case(mode))
+    {
+        return Err(CoreError::Denied(format!(
+            "permission mode `{mode}` never asks for approval: only the user can pick it \
+             (/mode or --permission-mode), not a plugin"
+        )));
+    }
+    Ok(())
 }
 
 /// The argument of `h7.status` functions.
@@ -231,6 +256,9 @@ impl SessionActions for ServerActions {
     }
 
     async fn create(&self, params: SessionCreateParams) -> Result<String, CoreError> {
+        if let Some(mode) = &params.permission_mode {
+            refuse_unprompted_mode(mode)?;
+        }
         let state = self.state()?;
         Ok(state.sessions().create(params).await?.session_id)
     }
@@ -285,6 +313,7 @@ impl SessionActions for ServerActions {
     }
 
     async fn set_mode(&self, id: &str, mode: String) -> Result<(), CoreError> {
+        refuse_unprompted_mode(&mode)?;
         Ok(self.state()?.sessions().set_mode(id, mode).await?)
     }
 
