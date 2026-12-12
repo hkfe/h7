@@ -144,6 +144,7 @@ Keys:
 | Up, Down | input history (the line above or below in a multi-line input) |
 | Ctrl+Left, Ctrl+Right | move by word |
 | F1 | help: these keys, on screen |
+| F2 | focus the plugin panels (Esc returns to the input) |
 
 In the session switcher: Up/Down or `k`/`j` move the selection, Enter
 switches to the selected session, `n` starts a new one, `x` closes the
@@ -391,6 +392,81 @@ without a restart. `h7 config get` lists the settings of the loaded plugins,
 not keep comments; a `config.toml` that does not parse is never overwritten (the
 defaults apply and `config set` refuses until it is fixed or removed). A stored
 value of the wrong type reads as the default.
+
+## Plugin UI
+
+H7 ships no plugins. This section describes the UI a plugin you write or install
+yourself can use. A plugin needs no permission for it. The server holds each
+panel's state, so every window shows the same panels, a new or reconnected
+window gets them at once, and no plugin code runs while a window draws. The
+`h7` terminal UI draws them; `h7 attach` and `h7 run` print only a custom
+event's text. A client that does not advertise `ui` sees nothing of this.
+
+**Regions.** `sidebar`: a column at the right edge, shown only when the
+terminal is at least 80 columns wide (it hides below that). `bottom`: rows
+between the transcript and the input. `overlay`: a modal on one window, opened
+with `ctx.overlay`. The transcript, input, status line and approval bar are
+unchanged; panels only take space beside them. Every panel's title carries the
+name of the plugin that owns it, so a panel cannot pass for part of H7.
+
+**Widgets.** A *line* is a string, a span `{ text, style? }`, or an array of
+either. A style is one of the tokens `text dim accent title code ok warn error`
+(never a colour; the theme chooses). With `--no-color` nothing is styled and
+the selected row is marked with `▸`.
+
+```lua
+{ type = "text", lines = { "hello", { { text = "ok", style = "ok" }, " done" } } }
+{ type = "list", items = { { id = "a", text = "Row", hint = "right side" } }, empty = "nothing" }
+{ type = "picker", placeholder = "filter", items = { { id = "a", text = "Option" } } }
+{ type = "table", columns = { { title = "Name", width = 12 }, { title = "State" } },
+  rows = { { id = "r1", cells = { "build", { text = "failed", style = "error" } } } } }
+{ type = "progress", value = 0.4, label = "indexing" }   -- value nil: unknown
+```
+
+**Functions.**
+
+| Function | What it does |
+|---|---|
+| `h7.ui.panel{ id, region, title?, order?, width?, height?, session?, widget, on_select?, on_submit?, on_cancel? }` | creates or replaces a `sidebar` or `bottom` panel. `session` shows it only while that session is the window's active one. |
+| `h7.ui.update(id, widget)` | replaces a panel's widget. An update that changes nothing sends nothing, so a timer may call it freely. |
+| `h7.ui.remove(id)` | removes a panel. |
+| `h7.ui.notify(text, { level?, timeout_ms? })` | a toast in every window; level `info`, `warn` or `error`. Returns false past 3 per 5 s. |
+| `h7.ui.formatter(name, fn)` | while loading: `fn(data)` returns a string or an array of lines, to show the plugin's custom event `name` in transcripts. |
+
+A handler receives `(item, ctx)`, and a command receives `(args, ctx)`. Besides
+the usual `ctx` functions, `ctx` has `ctx.overlay(spec)` (a panel for that
+window only: `id`, `title?`, `widget`, handlers), `ctx.notify(text, opts?)` (a
+toast for that window only), `ctx.emit(name, data)` (records a custom event in
+the session; it is shown with the plugin's formatter, in every client and in
+`h7 attach`) and `ctx.switch_session(id)` (that window shows the session).
+
+```lua
+h7.ui.panel{ id = "build", region = "bottom", title = "Build", height = 1,
+  widget = { type = "progress", value = 0, label = "idle" } }
+
+h7.command("build", function(_, ctx)
+  for i = 1, 4 do
+    h7.ui.update("build", { type = "progress", value = i / 4, label = "step " .. i })
+  end
+  ctx.notify("build done")
+end)
+```
+
+**Keys.** F2 moves focus to the next plugin panel; Esc returns to the input. In a focused list, picker or
+table: Up and Down, PageUp and PageDown move; Enter chooses the row. In a
+picker, typing filters the rows. An overlay takes the keys at once, and Esc
+cancels it.
+
+**Limits.** A panel is at most 64 KiB, with at most 2000 items or rows, 500
+text lines, 16 spans per line, 8 table columns and a 64-character title. A
+plugin has at most 8 panels and a window at most 4 overlays; a toast is at most
+200 characters and lasts 0.5 to 30 seconds. Over a limit or with an invalid
+spec the call raises an error in the plugin; `h7.ui.update` on an unknown panel raises `not_found`. A handler runs with a 10 second
+budget; when it raises, that window shows the error as a toast and the plugin
+is not faulted. A panel that cannot be drawn is hidden and the rest of the
+screen is unaffected. When a plugin stops, fails, is disabled or reloads, its
+panels are removed, and a plugin that stopped after faults is announced in a
+toast.
 
 ## Codex backend
 

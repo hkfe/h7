@@ -8,3 +8,6 @@ examples of the API.
 `coop-lab` exercises session labels, `h7.task`, `h7.workflow` and
 `h7.mailbox`; `review-loop` puts them together (implement in one session,
 review in another, hand the findings back once).
+
+`sessions-panel` exercises the UI API (a sidebar list of sessions) in
+`tests/sessions_panel.rs`.
