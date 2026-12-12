@@ -1,24 +1,40 @@
 //! The core widgets plugins describe, drawn with the TUI's own styles.
+//!
+//! A sidebar panel has a `│` rule down its left edge and a title row; a bottom
+//! panel starts with a titled rule; an overlay is a rounded card. Lists in an
+//! overlay go through the one shared list (`popup::draw_list`). Nothing sets a
+//! background: cards clear the cells they cover.
 
 use h7_protocol::event::NoticeLevel;
-use h7_protocol::ui::{Column, ListItem, PanelSpec, Span, StyleToken, TableRow, Widget};
+use h7_protocol::ui::{Column, ListItem, PanelSpec, Region, Span, StyleToken, TableRow, Widget};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::widgets::{Clear, Widget as _};
+use ratatui::style::{Modifier, Style};
 
 use super::glyphs::Glyphs;
-use super::theme::Theme;
+use super::popup::{self, Entry, Lead, LeadStyle, ListView};
+use super::rows::Seg;
+use super::theme::{Theme, Tone};
 use super::transcript::{display_width, truncate};
 use super::ui::ShownToast;
-use super::view::{cells, centered, draw_box, one_line, put};
+use super::view::{cells, centered, one_line, put};
 
 pub const PICKER_ROWS: u16 = 12;
 
 /// The widest an overlay grows, borders included.
 const OVERLAY_WIDTH: u16 = 80;
 
-/// The most cells a toast takes.
-const TOAST_WIDTH: u16 = 60;
+/// The most toasts shown at once.
+const MAX_TOASTS: usize = 3;
+
+/// The share of the width a toast may take, in percent.
+const TOAST_PERCENT: u16 = 40;
+
+/// The least a toast may be cut to.
+const TOAST_MIN: u16 = 12;
+
+/// Cells in a progress bar.
+const BAR_CELLS: usize = 10;
 
 /// One panel as the view draws it.
 pub struct PanelView<'a> {
@@ -29,6 +45,20 @@ pub struct PanelView<'a> {
     pub query: &'a str,
     /// The glyphs of the terminal: the selection marker.
     pub g: &'static Glyphs,
+}
+
+/// The tone a plugin's style token maps to (`Title` is bold text; the bold
+/// part is lost where only a tone fits).
+fn tone_of(token: StyleToken) -> Tone {
+    match token {
+        StyleToken::Text | StyleToken::Title => Tone::Text,
+        StyleToken::Dim => Tone::Dim,
+        StyleToken::Accent => Tone::Accent,
+        StyleToken::Code => Tone::Code,
+        StyleToken::Ok => Tone::Ok,
+        StyleToken::Warn => Tone::Warn,
+        StyleToken::Error => Tone::Err,
+    }
 }
 
 /// Writes spans from (x, y), each in its token's style, cut at `max` cells;
@@ -68,22 +98,164 @@ fn spans_width(spans: &[Span]) -> usize {
         .sum()
 }
 
-pub fn draw_panel(buf: &mut Buffer, area: Rect, view: &PanelView, theme: &Theme) {
-    let title = if view.spec.title.is_empty() {
-        format!(" {} ", one_line(&view.spec.plugin))
+fn clear(buf: &mut Buffer, area: Rect) {
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            buf[(x, y)].reset();
+        }
+    }
+}
+
+/// `plugin · Title`, or just the plugin when it has no title.
+fn label(spec: &PanelSpec, g: &Glyphs) -> String {
+    let plugin = one_line(&spec.plugin);
+    if spec.title.is_empty() {
+        plugin
     } else {
-        format!(
-            " {}: {} ",
-            one_line(&view.spec.plugin),
-            one_line(&view.spec.title)
+        format!("{plugin} {} {}", g.sep, one_line(&spec.title))
+    }
+}
+
+/// A sidebar or bottom panel in `area`.
+pub fn draw_panel(buf: &mut Buffer, area: Rect, view: &PanelView, theme: &Theme) {
+    let area = area.intersection(buf.area);
+    let g = view.g;
+    if area.width < 4 || area.height < 2 {
+        return;
+    }
+    clear(buf, area);
+    let title = label(view.spec, g);
+    let hint = if view.focused { "esc back" } else { "" };
+    let inner = if view.spec.region == Region::Sidebar {
+        let edge = if view.focused {
+            theme.fg(Tone::Accent)
+        } else {
+            theme.rule()
+        };
+        for y in area.y..area.bottom() {
+            put(buf, area, area.x, y, g.v, edge);
+        }
+        let room = usize::from(area.width.saturating_sub(3));
+        let shown = truncate(&title, room);
+        put(
+            buf,
+            area,
+            area.x + 2,
+            area.y,
+            &shown,
+            theme.fg(Tone::Muted).add_modifier(Modifier::BOLD),
+        );
+        let used = display_width(&shown);
+        if !hint.is_empty() && used + display_width(hint) + 2 < room {
+            let x = area.right().saturating_sub(cells(display_width(hint)) + 1);
+            put(buf, area, x, area.y, hint, theme.fg(Tone::Dim));
+        }
+        Rect::new(
+            area.x + 2,
+            area.y + 1,
+            area.width - 2,
+            area.height.saturating_sub(1),
+        )
+    } else {
+        for x in area.x..area.right() {
+            put(buf, area, x, area.y, g.h, theme.rule());
+        }
+        let text = format!(" {} ", truncate(&title, usize::from(area.width) - 6));
+        put(
+            buf,
+            area,
+            area.x + 2,
+            area.y,
+            &text,
+            theme.fg(Tone::Muted).add_modifier(Modifier::BOLD),
+        );
+        if !hint.is_empty() {
+            let text = format!(" {hint} ");
+            let w = cells(display_width(&text));
+            let x = area.right().saturating_sub(w + 2);
+            if x > area.x + 2 + cells(display_width(&title)) + 3 {
+                put(buf, area, x, area.y, &text, theme.fg(Tone::Dim));
+            }
+        }
+        Rect::new(
+            area.x + 1,
+            area.y + 1,
+            area.width - 2,
+            area.height.saturating_sub(1),
         )
     };
-    let hint = if view.focused { " Esc back " } else { "" };
-    let inner = draw_box(buf, area, &title, hint, theme);
     if inner.is_empty() {
         return;
     }
     draw_widget(buf, inner, view, theme);
+}
+
+/// An entry for the shared list: the item's spans as styled lead pieces
+/// (cut so they leave room for the hint), its hint as the tag.
+fn entry(item: &ListItem, room: usize) -> Entry {
+    let hint_width = spans_width(&item.hint).min(room / 3);
+    let mut budget = room.saturating_sub(hint_width + if hint_width > 0 { 2 } else { 0 });
+    let mut lead = Vec::new();
+    for span in &item.text {
+        if budget == 0 {
+            break;
+        }
+        let text = truncate(&one_line(&span.text), budget);
+        budget -= display_width(&text).min(budget);
+        lead.push(Lead {
+            text,
+            style: LeadStyle::Tone(tone_of(span.style)),
+        });
+    }
+    let tag = item
+        .hint
+        .iter()
+        .map(|s| one_line(&s.text))
+        .collect::<String>();
+    let tag_tone = item
+        .hint
+        .first()
+        .map(|s| tone_of(s.style))
+        .filter(|t| *t != Tone::Dim);
+    Entry {
+        label: String::new(),
+        detail: String::new(),
+        tag: truncate(&tag, hint_width),
+        current: false,
+        disabled: None,
+        danger: false,
+        lead,
+        tag_tone,
+    }
+}
+
+/// The title of a card, written over its top border.
+fn title_on_border(buf: &mut Buffer, card: Rect, title: &str, theme: &Theme) {
+    let room = usize::from(card.width.saturating_sub(6));
+    let text = format!(" {} ", truncate(title, room));
+    put(
+        buf,
+        card,
+        card.x + 1,
+        card.y,
+        &text,
+        theme.fg(Tone::Muted).add_modifier(Modifier::BOLD),
+    );
+}
+
+/// Dim keys on the bottom border of a card, where they fit.
+fn keys_on_border(buf: &mut Buffer, card: Rect, keys: &str, theme: &Theme) {
+    if card.height < 2 || usize::from(card.width) < display_width(keys) + 24 {
+        return;
+    }
+    put(
+        buf,
+        card,
+        card.x + 2,
+        card.bottom() - 1,
+        keys,
+        theme.fg(Tone::Dim),
+    );
 }
 
 /// Centred over `area`; returns where the picker's query cursor goes, if it
@@ -94,98 +266,160 @@ pub fn draw_overlay(
     view: &PanelView,
     theme: &Theme,
 ) -> Option<Position> {
-    let rows = natural_rows(&view.spec.widget).max(1);
+    let g = view.g;
     let width = area.width.saturating_sub(4).min(OVERLAY_WIDTH);
-    let frame = centered(area, width, rows.saturating_add(2));
-    let title = format!(
-        " {}: {} ",
-        one_line(&view.spec.plugin),
-        one_line(&view.spec.title)
-    );
-    let inner = draw_box(buf, frame, &title, " Enter choose · Esc close ", theme);
-    if inner.is_empty() {
-        return None;
-    }
-    let Widget::Picker { placeholder, items } = &view.spec.widget else {
-        draw_widget(buf, inner, view, theme);
-        return None;
+    let title = label(view.spec, g);
+    let (items, shown, picker, empty): (&[ListItem], Vec<usize>, Option<&str>, &str) =
+        match &view.spec.widget {
+            Widget::List { items, empty } => (items, (0..items.len()).collect(), None, empty),
+            Widget::Picker { placeholder, items } => {
+                (items, filter(items, view.query), Some(placeholder), "")
+            }
+            _ => {
+                let rows = natural_rows(&view.spec.widget).max(1);
+                let card = centered(area, width, rows.saturating_add(2));
+                if card.width < 6 || card.height < 3 {
+                    return None;
+                }
+                popup::draw_card_frame(buf, card, theme, g);
+                title_on_border(buf, card, &title, theme);
+                keys_on_border(buf, card, " esc close ", theme);
+                let inner = Rect::new(
+                    card.x + 2,
+                    card.y + 1,
+                    card.width - 4,
+                    card.height.saturating_sub(2),
+                );
+                draw_widget(buf, inner, view, theme);
+                return None;
+            }
+        };
+    let room = usize::from(width).saturating_sub(8);
+    let entries: Vec<Entry> = items.iter().map(|i| entry(i, room)).collect();
+    let ranked: Vec<(usize, Vec<usize>)> = shown.iter().map(|&i| (i, Vec::new())).collect();
+    let fit = usize::from(area.height.saturating_sub(4)).max(1);
+    let max_rows = items
+        .len()
+        .min(usize::from(PICKER_ROWS))
+        .min(fit)
+        .max(usize::from(ranked.is_empty()));
+    let list = ListView {
+        entries: &entries,
+        ranked: &ranked,
+        selected: view.selected,
+        max_rows,
+        show_detail: false,
+        note: None,
+        min_rows: max_rows,
     };
-    let query = one_line(view.query);
-    put(
+    let seg = [Seg::new(title.clone(), Tone::Muted).bold()];
+    let card = if ranked.is_empty() {
+        let card = centered(area, width, 5);
+        popup::draw_card_frame(buf, card, theme, g);
+        title_on_border(buf, card, &title, theme);
+        let text = if picker.is_some() {
+            "no match"
+        } else {
+            &one_line(empty)
+        };
+        put(buf, card, card.x + 2, card.y + 3, text, theme.fg(Tone::Dim));
+        card
+    } else {
+        let card = centered(area, width, list.height());
+        popup::draw_list(buf, card, &seg, &list, theme, g);
+        card
+    };
+    keys_on_border(
         buf,
-        inner,
-        inner.x,
-        inner.y,
-        &format!("{} ", view.g.prompt),
-        theme.token(StyleToken::Accent),
+        card,
+        if picker.is_some() {
+            " enter choose · esc close "
+        } else {
+            " esc close "
+        },
+        theme,
     );
+    let placeholder = picker?;
+    let y = card.y + 1;
+    let query = one_line(view.query);
+    put(buf, card, card.x + 2, y, "/", theme.fg(Tone::Accent));
     if query.is_empty() {
         put(
             buf,
-            inner,
-            inner.x + 2,
-            inner.y,
-            &one_line(placeholder),
-            theme.dim,
+            card,
+            card.x + 4,
+            y,
+            &truncate(
+                &one_line(placeholder),
+                usize::from(card.width.saturating_sub(7)),
+            ),
+            theme.fg(Tone::Dim),
         );
     } else {
-        put(buf, inner, inner.x + 2, inner.y, &query, theme.assistant);
+        put(buf, card, card.x + 4, y, &query, theme.fg(Tone::Text));
+        put(
+            buf,
+            card,
+            card.x + 4 + cells(display_width(&query)),
+            y,
+            g.cursor,
+            theme.fg(Tone::Accent),
+        );
     }
-    let list = Rect::new(
-        inner.x,
-        inner.y + 1,
-        inner.width,
-        inner.height.saturating_sub(1),
-    );
-    let shown = filter(items, view.query);
-    draw_rows(
-        buf,
-        list,
-        items,
-        &shown,
-        view.selected,
-        Some(view.g.prompt),
-        theme,
-    );
-    let x = inner
+    let x = card
         .x
-        .saturating_add(2)
+        .saturating_add(4)
         .saturating_add(cells(display_width(&query)))
-        .min(inner.right().saturating_sub(1));
-    Some(Position::new(x, inner.y))
+        .min(card.right().saturating_sub(3));
+    Some(Position::new(x, y))
 }
 
-/// The newest toast at the top, each on one row at the top right of `area`.
-pub fn draw_toasts(buf: &mut Buffer, area: Rect, toasts: &[ShownToast], theme: &Theme) {
+/// The newest toast at the top, each on one row at the top right of `area`:
+/// a thin bar in the level's tone, then `plugin · text`. At most three, cut
+/// to 40 % of the width.
+pub fn draw_toasts(buf: &mut Buffer, area: Rect, toasts: &[ShownToast], theme: &Theme, g: &Glyphs) {
     let area = area.intersection(buf.area);
-    let max = usize::from(TOAST_WIDTH.min(area.width.saturating_sub(2)));
-    if max == 0 {
+    let percent = usize::from(area.width) * usize::from(TOAST_PERCENT) / 100;
+    let max = percent
+        .max(usize::from(TOAST_MIN))
+        .min(usize::from(area.width));
+    if max < 4 {
         return;
     }
-    for (y, toast) in (area.y..area.bottom()).zip(toasts.iter().rev()) {
-        let style = match toast.level {
-            NoticeLevel::Warn => theme.approval_pending,
-            NoticeLevel::Error => theme.error,
-            _ => theme.message,
+    for (y, toast) in (area.y..area.bottom()).zip(toasts.iter().rev().take(MAX_TOASTS)) {
+        let tone = match toast.level {
+            NoticeLevel::Warn => Tone::Warn,
+            NoticeLevel::Error => Tone::Err,
+            NoticeLevel::Info => Tone::Accent,
         };
-        let text = truncate(
-            &format!(" ● {}: {} ", one_line(&toast.plugin), one_line(&toast.text)),
-            max,
+        let plugin = one_line(&toast.plugin);
+        let body = truncate(
+            &format!("{plugin} {} {}", g.sep, one_line(&toast.text)),
+            max - 2,
         );
-        let width = cells(display_width(&text));
+        let width = cells(display_width(&body) + 2);
         let row = Rect::new(area.right() - width, y, width, 1);
-        Clear.render(row, buf);
-        put(buf, row, row.x, y, &text, style);
+        clear(buf, row);
+        put(buf, row, row.x, y, g.thin_bar, theme.fg(tone));
+        put(
+            buf,
+            row,
+            row.x + 1,
+            y,
+            &format!(" {body}"),
+            theme.fg(Tone::Text),
+        );
     }
 }
 
 fn draw_widget(buf: &mut Buffer, inner: Rect, view: &PanelView, theme: &Theme) {
+    let g = view.g;
     match &view.spec.widget {
         Widget::Text { lines } => {
             let fits = lines.len() <= usize::from(inner.height);
             for (y, line) in (inner.y..inner.bottom()).zip(lines) {
                 if y + 1 == inner.bottom() && !fits {
-                    put(buf, inner, inner.x, y, "…", theme.dim);
+                    put(buf, inner, inner.x, y, g.fold, theme.fg(Tone::Dim));
                 } else {
                     put_spans(
                         buf,
@@ -201,7 +435,14 @@ fn draw_widget(buf: &mut Buffer, inner: Rect, view: &PanelView, theme: &Theme) {
         }
         Widget::List { items, empty } => {
             if items.is_empty() {
-                put(buf, inner, inner.x, inner.y, &one_line(empty), theme.dim);
+                put(
+                    buf,
+                    inner,
+                    inner.x,
+                    inner.y,
+                    &one_line(empty),
+                    theme.fg(Tone::Dim),
+                );
             } else {
                 let all: Vec<usize> = (0..items.len()).collect();
                 draw_rows(
@@ -210,7 +451,7 @@ fn draw_widget(buf: &mut Buffer, inner: Rect, view: &PanelView, theme: &Theme) {
                     items,
                     &all,
                     view.selected,
-                    view.focused.then_some(view.g.prompt),
+                    view.focused.then_some(g.prompt),
                     theme,
                 );
             }
@@ -220,6 +461,7 @@ fn draw_widget(buf: &mut Buffer, inner: Rect, view: &PanelView, theme: &Theme) {
         Widget::Table { columns, rows } => draw_table(buf, inner, columns, rows, view, theme),
         Widget::Progress { value, label } => {
             let label = one_line(label);
+            let accent = theme.fg(Tone::Accent);
             match value {
                 Some(value) => {
                     let value = if value.is_finite() {
@@ -227,33 +469,37 @@ fn draw_widget(buf: &mut Buffer, inner: Rect, view: &PanelView, theme: &Theme) {
                     } else {
                         0.0
                     };
-                    let percent = format!(" {:>3.0}% ", value * 100.0);
-                    let room = usize::from(inner.width)
-                        .saturating_sub(display_width(&percent) + display_width(&label));
-                    // `value` is in 0..=1 and `room` a cell count.
+                    // `value` is in 0..=1 and the counts are tiny.
                     #[allow(
                         clippy::cast_possible_truncation,
                         clippy::cast_sign_loss,
                         clippy::cast_precision_loss
                     )]
-                    let filled = (((room as f64) * value).round() as usize).min(room);
-                    let bar = format!("{}{}", "█".repeat(filled), "░".repeat(room - filled));
-                    put(
-                        buf,
-                        inner,
-                        inner.x,
-                        inner.y,
-                        &format!("{bar}{percent}{label}"),
-                        theme.token(StyleToken::Accent),
+                    let step = |n: usize| ((n as f64) * value).round() as usize;
+                    if inner.width == 1 {
+                        let level = g.level.get(step(g.level.len() - 1)).copied();
+                        put(buf, inner, inner.x, inner.y, level.unwrap_or(" "), accent);
+                        return;
+                    }
+                    let filled = step(BAR_CELLS).min(BAR_CELLS);
+                    let mut text = format!(
+                        "{}{} {:.0}%",
+                        g.guard_on.repeat(filled),
+                        g.guard_off.repeat(BAR_CELLS - filled),
+                        value * 100.0
                     );
+                    if !label.is_empty() {
+                        text = format!("{text} {label}");
+                    }
+                    put(buf, inner, inner.x, inner.y, &text, accent);
                 }
                 None => put(
                     buf,
                     inner,
                     inner.x,
                     inner.y,
-                    &format!("… {label}"),
-                    theme.dim,
+                    &format!("{} {label}", g.fold),
+                    theme.fg(Tone::Dim),
                 ),
             }
         }
@@ -261,7 +507,7 @@ fn draw_widget(buf: &mut Buffer, inner: Rect, view: &PanelView, theme: &Theme) {
 }
 
 /// Rows `shown` (indices into `items`), the selected one kept in view; `›`
-/// and the selection style (bold) when focused.
+/// and bold when focused.
 fn draw_rows(
     buf: &mut Buffer,
     inner: Rect,
@@ -277,18 +523,6 @@ fn draw_rows(
     let width = usize::from(inner.width);
     for (y, (row, &index)) in (inner.y..inner.bottom()).zip(shown.iter().enumerate().skip(top)) {
         let item = &items[index];
-        if let Some(marker) = marker.filter(|_| row == selected) {
-            buf.set_style(Rect::new(inner.x, y, inner.width, 1), theme.selection);
-            // The marker says it without colour too (NO_COLOR).
-            put(
-                buf,
-                inner,
-                inner.x,
-                y,
-                &format!("{marker} "),
-                theme.selection,
-            );
-        }
         let hint_width = spans_width(&item.hint).min(width / 2);
         let text_room = width.saturating_sub(2 + hint_width + usize::from(hint_width > 0));
         put_spans(buf, inner, inner.x + 2, y, &item.text, text_room, theme);
@@ -302,6 +536,14 @@ fn draw_rows(
                 hint_width,
                 theme,
             );
+        }
+        if let Some(marker) = marker.filter(|_| row == selected) {
+            buf.set_style(
+                Rect::new(inner.x, y, inner.width, 1),
+                Style::new().add_modifier(Modifier::BOLD),
+            );
+            // The marker says it without colour too (NO_COLOR).
+            put(buf, inner, inner.x, y, marker, theme.selection);
         }
     }
 }
@@ -345,7 +587,7 @@ fn draw_table(
             x,
             inner.y,
             &truncate(&one_line(&column.title), *width),
-            theme.title,
+            theme.fg(Tone::Muted).add_modifier(Modifier::BOLD),
         );
         x = x.saturating_add(cells(width + 2));
     }
@@ -360,15 +602,17 @@ fn draw_table(
     let top = selected.saturating_sub(height.saturating_sub(1));
     for (y, (index, row)) in (body.y..body.bottom()).zip(rows.iter().enumerate().skip(top)) {
         if view.focused && index == selected {
-            buf.set_style(Rect::new(body.x, y, body.width, 1), theme.selection);
-            put(
-                buf,
-                body,
-                body.x,
-                y,
-                &format!("{} ", view.g.prompt),
-                theme.selection,
+            let mut x = body.x + 2;
+            for (cell, width) in row.cells.iter().zip(&widths) {
+                put_spans(buf, body, x, y, std::slice::from_ref(cell), *width, theme);
+                x = x.saturating_add(cells(width + 2));
+            }
+            buf.set_style(
+                Rect::new(body.x, y, body.width, 1),
+                Style::new().add_modifier(Modifier::BOLD),
             );
+            put(buf, body, body.x, y, view.g.prompt, theme.selection);
+            continue;
         }
         let mut x = body.x + 2;
         for (cell, width) in row.cells.iter().zip(&widths) {
@@ -418,6 +662,7 @@ mod tests {
     use h7_protocol::ui::Region;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
+    use ratatui::style::Color;
 
     fn rows(buf: &Buffer) -> Vec<String> {
         (0..buf.area.height)
@@ -453,9 +698,20 @@ mod tests {
             .collect()
     }
     fn draw(widget: Widget, w: u16, h: u16, selected: usize, focused: bool) -> Vec<String> {
+        draw_in(Region::Sidebar, widget, w, h, selected, focused)
+    }
+    fn draw_in(
+        region: Region,
+        widget: Widget,
+        w: u16,
+        h: u16,
+        selected: usize,
+        focused: bool,
+    ) -> Vec<String> {
         let area = Rect::new(0, 0, w, h);
         let mut buf = Buffer::empty(area);
-        let s = spec(widget);
+        let mut s = spec(widget);
+        s.region = region;
         draw_panel(
             &mut buf,
             area,
@@ -472,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn the_border_title_names_the_plugin() {
+    fn the_title_names_the_plugin() {
         let r = draw(
             Widget::Text {
                 lines: vec![vec![Span::plain("hello")]],
@@ -482,8 +738,100 @@ mod tests {
             0,
             false,
         );
-        assert!(r[0].starts_with("┌ sp: Sessions "), "{r:?}");
+        assert!(r[0].contains("sp · Sessions"), "{r:?}");
         assert!(r[1].contains("hello"));
+    }
+
+    fn text(s: &str) -> Widget {
+        Widget::Text {
+            lines: vec![vec![Span::plain(s)]],
+        }
+    }
+
+    #[test]
+    fn a_sidebar_panel_has_only_a_left_border_and_a_title_row() {
+        let r = draw_in(Region::Sidebar, text("a"), 30, 6, 0, false);
+        let col = r[0].find('│').unwrap_or(usize::MAX);
+        assert!(r[0].contains("sp · Sessions"), "{r:?}");
+        assert!(r[1].starts_with('│') && r[5].starts_with('│'), "{r:?}");
+        assert_eq!(col, 0, "{r:?}");
+        assert!(r.iter().all(|l| !l.contains('╭') && !l.contains('┌')));
+        assert!(r[1].contains("a"));
+    }
+
+    #[test]
+    fn a_bottom_panel_starts_with_a_titled_rule() {
+        let r = draw_in(Region::Bottom, text("green"), 40, 4, 0, false);
+        assert!(r[0].starts_with("── sp · Sessions ──"), "{r:?}");
+        assert!(r[1].contains("green") && !r[1].starts_with('│'), "{r:?}");
+    }
+
+    fn overlay(widget: Widget, w: u16, h: u16, query: &str) -> (Buffer, Option<Position>) {
+        let area = Rect::new(0, 0, w, h);
+        let mut buf = Buffer::empty(area);
+        let mut s = spec(widget);
+        s.region = Region::Overlay;
+        s.title = "Choose".into();
+        let at = draw_overlay(
+            &mut buf,
+            area,
+            &PanelView {
+                spec: &s,
+                selected: 0,
+                focused: true,
+                query,
+                g: &crate::tui::glyphs::UNICODE,
+            },
+            &Theme::for_hour(12.0, false),
+        );
+        (buf, at)
+    }
+
+    #[test]
+    fn overlays_are_unfilled_cards_with_the_shared_list() {
+        let w = Widget::List {
+            items: items(2),
+            empty: String::new(),
+        };
+        let (buf, _) = overlay(w, 60, 20, "");
+        let r = rows(&buf);
+        assert!(r.iter().any(|l| l.contains("sp · Choose")), "{r:?}");
+        assert!(r.iter().any(|l| l.contains("╭")), "{r:?}");
+        assert!(r.iter().any(|l| l.contains("› item 0")), "{r:?}");
+        assert!(buf.content().iter().all(|c| c.bg == Color::Reset));
+    }
+
+    #[test]
+    fn a_picker_with_no_match_says_so_and_keeps_its_query_row() {
+        let w = Widget::Picker {
+            placeholder: "pick".into(),
+            items: items(3),
+        };
+        let (buf, at) = overlay(w, 60, 20, "zzz");
+        let r = rows(&buf);
+        assert!(r.iter().any(|l| l.contains("/ zzz")), "{r:?}");
+        assert!(r.iter().any(|l| l.contains("no match")), "{r:?}");
+        assert!(at.is_some());
+    }
+
+    #[test]
+    fn a_styled_list_item_keeps_its_token_colour() {
+        let w = Widget::List {
+            items: vec![ListItem {
+                id: "a".into(),
+                text: vec![Span::styled("fine", StyleToken::Ok)],
+                hint: vec![],
+            }],
+            empty: String::new(),
+        };
+        let (buf, _) = overlay(w, 60, 20, "");
+        let theme = Theme::for_hour(12.0, false);
+        let cell = buf
+            .content()
+            .iter()
+            .find(|c| c.symbol() == "f")
+            .map(|c| c.fg);
+        assert_eq!(cell, theme.token(StyleToken::Ok).fg);
     }
 
     #[test]
@@ -498,10 +846,9 @@ mod tests {
             10,
             true,
         );
-        // 4 inner rows: the selection (item 10) is the last of them.
-        assert!(r[4].contains("› item 10"), "{r:?}");
-        // `draw_box` leaves one blank cell inside each side border.
-        assert!(r[4].trim_end().ends_with("idle │"), "{r:?}");
+        // 5 rows under the title: the selection (item 10) is the last.
+        assert!(r[5].contains("› item 10"), "{r:?}");
+        assert!(r[5].trim_end().ends_with("idle"), "{r:?}");
         let unfocused = draw(
             Widget::List {
                 items: items(3),
@@ -527,7 +874,7 @@ mod tests {
             0,
             false,
         );
-        assert!(r[1].contains("no sessions"));
+        assert!(r[1].contains("no sessions"), "{r:?}");
     }
 
     #[test]
@@ -566,7 +913,7 @@ mod tests {
             false,
         );
         assert!(
-            r[1].contains("50%") && r[1].contains("build") && r[1].contains('█'),
+            r[1].contains("▰▰▰▰▰▱▱▱▱▱ 50%") && r[1].contains("build"),
             "{r:?}"
         );
         let r = draw(
@@ -580,6 +927,29 @@ mod tests {
             false,
         );
         assert!(r[1].contains("waiting") && !r[1].contains('%'));
+    }
+
+    #[test]
+    fn progress_in_one_cell_is_a_level_step() {
+        let area = Rect::new(0, 0, 1, 1);
+        let mut buf = Buffer::empty(area);
+        let s = spec(Widget::Progress {
+            value: Some(1.0),
+            label: String::new(),
+        });
+        draw_widget(
+            &mut buf,
+            area,
+            &PanelView {
+                spec: &s,
+                selected: 0,
+                focused: false,
+                query: "",
+                g: &crate::tui::glyphs::UNICODE,
+            },
+            &Theme::for_hour(12.0, false),
+        );
+        assert_eq!(buf[(0, 0)].symbol(), "█");
     }
 
     #[test]
@@ -623,8 +993,8 @@ mod tests {
             &Theme::for_hour(12.0, true),
         );
         let r = rows(&buf);
-        assert!(r.iter().any(|l| l.contains("› 3")));
-        assert!(r.iter().any(|l| l.contains("› item 3")));
+        assert!(r.iter().any(|l| l.contains("/ 3")), "{r:?}");
+        assert!(r.iter().any(|l| l.contains("› item 3")), "{r:?}");
         assert!(!r.iter().any(|l| l.contains("item 2")));
         assert!(at.is_some());
     }
@@ -645,10 +1015,36 @@ mod tests {
             area,
             &[toast("old"), toast("new")],
             &Theme::for_hour(12.0, true),
+            &crate::tui::glyphs::UNICODE,
         );
         let r = rows(&buf);
-        assert!(r[0].trim_end().ends_with("● sp: new"), "{r:?}");
-        assert!(r[1].trim_end().ends_with("● sp: old"), "{r:?}");
+        assert!(r[0].trim_end().ends_with("sp · new"), "{r:?}");
+        assert!(r[1].trim_end().ends_with("sp · old"), "{r:?}");
+        assert!(r[0].contains('▏'), "{r:?}");
+    }
+
+    #[test]
+    fn at_most_three_toasts_stack_and_are_cut_to_forty_percent() {
+        let area = Rect::new(0, 0, 100, 8);
+        let mut buf = Buffer::empty(area);
+        let toast = |text: &str| ShownToast {
+            plugin: "sp".into(),
+            text: text.into(),
+            level: NoticeLevel::Warn,
+            until: std::time::Instant::now(),
+        };
+        let long = "x".repeat(80);
+        draw_toasts(
+            &mut buf,
+            area,
+            &[toast("a"), toast("b"), toast("c"), toast(&long)],
+            &Theme::for_hour(12.0, false),
+            &crate::tui::glyphs::UNICODE,
+        );
+        let r = rows(&buf);
+        assert!(r[3].trim().is_empty(), "{r:?}");
+        assert!(display_width(r[0].trim()) <= 40, "{r:?}");
+        assert!(buf.content().iter().all(|c| c.bg == Color::Reset));
     }
 
     #[test]

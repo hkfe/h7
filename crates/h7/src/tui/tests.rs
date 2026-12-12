@@ -1759,7 +1759,7 @@ async fn plugin_panels_reach_the_screen_and_choices_reach_the_plugin() {
 
     let mut ui = Ui::open(server.cwd()).await;
     ui.resize(100, 30);
-    ui.wait_for(&["┌ stub: Things", "alpha"]).await;
+    ui.wait_for(&["stub · Things", "alpha"]).await;
 
     hub.update_widget(
         "stub/s",
@@ -1771,7 +1771,7 @@ async fn plugin_panels_reach_the_screen_and_choices_reach_the_plugin() {
     ui.key(KeyCode::F(2));
     ui.key(KeyCode::Down);
     ui.key(KeyCode::Enter);
-    ui.wait_for(&["stub: got b"]).await;
+    ui.wait_for(&["stub · got b"]).await;
     assert!(
         host.seen().iter().any(|(_, e)| *e
             == UiEvent::Submit {
@@ -1797,14 +1797,14 @@ async fn an_overlay_from_a_command_is_modal_on_its_window() {
     ui.wait_for(&["echo: hi", "idle"]).await;
 
     ui.say("/pick");
-    ui.wait_for(&["stub: Pick", "alpha", "beta"]).await;
+    ui.wait_for(&["stub · Pick", "alpha", "beta"]).await;
     ui.type_text("be");
     ui.wait("the list filtered", |rows| {
         has(rows, "beta") && !has(rows, "alpha")
     })
     .await;
     ui.key(KeyCode::Enter);
-    ui.wait("the overlay closed", |rows| !has(rows, "stub: Pick"))
+    ui.wait("the overlay closed", |rows| !has(rows, "stub · Pick"))
         .await;
 
     let seen = host.seen();

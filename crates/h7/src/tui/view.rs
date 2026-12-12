@@ -122,7 +122,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
     bottom::draw_footer(buf, layout.footer, app, theme, g);
     draw_popup(buf, &layout, app, theme);
     draw_no_match(buf, &layout, app, theme);
-    widgets::draw_toasts(buf, layout.transcript, ui.toasts(), theme);
+    widgets::draw_toasts(buf, layout.transcript, ui.toasts(), theme, g);
     if let Some(spec) = ui.top_overlay(session) {
         let view = PanelView {
             spec,
@@ -3883,7 +3883,7 @@ mod tests {
             resized(&mut app, 100, 30);
             let screen = render(&app, 100, 30);
             let top: String = screen.rows[0].chars().skip(70).collect();
-            assert!(top.starts_with("┌ p: Sessions"), "{top:?}");
+            assert!(top.starts_with("│ p · Sessions"), "{top:?}");
             let row = &screen.rows[screen.row_with("hello")];
             let at = row.find("hello").unwrap_or(usize::MAX);
             assert!(row[..at].chars().count() < 70, "{row:?}");
@@ -3924,8 +3924,8 @@ mod tests {
                 app.update(key(KeyCode::Char(c)));
             }
             let screen = render(&app, 100, 30);
-            let row = screen.row_with("› a1");
-            let col = screen.rows[row].find("› a1").unwrap_or(0);
+            let row = screen.row_with("/ a1");
+            let col = screen.rows[row].find("/ a1").unwrap_or(0);
             let col = screen.rows[row][..col].chars().count() + 4;
             assert_eq!(
                 cursor_position(&app, Rect::new(0, 0, 100, 30)),
@@ -3957,7 +3957,7 @@ mod tests {
             }));
             let screen = render(&app, 100, 30);
             assert!(
-                screen.rows[0].ends_with(" ● p: saved"),
+                screen.rows[0].ends_with(" p · saved"),
                 "{:?}",
                 screen.rows[0]
             );
@@ -3991,7 +3991,8 @@ mod tests {
             )];
             assert_eq!(cell.fg, ratatui::style::Color::Reset);
             assert_eq!(cell.bg, ratatui::style::Color::Reset);
-            assert!(cell.modifier.is_empty());
+            // Bold stays without colour; the marker carries the selection.
+            assert_eq!(cell.modifier, ratatui::style::Modifier::BOLD);
         }
     }
 
