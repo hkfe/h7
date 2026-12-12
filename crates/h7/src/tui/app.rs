@@ -365,6 +365,9 @@ pub struct App {
     /// When the approval shown in Approval mode appeared (see
     /// `APPROVAL_GUARD`).
     approval_shown: Instant,
+    /// The plugin shown in the bar and since when (the plugin bar's own
+    /// `APPROVAL_GUARD`; typing over it restarts it).
+    plugin_shown: Option<(String, Instant)>,
     /// The session Ctrl+W asked to close, awaiting y/n.
     confirm_close: Option<String>,
     /// Approvals answered here whose resolution has not arrived yet, as
@@ -405,6 +408,7 @@ impl App {
             last_activity: now,
             last_ctrl_c: None,
             approval_shown: now,
+            plugin_shown: None,
             confirm_close: None,
             answered: HashSet::new(),
             show_full_input: false,
@@ -541,7 +545,26 @@ impl App {
             }
         };
         self.settle_mode();
+        self.track_plugin_bar();
         effects
+    }
+
+    /// Notes when the plugin bar's plugin first appeared, for its guard.
+    fn track_plugin_bar(&mut self) {
+        let shown = self.plugin_prompt().map(|p| p.name.to_owned());
+        match (shown, &self.plugin_shown) {
+            (None, _) => self.plugin_shown = None,
+            (Some(name), Some((known, _))) if *known == name => {}
+            (Some(name), _) => self.plugin_shown = Some((name, self.now)),
+        }
+    }
+
+    /// Whether the plugin bar appeared, or was typed over, less than
+    /// `APPROVAL_GUARD` ago.
+    fn plugin_guarded(&self) -> bool {
+        self.plugin_shown
+            .as_ref()
+            .is_some_and(|(_, at)| self.now.saturating_duration_since(*at) < APPROVAL_GUARD)
     }
 
     /// Records user activity at the model's clock. Returns false when the
@@ -1104,6 +1127,17 @@ impl App {
             (_, Some('d')) => Some(false),
             _ => return None,
         };
+        if approved.is_some() && self.plugin_guarded() {
+            // Typed ahead of the bar, most likely for the input: the letter
+            // goes into it, nothing is answered, and the guard restarts.
+            if let Some(c) = keys::typed_char(key) {
+                self.input.insert_char(c);
+                if let Some((_, at)) = &mut self.plugin_shown {
+                    *at = self.now;
+                }
+            }
+            return Some(Vec::new());
+        }
         let name = self.plugin_prompt()?.name.to_owned();
         let Some(index) = self.plugin_prompts.iter().position(|p| p.name == name) else {
             return Some(Vec::new());
@@ -4145,6 +4179,51 @@ mod model_tests {
         }
     }
 
+    /// Lets `millis` pass on the model's clock.
+    fn wait(app: &mut App, millis: u64) {
+        let at = app.now + Duration::from_millis(millis);
+        app.update(Action::Tick(at));
+    }
+
+    #[test]
+    fn plugin_bar_keys_wait_for_the_guard() {
+        let mut app = completing_app();
+        app.update(Action::PluginApprovalNeeded(git_plugin("g")));
+        // Typed ahead of the bar: "add tests" and "debug this" are messages.
+        typed(&mut app, "add");
+        assert_eq!(app.input_text(), "add");
+        wait(&mut app, 10_000);
+        app.update(key(KeyCode::Backspace));
+        app.update(key(KeyCode::Backspace));
+        app.update(key(KeyCode::Backspace));
+        // The bar has been up a long time: the keys answer.
+        assert!(matches!(
+            app.update(key(KeyCode::Char('d'))).as_slice(),
+            [Effect::ApprovePlugin {
+                approved: false,
+                ..
+            }]
+        ));
+        // A bar appearing later guards again, and a first letter is typing.
+        app.update(Action::PluginApprovalNeeded(git_plugin("h")));
+        assert_eq!(app.update(key(KeyCode::Char('d'))), []);
+        assert_eq!(app.input_text(), "d");
+        assert!(app.plugin_prompt().is_some());
+    }
+
+    #[test]
+    fn plugin_bar_guard_restarts_on_typing() {
+        let mut app = completing_app();
+        app.update(Action::PluginApprovalNeeded(git_plugin("g")));
+        wait(&mut app, 600);
+        typed(&mut app, "a");
+        app.update(key(KeyCode::Backspace));
+        wait(&mut app, 600);
+        // 1.2 s since the bar appeared, but only 0.6 s since the typing.
+        assert_eq!(app.update(key(KeyCode::Char('a'))), []);
+        assert_eq!(app.input_text(), "a");
+    }
+
     #[test]
     fn plugin_approval_prompt() {
         let mut app = completing_app();
@@ -4161,6 +4240,7 @@ mod model_tests {
         assert!(app.plugin_prompt().is_some());
         app.update(key(KeyCode::Esc));
         assert_eq!(app.input_text(), "");
+        wait(&mut app, 2000);
         assert_eq!(
             app.update(key(KeyCode::Char('a'))),
             vec![Effect::ApprovePlugin {
@@ -4185,6 +4265,7 @@ mod model_tests {
         // Asked again: it shows again.
         app.update(Action::PluginApprovalNeeded(git_plugin("g")));
         assert!(app.plugin_prompt().is_some());
+        wait(&mut app, 2000);
         let effects = app.update(key(KeyCode::Char('d')));
         assert!(
             matches!(
