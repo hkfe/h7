@@ -25,6 +25,11 @@ pub enum UiKey {
     Unhandled,
     /// Taken; these events go to the server.
     Handled(Vec<UiEventParams>),
+    /// These events go to the server, and the key still goes on to the rest
+    /// of `App::key`: Ctrl+C closes an overlay and still interrupts or quits,
+    /// so no overlay (not even one its plugin reopens on every close) can
+    /// keep a window from interrupting a turn or quitting.
+    Passed(Vec<UiEventParams>),
 }
 
 /// A toast on screen until `until`.
@@ -270,7 +275,9 @@ impl UiState {
             );
             let events = match key.code {
                 KeyCode::Esc => self.close(&id, session, UiEvent::Cancel),
-                KeyCode::Char('c') if ctrl => self.close(&id, session, UiEvent::Cancel),
+                KeyCode::Char('c') if ctrl => {
+                    return UiKey::Passed(self.close(&id, session, UiEvent::Cancel));
+                }
                 KeyCode::Enter => {
                     let item = self.current_item(&id);
                     self.close(&id, session, UiEvent::Submit { item })
@@ -528,7 +535,7 @@ mod tests {
         assert_eq!(events[0].event, UiEvent::Cancel);
         let mut ui = with(vec![picker(2)]);
         let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        let UiKey::Handled(events) = ui.key(&ctrl_c, None, now) else {
+        let UiKey::Passed(events) = ui.key(&ctrl_c, None, now) else {
             panic!()
         };
         assert_eq!(events[0].event, UiEvent::Cancel);
