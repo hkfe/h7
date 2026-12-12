@@ -15,13 +15,13 @@ code you trust.
 - [Writing a plugin](writing.md): where plugins live, the four calls, budgets
   and faults, managing plugins.
 - [plugin.toml and permissions](manifest.md): how a plugin declares what it
-  may touch. **Coming in v0.**
+  may touch, and how you approve it.
 - [API reference](api.md): every `h7.*` function and `ctx` field, organised
-  by namespace, with what is available now and what is coming.
+  by namespace, with the grant each one needs.
 - [Examples](examples.md): complete plugins to read and adapt. They are
   examples only; none of them ship with H7.
 
-## What a plugin can do today
+## What a plugin can do
 
 | Call | Adds |
 |---|---|
@@ -29,10 +29,14 @@ code you trust.
 | `h7.command(name, fn)` | A slash command in the window. |
 | `h7.tool(spec, fn)` | A tool the agent can call (always behind an approval). |
 | `h7.status(fn)` | A segment in the status line. |
+| `h7.setting(key, spec)` | A setting the user changes in `config.toml` or with `h7 config`. |
+| `h7.key(key, command)` | A key binding in every window. |
 
-In this version a plugin has **no file, process or network access**. The
-next API, coming in v0, adds files, programs, a shared memory store, timers,
-settings and a sessions API, each behind permissions the user grants.
+With permissions declared in `plugin.toml` and approved by you, a plugin can
+also read and write files, run programs, use a shared memory store, and look
+at or drive other sessions. Without them it has **no file or process
+access**. There is no network access at all. Timers, context for the next
+turn and model or mode switching need no grant.
 
 ## The sandbox
 

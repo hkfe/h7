@@ -118,8 +118,9 @@
         <h3>Luau plugins with permissions</h3>
         <p>Extend H7 with hooks, slash commands, agent tools and status segments
           written in Luau. Each plugin runs in its own sandbox with memory and time
-          limits. H7 ships no plugins: everything on your machine is yours.
-          Per-plugin permissions arrive in v0.</p>
+          limits. A plugin that reads files, runs programs or drives sessions
+          declares it in <code>plugin.toml</code> and runs only after you approve.
+          H7 ships no plugins.</p>
         <p class="detail"><code>~/.h7/plugins/&lt;name&gt;/init.luau</code></p>
       </li>
       <li>

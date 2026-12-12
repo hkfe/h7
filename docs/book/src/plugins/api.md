@@ -5,29 +5,46 @@ table `{ code = ..., message = ... }`, where `code` is one of
 `invalid_argument`, `permission_denied`, `not_found`, `timeout`, `limit`,
 `exited` or `internal`. Catch them with `pcall`.
 
-**Status** marks what works now and what is **coming in v0** (designed, not
-merged yet: names may still change).
+The **Grant** column says what `plugin.toml` must allow (see
+[plugin.toml and permissions](manifest.md)); "none" needs no grant.
 
 ## Registration
 
 Only callable while `init.luau` runs.
 
-| Function | Status | Description |
-|---|---|---|
-| `h7.on(event_type, fn)` | Available | Hook `fn(event, ctx)` for one event type, or `"*"`. Return `nil`, a table or `false`. At most 64 hooks. |
-| `h7.command(name_or_spec, fn)` | Available | Slash command; `fn(args, ctx)`. Spec: `{ name, description }`. Name: `a-z`, `0-9`, `_`, `-`, starting with a letter, at most 32. At most 32 commands. |
-| `h7.tool(spec, fn)` | Available | Agent tool; `spec = { name, description, input_schema }`, `fn(input)` returns a string or a table. Name: `a-zA-Z0-9_-`, at most 64. Description at most 2 KiB, schema at most 64 KiB, input and result at most 1 MiB. At most 32 tools. |
-| `h7.status(fn)` | Available | Status segment; `fn(ctx)` returns a string (32 characters, first line) or `nil`. One per plugin. |
-| `h7.command(name, { args = {...} }, fn)` | Coming in v0 | Declared arguments (`string`, `enum`, `session`, `path`, `rest`) with completion in the window. |
-| `h7.key(key, command)` | Coming in v0 | Bind a key such as `"ctrl+r"` to a command. |
-| `h7.setting(key, { type, default, description })` | Coming in v0 | Declare a setting stored in `config.toml`. |
+| Function | Description |
+|---|---|
+| `h7.on(event_type, fn)` | Hook `fn(event, ctx)` for one event type, or `"*"`. Return `nil`, a table or `false`. At most 64 hooks. |
+| `h7.command(name_or_spec, fn)` | Slash command; `fn(args, ctx)`. Spec: `{ name, description }`. Name: `a-z`, `0-9`, `_`, `-`, starting with a letter, at most 32. At most 32 commands. Cannot take `/help`, `/model` or `/mode`. |
+| `h7.command(name, { description, args }, fn)` | The same with declared arguments (see below). |
+| `h7.tool(spec, fn)` | Agent tool; `spec = { name, description, input_schema, timeout_ms? }`, `fn(input, ctx)` returns a string or a table. `timeout_ms` up to 600 000 (default 60 s). Name: `a-zA-Z0-9_-`, at most 64. Description at most 2 KiB, schema at most 64 KiB, input and result at most 1 MiB. At most 32 tools. |
+| `h7.status(fn)` | Status segment; `fn(ctx)` returns a string (32 characters, first line) or `nil`. One per plugin. |
+| `h7.key(key, command, args?)` | Binds a key such as `"ctrl+r"` in every window to one of the plugin's commands, with optional arguments. Not to `/help`, `/model` or `/mode`. At most 16. |
+| `h7.setting(key, spec)` | Declares a setting stored in `config.toml` (see [Settings](#settings)). At most 32. |
+
+### Declared arguments
+
+```lua
+h7.command("review", {
+    description = "Review a file",
+    args = { { name = "file", type = "path" }, { name = "focus", type = "rest" } },
+}, function(args, ctx)
+    -- args.file, args.focus
+end)
+```
+
+Argument types are `string`, `enum` (with `values`), `path`, `session` and
+`rest` (the rest of the line); `optional = true` makes one optional. An
+argument may have `complete = fn(prefix, ctx)` returning completions for Tab
+in the window (at most 100, within 100 ms). At most 8 arguments.
 
 ### Event types
 
 `h7.on` accepts: `session_started`, `user_message`, `assistant_text`,
 `tool_call`, `tool_result`, `approval_requested`, `approval_resolved`,
 `usage`, `turn_completed`, `backend_error`, `session_exited`, `raw`, and
-`"*"`. (`notice` events do not pass through plugins.)
+`"*"`; with a memory grant also `memory_changed`. Events H7 records itself
+(`notice`, `context`, `relay`) do not pass through plugins.
 
 | Event | Fields |
 |---|---|
@@ -49,30 +66,121 @@ Only callable while `init.luau` runs.
 
 ## ctx
 
-| Field | In | Status | Description |
-|---|---|---|---|
-| `ctx.session` | hooks, commands, status | Available | The session's id. |
-| `ctx.approve(id, allowed)` | hooks | Available | Answer an approval like a user would; the first answer wins. |
-| `ctx.send(text)` | commands | Available | Send a user message to the session. |
-| `ctx.notice(text)` | commands | Available | Put a notice in the session's transcript. |
-| `ctx.state`, `ctx.model` | status | Available | The session's state and model. |
-| `ctx.input_tokens`, `ctx.output_tokens`, `ctx.cost_usd` | status | Available | Usage so far. |
-| `ctx.attach(text)` | hooks, commands | Coming in v0 | Add context to the next user message, recorded as its own event. |
-| `ctx.set_model(name)`, `ctx.set_mode(name)` | commands | Coming in v0 | Switch the session's model or permission mode. |
+Hooks, commands, tools and status functions each get a `ctx` table about
+their session.
+
+| Field | In | Description |
+|---|---|---|
+| `ctx.session` | all | The session's id. |
+| `ctx.memory.*` | hooks, commands, tools | The memory store, as `h7.memory.*`. |
+| `ctx.attach(text)` | hooks, commands, tools | Queue text for the session's next user message; it is recorded as a `context` line. |
+| `ctx.approve(id, allowed)` | hooks | Answer an approval like a user would; the first answer wins. |
+| `ctx.send(text)` | commands, tools | Send a user message to the session. |
+| `ctx.notice(text, level?)` | commands, tools | Put a notice in the transcript; level `info` (default), `warn` or `error`. |
+| `ctx.cwd`, `ctx.model`, `ctx.mode` | commands, tools | What the session runs on. |
+| `ctx.backend` | commands, tools | `{ name, models, modes }`: the backend and what it can switch to. |
+| `ctx.set_model(name)` | commands, tools | Switch the session's model; checked against `ctx.backend.models`. |
+| `ctx.set_mode(name)` | commands, tools | Switch the session's permission mode; only to a mode in which the agent asks (see [What no grant allows](manifest.md#what-no-grant-allows)). |
+| `ctx.state`, `ctx.cwd`, `ctx.model` | status | The session's state, directory and model. |
+| `ctx.input_tokens`, `ctx.output_tokens`, `ctx.cost_usd` | status | Usage so far. |
+
+A tool called from outside an agent has a `ctx` whose session actions raise
+`invalid_argument`.
+
+## Settings
+
+| Function | Grant | Description |
+|---|---|---|
+| `h7.setting(key, { type, default, description, values? })` | none | Declare a setting while loading. `type` is `boolean`, `number`, `string` or `enum` (with `values`). |
+| `h7.settings.get(key)` | none | The current value: the user's from `config.toml`, else the default. A stored value of the wrong type reads as the default. |
+
+The user's values live in `<home>/config.toml` under `[plugins.<plugin>]`,
+are read again whenever the file changes, and are managed with `h7 config`.
+See [Configuration](../configuration.md#configtoml).
+
+## Files and programs
+
+| Function | Grant | Description |
+|---|---|---|
+| `h7.fs.read(path)` | `fs.read` | File contents as a string (at most 8 MiB). |
+| `h7.fs.write(path, text)` | `fs.write` | Write a file. |
+| `h7.fs.list(path)` | `fs.read` | Entries of a directory. |
+| `h7.fs.exists(path)` | `fs.read` | Whether a path exists. |
+| `h7.exec(program, args, { cwd?, timeout?, stdin? })` | `exec` | Run a program; returns `{ code, stdout, stderr, truncated, timed_out }`. `timeout` in milliseconds. At most 8 at once per plugin. |
+
+```lua
+local out = h7.exec("git", { "rev-parse", "--abbrev-ref", "HEAD" }, { cwd = ctx.cwd, timeout = 2000 })
+if out.code == 0 then
+    h7.log.info("branch " .. out.stdout)
+end
+```
+
+## Memory
+
+A durable key-value store under `<home>/memory/`, shared between plugins.
+Every call takes a scope first; the plugin needs that scope in its `memory`
+grant.
+
+| Function | Description |
+|---|---|
+| `h7.memory.get(scope, key)` | A JSON value, or `nil`. |
+| `h7.memory.set(scope, key, value)` | Write a value. |
+| `h7.memory.update(scope, key, fn)` | Atomic read-modify-write: `fn(old)` returns the new value. |
+| `h7.memory.delete(scope, key)` | Remove a key. |
+| `h7.memory.list(scope, prefix)` | Keys starting with `prefix` (at most 1000). |
+| `h7.on("memory_changed", fn)` | Told when an entry changes in a scope the plugin may use. |
+
+Scopes: `global`; `project` (the nearest ancestor of the session's directory
+that holds a `.git`, else the directory itself); `session` (deleted when the
+session exits). A key is at most 256 bytes, a value at most 64 KiB of JSON; a
+scope holds at most 4 MiB (`session`: 1 MiB). Scopes are shared, so prefix
+keys with your plugin's name: `notes/...`.
+
+## Sessions
+
+| Function | Grant | Description |
+|---|---|---|
+| `h7.sessions.list()` | `read` | Every session on the server. |
+| `h7.sessions.get(id)` | `read` | One session: backend, model, mode, cwd, state. |
+| `h7.sessions.history(id, from_seq, limit)` | `read` | A session's events. |
+| `h7.sessions.wait(id, { until = "idle" \| "exited", turn?, timeout? })` | `read` | Wait for a state or for a turn to end (default timeout 10 minutes). |
+| `h7.sessions.create({ backend, cwd, prompt?, permission_mode? })` | `drive` | Start a session, in any folder (the `fs` grants do not limit `cwd`). Only in a mode in which the agent asks; Codex sessions need `permission_mode = "read-only"`. |
+| `h7.sessions.send(id, text, { from? })` | `drive` | Send a message; returns the turn number. With `from`, a relay from another session, recorded in both logs. |
+| `h7.sessions.interrupt(id)`, `h7.sessions.close(id)` | `drive` | Control a session. |
+
+```lua
+-- start a helper agent, relay a question, wait for its answer
+local helper = h7.sessions.create({ backend = ctx.backend.name, cwd = ctx.cwd })
+local turn = h7.sessions.send(helper, question, { from = ctx.session })
+h7.sessions.wait(helper, { turn = turn })
+h7.sessions.close(helper)
+```
+
+A relay chain stops after 4 hops; a user's message resets the count. A send
+without `from` is limited to 120 per minute per plugin.
+
+## Timers
+
+| Function | Description |
+|---|---|
+| `h7.after(ms, fn)` | Run `fn` once after `ms`. Returns a handle with `:cancel()`. |
+| `h7.every(ms, fn)` | Run `fn` every `ms` (at least 100). Returns a handle with `:cancel()`. |
+| `h7.status_changed()` | Ask for the status segments to be computed again, for example after a timer refreshed a cache. |
+
+Each timer run has a 10 s budget. At most 64 timers; all end with the
+plugin.
 
 ## h7.log
 
-Available. Writes to the server log (`h7 server logs`), tagged with the
-plugin's name. Values are joined by tabs as `print` would show them; a line
-is cut at 8 KiB.
+Writes to the server log (`h7 server logs`), tagged with the plugin's name.
+Values are joined by tabs as `print` would show them; a line is cut at
+8 KiB.
 
 | Function | |
 |---|---|
 | `h7.log.debug(...)`, `h7.log.info(...)`, `h7.log.warn(...)`, `h7.log.error(...)` | Log at that level. |
 
 ## h7.json
-
-Available.
 
 | Function | Description |
 |---|---|
@@ -83,64 +191,21 @@ Available.
 
 ## Time
 
-| Function | Status | Description |
-|---|---|---|
-| `h7.now()` | Available | Milliseconds since the Unix epoch. |
-| `h7.sleep(ms)` | Available | Wait without blocking other plugins. Counts against the caller's budget. |
-| `h7.after(ms, fn)` | Coming in v0 | Run `fn` once after `ms`. Returns a handle with `:cancel()`. |
-| `h7.every(ms, fn)` | Coming in v0 | Run `fn` every `ms`. Cancelled when the plugin stops. |
+| Function | Description |
+|---|---|
+| `h7.now()` | Milliseconds since the Unix epoch. |
+| `h7.sleep(ms)` | Wait without blocking other plugins. Counts against the caller's budget. |
 
 ## h7.plugin
 
-Available. Read-only facts about the running plugin.
+Read-only facts about the running plugin.
 
 | Field | Description |
 |---|---|
 | `h7.plugin.name` | The plugin's directory name. |
 | `h7.plugin.dir` | Its directory. |
-| `h7.plugin.version` | Its version (empty until `plugin.toml` exists). |
+| `h7.plugin.version` | Its version. |
 | `h7.api` | The API version, `1`. |
-
-## h7.memory
-
-**Coming in v0.** A durable key-value store under the H7 home, shared
-between plugins. Needs the `memory` permission for each scope.
-
-| Function | Description |
-|---|---|
-| `h7.memory.get(scope, key)` | Read a JSON value. |
-| `h7.memory.set(scope, key, value)` | Write a value. |
-| `h7.memory.update(scope, key, fn)` | Atomic read-modify-write. |
-| `h7.memory.delete(scope, key)` | Remove a key. |
-| `h7.memory.list(scope, prefix)` | List keys. |
-
-Scopes: `global`, `project` (keyed by the session's project root) and
-`session`. Each scope has a size limit. Changes appear as a
-`memory_changed` event.
-
-## h7.sessions
-
-**Coming in v0.** Needs `sessions = "read"` or `"drive"`.
-
-| Function | Needs | Description |
-|---|---|---|
-| `h7.sessions.list()`, `h7.sessions.get(id)` | read | Sessions and their state. |
-| `h7.sessions.history(id, from_seq)` | read | A session's events. |
-| `h7.sessions.wait(id, { until = "idle" })` | read | Wait for a state. |
-| `h7.sessions.create(opts)` | drive | Start a session. |
-| `h7.sessions.send(id, text, { from = id })` | drive | Send a message; with `from`, a relay from another session, recorded in both logs. Refused past 4 hops. |
-| `h7.sessions.interrupt(id)`, `h7.sessions.close(id)` | drive | Control a session. |
-| `h7.sessions.label(id, label)` | drive | Roles and labels for cooperating sessions. |
-
-## h7.fs and h7.exec
-
-**Coming in v0.** Only within the paths and programs `plugin.toml` grants.
-
-| Function | Description |
-|---|---|
-| `h7.fs.read(path)`, `h7.fs.write(path, text)` | Read or write a file. |
-| `h7.fs.list(path)`, `h7.fs.exists(path)` | Inspect a directory or path. |
-| `h7.exec(program, args, { cwd, timeout, stdin })` | Run a program. Killed with its process tree on timeout or plugin stop; output capped. |
 
 ## h7.workflow
 

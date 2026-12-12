@@ -11,11 +11,13 @@ h7 approve <SESSION_ID> <APPROVAL_ID> [--deny]
 h7 server run | start | status | stop | restart
 h7 server logs [-f]
 h7 plugin list [--json] | reload [NAME] | enable <NAME> | disable <NAME>
+h7 plugin approve <NAME> [--yes] | deny <NAME>
+h7 config get [KEY] | set <KEY> <VALUE> | unset <KEY>
 h7 screensaver [--print] [--rows N] [--aspect R] [--hour H] [--no-color]
 ```
 
 Every command takes `-h`/`--help`. `h7 --version` (`-V`) prints the version.
-The window, `h7 run`, `h7 plugin` and `h7 server start` start the server if
+The window, `h7 run`, `h7 plugin`, `h7 config` and `h7 server start` start the server if
 none is running. `ls`, `close`, `approve`, `attach` and `send` work on
 existing sessions and do not start one: with no server running they report
 an error.
@@ -90,6 +92,9 @@ sequences. Their output lines:
 | `[approved <id>]`, `[denied <id>]` | stdout | How an approval was answered. |
 | `[notice] ...` | stdout | An info notice from H7 or a plugin. |
 | `[warning] ...`, `[error] ...` | stderr | A warn or error notice. |
+| `⊕ context from <plugin>: ...` | stdout | Context a plugin attached to the next message (first line). |
+| `⇄ <from> → <to> (hop N): ...` | stdout | A message relayed from one session to another (first line). |
+| `[exited N]` | stdout | The session exited. |
 
 If the server stops while one of them is following a session, it exits 1
 with `server connection closed`.
@@ -148,18 +153,31 @@ running; it exits 1 if no server has ever run for the home.
 
 | Subcommand | What it does |
 |---|---|
-| `list [--json]` | List plugins with their state (`loaded`, `failed`, `disabled`), commands and tools, and why a failed one failed. `--json` prints the server's answer as JSON. |
+| `list [--json]` | List plugins with their state (`loaded`, `needs_approval`, `failed`, `disabled`), commands and tools, and why a failed one failed. `--json` prints the server's answer as JSON. |
 | `reload [NAME]` | Reload one plugin from its files, or every plugin when no name is given (picking up new and removed directories). |
 | `enable <NAME>` | Load a plugin and keep it on across restarts. |
 | `disable <NAME>` | Stop a plugin and keep it off across restarts. |
+| `approve <NAME> [--yes]` | Approve the permissions a plugin asks for in its `plugin.toml`. Shows the list and asks `y/N`; `--yes` does not ask. |
+| `deny <NAME>` | Refuse a plugin's permissions; it stays disabled. |
 
-See [Plugins](plugins/index.md).
+See [Plugins](plugins/index.md) and [plugin.toml and permissions](plugins/manifest.md).
 
-> **Coming in v0:** `h7 plugin approve <NAME>` (grant a plugin its
-> permissions), `h7 plugin search | install | update | remove | sync`, and
-> the `h7 config`, `h7 profile` and `h7 registry` commands. See
-> [plugin.toml and permissions](plugins/manifest.md), [Configuration](configuration.md)
-> and [Profiles and registry](profiles.md).
+> **Coming in v0:** `h7 plugin search | install | update | remove | sync`,
+> `h7 profile` and `h7 registry`. See [Profiles and registry](profiles.md).
+
+## h7 config
+
+Reads and changes plugin settings in `<home>/config.toml`.
+
+| Subcommand | What it does |
+|---|---|
+| `get [KEY]` | Show one setting, or every setting the loaded plugins declare. |
+| `set <KEY> <VALUE>` | Set a setting, for example `h7 config set plugins.notes.limit 20`. |
+| `unset <KEY>` | Remove a setting, so it returns to its default. |
+
+`set` rewrites the whole file and does not keep comments. A `config.toml`
+that does not parse is never overwritten: the defaults apply, and `set`
+refuses until the file is fixed or removed. See [Configuration](configuration.md#configtoml).
 
 ## h7 screensaver
 

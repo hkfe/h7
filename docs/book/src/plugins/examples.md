@@ -105,3 +105,73 @@ h7.command({ name = "shout", description = "Send a message in capitals" }, funct
     ctx.notice("sent")
 end)
 ```
+
+## git-branch: a status segment from a program
+
+Runs `git` from a timer and shows the branch in the status line. The status
+function stays fast (it has 100 ms) by reading a cache the timer refreshes.
+It needs a grant to run `git`, so it has a `plugin.toml` and waits for your
+approval.
+
+```toml
+# plugins/git-branch/plugin.toml (example)
+[permissions]
+exec = ["git"]
+```
+
+```lua
+-- plugins/git-branch/init.luau (example)
+local branches = {}   -- cwd -> branch
+local wanted = {}     -- cwds the status function has seen
+
+local function refresh()
+    for cwd in wanted do
+        local out = h7.exec("git", { "rev-parse", "--abbrev-ref", "HEAD" }, { cwd = cwd, timeout = 2000 })
+        local text = out.code == 0 and string.gsub(out.stdout, "%s+$", "") or nil
+        if branches[cwd] ~= text then
+            branches[cwd] = text
+            h7.status_changed()
+        end
+    end
+end
+
+h7.every(1000, refresh)
+
+h7.status(function(ctx)
+    if not wanted[ctx.cwd] then
+        wanted[ctx.cwd] = true
+        h7.after(1, refresh)
+    end
+    return branches[ctx.cwd]
+end)
+```
+
+## project-notes: memory shared by every session in a project
+
+A command that saves a note in the `project` memory scope and lists the
+notes saved from any session in the same repository.
+
+```toml
+# plugins/project-notes/plugin.toml (example)
+[permissions]
+memory = ["project"]
+```
+
+```lua
+-- plugins/project-notes/init.luau (example)
+local PREFIX = "project-notes/"
+
+h7.command({ name = "note", description = "Save a project note, or list them" }, function(args, ctx)
+    if args ~= "" then
+        local key = PREFIX .. string.format("%013d", h7.now())
+        ctx.memory.set("project", key, args)
+        ctx.notice("saved")
+        return
+    end
+    local lines = {}
+    for _, key in ctx.memory.list("project", PREFIX) do
+        table.insert(lines, "- " .. ctx.memory.get("project", key))
+    end
+    ctx.notice(#lines > 0 and table.concat(lines, "\n") or "no notes")
+end)
+```

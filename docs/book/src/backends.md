@@ -78,8 +78,16 @@ server's `PATH`.
 - On Windows, a failed command with `setup refresh had errors` is a problem
   of the Codex sandbox on that machine, fixed in Codex rather than in H7.
 
-## Model switching
+## Switching model and mode
 
-> **Coming in v0.** Each backend will declare the models and modes it
-> supports. `/model` and `/mode` in the window switch them for a session, and
-> plugins can do the same with `ctx.set_model` and `ctx.set_mode`.
+Each backend declares the models and permission modes a session can switch
+to. In the window, `/model` and `/mode` without a name list them, and
+`/model <name>` or `/mode <name>` switches; plugins can do the same with
+`ctx.set_model` and `ctx.set_mode` (modes that ask only).
+
+| Backend | Models | Modes |
+|---|---|---|
+| Claude Code | `sonnet`, `opus`, `haiku` | `default`, `acceptEdits`, `plan`, `bypassPermissions` |
+
+With Claude Code, H7 sends the switch to the running CLI (its `set_model`
+and `set_permission_mode` control requests): the session is not restarted.
