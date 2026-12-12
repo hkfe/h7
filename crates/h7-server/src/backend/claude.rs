@@ -123,6 +123,16 @@
 //! PowerShell path replaced with `REDACTED_PATH`, and thinking signatures
 //! replaced with `REDACTED`.
 
+//!
+//! # Plugin tools
+//!
+//! When the session has plugin tools with a launch, `--mcp-config` follows
+//! `-p` with the config inline (no file to write or clean up). It comes right
+//! after `-p` because `--mcp-config` takes several values: the next flag
+//! (`--output-format`) closes it. Nothing is pre-allowed, so each call
+//! arrives as a `can_use_tool` request for `mcp__h7__<name>` (kind `plugin`,
+//! mapped by [`tool_kind`]).
+
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -237,6 +247,9 @@ pub fn claude_args(config: &SessionConfig) -> Vec<String> {
     ]
     .map(String::from)
     .to_vec();
+    if let Some(launch) = config.tools.as_ref().and_then(|t| t.launch.as_ref()) {
+        args.splice(1..1, ["--mcp-config".to_string(), launch.config_json()]);
+    }
     let never_prompts = config
         .permission_mode
         .as_deref()
@@ -426,12 +439,12 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::backend::H7_MCP_SERVER;
 
     #[test]
     fn the_plugin_prefix_names_h7_s_server() {
         assert_eq!(PLUGIN_TOOL_PREFIX, format!("mcp__{H7_MCP_SERVER}__"));
     }
+    use crate::backend::{H7_MCP_SERVER, McpLaunch, PluginTools, stub_host};
 
     const TEXT: &str = include_str!("../../tests/fixtures/claude/text.jsonl");
     const TOOL: &str = include_str!("../../tests/fixtures/claude/tool.jsonl");
@@ -700,7 +713,47 @@ mod tests {
         SessionConfig {
             cwd: std::env::temp_dir(),
             permission_mode: permission_mode.map(str::to_string),
+            tools: None,
         }
+    }
+
+    #[test]
+    fn args_with_plugin_tools_pass_the_mcp_config_right_after_p() {
+        let launch = McpLaunch {
+            command: "/bin/h7".into(),
+            args: vec!["mcp-bridge".into()],
+            env: vec![],
+        };
+        let mut cfg = config(None);
+        cfg.tools = Some(PluginTools {
+            launch: Some(launch.clone()),
+            host: stub_host(),
+        });
+        let args = claude_args(&cfg);
+        assert_eq!(
+            &args[..3],
+            [
+                "-p".to_string(),
+                "--mcp-config".into(),
+                launch.config_json()
+            ]
+        );
+        assert_eq!(args[3], "--output-format"); // the variadic flag is closed by the next flag
+        assert!(
+            !args
+                .iter()
+                .any(|a| a == "--strict-mcp-config" || a == "--allowedTools")
+        );
+    }
+
+    #[test]
+    fn args_without_a_launch_are_unchanged() {
+        let mut cfg = config(None);
+        cfg.tools = Some(PluginTools {
+            launch: None,
+            host: stub_host(),
+        });
+        assert_eq!(claude_args(&cfg), claude_args(&config(None)));
     }
 
     const BASE_ARGS: [&str; 6] = [

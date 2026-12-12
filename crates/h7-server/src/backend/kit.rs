@@ -9,7 +9,7 @@ use h7_protocol::event::AgentEvent;
 use super::codex::CodexBackend;
 use super::conform::Conform;
 use super::fake::FakeBackend;
-use super::{AgentCommand, Backend, BackendHandle, SessionConfig, testing};
+use super::{AgentCommand, Backend, BackendHandle, PluginTools, SessionConfig, testing};
 
 /// Fails, naming the stream and the event, if `events` breaks an invariant.
 fn assert_conforms(name: &str, events: &[AgentEvent]) {
@@ -143,10 +143,15 @@ async fn next(handle: &mut BackendHandle) -> Option<AgentEvent> {
 /// Runs a fake session: each message is one turn, every approval request
 /// is answered with `approved`, and the session is shut down at the end.
 /// Returns every event, up to the closed stream.
-async fn fake_session(messages: &[&str], approved: bool) -> Vec<AgentEvent> {
+async fn fake_session(
+    tools: Option<PluginTools>,
+    messages: &[&str],
+    approved: bool,
+) -> Vec<AgentEvent> {
     let config = SessionConfig {
         cwd: std::env::temp_dir(),
         permission_mode: None,
+        tools,
     };
     let mut handle = FakeBackend.spawn(config).await.unwrap();
     let mut events = Vec::new();
@@ -189,6 +194,7 @@ async fn every_fake_script_conforms() {
         (
             "fake allowed",
             fake_session(
+                None,
                 &["hi", "tool", "approve", "tool", "approve", "burst 3"],
                 true,
             )
@@ -196,9 +202,43 @@ async fn every_fake_script_conforms() {
         ),
         (
             "fake denied",
-            fake_session(&["approve", "tool"], false).await,
+            fake_session(None, &["approve", "tool"], false).await,
         ),
-        ("fake crash", fake_session(&["tool", "crash"], true).await),
+        (
+            "fake plugin tools allowed",
+            fake_session(
+                Some(PluginTools {
+                    launch: None,
+                    host: super::stub_host(),
+                }),
+                &[
+                    r#"call echo {"text":"hi"}"#,
+                    "call fail",
+                    "ask read",
+                    "tool",
+                    "call echo",
+                    "ask shell",
+                ],
+                true,
+            )
+            .await,
+        ),
+        (
+            "fake plugin tools denied",
+            fake_session(
+                Some(PluginTools {
+                    launch: None,
+                    host: super::stub_host(),
+                }),
+                &["call echo", "ask edit", "approve"],
+                false,
+            )
+            .await,
+        ),
+        (
+            "fake crash",
+            fake_session(None, &["tool", "crash"], true).await,
+        ),
     ];
     for (name, events) in sessions {
         assert_conforms(name, &events);

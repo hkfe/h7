@@ -144,7 +144,9 @@ use tokio::task::{JoinHandle, JoinSet};
 use tracing::instrument::WithSubscriber;
 
 use crate::backend::conform::{Conform, Violation};
-use crate::backend::{AgentCommand, BackendHandle, BackendRegistry, McpLaunch, SessionConfig};
+use crate::backend::{
+    AgentCommand, BackendHandle, BackendRegistry, McpLaunch, PluginTools, SessionConfig,
+};
 use crate::bus::{AfterRecord, EventBus, Processed};
 use crate::plugins::{PluginHost, StatusCx};
 use crate::status;
@@ -380,9 +382,19 @@ impl SessionManager {
             .get(&params.backend)
             .ok_or_else(|| SessionError::UnknownBackend(params.backend.clone()))?;
         let close_timeout = backend.shutdown_grace() + CLOSE_MARGIN;
+        let tools = match &self.options.plugins {
+            Some(host) if backend.describe().tool_injection && !host.tools().is_empty() => {
+                Some(PluginTools {
+                    launch: self.options.bridge.clone(),
+                    host: Arc::clone(host),
+                })
+            }
+            _ => None,
+        };
         let config = SessionConfig {
             cwd: params.cwd.clone(),
             permission_mode: params.permission_mode,
+            tools,
         };
         let BackendHandle {
             commands,
@@ -1559,6 +1571,61 @@ mod tests {
             prompt: prompt.map(str::to_string),
             permission_mode: None,
         }
+    }
+
+    /// Records whether each session it starts was given plugin tools.
+    struct ToolSpy {
+        name: &'static str,
+        injects: bool,
+        given: Mutex<Vec<bool>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::backend::Backend for ToolSpy {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        fn describe(&self) -> crate::backend::BackendInfo {
+            crate::backend::BackendInfo {
+                name: self.name,
+                tool_injection: self.injects,
+            }
+        }
+
+        async fn spawn(&self, config: SessionConfig) -> anyhow::Result<BackendHandle> {
+            self.given.lock().unwrap().push(config.tools.is_some());
+            let (commands, _command_rx) = mpsc::channel(1);
+            let (_event_tx, events) = mpsc::channel(1);
+            Ok(BackendHandle { commands, events })
+        }
+    }
+
+    async fn given_tools(injects: bool, host: Arc<dyn PluginHost>) -> bool {
+        let spy = Arc::new(ToolSpy {
+            name: "spy",
+            injects,
+            given: Mutex::new(Vec::new()),
+        });
+        let mut registry = BackendRegistry::new();
+        registry.register(spy.clone());
+        let options = SessionOptions {
+            plugins: Some(host),
+            ..SessionOptions::default()
+        };
+        let sessions = SessionManager::with_options(registry, EventBus::new(), options);
+        let mut p = params(None);
+        p.backend = "spy".into();
+        create(&sessions, p).await;
+        spy.given.lock().unwrap()[0]
+    }
+
+    #[tokio::test]
+    async fn sessions_get_plugin_tools_only_when_they_exist_and_the_backend_takes_them() {
+        let _home = TempHome::new();
+        assert!(given_tools(true, crate::backend::stub_host()).await);
+        assert!(!given_tools(true, crate::backend::stub_host_with(Vec::new())).await);
+        assert!(!given_tools(false, crate::backend::stub_host()).await);
     }
 
     /// Replay from seq 1, then live events, up to and including the first one matching `stop`.

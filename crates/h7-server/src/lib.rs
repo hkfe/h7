@@ -20,6 +20,7 @@ use tokio::task::JoinSet;
 use tracing::instrument::WithSubscriber;
 
 use crate::backend::BackendRegistry;
+use crate::backend::McpLaunch;
 use crate::backend::claude::ClaudeBackend;
 use crate::backend::codex::CodexBackend;
 use crate::backend::fake::FakeBackend;
@@ -99,7 +100,7 @@ async fn serve(config: ServerConfig) -> anyhow::Result<()> {
     let options = SessionOptions {
         ready: Some(ready_rx),
         plugins: plugins.clone(),
-        bridge: None, // Task 7
+        bridge: config.bridge_exe.clone().map(McpLaunch::bridge),
     };
     let state = ServerState::with_plugins(
         SessionManager::with_options(backends(&config), bus, options),
