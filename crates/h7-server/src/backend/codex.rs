@@ -4,11 +4,10 @@
 //! session, opens one thread in it and sends one `turn/start` per user
 //! message.
 //!
-//! This part of the adapter maps what Codex writes (notifications) to
+//! The adapter maps what Codex writes to
 //! `AgentEvent`s. A line is classified by its members: `method` and `id` is a
 //! request from Codex, `id` alone a response to one of H7's requests, `method`
-//! alone a notification. Requests and responses are not mapped here: they
-//! pass through as `Raw`.
+//! alone a notification (requests and responses: see "What H7 writes").
 //!
 //! # Tool kinds
 //!
@@ -87,20 +86,77 @@
 //! renamed `mcp_a`, `mcp_b` and `mcp_c` (`node_repl` stays: its call is under
 //! test). Lines are re-serialised compactly, key order kept. A test checks
 //! that nothing personal is left.
+//!
+//! # What H7 writes
+//!
+//! - `start`: `initialize` (client name `h7`). Its response is checked for the
+//!   version (older than `MIN_CODEX_VERSION` ends the session with a
+//!   `BackendError`; an unreadable one is a notice); then `initialized` and
+//!   `thread/start` (cwd, sandbox, approval policy, `ephemeral`), never
+//!   pipelined before the `initialize` response.
+//! - A user message is one `turn/start`, written once the thread is open and no
+//!   turn is in flight; later messages wait and are started when the turn
+//!   ends (`turn/completed`, or a failed `turn/start`).
+//! - Interrupt: first `{"decision":"cancel"}` for every approval still pending
+//!   (the session has already cancelled them, so no event), then
+//!   `turn/interrupt`; when the turn's id is not known yet, the line is written
+//!   once it is. A message that was never sent is dropped with an errored
+//!   `TurnCompleted`.
+//! - Approval answers: `accept` or `decline` (`decline` denies and lets the turn
+//!   go on), with the request id in the type Codex used (number or string).
+//! - A request H7 does not support (permissions, user input, elicitation,
+//!   dynamic tools, the legacy approvals, unknown methods) gets an error reply
+//!   (code -32601) and a notice, so the turn never waits for H7.
+//! - Shutdown writes nothing: the driver closes stdin and Codex exits.
+//!
+//! Unverified against a real Codex: the error reply, file-change approvals
+//! (the diff is taken from the `fileChange` item) and failed turns.
 
-// Nothing outside the tests calls the codec until the process driver uses it
-// (the codec's `LineCodec` impl); remove this then.
-#![cfg_attr(not(test), allow(dead_code))]
-
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use h7_protocol::event::{AgentEvent, NoticeLevel, ToolKind};
 use serde_json::{Value, json};
 
 use super::H7_MCP_SERVER;
-use super::process::unparseable_line;
+use super::process::{CodecOutput, LineCodec, unparseable_line};
 
 const BACKEND: &str = "codex";
+
+/// The oldest codex-cli this adapter was recorded against.
+pub const MIN_CODEX_VERSION: (u64, u64, u64) = (0, 162, 0);
+
+/// What Codex is told about approvals and the sandbox when a thread starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Policy {
+    pub approval_policy: &'static str,
+    pub sandbox: &'static str,
+}
+
+/// The version in an `initialize` result's `userAgent` ("h7/0.162.1 (Windows
+/// ...) ..."): the text between the first '/' and the next whitespace, cut at
+/// the first character that is neither a digit nor '.', as three numbers.
+pub fn codex_version(user_agent: &str) -> Option<(u64, u64, u64)> {
+    let (_, rest) = user_agent.split_once('/')?;
+    let token = rest.split_whitespace().next()?;
+    let end = token
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(token.len());
+    let mut numbers = token[..end].split('.').map(|n| n.parse::<u64>().ok());
+    let version = (numbers.next()??, numbers.next()??, numbers.next()??);
+    if numbers.next().is_some() {
+        return None;
+    }
+    Some(version)
+}
+
+/// What a codec needs to know about its session.
+#[derive(Debug, Clone)]
+pub struct CodexOptions {
+    pub cwd: String,
+    pub policy: Policy,
+    /// The executable, for error messages only.
+    pub program: String,
+}
 
 /// The kind of a Codex thread item that is a tool use, by its type (and, for
 /// a command, Codex's own classification of it); `None` for items that are
@@ -221,9 +277,20 @@ fn notice(level: NoticeLevel, text: String) -> AgentEvent {
     AgentEvent::Notice { level, text }
 }
 
-/// Maps Codex's stdout to events, remembering what it needs between lines.
-#[derive(Debug, Default)]
+/// Maps Codex's lines to events and H7's commands to Codex's lines, and
+/// remembers what it needs between calls.
+#[derive(Debug)]
 pub struct CodexCodec {
+    options: CodexOptions,
+    phase: Phase,
+    /// Id of the next request H7 sends.
+    next_id: u64,
+    /// H7's requests still awaiting a response.
+    sent: HashMap<u64, Sent>,
+    /// User messages not yet sent as `turn/start`.
+    waiting: VecDeque<String>,
+    /// Requests from Codex that H7 has not answered yet, oldest first.
+    approvals: Vec<PendingApproval>,
     /// Item ids of tool uses whose `ToolCall` was emitted, with their kind.
     tools: HashMap<String, ToolKind>,
     /// `fileChange` item ids and their `changes`.
@@ -236,10 +303,28 @@ pub struct CodexCodec {
     reported: Tokens,
 }
 
+#[derive(Debug)]
+enum Phase {
+    Initializing,
+    StartingThread,
+    Ready { thread_id: String },
+    Failed { reason: String },
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Sent {
+    Initialize,
+    ThreadStart,
+    TurnStart,
+    TurnInterrupt,
+}
+
 #[derive(Debug, Default)]
 struct Turn {
-    /// Unknown until `turn/started`.
+    /// Unknown until the `turn/start` response or `turn/started`.
     id: Option<String>,
+    /// An interrupt arrived before the id.
+    interrupt_wanted: bool,
     /// (item id, deltas so far) of the agent message being streamed.
     open_message: Option<(String, String)>,
     /// Text of the last completed agent message.
@@ -254,29 +339,387 @@ struct Tokens {
     output: u64,
 }
 
+#[derive(Debug)]
+struct PendingApproval {
+    /// The request id as text, as the session knows it.
+    id: String,
+    /// The request id as Codex wrote it (number or string).
+    request_id: Value,
+}
+
+/// A request id as text: a number in decimal, a string as it is.
+fn id_text(id: &Value) -> String {
+    match id {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
 impl CodexCodec {
-    /// The events for one stdout line; never empty.
-    pub(crate) fn map_line(&mut self, line: &str) -> Vec<AgentEvent> {
-        let value: Value = match serde_json::from_str(line) {
-            Ok(value) => value,
-            Err(error) => return vec![unparseable_line(BACKEND, &error, line)],
-        };
-        let Some(object) = value.as_object() else {
-            return vec![raw(value)];
-        };
-        if object.contains_key("id") {
-            // Requests and responses.
-            return vec![raw(value)];
-        }
-        match object.get("method").and_then(Value::as_str) {
-            Some(method) => {
-                let method = method.to_owned();
-                self.notification(&method, value)
-            }
-            None => vec![raw(value)],
+    pub fn new(options: CodexOptions) -> Self {
+        Self {
+            options,
+            phase: Phase::Initializing,
+            next_id: 1,
+            sent: HashMap::new(),
+            waiting: VecDeque::new(),
+            approvals: Vec::new(),
+            tools: HashMap::new(),
+            tool_inputs: HashMap::new(),
+            turn: None,
+            total: Tokens::default(),
+            reported: Tokens::default(),
         }
     }
 
+    /// A request line; remembers what it was for.
+    fn request(&mut self, kind: Sent, method: &str, params: Value) -> String {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.sent.insert(id, kind);
+        json!({"id": id, "method": method, "params": params}).to_string()
+    }
+
+    /// The `turn/start` for the first waiting message, when the thread is
+    /// open and no turn is in flight.
+    fn next_turn(&mut self) -> Option<String> {
+        if self.turn.is_some() || self.waiting.is_empty() {
+            return None;
+        }
+        let Phase::Ready { thread_id } = &self.phase else {
+            return None;
+        };
+        let thread_id = thread_id.clone();
+        let text = self.waiting.pop_front()?;
+        self.turn = Some(Turn::default());
+        Some(self.request(
+            Sent::TurnStart,
+            "turn/start",
+            json!({"threadId": thread_id, "input": [{"type": "text", "text": text}]}),
+        ))
+    }
+
+    /// The lines that interrupt the turn in flight: a `cancel` for every
+    /// pending approval, then `turn/interrupt`.
+    fn interrupt_lines(&mut self, thread_id: &str, turn_id: &str) -> Vec<String> {
+        let mut lines: Vec<String> = self
+            .approvals
+            .drain(..)
+            .map(|a| json!({"id": a.request_id, "result": {"decision": "cancel"}}).to_string())
+            .collect();
+        lines.push(self.request(
+            Sent::TurnInterrupt,
+            "turn/interrupt",
+            json!({"threadId": thread_id, "turnId": turn_id}),
+        ));
+        lines
+    }
+
+    /// The interrupt that was asked for before the turn's id was known, now
+    /// that it is.
+    fn pending_interrupt(&mut self) -> Vec<String> {
+        let Phase::Ready { thread_id } = &self.phase else {
+            return Vec::new();
+        };
+        let thread_id = thread_id.clone();
+        let Some(turn) = self.turn.as_mut() else {
+            return Vec::new();
+        };
+        let Some(turn_id) = turn.id.clone().filter(|_| turn.interrupt_wanted) else {
+            return Vec::new();
+        };
+        turn.interrupt_wanted = false;
+        self.interrupt_lines(&thread_id, &turn_id)
+    }
+
+    /// Ends the session: the error, then every message that will never run.
+    fn fail(&mut self, message: String) -> CodecOutput {
+        let mut out = CodecOutput {
+            stop: true,
+            ..CodecOutput::default()
+        };
+        out.events.push(AgentEvent::BackendError {
+            message: message.clone(),
+        });
+        let unfinished = usize::from(self.turn.take().is_some()) + self.waiting.len();
+        for _ in 0..unfinished {
+            out.events.push(failed_turn(&message));
+        }
+        self.waiting.clear();
+        self.approvals.clear();
+        self.phase = Phase::Failed { reason: message };
+        out
+    }
+
+    fn start_failure(message: &str) -> String {
+        format!(
+            "codex could not start a session: {message}. If you are not signed in, run `codex login`."
+        )
+    }
+
+    fn response(&mut self, id: &Value, message: Value) -> CodecOutput {
+        let Some(kind) = id.as_u64().and_then(|id| self.sent.remove(&id)) else {
+            return CodecOutput::event(raw(message));
+        };
+        let error = message
+            .get("error")
+            .filter(|e| !e.is_null())
+            .map(|e| e["message"].as_str().unwrap_or("unknown error").to_owned());
+        match (kind, error) {
+            (Sent::Initialize | Sent::ThreadStart, Some(error)) => {
+                self.fail(Self::start_failure(&error))
+            }
+            (Sent::Initialize, None) => self.initialized(message),
+            (Sent::ThreadStart, None) => self.thread_started(message),
+            (Sent::TurnStart, Some(error)) => {
+                self.turn = None;
+                self.approvals.clear();
+                let mut out = CodecOutput {
+                    events: vec![failed_turn(&error), raw(message)],
+                    ..CodecOutput::default()
+                };
+                out.lines.extend(self.next_turn());
+                out
+            }
+            (Sent::TurnStart, None) => {
+                if let Some(turn) = self.turn.as_mut()
+                    && turn.id.is_none()
+                {
+                    turn.id = message["result"]["turn"]["id"].as_str().map(str::to_owned);
+                }
+                CodecOutput {
+                    events: vec![raw(message)],
+                    lines: self.pending_interrupt(),
+                    ..CodecOutput::default()
+                }
+            }
+            (Sent::TurnInterrupt, _) => CodecOutput::event(raw(message)),
+        }
+    }
+
+    /// The response to `initialize`: check the version, open a thread.
+    fn initialized(&mut self, message: Value) -> CodecOutput {
+        let mut events = Vec::new();
+        let agent = message["result"]["userAgent"].as_str().unwrap_or_default();
+        match codex_version(agent) {
+            Some(found) if found < MIN_CODEX_VERSION => {
+                let (a, b, c) = found;
+                let (x, y, z) = MIN_CODEX_VERSION;
+                return self.fail(format!(
+                    "codex-cli {a}.{b}.{c} ({}) is older than {x}.{y}.{z}, the oldest version H7 supports; update Codex or set H7_CODEX_BIN",
+                    self.options.program
+                ));
+            }
+            Some(_) => {}
+            None => events.push(notice(
+                NoticeLevel::Warn,
+                "cannot read the codex-cli version from its user agent; continuing".into(),
+            )),
+        }
+        events.push(raw(message));
+        self.phase = Phase::StartingThread;
+        let thread_start = self.request(
+            Sent::ThreadStart,
+            "thread/start",
+            json!({
+                "cwd": self.options.cwd,
+                "sandbox": self.options.policy.sandbox,
+                "approvalPolicy": self.options.policy.approval_policy,
+                "ephemeral": true,
+            }),
+        );
+        CodecOutput {
+            events,
+            lines: vec![json!({"method": "initialized"}).to_string(), thread_start],
+            stop: false,
+        }
+    }
+
+    /// The response to `thread/start`: the session exists.
+    fn thread_started(&mut self, message: Value) -> CodecOutput {
+        let result = &message["result"];
+        let Some(thread_id) = result["thread"]["id"].as_str().map(str::to_owned) else {
+            return self.fail(Self::start_failure("the response names no thread"));
+        };
+        let model = result["model"]
+            .as_str()
+            .or_else(|| result["thread"]["model"].as_str())
+            .map(str::to_owned);
+        let started = AgentEvent::SessionStarted {
+            backend: BACKEND.into(),
+            model,
+            backend_session_id: Some(thread_id.clone()),
+        };
+        self.phase = Phase::Ready { thread_id };
+        let mut out = CodecOutput {
+            events: vec![started, raw(message)],
+            ..CodecOutput::default()
+        };
+        out.lines.extend(self.next_turn());
+        out
+    }
+
+    /// A request from Codex.
+    fn server_request(&mut self, method: &str, id: Value, message: Value) -> CodecOutput {
+        let params = message["params"].clone();
+        let (tool, kind, input) = match method {
+            "item/commandExecution/requestApproval" => (
+                "commandExecution",
+                command_kind(&params["commandActions"]),
+                params,
+            ),
+            "item/fileChange/requestApproval" => {
+                let mut input = params;
+                let changes = input["itemId"]
+                    .as_str()
+                    .and_then(|item| self.tool_inputs.get(item))
+                    .cloned();
+                if let (Some(changes), Some(object)) = (changes, input.as_object_mut()) {
+                    object.insert("changes".into(), changes);
+                }
+                ("fileChange", ToolKind::Edit, input)
+            }
+            _ => {
+                return CodecOutput {
+                    events: vec![
+                        notice(
+                            NoticeLevel::Warn,
+                            format!("codex asked for {method}, which H7 does not support; refused"),
+                        ),
+                        raw(message),
+                    ],
+                    lines: vec![
+                        json!({
+                            "id": id,
+                            "error": {
+                                "code": -32601,
+                                "message": format!("h7 does not support {method}"),
+                            },
+                        })
+                        .to_string(),
+                    ],
+                    stop: false,
+                };
+            }
+        };
+        let text = id_text(&id);
+        self.approvals.push(PendingApproval {
+            id: text.clone(),
+            request_id: id,
+        });
+        CodecOutput::event(AgentEvent::ApprovalRequested {
+            id: text,
+            tool: tool.into(),
+            kind,
+            input,
+        })
+    }
+
+    /// The events for one line from Codex that is not a response or request.
+    fn notification_output(&mut self, method: &str, message: Value) -> CodecOutput {
+        let ends_turn = method == "turn/completed";
+        let mut out = CodecOutput {
+            events: self.notification(method, message),
+            ..CodecOutput::default()
+        };
+        // A turn id learned from `turn/started`, or a turn that just ended.
+        out.lines.extend(self.pending_interrupt());
+        if ends_turn {
+            out.lines.extend(self.next_turn());
+        }
+        out
+    }
+}
+
+fn failed_turn(reason: &str) -> AgentEvent {
+    AgentEvent::TurnCompleted {
+        is_error: true,
+        result: Some(reason.to_owned()),
+        turn: None,
+    }
+}
+
+impl LineCodec for CodexCodec {
+    fn start(&mut self) -> CodecOutput {
+        let line = self.request(
+            Sent::Initialize,
+            "initialize",
+            json!({"clientInfo": {"name": "h7", "version": env!("CARGO_PKG_VERSION")}}),
+        );
+        CodecOutput::line(line)
+    }
+
+    fn on_stdout(&mut self, line: &str) -> CodecOutput {
+        let message: Value = match serde_json::from_str(line.trim()) {
+            Ok(message) => message,
+            Err(error) => return CodecOutput::event(unparseable_line(BACKEND, &error, line)),
+        };
+        let method = message
+            .get("method")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        match (method, message.get("id").cloned()) {
+            (Some(method), Some(id)) => self.server_request(&method, id, message),
+            (None, Some(id)) => self.response(&id, message),
+            (Some(method), None) => self.notification_output(&method, message),
+            (None, None) => CodecOutput::event(raw(message)),
+        }
+    }
+
+    fn user_message(&mut self, text: &str) -> CodecOutput {
+        if let Phase::Failed { reason } = &self.phase {
+            return CodecOutput::event(failed_turn(reason));
+        }
+        self.waiting.push_back(text.to_owned());
+        CodecOutput {
+            lines: self.next_turn().into_iter().collect(),
+            ..CodecOutput::default()
+        }
+    }
+
+    fn interrupt(&mut self) -> Option<CodecOutput> {
+        let mut out = CodecOutput::default();
+        if let Some(turn) = &self.turn {
+            let known = match (&self.phase, &turn.id) {
+                (Phase::Ready { thread_id }, Some(turn_id)) => {
+                    Some((thread_id.clone(), turn_id.clone()))
+                }
+                _ => None,
+            };
+            match known {
+                Some((thread_id, turn_id)) => {
+                    out.lines = self.interrupt_lines(&thread_id, &turn_id)
+                }
+                None => {
+                    if let Some(turn) = self.turn.as_mut() {
+                        turn.interrupt_wanted = true;
+                    }
+                }
+            }
+        } else if self.waiting.pop_front().is_some() {
+            out.events.push(AgentEvent::TurnCompleted {
+                is_error: true,
+                result: None,
+                turn: None,
+            });
+        }
+        Some(out)
+    }
+
+    fn approval(&mut self, id: &str, approved: bool) -> CodecOutput {
+        let Some(position) = self.approvals.iter().position(|a| a.id == id) else {
+            tracing::debug!(id, "no pending codex approval with this id; ignored");
+            return CodecOutput::default();
+        };
+        let pending = self.approvals.remove(position);
+        let decision = if approved { "accept" } else { "decline" };
+        CodecOutput::line(
+            json!({"id": pending.request_id, "result": {"decision": decision}}).to_string(),
+        )
+    }
+}
+
+impl CodexCodec {
     /// The events for a notification; `message` is the whole line.
     fn notification(&mut self, method: &str, message: Value) -> Vec<AgentEvent> {
         let text = |key: &str| message["params"][key].as_str().map(str::to_owned);
@@ -315,6 +758,19 @@ impl CodexCodec {
                 vec![raw(message)]
             }
             "turn/completed" => self.turn_completed(message),
+            "serverRequest/resolved" => {
+                let id = id_text(&message["params"]["requestId"]);
+                match self.approvals.iter().position(|a| a.id == id) {
+                    Some(position) => {
+                        self.approvals.remove(position);
+                        vec![AgentEvent::ApprovalResolved {
+                            id,
+                            approved: false,
+                        }]
+                    }
+                    None => vec![raw(message)],
+                }
+            }
             "error" => {
                 let error = message["params"]["error"]["message"]
                     .as_str()
@@ -440,6 +896,7 @@ impl CodexCodec {
         else {
             return vec![raw(message)];
         };
+        self.approvals.clear();
         let mut events = Vec::new();
         if let Some((_, deltas)) = turn.open_message
             && !deltas.is_empty()
@@ -493,6 +950,73 @@ impl CodexCodec {
     }
 }
 
+/// Replays a recorded transcript (`{"t", "dir", "line"}` per entry) through a
+/// codec built with `policy`: every `out` line goes to `on_stdout`, every `in`
+/// line must be what the codec writes at that point, after the command that
+/// the recorded client issued. Panics at the first difference. Returns the
+/// events and every line the codec wrote.
+#[cfg(test)]
+pub(super) fn replay(transcript: &str, policy: Policy) -> (Vec<AgentEvent>, Vec<String>) {
+    let mut codec = CodexCodec::new(CodexOptions {
+        cwd: "REDACTED_PATH".into(),
+        policy,
+        program: "codex".into(),
+    });
+    let mut events = Vec::new();
+    let mut written = Vec::new();
+    let mut queue: VecDeque<String> = VecDeque::new();
+    let apply = |out: CodecOutput,
+                 queue: &mut VecDeque<String>,
+                 events: &mut Vec<AgentEvent>,
+                 written: &mut Vec<String>| {
+        written.extend(out.lines.iter().cloned());
+        queue.extend(out.lines);
+        events.extend(out.events);
+    };
+    apply(codec.start(), &mut queue, &mut events, &mut written);
+    for entry in transcript.lines() {
+        let entry: Value = serde_json::from_str(entry).expect("a transcript entry");
+        let line = entry["line"].as_str().expect("a line").to_owned();
+        if entry["dir"] == "out" {
+            apply(
+                codec.on_stdout(&line),
+                &mut queue,
+                &mut events,
+                &mut written,
+            );
+            continue;
+        }
+        let sent: Value = serde_json::from_str(&line).expect("a client line");
+        let command = if sent["method"] == "turn/start" {
+            let text = sent["params"]["input"][0]["text"].as_str().unwrap();
+            Some(codec.user_message(text))
+        } else if sent["method"] == "turn/interrupt" {
+            Some(codec.interrupt().expect("codex can interrupt"))
+        } else {
+            sent["result"]["decision"]
+                .as_str()
+                .map(|decision| codec.approval(&id_text(&sent["id"]), decision == "accept"))
+        };
+        if let Some(out) = command {
+            apply(out, &mut queue, &mut events, &mut written);
+        }
+        let ours = queue
+            .pop_front()
+            .unwrap_or_else(|| panic!("the codec wrote nothing where the client wrote {line}"));
+        let mut ours: Value = serde_json::from_str(&ours).unwrap();
+        let mut theirs = sent;
+        if theirs["method"] == "initialize" {
+            // The recording's client was named `h7-research`.
+            assert_eq!(ours["params"]["clientInfo"]["name"], "h7");
+            ours["params"] = Value::Null;
+            theirs["params"] = Value::Null;
+        }
+        assert_eq!(ours, theirs, "at {line}");
+    }
+    assert!(queue.is_empty(), "the codec wrote more: {queue:?}");
+    (events, written)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,8 +1029,25 @@ mod tests {
     const APPROVAL_TRANSCRIPT: &str =
         include_str!("../../tests/fixtures/codex/approval.transcript.jsonl");
 
+    fn options(policy: Policy) -> CodexOptions {
+        CodexOptions {
+            cwd: "REDACTED_PATH".into(),
+            policy,
+            program: "codex".into(),
+        }
+    }
+
+    const NEVER: Policy = Policy {
+        approval_policy: "never",
+        sandbox: "read-only",
+    };
+    const UNTRUSTED: Policy = Policy {
+        approval_policy: "untrusted",
+        sandbox: "read-only",
+    };
+
     fn codec() -> CodexCodec {
-        CodexCodec::default()
+        CodexCodec::new(options(NEVER))
     }
 
     /// Every event of a fixture through one codec, without `Raw`.
@@ -514,14 +1055,17 @@ mod tests {
         let mut codec = codec();
         fixture
             .lines()
-            .flat_map(|line| codec.map_line(line))
+            .flat_map(|line| codec.on_stdout(line).events)
             .filter(|e| !matches!(e, E::Raw { .. }))
             .collect()
     }
 
     fn all_events(fixture: &str) -> Vec<E> {
         let mut codec = codec();
-        fixture.lines().flat_map(|l| codec.map_line(l)).collect()
+        fixture
+            .lines()
+            .flat_map(|l| codec.on_stdout(l).events)
+            .collect()
     }
 
     fn json_of(line: &str) -> Value {
@@ -541,14 +1085,14 @@ mod tests {
     }
 
     fn turn_completed(codec: &mut CodexCodec, id: &str, status: &str, error: Value) -> Vec<E> {
-        codec.map_line(&note(
+        codec.on_stdout(&note(
             "turn/completed",
             json!({"threadId": "t", "turn": {"id": id, "items": [], "status": status, "error": error}}),
-        ))
+        )).events
     }
 
     fn started(codec: &mut CodexCodec, id: &str) {
-        codec.map_line(&note(
+        codec.on_stdout(&note(
             "turn/started",
             json!({"threadId": "t", "turn": {"id": id, "status": "inProgress"}}),
         ));
@@ -904,11 +1448,38 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, E::ApprovalRequested { .. }))
-        );
+        let call = events
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    E::ToolCall {
+                        kind: ToolKind::Shell,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        match (&events[call + 1], &events[call + 2]) {
+            (
+                E::ApprovalRequested {
+                    id,
+                    tool,
+                    kind: ToolKind::Shell,
+                    ..
+                },
+                E::ApprovalResolved {
+                    id: resolved,
+                    approved: false,
+                },
+            ) => {
+                assert_eq!(
+                    (id.as_str(), tool.as_str(), resolved.as_str()),
+                    ("0", "commandExecution", "0")
+                );
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -916,7 +1487,7 @@ mod tests {
         for fixture in [MULTI, APPROVAL] {
             let mut codec = codec();
             for line in fixture.lines() {
-                assert!(!codec.map_line(line).is_empty(), "{line}");
+                assert!(!codec.on_stdout(line).events.is_empty(), "{line}");
             }
         }
     }
@@ -942,7 +1513,7 @@ mod tests {
                     .get("method")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                let out = codec.map_line(line);
+                let out = codec.on_stdout(line).events;
                 if let Some(method) = method
                     && (method.starts_with("account/") || method.starts_with("remoteControl/"))
                 {
@@ -989,8 +1560,8 @@ mod tests {
         for (exit, error) in [(json!(0), false), (json!(2), true)] {
             let mut codec = codec();
             let item = command_item("completed", exit, json!("ok"));
-            codec.map_line(&item_note("item/started", &item));
-            let out = codec.map_line(&item_note("item/completed", &item));
+            codec.on_stdout(&item_note("item/started", &item));
+            let out = codec.on_stdout(&item_note("item/completed", &item)).events;
             assert_eq!(
                 out,
                 [E::ToolResult {
@@ -1006,7 +1577,7 @@ mod tests {
     fn a_file_change_is_an_edit() {
         let mut codec = codec();
         let item = json!({"type": "fileChange", "id": "f1", "status": "inProgress", "changes": []});
-        let out = codec.map_line(&item_note("item/started", &item));
+        let out = codec.on_stdout(&item_note("item/started", &item)).events;
         assert_eq!(
             out,
             [E::ToolCall {
@@ -1018,7 +1589,7 @@ mod tests {
         );
         let done = json!({"type": "fileChange", "id": "f1", "status": "completed", "changes": []});
         assert_eq!(
-            codec.map_line(&item_note("item/completed", &done)),
+            codec.on_stdout(&item_note("item/completed", &done)).events,
             [E::ToolResult {
                 id: "f1".into(),
                 output: done,
@@ -1033,7 +1604,7 @@ mod tests {
         let item = json!({"type": "mcpToolCall", "id": "m1", "server": "h7", "tool": "note_add",
                           "arguments": {"text": "x"}, "status": "inProgress", "result": null, "error": null});
         assert_eq!(
-            codec.map_line(&item_note("item/started", &item)),
+            codec.on_stdout(&item_note("item/started", &item)).events,
             [E::ToolCall {
                 id: "m1".into(),
                 name: "h7.note_add".into(),
@@ -1045,7 +1616,7 @@ mod tests {
                           "arguments": {"text": "x"}, "status": "completed",
                           "result": {"content": []}, "error": null});
         assert_eq!(
-            codec.map_line(&item_note("item/completed", &done)),
+            codec.on_stdout(&item_note("item/completed", &done)).events,
             [E::ToolResult {
                 id: "m1".into(),
                 output: json!({"content": []}),
@@ -1054,7 +1625,9 @@ mod tests {
         );
         let failed = json!({"type": "mcpToolCall", "id": "m2", "server": "h7", "tool": "t",
                             "status": "failed", "result": null, "error": {"message": "no"}});
-        let out = codec.map_line(&item_note("item/completed", &failed));
+        let out = codec
+            .on_stdout(&item_note("item/completed", &failed))
+            .events;
         assert_eq!(
             out[1],
             E::ToolResult {
@@ -1065,7 +1638,7 @@ mod tests {
         );
         for (kind_name, kind) in [("webSearch", ToolKind::Web), ("imageView", ToolKind::Read)] {
             let item = json!({"type": kind_name, "id": "w"});
-            match &codec.map_line(&item_note("item/started", &item))[0] {
+            match &codec.on_stdout(&item_note("item/started", &item)).events[0] {
                 E::ToolCall {
                     kind: got, name, ..
                 } => {
@@ -1083,7 +1656,7 @@ mod tests {
         let mut codec = codec();
         let mut conform = crate::backend::conform::Conform::default();
         for _ in 0..2 {
-            let out = codec.map_line(&item_note("item/completed", &item));
+            let out = codec.on_stdout(&item_note("item/completed", &item)).events;
             assert_eq!(out.len(), 2);
             assert!(matches!(out[0], E::ToolCall { .. }));
             assert!(matches!(out[1], E::ToolResult { .. }));
@@ -1100,9 +1673,9 @@ mod tests {
             "item/completed",
             &json!({"type": "plan", "id": "p", "text": "x"}),
         );
-        assert_eq!(codec.map_line(&line), [raw_of(&line)]);
+        assert_eq!(codec.on_stdout(&line).events, [raw_of(&line)]);
         let line = item_note("item/started", &json!({"type": "reasoning", "id": "r"}));
-        assert_eq!(codec.map_line(&line), [raw_of(&line)]);
+        assert_eq!(codec.on_stdout(&line).events, [raw_of(&line)]);
     }
 
     #[test]
@@ -1143,7 +1716,7 @@ mod tests {
         );
         let mut codec = codec();
         assert_eq!(
-            codec.map_line(&retry),
+            codec.on_stdout(&retry).events,
             [
                 E::Notice {
                     level: NoticeLevel::Info,
@@ -1157,13 +1730,13 @@ mod tests {
             json!({"threadId": "t", "turnId": "u", "willRetry": false, "error": {"message": "model unavailable"}}),
         );
         assert_eq!(
-            codec.map_line(&fatal),
+            codec.on_stdout(&fatal).events,
             [E::BackendError {
                 message: "model unavailable".into()
             }]
         );
         started(&mut codec, "u");
-        assert_eq!(codec.map_line(&fatal), [raw_of(&fatal)]);
+        assert_eq!(codec.on_stdout(&fatal).events, [raw_of(&fatal)]);
         let out = turn_completed(&mut codec, "u", "failed", Value::Null);
         assert_eq!(
             out,
@@ -1229,7 +1802,7 @@ mod tests {
         for (line, level, text) in cases {
             let mut codec = codec();
             assert_eq!(
-                codec.map_line(&line),
+                codec.on_stdout(&line).events,
                 [
                     E::Notice {
                         level,
@@ -1244,7 +1817,7 @@ mod tests {
             "mcpServer/startupStatus/updated",
             json!({"name": "a", "status": "ready", "error": null}),
         );
-        assert_eq!(codec().map_line(&ready), [raw_of(&ready)]);
+        assert_eq!(codec().on_stdout(&ready).events, [raw_of(&ready)]);
     }
 
     #[test]
@@ -1260,7 +1833,7 @@ mod tests {
     }
 
     fn usage(codec: &mut CodexCodec, input: u64, output: u64) {
-        codec.map_line(&note(
+        codec.on_stdout(&note(
             "thread/tokenUsage/updated",
             json!({"tokenUsage": {"total": {"inputTokens": input, "outputTokens": output}}}),
         ));
@@ -1305,7 +1878,7 @@ mod tests {
             "item/started",
             &json!({"type": "agentMessage", "id": "m", "text": ""}),
         );
-        assert_eq!(codec.map_line(&start), [raw_of(&start)]);
+        assert_eq!(codec.on_stdout(&start).events, [raw_of(&start)]);
         let delta = |id: &str, text: &str| {
             note(
                 "item/agentMessage/delta",
@@ -1313,13 +1886,13 @@ mod tests {
             )
         };
         assert_eq!(
-            codec.map_line(&delta("zzz", "ignored")),
+            codec.on_stdout(&delta("zzz", "ignored")).events,
             [E::AssistantText {
                 text: "ignored".into(),
                 partial: true
             }]
         );
-        codec.map_line(&delta("m", "abc"));
+        codec.on_stdout(&delta("m", "abc"));
         let out = turn_completed(&mut codec, "u", "interrupted", Value::Null);
         assert_eq!(
             out,
@@ -1344,18 +1917,18 @@ mod tests {
             "item/completed",
             &json!({"type": "agentMessage", "id": "m", "text": ""}),
         );
-        assert_eq!(codec.map_line(&line), [raw_of(&line)]);
+        assert_eq!(codec.on_stdout(&line).events, [raw_of(&line)]);
     }
 
     #[test]
     fn odd_lines_pass_through() {
         let mut codec = codec();
         let unknown = note("thread/realtime/foo", json!({"a": 1}));
-        assert_eq!(codec.map_line(&unknown), [raw_of(&unknown)]);
+        assert_eq!(codec.on_stdout(&unknown).events, [raw_of(&unknown)]);
         for line in ["[1,2]", r#"{"x":1}"#] {
-            assert_eq!(codec.map_line(line), [raw_of(line)]);
+            assert_eq!(codec.on_stdout(line).events, [raw_of(line)]);
         }
-        let out = codec.map_line("not json");
+        let out = codec.on_stdout("not json").events;
         match out.as_slice() {
             [E::BackendError { message }] => {
                 assert!(message.starts_with("unparseable codex output"))
@@ -1364,14 +1937,505 @@ mod tests {
         }
     }
 
-    #[test]
-    fn lines_with_an_id_are_raw_for_now() {
+    // ---- the codec's side of the conversation ----
+
+    const INITIALIZED: &str =
+        r#"{"id":1,"result":{"userAgent":"h7/0.162.1 (x) y","codexHome":"REDACTED_PATH"}}"#;
+    const THREAD_STARTED: &str =
+        r#"{"id":2,"result":{"thread":{"id":"t1"},"model":"gpt-6-astra"}}"#;
+
+    fn parsed(lines: &[String]) -> Vec<Value> {
+        lines.iter().map(|l| json_of(l)).collect()
+    }
+
+    fn ready() -> CodexCodec {
         let mut codec = codec();
+        codec.start();
+        codec.on_stdout(INITIALIZED);
+        codec.on_stdout(THREAD_STARTED);
+        codec
+    }
+
+    #[test]
+    fn versions_are_read_from_the_user_agent() {
+        let cases = [
+            (
+                "h7-research/0.162.1 (Windows 10.0.22631; x86_64) vscode/1.149.0 (h7-research; 0.0.0)",
+                Some((0, 162, 1)),
+            ),
+            ("h7/0.163.0-alpha.2 (x)", Some((0, 163, 0))),
+            ("h7/1.2 (x)", None),
+            ("no slash", None),
+            ("", None),
+        ];
+        for (agent, version) in cases {
+            assert_eq!(codex_version(agent), version, "{agent}");
+        }
+    }
+
+    fn replayed(transcript: &str, policy: Policy) -> (Vec<E>, Vec<String>) {
+        replay(transcript, policy)
+    }
+
+    #[test]
+    fn the_codec_writes_what_the_recorded_client_wrote() {
+        let (multi, _) = replayed(MULTI_TRANSCRIPT, NEVER);
+        let (approval, _) = replayed(APPROVAL_TRANSCRIPT, UNTRUSTED);
+        for events in [&multi, &approval] {
+            let first = events.iter().find(|e| !matches!(e, E::Raw { .. })).unwrap();
+            assert_eq!(
+                first,
+                &E::SessionStarted {
+                    backend: "codex".into(),
+                    model: Some("gpt-6-astra".into()),
+                    backend_session_id: Some("00000000-0000-0000-0000-000000000001".into()),
+                }
+            );
+        }
+        let request = approval
+            .iter()
+            .position(|e| matches!(e, E::ApprovalRequested { .. }))
+            .expect("an approval request");
+        match &approval[request] {
+            E::ApprovalRequested {
+                id,
+                tool,
+                kind: ToolKind::Shell,
+                input,
+            } => {
+                assert_eq!((id.as_str(), tool.as_str()), ("0", "commandExecution"));
+                assert!(input["command"].as_str().unwrap().contains("Set-Content"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let call = approval
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    E::ToolCall {
+                        kind: ToolKind::Shell,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        let result = approval
+            .iter()
+            .position(|e| matches!(e, E::ToolResult { .. }))
+            .unwrap();
+        assert!(call < request && request < result);
+        assert!(
+            !approval
+                .iter()
+                .any(|e| matches!(e, E::ApprovalResolved { .. }))
+        );
+    }
+
+    #[test]
+    fn a_message_sent_before_the_handshake_waits_for_the_thread() {
+        let mut codec = codec();
+        codec.start();
+        assert_eq!(codec.user_message("hi"), CodecOutput::default());
+        let out = codec.on_stdout(INITIALIZED);
+        let lines = parsed(&out.lines);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], json!({"method": "initialized"}));
+        assert_eq!(lines[1]["id"], 2);
+        assert_eq!(lines[1]["method"], "thread/start");
+        assert_eq!(lines[1]["params"]["ephemeral"], true);
+        assert!(lines[1]["params"].get("model").is_none());
+        let out = codec.on_stdout(THREAD_STARTED);
+        assert!(matches!(out.events[0], E::SessionStarted { .. }));
+        assert_eq!(
+            parsed(&out.lines),
+            [json!({"id": 3, "method": "turn/start", "params": {
+                "threadId": "t1", "input": [{"type": "text", "text": "hi"}]}})]
+        );
+    }
+
+    #[test]
+    fn a_second_message_waits_for_the_turn_to_end() {
+        let mut codec = ready();
+        assert_eq!(codec.user_message("one").lines.len(), 1);
+        assert_eq!(codec.user_message("two"), CodecOutput::default());
+        started(&mut codec, "u1");
+        let line = note(
+            "turn/completed",
+            json!({"threadId": "t1", "turn": {"id": "u1", "items": [], "status": "completed"}}),
+        );
+        let out = codec.on_stdout(&line);
+        let lines = parsed(&out.lines);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["params"]["input"][0]["text"], "two");
+    }
+
+    #[test]
+    fn an_old_codex_is_refused() {
+        let mut codec = codec();
+        codec.start();
+        codec.user_message("waiting");
+        let out = codec.on_stdout(r#"{"id":1,"result":{"userAgent":"h7/0.135.0 (x)"}}"#);
+        assert!(out.stop);
+        assert!(out.lines.is_empty());
+        let text = match &out.events[0] {
+            E::BackendError { message } => message.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert!(
+            text.contains("0.135.0") && text.contains("older than 0.162.0"),
+            "{text}"
+        );
+        let failed = E::TurnCompleted {
+            is_error: true,
+            result: Some(text.clone()),
+            turn: None,
+        };
+        assert_eq!(out.events[1..], std::slice::from_ref(&failed)[..]);
+        let later = codec.user_message("again");
+        assert_eq!(later.events, [failed]);
+        assert!(later.lines.is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_version_is_noticed_and_accepted() {
+        let mut codec = codec();
+        codec.start();
+        let out = codec.on_stdout(r#"{"id":1,"result":{"userAgent":"weird"}}"#);
+        assert!(matches!(
+            out.events[0],
+            E::Notice {
+                level: NoticeLevel::Warn,
+                ..
+            }
+        ));
+        assert!(matches!(out.events[1], E::Raw { .. }));
+        assert_eq!(out.lines.len(), 2);
+        assert!(!out.stop);
+    }
+
+    #[test]
+    fn a_failed_thread_start_ends_the_session() {
+        let expected = "codex could not start a session: not signed in. If you are not signed in, run `codex login`.";
+        let error = |id: u64| {
+            format!(r#"{{"id":{id},"error":{{"code":-32000,"message":"not signed in"}}}}"#)
+        };
+        let mut codec = codec();
+        codec.start();
+        codec.on_stdout(INITIALIZED);
+        let out = codec.on_stdout(&error(2));
+        assert_eq!(
+            out.events,
+            [E::BackendError {
+                message: expected.into()
+            }]
+        );
+        assert!(out.stop);
+        let mut codec = self::codec();
+        codec.start();
+        let out = codec.on_stdout(&error(1));
+        assert_eq!(
+            out.events,
+            [E::BackendError {
+                message: expected.into()
+            }]
+        );
+        assert!(out.stop && out.lines.is_empty());
+    }
+
+    #[test]
+    fn a_failed_turn_start_fails_only_that_turn() {
+        let mut codec = ready();
+        codec.user_message("one");
+        codec.user_message("two");
+        let line = r#"{"id":3,"error":{"code":-1,"message":"nope"}}"#;
+        let out = codec.on_stdout(line);
+        assert_eq!(
+            out.events,
+            [
+                E::TurnCompleted {
+                    is_error: true,
+                    result: Some("nope".into()),
+                    turn: None
+                },
+                raw_of(line)
+            ]
+        );
+        let lines = parsed(&out.lines);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["params"]["input"][0]["text"], "two");
+        assert!(!out.stop);
+    }
+
+    #[test]
+    fn interrupt_before_the_turn_id_is_known_is_sent_once_it_is() {
+        for via_started in [false, true] {
+            let mut codec = ready();
+            codec.user_message("hi");
+            assert_eq!(codec.interrupt(), Some(CodecOutput::default()));
+            let out = if via_started {
+                codec.on_stdout(&note(
+                    "turn/started",
+                    json!({"threadId": "t1", "turn": {"id": "u1", "status": "inProgress"}}),
+                ))
+            } else {
+                codec.on_stdout(r#"{"id":3,"result":{"turn":{"id":"u1"}}}"#)
+            };
+            assert_eq!(
+                parsed(&out.lines),
+                [json!({"id": 4, "method": "turn/interrupt",
+                    "params": {"threadId": "t1", "turnId": "u1"}})]
+            );
+            // Only once.
+            let again = codec.on_stdout(&note("turn/started", json!({"turn": {"id": "u1"}})));
+            assert!(again.lines.is_empty());
+        }
+    }
+
+    fn request(id: Value, method: &str, params: Value) -> String {
+        json!({"id": id, "method": method, "params": params}).to_string()
+    }
+
+    fn command_request(id: Value) -> String {
+        request(
+            id,
+            "item/commandExecution/requestApproval",
+            json!({"command": "x"}),
+        )
+    }
+
+    #[test]
+    fn interrupt_cancels_pending_approvals_first() {
+        let mut codec = ready();
+        codec.user_message("hi");
+        started(&mut codec, "u1");
+        codec.on_stdout(&command_request(json!(0)));
+        codec.on_stdout(&command_request(json!("b")));
+        let out = codec.interrupt().unwrap();
+        assert!(out.events.is_empty());
+        let lines = parsed(&out.lines);
+        assert_eq!(lines[0], json!({"id": 0, "result": {"decision": "cancel"}}));
+        assert_eq!(
+            lines[1],
+            json!({"id": "b", "result": {"decision": "cancel"}})
+        );
+        assert_eq!(lines[2]["method"], "turn/interrupt");
+        assert_eq!(lines.len(), 3);
+        assert_eq!(codec.approval("0", true), CodecOutput::default());
+        let resolved = note(
+            "serverRequest/resolved",
+            json!({"threadId": "t1", "requestId": 0}),
+        );
+        assert_eq!(codec.on_stdout(&resolved).events, [raw_of(&resolved)]);
+    }
+
+    #[test]
+    fn interrupt_drops_a_message_that_was_never_sent() {
+        let mut codec = codec();
+        codec.start();
+        codec.user_message("hi");
+        let out = codec.interrupt().unwrap();
+        assert_eq!(
+            out.events,
+            [E::TurnCompleted {
+                is_error: true,
+                result: None,
+                turn: None
+            }]
+        );
+        codec.on_stdout(INITIALIZED);
+        let out = codec.on_stdout(THREAD_STARTED);
+        assert!(out.lines.is_empty());
+    }
+
+    #[test]
+    fn interrupt_with_nothing_running_writes_nothing() {
+        assert_eq!(ready().interrupt(), Some(CodecOutput::default()));
+    }
+
+    #[test]
+    fn approval_answers_keep_the_id_type() {
+        let mut codec = ready();
+        codec.on_stdout(&command_request(json!(7)));
+        codec.on_stdout(&command_request(json!("x-1")));
+        let out = codec.approval("7", true);
+        assert_eq!(
+            parsed(&out.lines),
+            [json!({"id": 7, "result": {"decision": "accept"}})]
+        );
+        let out = codec.approval("x-1", false);
+        assert_eq!(
+            parsed(&out.lines),
+            [json!({"id": "x-1", "result": {"decision": "decline"}})]
+        );
+        assert_eq!(codec.approval("7", true), CodecOutput::default());
+        assert_eq!(codec.approval("x-1", true), CodecOutput::default());
+    }
+
+    #[test]
+    fn a_command_approval_carries_codex_s_classification() {
+        let cases = [
+            (Some(json!([{"type": "read", "name": "a"}])), ToolKind::Read),
+            (Some(json!([{"type": "search"}])), ToolKind::Search),
+            (None, ToolKind::Shell),
+        ];
+        for (actions, expected) in cases {
+            let mut codec = ready();
+            let mut params = json!({"command": "x"});
+            if let Some(actions) = actions {
+                params["commandActions"] = actions;
+            }
+            let out = codec.on_stdout(&request(
+                json!(1),
+                "item/commandExecution/requestApproval",
+                params.clone(),
+            ));
+            assert_eq!(
+                out.events,
+                [E::ApprovalRequested {
+                    id: "1".into(),
+                    tool: "commandExecution".into(),
+                    kind: expected,
+                    input: params
+                }]
+            );
+            assert!(out.lines.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_file_change_approval_is_an_edit_with_its_changes() {
+        let mut codec = ready();
+        let change = json!({"path": "a.txt", "kind": {"type": "add"}, "diff": "hi"});
+        codec.on_stdout(&item_note(
+            "item/started",
+            &json!({"type": "fileChange", "id": "f1", "changes": [change], "status": "inProgress"}),
+        ));
+        let params = json!({"threadId": "t1", "itemId": "f1", "turnId": "u1"});
+        let out = codec.on_stdout(&request(
+            json!(4),
+            "item/fileChange/requestApproval",
+            params.clone(),
+        ));
+        let mut input = params.clone();
+        input["changes"] = json!([change]);
+        assert_eq!(
+            out.events,
+            [E::ApprovalRequested {
+                id: "4".into(),
+                tool: "fileChange".into(),
+                kind: ToolKind::Edit,
+                input
+            }]
+        );
+        let unknown = json!({"threadId": "t1", "itemId": "zz"});
+        let out = codec.on_stdout(&request(
+            json!(5),
+            "item/fileChange/requestApproval",
+            unknown.clone(),
+        ));
+        assert!(matches!(&out.events[0], E::ApprovalRequested { input, .. } if *input == unknown));
+    }
+
+    #[test]
+    fn a_withdrawn_approval_is_resolved_as_denied() {
+        let mut codec = ready();
+        codec.on_stdout(&command_request(json!(0)));
+        let line = note(
+            "serverRequest/resolved",
+            json!({"threadId": "t1", "requestId": 0}),
+        );
+        assert_eq!(
+            codec.on_stdout(&line).events,
+            [E::ApprovalResolved {
+                id: "0".into(),
+                approved: false
+            }]
+        );
+        assert_eq!(codec.on_stdout(&line).events, [raw_of(&line)]);
+    }
+
+    #[test]
+    fn an_unsupported_request_gets_an_error_reply_and_a_notice() {
+        let methods = [
+            "item/permissions/requestApproval",
+            "item/tool/requestUserInput",
+            "mcpServer/elicitation/request",
+            "item/tool/call",
+            "execCommandApproval",
+            "applyPatchApproval",
+            "something/new",
+        ];
+        for method in methods {
+            let mut codec = ready();
+            let line = request(json!(9), method, json!({}));
+            let out = codec.on_stdout(&line);
+            assert_eq!(
+                out.events,
+                [
+                    E::Notice {
+                        level: NoticeLevel::Warn,
+                        text: format!(
+                            "codex asked for {method}, which H7 does not support; refused"
+                        )
+                    },
+                    raw_of(&line)
+                ]
+            );
+            assert_eq!(
+                parsed(&out.lines),
+                [
+                    json!({"id": 9, "error": {"code": -32601, "message": format!("h7 does not support {method}")}})
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn responses_to_unknown_ids_are_raw() {
+        let mut codec = ready();
         for line in [
-            r#"{"id":1,"result":{}}"#,
-            r#"{"id":0,"method":"item/commandExecution/requestApproval","params":{}}"#,
+            r#"{"id":99,"result":{}}"#,
+            r#"{"id":"x","result":{}}"#,
+            r#"{"id":98,"error":{"message":"m"}}"#,
         ] {
-            assert_eq!(codec.map_line(line), [raw_of(line)]);
+            let out = codec.on_stdout(line);
+            assert_eq!(out.events, [raw_of(line)]);
+            assert!(out.lines.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_error_response_to_an_interrupt_is_raw() {
+        let mut codec = ready();
+        codec.user_message("hi");
+        started(&mut codec, "u1");
+        let out = codec.interrupt().unwrap();
+        assert_eq!(parsed(&out.lines)[0]["id"], 4);
+        let line = r#"{"id":4,"error":{"code":-1,"message":"already done"}}"#;
+        let out = codec.on_stdout(line);
+        assert_eq!(out.events, [raw_of(line)]);
+        assert!(!out.stop);
+    }
+
+    #[test]
+    fn no_line_has_a_jsonrpc_member() {
+        let mut lines = replayed(MULTI_TRANSCRIPT, NEVER).1;
+        lines.extend(replayed(APPROVAL_TRANSCRIPT, UNTRUSTED).1);
+        let mut codec = ready();
+        codec.user_message("hi");
+        started(&mut codec, "u1");
+        codec.on_stdout(&command_request(json!(1)));
+        lines.extend(codec.approval("1", true).lines);
+        lines.extend(codec.on_stdout(&request(json!(2), "x/y", json!({}))).lines);
+        lines.extend(codec.interrupt().unwrap().lines);
+        assert!(lines.len() > 10);
+        for line in lines {
+            let value = json_of(&line);
+            assert!(
+                value.is_object() && value.get("jsonrpc").is_none(),
+                "{line}"
+            );
         }
     }
 }

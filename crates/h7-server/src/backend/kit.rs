@@ -71,13 +71,55 @@ const CODEX_FIXTURES: [(&str, &str); 2] = [
     ),
 ];
 
+const CODEX_TRANSCRIPTS: [(&str, &str, super::codex::Policy); 2] = [
+    (
+        "codex multi transcript",
+        include_str!("../../tests/fixtures/codex/multi.transcript.jsonl"),
+        super::codex::Policy {
+            approval_policy: "never",
+            sandbox: "read-only",
+        },
+    ),
+    (
+        "codex approval transcript",
+        include_str!("../../tests/fixtures/codex/approval.transcript.jsonl"),
+        super::codex::Policy {
+            approval_policy: "untrusted",
+            sandbox: "read-only",
+        },
+    ),
+];
+
+#[test]
+fn every_codex_transcript_conforms() {
+    for (name, transcript, policy) in CODEX_TRANSCRIPTS {
+        let (events, _) = super::codex::replay(transcript, policy);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::TurnCompleted { .. })),
+            "{name}: no turn"
+        );
+        assert_conforms(name, &events);
+    }
+}
+
 #[test]
 fn every_codex_fixture_conforms() {
     for (name, fixture) in CODEX_FIXTURES {
-        let mut codec = super::codex::CodexCodec::default();
+        use super::codex::{CodexCodec, CodexOptions, Policy};
+        use super::process::LineCodec;
+        let mut codec = CodexCodec::new(CodexOptions {
+            cwd: "REDACTED_PATH".into(),
+            policy: Policy {
+                approval_policy: "never",
+                sandbox: "read-only",
+            },
+            program: "codex".into(),
+        });
         let events: Vec<AgentEvent> = fixture
             .lines()
-            .flat_map(|line| codec.map_line(line))
+            .flat_map(|line| codec.on_stdout(line).events)
             .collect();
         assert!(
             events
