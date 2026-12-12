@@ -54,6 +54,8 @@ pub struct Lead {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeadStyle {
     Tone(Tone),
+    /// A tone in bold (a plugin's `title` token).
+    Strong(Tone),
     /// The identity colour of this session id.
     Swatch(String),
 }
@@ -173,6 +175,153 @@ pub fn draw_card_frame(buf: &mut Buffer, card: Rect, theme: &Theme, g: &Glyphs) 
     }
 }
 
+/// Draws the rows of a list without a frame inside `area`: the window of
+/// `view` around its selection, the selected one (when `marked`) with an
+/// accent `›` and bold text, tags at the right edge, everything cut to fit.
+/// The one painter of every list: cards and plugin panels alike.
+pub fn draw_rows(
+    buf: &mut Buffer,
+    area: Rect,
+    view: &ListView,
+    marked: bool,
+    theme: &Theme,
+    g: &Glyphs,
+) {
+    let area = area.intersection(buf.area);
+    let shown = view.shown().min(usize::from(area.height));
+    if shown == 0 || area.width < 3 {
+        return;
+    }
+    let selected = view.selected.min(view.ranked.len() - 1);
+    let (top, _) = view.window();
+    let label_width = view
+        .ranked
+        .iter()
+        .map(|(i, _)| display_width(&one_line(&view.entries[*i].label)))
+        .max()
+        .unwrap_or(0);
+    let lead_width = view
+        .ranked
+        .iter()
+        .map(|(i, _)| {
+            view.entries[*i]
+                .lead
+                .iter()
+                .map(|l| display_width(&one_line(&l.text)))
+                .sum::<usize>()
+        })
+        .max()
+        .unwrap_or(0);
+    let lead_x = area.x + 2;
+    let label_x = lead_x.saturating_add(cells(lead_width));
+    let detail_x = label_x.saturating_add(cells(label_width + 2));
+    let tag_end = area.right();
+    let bold = Modifier::BOLD;
+    for (row, (index, matched)) in view.ranked.iter().enumerate().skip(top).take(shown) {
+        let y = area.y + cells(row - top);
+        if y >= area.bottom() {
+            break;
+        }
+        let entry = &view.entries[*index];
+        let on = marked && row == selected && entry.disabled.is_none();
+        if on {
+            put(
+                buf,
+                area,
+                area.x,
+                y,
+                g.prompt,
+                theme.fg(Tone::Accent).add_modifier(bold),
+            );
+        }
+        let (text_tone, detail_tone) = if entry.disabled.is_some() {
+            (Tone::Dim, Tone::Dim)
+        } else if entry.danger {
+            (Tone::Err, Tone::Err)
+        } else if on {
+            (Tone::Text, Tone::Text)
+        } else {
+            (Tone::Text, Tone::Muted)
+        };
+        let (tag, mut tag_style) = if entry.current {
+            (CURRENT_TAG.to_owned(), theme.fg(Tone::Ok))
+        } else {
+            let tone = entry
+                .tag_tone
+                .unwrap_or(if entry.danger { Tone::Err } else { Tone::Dim });
+            (one_line(&entry.tag), theme.fg(tone))
+        };
+        if on && entry.tag_tone.is_some() {
+            tag_style = tag_style.add_modifier(bold);
+        }
+        let mut lead_at = lead_x;
+        for piece in &entry.lead {
+            let text = one_line(&piece.text);
+            let mut style = match &piece.style {
+                LeadStyle::Tone(tone) => theme.fg(*tone),
+                LeadStyle::Strong(tone) => theme.fg(*tone).add_modifier(bold),
+                LeadStyle::Swatch(id) => theme.swatch(id),
+            };
+            if on {
+                style = style.add_modifier(bold);
+            }
+            put(buf, area, lead_at, y, &text, style);
+            lead_at = lead_at.saturating_add(cells(display_width(&text)));
+        }
+        let tag_width = display_width(&tag);
+        let tag_x = tag_end.saturating_sub(cells(tag_width));
+        let label_room = usize::from(
+            (if tag_width > 0 {
+                tag_x.saturating_sub(1)
+            } else {
+                tag_end
+            })
+            .saturating_sub(label_x),
+        );
+        let mut at = label_x;
+        let mut used = 0;
+        for (i, c) in one_line(&entry.label).chars().enumerate() {
+            let w = display_width(c.encode_utf8(&mut [0; 4]));
+            if used + w > label_room {
+                break;
+            }
+            let hit = matched.contains(&i);
+            let mut style: Style = theme.fg(if hit && on { Tone::Accent } else { text_tone });
+            if on || hit {
+                style = style.add_modifier(bold);
+            }
+            put(buf, area, at, y, c.encode_utf8(&mut [0; 4]), style);
+            at = at.saturating_add(cells(w));
+            used += w;
+        }
+        if view.show_detail && !entry.detail.is_empty() {
+            let end = if tag_width > 0 {
+                tag_x.saturating_sub(2)
+            } else {
+                tag_end
+            };
+            let room = usize::from(end.saturating_sub(detail_x));
+            let mut style = theme.fg(detail_tone);
+            if on {
+                style = style.add_modifier(bold);
+            }
+            if room > 0 {
+                put(
+                    buf,
+                    area,
+                    detail_x,
+                    y,
+                    &truncate(&one_line(&entry.detail), room),
+                    style,
+                );
+            }
+        }
+        if tag_width > 0 && tag_x > label_x {
+            put(buf, area, tag_x, y, &tag, tag_style);
+        }
+    }
+}
+
 /// Draws a rounded `line` card from the top of `area` (its cells reset, no
 /// fill) with the entries inside; the selected one has an accent `›` and a
 /// bold label and detail. Returns the rows used.
@@ -213,133 +362,14 @@ pub fn draw_list(
         put(buf, card, at, last, &text, theme.fg(Tone::Dim));
     }
 
-    let selected = view.selected.min(view.ranked.len() - 1);
-    let (top, _) = view.window();
-    let label_width = view
-        .ranked
-        .iter()
-        .map(|(i, _)| display_width(&one_line(&view.entries[*i].label)))
-        .max()
-        .unwrap_or(0);
-    let lead_width = view
-        .ranked
-        .iter()
-        .map(|(i, _)| {
-            view.entries[*i]
-                .lead
-                .iter()
-                .map(|l| display_width(&one_line(&l.text)))
-                .sum::<usize>()
-        })
-        .max()
-        .unwrap_or(0);
-    let lead_x = left + 4;
-    let label_x = lead_x.saturating_add(cells(lead_width));
-    let detail_x = label_x.saturating_add(cells(label_width + 2));
-    let tag_end = card.right().saturating_sub(3);
-    let bold = Modifier::BOLD;
-    for (row, (index, matched)) in view.ranked.iter().enumerate().skip(top).take(shown) {
-        let y = card.y + 2 + cells(row - top);
-        if y >= last {
-            break;
-        }
-        let entry = &view.entries[*index];
-        let on = row == selected && entry.disabled.is_none();
-        if on {
-            put(
-                buf,
-                card,
-                left + 2,
-                y,
-                g.prompt,
-                theme.fg(Tone::Accent).add_modifier(bold),
-            );
-        }
-        let (text_tone, detail_tone) = if entry.disabled.is_some() {
-            (Tone::Dim, Tone::Dim)
-        } else if entry.danger {
-            (Tone::Err, Tone::Err)
-        } else if on {
-            (Tone::Text, Tone::Text)
-        } else {
-            (Tone::Text, Tone::Muted)
-        };
-        let (tag, mut tag_style) = if entry.current {
-            (CURRENT_TAG.to_owned(), theme.fg(Tone::Ok))
-        } else {
-            let tone = entry
-                .tag_tone
-                .unwrap_or(if entry.danger { Tone::Err } else { Tone::Dim });
-            (one_line(&entry.tag), theme.fg(tone))
-        };
-        if on && entry.tag_tone.is_some() {
-            tag_style = tag_style.add_modifier(bold);
-        }
-        let mut lead_at = lead_x;
-        for piece in &entry.lead {
-            let text = one_line(&piece.text);
-            let mut style = match &piece.style {
-                LeadStyle::Tone(tone) => theme.fg(*tone),
-                LeadStyle::Swatch(id) => theme.swatch(id),
-            };
-            if on {
-                style = style.add_modifier(bold);
-            }
-            put(buf, card, lead_at, y, &text, style);
-            lead_at = lead_at.saturating_add(cells(display_width(&text)));
-        }
-        let tag_width = display_width(&tag);
-        let tag_x = tag_end.saturating_sub(cells(tag_width));
-        let label_room = usize::from(
-            (if tag_width > 0 {
-                tag_x.saturating_sub(1)
-            } else {
-                tag_end
-            })
-            .saturating_sub(label_x),
-        );
-        let mut at = label_x;
-        let mut used = 0;
-        for (i, c) in one_line(&entry.label).chars().enumerate() {
-            let w = display_width(c.encode_utf8(&mut [0; 4]));
-            if used + w > label_room {
-                break;
-            }
-            let hit = matched.contains(&i);
-            let mut style: Style = theme.fg(if hit && on { Tone::Accent } else { text_tone });
-            if on || hit {
-                style = style.add_modifier(bold);
-            }
-            put(buf, card, at, y, c.encode_utf8(&mut [0; 4]), style);
-            at = at.saturating_add(cells(w));
-            used += w;
-        }
-        if view.show_detail && !entry.detail.is_empty() {
-            let end = if tag_width > 0 {
-                tag_x.saturating_sub(2)
-            } else {
-                tag_end
-            };
-            let room = usize::from(end.saturating_sub(detail_x));
-            let mut style = theme.fg(detail_tone);
-            if on {
-                style = style.add_modifier(bold);
-            }
-            if room > 0 {
-                put(
-                    buf,
-                    card,
-                    detail_x,
-                    y,
-                    &truncate(&one_line(&entry.detail), room),
-                    style,
-                );
-            }
-        }
-        if tag_width > 0 && tag_x > label_x {
-            put(buf, card, tag_x, y, &tag, tag_style);
-        }
-    }
+    // Rows start two columns in from the border, two rows down.
+    let rows = Rect::new(
+        left + 2,
+        card.y + 2,
+        card.width.saturating_sub(5),
+        last.saturating_sub(card.y + 2),
+    );
+    draw_rows(buf, rows, view, true, theme, g);
     if let Some(note) = view.note {
         let room = usize::from(card.width.saturating_sub(6));
         put(

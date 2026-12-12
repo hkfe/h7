@@ -3896,6 +3896,23 @@ mod tests {
         }
 
         #[test]
+        fn a_bottom_panel_has_a_rule_and_no_spare_row() {
+            let mut app = ui_app();
+            let text = Widget::Text {
+                lines: vec![vec![Span::plain("green")], vec![Span::plain("red")]],
+            };
+            show(&mut app, vec![spec(Region::Bottom, "b", "Build", text)]);
+            resized(&mut app, 100, 30);
+            let rect = app.layout_in(Rect::new(0, 0, 100, 30)).bottom[0].1;
+            // The rule and two lines (the layout's minimum is three rows).
+            assert_eq!(rect.height, 3);
+            let screen = render(&app, 100, 30);
+            let row = screen.row_with("── p · Build");
+            assert!(screen.rows[row + 1].contains("green"), "{}", screen.text());
+            assert!(screen.rows[row + 2].contains("red"), "{}", screen.text());
+        }
+
+        #[test]
         fn a_focused_panel_takes_the_cursor_away_and_shows_its_marker() {
             let mut app = ui_app();
             show(&mut app, vec![sidebar()]);
@@ -3992,7 +4009,7 @@ mod tests {
             assert_eq!(cell.fg, ratatui::style::Color::Reset);
             assert_eq!(cell.bg, ratatui::style::Color::Reset);
             // Bold stays without colour; the marker carries the selection.
-            assert_eq!(cell.modifier, ratatui::style::Modifier::BOLD);
+            assert!(cell.modifier.contains(ratatui::style::Modifier::BOLD));
         }
     }
 

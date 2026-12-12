@@ -1976,6 +1976,27 @@ mod tests {
         }
     }
 
+    /// The gutter row: `◇` in Dim, then the text in the token's tone; the
+    /// dim `[plugin/name]` row above it attributes the lines (kept: a plugin's
+    /// rows must never pass for the agent's).
+    #[test]
+    fn a_custom_row_is_a_dim_diamond_then_the_token_tone() {
+        let t = applied(&[custom(Some(vec![
+            Span::styled("passed", StyleToken::Ok),
+            Span::styled("Result", StyleToken::Title),
+        ]))]);
+        let rows = wrap(t.items(), 40);
+        assert_eq!(texts(&rows), ["  [build/result]", "◇ passed", "◇ Result"]);
+        assert_eq!(rows[0].segs[0].tone, Tone::Dim);
+        let gutter = rows[1].gutter.as_ref().map(|g| (g.text.as_str(), g.tone));
+        assert_eq!(gutter, Some(("◇", Tone::Dim)));
+        assert_eq!(rows[1].segs[0].tone, Tone::Ok);
+        assert_eq!(
+            (rows[2].segs[0].tone, rows[2].segs[0].bold),
+            (Tone::Text, true)
+        );
+    }
+
     #[test]
     fn a_custom_event_shows_its_view() {
         let t = applied(&[custom(Some(vec![

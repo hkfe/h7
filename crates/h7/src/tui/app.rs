@@ -6928,7 +6928,7 @@ mod model_tests {
             assert_eq!(app.transcript_height(), 27 - rows);
             let page = usize::from(app.transcript_height());
             app.update(key(KeyCode::PageUp));
-            assert_eq!(app.transcript_height(), 27 - 7);
+            assert_eq!(app.transcript_height(), 27 - 6);
             assert_eq!(app.scroll_offset(), page);
         }
 

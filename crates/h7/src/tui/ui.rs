@@ -405,7 +405,8 @@ impl UiState {
                         natural_rows(&p.widget)
                             .max(1)
                             .min(p.height.unwrap_or(BOTTOM_DEFAULT_ROWS))
-                            + 2,
+                            // The rule that carries the title.
+                            + 1,
                     )
                 })
                 .collect(),
@@ -695,6 +696,6 @@ mod tests {
         let ui = with(vec![side, bottom, list("c", Region::Bottom, 2, vec![])]);
         let d = ui.demand(None);
         assert_eq!(d.sidebar, vec![("p/a".to_owned(), 28)]);
-        assert_eq!(d.bottom, vec![("p/b".to_owned(), 6), ("p/c".to_owned(), 4)]);
+        assert_eq!(d.bottom, vec![("p/b".to_owned(), 5), ("p/c".to_owned(), 3)]);
     }
 }

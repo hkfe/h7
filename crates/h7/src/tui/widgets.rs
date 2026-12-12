@@ -160,7 +160,10 @@ pub fn draw_panel(buf: &mut Buffer, area: Rect, view: &PanelView, theme: &Theme)
         for x in area.x..area.right() {
             put(buf, area, x, area.y, g.h, theme.rule());
         }
-        let text = format!(" {} ", truncate(&title, usize::from(area.width) - 6));
+        let text = format!(
+            " {} ",
+            truncate(&title, usize::from(area.width).saturating_sub(6))
+        );
         put(
             buf,
             area,
@@ -204,7 +207,11 @@ fn entry(item: &ListItem, room: usize) -> Entry {
         budget -= display_width(&text).min(budget);
         lead.push(Lead {
             text,
-            style: LeadStyle::Tone(tone_of(span.style)),
+            style: if span.style == StyleToken::Title {
+                LeadStyle::Strong(Tone::Text)
+            } else {
+                LeadStyle::Tone(tone_of(span.style))
+            },
         });
     }
     let tag = item
@@ -444,16 +451,22 @@ fn draw_widget(buf: &mut Buffer, inner: Rect, view: &PanelView, theme: &Theme) {
                     theme.fg(Tone::Dim),
                 );
             } else {
-                let all: Vec<usize> = (0..items.len()).collect();
-                draw_rows(
-                    buf,
-                    inner,
-                    items,
-                    &all,
-                    view.selected,
-                    view.focused.then_some(g.prompt),
-                    theme,
-                );
+                let entries: Vec<Entry> = items
+                    .iter()
+                    .map(|i| entry(i, usize::from(inner.width).saturating_sub(4)))
+                    .collect();
+                let ranked: Vec<(usize, Vec<usize>)> =
+                    (0..items.len()).map(|i| (i, Vec::new())).collect();
+                let list = ListView {
+                    entries: &entries,
+                    ranked: &ranked,
+                    selected: view.selected,
+                    max_rows: usize::from(inner.height),
+                    show_detail: false,
+                    note: None,
+                    min_rows: 0,
+                };
+                popup::draw_rows(buf, inner, &list, view.focused, theme, g);
             }
         }
         // Drawn by `draw_overlay` only.
@@ -502,48 +515,6 @@ fn draw_widget(buf: &mut Buffer, inner: Rect, view: &PanelView, theme: &Theme) {
                     theme.fg(Tone::Dim),
                 ),
             }
-        }
-    }
-}
-
-/// Rows `shown` (indices into `items`), the selected one kept in view; `›`
-/// and bold when focused.
-fn draw_rows(
-    buf: &mut Buffer,
-    inner: Rect,
-    items: &[ListItem],
-    shown: &[usize],
-    selected: usize,
-    marker: Option<&str>,
-    theme: &Theme,
-) {
-    let height = usize::from(inner.height);
-    let selected = selected.min(shown.len().saturating_sub(1));
-    let top = selected.saturating_sub(height.saturating_sub(1));
-    let width = usize::from(inner.width);
-    for (y, (row, &index)) in (inner.y..inner.bottom()).zip(shown.iter().enumerate().skip(top)) {
-        let item = &items[index];
-        let hint_width = spans_width(&item.hint).min(width / 2);
-        let text_room = width.saturating_sub(2 + hint_width + usize::from(hint_width > 0));
-        put_spans(buf, inner, inner.x + 2, y, &item.text, text_room, theme);
-        if hint_width > 0 {
-            put_spans(
-                buf,
-                inner,
-                inner.right().saturating_sub(cells(hint_width)),
-                y,
-                &item.hint,
-                hint_width,
-                theme,
-            );
-        }
-        if let Some(marker) = marker.filter(|_| row == selected) {
-            buf.set_style(
-                Rect::new(inner.x, y, inner.width, 1),
-                Style::new().add_modifier(Modifier::BOLD),
-            );
-            // The marker says it without colour too (NO_COLOR).
-            put(buf, inner, inner.x, y, marker, theme.selection);
         }
     }
 }
@@ -662,7 +633,7 @@ mod tests {
     use h7_protocol::ui::Region;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
-    use ratatui::style::Color;
+    use ratatui::style::{Color, Modifier};
 
     fn rows(buf: &Buffer) -> Vec<String> {
         (0..buf.area.height)
@@ -808,6 +779,7 @@ mod tests {
             items: items(3),
         };
         let (buf, at) = overlay(w, 60, 20, "zzz");
+        assert!(buf.content().iter().all(|c| c.bg == Color::Reset));
         let r = rows(&buf);
         assert!(r.iter().any(|l| l.contains("/ zzz")), "{r:?}");
         assert!(r.iter().any(|l| l.contains("no match")), "{r:?}");
@@ -832,6 +804,57 @@ mod tests {
             .find(|c| c.symbol() == "f")
             .map(|c| c.fg);
         assert_eq!(cell, theme.token(StyleToken::Ok).fg);
+    }
+
+    #[test]
+    fn a_title_token_stays_bold_in_an_overlay_list_and_a_picker_has_no_fill() {
+        let w = Widget::Picker {
+            placeholder: String::new(),
+            items: vec![ListItem {
+                id: "a".into(),
+                text: vec![Span::styled("Heading", StyleToken::Title)],
+                hint: vec![],
+            }],
+        };
+        let (buf, _) = overlay(w, 60, 20, "");
+        assert!(buf.content().iter().all(|c| c.bg == Color::Reset));
+        let bold = buf
+            .content()
+            .iter()
+            .find(|c| c.symbol() == "H")
+            .map(|c| c.modifier.contains(Modifier::BOLD));
+        assert_eq!(bold, Some(true));
+    }
+
+    #[test]
+    fn an_unfocused_panel_list_has_no_marker_and_a_focused_one_is_bold() {
+        let list = |focused| {
+            let area = Rect::new(0, 0, 30, 5);
+            let mut buf = Buffer::empty(area);
+            let mut s = spec(Widget::List {
+                items: items(3),
+                empty: String::new(),
+            });
+            s.region = Region::Sidebar;
+            draw_panel(
+                &mut buf,
+                area,
+                &PanelView {
+                    spec: &s,
+                    selected: 1,
+                    focused,
+                    query: "",
+                    g: &crate::tui::glyphs::UNICODE,
+                },
+                &Theme::for_hour(12.0, false),
+            );
+            buf
+        };
+        assert!(!rows(&list(false)).iter().any(|l| l.contains('›')));
+        let buf = list(true);
+        let row = rows(&buf).iter().position(|l| l.contains("› item 1"));
+        let y = u16::try_from(row.unwrap_or(0)).unwrap_or(0);
+        assert!(buf[(4, y)].modifier.contains(Modifier::BOLD));
     }
 
     #[test]

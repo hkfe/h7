@@ -25,6 +25,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState, ToolKind};
 use h7_protocol::methods::{SessionInfo, capability};
 use h7_protocol::plugin::{ArgKind, ArgSpec, CommandInfo, StatusSegment};
+use h7_protocol::ui::{
+    ListItem, PanelSpec, Region, Span, StyleToken, UiEventKind, UiSnapshot, Widget, panel_id,
+};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::{Buffer, Cell};
@@ -104,6 +107,11 @@ pub fn scenes() -> Vec<Scene> {
             name: "permissions",
             caption: "The /permissions picker (also shift+tab): the modes this agent offers, the current one marked",
             app: permissions(),
+        },
+        Scene {
+            name: "panels",
+            caption: "Plugin panels: a sessions list in the sidebar and a build log at the bottom",
+            app: panels(),
         },
         Scene {
             name: "completion",
@@ -403,6 +411,65 @@ fn permissions() -> App {
         app.update(key(KeyCode::Char(c)));
     }
     app.update(key(KeyCode::Enter));
+    app
+}
+
+fn panels() -> App {
+    let mut app = attached(&[capability::UI]);
+    feed(&mut app, conversation());
+    let panel = |plugin: &str, local: &str, region, title: &str, widget| PanelSpec {
+        id: panel_id(plugin, local, None),
+        plugin: plugin.into(),
+        region,
+        title: title.into(),
+        order: 0,
+        width: Some(30),
+        height: None,
+        session: None,
+        client: None,
+        events: vec![UiEventKind::Submit],
+        widget,
+    };
+    let row = |id: &str, text: &str, state: &str, style| ListItem {
+        id: id.into(),
+        text: vec![Span::plain(text)],
+        hint: vec![Span::styled(state, style)],
+    };
+    let line = |text: &str, style| vec![Span::styled(text, style)];
+    app.update(Action::UiSnapshot(UiSnapshot {
+        rev: 1,
+        panels: vec![
+            panel(
+                "sessions-panel",
+                "sessions",
+                Region::Sidebar,
+                "Sessions",
+                Widget::List {
+                    items: vec![
+                        row("2b81e0", "/work/other", "running", StyleToken::Accent),
+                        row(SESSION, "/work/project", "idle", StyleToken::Ok),
+                        row("c05d44", "/home/dev/notes", "exited", StyleToken::Dim),
+                    ],
+                    empty: "no sessions".into(),
+                },
+            ),
+            panel(
+                "build",
+                "log",
+                Region::Bottom,
+                "Build",
+                Widget::Text {
+                    lines: vec![
+                        line("cargo build: ok in 4.1s", StyleToken::Ok),
+                        line(
+                            "cargo test: 1 failed (home::reads_h7_home)",
+                            StyleToken::Error,
+                        ),
+                    ],
+                },
+            ),
+        ],
+    }));
     app
 }
 
