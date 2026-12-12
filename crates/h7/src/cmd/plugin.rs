@@ -43,9 +43,18 @@ pub enum PluginCommand {
     },
     /// Refuse a plugin's permissions; it stays disabled.
     Deny { name: String },
+    /// Search the cached registry indexes by name and description.
+    Search { query: String },
+    /// Install a plugin from a registry: [registry/]name[@version].
+    Install { plugin: String },
 }
 
 pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
+    let command = match command {
+        PluginCommand::Search { query } => return super::install::search(&query),
+        PluginCommand::Install { plugin } => return super::install::install(&plugin),
+        other => other,
+    };
     super::runtime()?.block_on(async {
         let client = connect(true).await?;
         if !client.has_capability(capability::PLUGINS) {
@@ -136,6 +145,10 @@ pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
                 );
                 Ok(ExitCode::SUCCESS)
             }
+            // Dispatched above, before connecting.
+            PluginCommand::Search { .. } | PluginCommand::Install { .. } => {
+                anyhow::bail!("internal error: plugin command dispatched twice")
+            }
         }
     })
 }
@@ -154,7 +167,7 @@ async fn answer(
     call(client, method::PLUGIN_APPROVE, params, Some(name)).await
 }
 
-async fn approve(client: &Client, name: &str, yes: bool) -> anyhow::Result<ExitCode> {
+pub(crate) async fn approve(client: &Client, name: &str, yes: bool) -> anyhow::Result<ExitCode> {
     let list: PluginListResult = client.request(method::PLUGIN_LIST, Empty {}).await?;
     let Some(info) = list.plugins.into_iter().find(|p| p.name == name) else {
         eprintln!(
@@ -201,7 +214,7 @@ async fn approve(client: &Client, name: &str, yes: bool) -> anyhow::Result<ExitC
 
 /// One request. A refusal the user can act on is printed as `h7: ...` and
 /// gives `None` (the caller exits 1); anything else is an error.
-async fn call<P: Serialize, R: DeserializeOwned>(
+pub(crate) async fn call<P: Serialize, R: DeserializeOwned>(
     client: &Client,
     method: &str,
     params: P,

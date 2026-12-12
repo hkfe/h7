@@ -27,6 +27,24 @@ pub enum RegistryCommand {
     List,
     /// Fetch the index of one registry, or of every registry.
     Update { name: Option<String> },
+    /// Print an index entry for a plugin at a commit (for registry maintainers).
+    Entry {
+        name: String,
+        /// The plugin's git repository.
+        source: String,
+        /// Full commit id.
+        commit: String,
+        #[arg(long)]
+        version: String,
+        /// Folder of the plugin inside the repository.
+        #[arg(long, default_value = "")]
+        path: String,
+        #[arg(long, default_value = env!("CARGO_PKG_VERSION"))]
+        min_h7: String,
+        /// Defaults to plugin.toml's [plugin] description.
+        #[arg(long)]
+        description: Option<String>,
+    },
 }
 
 pub fn age_text(secs: u64) -> String {
@@ -131,8 +149,54 @@ pub fn run(command: RegistryCommand) -> anyhow::Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         }
+        RegistryCommand::Entry {
+            name,
+            source,
+            commit,
+            version,
+            path,
+            min_h7,
+            description,
+        } => {
+            let tree = h7_profile::install::fetch_tree(&layout, &git, &source, &path, &commit)?;
+            let staging = tempfile_dir(&layout)?;
+            let dir = staging.join(&name);
+            tree.write_to(&dir)?;
+            let manifest =
+                h7_plugin::permissions::read_manifest(&dir).map_err(anyhow::Error::msg)?;
+            let _ = h7_profile::fsutil::remove_tree(&staging);
+            let entry = h7_profile::index::IndexEntry {
+                description: description
+                    .or_else(|| manifest.as_ref().and_then(|m| m.description.clone()))
+                    .unwrap_or_default(),
+                name: name.clone(),
+                source,
+                path,
+                versions: vec![h7_profile::index::IndexVersion {
+                    version,
+                    commit,
+                    sha256: tree.checksum(),
+                    min_h7,
+                    permissions: manifest.map(|m| m.permissions).unwrap_or_default(),
+                }],
+            };
+            h7_profile::index::validate_entry(&entry, &name).map_err(anyhow::Error::msg)?;
+            print!("{}", toml::to_string(&entry)?);
+        }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// A scratch folder in the machine-only cache.
+fn tempfile_dir(layout: &Layout) -> anyhow::Result<std::path::PathBuf> {
+    let dir = layout.cache_dir().join(format!(
+        "entry-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis())
+    ));
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
 }
 
 #[cfg(test)]
