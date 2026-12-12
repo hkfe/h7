@@ -284,7 +284,7 @@ fn approval_model(prompt: &ApprovalPrompt, columns: u16, g: &Glyphs) -> Model {
         right: "enter never allows",
         guard_left: prompt.guard_left,
         of: (prompt.count > 1).then_some((prompt.index, prompt.count)),
-        compact: prompt.show_full,
+        compact: prompt.compact,
     }
 }
 
@@ -393,7 +393,31 @@ fn draw(buf: &mut Buffer, area: Rect, m: &Model, theme: &Theme, g: &Glyphs) {
     let height = u16::try_from(m.height())
         .unwrap_or(u16::MAX)
         .min(area.height);
-    if height < 3 || width < 8 {
+    if height == 0 || width < 8 {
+        return;
+    }
+    if height < 4 {
+        // No room for a border: the question, then the key row.
+        let rows = Rect::new(area.x, area.y, area.width, height).intersection(buf.area);
+        for y in rows.y..rows.bottom() {
+            for x in rows.x..rows.right() {
+                buf[(x, y)].reset();
+            }
+        }
+        let inner = usize::from(width).saturating_sub(2);
+        let x = rows.x.saturating_add(2);
+        let room = usize::from(height) - 1;
+        for (i, row) in m.question.iter().take(room).enumerate() {
+            put_segs(
+                buf,
+                rows,
+                x,
+                rows.y + u16::try_from(i).unwrap_or(0),
+                &fit(row, inner),
+                theme,
+            );
+        }
+        draw_keys(buf, rows, x, inner, rows.bottom() - 1, m, theme, g);
         return;
     }
     let card = Rect::new(area.x.saturating_add(1), area.y, width, height).intersection(buf.area);
@@ -557,6 +581,7 @@ mod tests {
             index: 1,
             count: 1,
             guard_left: left,
+            compact: false,
         }
     }
 

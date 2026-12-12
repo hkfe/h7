@@ -272,6 +272,9 @@ pub struct ApprovalPrompt<'a> {
     pub count: usize,
     /// How long its keys are still locked (zero once they answer).
     pub guard_left: Duration,
+    /// Whether the card is only its key row because the full input is shown
+    /// and there is room for it (`show_full` and a box of three rows).
+    pub compact: bool,
 }
 
 /// A plugin waiting for its permissions to be approved.
@@ -1984,6 +1987,7 @@ impl App {
                 .filter(|a| !self.is_answered(&session.info.id, &a.id))
                 .count(),
             guard_left: self.approval_guard_left(),
+            compact: self.show_full_input && self.details_fit(),
         })
     }
 
@@ -2020,6 +2024,15 @@ impl App {
         } else {
             0
         }
+    }
+
+    /// Whether the transcript keeps `MIN_TRANSCRIPT_ROWS` above a one-row
+    /// card: the full input then has a box to be drawn in.
+    fn details_fit(&self) -> bool {
+        let (columns, rows) = self.size;
+        let below =
+            layout::FOOTER_ROWS + self.input_layout(input_width(columns)).0 + layout::RULE_ROWS + 1;
+        rows.saturating_sub(below) >= layout::MIN_TRANSCRIPT_ROWS
     }
 
     /// How long the pending approval's keys stay locked.

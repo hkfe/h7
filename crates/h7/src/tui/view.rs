@@ -2112,17 +2112,60 @@ mod tests {
                 input: json!({"command": "cargo ".repeat(40)}),
             }],
         );
+        // Guarded: the key words give way to the guard bar.
+        let screen = resized(&mut app, 60, 24);
+        let keys = screen.row_with("keys unlock");
+        assert!(screen.rows[keys].contains("y  n  v"), "{}", screen.text());
+        // Narrower still, the bar and the keys stay.
+        let screen = resized(&mut app, 40, 24);
+        let keys = screen.row_with("keys unlock");
+        assert!(screen.rows[keys].contains("y  n  v"), "{}", screen.text());
+        assert!(display_width(&screen.rows[keys]) <= 39);
+    }
+
+    #[test]
+    fn unguarded_keys_keep_their_words_in_a_narrow_card() {
+        let mut app = attached();
+        approval(
+            &mut app,
+            "a1",
+            "shell",
+            ToolKind::Other,
+            json!({"command": "cargo ".repeat(40)}),
+        );
         past_guard(&mut app);
         let screen = resized(&mut app, 60, 24);
         let keys = screen.row_with("y allow");
         assert!(screen.rows[keys].contains("n deny"));
         assert!(screen.rows[keys].contains("v show full input"));
         assert_eq!(display_width(&screen.rows[keys]), 59, "inside the card");
-        // Narrower still, the keys are cut before the card is.
         let screen = resized(&mut app, 40, 24);
         let keys = screen.row_with("y allow");
         assert!(screen.rows[keys].contains("n deny"), "{}", screen.text());
         assert!(display_width(&screen.rows[keys]) <= 39);
+    }
+
+    #[test]
+    fn the_full_card_stays_when_the_details_box_would_not_fit() {
+        let mut app = attached();
+        approval(
+            &mut app,
+            "a1",
+            "Bash",
+            ToolKind::Shell,
+            json!({"command": "ls"}),
+        );
+        past_guard(&mut app);
+        app.update(key(KeyCode::Char('v')));
+        // A three-row input leaves two transcript rows even beside a
+        // one-row card: no box, so the subject stays on screen.
+        app.update(Action::Paste("a\nb\nc".into()));
+        let screen = resized(&mut app, 40, 8);
+        assert!(
+            screen.has("Allow Claude to run ls?") && screen.has("y allow"),
+            "{}",
+            screen.text()
+        );
     }
 
     #[test]

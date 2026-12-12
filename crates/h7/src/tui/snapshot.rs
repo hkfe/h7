@@ -76,8 +76,13 @@ pub fn scenes() -> Vec<Scene> {
             app: transcript(),
         },
         Scene {
+            name: "working",
+            caption: "A turn in progress: the working indicator in the status rule, a running tool",
+            app: working(),
+        },
+        Scene {
             name: "approval",
-            caption: "A pending approval: the bar above the input",
+            caption: "A pending approval: a card that asks one question, its keys and the guard that unlocks them",
             app: approval(false),
         },
         Scene {
@@ -299,6 +304,25 @@ fn transcript() -> App {
             },
         ],
     });
+    app
+}
+
+fn working() -> App {
+    let mut app = attached(&[]);
+    let mut events = conversation();
+    events.truncate(6);
+    events.push(tool(
+        "t3",
+        "Bash",
+        ToolKind::Shell,
+        json!({"command": "cargo test -p h7-server home"}),
+    ));
+    feed(&mut app, events);
+    app.update(Action::State {
+        session_id: SESSION.into(),
+        state: SessionState::Running,
+    });
+    app.update(Action::Tick(epoch() + Duration::from_millis(12_400)));
     app
 }
 
