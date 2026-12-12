@@ -14,6 +14,7 @@ use super::card;
 use super::diff::{self, FileDiff};
 use super::glyphs::{Glyphs, UNICODE};
 use super::markdown;
+use super::modes;
 use super::rows::{Row, Seg};
 use super::theme::Tone;
 use super::tools::{self, Output};
@@ -1072,6 +1073,34 @@ fn wrap_item(
                 None,
                 vec![Seg::new(format!("{lead} {label} {fill}"), Tone::Dim)],
             ));
+        }
+        // The server's `permissions: <mode>` notice, in plain words; a switch
+        // to a mode that never asks warns in the error colour (spec §4.8).
+        Item::Notice(NoticeLevel::Info, text)
+            if text
+                .strip_prefix("permissions: ")
+                .is_some_and(|mode| !mode.contains(char::is_whitespace)) =>
+        {
+            let mode = text.trim_start_matches("permissions: ");
+            if modes::is_bypass(mode) {
+                let clause = "Permissions are now bypass:";
+                let rest = " the agent runs every tool without asking. /permissions changes it.";
+                let lines = wrap_text(&format!("{clause}{rest}"), width);
+                for (i, line) in lines.into_iter().enumerate() {
+                    let segs = match line.strip_prefix(clause).filter(|_| i == 0) {
+                        Some(tail) => vec![
+                            Seg::new(clause, Tone::Err).bold(),
+                            Seg::new(tail, Tone::Err),
+                        ],
+                        None => vec![Seg::new(line, Tone::Err)],
+                    };
+                    let gutter = (i == 0).then(|| Seg::new(g.warn, Tone::Err));
+                    rows.push(Row::new(index, gutter, segs));
+                }
+            } else {
+                let text = format!("permissions: {}", modes::label(mode));
+                gutterd(rows, Seg::new(g.info, Tone::Dim), &text, Tone::Dim, false);
+            }
         }
         Item::Notice(level, text) => {
             let (glyph, tone) = match level {
@@ -3707,5 +3736,45 @@ mod tests {
         assert_eq!(t.card_rows(80), 3);
         t.push(assistant("x", false));
         assert_eq!(t.card_rows(80), 4);
+    }
+
+    #[test]
+    fn a_permissions_switch_reads_in_plain_words_and_bypass_warns_in_err() {
+        let notice = |text: &str| Item::Notice(NoticeLevel::Info, text.into());
+        let rows = wrap(&[notice("permissions: acceptEdits")], 100);
+        assert_eq!(texts(&rows), ["· permissions: auto-accept edits"]);
+        assert!(rows[0].segs.iter().all(|s| s.tone == Tone::Dim));
+        // A name H7 does not know shows as given.
+        assert_eq!(
+            texts(&wrap(&[notice("permissions: read-only")], 100)),
+            ["· permissions: read-only"]
+        );
+        // Other text that starts the same way is not a switch.
+        assert_eq!(
+            texts(&wrap(
+                &[notice("permissions: plan (modes: default, plan)")],
+                100
+            )),
+            ["· permissions: plan (modes: default, plan)"]
+        );
+
+        let rows = wrap(&[notice("permissions: bypassPermissions")], 140);
+        assert_eq!(
+            texts(&rows),
+            [
+                "! Permissions are now bypass: the agent runs every tool without asking. /permissions changes it."
+            ]
+        );
+        assert!(rows[0].segs.iter().all(|s| s.tone == Tone::Err));
+        assert!(rows[0].segs[0].bold && rows[0].segs[0].text == "Permissions are now bypass:");
+        assert!(rows[0].segs[1..].iter().all(|s| !s.bold));
+        // Narrow: it wraps, every row stays in Err.
+        let rows = wrap(&[notice("permissions: full-access")], 30);
+        assert!(rows.len() > 1);
+        assert!(
+            rows.iter()
+                .flat_map(|r| &r.segs)
+                .all(|s| s.tone == Tone::Err)
+        );
     }
 }

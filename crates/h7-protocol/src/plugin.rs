@@ -353,10 +353,10 @@ pub struct ConfigSetParams {
 /// `CommandInfo.plugin` of the built-in commands.
 pub const BUILTIN_PLUGIN: &str = "h7";
 
-/// Commands built into H7: `help` is each client's own, `model` and `mode` run in the
+/// Commands built into H7: `help` is each client's own, `model` and `permissions` run in the
 /// server (`command.run`). A plugin can never register one of these names, so a built-in
 /// command is never shadowed.
-pub const BUILTIN_COMMANDS: [&str; 3] = ["help", "model", "mode"];
+pub const BUILTIN_COMMANDS: [&str; 3] = ["help", "model", "permissions"];
 
 /// The built-ins a client handles itself; the rest go to `command.run`.
 pub const CLIENT_COMMANDS: [&str; 1] = ["help"];
@@ -587,7 +587,8 @@ mod tests {
 
     #[test]
     fn builtin_names_are_reserved() {
-        assert_eq!(BUILTIN_COMMANDS, ["help", "model", "mode"]);
+        assert_eq!(BUILTIN_COMMANDS, ["help", "model", "permissions"]);
+        assert!(!BUILTIN_COMMANDS.contains(&"mode"), "no /mode, no alias");
         assert_eq!(CLIENT_COMMANDS, ["help"]);
         assert!(CLIENT_COMMANDS.iter().all(|c| BUILTIN_COMMANDS.contains(c)));
         assert!(is_setting_key("interval_ms"));

@@ -153,7 +153,7 @@ included.
 
 A line is an H7 command only when its first word is a command H7 knows:
 `/help` (built in; it shows the keys and the commands there are), `/model`,
-`/mode`, or a command a plugin added (see Plugins below). Tab completes a
+`/permissions`, or a command a plugin added (see Plugins below). Tab completes a
 command's name, and Enter runs a command only when you typed its full name.
 Anything else, such as `/usr/bin is missing` or an agent's own `/compact`, is
 sent to the agent unchanged. When nothing matches what you typed after the
@@ -234,7 +234,13 @@ running commands, and reads in the working directory need no answer. The turn
 waits until someone answers; a denial is passed to Claude as "denied by user".
 `--permission-mode` changes what Claude Code asks about (`acceptEdits`,
 `plan`, ...); `bypassPermissions` and `dontAsk` never ask, so no approval
-appears in those modes.
+appears in those modes. In the terminal UI, `/permissions` with no argument
+opens a list of the backend's modes (Claude: `default`, `acceptEdits`, `plan`,
+`auto`, `bypassPermissions`) and Enter switches at once, with no confirmation,
+also for `bypassPermissions`. `/permissions <mode>` switches without the list,
+and Shift+Tab switches to the next mode in the backend's order. The mode is
+always in the footer (`permissions: ask first`); `bypass` shows in red. A
+backend that cannot switch (Codex) says `cannot switch permissions`.
 
 If the server stops while `run`, `attach` or `send` is following a session,
 the command exits with status 1 and reports `server connection closed`.
@@ -662,9 +668,10 @@ no plugins.** The examples in `crates/h7-plugin/tests/plugins/` (`ask`,
 never installs, embeds or documents them as something to install. They are
 there to read as examples of the API.
 
-**Built-in commands.** `/model [name]` and `/mode [name]` switch the model and
-the permission mode of the session (without a name they list what the backend
-offers). Together with `/help` they are the only built-in commands, and a
+**Built-in commands.** `/model [name]` and `/permissions [mode]` switch the
+model and the permission mode of the session (without a name they list what
+the backend offers; the terminal UI opens a picker for `/permissions`). There
+is no `/mode`. Together with `/help` they are the only built-in commands, and a
 plugin cannot register their names. H7 has no memory, ask or git-status
 feature of its own: `crates/h7-plugin/tests/plugins/` shows how to write them.
 
@@ -694,7 +701,7 @@ asks again. A call outside the grant raises `permission_denied`.
 | Call | Grant | Meaning |
 |---|---|---|
 | `ctx.attach(text)` | none | Queues `text` for the session's next user message; it is recorded as a `context` line. |
-| `ctx.set_model(name)`, `ctx.set_mode(name)` | none | Switches the plugin's own session; checked against `ctx.backend.models` / `.modes`. Only a mode in which the agent asks before it edits a file or runs a command (Claude `default`, `plan`; Codex `read-only`, `plan`): any other (`acceptEdits`, `bypassPermissions`, `dontAsk`, `full-access`, ...) raises `permission_denied`. Only you pick those, with `/mode` or `--permission-mode`. |
+| `ctx.set_model(name)`, `ctx.set_mode(name)` | none | Switches the plugin's own session; checked against `ctx.backend.models` / `.modes`. Only a mode in which the agent asks before it edits a file or runs a command (Claude `default`, `plan`; Codex `read-only`, `plan`): any other (`acceptEdits`, `bypassPermissions`, `dontAsk`, `full-access`, ...) raises `permission_denied`. Only you pick those, with `/permissions` or `--permission-mode`. |
 | `ctx.backend`, `ctx.model`, `ctx.mode`, `ctx.cwd` | none | What the session runs on. |
 | `h7.sessions.list()`, `get(id)`, `history(id, from_seq, limit)`, `wait(id, { until, turn, timeout })` | `sessions = "read"` | Look at sessions and wait for a turn. |
 | `h7.sessions.create`, `send`, `interrupt`, `close` | `sessions = "drive"` | Run other sessions, in any folder (the `fs` grants do not limit `cwd`), and steer their agents with the plugin's own messages. Only in a mode in which the agent asks before it edits a file or runs a command, as for `ctx.set_mode`; no mode means the backend's default, which for Codex does not ask, so a Codex session needs `permission_mode = "read-only"`. Another `permission_mode` raises `permission_denied`, and so does `send` into a session you put in another mode. This does not promise that you are asked: your own allow rules still apply, and any plugin's hook can answer with `ctx.approve`. Plugins are trusted code. |
@@ -706,7 +713,7 @@ asks again. A call outside the grant raises `permission_denied`.
 | `h7.status_changed()` | none | Asks for the status segments to be recomputed. |
 | `h7.setting(key, spec)`, `h7.settings.get(key)` | none | Settings (see Settings). |
 | `h7.command(name, { description, args }, fn)` | none | Declared arguments (`path`, `enum`, `rest`, ...) with `complete = fn(prefix, ctx)`. |
-| `h7.key(key, command, args)` | none | Binds a key in clients to a plugin command (at load time); not to the built-ins /help, /model, /mode. |
+| `h7.key(key, command, args)` | none | Binds a key in clients to a plugin command (at load time); not to the built-ins /help, /model, /permissions. |
 | `h7.tool({ ..., timeout_ms }, fn(input, ctx))` | none | Tools get a `ctx` and a timeout up to 600 000 ms. |
 
 Examples, all from the test plugins:

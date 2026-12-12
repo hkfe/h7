@@ -1379,10 +1379,10 @@ async fn a_plugin_command_runs_and_its_status_segment_is_shown() {
     ui.key(KeyCode::Tab);
     ui.wait_for(&["› /hello"]).await;
     ui.key(KeyCode::Esc);
-    // Taller than the default: the server's built-in /model and /mode come first.
+    // Taller than the default: the server's built-in /model and /permissions come first.
     ui.resize(COLUMNS, 40);
     ui.say("/help");
-    ui.wait_for(&["Commands", "/model", "/mode", "/hello", "Greets"])
+    ui.wait_for(&["Commands", "/model", "/permissions", "/hello", "Greets"])
         .await;
     ui.key(KeyCode::Esc);
 

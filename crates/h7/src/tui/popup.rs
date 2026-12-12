@@ -34,6 +34,9 @@ pub struct Entry {
     pub current: bool,
     /// Why the row cannot be picked; it draws dim and gets no `›`.
     pub disabled: Option<String>,
+    /// The row is something that must not be picked by accident (bypass):
+    /// label, detail and tag draw in the error colour.
+    pub danger: bool,
 }
 
 /// Fuzzy subsequence match (case-insensitive): the char indices of `label`
@@ -89,6 +92,8 @@ pub struct ListView<'a> {
     pub selected: usize,
     pub max_rows: usize,
     pub show_detail: bool,
+    /// A dim line under the entries (after a blank row).
+    pub note: Option<&'a str>,
 }
 
 impl ListView<'_> {
@@ -97,11 +102,12 @@ impl ListView<'_> {
     }
 
     /// Rows the card takes: the entries, a blank row above and below them,
-    /// and the borders. 0 when nothing is listed.
+    /// the note with its own blank row, and the borders. 0 when nothing is
+    /// listed.
     pub fn height(&self) -> u16 {
         match self.shown() {
             0 => 0,
-            n => cells(n + 4),
+            n => cells(n + 4 + if self.note.is_some() { 2 } else { 0 }),
         }
     }
 }
@@ -192,6 +198,8 @@ pub fn draw_list(
         }
         let (text_tone, detail_tone) = if entry.disabled.is_some() {
             (Tone::Dim, Tone::Dim)
+        } else if entry.danger {
+            (Tone::Err, Tone::Err)
         } else if on {
             (Tone::Text, Tone::Text)
         } else {
@@ -200,7 +208,8 @@ pub fn draw_list(
         let (tag, tag_style) = if entry.current {
             (CURRENT_TAG.to_owned(), theme.fg(Tone::Ok))
         } else {
-            (one_line(&entry.tag), theme.fg(Tone::Dim))
+            let tone = if entry.danger { Tone::Err } else { Tone::Dim };
+            (one_line(&entry.tag), theme.fg(tone))
         };
         let tag_width = display_width(&tag);
         let tag_x = tag_end.saturating_sub(cells(tag_width));
@@ -253,6 +262,17 @@ pub fn draw_list(
         if tag_width > 0 && tag_x > label_x {
             put(buf, card, tag_x, y, &tag, tag_style);
         }
+    }
+    if let Some(note) = view.note {
+        let room = usize::from(card.width.saturating_sub(6));
+        put(
+            buf,
+            card,
+            left + 2,
+            last - 1,
+            &truncate(&one_line(note), room),
+            theme.fg(Tone::Dim),
+        );
     }
     card.height
 }
@@ -329,6 +349,7 @@ mod tests {
             tag: String::new(),
             current: false,
             disabled: None,
+            danger: false,
         }
     }
 

@@ -73,6 +73,8 @@ pub enum Command {
     Toggle,
     /// Tab: complete a `/command` name or its arguments.
     Complete,
+    /// Shift+Tab: switch to the next permission mode.
+    CycleMode,
     /// A key no built-in binding uses, normalised (`ctrl+r`); Normal mode.
     /// A plugin may have bound it.
     Bound(String),
@@ -185,6 +187,10 @@ const NORMAL_HELP: &[(&str, &str)] = &[
     ("F1, /help", "this help, with the commands"),
     ("F2", "plugin panels"),
     ("Tab", "complete a /command"),
+    (
+        "Shift+Tab",
+        "next permission mode (/permissions lists them)",
+    ),
 ];
 
 /// Maps a key event in `mode` to a command. Only presses and repeats count:
@@ -196,6 +202,7 @@ pub fn map(key: &KeyEvent, mode: &Mode) -> Option<Command> {
     match mode {
         Mode::Normal => normal(key),
         Mode::Switcher { .. } => switcher(key),
+        Mode::Permissions { .. } => permissions(key),
         Mode::Approval { .. } => approval(key),
         Mode::Browse { .. } => browse(key),
         Mode::Help | Mode::Screensaver => Some(Command::Dismiss),
@@ -270,6 +277,7 @@ fn normal(key: &KeyEvent) -> Option<Command> {
         KeyCode::F(1) => Help,
         KeyCode::F(2) => FocusPanels,
         KeyCode::Tab => Complete,
+        KeyCode::BackTab => CycleMode,
         _ => return bound(key),
     })
 }
@@ -333,6 +341,21 @@ fn switcher(key: &KeyEvent) -> Option<Command> {
         (_, Some('n')) => SwitcherNew,
         (_, Some('x')) => SwitcherClose,
         (KeyCode::Esc, _) => Back,
+        _ => return None,
+    })
+}
+
+/// The permissions picker: the arrows move, Enter switches, Esc closes.
+fn permissions(key: &KeyEvent) -> Option<Command> {
+    use Command::*;
+    if is_ctrl_c(key) {
+        return Some(CtrlC);
+    }
+    Some(match key.code {
+        KeyCode::Up => SelectPrev,
+        KeyCode::Down => SelectNext,
+        KeyCode::Enter => SwitchTo,
+        KeyCode::Esc => Back,
         _ => return None,
     })
 }
@@ -448,7 +471,9 @@ mod tests {
             (plain(KeyCode::F(1)), Some(Help)),
             (plain(KeyCode::F(2)), Some(FocusPanels)),
             (plain(KeyCode::Tab), Some(Complete)),
-            (plain(KeyCode::BackTab), None),
+            (plain(KeyCode::BackTab), Some(CycleMode)),
+            (press(KeyCode::BackTab, shift), Some(CycleMode)),
+            (press(KeyCode::Tab, shift), Some(Complete)),
         ];
         for (key, expected) in table {
             assert_eq!(map(&key, &Mode::Normal), expected, "{key:?}");
@@ -604,6 +629,35 @@ mod tests {
     }
 
     #[test]
+    fn permissions_picker_keys() {
+        use Command::*;
+        let mode = Mode::Permissions {
+            entries: Vec::new(),
+            selected: 0,
+        };
+        let table = [
+            (plain(KeyCode::Up), Some(SelectPrev)),
+            (plain(KeyCode::Down), Some(SelectNext)),
+            (plain(KeyCode::Enter), Some(SwitchTo)),
+            (plain(KeyCode::Esc), Some(Back)),
+            (ctrl('c'), Some(CtrlC)),
+            (plain(KeyCode::Char('x')), None),
+            (plain(KeyCode::BackTab), None),
+        ];
+        for (key, expected) in table {
+            assert_eq!(map(&key, &mode), expected, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn help_lists_shift_tab_and_permissions() {
+        assert_lists("Normal", &["Shift+Tab"]);
+        let rows = HELP.iter().find(|(t, _)| *t == "Normal").unwrap().1;
+        assert!(rows.iter().any(|(_, what)| what.contains("/permissions")));
+        assert!(!rows.iter().any(|(_, what)| what.contains("/mode")));
+    }
+
+    #[test]
     fn approval_keys() {
         use Command::*;
         let table = [
@@ -648,6 +702,10 @@ mod tests {
         let modes = [
             Mode::Normal,
             Mode::Switcher { selected: 0 },
+            Mode::Permissions {
+                entries: Vec::new(),
+                selected: 0,
+            },
             approval(),
             Mode::Help,
             Mode::Screensaver,

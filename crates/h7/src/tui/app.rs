@@ -25,6 +25,7 @@ use super::card;
 use super::glyphs::{Caps, Glyphs};
 use super::keys::{self, Command};
 use super::layout::{self, Bottom, Layout};
+use super::modes;
 use super::popup::{self, BUILTIN_TAG, Completion, Entry};
 use super::rows::Seg;
 use super::transcript::{self, Expansion, Item, Transcript, display_width};
@@ -90,6 +91,12 @@ pub enum Mode {
     Switcher {
         selected: usize,
     },
+    /// `/permissions` without an argument: the backend's modes; Enter
+    /// switches at once.
+    Permissions {
+        entries: Vec<Entry>,
+        selected: usize,
+    },
     Approval {
         approval_id: String,
     },
@@ -99,6 +106,15 @@ pub enum Mode {
     },
     Help,
     Screensaver,
+}
+
+/// Why the session's permission modes are wanted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModesFor {
+    /// `/permissions`: show the picker.
+    Picker,
+    /// Shift+Tab: switch to the next one.
+    Cycle,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -426,6 +442,9 @@ pub struct App {
     arg_values: Option<(String, String, Vec<String>)>,
     /// (session id, input) being fetched for `arg_values`.
     arg_asked: Option<(String, String)>,
+    /// What to do with the modes once they arrive: the picker or Shift+Tab
+    /// asked while the session's modes were not known yet.
+    modes_wanted: Option<(String, ModesFor)>,
     capabilities: Vec<String>,
     /// The commands for completion and help, from the last `command.list`.
     commands: Vec<CommandInfo>,
@@ -498,6 +517,7 @@ impl App {
             popup_dismissed: None,
             arg_values: None,
             arg_asked: None,
+            modes_wanted: None,
             capabilities,
             commands: Vec::new(),
             keys: Vec::new(),
@@ -623,6 +643,14 @@ impl App {
                 input,
                 candidates,
             } => {
+                // Asked for the permissions picker or Shift+Tab: the backend's
+                // modes, kept for the popup's `/permissions ` too.
+                if input == PERMISSIONS_ASKED
+                    && let Some((_, wanted)) = self.modes_wanted.take_if(|(s, _)| *s == session_id)
+                {
+                    self.arg_values = Some((session_id.clone(), input, candidates.clone()));
+                    return self.modes_known(&session_id, wanted, &candidates);
+                }
                 // Asked for the popup: its values, not an edit of the input.
                 if self
                     .arg_asked
@@ -675,6 +703,9 @@ impl App {
                         .is_some_and(|(s, i)| s == session_id && *i == format!("/{name} {args}"))
                 {
                     self.arg_asked = None;
+                }
+                if matches!(&effect, Effect::Complete { name, .. } if name == "permissions") {
+                    self.modes_wanted = None;
                 }
                 // Only the failed request is undone.
                 let message = match &effect {
@@ -918,6 +949,7 @@ impl App {
             }
             Command::Submit => self.submit(),
             Command::Complete => self.complete(),
+            Command::CycleMode => self.want_modes(ModesFor::Cycle),
             Command::Bound(name) => self.bound(&name),
             Command::Insert(c) => {
                 if matches!(self.mode, Mode::Browse { .. }) {
@@ -1096,6 +1128,17 @@ impl App {
             }
             Command::SelectPrev | Command::SelectNext => {
                 match self.mode {
+                    Mode::Permissions {
+                        ref entries,
+                        ref mut selected,
+                    } => {
+                        let count = entries.len().max(1);
+                        *selected = if command == Command::SelectPrev {
+                            selected.checked_sub(1).unwrap_or(count - 1)
+                        } else {
+                            (*selected + 1) % count
+                        };
+                    }
                     Mode::Switcher { ref mut selected } => {
                         let last = self.sessions.len().saturating_sub(1);
                         *selected = if command == Command::SelectPrev {
@@ -1122,6 +1165,20 @@ impl App {
                 Vec::new()
             }
             Command::SwitchTo => {
+                if let Mode::Permissions { entries, selected } = &self.mode {
+                    let effects = entries
+                        .get(*selected)
+                        .zip(self.active.clone())
+                        .map(|(entry, session_id)| Effect::RunCommand {
+                            session_id,
+                            name: "permissions".into(),
+                            args: entry.tag.clone(),
+                        })
+                        .into_iter()
+                        .collect();
+                    self.mode = Mode::Normal;
+                    return effects;
+                }
                 let Mode::Switcher { selected } = self.mode else {
                     return Vec::new();
                 };
@@ -1353,6 +1410,9 @@ impl App {
             return Vec::new();
         };
         self.input.take();
+        if name == "permissions" && args.is_empty() {
+            return self.want_modes(ModesFor::Picker);
+        }
         if let Some(session) = self.active_entry_mut() {
             session.scroll = 0;
             session.follow = true;
@@ -1362,6 +1422,91 @@ impl App {
             name,
             args,
         }]
+    }
+
+    /// The modes of the active session's backend, when they are known: from
+    /// the command list, or fetched earlier for this session.
+    fn known_modes(&self, session_id: &str) -> Option<Vec<String>> {
+        let spec = self
+            .commands
+            .iter()
+            .find(|c| c.name == "permissions")?
+            .args
+            .first()?;
+        if !spec.values.is_empty() {
+            return Some(spec.values.clone());
+        }
+        self.arg_values
+            .as_ref()
+            .filter(|(s, asked, _)| s == session_id && asked == PERMISSIONS_ASKED)
+            .map(|(_, _, values)| values.clone())
+    }
+
+    /// The picker or Shift+Tab: with the modes at hand it acts at once, else
+    /// it asks the server for them (once) and acts on the answer.
+    fn want_modes(&mut self, wanted: ModesFor) -> Vec<Effect> {
+        let Some(session_id) = self.active.clone() else {
+            let until = self.now + FAILURE_SHOWN_FOR;
+            self.set_status(NO_SESSION_FOR_COMMAND, Some(until));
+            return Vec::new();
+        };
+        if let Some(values) = self.known_modes(&session_id) {
+            return self.modes_known(&session_id, wanted, &values);
+        }
+        let listed = self.commands.iter().any(|c| c.name == "permissions");
+        if !listed || !self.has_capability(capability::COMPLETION) {
+            return self.modes_known(&session_id, wanted, &[]);
+        }
+        // One ask in flight: a second request only changes what is done.
+        let asking = self
+            .modes_wanted
+            .replace((session_id.clone(), wanted))
+            .is_some_and(|(s, _)| s == session_id);
+        if asking {
+            return Vec::new();
+        }
+        vec![Effect::Complete {
+            session_id,
+            name: "permissions".into(),
+            args: String::new(),
+        }]
+    }
+
+    /// Acts on the backend's `values` (its modes, in its order): the picker
+    /// opens on the current one, Shift+Tab switches to the next; a backend
+    /// without modes says so for 5 s.
+    fn modes_known(
+        &mut self,
+        session_id: &str,
+        wanted: ModesFor,
+        values: &[String],
+    ) -> Vec<Effect> {
+        let Some(session) = self.sessions.iter().find(|s| s.info.id == session_id) else {
+            return Vec::new();
+        };
+        let current = session.info.mode.as_deref().unwrap_or("default");
+        let backend = session.info.backend.clone();
+        if values.is_empty() {
+            let until = self.now + FAILURE_SHOWN_FOR;
+            self.set_status(&format!("{backend} {}", modes::NO_MODES), Some(until));
+            return Vec::new();
+        }
+        match wanted {
+            ModesFor::Picker => {
+                let entries = modes::entries(values, Some(current), &modes::display_name(&backend));
+                let selected = entries.iter().position(|e| e.current).unwrap_or(0);
+                self.mode = Mode::Permissions { entries, selected };
+                Vec::new()
+            }
+            ModesFor::Cycle => modes::next(values, Some(current))
+                .map(|mode| Effect::RunCommand {
+                    session_id: session_id.to_owned(),
+                    name: "permissions".into(),
+                    args: mode,
+                })
+                .into_iter()
+                .collect(),
+        }
     }
 
     /// The keys the open popup takes; None leaves the key to the input.
@@ -1448,6 +1593,7 @@ impl App {
                     tag: String::new(),
                     current: false,
                     disabled: Some("type a value".into()),
+                    danger: false,
                 };
                 let entries = match spec.kind {
                     ArgKind::Enum => {
@@ -1479,6 +1625,7 @@ impl App {
                                     detail: String::new(),
                                     tag: String::new(),
                                     disabled: None,
+                                    danger: false,
                                 })
                                 .collect()
                         }
@@ -1502,6 +1649,7 @@ impl App {
                                 .unwrap_or_default(),
                             current: Some(s.info.id.as_str()) == self.active.as_deref(),
                             disabled: None,
+                            danger: false,
                         })
                         .collect(),
                     // The path walker comes later.
@@ -1564,6 +1712,7 @@ impl App {
             tag: BUILTIN_TAG.into(),
             current: false,
             disabled: None,
+            danger: false,
         }];
         entries.extend(self.commands.iter().map(|c| Entry {
             label: format!("/{}", c.name),
@@ -1571,6 +1720,7 @@ impl App {
             tag: tag(&c.plugin),
             current: false,
             disabled: None,
+            danger: false,
         }));
         entries
     }
@@ -1764,7 +1914,7 @@ impl App {
         let Some(binding) = self.keys.iter().find(|b| b.key == name).cloned() else {
             return Vec::new();
         };
-        // The server refuses these bindings: a plugin's arguments to `/mode`
+        // The server refuses these bindings: a plugin's arguments to `/permissions`
         // could pick a mode plugins may not. Ignored here too.
         if BUILTIN_COMMANDS.contains(&binding.command.as_str()) {
             return Vec::new();
@@ -2701,6 +2851,11 @@ impl App {
     pub fn hints(&self) -> Vec<Hint> {
         let hints = match &self.mode {
             Mode::Switcher { .. } => vec![hint("↑↓", "choose"), hint("esc", "back")],
+            Mode::Permissions { .. } => vec![
+                hint("↑↓", "choose"),
+                hint("enter", "switch"),
+                hint("esc", "cancel"),
+            ],
             Mode::Help => vec![hint("esc", "close")],
             Mode::Browse { .. } => vec![hint("enter", "expand"), hint("esc", "back")],
             Mode::Screensaver => Vec::new(),
@@ -2728,7 +2883,15 @@ impl App {
                         vec![hint("enter", "send"), hint("shift+enter", "new line")]
                     }
                 } else if self.status_facts().state == Some(SessionState::Running) {
-                    vec![hint("esc", "stop"), hint("ctrl+o", "show details")]
+                    let never_asks = self.status_facts().mode.is_some_and(modes::is_bypass);
+                    vec![
+                        hint("esc", "stop"),
+                        if never_asks {
+                            hint("shift+tab", "change permissions")
+                        } else {
+                            hint("ctrl+o", "show details")
+                        },
+                    ]
                 } else {
                     vec![
                         hint("/", "commands"),
@@ -2842,6 +3005,9 @@ struct Input {
     /// The draft a Ctrl+R search will bring back on Esc (see `draft`).
     held: String,
 }
+
+/// The input the permission modes are asked at (`command.complete`).
+const PERMISSIONS_ASKED: &str = "/permissions ";
 
 /// Shown instead of the popup when `/word` matches no command.
 pub const NO_MATCH: &str = "no matching command · enter sends this as a message";
@@ -6960,5 +7126,249 @@ mod phase_tests {
         assert_eq!(app.working_step(), before, "no redraw churn");
         assert!(app.is_live("s1", 1));
         assert!(!app.is_live("nope", 1));
+    }
+}
+
+#[cfg(test)]
+mod permissions_tests {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use h7_protocol::plugin::ArgSpec;
+
+    use super::*;
+
+    const CWD: &str = "/work/h7";
+
+    /// An app attached to session "s1" whose `permissions` command lists
+    /// `modes` (empty: the command list carries none) and runs in `current`.
+    fn attached_with_permissions(modes: &[&str], current: &str) -> App {
+        let mut app = App::new(
+            PathBuf::from(CWD),
+            ["turns", "approvals", "commands", "completion"]
+                .map(String::from)
+                .to_vec(),
+            None,
+            Instant::now(),
+        );
+        let permissions = CommandInfo {
+            name: "permissions".into(),
+            description: "choose when the agent asks before acting".into(),
+            plugin: "h7".into(),
+            args: vec![ArgSpec {
+                name: "mode".into(),
+                kind: ArgKind::Enum,
+                description: "a mode of this agent".into(),
+                values: modes.iter().map(|m| (*m).to_owned()).collect(),
+                optional: true,
+            }],
+        };
+        app.update(Action::Commands {
+            commands: vec![permissions],
+            keys: Vec::new(),
+        });
+        app.update(Action::Sessions(vec![SessionInfo {
+            id: "s1".into(),
+            backend: "claude".into(),
+            cwd: PathBuf::from(CWD),
+            state: SessionState::Idle,
+            created_at_ms: 1,
+            last_seq: 0,
+            queued: 0,
+            pending_approvals: 0,
+            model: None,
+            mode: Some(current.into()),
+            labels: Default::default(),
+        }]));
+        app
+    }
+
+    fn press(code: KeyCode, modifiers: KeyModifiers) -> Action {
+        Action::Key(KeyEvent::new(code, modifiers))
+    }
+
+    fn plain(code: KeyCode) -> Action {
+        press(code, KeyModifiers::NONE)
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.update(plain(KeyCode::Char(c)));
+        }
+    }
+
+    fn run(args: &str) -> Effect {
+        Effect::RunCommand {
+            session_id: "s1".into(),
+            name: "permissions".into(),
+            args: args.into(),
+        }
+    }
+
+    const CLAUDE: [&str; 4] = ["default", "acceptEdits", "plan", "bypassPermissions"];
+
+    #[test]
+    fn permissions_without_an_argument_opens_the_picker_and_enter_switches_at_once() {
+        let mut app = attached_with_permissions(&CLAUDE, "default");
+        type_text(&mut app, "/permissions");
+        assert!(
+            app.update(plain(KeyCode::Enter)).is_empty(),
+            "the picker opens locally"
+        );
+        assert!(matches!(app.mode(), Mode::Permissions { selected: 0, .. }));
+        assert_eq!(app.input_text(), "", "the command was taken from the input");
+        app.update(plain(KeyCode::Down));
+        let effects = app.update(plain(KeyCode::Enter));
+        assert_eq!(effects, [run("acceptEdits")]);
+        assert_eq!(*app.mode(), Mode::Normal, "no confirmation step");
+    }
+
+    #[test]
+    fn the_picker_starts_on_the_current_mode_and_esc_closes_it() {
+        let mut app = attached_with_permissions(&CLAUDE, "plan");
+        type_text(&mut app, "/permissions");
+        app.update(plain(KeyCode::Enter));
+        let Mode::Permissions { entries, selected } = app.mode().clone() else {
+            panic!("no picker: {:?}", app.mode());
+        };
+        assert_eq!(selected, 2);
+        assert!(entries[2].current);
+        assert_eq!(entries.len(), 4);
+        assert!(app.update(plain(KeyCode::Esc)).is_empty());
+        assert_eq!(*app.mode(), Mode::Normal);
+        // Up and Down wrap; the switch goes to the row they land on.
+        type_text(&mut app, "/permissions");
+        app.update(plain(KeyCode::Enter));
+        app.update(plain(KeyCode::Down));
+        app.update(plain(KeyCode::Down));
+        assert_eq!(app.update(plain(KeyCode::Enter)), [run("default")]);
+    }
+
+    #[test]
+    fn permissions_with_an_argument_switches_without_the_picker() {
+        let mut app = attached_with_permissions(&["default", "plan"], "default");
+        type_text(&mut app, "/permissions plan");
+        assert_eq!(app.update(plain(KeyCode::Enter)), [run("plan")]);
+        assert_eq!(*app.mode(), Mode::Normal);
+    }
+
+    #[test]
+    fn shift_tab_cycles_and_a_backend_without_modes_says_so() {
+        let mut app = attached_with_permissions(&["default", "plan"], "default");
+        let back_tab = || press(KeyCode::BackTab, KeyModifiers::SHIFT);
+        assert_eq!(app.update(back_tab()), [run("plan")]);
+        let mut codex = attached_with_permissions(&[], "default");
+        // No values listed and none fetched yet: asked once, then the answer.
+        let asked = codex.update(back_tab());
+        assert_eq!(
+            asked,
+            [Effect::Complete {
+                session_id: "s1".into(),
+                name: "permissions".into(),
+                args: String::new()
+            }]
+        );
+        let effects = codex.update(Action::Completions {
+            session_id: "s1".into(),
+            input: "/permissions ".into(),
+            candidates: Vec::new(),
+        });
+        assert!(effects.is_empty());
+        let message = codex.status_message().expect("a message");
+        assert!(
+            message.contains(modes::NO_MODES) && message.contains("claude"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn modes_fetched_from_the_server_open_the_picker_and_cycle() {
+        let mut app = attached_with_permissions(&[], "default");
+        type_text(&mut app, "/permissions");
+        let asked = app.update(plain(KeyCode::Enter));
+        assert_eq!(
+            asked,
+            [Effect::Complete {
+                session_id: "s1".into(),
+                name: "permissions".into(),
+                args: String::new()
+            }]
+        );
+        assert_eq!(*app.mode(), Mode::Normal, "nothing to show yet");
+        let effects = app.update(Action::Completions {
+            session_id: "s1".into(),
+            input: "/permissions ".into(),
+            candidates: CLAUDE.map(String::from).to_vec(),
+        });
+        assert!(effects.is_empty());
+        assert!(matches!(app.mode(), Mode::Permissions { entries, .. } if entries.len() == 4));
+        app.update(plain(KeyCode::Esc));
+        // Known now: Shift+Tab needs no second fetch.
+        let effects = app.update(press(KeyCode::BackTab, KeyModifiers::SHIFT));
+        assert_eq!(effects, [run("acceptEdits")]);
+    }
+
+    #[test]
+    fn a_failed_fetch_forgets_what_was_wanted() {
+        let mut app = attached_with_permissions(&[], "default");
+        let back_tab = || press(KeyCode::BackTab, KeyModifiers::SHIFT);
+        let effects = app.update(back_tab());
+        let Some(effect) = effects.into_iter().next() else {
+            panic!("no fetch")
+        };
+        app.update(Action::RequestFailed {
+            effect,
+            message: "boom".into(),
+        });
+        // Asked again, and a late answer for the old ask does nothing.
+        assert_eq!(app.update(back_tab()).len(), 1);
+    }
+
+    #[test]
+    fn mode_is_gone() {
+        let mut app = attached_with_permissions(&["default", "plan"], "default");
+        type_text(&mut app, "/mode plan");
+        assert!(matches!(
+            &app.update(plain(KeyCode::Enter))[..],
+            [Effect::Send { .. }]
+        ));
+    }
+
+    #[test]
+    fn the_picker_hints_and_a_dangerous_mode_adds_its_key_while_running() {
+        let mut app = attached_with_permissions(&CLAUDE, "default");
+        type_text(&mut app, "/permissions");
+        app.update(plain(KeyCode::Enter));
+        let hints: Vec<_> = app.hints().iter().map(|h| (h.key, h.word)).collect();
+        assert_eq!(
+            hints,
+            [("↑↓", "choose"), ("enter", "switch"), ("esc", "cancel")]
+        );
+        app.update(plain(KeyCode::Esc));
+
+        let mut app = attached_with_permissions(&CLAUDE, "bypassPermissions");
+        app.update(Action::State {
+            session_id: "s1".into(),
+            state: SessionState::Running,
+        });
+        let hints: Vec<_> = app.hints().iter().map(|h| (h.key, h.word)).collect();
+        assert_eq!(
+            hints,
+            [("esc", "stop"), ("shift+tab", "change permissions")]
+        );
+    }
+
+    #[test]
+    fn a_plugin_key_bound_to_permissions_does_nothing() {
+        let mut app = attached_with_permissions(&CLAUDE, "default");
+        app.update(Action::Commands {
+            commands: Vec::new(),
+            keys: vec![KeyBinding {
+                key: "ctrl+r".into(),
+                command: "permissions".into(),
+                args: "bypassPermissions".into(),
+                plugin: "p".into(),
+            }],
+        });
+        let effects = app.update(press(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert!(effects.is_empty(), "{effects:?}");
     }
 }

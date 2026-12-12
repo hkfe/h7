@@ -1453,7 +1453,7 @@ async fn builtin_commands_work_without_plugins() {
         .iter()
         .map(|c| (c.name.as_str(), c.plugin.as_str()))
         .collect();
-    assert_eq!(names, [("model", "h7"), ("mode", "h7")]);
+    assert_eq!(names, [("model", "h7"), ("permissions", "h7")]);
     assert!(list.keys.is_empty());
 
     let run = |name: &str, args: &str| json!({"session_id": id, "name": name, "args": args});
@@ -1461,8 +1461,9 @@ async fn builtin_commands_work_without_plugins() {
     let sessions: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
     assert_eq!(sessions.sessions[0].model.as_deref(), Some("fake-2"));
 
-    let done: h7_protocol::plugin::CommandCompleteResult =
-        ok(c.request(method::COMMAND_COMPLETE, run("mode", "p")).await);
+    let done: h7_protocol::plugin::CommandCompleteResult = ok(c
+        .request(method::COMMAND_COMPLETE, run("permissions", "p"))
+        .await);
     assert_eq!(done.candidates, ["plan"]);
 
     let resp = c.request(method::COMMAND_RUN, run("nope", "")).await;

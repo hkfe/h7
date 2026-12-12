@@ -34,15 +34,15 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
             vec![arg("model", ArgKind::Enum, true, "a model of this agent")],
         ),
         info(
-            "mode",
-            "Show or switch the agent's mode",
+            "permissions",
+            "choose when the agent asks before acting",
             vec![arg("mode", ArgKind::Enum, true, "a mode of this agent")],
         ),
     ]
 }
 
 pub fn is_builtin(name: &str) -> bool {
-    matches!(name, "model" | "mode")
+    matches!(name, "model" | "permissions")
 }
 
 fn unknown(name: &str) -> RpcError {
@@ -112,26 +112,27 @@ pub(crate) async fn run_builtin(
     };
     let args = parse_args(name, &spec.args, input, &cx)
         .map_err(|usage| RpcError::new(code::INVALID_PARAMS, usage))?;
-    match (name, args.get(name).and_then(Value::as_str)) {
+    match (name, args.get(&spec.args[0].name).and_then(Value::as_str)) {
         ("model", Some(value)) => sessions
             .set_model(session_id, value.to_string())
             .await
             .map_err(session_error),
-        ("mode", Some(value)) => sessions
+        ("permissions", Some(value)) => sessions
             .set_mode(session_id, value.to_string())
             .await
             .map_err(session_error),
-        ("model" | "mode", None) => {
+        ("model" | "permissions", None) => {
             let info = sessions.list().into_iter().find(|s| s.id == session_id);
             let current = info
                 .and_then(|s| if name == "model" { s.model } else { s.mode })
                 .unwrap_or_else(|| "default".into());
             let names = facts.values(&spec.args[0]).join(", ");
+            let noun = if name == "model" { "model" } else { "mode" };
             sessions
                 .notice(
                     session_id,
                     NoticeLevel::Info,
-                    format!("{name}: {current} ({name}s: {names})"),
+                    format!("{name}: {current} ({noun}s: {names})"),
                 )
                 .map_err(session_error)
         }
@@ -194,15 +195,15 @@ mod tests {
             names,
             [
                 ("model".to_string(), "h7".to_string(), 1),
-                ("mode".to_string(), "h7".to_string(), 1),
+                ("permissions".to_string(), "h7".to_string(), 1),
             ]
         );
-        assert!(is_builtin("model") && is_builtin("mode"));
+        assert!(is_builtin("model") && is_builtin("permissions") && !is_builtin("mode"));
         assert!(!is_builtin("help") && !is_builtin("remember") && !is_builtin("recall"));
     }
 
     #[tokio::test]
-    async fn model_and_mode() {
+    async fn model_and_permissions() {
         let _home = TempHome::new();
         let sessions = manager();
         let id = create(&sessions, params(None)).await;
@@ -222,8 +223,33 @@ mod tests {
             error.message,
             "usage: /model [model] (model must be one of: fake-1, fake-2)"
         );
-        run_builtin(&sessions, &id, "mode", "plan").await.unwrap();
+        run_builtin(&sessions, &id, "permissions", "plan")
+            .await
+            .unwrap();
         assert_eq!(sessions.list()[0].mode.as_deref(), Some("plan"));
+        assert_eq!(last_notice(&sessions, &id), "permissions: plan");
+        let error = run_builtin(&sessions, &id, "mode", "plan")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, code::UNKNOWN_COMMAND, "no /mode, no alias");
+        run_builtin(&sessions, &id, "permissions", "")
+            .await
+            .unwrap();
+        assert_eq!(
+            last_notice(&sessions, &id),
+            "permissions: plan (modes: default, plan)"
+        );
+        let error = run_builtin(&sessions, &id, "permissions", "yolo")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.message,
+            "usage: /permissions [mode] (mode must be one of: default, plan)"
+        );
+        assert_eq!(
+            complete_builtin(&sessions, &id, "permissions", "").unwrap(),
+            ["default", "plan"]
+        );
         assert_eq!(
             complete_builtin(&sessions, &id, "model", "fake-").unwrap(),
             ["fake-1", "fake-2"]

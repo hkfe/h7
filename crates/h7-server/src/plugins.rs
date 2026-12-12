@@ -57,7 +57,7 @@ pub enum CoreError {
 /// among its [`BackendInfo::asking_modes`]. A plugin can neither start a
 /// session in another mode nor switch one to it: with `send` it could then
 /// have the agent edit files or run commands without the user's approval,
-/// beyond its own grants. Only the user picks those modes, with `/mode` or
+/// beyond its own grants. Only the user picks those modes, with `/permissions` or
 /// `--permission-mode`. An allow-list, compared exactly: a mode a backend adds
 /// later stays closed to plugins until the backend says it asks.
 pub fn refuse_unasked_mode(backend: &BackendInfo, mode: Option<&str>) -> Result<(), CoreError> {
@@ -67,7 +67,7 @@ pub fn refuse_unasked_mode(backend: &BackendInfo, mode: Option<&str>) -> Result<
     }
     Err(CoreError::Denied(format!(
         "in permission mode `{mode}` {} does not ask before it acts: only the user can pick it \
-         (/mode or --permission-mode), not a plugin (plugins may use: {})",
+         (/permissions or --permission-mode), not a plugin (plugins may use: {})",
         backend.name,
         list_or_none(backend.asking_modes)
     )))

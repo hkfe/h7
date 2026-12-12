@@ -568,7 +568,7 @@ async fn hello_advertises_commands_and_plugins_only_with_a_host() {
     );
     let list: CommandListResult = ok(c.request(method::COMMAND_LIST, json!({})).await);
     let names: Vec<_> = list.commands.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["model", "mode"]);
+    assert_eq!(names, ["model", "permissions"]);
     for name in [method::PLUGIN_LIST, method::TOOL_LIST] {
         let (code, _) = err(c.request(name, json!({})).await);
         assert_eq!(code, code::METHOD_NOT_FOUND, "{name}");
@@ -591,7 +591,10 @@ async fn command_run_reaches_the_host_and_its_notice_the_session() {
         .iter()
         .map(|c| (c.name.as_str(), c.plugin.as_str()))
         .collect();
-    assert_eq!(names, [("model", "h7"), ("mode", "h7"), ("hello", "stub")]);
+    assert_eq!(
+        names,
+        [("model", "h7"), ("permissions", "h7"), ("hello", "stub")]
+    );
 
     // The stub also lists `model`; the built-in runs, not the stub's.
     let _: Empty = ok(c

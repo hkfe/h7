@@ -138,7 +138,7 @@
 //! `set_model` and `set_mode` check the name against the backend's
 //! `BackendInfo::{models, modes}` (an empty list: the backend cannot switch),
 //! hand the command to the backend and record a `Notice { Info, "model: <name>" }`
-//! (or `"mode: ..."`), all in one critical section like an interrupt. The
+//! (or `"permissions: ..."`), all in one critical section like an interrupt. The
 //! switch is recorded when it is handed to the backend; a later
 //! `SessionStarted` (a backend that reports its model again) overrides
 //! `model`, which is the truth. The notice bypasses the bus.
@@ -1806,9 +1806,14 @@ impl Session {
             Switch::Model => (info.models, "model"),
             Switch::Mode => (info.modes, "mode"),
         };
+        // The mode is what users know as the session's permissions.
+        let (what_it_is, notice_name) = match what {
+            Switch::Model => ("models", "model"),
+            Switch::Mode => ("permissions", "permissions"),
+        };
         if allowed.is_empty() {
             return Err(SessionError::Unsupported(format!(
-                "{} cannot switch {noun}s",
+                "{} cannot switch {what_it_is}",
                 info.name
             )));
         }
@@ -1835,7 +1840,7 @@ impl Session {
         }
         log.append(AgentEvent::Notice {
             level: NoticeLevel::Info,
-            text: format!("{noun}: {name}"),
+            text: format!("{notice_name}: {name}"),
         });
         Ok(())
     }

@@ -103,7 +103,7 @@
 //! (the unchanged parse path).
 //!
 //! Not yet observed against the real CLI: the manual check of milestone 5 (`/model haiku`,
-//! `/mode plan`, `--permission-mode dontAsk` then `/mode default`) needs a person at the
+//! `/permissions plan`, `--permission-mode dontAsk` then `/permissions default`) needs a person at the
 //! TUI and was not run by the automated work. Until an owner records the `control_response`
 //! lines here, the request shapes above are the assumed ones; if the CLI rejects either
 //! request, or prompts do not arrive after `dontAsk` then `default`, that is a bug to fix.
@@ -171,7 +171,17 @@ const BACKEND: &str = "claude";
 /// The model aliases a session can switch to.
 pub const MODELS: &[&str] = &["sonnet", "opus", "haiku"];
 /// The permission modes a session can switch to.
-pub const MODES: &[&str] = &["default", "acceptEdits", "plan", "bypassPermissions"];
+///
+/// `auto` lets the CLI decide when to ask. It is not in [`ASKING_MODES`]:
+/// nothing here shows that it sends every unapproved action to H7 rather than
+/// deciding itself, so a plugin may not deliver into a session in it.
+pub const MODES: &[&str] = &[
+    "default",
+    "acceptEdits",
+    "plan",
+    "auto",
+    "bypassPermissions",
+];
 /// The modes in which Claude Code asks before an edit or a command:
 /// `acceptEdits` makes edits in its folder without asking, `bypassPermissions`
 /// and `dontAsk` never ask.
@@ -881,6 +891,29 @@ mod tests {
                 .unwrap();
             assert_eq!(args[at + 1], "stdio", "{mode:?}");
         }
+    }
+
+    #[test]
+    fn auto_is_a_mode_but_not_one_that_asks() {
+        assert_eq!(
+            MODES,
+            [
+                "default",
+                "acceptEdits",
+                "plan",
+                "auto",
+                "bypassPermissions"
+            ]
+        );
+        assert!(
+            !ASKING_MODES.contains(&"auto"),
+            "auto decides for itself: plugins may not deliver into it"
+        );
+        assert!(MODES.iter().all(|m| !m.is_empty()));
+        // The mode reaches the CLI as given.
+        let mut expected: Vec<String> = claude_args(&config(None));
+        expected.extend(["--permission-mode".into(), "auto".into()]);
+        assert_eq!(claude_args(&config(Some("auto"))), expected);
     }
 
     #[test]

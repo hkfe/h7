@@ -166,7 +166,7 @@ pub struct SessionInfo {
     /// The model the backend reported in `SessionStarted`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// The mode the session runs in, once it was set with `/mode` or `session.create`.
+    /// The mode the session runs in, once it was set with `/permissions` or `session.create`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     /// Labels plugins gave the session (`role`, `workflow`, ...). Absent on the wire when empty.

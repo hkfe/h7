@@ -317,7 +317,18 @@ pub fn draw_footer(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme, g: &G
     let mut hints: Vec<Hint> = if message.is_some() {
         Vec::new()
     } else {
-        app.hints().into_iter().take(MAX_HINTS).collect()
+        let ascii = app.caps().ascii;
+        app.hints()
+            .into_iter()
+            .take(MAX_HINTS)
+            .map(|hint| match hint.key {
+                "↑↓" if ascii => Hint {
+                    key: "up/down",
+                    ..hint
+                },
+                _ => hint,
+            })
+            .collect()
     };
     // One inset column each side.
     let room = usize::from(area.width).saturating_sub(2);

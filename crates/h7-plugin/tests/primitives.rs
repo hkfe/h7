@@ -454,7 +454,7 @@ async fn every_test_plugin_loads_together() {
             .iter()
             .map(|c| (c.name.as_str(), c.plugin.as_str()))
             .collect::<Vec<_>>(),
-        [("model", "h7"), ("mode", "h7")]
+        [("model", "h7"), ("permissions", "h7")]
     );
     let s = h.session().await;
     let events = h.turn(&s, "hello").await;

@@ -134,6 +134,9 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
 
     match app.mode() {
         Mode::Switcher { selected } => draw_switcher(buf, area, app, *selected, theme),
+        Mode::Permissions { entries, selected } => {
+            draw_permissions(buf, &layout, app, entries, *selected, theme);
+        }
         Mode::Help => draw_help(buf, area, theme, app.commands(), app.keys()),
         // The screensaver itself is the runtime's; under it the screen stays
         // as it was.
@@ -183,6 +186,7 @@ fn draw_popup(buf: &mut Buffer, layout: &Layout, app: &App, theme: &Theme) {
         selected: model.selected,
         max_rows: popup::POPUP_ROWS.min(room),
         show_detail: transcript.width >= popup::DETAIL_MIN_COLUMNS,
+        note: None,
     };
     let height = list.height();
     let width = transcript
@@ -195,6 +199,49 @@ fn draw_popup(buf: &mut Buffer, layout: &Layout, app: &App, theme: &Theme) {
     let area = Rect::new(transcript.x + 1, layout.rule.y - height, width, height);
     let title = [Seg::new(model.title.as_str(), Tone::Muted).bold()];
     popup::draw_list(buf, area, &title, &list, theme, app.glyphs());
+}
+
+/// The `/permissions` picker: the shared list card above the rule, with
+/// the backend's modes and a note on switching.
+fn draw_permissions(
+    buf: &mut Buffer,
+    layout: &Layout,
+    app: &App,
+    entries: &[popup::Entry],
+    selected: usize,
+    theme: &Theme,
+) {
+    let g = app.glyphs();
+    let transcript = layout.transcript;
+    let ranked: Vec<(usize, Vec<usize>)> = (0..entries.len()).map(|i| (i, Vec::new())).collect();
+    let note = format!(
+        "switches at once, no confirmation {} shift+tab cycles without opening this list",
+        g.sep
+    );
+    let room = usize::from(layout.rule.y.saturating_sub(transcript.y)).saturating_sub(6);
+    let list = popup::ListView {
+        entries,
+        ranked: &ranked,
+        selected,
+        max_rows: room.min(entries.len()),
+        show_detail: transcript.width >= popup::DETAIL_MIN_COLUMNS,
+        note: Some(&note),
+    };
+    let height = list.height();
+    let width = transcript
+        .width
+        .saturating_sub(2)
+        .min(cells(READ_WIDTH + 3));
+    if height == 0 || width == 0 || layout.rule.y < transcript.y + height {
+        return;
+    }
+    let backend = app.status_facts().backend.map(one_line).unwrap_or_default();
+    let title = [
+        Seg::new(format!("Permissions {} ", g.sep), Tone::Muted).bold(),
+        Seg::new(backend, Tone::Dim),
+    ];
+    let area = Rect::new(transcript.x + 1, layout.rule.y - height, width, height);
+    popup::draw_list(buf, area, &title, &list, theme, g);
 }
 
 /// One dim row above the rule (above the queued preview, if shown) when
@@ -1168,6 +1215,77 @@ mod tests {
                 .all(|c| c.bg == Color::Reset),
             "one background"
         );
+    }
+
+    fn attached_with_permissions(modes: &[&str], current: &str) -> App {
+        let mut permissions = command("permissions", "choose when the agent asks", "h7");
+        permissions.args = vec![h7_protocol::plugin::ArgSpec {
+            name: "mode".into(),
+            kind: h7_protocol::plugin::ArgKind::Enum,
+            description: "a mode of this agent".into(),
+            values: modes.iter().map(|v| (*v).to_owned()).collect(),
+            optional: true,
+        }];
+        let mut app = with_commands(vec![permissions]);
+        let mut s1 = info("s1", CWD, 2, SessionState::Idle);
+        s1.mode = Some(current.into());
+        app.update(Action::Sessions(vec![s1]));
+        app
+    }
+
+    #[test]
+    fn the_picker_shows_labels_descriptions_names_current_and_bypass_in_red() {
+        let mut app = attached_with_permissions(
+            &[
+                "default",
+                "acceptEdits",
+                "plan",
+                "auto",
+                "bypassPermissions",
+            ],
+            "default",
+        );
+        type_text(&mut app, "/permissions");
+        app.update(key(KeyCode::Enter));
+        app.update(Action::Resize(120, 30));
+        let theme = Theme::for_hour(12.0, false);
+        let s = render_with(&app, 120, 30, &theme);
+        assert!(s.has("Permissions · claude"), "{}", s.text());
+        let first = s.row_with("ask first");
+        assert!(
+            s.rows[first].contains("asks before every edit and command")
+                && s.rows[first].contains("current"),
+            "{}",
+            s.rows[first]
+        );
+        assert!(
+            s.rows[first].contains('›'),
+            "the selection is on the current mode"
+        );
+        assert!(s.has("Claude decides when to ask") && s.has("acceptEdits"));
+        assert!(
+            s.has("switches at once, no confirmation · shift+tab cycles without opening this list")
+        );
+        let bypass = s.row_with("bypassPermissions");
+        let at = s.rows[bypass].find("bypass").unwrap();
+        let x = cells(display_width(&s.rows[bypass][..at]));
+        assert_eq!(
+            s.buffer[(x, bypass as u16)].fg,
+            theme.fg(Tone::Err).fg.unwrap()
+        );
+        assert!(s.last().ends_with("↑↓ choose   enter switch   esc cancel"));
+        assert!(s.buffer.content().iter().all(|c| c.bg == Color::Reset));
+        // ASCII: the selection is `>`.
+        let mut ascii = attached_with_permissions(&["default", "plan"], "default");
+        ascii.set_caps(crate::tui::glyphs::Caps {
+            ascii: true,
+            ..Default::default()
+        });
+        type_text(&mut ascii, "/permissions");
+        ascii.update(key(KeyCode::Enter));
+        let s = resized(&mut ascii, 100, 30);
+        assert!(s.has("> ask first"), "{}", s.text());
+        assert!(s.buffer.content().iter().all(|c| c.symbol().is_ascii()));
     }
 
     #[test]
