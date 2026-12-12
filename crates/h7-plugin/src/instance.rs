@@ -267,7 +267,8 @@ pub(crate) enum Job {
     },
     /// A widget event for one of the plugin's panels or overlays.
     Ui {
-        local: String,
+        /// The local id of a panel; the full id of an overlay (one per window).
+        key: String,
         overlay: bool,
         event: UiEvent,
         origin: Origin,
@@ -573,10 +574,11 @@ impl PluginHandle {
     }
 
     /// Runs the panel's handler for `event`; no handler is `Ok`. Errors and overruns are
-    /// `Err(message)`; neither counts as a fault.
+    /// `Err(message)`; neither counts as a fault. `key`: the local id of a panel, the full id
+    /// (`<plugin>/<local>@<client>`) of an overlay.
     pub async fn ui_event(
         &self,
-        local: &str,
+        key: &str,
         overlay: bool,
         event: UiEvent,
         origin: Origin,
@@ -587,7 +589,7 @@ impl PluginHandle {
         let deadline = Instant::now() + self.budgets.ui;
         let answer = self
             .submit(deadline, |reply| Job::Ui {
-                local: local.to_owned(),
+                key: key.to_owned(),
                 overlay,
                 event,
                 origin,
@@ -1026,17 +1028,14 @@ impl Shared {
                 );
             }
             Job::Ui {
-                local,
+                key,
                 overlay,
                 event,
                 origin,
                 deadline,
                 reply,
             } => {
-                let _ = reply.send(
-                    self.ui_event(&local, overlay, event, origin, deadline)
-                        .await,
-                );
+                let _ = reply.send(self.ui_event(&key, overlay, event, origin, deadline).await);
             }
             Job::Format {
                 name,
@@ -1277,7 +1276,7 @@ impl Shared {
 
     async fn ui_event(
         &self,
-        local: &str,
+        key: &str,
         overlay: bool,
         event: UiEvent,
         origin: Origin,
@@ -1296,9 +1295,9 @@ impl Shared {
                 &mut registry.ui
             };
             let handlers = if closes {
-                map.remove(local)
+                map.remove(key)
             } else {
-                map.get(local).cloned()
+                map.get(key).cloned()
             };
             handlers.and_then(|h| h.for_event(&event))
         };

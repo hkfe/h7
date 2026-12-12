@@ -554,8 +554,10 @@ impl PluginHost for PluginManager {
         let (_, local) =
             split_panel_id(&panel.id).ok_or_else(|| PluginError::NotFound(panel.id.clone()))?;
         let overlay = panel.region == Region::Overlay;
+        // An overlay's handlers are per window: they are kept under its full id.
+        let key = if overlay { panel.id.as_str() } else { local };
         handle
-            .ui_event(local, overlay, event, origin.clone())
+            .ui_event(key, overlay, event, origin.clone())
             .await
             .map_err(|message| {
                 if let (Some(hub), Some(client)) = (self.hub(), origin.client) {

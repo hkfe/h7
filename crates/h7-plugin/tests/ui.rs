@@ -402,6 +402,81 @@ async fn a_command_opens_an_overlay_on_its_window_only() {
 }
 
 #[tokio::test]
+async fn the_same_overlay_in_two_windows_keeps_each_windows_handlers() {
+    // Each open captures the window that opened it; a submit must run that window's handler.
+    let source = r#"h7.command("pick", function(_, ctx)
+        local opener = ctx.client
+        ctx.overlay{ id = "pick", widget = { type = "picker", items = { { id = "a", text = "A" } } },
+            on_submit = function(item, c) c.notify("opened by " .. opener .. ", sent by " .. c.client) end }
+    end)"#;
+    let server = Server::start(&[("p", source)]).await;
+    let (mut one, id1) = server.window().await;
+    let (mut two, id2) = server.window().await;
+    let session = one.create(None).await;
+    attach(&mut one).await;
+    attach(&mut two).await;
+    let (pick1, pick2) = (format!("p/pick@{id1}"), format!("p/pick@{id2}"));
+
+    run_command(&mut one, &session, "pick").await;
+    ops_until(&mut one, |ops| has_upsert(ops, &pick1)).await;
+    run_command(&mut two, &session, "pick").await;
+    ops_until(&mut two, |ops| has_upsert(ops, &pick2)).await;
+
+    for (c, panel) in [(&mut one, &pick1), (&mut two, &pick2)] {
+        let answer = c
+            .request(
+                method::UI_EVENT,
+                json!({"panel": panel, "event": {"kind": "submit", "item": "a"}}),
+            )
+            .await;
+        let _: Value = ok(answer);
+    }
+    let ops = ops_until(&mut one, |ops| !toast_texts(ops).is_empty()).await;
+    assert_eq!(
+        toast_texts(&ops),
+        vec![format!("opened by {id1}, sent by {id1}")]
+    );
+    let ops = ops_until(&mut two, |ops| !toast_texts(ops).is_empty()).await;
+    assert_eq!(
+        toast_texts(&ops),
+        vec![format!("opened by {id2}, sent by {id2}")]
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_window_without_ui_gets_no_overlay_and_no_toast() {
+    let source = r#"h7.command("pick", function(_, ctx)
+            ctx.overlay{ id = "pick", widget = { type = "picker", items = { { id = "a", text = "A" } } } }
+        end)
+        h7.command("say", function(_, ctx) ctx.notify("hi") end)"#;
+    let server = Server::start(&[("p", source)]).await;
+    // A window that said `ui` but never attached, and one that cannot show plugin UI at all.
+    let (mut unattached, _) = server.window().await;
+    let mut plain = Conn::open().await;
+    plain.hello(&["commands"]).await;
+    let session = unattached.create(None).await;
+    for c in [&mut unattached, &mut plain] {
+        for name in ["pick", "say"] {
+            let params = CommandRunParams {
+                session_id: session.clone(),
+                name: name.into(),
+                args: String::new(),
+            };
+            let (error_code, message) = err(c
+                .request(method::COMMAND_RUN, serde_json::to_value(params).unwrap())
+                .await);
+            assert_eq!(error_code, code::PLUGIN_FAILED, "{message}");
+            assert!(message.contains("ui.attach"), "{message}");
+        }
+    }
+    // Nothing was kept for the window to find once it does attach.
+    let snapshot = attach(&mut unattached).await;
+    assert!(snapshot.panels.is_empty(), "{snapshot:?}");
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn a_handler_error_is_shown_to_the_window() {
     let source = r#"h7.ui.panel{ id = "a", region = "bottom",
         widget = { type = "list", items = { { id = "x", text = "X" } } },

@@ -318,7 +318,8 @@ pub(crate) fn ui_ctx(
     let u = Rc::clone(ui);
     let notify = host_fn(lua, move |lua, (text, opts): (Value, Value)| {
         let result = match client {
-            Some(client) => super::ui::notify(&u, Some(client), &text, &opts),
+            Some(client) => attached(&u, client, "ctx.notify")
+                .and_then(|()| super::ui::notify(&u, Some(client), &text, &opts)),
             None => Err(HostError::invalid_argument("ctx.notify needs a window")),
         };
         reply(lua, result)
@@ -347,9 +348,22 @@ pub(crate) fn ui_ctx(
     Ok(ctx)
 }
 
+/// Refuses a window that shows no plugin UI (it never called `ui.attach`, or has gone): what
+/// `what` would make there could never be seen, answered or closed.
+fn attached(ui: &UiCx, client: u64, what: &str) -> Result<(), HostError> {
+    if super::ui::hub(ui)?.is_attached(client) {
+        Ok(())
+    } else {
+        Err(HostError::invalid_argument(format!(
+            "{what}: window {client} shows no plugin UI (it has not called ui.attach)"
+        )))
+    }
+}
+
 /// `ctx.overlay(spec)`: an overlay on the window that acted.
 fn open_overlay(lua: &Lua, ui: &UiCx, client: Option<u64>, spec: Value) -> Result<(), HostError> {
     let client = client.ok_or_else(|| HostError::invalid_argument("ctx.overlay needs a window"))?;
+    attached(ui, client, "ctx.overlay")?;
     let Value::Table(spec) = spec else {
         return Err(HostError::invalid_argument("ctx.overlay(spec): a table"));
     };
@@ -372,13 +386,16 @@ fn open_overlay(lua: &Lua, ui: &UiCx, client: Option<u64>, spec: Value) -> Resul
         events: handlers.events(),
         widget: fields.widget,
     };
-    super::ui::hub(ui)?
-        .upsert(panel)
-        .map_err(super::ui::ui_error)?;
-    ui.registry
-        .borrow_mut()
+    let id = panel.id.clone();
+    let hub = super::ui::hub(ui)?;
+    hub.upsert(panel).map_err(super::ui::ui_error)?;
+    // By the full id: the same overlay open in two windows keeps each window's handlers.
+    // Handlers of overlays the hub no longer holds (their window went) are dropped here.
+    let mut registry = ui.registry.borrow_mut();
+    registry
         .overlays
-        .insert(fields.local, handlers);
+        .retain(|open, _| *open == id || hub.get(open).is_some());
+    registry.overlays.insert(id, handlers);
     Ok(())
 }
 
@@ -949,6 +966,7 @@ mod tests {
     fn an_overlay_goes_to_the_acting_window() {
         let rt = runtime();
         let hub = h7_server::ui::UiHub::new();
+        hub.attach(4);
         let probe = hub.clone();
         let (_actions, link) = ui_link(&rt, &hub);
         on_plugin_thread(move || async move {
@@ -978,8 +996,13 @@ mod tests {
             );
             let values = st.call(&f, ctx, SECOND).await.unwrap();
             assert_eq!(values[0].to_string().unwrap(), "invalid_argument");
-            assert!(registry.borrow().overlays.contains_key("pick"));
-            assert!(!registry.borrow().overlays.contains_key("side"));
+            assert!(
+                registry
+                    .borrow()
+                    .overlays
+                    .contains_key("test-plugin/pick@4")
+            );
+            assert_eq!(registry.borrow().overlays.len(), 1);
         });
         let panel = probe.get("test-plugin/pick@4").expect("the overlay");
         assert_eq!(panel.region, Region::Overlay);
@@ -993,6 +1016,7 @@ mod tests {
         let rt = runtime();
         let hub = h7_server::ui::UiHub::new();
         let (_state, mut directed) = hub.subscribe();
+        hub.attach(4);
         let (_actions, link) = ui_link(&rt, &hub);
         on_plugin_thread(move || async move {
             let st = TestState::with_parts(no_grants(), Some(link.clone()));

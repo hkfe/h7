@@ -439,6 +439,8 @@ window only: `id`, `title?`, `widget`, handlers), `ctx.notify(text, opts?)` (a
 toast for that window only), `ctx.emit(name, data)` (records a custom event in
 the session; it is shown with the plugin's formatter, in every client and in
 `h7 attach`) and `ctx.switch_session(id)` (that window shows the session).
+`ctx.overlay` and `ctx.notify` raise `invalid_argument` when the window shows
+no plugin UI (a client that never called `ui.attach`): nothing would show there.
 
 ```lua
 h7.ui.panel{ id = "build", region = "bottom", title = "Build", height = 1,
