@@ -2,8 +2,11 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master, staging]
   pull_request:
+  # Prepare release and Tag release start CI here on the branches they push:
+  # pushes and pull requests made with GITHUB_TOKEN do not trigger workflows.
+  workflow_dispatch:
 
 permissions:
   contents: read

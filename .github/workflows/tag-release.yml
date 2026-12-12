@@ -1,0 +1,109 @@
+name: Tag release
+
+# On every push to master: if the workspace version in Cargo.toml has no tag
+# yet, tag the pushed commit `vX.Y.Z`, build and publish the GitHub Release,
+# then open the back-merge pull request into staging. Pushes that do not change
+# the version (the version is already tagged) do nothing.
+#
+# The release runs here, as a reusable workflow (`uses: ./release.yml`), and not
+# from a `push: tags` trigger: a tag pushed with GITHUB_TOKEN starts no
+# workflows. See RELEASING.md.
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: write # push the tag, create the release
+  pull-requests: write # open the back-merge pull request
+  actions: write # start CI on the back-merge branch
+
+# One release at a time, and never cancel one halfway.
+concurrency:
+  group: tag-release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      created: ${{ steps.tag.outputs.created }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Tag the version if it is new
+        id: tag
+        run: |
+          set -euo pipefail
+          version="$(python3 .github/scripts/release.py current)"
+          tag="v$version"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "$tag already exists: nothing to release."
+            echo "created=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Only the tip of master is tagged: a stale run must not tag an old commit.
+          git fetch origin +refs/heads/master:refs/remotes/origin/master
+          if [ "$(git rev-parse origin/master)" != "$GITHUB_SHA" ]; then
+            echo "::notice::master moved on past $GITHUB_SHA; the run for the newer push tags it."
+            echo "created=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$tag" -m "Release $tag" "$GITHUB_SHA"
+          git push origin "refs/tags/$tag"
+          echo "Tagged $GITHUB_SHA as $tag."
+          echo "created=true" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: tag
+    if: needs.tag.outputs.created == 'true'
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}
+    permissions:
+      contents: write
+
+  back-merge:
+    needs: [tag, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Open the back-merge pull request into staging
+        run: |
+          set -euo pipefail
+          if ! git ls-remote --exit-code --heads origin staging >/dev/null; then
+            echo "::warning::No staging branch; skipping the back-merge."
+            exit 0
+          fi
+          git fetch origin +refs/heads/staging:refs/remotes/origin/staging
+          if git merge-base --is-ancestor "$GITHUB_SHA" origin/staging; then
+            echo "staging already contains $TAG."
+            exit 0
+          fi
+          # A branch of its own, so resolving conflicts never writes to master.
+          branch="back-merge/$TAG"
+          if [ -n "$(gh pr list --base staging --head "$branch" --state open --json number --jq '.[].number')" ]; then
+            echo "The back-merge pull request for $TAG is already open."
+            exit 0
+          fi
+          git push origin "$GITHUB_SHA:refs/heads/$branch"
+          gh pr create --base staging --head "$branch" \
+            --title "Back-merge $TAG into staging" \
+            --body "Brings the release commit of $TAG (version bump, CHANGELOG) back into staging. Merge with **Create a merge commit**, not squash or rebase, so master stays an ancestor of staging. See RELEASING.md."
+          # The push above was made with GITHUB_TOKEN, so it started no CI: start it.
+          gh workflow run ci.yml --ref "$branch"

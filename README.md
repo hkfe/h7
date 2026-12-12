@@ -448,6 +448,15 @@ starts the real `claude` or `codex` CLI (the Codex tests run a scripted
 stand-in process). CI runs the same three commands on Windows,
 Linux and macOS.
 
+## Releases
+
+Releases are the `vX.Y.Z` tags on `master`, with prebuilt `h7` binaries for
+Windows (x86_64), Linux (x86_64) and macOS (Apple Silicon and Intel) on the
+GitHub Releases page; `CHANGELOG.md` lists what changed. Day-to-day work goes
+into `staging` through pull requests. `RELEASING.md` describes the branch
+model, how to cut a release (one workflow run, one merge), hotfixes and how to
+undo a bad release.
+
 ## What changed since milestone 1
 
 Milestone 1 was the core slice: the server, the protocol, the Claude Code
