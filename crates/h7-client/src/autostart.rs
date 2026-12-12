@@ -119,6 +119,9 @@ async fn acquire_lock() -> Result<std::fs::File, ClientError> {
     .map_err(ClientError::Io)
 }
 
+/// Spawns `h7 server run --lock-held`: this executable, or the one
+/// `H7_SERVER_EXE` names (for tests and development; it must accept that
+/// flag).
 fn spawn_server() -> Result<std::process::Child, ClientError> {
     let exe = match std::env::var_os("H7_SERVER_EXE") {
         Some(exe) => exe,
@@ -154,6 +157,12 @@ fn spawn_server() -> Result<std::process::Child, ClientError> {
 /// If our stdout is a pipe (a script or test capturing `h7 server start`), the
 /// long-lived server would inherit it and keep the reader waiting for EOF
 /// forever. So the std handles are made non-inheritable around the spawn.
+///
+/// The flags are process-wide: a process spawned by another thread meanwhile
+/// would not inherit its std handles either. Only `ensure_running` spawns
+/// here, while it holds `server.lock`, so two auto-starts in one process do
+/// not overlap; other spawns in the same process are not guarded. Handles
+/// other than the three std ones are not covered.
 #[cfg(windows)]
 mod windows_inherit {
     use std::ffi::c_void;

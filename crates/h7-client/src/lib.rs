@@ -11,6 +11,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use h7_protocol::PROTOCOL_VERSION;
 use h7_protocol::codec::{CodecError, MessageReader, write_message};
@@ -55,6 +56,9 @@ type Pending = Mutex<Option<HashMap<u64, oneshot::Sender<Outcome>>>>;
 
 /// Serialised lines waiting for the writer task.
 const WRITE_QUEUE: usize = 64;
+/// How long `Client::connect` waits for the server's answer to `hello`. The
+/// server answers at once; one that does not is stuck.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Notifications buffered in the receiver handed out by `take_notifications`.
 /// More wait, unbounded, behind it (see `forward_notifications`).
 const NOTIFICATION_QUEUE: usize = 256;
@@ -81,8 +85,17 @@ fn lock(pending: &Pending) -> MutexGuard<'_, Option<HashMap<u64, oneshot::Sender
 
 impl Client {
     /// Connects, starting the server first when `options.autostart` is set, and
-    /// performs the `hello` handshake.
+    /// performs the `hello` handshake. A server that does not answer the
+    /// `hello` within `HANDSHAKE_TIMEOUT` fails it with an `Io` error of kind
+    /// `TimedOut`.
     pub async fn connect(options: ConnectOptions) -> Result<Client, ClientError> {
+        Self::connect_within(options, HANDSHAKE_TIMEOUT).await
+    }
+
+    async fn connect_within(
+        options: ConnectOptions,
+        handshake_timeout: Duration,
+    ) -> Result<Client, ClientError> {
         let stream = match transport::connect().await {
             Ok(stream) => stream,
             Err(e) if !means_not_running(&e) => return Err(ClientError::Io(e)),
@@ -95,7 +108,20 @@ impl Client {
         let (read, mut write) = tokio::io::split(stream);
         let mut reader = MessageReader::new(read);
 
-        let hello = handshake(&mut reader, &mut write, options.kind).await?;
+        let hello = tokio::time::timeout(
+            handshake_timeout,
+            handshake(&mut reader, &mut write, options.kind),
+        )
+        .await
+        .map_err(|_| {
+            ClientError::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!(
+                    "the server did not answer hello within {} ms",
+                    handshake_timeout.as_millis()
+                ),
+            ))
+        })??;
 
         let pending: Arc<Pending> = Arc::new(Mutex::new(Some(HashMap::new())));
         let (tx, unbounded) = mpsc::unbounded_channel();
@@ -139,7 +165,14 @@ impl Client {
     /// where the order of requests must not depend on how their futures are
     /// polled. Cancelling (dropping) the future is safe at any point: the
     /// request is sent whole or not at all, and a response to a request
-    /// nobody waits for is discarded.
+    /// nobody waits for is discarded. A request cancelled after it was
+    /// queued may still reach the server and take effect.
+    ///
+    /// The server answers `session.create`, `session.close` and
+    /// `server.shutdown` whenever they are done, so other requests can
+    /// overtake them: wait for their response before sending a request that
+    /// depends on them (a `session.subscribe` to the session just created,
+    /// say).
     pub async fn request<P: Serialize, R: DeserializeOwned>(
         &self,
         method: &str,
@@ -405,9 +438,10 @@ async fn forward_notifications(
     }
 }
 
-/// Writes queued lines, each whole, until the client drops (closing the
-/// queue) or a write fails. On a write failure, fails every waiting and
-/// future request with `Closed`.
+/// Writes queued lines, each whole, until the queue closes or a write fails.
+/// On a write failure, fails every waiting and future request with `Closed`.
+/// Dropping the client aborts this task: lines it has not written by then
+/// are not sent.
 async fn write_loop(
     mut writer: WriteHalf<Stream>,
     mut lines: mpsc::Receiver<Vec<u8>>,
@@ -572,11 +606,18 @@ mod tests {
         (reader, write)
     }
 
+    /// `future`, failing the test if it takes more than 10 s.
+    async fn within<F: Future>(future: F) -> F::Output {
+        tokio::time::timeout(Duration::from_secs(10), future)
+            .await
+            .expect("timed out")
+    }
+
     async fn connect() -> Client {
-        Client::connect(ConnectOptions {
+        within(Client::connect(ConnectOptions {
             autostart: false,
             kind: ClientKind::Other,
-        })
+        }))
         .await
         .unwrap()
     }
@@ -622,7 +663,7 @@ mod tests {
             client.request::<_, String>("second", serde_json::json!({})),
         )
         .await;
-        let methods = server.await.unwrap();
+        let methods = within(server).await.unwrap();
         let methods = methods.unwrap();
         assert!(
             methods == ["first", "second"] || methods == ["second"],
@@ -730,9 +771,9 @@ mod tests {
         .unwrap();
         assert_eq!(second, 1);
         // `request` queues when it is first polled: after `third` here.
-        let arrived = server.await.unwrap();
+        let arrived = within(server).await.unwrap();
         assert_eq!(arrived, [0, 2, 1].map(serde_json::Value::from));
-        assert_eq!(first.await.unwrap(), 0);
+        assert_eq!(within(first).await.unwrap(), 0);
     }
 
     #[tokio::test]
@@ -754,7 +795,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(second.unwrap(), "second");
-        let arrived = server.await.unwrap();
+        let arrived = within(server).await.unwrap();
         assert_eq!(
             arrived,
             [serde_json::json!(big), serde_json::json!("second")]
@@ -900,7 +941,7 @@ mod tests {
             assert!(matches!(result, Err(ClientError::Closed)), "{result:?}");
         }
 
-        let first = notifications.recv().await.unwrap();
+        let first = within(notifications.recv()).await.unwrap();
         assert_eq!(first.method, "hi");
         let end = tokio::time::timeout(Duration::from_secs(10), notifications.recv()).await;
         assert!(
@@ -908,9 +949,9 @@ mod tests {
             "the notification stream did not end"
         );
 
-        let later = client.request::<_, serde_json::Value>("d", ()).await;
+        let later = within(client.request::<_, serde_json::Value>("d", ())).await;
         assert!(matches!(later, Err(ClientError::Closed)), "{later:?}");
-        server.await.unwrap();
+        within(server).await.unwrap();
     }
 
     #[tokio::test]
@@ -946,7 +987,7 @@ mod tests {
         .expect("the request waited on unread notifications");
         assert_eq!(answer.unwrap(), "done");
         for i in 0..(NOTIFICATION_QUEUE * 4) {
-            let n = client.next_notification().await.unwrap();
+            let n = within(client.next_notification()).await.unwrap();
             assert_eq!(n.params, serde_json::json!(i));
         }
         drop(client);
@@ -963,7 +1004,7 @@ mod tests {
         });
         let client = connect().await;
         drop(client);
-        let next = server.await.unwrap();
+        let next = within(server).await.unwrap();
         assert!(
             matches!(next, Ok(Ok(None)) | Ok(Err(_))),
             "the connection stayed open: {next:?}"
@@ -1019,12 +1060,44 @@ mod tests {
         let mut taken = client.take_notifications().unwrap();
         assert!(client.take_notifications().is_none());
         assert!(client.next_notification().await.is_none());
-        assert_eq!(taken.recv().await.unwrap().method, "hi");
+        assert_eq!(within(taken.recv()).await.unwrap().method, "hi");
         drop(client);
         assert!(
-            taken.recv().await.is_none(),
+            within(taken.recv()).await.is_none(),
             "dropping the client ends the stream"
         );
+        server.abort();
+    }
+
+    /// A server that accepts the connection but never answers `hello` does
+    /// not keep `connect` waiting for good.
+    #[tokio::test]
+    async fn a_server_that_never_answers_hello_fails_the_connect() {
+        let _home = TempHome::new();
+        let listener = transport::bind().unwrap();
+        let server = tokio::spawn(async move {
+            let stream = listener.accept().await.unwrap();
+            let mut reader = MessageReader::new(stream);
+            // Reads the hello and everything after it, answering nothing.
+            while let Ok(Some(_)) = reader.next().await {}
+        });
+        let options = ConnectOptions {
+            autostart: false,
+            kind: ClientKind::Other,
+        };
+        let connected = tokio::time::timeout(
+            Duration::from_secs(10),
+            Client::connect_within(options, Duration::from_millis(200)),
+        )
+        .await
+        .expect("connect is still waiting for the hello");
+        match connected {
+            Err(ClientError::Io(error)) => {
+                assert_eq!(error.kind(), ErrorKind::TimedOut, "{error}");
+            }
+            Err(other) => panic!("unexpected error {other:?}"),
+            Ok(_) => panic!("connected without a hello"),
+        }
         server.abort();
     }
 
@@ -1032,12 +1105,7 @@ mod tests {
     async fn cancelled_request_leaves_no_pending_entry() {
         let _home = TempHome::new();
         let server = mute_server();
-        let client = Client::connect(ConnectOptions {
-            autostart: false,
-            kind: ClientKind::Other,
-        })
-        .await
-        .unwrap();
+        let client = connect().await;
 
         let request =
             client.request::<_, serde_json::Value>("never.answered", serde_json::json!({}));

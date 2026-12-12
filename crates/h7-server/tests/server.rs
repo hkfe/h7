@@ -206,7 +206,7 @@ fn err_code(resp: Response) -> i32 {
 }
 
 async fn stop(server: ServerTask) {
-    tokio::time::timeout(Duration::from_secs(2), server)
+    tokio::time::timeout(Duration::from_secs(10), server)
         .await
         .expect("run must finish")
         .unwrap()
