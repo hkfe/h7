@@ -140,7 +140,6 @@ pub enum Activate {
     /// A new folder: `plugin.enable` (also clears an old "disabled").
     Enable,
     /// A replaced folder: `plugin.reload { name }` (keeps a plugin the user disabled off).
-    #[allow(dead_code)] // TODO(m9-9): used by `h7 plugin update`
     Reload,
 }
 
@@ -213,7 +212,6 @@ pub fn activate(placed: &[Placed], how: Activate) -> anyhow::Result<()> {
 }
 
 /// For removals: the server drops a plugin whose folder is gone.
-#[allow(dead_code)] // TODO(m9-9): used by `h7 plugin remove`
 pub fn forget_in_server(names: &[String]) -> anyhow::Result<()> {
     if names.is_empty() {
         return Ok(());
@@ -240,6 +238,136 @@ pub fn forget_in_server(names: &[String]) -> anyhow::Result<()> {
         }
         Ok(())
     })
+}
+
+use h7_profile::install::UpdateOutcome;
+use h7_protocol::plugin::PluginApproveParams;
+
+pub fn update(plugin: Option<&str>, force: bool) -> anyhow::Result<ExitCode> {
+    let layout = Layout::current();
+    let lock = Lockfile::load(&layout.lock_file())?;
+    let targets: Vec<Wanted> = match plugin {
+        Some(text) => {
+            let wanted: Wanted = text.parse().map_err(anyhow::Error::msg)?;
+            if !lock.plugins.contains_key(&wanted.name) {
+                anyhow::bail!("{} was not installed from a registry", wanted.name);
+            }
+            vec![wanted]
+        }
+        None => lock
+            .plugins
+            .keys()
+            .map(|name| Wanted {
+                registry: None,
+                name: name.clone(),
+                version: None,
+            })
+            .collect(),
+    };
+    if targets.is_empty() {
+        println!("no plugins installed from a registry");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let indexes = cached_indexes(&layout)?;
+    let git = Git::from_env();
+    let installer = Installer::new(&layout, &git, &read_permissions);
+    let mut changed = Vec::new();
+    let mut failed = false;
+    for mut wanted in targets {
+        // Updates look in the registry the plugin came from.
+        wanted.registry = Some(lock.plugins[&wanted.name].registry.clone());
+        let outcome = resolve(&indexes, &wanted, h7_version())
+            .map_err(anyhow::Error::from)
+            .and_then(|resolved| Ok(installer.update(&wanted.name, &resolved, force)?));
+        match outcome {
+            Ok(UpdateOutcome::UpToDate { version }) => {
+                println!(
+                    "{} is up to date ({})",
+                    printable(&wanted.name),
+                    printable(&version)
+                );
+            }
+            Ok(UpdateOutcome::Updated {
+                from,
+                placed,
+                permissions_changed,
+            }) => {
+                println!(
+                    "{}: {} -> {}",
+                    printable(&placed.name),
+                    printable(&from),
+                    printable(&placed.version)
+                );
+                if permissions_changed {
+                    let asks: Vec<String> = placed
+                        .permissions
+                        .describe()
+                        .iter()
+                        .map(|l| printable(l))
+                        .collect();
+                    let asks = if asks.is_empty() {
+                        "nothing".to_owned()
+                    } else {
+                        asks.join("; ")
+                    };
+                    println!("  now asks to: {asks}");
+                }
+                changed.push(placed);
+            }
+            Err(error) => {
+                failed = true;
+                eprintln!(
+                    "h7: {}: {}",
+                    printable(&wanted.name),
+                    printable(&format!("{error:#}"))
+                );
+            }
+        }
+    }
+    activate(&changed, Activate::Reload)?;
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+pub fn remove(name: &str) -> anyhow::Result<ExitCode> {
+    let layout = Layout::current();
+    if !Lockfile::load(&layout.lock_file())?
+        .plugins
+        .contains_key(name)
+    {
+        anyhow::bail!(
+            "{name} was not installed from a registry; a plugin of your own is removed by deleting its folder"
+        );
+    }
+    // Stop it and forget its approval first, so nothing of it runs once its files go.
+    super::runtime()?.block_on(async {
+        let client = super::connect(true)
+            .await
+            .context("cannot reach the H7 server")?;
+        if client.has_capability(capability::PLUGINS) {
+            let params = PluginApproveParams {
+                name: name.to_owned(),
+                permissions: PermissionSet::default(),
+                approved: false,
+            };
+            let _: Option<PluginInfo> =
+                super::plugin::call(&client, method::PLUGIN_APPROVE, params, Some(name)).await?;
+        }
+        anyhow::Ok(())
+    })?;
+    let git = Git::from_env();
+    let removed = Installer::new(&layout, &git, &read_permissions).remove(name)?;
+    forget_in_server(&[name.to_owned()])?;
+    println!(
+        "removed {} {}; its data stays in {}",
+        printable(name),
+        printable(&removed.version),
+        h7_protocol::paths::plugin_data_dir(name).display()
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(test)]
