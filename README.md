@@ -409,6 +409,19 @@ value of the wrong type reads as the default.
   | `full-access`, `bypassPermissions` | `never` | `danger-full-access` |
 
   Any other value is refused.
+- `/mode` and `/model` work as with Claude. `/mode` takes `default`,
+  `read-only` or `full-access` (the rows above; the Claude names are accepted
+  at session creation only). Nothing selects `full-access` except naming it.
+  `/model` takes a model Codex lists (`model/list`, visible models, asked once
+  per server after the first Codex session opens its thread and then cached).
+  Until that answer arrives, and if Codex gives none, the list is the short
+  fallback `gpt-5-codex`, `gpt-5`; a session captures the list when it is
+  created, so the first Codex session of a server offers the fallback. A
+  switch is sent with the next turn (`model`, `approvalPolicy`,
+  `sandboxPolicy` on `turn/start`): no restart, and a turn already running is
+  not affected. Tab completion lists the same names. Owner manual check: with
+  the real Codex, `/model` then a one-word prompt, to see the chosen model
+  answer.
 - Tool kinds: every command Codex runs shows as kind `shell`, even one Codex
   itself parses as a read or a search (Codex's own classification stays in the
   tool input as `commandActions`). File changes are `edit`, web searches `web`,
