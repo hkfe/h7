@@ -1,6 +1,6 @@
-//! The H7 home directory and the files inside it.
+//! The H7 home directory and the files inside it: shareable files (in the profile folder when there is one) and machine-only state.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const HOME_ENV: &str = "H7_HOME";
 
@@ -41,16 +41,70 @@ pub fn lock_file() -> PathBuf {
     home_dir().join("server.lock")
 }
 
-pub fn plugins_dir() -> PathBuf {
-    home_dir().join("plugins")
-}
-
 pub fn plugins_file() -> PathBuf {
     home_dir().join("plugins.json")
 }
 
+/// The profile folder inside the home: the shareable files, usually a git repository.
+pub const PROFILE_DIR: &str = "profile";
+
+/// The shareable files and folders, by name. They live in the profile folder
+/// when there is one, otherwise directly in the home. Everything else in the
+/// home is machine-only and never shared.
+pub const SHAREABLE: [&str; 4] = ["config.toml", "plugins", "plugins.lock", "registries.toml"];
+
+pub fn profile_dir() -> PathBuf {
+    home_dir().join(PROFILE_DIR)
+}
+
+/// Where the shareable files of `home` are read: `<home>/profile` if it is a
+/// directory, otherwise `home` itself. Never a mix of both.
+pub fn shareable_root_of(home: &Path) -> PathBuf {
+    let profile = home.join(PROFILE_DIR);
+    if profile.is_dir() {
+        profile
+    } else {
+        home.to_path_buf()
+    }
+}
+
+/// [`shareable_root_of`] the current home. The server resolves it once, at start.
+pub fn shareable_root() -> PathBuf {
+    shareable_root_of(&home_dir())
+}
+
+/// Shareable files directly under `home` that are ignored because a profile
+/// folder is in use, in [`SHAREABLE`] order.
+pub fn ignored_legacy_of(home: &Path) -> Vec<PathBuf> {
+    if !home.join(PROFILE_DIR).is_dir() {
+        return Vec::new();
+    }
+    SHAREABLE
+        .iter()
+        .map(|name| home.join(name))
+        .filter(|path| path.exists())
+        .collect()
+}
+
+pub fn plugins_dir() -> PathBuf {
+    shareable_root().join("plugins")
+}
+
 pub fn config_file() -> PathBuf {
-    home_dir().join("config.toml")
+    shareable_root().join("config.toml")
+}
+
+pub fn plugins_lock_file() -> PathBuf {
+    shareable_root().join("plugins.lock")
+}
+
+pub fn registries_file() -> PathBuf {
+    shareable_root().join("registries.toml")
+}
+
+/// Machine-only: registry checkouts and plugin source repositories.
+pub fn cache_dir() -> PathBuf {
+    home_dir().join("cache")
 }
 
 pub fn memory_dir() -> PathBuf {
@@ -116,5 +170,61 @@ mod tests {
         unsafe { std::env::remove_var("H7_HOME") };
         assert!(home.ends_with(".h7"), "{home:?}");
         assert_eq!(explicit, None);
+    }
+
+    #[test]
+    fn a_profile_folder_holds_the_shareable_files() {
+        let home = TempHome::new();
+        let profile = home.path().join("profile");
+        std::fs::create_dir(&profile).unwrap();
+        assert_eq!(profile_dir(), profile);
+        assert_eq!(shareable_root(), profile);
+        assert_eq!(config_file(), profile.join("config.toml"));
+        assert_eq!(plugins_dir(), profile.join("plugins"));
+        assert_eq!(plugins_lock_file(), profile.join("plugins.lock"));
+        assert_eq!(registries_file(), profile.join("registries.toml"));
+        // Machine-only state stays in the home.
+        assert_eq!(plugins_file(), home.path().join("plugins.json"));
+        assert_eq!(sessions_dir(), home.path().join("sessions"));
+        assert_eq!(logs_dir(), home.path().join("logs"));
+        assert_eq!(memory_dir(), home.path().join("memory"));
+        assert_eq!(lock_file(), home.path().join("server.lock"));
+        assert_eq!(cache_dir(), home.path().join("cache"));
+        assert_eq!(
+            plugin_data_dir("p"),
+            home.path().join("plugin-data").join("p")
+        );
+    }
+
+    #[test]
+    fn without_a_profile_folder_the_home_holds_them() {
+        let home = TempHome::new();
+        // A file named `profile` is not a profile.
+        std::fs::write(home.path().join("profile"), "").unwrap();
+        assert_eq!(shareable_root(), home.path());
+        assert_eq!(plugins_lock_file(), home.path().join("plugins.lock"));
+        assert_eq!(registries_file(), home.path().join("registries.toml"));
+    }
+
+    #[test]
+    fn legacy_files_are_ignored_only_beside_a_profile() {
+        let home = TempHome::new();
+        std::fs::write(home.path().join("config.toml"), "").unwrap();
+        std::fs::create_dir(home.path().join("plugins")).unwrap();
+        std::fs::write(home.path().join("plugins.json"), "{}").unwrap();
+        assert!(ignored_legacy_of(home.path()).is_empty());
+        std::fs::create_dir(home.path().join("profile")).unwrap();
+        assert_eq!(
+            ignored_legacy_of(home.path()),
+            vec![home.path().join("config.toml"), home.path().join("plugins")]
+        );
+    }
+
+    #[test]
+    fn shareable_names_are_fixed() {
+        assert_eq!(
+            SHAREABLE,
+            ["config.toml", "plugins", "plugins.lock", "registries.toml"]
+        );
     }
 }
