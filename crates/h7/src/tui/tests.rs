@@ -1894,7 +1894,7 @@ fn the_bell_rings_for_turn_ends_and_approvals_while_unfocused() {
     assert!(!super::rings(true, false, false, &done), "replayed");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_ticker_runs_fast_while_working_and_slow_when_idle() {
     use super::app::{Action, App};
     use h7_protocol::event::SessionState;
@@ -1917,11 +1917,11 @@ async fn the_ticker_runs_fast_while_working_and_slow_when_idle() {
     // The gap between two ticks, after the one a new timer fires at once.
     async fn gap(ticker: &mut super::Ticker) -> Duration {
         ticker.tick().await;
-        let from = Instant::now();
+        let from = tokio::time::Instant::now();
         ticker.tick().await;
         from.elapsed()
     }
-    assert!(gap(&mut ticker).await >= Duration::from_millis(240), "idle");
+    assert_eq!(gap(&mut ticker).await, Duration::from_millis(250), "idle");
     app.update(Action::State {
         session_id: "s1".into(),
         state: SessionState::Running,
