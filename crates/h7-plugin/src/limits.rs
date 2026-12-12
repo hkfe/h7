@@ -81,6 +81,14 @@ pub const MAX_HOOKS: usize = 64;
 pub const MAX_COMMANDS: usize = 32;
 pub const MAX_TOOLS: usize = 32;
 pub const MAX_SETTINGS: usize = 32;
+/// Declared arguments of one command.
+pub const MAX_ARGS: usize = 8;
+/// `h7.key` bindings per plugin.
+pub const MAX_KEYS: usize = 16;
+/// Candidates a plugin's `complete` function may give.
+pub const MAX_COMPLETIONS: usize = 100;
+/// One call of a plugin's `complete` function.
+pub const COMPLETION_BUDGET: Duration = Duration::from_millis(100);
 pub const COMMAND_DESCRIPTION_CHARS: usize = 120;
 pub const TOOL_DESCRIPTION_BYTES: usize = 2048;
 pub const TOOL_SCHEMA_BYTES: usize = 64 * 1024;

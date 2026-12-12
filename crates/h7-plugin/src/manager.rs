@@ -29,7 +29,7 @@ use futures_util::future::join_all;
 use h7_protocol::event::AgentEvent;
 use h7_protocol::paths;
 use h7_protocol::plugin::{
-    CommandInfo, PermissionSet, PluginInfo, PluginState, SettingInfo, StatusSegment,
+    CommandInfo, KeyBinding, PermissionSet, PluginInfo, PluginState, SettingInfo, StatusSegment,
     ToolCallResult, ToolInfo,
 };
 use h7_server::bus::{AfterRecord, Interceptor};
@@ -71,6 +71,8 @@ struct Chain {
     /// Who holds each command and tool name: the first plugin in name order.
     commands: Vec<(CommandInfo, Arc<PluginHandle>)>,
     tools: Vec<(ToolInfo, Arc<PluginHandle>)>,
+    /// `h7.key` bindings; the first plugin in name order holds a key.
+    keys: Vec<KeyBinding>,
 }
 
 impl Chain {
@@ -79,13 +81,15 @@ impl Chain {
         plugins.sort_by(|a, b| a.name().cmp(b.name()));
         let mut commands: Vec<(CommandInfo, Arc<PluginHandle>)> = Vec::new();
         let mut tools: Vec<(ToolInfo, Arc<PluginHandle>)> = Vec::new();
+        let mut keys: Vec<KeyBinding> = Vec::new();
         let mut infos = Vec::new();
         for plugin in &plugins {
             let loaded = plugin.loaded();
             let mut held_commands = Vec::new();
             let mut held_tools = Vec::new();
             let mut notes = Vec::new();
-            for (name, description) in &loaded.commands {
+            for command in &loaded.commands {
+                let name = &command.name;
                 if let Some((_, first)) = commands.iter().find(|(c, _)| &c.name == name) {
                     notes.push(format!("command /{name} is held by {}", first.name()));
                     continue;
@@ -93,13 +97,21 @@ impl Chain {
                 held_commands.push(name.clone());
                 commands.push((
                     CommandInfo {
-                        name: name.clone(),
-                        description: description.clone(),
                         plugin: plugin.name().to_owned(),
-                        args: vec![],
+                        ..command.clone()
                     },
                     Arc::clone(plugin),
                 ));
+            }
+            for binding in &loaded.keys {
+                if let Some(first) = keys.iter().find(|k| k.key == binding.key) {
+                    notes.push(format!("key {} is held by {}", binding.key, first.plugin));
+                    continue;
+                }
+                keys.push(KeyBinding {
+                    plugin: plugin.name().to_owned(),
+                    ..binding.clone()
+                });
             }
             for tool in &loaded.tools {
                 if let Some((_, first)) = tools.iter().find(|(t, _)| t.name == tool.name) {
@@ -124,6 +136,7 @@ impl Chain {
                 plugins,
                 commands,
                 tools,
+                keys,
             },
             infos,
         )
@@ -212,6 +225,7 @@ impl PluginManager {
                 plugins: Vec::new(),
                 commands: Vec::new(),
                 tools: Vec::new(),
+                keys: Vec::new(),
             })),
             control: tokio::sync::Mutex::new(()),
             changes: watch::channel(0).0,
@@ -483,19 +497,32 @@ impl PluginHost for PluginManager {
         name: &str,
         args: CommandArgs,
     ) -> Result<(), PluginError> {
-        let CommandArgs::Text(args) = args else {
-            return Err(PluginError::Failed(
-                "declared arguments arrive in a later task".into(),
-            ));
-        };
         let chain = self.chain();
         let Some((_, plugin)) = chain.commands.iter().find(|(c, _)| c.name == name) else {
             return Err(PluginError::UnknownCommand(name.to_owned()));
         };
         plugin
-            .command(session_id, name, &args)
+            .command_with(session_id, name, args)
             .await
             .map_err(PluginError::Failed)
+    }
+
+    fn keys(&self) -> Vec<KeyBinding> {
+        self.chain().keys.clone()
+    }
+
+    async fn complete(
+        &self,
+        session_id: &str,
+        command: &str,
+        arg: &str,
+        prefix: &str,
+    ) -> Vec<String> {
+        let chain = self.chain();
+        match chain.commands.iter().find(|(c, _)| c.name == command) {
+            Some((_, plugin)) => plugin.complete(session_id, command, arg, prefix).await,
+            None => Vec::new(),
+        }
     }
 
     fn tools(&self) -> Vec<ToolInfo> {

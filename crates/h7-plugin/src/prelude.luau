@@ -62,6 +62,7 @@ local h7 = {
     sleep = wrap(raw.sleep),
     on = wrap(raw.on),
     command = wrap(raw.command),
+    key = wrap(raw.key),
     tool = wrap(raw.tool),
     status = wrap(raw.status),
     setting = wrap(raw.setting),

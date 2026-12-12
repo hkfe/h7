@@ -7,7 +7,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use h7_protocol::event::NOT_HOOKABLE;
-use h7_protocol::plugin::{BUILTIN_COMMANDS, ToolInfo, is_command_name, is_tool_name};
+use h7_protocol::plugin::{
+    ArgKind, ArgSpec, BUILTIN_COMMANDS, KeyBinding, ToolInfo, is_command_name, is_setting_key,
+    is_tool_name, normalize_key,
+};
 use h7_server::bus::TOPIC_NAMES;
 use mlua::{Lua, Table, Value};
 
@@ -15,8 +18,8 @@ use super::{ApiContext, host_fn};
 use crate::convert::{TOO_LARGE, from_lua};
 use crate::error::{ErrorCode, HostError};
 use crate::limits::{
-    COMMAND_DESCRIPTION_CHARS, MAX_COMMANDS, MAX_HOOKS, MAX_TOOL_BUDGET, MAX_TOOLS,
-    TOOL_DESCRIPTION_BYTES, TOOL_SCHEMA_BYTES,
+    COMMAND_DESCRIPTION_CHARS, MAX_ARGS, MAX_COMMANDS, MAX_HOOKS, MAX_KEYS, MAX_TOOL_BUDGET,
+    MAX_TOOLS, TOOL_DESCRIPTION_BYTES, TOOL_SCHEMA_BYTES,
 };
 use crate::permissions::Grants;
 use crate::prelude::reply;
@@ -37,9 +40,22 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
     let registry = Rc::clone(&cx.registry);
     raw.set(
         "command",
-        host_fn(lua, move |lua, (spec, handler): (Value, Value)| {
-            reply(lua, command(&registry, spec, handler))
-        })?,
+        host_fn(
+            lua,
+            move |lua, (first, second, third): (Value, Value, Value)| {
+                reply(lua, command(&registry, first, second, third))
+            },
+        )?,
+    )?;
+    let (registry, plugin) = (Rc::clone(&cx.registry), cx.name.clone());
+    raw.set(
+        "key",
+        host_fn(
+            lua,
+            move |lua, (key_name, command_name, args): (Value, Value, Value)| {
+                reply(lua, key(&registry, &plugin, key_name, command_name, args))
+            },
+        )?,
     )?;
     let registry = Rc::clone(&cx.registry);
     raw.set(
@@ -139,35 +155,45 @@ fn on(
     Ok(())
 }
 
-fn command(registry: &RefCell<Registry>, spec: Value, handler: Value) -> Result<(), HostError> {
+/// The three call forms: `(name, fn)`, `(spec, fn)` and `(name, opts, fn)`.
+fn command(
+    registry: &RefCell<Registry>,
+    first: Value,
+    second: Value,
+    third: Value,
+) -> Result<(), HostError> {
     let mut reg = registry.borrow_mut();
     if !reg.open {
         return Err(closed("h7.command"));
     }
     let bad_spec = || {
         HostError::invalid_argument(
-            "h7.command(spec, fn): spec is a name or { name = …, description = … }",
+            "h7.command(spec, fn): spec is a name or { name = …, description = …, args = … }",
         )
     };
     // Raw access: a spec's metatable is never called.
-    let (name, description) = match spec {
-        Value::String(name) => (name, None),
-        Value::Table(spec) => {
+    let (name, opts, handler) = match (first, second, third) {
+        (Value::String(name), Value::Table(opts), handler) => (name, Some(opts), handler),
+        (Value::String(name), handler, _) => (name, None, handler),
+        (Value::Table(spec), handler, _) => {
             let Ok(Value::String(name)) = spec.raw_get::<Value>("name") else {
                 return Err(bad_spec());
             };
-            let description = match spec.raw_get::<Value>("description") {
-                Ok(Value::Nil) => None,
-                Ok(Value::String(description)) => Some(description),
-                _ => {
-                    return Err(HostError::invalid_argument(
-                        "h7.command: the description must be a string",
-                    ));
-                }
-            };
-            (name, description)
+            (name, Some(spec), handler)
         }
         _ => return Err(bad_spec()),
+    };
+    let description = match &opts {
+        None => None,
+        Some(opts) => match opts.raw_get::<Value>("description") {
+            Ok(Value::Nil) => None,
+            Ok(Value::String(description)) => Some(description),
+            _ => {
+                return Err(HostError::invalid_argument(
+                    "h7.command: the description must be a string",
+                ));
+            }
+        },
     };
     let name = utf8(name, "h7.command: the name")?;
     if BUILTIN_COMMANDS.contains(&name.as_str()) {
@@ -189,6 +215,15 @@ fn command(registry: &RefCell<Registry>, spec: Value, handler: Value) -> Result<
             "h7.command: the description is longer than {COMMAND_DESCRIPTION_CHARS} characters"
         )));
     }
+    let (args, completers) = match opts.as_ref().map(|o| o.raw_get::<Value>("args")) {
+        None | Some(Ok(Value::Nil)) => (Vec::new(), Vec::new()),
+        Some(Ok(Value::Table(list))) => read_args(&list)?,
+        Some(_) => {
+            return Err(HostError::invalid_argument(
+                "h7.command: args must be a list of argument tables",
+            ));
+        }
+    };
     let Value::Function(handler) = handler else {
         return Err(HostError::invalid_argument(
             "h7.command: the handler must be a function",
@@ -208,7 +243,202 @@ fn command(registry: &RefCell<Registry>, spec: Value, handler: Value) -> Result<
     reg.commands.push(CommandEntry {
         name,
         description,
+        args,
+        completers,
         handler,
+    });
+    Ok(())
+}
+
+/// An `enum` argument has at most this many values, each at most `ARG_VALUE_CHARS` long.
+const MAX_ARG_VALUES: usize = 32;
+const ARG_VALUE_CHARS: usize = 64;
+
+type Completers = Vec<(String, mlua::Function)>;
+
+fn arg_error(message: impl std::fmt::Display) -> HostError {
+    HostError::invalid_argument(format!("h7.command: args: {message}"))
+}
+
+fn read_args(list: &Table) -> Result<(Vec<ArgSpec>, Completers), HostError> {
+    let mut args: Vec<ArgSpec> = Vec::new();
+    let mut completers = Completers::new();
+    for (index, item) in list.clone().sequence_values::<Value>().enumerate() {
+        if index >= MAX_ARGS {
+            return Err(HostError::new(
+                ErrorCode::Limit,
+                format!("h7.command: at most {MAX_ARGS} arguments"),
+            ));
+        }
+        let Ok(Value::Table(item)) = item else {
+            return Err(arg_error("each argument is a table"));
+        };
+        let spec = read_arg(&item, &args)?;
+        if let Ok(Value::Function(complete)) = item.raw_get::<Value>("complete") {
+            completers.push((spec.name.clone(), complete));
+        }
+        args.push(spec);
+    }
+    Ok((args, completers))
+}
+
+fn read_arg(item: &Table, before: &[ArgSpec]) -> Result<ArgSpec, HostError> {
+    let name = match item.raw_get::<Value>("name") {
+        Ok(Value::String(name)) => utf8(name, "h7.command: an argument name")?,
+        _ => return Err(arg_error("an argument needs a name")),
+    };
+    if !is_setting_key(&name) {
+        return Err(arg_error(format!(
+            "'{name}' is not an argument name (a-z, 0-9 and _, starting with a letter, at most 32)"
+        )));
+    }
+    if before.iter().any(|a| a.name == name) {
+        return Err(arg_error(format!("'{name}' is declared twice")));
+    }
+    let kind = match item.raw_get::<Value>("type") {
+        Ok(Value::Nil) => ArgKind::String,
+        Ok(Value::String(kind)) => match kind.to_str().as_deref() {
+            Ok("string") => ArgKind::String,
+            Ok("enum") => ArgKind::Enum,
+            Ok("session") => ArgKind::Session,
+            Ok("path") => ArgKind::Path,
+            Ok("rest") => ArgKind::Rest,
+            _ => {
+                return Err(arg_error(format!(
+                    "{name}: type is one of string, enum, session, path, rest"
+                )));
+            }
+        },
+        _ => return Err(arg_error(format!("{name}: type must be a string"))),
+    };
+    let description = match item.raw_get::<Value>("description") {
+        Ok(Value::Nil) => String::new(),
+        Ok(Value::String(text)) => utf8(text, "h7.command: an argument description")?,
+        _ => return Err(arg_error(format!("{name}: description must be a string"))),
+    };
+    if description.chars().count() > COMMAND_DESCRIPTION_CHARS {
+        return Err(arg_error(format!(
+            "{name}: the description is longer than {COMMAND_DESCRIPTION_CHARS} characters"
+        )));
+    }
+    let optional = match item.raw_get::<Value>("optional") {
+        Ok(Value::Nil) => false,
+        Ok(Value::Boolean(optional)) => optional,
+        _ => return Err(arg_error(format!("{name}: optional must be a boolean"))),
+    };
+    let values = match (kind, item.raw_get::<Value>("values")) {
+        (ArgKind::Enum, Ok(Value::Table(list))) => enum_values(&name, &list)?,
+        (ArgKind::Enum, _) => return Err(arg_error(format!("{name}: an enum needs values"))),
+        (_, Ok(Value::Nil)) => Vec::new(),
+        (_, _) => return Err(arg_error(format!("{name}: only an enum has values"))),
+    };
+    match item.raw_get::<Value>("complete") {
+        Ok(Value::Nil) => {}
+        Ok(Value::Function(_)) if matches!(kind, ArgKind::String | ArgKind::Rest) => {}
+        Ok(Value::Function(_)) => {
+            return Err(arg_error(format!(
+                "{name}: only a string or rest argument has complete (the core completes the others)"
+            )));
+        }
+        _ => return Err(arg_error(format!("{name}: complete must be a function"))),
+    }
+    if let Some(last) = before.last() {
+        if last.kind == ArgKind::Rest {
+            return Err(arg_error(format!(
+                "{name}: '{}' is a rest argument and must come last",
+                last.name
+            )));
+        }
+        if last.optional && !optional {
+            return Err(arg_error(format!(
+                "{name}: a required argument cannot follow an optional one"
+            )));
+        }
+    }
+    Ok(ArgSpec {
+        name,
+        kind,
+        description,
+        values,
+        optional,
+    })
+}
+
+fn enum_values(name: &str, list: &Table) -> Result<Vec<String>, HostError> {
+    let mut values = Vec::new();
+    for item in list.clone().sequence_values::<Value>() {
+        let Ok(Value::String(item)) = item else {
+            return Err(arg_error(format!("{name}: values must be strings")));
+        };
+        let item = utf8(item, "h7.command: an enum value")?;
+        if item.is_empty() || item.chars().count() > ARG_VALUE_CHARS {
+            return Err(arg_error(format!(
+                "{name}: a value is 1 to {ARG_VALUE_CHARS} characters"
+            )));
+        }
+        values.push(item);
+    }
+    if values.is_empty() || values.len() > MAX_ARG_VALUES {
+        return Err(arg_error(format!(
+            "{name}: an enum has 1 to {MAX_ARG_VALUES} values"
+        )));
+    }
+    Ok(values)
+}
+
+fn key(
+    registry: &RefCell<Registry>,
+    plugin: &str,
+    key: Value,
+    command: Value,
+    args: Value,
+) -> Result<(), HostError> {
+    let mut reg = registry.borrow_mut();
+    if !reg.open {
+        return Err(closed("h7.key"));
+    }
+    let (Value::String(key), Value::String(command)) = (key, command) else {
+        return Err(HostError::invalid_argument(
+            "h7.key(key, command, args?): key and command are strings",
+        ));
+    };
+    let key = utf8(key, "h7.key: the key")?;
+    let command = utf8(command, "h7.key: the command")?;
+    let args = match args {
+        Value::Nil => String::new(),
+        Value::String(args) => utf8(args, "h7.key: the arguments")?,
+        _ => {
+            return Err(HostError::invalid_argument(
+                "h7.key: the arguments are a string",
+            ));
+        }
+    };
+    let Some(normal) = normalize_key(&key) else {
+        return Err(HostError::invalid_argument(format!(
+            "h7.key: '{key}' is not a key (ctrl+, alt+ and shift+ before a letter or digit, or f1 to f12)"
+        )));
+    };
+    if !is_command_name(&command) {
+        return Err(HostError::invalid_argument(format!(
+            "h7.key: '{command}' is not a command name"
+        )));
+    }
+    if reg.keys.iter().any(|k| k.key == normal) {
+        return Err(HostError::invalid_argument(format!(
+            "h7.key: {normal} is already bound by this plugin"
+        )));
+    }
+    if reg.keys.len() >= MAX_KEYS {
+        return Err(HostError::new(
+            ErrorCode::Limit,
+            format!("h7.key: at most {MAX_KEYS} keys"),
+        ));
+    }
+    reg.keys.push(KeyBinding {
+        key: normal,
+        command,
+        args,
+        plugin: plugin.to_owned(),
     });
     Ok(())
 }
@@ -584,6 +814,151 @@ mod tests {
             assert_eq!(granted.registry.borrow().topics[0].name, "memory_changed");
             assert_eq!(
                 code_of(&granted, r#"h7.on("memory_changed", 42)"#).await,
+                "invalid_argument"
+            );
+        });
+    }
+
+    #[test]
+    fn declared_args_are_kept() {
+        on_plugin_thread(|| async {
+            let st = TestState::new();
+            st.open_registry();
+            st.run(
+                r#"h7.command("review", { description = "d", args = {
+                    { name = "file", type = "path", description = "the file" },
+                    { name = "focus", type = "enum", values = { "bugs", "style" }, optional = true },
+                    { name = "note", type = "rest", optional = true, complete = function() return {} end },
+                } }, function() end)"#,
+                SECOND,
+            )
+            .await
+            .unwrap();
+            let reg = st.registry.borrow();
+            let entry = &reg.commands[0];
+            assert_eq!(entry.description, "d");
+            let spec = |name: &str, kind, description: &str, values: &[&str], optional| ArgSpec {
+                name: name.into(),
+                kind,
+                description: description.into(),
+                values: values.iter().map(|v| (*v).to_owned()).collect(),
+                optional,
+            };
+            assert_eq!(
+                entry.args,
+                vec![
+                    spec("file", ArgKind::Path, "the file", &[], false),
+                    spec("focus", ArgKind::Enum, "", &["bugs", "style"], true),
+                    spec("note", ArgKind::Rest, "", &[], true),
+                ]
+            );
+            assert_eq!(entry.completers.len(), 1);
+            assert_eq!(entry.completers[0].0, "note");
+        });
+    }
+
+    #[test]
+    fn bad_arg_specs() {
+        on_plugin_thread(|| async {
+            let st = TestState::new();
+            st.open_registry();
+            let invalid = [
+                r#"h7.command("a", { args = { { name = "x", type = "enum" } } }, f)"#,
+                r#"h7.command("a", { args = { { name = "x", type = "enum", values = {} } } }, f)"#,
+                r#"h7.command("a", { args = { { name = "x", type = "enum", values = { "" } } } }, f)"#,
+                r#"h7.command("a", { args = { { name = "x", type = "rest" }, { name = "y" } } }, f)"#,
+                r#"h7.command("a", { args = { { name = "x", optional = true }, { name = "y" } } }, f)"#,
+                r#"h7.command("a", { args = { { name = "x", type = "enum", values = { "a" }, complete = f } } }, f)"#,
+                r#"h7.command("a", { args = { { name = "x", type = "path", complete = f } } }, f)"#,
+                r#"h7.command("a", { args = { { name = "x", type = "color" } } }, f)"#,
+                r#"h7.command("a", { args = { { name = "Bad" } } }, f)"#,
+                r#"h7.command("a", { args = { { name = "x" }, { name = "x" } } }, f)"#,
+                r#"h7.command("a", { args = { { name = "x", complete = 1 } } }, f)"#,
+                r#"h7.command("a", { args = { { name = "x", values = { "a" } } } }, f)"#,
+                r#"h7.command("a", { args = "x" }, f)"#,
+                r#"h7.command("a", { args = { "x" } }, f)"#,
+            ];
+            for body in invalid {
+                assert_eq!(code_of(&st, body).await, "invalid_argument", "{body}");
+            }
+            let nine = r#"h7.command("a", { args = { { name = "a1" }, { name = "a2" }, { name = "a3" },
+                { name = "a4" }, { name = "a5" }, { name = "a6" }, { name = "a7" }, { name = "a8" },
+                { name = "a9" } } }, f)"#;
+            assert_eq!(code_of(&st, nine).await, "limit");
+            assert!(st.registry.borrow().commands.is_empty());
+        });
+    }
+
+    #[test]
+    fn builtin_names_are_refused_in_every_form() {
+        on_plugin_thread(|| async {
+            let st = TestState::new();
+            st.open_registry();
+            for body in [
+                r#"h7.command("model", { description = "x" }, f)"#,
+                r#"h7.command({ name = "mode", args = {} }, f)"#,
+            ] {
+                assert_eq!(code_of(&st, body).await, "invalid_argument", "{body}");
+                assert!(
+                    message_of(&st, body)
+                        .await
+                        .ends_with("is a built-in command and cannot be replaced"),
+                    "{body}"
+                );
+            }
+            st.run(
+                r#"h7.command("remember", function() end) h7.command("recall", function() end)"#,
+                SECOND,
+            )
+            .await
+            .unwrap();
+            assert_eq!(st.registry.borrow().commands.len(), 2);
+        });
+    }
+
+    #[test]
+    fn keys() {
+        on_plugin_thread(|| async {
+            let st = TestState::new();
+            st.open_registry();
+            st.run(
+                r#"h7.key("Ctrl+R", "review", "a b") h7.key("alt+m", "model")"#,
+                SECOND,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                st.registry.borrow().keys,
+                vec![
+                    KeyBinding {
+                        key: "ctrl+r".into(),
+                        command: "review".into(),
+                        args: "a b".into(),
+                        plugin: "test-plugin".into(),
+                    },
+                    KeyBinding {
+                        key: "alt+m".into(),
+                        command: "model".into(),
+                        args: String::new(),
+                        plugin: "test-plugin".into(),
+                    },
+                ]
+            );
+            for body in [
+                r#"h7.key("r", "x")"#,
+                r#"h7.key("ctrl+r", "Bad Name")"#,
+                r#"h7.key("ctrl+r", "x")"#,
+                r#"h7.key("ctrl+q", "x", 5)"#,
+                r#"h7.key(1, "x")"#,
+            ] {
+                assert_eq!(code_of(&st, body).await, "invalid_argument", "{body}");
+            }
+            let limit = r#"for _, m in ipairs({ "ctrl+", "alt+", "ctrl+alt+" }) do
+                for i = 1, 12 do h7.key(m .. "f" .. i, "x") end end"#;
+            assert_eq!(code_of(&st, limit).await, "limit");
+            st.close_registry();
+            assert_eq!(
+                code_of(&st, r#"h7.key("ctrl+z", "x")"#).await,
                 "invalid_argument"
             );
         });

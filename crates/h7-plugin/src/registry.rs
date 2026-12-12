@@ -1,7 +1,7 @@
 //! What a plugin registered while its `init.luau` ran.
 
 use h7_protocol::event::{EVENT_TYPES, NOT_HOOKABLE};
-use h7_protocol::plugin::{SettingInfo, ToolInfo};
+use h7_protocol::plugin::{ArgSpec, KeyBinding, SettingInfo, ToolInfo};
 use mlua::Function;
 
 /// One `h7.on` registration. Bit `i` of `mask` is `EVENT_TYPES[i]`.
@@ -19,6 +19,10 @@ pub struct TopicHook {
 pub struct CommandEntry {
     pub name: String,
     pub description: String,
+    /// Declared arguments; empty: the command takes plain text.
+    pub args: Vec<ArgSpec>,
+    /// `complete` functions of `string` and `rest` arguments, by argument name.
+    pub completers: Vec<(String, Function)>,
     pub handler: Function,
 }
 
@@ -39,6 +43,8 @@ pub struct Registry {
     pub topics: Vec<TopicHook>,
     pub status: Option<Function>,
     pub settings: Vec<SettingInfo>,
+    /// `h7.key` bindings; `plugin` is filled in by the manager.
+    pub keys: Vec<KeyBinding>,
 }
 
 /// The bit of an event type; 0 for the `NOT_HOOKABLE` types (they never pass through

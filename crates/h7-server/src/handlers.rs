@@ -315,7 +315,8 @@ async fn command_run(state: &ServerState, params: Value) -> Result<Value, RpcErr
     // A name the host does not list still goes to it, which answers `UnknownCommand`.
     let info = host.commands().into_iter().find(|c| c.name == params.name);
     let args = match info.filter(|c| !c.args.is_empty()) {
-        None => CommandArgs::Text(params.args.clone()),
+        // The text of a plain command reaches the plugin trimmed, as the TUI's `parse_command` leaves it.
+        None => CommandArgs::Text(params.args.trim().to_owned()),
         Some(info) => {
             let cx = ArgCx {
                 cwd: &cwd,

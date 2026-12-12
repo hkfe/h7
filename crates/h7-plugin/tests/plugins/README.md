@@ -7,3 +7,5 @@ has no memory commands of its own.
 `git-status` and `files` exercise `h7.exec`, `h7.fs`, the timers and `h7.status_changed`; the git branch segment exists only here (H7 has no git feature).
 
 `configurable` exercises `h7.setting`, `h7.settings.get` and `config.toml`; the `/greet` command exists only here.
+
+`review` exercises declared command arguments, plugin completion and `h7.key`; its `/review` command exists only here.

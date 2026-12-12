@@ -16,9 +16,11 @@ use std::time::{Duration, Instant};
 
 use futures_util::FutureExt;
 use h7_protocol::event::AgentEvent;
-use h7_protocol::plugin::{PermissionSet, SettingInfo, ToolCallResult, ToolInfo};
+use h7_protocol::plugin::{
+    CommandInfo, KeyBinding, PermissionSet, SettingInfo, ToolCallResult, ToolInfo,
+};
 use h7_server::bus::{AfterRecord, ServerTopic};
-use h7_server::plugins::StatusCx;
+use h7_server::plugins::{CommandArgs, StatusCx};
 use mlua::{Function, IntoLuaMulti, Lua, MultiValue, Value};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
@@ -31,9 +33,9 @@ use crate::convert::{from_lua, to_lua};
 use crate::error::HandlerError;
 use crate::gate::{Gate, WatchGuard, Watchdog};
 use crate::limits::{
-    COMMAND_BUDGET, DEFAULT_MEMORY_BYTES, FAULT_LIMIT, HOOK_BUDGET, JOB_QUEUE, LOAD_BUDGET,
-    MAX_EVENT_BYTES, MAX_MODULE_BYTES, STATUS_BUDGET, STATUS_CHARS, STOP_GRACE, TOOL_BUDGET,
-    TOOL_IO_BYTES, UNRESPONSIVE_AFTER,
+    COMMAND_BUDGET, COMPLETION_BUDGET, DEFAULT_MEMORY_BYTES, FAULT_LIMIT, HOOK_BUDGET, JOB_QUEUE,
+    LOAD_BUDGET, MAX_COMPLETIONS, MAX_EVENT_BYTES, MAX_MODULE_BYTES, STATUS_BUDGET, STATUS_CHARS,
+    STOP_GRACE, TOOL_BUDGET, TOOL_IO_BYTES, UNRESPONSIVE_AFTER,
 };
 use crate::link::SessionLink;
 use crate::permissions::Grants;
@@ -105,8 +107,10 @@ impl InstanceConfig {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Loaded {
     pub hooks: u32,
-    /// `(name, description)`.
-    pub commands: Vec<(String, String)>,
+    /// What each command declared; `plugin` is empty here (the manager knows it).
+    pub commands: Vec<CommandInfo>,
+    /// The `h7.key` bindings.
+    pub keys: Vec<KeyBinding>,
     pub tools: Vec<ToolInfo>,
     /// The `timeout_ms` of each tool, in the order of `tools`.
     pub tool_timeouts: Vec<Option<Duration>>,
@@ -124,12 +128,18 @@ impl From<&Registry> for Loaded {
             commands: registry
                 .commands
                 .iter()
-                .map(|c| (c.name.clone(), c.description.clone()))
+                .map(|c| CommandInfo {
+                    name: c.name.clone(),
+                    description: c.description.clone(),
+                    plugin: String::new(),
+                    args: c.args.clone(),
+                })
                 .collect(),
             tools: registry.tools.iter().map(|t| t.info.clone()).collect(),
             tool_timeouts: registry.tools.iter().map(|t| t.timeout).collect(),
             status: registry.status.is_some(),
             settings: registry.settings.clone(),
+            keys: registry.keys.clone(),
             topics: {
                 let mut names: Vec<String> = Vec::new();
                 for topic in &registry.topics {
@@ -214,9 +224,18 @@ pub(crate) enum Job {
     Command {
         session_id: String,
         name: String,
-        args: String,
+        args: CommandArgs,
         deadline: Instant,
         reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// The candidates of a plugin's `complete` function.
+    Complete {
+        session_id: String,
+        command: String,
+        arg: String,
+        prefix: String,
+        deadline: Instant,
+        reply: oneshot::Sender<Vec<String>>,
     },
     Tool {
         session_id: Option<String>,
@@ -494,6 +513,17 @@ impl PluginHandle {
 
     /// An error or an overrun is `Err(message)`; neither counts as a fault.
     pub async fn command(&self, session_id: &str, name: &str, args: &str) -> Result<(), String> {
+        self.command_with(session_id, name, CommandArgs::Text(args.to_owned()))
+            .await
+    }
+
+    /// Like `command`, with the arguments the core parsed for a command that declares some.
+    pub async fn command_with(
+        &self,
+        session_id: &str,
+        name: &str,
+        args: CommandArgs,
+    ) -> Result<(), String> {
         if !self.is_running() {
             return Err(Fault::Stopped.to_string());
         }
@@ -502,7 +532,7 @@ impl PluginHandle {
             .submit(deadline, |reply| Job::Command {
                 session_id: session_id.to_owned(),
                 name: name.to_owned(),
-                args: args.to_owned(),
+                args,
                 deadline,
                 reply,
             })
@@ -512,6 +542,39 @@ impl PluginHandle {
             Err(Fault::Timeout) => Err(command_timeout()),
             Err(Fault::QueueFull) => Err("the plugin is busy".to_owned()),
             Err(other) => Err(other.to_string()),
+        }
+    }
+
+    /// The candidates of the `complete` function of a command's argument, filtered by `prefix`.
+    /// An error, an overrun or a bad return is an empty list, logged and not a fault: the user
+    /// asked for it.
+    pub async fn complete(
+        &self,
+        session_id: &str,
+        command: &str,
+        arg: &str,
+        prefix: &str,
+    ) -> Vec<String> {
+        if !self.is_running() {
+            return Vec::new();
+        }
+        let deadline = Instant::now() + COMPLETION_BUDGET;
+        let answer = self
+            .submit(deadline, |reply| Job::Complete {
+                session_id: session_id.to_owned(),
+                command: command.to_owned(),
+                arg: arg.to_owned(),
+                prefix: prefix.to_owned(),
+                deadline,
+                reply,
+            })
+            .await;
+        match answer {
+            Ok(list) => list,
+            Err(fault) => {
+                tracing::warn!(plugin = %self.name, command, arg, %fault, "completion failed");
+                Vec::new()
+            }
         }
     }
 
@@ -861,7 +924,20 @@ impl Shared {
                 deadline,
                 reply,
             } => {
-                let _ = reply.send(self.command(&session_id, &name, &args, deadline).await);
+                let _ = reply.send(self.command(&session_id, &name, args, deadline).await);
+            }
+            Job::Complete {
+                session_id,
+                command,
+                arg,
+                prefix,
+                deadline,
+                reply,
+            } => {
+                let list = self
+                    .complete(&session_id, &command, &arg, &prefix, deadline)
+                    .await;
+                let _ = reply.send(list);
             }
             Job::Tool {
                 session_id,
@@ -1040,7 +1116,7 @@ impl Shared {
         &self,
         session_id: &str,
         name: &str,
-        args: &str,
+        args: CommandArgs,
         deadline: Instant,
     ) -> Result<(), String> {
         if Instant::now() >= deadline {
@@ -1063,12 +1139,95 @@ impl Shared {
             self.link.clone(),
         )
         .map_err(|error| error.to_string())?;
+        let args = match args {
+            CommandArgs::Text(text) => Value::String(
+                self.lua
+                    .create_string(&text)
+                    .map_err(|error| error.to_string())?,
+            ),
+            CommandArgs::Declared(map) => to_lua(&self.lua, &serde_json::Value::Object(map))
+                .map_err(|error| error.to_string())?,
+        };
         match self.call(&handler, (args, ctx), deadline).await {
             Ok(_) => Ok(()),
             Err(HandlerError::Raised { message, .. }) => Err(message),
             Err(HandlerError::Budget) => Err(command_timeout()),
             Err(HandlerError::Memory) => Err("the command ran out of memory".to_owned()),
             Err(HandlerError::Poisoned) => Err(Fault::Stopped.to_string()),
+        }
+    }
+
+    async fn complete(
+        &self,
+        session_id: &str,
+        command: &str,
+        arg: &str,
+        prefix: &str,
+        deadline: Instant,
+    ) -> Vec<String> {
+        let found = {
+            let registry = self.registry.borrow();
+            registry
+                .commands
+                .iter()
+                .find(|c| c.name == command)
+                .and_then(|c| c.completers.iter().find(|(name, _)| name == arg))
+                .map(|(_, function)| function.clone())
+        };
+        let Some(handler) = found else {
+            return Vec::new();
+        };
+        let mut candidates = match self
+            .complete_call(&handler, session_id, prefix, deadline)
+            .await
+        {
+            Ok(list) => list,
+            Err(why) => {
+                tracing::warn!(plugin = %self.name, command, arg, why, "completion failed");
+                return Vec::new();
+            }
+        };
+        candidates.retain(|c| c.starts_with(prefix));
+        candidates.sort();
+        candidates.dedup();
+        candidates.truncate(MAX_COMPLETIONS);
+        candidates
+    }
+
+    async fn complete_call(
+        &self,
+        handler: &Function,
+        session_id: &str,
+        prefix: &str,
+        deadline: Instant,
+    ) -> Result<Vec<String>, String> {
+        if Instant::now() >= deadline {
+            return Err("over its time budget".to_owned());
+        }
+        let ctx = command_ctx(
+            &self.lua,
+            &self.wrap,
+            &self.memory_for,
+            &self.name,
+            session_id,
+            self.link.clone(),
+        )
+        .map_err(|error| error.to_string())?;
+        let prefix = self
+            .lua
+            .create_string(prefix)
+            .map_err(|error| error.to_string())?;
+        let mut out = match self.call(handler, (prefix, ctx), deadline).await {
+            Ok(out) => out,
+            Err(HandlerError::Raised { message, .. }) => return Err(message),
+            Err(HandlerError::Budget) => return Err("over its time budget".to_owned()),
+            Err(HandlerError::Memory) => return Err("out of memory".to_owned()),
+            Err(HandlerError::Poisoned) => return Err(Fault::Stopped.to_string()),
+        };
+        let value = out.pop_front().unwrap_or(Value::Nil);
+        match from_lua::<Vec<String>>(&self.lua, value) {
+            Ok(list) => Ok(list),
+            Err(error) => Err(format!("it must return an array of strings: {error}")),
         }
     }
 
