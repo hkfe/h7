@@ -10,7 +10,6 @@ mod kit;
 pub mod process;
 #[cfg(test)]
 pub(crate) mod testing;
-mod tree;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

@@ -1,4 +1,4 @@
-//! A backend's process tree: the child and every process it starts, so a
+//! A process tree: the child and every process it starts, so a
 //! hard kill reaches a script shim's real process and the CLI's own
 //! subprocesses, not just the direct child.
 //!
@@ -20,44 +20,44 @@
 
 use tokio::process::{Child, Command};
 
-pub(super) struct ProcessTree {
-    backend: &'static str,
+pub(crate) struct ProcessTree {
+    label: &'static str,
     inner: Option<imp::Tree>,
 }
 
 impl ProcessTree {
     /// Readies `command` so the child it spawns can lead a tree.
-    pub(super) fn prepare(command: &mut Command) {
+    pub(crate) fn prepare(command: &mut Command) {
         imp::prepare(command);
     }
 
     /// Puts the freshly spawned `child` and its future descendants in one
     /// tree. On failure, logs a warning and returns a tree that kills nothing.
-    pub(super) fn attach(child: &Child, backend: &'static str) -> Self {
+    pub(crate) fn attach(child: &Child, label: &'static str) -> Self {
         let inner = match imp::Tree::attach(child) {
             Ok(tree) => Some(tree),
             Err(error) => {
                 tracing::warn!(
-                    backend,
+                    label,
                     %error,
-                    "cannot group the backend's processes; a kill reaches only the backend process itself"
+                    "cannot group the process tree; a kill reaches only the process itself"
                 );
                 None
             }
         };
-        Self { backend, inner }
+        Self { label, inner }
     }
 
     /// Kills every process in the tree. Must not be called once the child
     /// has been reaped (see [`ProcessTree::child_reaped`]).
-    pub(super) fn kill(&self) {
+    pub(crate) fn kill(&self) {
         if let Some(tree) = &self.inner
             && let Err(error) = tree.kill()
         {
             tracing::warn!(
-                backend = self.backend,
+                label = self.label,
                 %error,
-                "cannot kill the backend's process tree"
+                "cannot kill the process tree"
             );
         }
     }
@@ -67,14 +67,14 @@ impl ProcessTree {
     /// reused once the group is empty, so it is never killed again, not even
     /// on drop. On Windows the job stays: dropping it kills any descendant
     /// left running. Call it right after the reap, and only once.
-    pub(super) fn child_reaped(&mut self) {
+    pub(crate) fn child_reaped(&mut self) {
         if let Some(tree) = &mut self.inner
             && let Err(error) = tree.child_reaped()
         {
             tracing::warn!(
-                backend = self.backend,
+                label = self.label,
                 %error,
-                "cannot kill what the backend left running"
+                "cannot kill what the process left running"
             );
         }
     }
@@ -107,7 +107,7 @@ mod imp {
         pub(super) fn attach(child: &Child) -> io::Result<Self> {
             let process = child
                 .raw_handle()
-                .ok_or_else(|| io::Error::other("the backend process has already exited"))?;
+                .ok_or_else(|| io::Error::other("the process has already exited"))?;
             // SAFETY: both arguments may be null (default security, no
             // name); the call returns a new handle or null.
             let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
@@ -182,7 +182,7 @@ mod imp {
         pub(super) fn attach(child: &Child) -> io::Result<Self> {
             let pid = child
                 .id()
-                .ok_or_else(|| io::Error::other("the backend process has already exited"))?;
+                .ok_or_else(|| io::Error::other("the process has already exited"))?;
             let pgid = libc::pid_t::try_from(pid).map_err(io::Error::other)?;
             Ok(Self { pgid: Some(pgid) })
         }

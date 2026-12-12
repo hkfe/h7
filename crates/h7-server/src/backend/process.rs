@@ -67,8 +67,8 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::instrument::WithSubscriber;
 
-use super::tree::ProcessTree;
 use super::{AgentCommand, BackendHandle};
+use crate::tree::ProcessTree;
 
 const CHANNEL_CAPACITY: usize = 256;
 /// How long a child may take to exit after its stdin is closed, unless its
@@ -835,19 +835,13 @@ async fn read_capped(mut pipe: Pipe<impl AsyncRead + Unpin>) -> String {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::sync::OnceLock;
     use std::time::{Duration, Instant};
 
     use super::*;
     use crate::backend::AgentCommand;
+    use crate::backend::testing::{Grandchild, assert_gone, echo_lines};
 
     const WAIT: Duration = Duration::from_secs(10);
-
-    /// The `echo_lines` example, built once per test run.
-    fn echo_lines() -> &'static Path {
-        static EXE: OnceLock<PathBuf> = OnceLock::new();
-        EXE.get_or_init(|| crate::backend::testing::example("echo_lines"))
-    }
 
     /// `{"ready":true}` (or the non-JSON `ready again`) is the session start;
     /// any other line is final text.
@@ -1533,123 +1527,6 @@ mod tests {
         drop(commands);
     }
 
-    /// A process started by the child, watched by pid. Killed on drop if it
-    /// is still alive, so a failing test does not leave it behind; never once
-    /// it has been seen gone, since on Unix its pid may then belong to
-    /// another process.
-    struct Grandchild {
-        pid: u32,
-        #[cfg(windows)]
-        handle: std::os::windows::io::OwnedHandle,
-        /// Set when `alive` has found it gone.
-        gone: std::cell::Cell<bool>,
-    }
-
-    #[cfg(windows)]
-    impl Grandchild {
-        fn watch(pid: u32) -> Self {
-            use std::os::windows::io::FromRawHandle;
-            use windows_sys::Win32::System::Threading::{
-                OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-            };
-            // SAFETY: OpenProcess takes no pointers; it returns a new handle
-            // or null.
-            let raw = unsafe {
-                OpenProcess(
-                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
-                    0,
-                    pid,
-                )
-            };
-            assert!(!raw.is_null(), "cannot open the grandchild {pid}");
-            // SAFETY: `raw` is a valid process handle owned by nothing else.
-            let handle = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) };
-            Self {
-                pid,
-                handle,
-                gone: std::cell::Cell::new(false),
-            }
-        }
-
-        /// Whether it is still running; `None` if that cannot be told.
-        fn probe(&self) -> Option<bool> {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::Foundation::STILL_ACTIVE;
-            use windows_sys::Win32::System::Threading::GetExitCodeProcess;
-            let mut code = 0u32;
-            // SAFETY: the handle is open for the life of `self`, and `code`
-            // is a valid place for the exit code.
-            let ok = unsafe { GetExitCodeProcess(self.handle.as_raw_handle(), &mut code) };
-            (ok != 0).then_some(code == STILL_ACTIVE as u32)
-        }
-
-        fn kill(&self) {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::System::Threading::TerminateProcess;
-            // SAFETY: the handle is open for the life of `self` and grants
-            // PROCESS_TERMINATE.
-            unsafe { TerminateProcess(self.handle.as_raw_handle(), 1) };
-        }
-    }
-
-    #[cfg(unix)]
-    impl Grandchild {
-        fn watch(pid: u32) -> Self {
-            Self {
-                pid,
-                gone: std::cell::Cell::new(false),
-            }
-        }
-
-        /// Whether it is still running; `None` if that cannot be told.
-        fn probe(&self) -> Option<bool> {
-            let pid = libc::pid_t::try_from(self.pid).ok()?;
-            // SAFETY: signal 0 only checks that the process exists.
-            if unsafe { libc::kill(pid, 0) } != 0 {
-                return Some(false);
-            }
-            // A zombie has exited; only its parent's reaping is missing.
-            #[cfg(target_os = "linux")]
-            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-                let state = stat.rsplit(')').next().unwrap_or("").trim_start();
-                if state.starts_with('Z') {
-                    return Some(false);
-                }
-            }
-            Some(true)
-        }
-
-        fn kill(&self) {
-            let Ok(pid) = libc::pid_t::try_from(self.pid) else {
-                return;
-            };
-            // SAFETY: kill takes no pointers. Only called right after
-            // `probe` saw the process, and never after it was seen gone.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-        }
-    }
-
-    impl Grandchild {
-        fn alive(&self) -> bool {
-            let alive = self
-                .probe()
-                .unwrap_or_else(|| panic!("cannot query the grandchild {}", self.pid));
-            if !alive {
-                self.gone.set(true);
-            }
-            alive
-        }
-    }
-
-    impl Drop for Grandchild {
-        /// Never panics: it may run while a failed test unwinds.
-        fn drop(&mut self) {
-            if !self.gone.get() && self.probe() == Some(true) {
-                self.kill();
-            }
-        }
-    }
-
     /// Spawns `echo_lines`, has it start a grandchild that sleeps for a
     /// minute, and keeps the child running after its stdin closes.
     async fn spawn_with_grandchild() -> (BackendHandle, Grandchild) {
@@ -1679,19 +1556,6 @@ mod tests {
         let grandchild = Grandchild::watch(pid);
         assert!(grandchild.alive(), "the grandchild {pid} is not running");
         (h, grandchild)
-    }
-
-    /// Fails unless the grandchild is gone within 5 s.
-    async fn assert_gone(grandchild: &Grandchild) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while grandchild.alive() {
-            assert!(
-                Instant::now() < deadline,
-                "the grandchild {} is still running",
-                grandchild.pid
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
     }
 
     #[tokio::test]
