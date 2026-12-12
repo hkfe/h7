@@ -1215,11 +1215,13 @@ impl App {
 
     /// Sends the input, or creates a session with it when there is none.
     fn submit(&mut self) -> Vec<Effect> {
-        if self.input.text().trim().is_empty() {
+        // Commands see the pastes, not their tokens.
+        let full = self.input.submit_text();
+        if full.trim().is_empty() {
             return Vec::new();
         }
         if self.has_capability(capability::COMMANDS)
-            && let Some((name, args)) = parse_command(self.input.text())
+            && let Some((name, args)) = parse_command(&full)
         {
             return self.command_input(name, args);
         }
@@ -1232,7 +1234,7 @@ impl App {
             self.set_status(EXITED_MESSAGE, Some(until));
             return Vec::new();
         }
-        if self.has_capability(capability::COMMANDS) && self.input.text().starts_with("//") {
+        if self.has_capability(capability::COMMANDS) && full.starts_with("//") {
             let text = self.input.take();
             return self.send_text(text[1..].to_owned());
         }
@@ -1636,12 +1638,10 @@ impl App {
             return;
         }
         if let AgentEvent::UserMessage { text, .. } = event
-            && session
-                .queued
-                .first()
-                .is_some_and(|q| q.trim() == text.trim())
+            && let Some(at) = session.queued.iter().position(|q| q.trim() == text.trim())
         {
-            session.queued.remove(0);
+            // Entries before it never echoed: they are not waiting any more.
+            session.queued.drain(..=at);
         }
         let moved = session.transcript.dropped() - dropped;
         if moved > 0
@@ -1726,7 +1726,9 @@ impl App {
                 if state != SessionState::Running {
                     session.interrupting = false;
                 }
-                if state == SessionState::Exited {
+                if state == SessionState::Exited
+                    || (state == SessionState::Idle && session.info.queued == 0)
+                {
                     session.queued.clear();
                 }
                 vec![Effect::RefreshSessions]
@@ -2507,30 +2509,56 @@ impl Input {
         } else {
             format!("{chars} chars")
         };
-        let token = format!("[paste {} \u{b7} {size}]", self.pastes.len() + 1);
+        // Pastes whose token was deleted are forgotten, and the number is the
+        // smallest not used by a token still in the text.
+        let mut keep: Vec<usize> = self.token_ranges().iter().map(|r| r.2).collect();
+        keep.sort_unstable();
+        keep.dedup();
+        self.pastes = keep.into_iter().map(|i| self.pastes[i].clone()).collect();
+        let used: Vec<usize> = self
+            .pastes
+            .iter()
+            .filter_map(|(t, _)| t.strip_prefix("[paste ")?.split(' ').next()?.parse().ok())
+            .collect();
+        let number = (1..).find(|n| !used.contains(n)).unwrap_or(1);
+        let token = format!("[paste {number} \u{b7} {size}]");
         self.insert_str(&token);
         self.pastes.push((token, content));
     }
 
     /// The text with every paste token replaced by its paste.
+    /// Done in one pass over the text, so a paste is never scanned for
+    /// tokens. (A typed string identical to a live token still counts as it.)
     fn submit_text(&self) -> String {
-        let mut text = self.text.clone();
-        for (token, content) in &self.pastes {
-            text = text.replace(token.as_str(), content);
+        let mut out = String::new();
+        let mut at = 0;
+        for (start, end, index) in self.token_ranges() {
+            if start < at {
+                continue;
+            }
+            out.push_str(&self.text[at..start]);
+            out.push_str(&self.pastes[index].1);
+            at = end;
         }
-        text
+        out.push_str(&self.text[at..]);
+        out
     }
 
-    /// The byte ranges of the paste tokens in the text.
-    fn token_ranges(&self) -> Vec<(usize, usize)> {
-        self.pastes
+    /// The paste tokens in the text, by position: (start, end, index into
+    /// `pastes`).
+    fn token_ranges(&self) -> Vec<(usize, usize, usize)> {
+        let mut ranges: Vec<_> = self
+            .pastes
             .iter()
-            .flat_map(|(token, _)| {
+            .enumerate()
+            .flat_map(|(index, (token, _))| {
                 self.text
                     .match_indices(token.as_str())
-                    .map(|(start, _)| (start, start + token.len()))
+                    .map(move |(start, _)| (start, start + token.len(), index))
             })
-            .collect()
+            .collect();
+        ranges.sort_unstable();
+        ranges
     }
 
     /// Deletes back to the start of the cursor's line.
@@ -2736,6 +2764,14 @@ impl Input {
             used += w;
             position = start + offset + grapheme.len();
         }
+        // Never inside a paste token.
+        if let Some((token_start, _, _)) = self
+            .token_ranges()
+            .into_iter()
+            .find(|&(s, e, _)| s < position && position < e)
+        {
+            position = token_start;
+        }
         self.cursor = position;
     }
 
@@ -2750,10 +2786,10 @@ impl Input {
     }
 
     fn prev_boundary(&self, at: usize) -> usize {
-        if let Some((start, _)) = self
+        if let Some((start, _, _)) = self
             .token_ranges()
             .into_iter()
-            .find(|&(start, end)| start < at && at <= end)
+            .find(|&(start, end, _)| start < at && at <= end)
         {
             return start;
         }
@@ -2764,10 +2800,10 @@ impl Input {
     }
 
     fn next_boundary(&self, at: usize) -> usize {
-        if let Some((_, end)) = self
+        if let Some((_, end, _)) = self
             .token_ranges()
             .into_iter()
-            .find(|&(start, end)| start <= at && at < end)
+            .find(|&(start, end, _)| start <= at && at < end)
         {
             return end;
         }
@@ -2833,6 +2869,55 @@ mod tests {
         // Words and kills treat it as one too.
         input.kill_word_back();
         assert_eq!(input.text(), "");
+    }
+
+    #[test]
+    fn vertical_moves_never_land_inside_a_paste_token() {
+        let mut input = Input::default();
+        input.paste(&"x\n".repeat(10));
+        input.newline();
+        input.insert_str("zzzzz");
+        input.up();
+        assert_eq!(input.cursor(), (0, 0), "snapped out of the token");
+        input.delete();
+        assert_eq!(input.text(), "\nzzzzz", "the token went whole");
+        let mut input = Input::default();
+        input.insert_str("abcdefghijklmnopqrstuvwxyz\n");
+        input.paste(&"x\n".repeat(10));
+        input.up();
+        input.right();
+        input.down();
+        input.backspace();
+        assert!(!input.text().contains("[paste") || input.text().contains("lines]"));
+        let _ = input.submit_text();
+    }
+
+    #[test]
+    fn expansion_is_one_pass_and_numbers_follow_visible_tokens() {
+        let mut input = Input::default();
+        let tricky = format!("{}[paste 2 \u{b7} 10 lines]", "x\n".repeat(10));
+        input.paste(&tricky);
+        input.insert_char(' ');
+        input.paste(&"y\n".repeat(10));
+        assert_eq!(
+            input.text(),
+            "[paste 1 \u{b7} 11 lines] [paste 2 \u{b7} 10 lines]"
+        );
+        assert_eq!(
+            input.submit_text(),
+            format!("{tricky} {}", "y\n".repeat(10)),
+            "a paste is not scanned for tokens"
+        );
+        // Delete the first token: the next one is numbered 1 again.
+        input.home();
+        input.delete();
+        input.end();
+        input.paste(&"z\n".repeat(10));
+        assert!(
+            input.text().ends_with("[paste 1 \u{b7} 10 lines]"),
+            "{}",
+            input.text()
+        );
     }
 
     #[test]
@@ -5126,6 +5211,41 @@ mod model_tests {
                 args: "all".into()
             }]
         );
+    }
+
+    #[test]
+    fn a_slash_command_gets_the_pasted_text_not_its_token() {
+        let mut app = attached_with(&["commands"]);
+        typed(&mut app, "/notes ");
+        let text: String = (0..9).map(|i| format!("l{i}\n")).collect();
+        app.update(Action::Paste(text.clone()));
+        assert!(app.input_text().contains("[paste 1"));
+        assert_eq!(
+            app.update(key(KeyCode::Enter)),
+            vec![Effect::RunCommand {
+                session_id: "s1".into(),
+                name: "notes".into(),
+                args: text.trim().into()
+            }]
+        );
+    }
+
+    #[test]
+    fn queue_preview_drops_entries_that_never_echoed() {
+        let (mut app, _) = attached();
+        running(&mut app, "s1");
+        for m in ["lost", "kept"] {
+            send_msg(&mut app, m);
+        }
+        assert_eq!(app.queued_rows(), 2);
+        app.update(event("s1", 1, user("kept")));
+        assert_eq!(app.queued_rows(), 0);
+        send_msg(&mut app, "again");
+        app.update(Action::State {
+            session_id: "s1".into(),
+            state: SessionState::Idle,
+        });
+        assert_eq!(app.queued_rows(), 0, "idle with nothing pending");
     }
 
     #[test]
