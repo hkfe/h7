@@ -1,7 +1,10 @@
 //! H7 ships no plugins (owner decision, M5). Nothing outside the tests may name the test plugins
-//! or embed plugin sources.
+//! or embed plugin sources. The embedded Luau files are library code: the prelude and the
+//! standard library.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+const STD_MODULES: usize = 2;
 
 #[test]
 fn no_plugin_source_is_embedded_or_installed() {
@@ -15,8 +18,7 @@ fn no_plugin_source_is_embedded_or_installed() {
     ] {
         for file in rust_files(&std::path::Path::new(root).join(crate_dir)) {
             let text = std::fs::read_to_string(&file).unwrap();
-            // Backends embed their recorded JSON fixtures in tests; only Luau sources matter here.
-            // The sandbox's prelude is the one embedded Luau file.
+            // Backends embed recorded JSON fixtures in tests; only Luau sources matter here.
             let luau = text
                 .match_indices("include_str!(")
                 .filter(|(at, _)| {
@@ -26,10 +28,13 @@ fn no_plugin_source_is_embedded_or_installed() {
                         .is_some_and(|line| line.contains(".luau\")"))
                 })
                 .count();
-            let allowed =
-                file.ends_with("prelude.rs") && text.contains("include_str!(\"prelude.luau\")");
+            // The prelude and the standard library are the embedded Luau files, each in its one place.
+            let allowed = (file.ends_with("prelude.rs")
+                && text.contains("include_str!(\"prelude.luau\")")
+                && luau == 1)
+                || (file.ends_with("stdlib.rs") && luau <= STD_MODULES);
             assert!(
-                luau == 0 || (allowed && luau == 1),
+                luau == 0 || allowed,
                 "{}: embeds Luau source",
                 file.display()
             );
@@ -42,6 +47,36 @@ fn no_plugin_source_is_embedded_or_installed() {
         !std::path::Path::new(root).join("examples/plugins").exists(),
         "examples/plugins must not exist: H7 ships no plugins"
     );
+}
+
+#[test]
+fn the_standard_library_is_library_code() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/std");
+    let stdlib =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib.rs")).unwrap();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let source = std::fs::read_to_string(&path).unwrap();
+        for call in [
+            "h7.on(",
+            "h7.command(",
+            "h7.tool(",
+            "h7.status(",
+            "h7.key(",
+            "h7.setting(",
+        ] {
+            assert!(
+                !source.contains(call),
+                "{}: library code registers nothing",
+                path.display()
+            );
+        }
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        assert!(
+            stdlib.contains(&format!("include_str!(\"std/{name}\")")),
+            "{name} is not loaded by stdlib.rs"
+        );
+    }
 }
 
 fn rust_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {

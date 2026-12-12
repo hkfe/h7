@@ -106,6 +106,7 @@ pub fn install(lua: &Lua, cx: Rc<ApiContext>) -> mlua::Result<Prelude> {
     task::install(lua, &raw, &cx)?;
     let prelude = prelude::load(lua, raw)?;
     system::set_shim(&cx, prelude.invoke.clone());
+    crate::stdlib::install(lua, &prelude.h7)?;
     let log: Table = prelude.h7.get("log")?;
     lua.globals().set("print", log.get::<Function>("info")?)?;
     lua.set_app_data(cx);

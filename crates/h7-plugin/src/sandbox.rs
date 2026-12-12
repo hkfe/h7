@@ -110,6 +110,11 @@ pub fn install_require(lua: &Lua, plugin_dir: &Path) -> mlua::Result<()> {
     // values are handles, which do not keep the state alive.
     let modules: RefCell<HashMap<PathBuf, Module>> = RefCell::new(HashMap::new());
     let require = host_fn(lua, move |lua, name: String| {
+        if name.starts_with('@') {
+            return Err(mlua::Error::runtime(format!(
+                "require: '{name}' is not a module; H7's standard library is already loaded as h7.mailbox and h7.workflow"
+            )));
+        }
         let refused = name.is_empty()
             || name.contains("..")
             || name.contains(':')
