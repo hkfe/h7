@@ -132,6 +132,13 @@
 //! (`--output-format`) closes it. Nothing is pre-allowed, so each call
 //! arrives as a `can_use_tool` request for `mcp__h7__<name>` (kind `plugin`,
 //! mapped by [`tool_kind`]).
+//!
+//! Checked by hand against the real CLI (a manual run on 2026-12-12, never
+//! in tests): it accepts the inline JSON, starts `h7 mcp-bridge` from it and
+//! lists the tool (the agent used `mcp__h7__note_add`, after a `ToolSearch`
+//! step); the call arrived as a `can_use_tool` request of kind `plugin`, ran
+//! only once approved, and the agent saw the tool's text. The
+//! `protocolVersion` it asked for in `initialize` was not captured.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
