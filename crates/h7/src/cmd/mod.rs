@@ -36,10 +36,16 @@ pub fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
 
 /// Connects as a CLI client; starts the server first when `autostart` is set.
 pub async fn connect(autostart: bool) -> anyhow::Result<Client> {
+    connect_with(autostart, vec![]).await
+}
+
+/// Like [`connect`], telling the server which optional capabilities the
+/// client uses (`h7_protocol::methods::capability`).
+pub async fn connect_with(autostart: bool, capabilities: Vec<String>) -> anyhow::Result<Client> {
     Ok(Client::connect(ConnectOptions {
         autostart,
         kind: ClientKind::Cli,
-        capabilities: vec![],
+        capabilities,
     })
     .await?)
 }

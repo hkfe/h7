@@ -37,8 +37,9 @@ use h7_client::{Client, ClientError};
 use h7_protocol::methods::{
     Empty, SessionApproveParams, SessionCreateParams, SessionCreateResult, SessionEventParams,
     SessionIdParams, SessionInfo, SessionListResult, SessionSendParams, SessionSendResult,
-    SessionStateParams, SessionSubscribeParams, SessionSubscribeResult, method,
+    SessionStateParams, SessionSubscribeParams, SessionSubscribeResult, capability, method,
 };
+use h7_protocol::plugin::{CommandListResult, CommandRunParams, StatusUpdatedParams};
 use h7_protocol::rpc::Notification;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
@@ -139,7 +140,7 @@ pub fn run(args: TuiArgs) -> anyhow::Result<()> {
         );
         // Before the terminal is taken over, so that a server that cannot be
         // reached or started is reported like in any other command.
-        let client = crate::cmd::connect(true).await?;
+        let client = crate::cmd::connect_with(true, vec![capability::COMMANDS.into()]).await?;
 
         let guard = TerminalGuard::enter().context("cannot take over the terminal")?;
         let mut out = io::stdout();
@@ -428,6 +429,27 @@ impl Requests {
                     },
                 )
             }
+            Effect::ListCommands => answer(
+                client.start_request(method::COMMAND_LIST, Empty {}),
+                |listed: CommandListResult| {
+                    Some(Outcome::Action(Action::Commands(listed.commands)))
+                },
+            ),
+            Effect::RunCommand {
+                session_id,
+                name,
+                args,
+            } => {
+                let params = CommandRunParams {
+                    session_id: session_id.clone(),
+                    name: name.clone(),
+                    args: args.clone(),
+                };
+                answer(
+                    client.start_request(method::COMMAND_RUN, params),
+                    |_: Empty| None,
+                )
+            }
             // The loop's own: it never gets here.
             Effect::Quit => Box::pin(std::future::ready(Ok(None))),
         }
@@ -456,6 +478,9 @@ fn failure(effect: &Effect, error: &ClientError) -> String {
         Effect::Unsubscribe { .. } => "could not leave the session",
         Effect::Close { .. } => "could not close the session",
         Effect::RefreshSessions => "could not list the sessions",
+        Effect::ListCommands => "could not list commands",
+        // The model puts `/<name>: ` in front of the server's own words.
+        Effect::RunCommand { .. } => return error.to_string(),
         Effect::Quit => "could not quit",
     };
     format!("{what}: {error}")
@@ -478,6 +503,13 @@ fn notified(notification: Notification) -> Option<Action> {
             Some(Action::State {
                 session_id: params.session_id,
                 state: params.state,
+            })
+        }
+        method::STATUS_UPDATED => {
+            let params: StatusUpdatedParams = serde_json::from_value(notification.params).ok()?;
+            Some(Action::Status {
+                session_id: params.session_id,
+                segments: params.segments,
             })
         }
         _ => None,

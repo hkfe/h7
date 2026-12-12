@@ -18,11 +18,15 @@ use h7_client::ConnectOptions;
 use h7_protocol::PROTOCOL_VERSION;
 use h7_protocol::codec::{MessageReader, write_message};
 use h7_protocol::event::SessionState;
+use h7_protocol::event::{AgentEvent, NoticeLevel};
 use h7_protocol::methods::{ClientKind, HelloResult, capability};
+use h7_protocol::plugin::{CommandInfo, PluginInfo, StatusSegment, ToolCallResult, ToolInfo};
 use h7_protocol::rpc::{Message, Response, RpcError, code};
 use h7_protocol::test_support::TempHome;
 use h7_protocol::transport;
 use h7_server::ServerConfig;
+use h7_server::bus::{AfterRecord, Interceptor};
+use h7_server::plugins::{PluginError, PluginHost, SessionActions, StatusCx};
 use ratatui::backend::{ClearType, TestBackend, WindowSize};
 use ratatui::buffer::Cell;
 use ratatui::layout::{Position, Size};
@@ -166,11 +170,16 @@ struct Server {
 
 impl Server {
     async fn start() -> Server {
+        Server::start_with(None).await
+    }
+
+    async fn start_with(plugins: Option<Arc<dyn PluginHost>>) -> Server {
         let home = TempHome::new();
         let task = tokio::spawn(h7_server::run(ServerConfig {
             enable_fake_backend: true,
             handle_signals: false,
             take_start_lock: true,
+            plugins,
             ..Default::default()
         }));
         let server = Server { task, home };
@@ -202,12 +211,16 @@ impl Server {
 
 /// Connects to the test's server, retrying while it has not bound yet.
 async fn connect() -> Client {
+    connect_with(vec![]).await
+}
+
+async fn connect_with(capabilities: Vec<String>) -> Client {
     let connecting = async {
         loop {
             let options = ConnectOptions {
                 autostart: false,
                 kind: ClientKind::Cli,
-                capabilities: vec![],
+                capabilities: capabilities.clone(),
             };
             match Client::connect(options).await {
                 Ok(client) => return client,
@@ -250,7 +263,7 @@ impl Ui {
             fault: None,
         };
         adjust(&mut options);
-        let client = connect().await;
+        let client = connect_with(vec![capability::COMMANDS.into()]).await;
         let screen = Arc::new(Mutex::new(TestBackend::new(COLUMNS, ROWS)));
         let (draws_tx, draws) = watch::channel(0);
         let backend = SharedBackend {
@@ -1184,4 +1197,117 @@ fn the_cell_size_is_asked_for_only_when_the_screensaver_can_show() {
     let aspect = startup_aspect(None, ask);
     assert!(!asked.get(), "asked with the screensaver off");
     assert_eq!(aspect, screensaver::DEFAULT_ASPECT);
+}
+
+/// A plugin host with one command, `hello`, which notices `hello <args>` in
+/// its session, and a status segment naming the session's state.
+struct HelloHost {
+    actions: Mutex<Option<Arc<dyn SessionActions>>>,
+    changes: watch::Sender<u64>,
+}
+
+impl HelloHost {
+    fn shared() -> Arc<dyn PluginHost> {
+        Arc::new(HelloHost {
+            actions: Mutex::new(None),
+            changes: watch::channel(0).0,
+        })
+    }
+}
+
+struct PassThrough;
+
+#[async_trait::async_trait]
+impl Interceptor for PassThrough {
+    async fn intercept(&self, _: &str, event: AgentEvent, _: &mut AfterRecord) -> Vec<AgentEvent> {
+        vec![event]
+    }
+}
+
+#[async_trait::async_trait]
+impl PluginHost for HelloHost {
+    async fn start(&self, actions: Arc<dyn SessionActions>) {
+        *self.actions.lock().unwrap() = Some(actions);
+    }
+    async fn stop(&self) {}
+    fn interceptor(&self) -> Arc<dyn Interceptor> {
+        Arc::new(PassThrough)
+    }
+    fn commands(&self) -> Vec<CommandInfo> {
+        vec![CommandInfo {
+            name: "hello".into(),
+            description: "Greets".into(),
+            plugin: "stub".into(),
+        }]
+    }
+    async fn run_command(
+        &self,
+        session_id: &str,
+        name: &str,
+        args: &str,
+    ) -> Result<(), PluginError> {
+        if name != "hello" {
+            return Err(PluginError::UnknownCommand(name.into()));
+        }
+        let actions = self.actions.lock().unwrap().clone().unwrap();
+        actions
+            .notice(session_id, NoticeLevel::Info, format!("hello {args}"))
+            .map_err(|e| PluginError::Failed(e.to_string()))
+    }
+    fn tools(&self) -> Vec<ToolInfo> {
+        Vec::new()
+    }
+    async fn call_tool(&self, name: &str, _: serde_json::Value) -> ToolCallResult {
+        ToolCallResult {
+            text: format!("unknown tool: {name}"),
+            is_error: true,
+        }
+    }
+    async fn status(&self, cx: &StatusCx) -> Vec<StatusSegment> {
+        let state = serde_json::to_value(cx.state).unwrap();
+        vec![StatusSegment {
+            plugin: "stub".into(),
+            text: format!("seg-{}", state.as_str().unwrap()),
+        }]
+    }
+    fn list(&self) -> Vec<PluginInfo> {
+        Vec::new()
+    }
+    async fn reload(&self, _: Option<&str>) -> Result<Vec<PluginInfo>, PluginError> {
+        Ok(Vec::new())
+    }
+    async fn set_enabled(&self, name: &str, _: bool) -> Result<PluginInfo, PluginError> {
+        Err(PluginError::NotFound(name.into()))
+    }
+    fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_command_runs_and_its_status_segment_is_shown() {
+    let server = Server::start_with(Some(HelloHost::shared())).await;
+    let mut ui = Ui::open(server.cwd()).await;
+    ui.say("hi");
+    ui.wait_for(&["echo: hi", "idle"]).await;
+
+    ui.say("/hello you");
+    let rows = ui.wait_for(&["hello you", "seg-idle"]).await;
+    assert!(has(&rows, "idle"), "{rows:#?}");
+
+    // Tab completes, and /help lists the command the server gave.
+    ui.type_text("/hel");
+    ui.key(KeyCode::Tab);
+    ui.wait_for(&["› /hel", "/help /hello"]).await;
+    ui.key(KeyCode::Esc);
+    ui.say("/help");
+    ui.wait_for(&["Commands", "/hello", "Greets"]).await;
+    ui.key(KeyCode::Esc);
+
+    // A failure of the command is shown with its name.
+    ui.say("/nope");
+    ui.wait_for(&["/nope: "]).await;
+
+    ui.quit().await;
+    server.stop().await;
 }

@@ -47,6 +47,8 @@ pub enum Command {
     Bottom,
     /// F1.
     Help,
+    /// Tab: complete a `/command` name.
+    Complete,
     // Switcher.
     /// Up or k.
     SelectPrev,
@@ -116,6 +118,8 @@ const NORMAL_HELP: &[(&str, &str)] = &[
     ("Up, Down", "input history"),
     ("Ctrl+Left, Ctrl+Right", "move by word"),
     ("F1", "this help"),
+    ("Tab", "complete a /command"),
+    ("/help", "this help, with the commands"),
 ];
 
 /// Maps a key event in `mode` to a command. Only presses and repeats count:
@@ -185,6 +189,7 @@ fn normal(key: &KeyEvent) -> Option<Command> {
         KeyCode::PageUp => PageUp,
         KeyCode::PageDown => PageDown,
         KeyCode::F(1) => Help,
+        KeyCode::Tab => Complete,
         _ => return None,
     })
 }
@@ -295,7 +300,8 @@ mod tests {
             (plain(KeyCode::PageDown), Some(PageDown)),
             (plain(KeyCode::F(1)), Some(Help)),
             (plain(KeyCode::F(2)), None),
-            (plain(KeyCode::Tab), None),
+            (plain(KeyCode::Tab), Some(Complete)),
+            (plain(KeyCode::BackTab), None),
         ];
         for (key, expected) in table {
             assert_eq!(map(&key, &Mode::Normal), expected, "{key:?}");
