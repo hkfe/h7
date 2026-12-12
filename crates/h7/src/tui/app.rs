@@ -1655,6 +1655,8 @@ impl App {
                     current: false,
                     disabled: Some("type a value".into()),
                     danger: false,
+                    lead: Vec::new(),
+                    tag_tone: None,
                 };
                 let entries = match spec.kind {
                     ArgKind::Enum => {
@@ -1687,6 +1689,8 @@ impl App {
                                     tag: String::new(),
                                     disabled: None,
                                     danger: false,
+                                    lead: Vec::new(),
+                                    tag_tone: None,
                                 })
                                 .collect()
                         }
@@ -1711,6 +1715,8 @@ impl App {
                             current: Some(s.info.id.as_str()) == self.active.as_deref(),
                             disabled: None,
                             danger: false,
+                            lead: Vec::new(),
+                            tag_tone: None,
                         })
                         .collect(),
                     // The path walker comes later.
@@ -1774,6 +1780,8 @@ impl App {
             current: false,
             disabled: None,
             danger: false,
+            lead: Vec::new(),
+            tag_tone: None,
         }];
         entries.extend(self.commands.iter().map(|c| Entry {
             label: format!("/{}", c.name),
@@ -1782,6 +1790,8 @@ impl App {
             current: false,
             disabled: None,
             danger: false,
+            lead: Vec::new(),
+            tag_tone: None,
         }));
         entries
     }
@@ -2409,6 +2419,8 @@ impl App {
                 current: false,
                 disabled: None,
                 danger: false,
+                lead: Vec::new(),
+                tag_tone: None,
             })
             .collect();
         popup::rank(&entries, query)
@@ -5191,6 +5203,9 @@ mod model_tests {
         app.update(key(KeyCode::Char('9')));
         assert!(app.switcher_ranked(Some("s9")).is_empty());
         // Nothing matches: Enter does nothing but close.
+        let mut closed = app.clone();
+        assert_eq!(closed.update(key(KeyCode::Enter)), []);
+        assert_eq!(closed.mode(), &Mode::Normal);
         app.update(key(KeyCode::Backspace));
         assert_eq!(app.switcher_ranked(Some("s")).len(), 2);
         app.update(key(KeyCode::Esc));

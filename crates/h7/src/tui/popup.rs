@@ -37,6 +37,25 @@ pub struct Entry {
     /// The row is something that must not be picked by accident (bypass):
     /// label, detail and tag draw in the error colour.
     pub danger: bool,
+    /// Styled text drawn before the label (an identity bar, a state glyph).
+    pub lead: Vec<Lead>,
+    /// The tag's own tone instead of dim.
+    pub tag_tone: Option<Tone>,
+}
+
+/// A piece of an entry's lead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lead {
+    pub text: String,
+    pub style: LeadStyle,
+}
+
+/// How a lead piece is coloured.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeadStyle {
+    Tone(Tone),
+    /// The identity colour of this session id.
+    Swatch(String),
 }
 
 /// Fuzzy subsequence match (case-insensitive): the char indices of `label`
@@ -202,7 +221,20 @@ pub fn draw_list(
         .map(|(i, _)| display_width(&one_line(&view.entries[*i].label)))
         .max()
         .unwrap_or(0);
-    let label_x = left + 4;
+    let lead_width = view
+        .ranked
+        .iter()
+        .map(|(i, _)| {
+            view.entries[*i]
+                .lead
+                .iter()
+                .map(|l| display_width(&one_line(&l.text)))
+                .sum::<usize>()
+        })
+        .max()
+        .unwrap_or(0);
+    let lead_x = left + 4;
+    let label_x = lead_x.saturating_add(cells(lead_width));
     let detail_x = label_x.saturating_add(cells(label_width + 2));
     let tag_end = card.right().saturating_sub(3);
     let bold = Modifier::BOLD;
@@ -232,12 +264,30 @@ pub fn draw_list(
         } else {
             (Tone::Text, Tone::Muted)
         };
-        let (tag, tag_style) = if entry.current {
+        let (tag, mut tag_style) = if entry.current {
             (CURRENT_TAG.to_owned(), theme.fg(Tone::Ok))
         } else {
-            let tone = if entry.danger { Tone::Err } else { Tone::Dim };
+            let tone = entry
+                .tag_tone
+                .unwrap_or(if entry.danger { Tone::Err } else { Tone::Dim });
             (one_line(&entry.tag), theme.fg(tone))
         };
+        if on && entry.tag_tone.is_some() {
+            tag_style = tag_style.add_modifier(bold);
+        }
+        let mut lead_at = lead_x;
+        for piece in &entry.lead {
+            let text = one_line(&piece.text);
+            let mut style = match &piece.style {
+                LeadStyle::Tone(tone) => theme.fg(*tone),
+                LeadStyle::Swatch(id) => theme.swatch(id),
+            };
+            if on {
+                style = style.add_modifier(bold);
+            }
+            put(buf, card, lead_at, y, &text, style);
+            lead_at = lead_at.saturating_add(cells(display_width(&text)));
+        }
         let tag_width = display_width(&tag);
         let tag_x = tag_end.saturating_sub(cells(tag_width));
         let label_room = usize::from(
@@ -377,6 +427,8 @@ mod tests {
             current: false,
             disabled: None,
             danger: false,
+            lead: Vec::new(),
+            tag_tone: None,
         }
     }
 

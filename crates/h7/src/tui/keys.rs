@@ -129,7 +129,7 @@ const SESSIONS_HELP: &[(&str, &str)] = &[
         "ctrl+n, ctrl+s, ctrl+w",
         "new, switch, close (asks y/n) session",
     ),
-    ("up, down, k, j", "switcher: move; enter opens"),
+    ("↑↓, k, j", "switcher: move; enter opens"),
     ("/", "switcher: filter by id, directory, model"),
     (
         "n, x, esc",
@@ -158,7 +158,7 @@ const APPROVAL_HELP: &[(&str, &str)] = &[
 /// The keys of the plugin panels (f2).
 const PANEL_HELP: &[(&str, &str)] = &[
     ("f2", "focus the next plugin panel"),
-    ("up, down, enter", "move, choose"),
+    ("↑↓, enter", "move, choose"),
     ("esc", "back to the input"),
 ];
 
@@ -187,7 +187,7 @@ const INPUT_HELP: &[(&str, &str)] = &[
         "interrupt; idle: twice quits, ctrl+d if empty",
     ),
     (
-        "up, down, ctrl+r",
+        "↑↓, ctrl+r",
         "input history, search it (ctrl+left/right: by word)",
     ),
     (
@@ -199,9 +199,10 @@ const INPUT_HELP: &[(&str, &str)] = &[
         "delete word; move back, forward by word",
     ),
     ("f1, /help", "this help, with the commands"),
+    ("tab", "complete a /command"),
     (
-        "tab, shift+tab",
-        "complete a /command; next permission mode",
+        "shift+tab",
+        "next permission mode (/permissions lists them)",
     ),
 ];
 
@@ -801,7 +802,7 @@ mod tests {
             "ctrl+w",
             "pageup",
             "wheel",
-            "up",
+            "↑↓",
             "f1",
             "ctrl+o",
             "alt+up",
@@ -838,7 +839,7 @@ mod tests {
                 "Panels"
             ]
         );
-        assert_lists("Sessions", &["up", "j", "k", "/", "n", "x", "esc"]);
+        assert_lists("Sessions", &["↑↓", "j", "k", "/", "n", "x", "esc"]);
         assert_lists("Approval", &["y", "n", "esc", "v"]);
         assert_lists("Panels", &["f2", "enter", "esc"]);
         for (title, rows) in HELP {

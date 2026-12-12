@@ -69,6 +69,8 @@ pub fn entries(modes: &[String], current: Option<&str>, agent: &str) -> Vec<Entr
                 current: current == Some(name.as_str()),
                 disabled: None,
                 danger,
+                lead: Vec::new(),
+                tag_tone: None,
             }
         })
         .collect()

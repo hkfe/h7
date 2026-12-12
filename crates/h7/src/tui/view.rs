@@ -51,7 +51,7 @@ const ID_WIDTH: usize = 12;
 /// The widest the overlays grow, borders included.
 const HELP_WIDTH: u16 = 90;
 /// The help card from `PREVIEW_MIN_COLUMNS` columns: room for two columns.
-const HELP_WIDE_WIDTH: u16 = 120;
+const HELP_WIDE_WIDTH: u16 = 200;
 
 /// Draws the whole screen for `app` in the colours of `theme`.
 pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
@@ -143,7 +143,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
         } => {
             draw_permissions(buf, &layout, app, entries, *selected, theme);
         }
-        Mode::Help => draw_help(buf, area, theme, app.commands(), app.keys()),
+        Mode::Help => draw_help(buf, area, theme, app.glyphs(), app.commands(), app.keys()),
         // The screensaver itself is the runtime's; under it the screen stays
         // as it was.
         Mode::Normal | Mode::Approval { .. } | Mode::Browse { .. } | Mode::Screensaver => {}
@@ -718,19 +718,26 @@ fn switcher_entries(app: &App) -> Vec<popup::Entry> {
         .iter()
         .zip(&identities)
         .map(|(info, identity)| {
-            let (word, _, glyph) = session_state(info, app);
+            let (word, tone, glyph) = session_state(info, app);
             let cwd = tools::shorten_middle(&one_line(&info.cwd.display().to_string()), 24, "…");
             popup::Entry {
-                label: format!(
-                    "{} {glyph} {}",
-                    g.bar,
-                    truncate(&one_line(&info.id), ID_WIDTH)
-                ),
+                label: truncate(&one_line(&info.id), ID_WIDTH),
                 detail: format!("{}  {cwd}", pad(identity, width)),
                 tag: word.to_owned(),
                 current: false,
                 disabled: None,
                 danger: false,
+                lead: vec![
+                    popup::Lead {
+                        text: format!("{} ", g.bar),
+                        style: popup::LeadStyle::Swatch(info.id.clone()),
+                    },
+                    popup::Lead {
+                        text: format!("{glyph} "),
+                        style: popup::LeadStyle::Tone(tone),
+                    },
+                ],
+                tag_tone: Some(tone),
             }
         })
         .collect()
@@ -906,54 +913,6 @@ fn draw_switcher(
         );
     }
 
-    // The identity bar, the state glyph and the state word in their own
-    // colours, over what the list drew.
-    if list.height() > 0 {
-        let (top, shown) = list.window();
-        let on_row = selected.min(ranked.len() - 1);
-        for row in top..top + shown {
-            let y = list_area.y + 2 + cells(row - top);
-            if y >= list_area.y + list.height() - 1 {
-                break;
-            }
-            let info = sessions[ranked[row].0];
-            let (word, tone, _) = session_state(info, app);
-            let bold = if row == on_row {
-                Modifier::BOLD
-            } else {
-                Modifier::empty()
-            };
-            let x = list_area.x + 4;
-            put(
-                buf,
-                list_area,
-                x,
-                y,
-                g.bar,
-                theme.swatch(&info.id).add_modifier(bold),
-            );
-            put(
-                buf,
-                list_area,
-                x + 2,
-                y,
-                &glyph_of(info, app),
-                theme.fg(tone).add_modifier(bold),
-            );
-            let tag_x = list_area
-                .right()
-                .saturating_sub(3 + cells(display_width(word)));
-            put(
-                buf,
-                list_area,
-                tag_x,
-                y,
-                word,
-                theme.fg(tone).add_modifier(bold),
-            );
-        }
-    }
-
     if wide && list.height() > 0 {
         let pane = Rect::new(
             list_area.right() + 1,
@@ -968,11 +927,6 @@ fn draw_switcher(
             draw_preview(buf, pane, app, info, theme);
         }
     }
-}
-
-/// The glyph of a session's state.
-fn glyph_of(info: &h7_protocol::methods::SessionInfo, app: &App) -> String {
-    session_state(info, app).2
 }
 
 /// The preview pane: the session id, the last rows of its transcript (when
@@ -1055,17 +1009,26 @@ fn draw_help(
     buf: &mut Buffer,
     area: Rect,
     theme: &Theme,
+    g: &Glyphs,
     commands: &[CommandInfo],
     keys: &[KeyBinding],
 ) {
-    let width = area.width.min(if area.width >= PREVIEW_MIN_COLUMNS {
-        HELP_WIDE_WIDTH
+    // The wide card only when two columns fit whole in it.
+    let wide = area.width.min(HELP_WIDE_WIDTH);
+    let two = area.width >= PREVIEW_MIN_COLUMNS
+        && two_columns_fit(
+            usize::from(wide.saturating_sub(4)),
+            &help_sections(g, commands, keys),
+        );
+    let width = if two {
+        wide
     } else {
-        HELP_WIDTH
-    });
+        area.width.min(HELP_WIDTH)
+    };
     let lines = help_layout(
         usize::from(width.saturating_sub(4)),
         usize::from(area.height.saturating_sub(2)),
+        g,
         commands,
         keys,
     );
@@ -1084,14 +1047,10 @@ fn draw_help(
             theme.fg(Tone::Text)
         };
         put(buf, inner, inner.x, y, &line.text, style);
-        // The keys, over the description: accent and bold.
-        let chars: Vec<char> = line.text.chars().collect();
+        // The keys, over the description: accent and bold. Ranges are in
+        // cells.
         for (start, end) in &line.keys {
-            let text: String = chars
-                .iter()
-                .skip(*start)
-                .take(end.saturating_sub(*start))
-                .collect();
+            let text = slice_cells(&line.text, *start, *end);
             put(
                 buf,
                 inner,
@@ -1102,6 +1061,23 @@ fn draw_help(
             );
         }
     }
+}
+
+/// The graphemes of `text` that lie between cells `start` and `end`.
+fn slice_cells(text: &str, start: usize, end: usize) -> String {
+    let mut at = 0;
+    let mut out = String::new();
+    for grapheme in text.graphemes(true) {
+        let w = display_width(grapheme);
+        if at >= start && at + w <= end {
+            out.push_str(grapheme);
+        }
+        at += w;
+        if at >= end {
+            break;
+        }
+    }
+    out
 }
 
 /// One line of the help: its text and the (start, end) char columns of the
@@ -1116,89 +1092,22 @@ struct HelpLine {
 /// Below this many cells inside the card the help is one column.
 const HELP_TWO_COLUMNS: usize = 96;
 
-/// `help_layout` as plain text, for the tests: (is a title line, the line).
-#[cfg(test)]
-fn help_lines(
-    width: usize,
-    height: usize,
-    commands: &[CommandInfo],
-    keys: &[KeyBinding],
-) -> Vec<(bool, String)> {
-    help_layout(width, height, commands, keys)
-        .into_iter()
-        .map(|line| (line.title, line.text))
-        .collect()
-}
+type HelpSection = (String, Vec<(String, String)>);
 
-/// The help (`keys::HELP`) laid out in `width` cells and at most `height`
-/// lines. From `HELP_TWO_COLUMNS` cells the groups go in two columns; below,
-/// one under another, and when that is too tall, those after the first go
-/// side by side in pairs; what still does not fit ends in a `…` line.
-fn help_layout(
-    width: usize,
-    height: usize,
-    commands: &[CommandInfo],
-    keys: &[KeyBinding],
-) -> Vec<HelpLine> {
-    type Section = (String, Vec<(String, String)>);
-
-    fn section(entry: &Section, width: usize) -> Vec<HelpLine> {
-        let (title, rows) = entry;
-        let keys_width = rows
-            .iter()
-            .map(|(keys, _)| display_width(keys))
-            .max()
-            .unwrap_or(0)
-            .min(width / 2);
-        let mut lines = vec![HelpLine {
-            title: true,
-            text: truncate(title, width),
-            keys: Vec::new(),
-        }];
-        lines.extend(rows.iter().map(|(keys, what)| {
-            let line = format!("  {}  {what}", pad(keys, keys_width));
-            HelpLine {
-                title: false,
-                text: truncate(&line, width),
-                keys: vec![(2, (2 + keys_width).min(width))],
-            }
-        }));
-        lines
-    }
-
-    /// Two columns of lines side by side, `half` cells each.
-    fn side_by_side(left: &[HelpLine], right: &[HelpLine], half: usize) -> Vec<HelpLine> {
-        (0..left.len().max(right.len()))
-            .map(|row| {
-                let blank = HelpLine::default();
-                let (l, r) = (
-                    left.get(row).unwrap_or(&blank),
-                    right.get(row).unwrap_or(&blank),
-                );
-                let text = format!("{}  {}", pad(&l.text, half), r.text);
-                let shift = half + 2;
-                let mut keys = l.keys.clone();
-                keys.extend(r.keys.iter().map(|(a, b)| (a + shift, b + shift)));
-                HelpLine {
-                    title: l.title || r.title,
-                    text: text.trim_end().to_owned(),
-                    keys,
-                }
-            })
-            .collect()
-    }
-
-    let mut sections: Vec<Section> = keys::HELP
+/// Every group of the help, from `keys::HELP`, the plugin keys and the
+/// commands with their tags. `↑↓` is spelled as the glyph set has it.
+fn help_sections(g: &Glyphs, commands: &[CommandInfo], keys: &[KeyBinding]) -> Vec<HelpSection> {
+    let mut sections: Vec<HelpSection> = keys::HELP
         .iter()
         .map(|(title, rows)| {
             let rows = rows
                 .iter()
-                .map(|(keys, what)| ((*keys).to_owned(), (*what).to_owned()))
+                .map(|(keys, what)| (keys.replace("↑↓", g.updown), (*what).to_owned()))
                 .collect();
             ((*title).to_owned(), rows)
         })
         .collect();
-    // `/help` is in the Input section already. The tag is where a command
+    // `/help` is in the Input group already. The tag is where a command
     // comes from.
     let rows: Vec<(String, String)> = commands
         .iter()
@@ -1250,14 +1159,104 @@ fn help_layout(
     // Last: in a small terminal the keys matter more, and a long list of
     // plugin commands is what ends in the `…`.
     sections.push(("Commands".to_owned(), rows));
+    sections
+}
 
+/// Whether every row of every group fits whole in a column of the half of
+/// `width` cells.
+fn two_columns_fit(width: usize, sections: &[HelpSection]) -> bool {
+    let half = width.saturating_sub(2) / 2;
+    width >= HELP_TWO_COLUMNS
+        && sections.iter().all(|(title, rows)| {
+            let keys = rows
+                .iter()
+                .map(|(k, _)| display_width(k))
+                .max()
+                .unwrap_or(0);
+            display_width(title) <= half
+                && rows
+                    .iter()
+                    .all(|(_, what)| 2 + keys + 2 + display_width(what) <= half)
+        })
+}
+
+/// `help_layout` as plain text, for the tests: (is a title line, the line).
+#[cfg(test)]
+fn help_lines(
+    width: usize,
+    height: usize,
+    commands: &[CommandInfo],
+    keys: &[KeyBinding],
+) -> Vec<(bool, String)> {
+    help_layout(width, height, &super::glyphs::UNICODE, commands, keys)
+        .into_iter()
+        .map(|line| (line.title, line.text))
+        .collect()
+}
+
+/// The help laid out in `width` cells and at most `height` lines. In two
+/// columns when they fit whole (`two_columns_fit`); otherwise one group
+/// under another, and when that is too tall, the groups after the first go
+/// side by side in pairs; what still does not fit ends in a `…` line.
+fn help_layout(
+    width: usize,
+    height: usize,
+    g: &Glyphs,
+    commands: &[CommandInfo],
+    keys: &[KeyBinding],
+) -> Vec<HelpLine> {
+    fn section(entry: &HelpSection, width: usize) -> Vec<HelpLine> {
+        let (title, rows) = entry;
+        let keys_width = rows
+            .iter()
+            .map(|(keys, _)| display_width(keys))
+            .max()
+            .unwrap_or(0)
+            .min(width / 2);
+        let mut lines = vec![HelpLine {
+            title: true,
+            text: truncate(title, width),
+            keys: Vec::new(),
+        }];
+        lines.extend(rows.iter().map(|(keys, what)| {
+            let line = format!("  {}  {what}", pad(keys, keys_width));
+            HelpLine {
+                title: false,
+                text: truncate(&line, width),
+                keys: vec![(2, (2 + keys_width).min(width))],
+            }
+        }));
+        lines
+    }
+
+    /// Two columns of lines side by side, `half` cells each; key ranges are
+    /// in cells, so the right column's move by the left one's width.
+    fn side_by_side(left: &[HelpLine], right: &[HelpLine], half: usize) -> Vec<HelpLine> {
+        (0..left.len().max(right.len()))
+            .map(|row| {
+                let blank = HelpLine::default();
+                let l = left.get(row).unwrap_or(&blank);
+                let r = right.get(row).unwrap_or(&blank);
+                let text = format!("{}  {}", pad(&l.text, half), r.text);
+                let shift = half + 2;
+                let mut keys = l.keys.clone();
+                keys.extend(r.keys.iter().map(|(a, b)| (a + shift, b + shift)));
+                HelpLine {
+                    title: l.title || r.title,
+                    text: text.trim_end().to_owned(),
+                    keys,
+                }
+            })
+            .collect()
+    }
+
+    let sections = help_sections(g, commands, keys);
     let half = width.saturating_sub(2) / 2;
     let mut lines: Vec<HelpLine> = Vec::new();
-    if width >= HELP_TWO_COLUMNS {
-        // Alternate the groups into two columns, balanced by their length.
+    if two_columns_fit(width, &sections) {
+        // Groups go to the shorter column.
         let (mut left, mut right): (Vec<HelpLine>, Vec<HelpLine>) = (Vec::new(), Vec::new());
         for entry in &sections {
-            let lines = section(entry, half);
             let target = if left.len() <= right.len() {
                 &mut left
             } else {
@@ -1266,7 +1265,7 @@ fn help_layout(
             if !target.is_empty() {
                 target.push(HelpLine::default());
             }
-            target.extend(lines);
+            target.extend(section(entry, half));
         }
         lines = side_by_side(&left, &right, half);
     } else {
@@ -1283,7 +1282,7 @@ fn help_layout(
             .first()
             .map_or_else(Vec::new, |e| section(e, width));
         for pair in sections.get(1..).unwrap_or(&[]).chunks(2) {
-            // A section with no partner keeps the whole width.
+            // A group with no partner keeps the whole width.
             if pair.len() == 1 {
                 lines.extend(section(&pair[0], width));
                 continue;
@@ -3083,6 +3082,95 @@ mod tests {
         let s = resized(&mut app, 100, 30);
         assert!(s.has("Sessions | 3") && s.has("> | * s1"), "{}", s.text());
         assert!(s.buffer.content().iter().all(|c| c.symbol().is_ascii()));
+    }
+
+    #[test]
+    fn help_is_two_columns_where_they_fit_whole_with_keys_in_accent_bold() {
+        let mut app = attached();
+        app.update(key(KeyCode::F(1)));
+        let theme = Theme::for_hour(12.0, false);
+        app.update(Action::Resize(213, 60));
+        let s = render_with(&app, 213, 60, &theme);
+        assert!(!s.text().contains('…'), "{}", s.text());
+        let row = s.row_with("Transcript");
+        assert!(s.rows[row].contains("Input"), "{}", s.rows[row]);
+        let accent = theme.fg(Tone::Accent).fg.unwrap();
+        for key in ["enter", "pageup, pagedown, wheel"] {
+            let y = cells(s.row_with(key));
+            let x = cells(s.rows[usize::from(y)].find(key).unwrap());
+            // Rows are plain ASCII up to the key, so byte and cell agree.
+            let cell = &s.buffer[(x, y)];
+            assert_eq!(cell.fg, accent, "{key}");
+            assert!(cell.modifier.contains(Modifier::BOLD), "{key}");
+        }
+        // The descriptions are plain text.
+        let y = cells(s.row_with("new line"));
+        let x = cells(s.rows[usize::from(y)].find("new line").unwrap());
+        assert_ne!(s.buffer[(x, y)].fg, accent);
+    }
+
+    #[test]
+    fn help_at_100_columns_is_one_column_and_cuts_nothing() {
+        let mut app = attached();
+        app.update(key(KeyCode::F(1)));
+        let s = resized(&mut app, 100, 44);
+        assert!(!s.text().contains('…'), "{}", s.text());
+        assert!(!s.rows[s.row_with("Transcript")].contains("Input"));
+        for group in [
+            "Input",
+            "Transcript",
+            "Sessions",
+            "Approval",
+            "Browse",
+            "Panels",
+        ] {
+            assert!(s.has(group), "{group}");
+        }
+    }
+
+    #[test]
+    fn help_highlights_wide_character_keys_exactly() {
+        let command = CommandInfo {
+            name: "好x".into(),
+            description: "wide".into(),
+            plugin: "p".into(),
+            args: vec![],
+        };
+        let binding = KeyBinding {
+            key: "ctrl+好".into(),
+            command: "好x".into(),
+            args: String::new(),
+            plugin: "p".into(),
+        };
+        let glyphs = &super::super::glyphs::UNICODE;
+        for width in [80, 190] {
+            let lines = help_layout(
+                width,
+                80,
+                glyphs,
+                std::slice::from_ref(&command),
+                std::slice::from_ref(&binding),
+            );
+            let mut found = Vec::new();
+            for line in &lines {
+                for (a, b) in &line.keys {
+                    found.push(slice_cells(&line.text, *a, *b).trim_end().to_owned());
+                }
+            }
+            assert!(found.contains(&"ctrl+好".to_owned()), "{width}: {found:?}");
+            assert!(found.contains(&"/好x".to_owned()), "{width}: {found:?}");
+            assert!(found.iter().all(|k| !k.contains("  ")), "{found:?}");
+        }
+    }
+
+    #[test]
+    fn help_spells_up_down_with_the_glyph_set() {
+        let ascii = &super::super::glyphs::ASCII;
+        let lines = help_layout(86, 80, ascii, &[], &[]);
+        assert!(lines.iter().any(|l| l.text.contains("up/down, ctrl+r")));
+        assert!(lines.iter().all(|l| !l.text.contains('↑')));
+        let lines = help_layout(86, 80, &super::super::glyphs::UNICODE, &[], &[]);
+        assert!(lines.iter().any(|l| l.text.contains("↑↓, ctrl+r")));
     }
 
     #[test]
