@@ -184,7 +184,10 @@ New capability `commands`: methods `command.list`, `command.run`, and the
 notification `status.updated`. Older clients without the capability keep
 working; they just do not see plugin commands or segments.
 
-### 6.5 Examples shipped
+### 6.5 Example plugins (test-only)
+
+H7 ships no plugins (§9). These live with the plugin crate's tests, prove the
+API end to end, and are never installed or embedded in the binary.
 
 - `redact`: an `h7.on("assistant_text")` hook that masks strings that look
   like API keys.
@@ -217,7 +220,7 @@ Each can be added on top of the four rules without undoing M3 or M4.
 ## 9. After M4: an opinionated core, an excellent API
 
 Decision (owner, 2026-12-12): the core is strong and opinionated so the
-plugin API can be excellent. H7 ships only very simple plugins; the API must
+plugin API can be excellent. H7 ships no plugins at all; the API must
 be complete enough that the ambitious ones (subagents, workflows, shared
 memory policies, custom UI) can be written later without a new H7 build.
 
@@ -259,17 +262,17 @@ permissions.
   `h7 config get/set`.
 - **Model and mode.** `AgentCommand::SetModel` / `SetMode`, declared per
   backend in `BackendInfo { models, modes }`; `ctx.set_model`,
-  `ctx.set_mode`; `/model` and `/mode` ship as plugin commands.
+  `ctx.set_mode`; `/model` and `/mode` are built-in core commands.
 - **Declared command arguments.** `h7.command(name, { args = { … } }, fn)`
   with types (`string`, `enum`, `session`, `path`, `rest`) and per-argument
   completion; the M4 plain-string form keeps working.
 - **Key bindings.** `h7.key("ctrl+r", "review")` binds a key to a command,
   synced to clients.
 
-Simple plugins shipped with M5: `memory` (`/remember`, `/recall`, and
-`memory_read` / `memory_write` agent tools, project scope), `ask` (an
-`ask_agent` tool that starts a helper session, sends the question, waits and
-returns the answer), `git-status` (status segment using `exec`).
+**No plugins ship** (owner, 2026-12-12). Every API above is proven by
+test-only example plugins in the plugin crate's tests. User-facing commands
+are built into the core (`/help`, `/model`, `/mode` and the session
+commands); plugins cannot shadow a built-in command name.
 
 ### 9.2 M6 — Codex
 
@@ -277,11 +280,11 @@ A second translator on the shared language. Existing plugins work unchanged.
 
 ### 9.3 M7 — cooperation building blocks
 
-Only what plugins cannot do well alone, plus one small example each:
+Only what plugins cannot do well alone, each proven by a test-only example:
 `h7.workflow` runner in the Luau standard library (steps in order or in
 parallel over the sessions API, with cancellation), session roles and
 labels (`h7.sessions.label`), and a mailbox helper over the memory store.
-Example plugin: `review-loop` (implement in one session, review in another,
+Test-only example: `review-loop` (implement in one session, review in another,
 hand findings back once).
 
 ### 9.4 M8 — UI API
@@ -290,5 +293,5 @@ The engine stays Rust; plugins get declarative UI: panels in named regions
 (`sidebar`, `bottom`, `overlay`), core widgets (text, list, picker, table,
 progress), notifications, and transcript formatters for their own event
 types. The built-in screens stay Rust in M8; replacing them with plugins is
-later. Example plugin: `sessions-panel` (a sidebar listing sessions and
+later. Test-only example: `sessions-panel` (a sidebar listing sessions and
 their state).
