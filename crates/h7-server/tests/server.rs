@@ -1287,9 +1287,11 @@ fn assert_every_seq_once(seqs: &[u64], last: u64, who: &str) {
     assert_eq!(seqs.len() as u64, last, "{who}: wrong number of events");
 }
 
-/// Eight clients subscribe at scattered points of one long turn. Whatever
-/// part of the turn each finds already recorded and whatever part it sees
-/// live, it ends with every event exactly once and in order.
+/// Eight clients subscribe at scattered points of the first half of one long
+/// turn, which then waits for an approval until all of them are subscribed.
+/// Whatever part of the turn each finds already recorded and whatever part it
+/// sees live, it ends with every event exactly once and in order. The turn
+/// cannot end before the last one subscribed, so none can miss the middle.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn subscribers_attaching_mid_turn_see_every_event_once_in_order() {
     const SUBSCRIBERS: u64 = 8;
@@ -1306,30 +1308,37 @@ async fn subscribers_attaching_mid_turn_see_every_event_once_in_order() {
     pilot.subscribe(&id, 0).await;
 
     let mut rng = Rng(0x00c0_ffee);
-    let slot = TEXTS / SUBSCRIBERS;
+    // The turn holds after this many texts.
+    let half = TEXTS / 2;
+    let slot = half / SUBSCRIBERS;
+    let (subscribed_tx, mut subscribed_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     let mut waiting = Vec::new();
     let mut subscribers = Vec::new();
     for index in 0..SUBSCRIBERS {
-        // One point in each eighth of the turn.
+        // One point in each eighth of the first half of the turn.
         let attach_at = index * slot + 1 + rng.below(slot);
         let (go, gone) = tokio::sync::oneshot::channel::<()>();
         // Connected before the turn: its point is when it subscribes.
         let mut conn = Conn::open().await;
         conn.hello().await;
         let id = id.clone();
+        let subscribed_tx = subscribed_tx.clone();
         subscribers.push(tokio::spawn(async move {
             gone.await.unwrap();
             let subscribed = conn.subscribe(&id, 0).await;
+            subscribed_tx.send(()).unwrap();
             let (events, _) = conn.collect_until(turns_done(1)).await;
             let seqs: Vec<u64> = events.iter().map(|(seq, _)| *seq).collect();
             (subscribed.last_seq, seqs)
         }));
         waiting.push((attach_at, Some(go)));
     }
+    drop(subscribed_tx);
 
-    pilot.send_text(&id, &format!("drip {TEXTS}")).await;
+    pilot.send_text(&id, &format!("hold {TEXTS}")).await;
     let mut seen = Vec::new();
     let following = async {
+        let mut held = false;
         loop {
             let n = pilot.notification().await;
             if n.method != method::SESSION_EVENT {
@@ -1337,12 +1346,23 @@ async fn subscribers_attaching_mid_turn_see_every_event_once_in_order() {
             }
             let p: SessionEventParams = serde_json::from_value(n.params).unwrap();
             seen.push(p.seq);
+            let at_the_hold = matches!(p.event, AgentEvent::ApprovalRequested { .. });
             for (attach_at, go) in &mut waiting {
-                if p.seq >= *attach_at
+                if (p.seq >= *attach_at || at_the_hold)
                     && let Some(go) = go.take()
                 {
                     go.send(()).unwrap();
                 }
+            }
+            if at_the_hold && !held {
+                held = true;
+                // Nobody can have seen the end of the turn: it is waiting.
+                for _ in 0..SUBSCRIBERS {
+                    subscribed_rx.recv().await.expect("a subscriber is gone");
+                }
+                let _: Empty = ok(pilot
+                    .request(method::SESSION_APPROVE, approve_params(&id, true))
+                    .await);
             }
             if matches!(p.event, AgentEvent::TurnCompleted { .. }) {
                 break;
@@ -1369,10 +1389,15 @@ async fn subscribers_attaching_mid_turn_see_every_event_once_in_order() {
         );
         attached.push(found);
     }
-    // What the test is about: some of them subscribed while the turn ran.
+    // What the test is about: every one of them subscribed mid-turn, and
+    // some of them with part of the turn already behind them.
     assert!(
-        attached.iter().any(|found| *found > 2 && *found < last),
-        "nobody subscribed mid-turn: they found {attached:?} of {last} events"
+        attached.iter().all(|found| *found < last),
+        "somebody subscribed after the turn: they found {attached:?} of {last} events"
+    );
+    assert!(
+        attached.iter().any(|found| *found > 2),
+        "nobody found part of the turn recorded: {attached:?}"
     );
 
     pilot.shutdown().await;
