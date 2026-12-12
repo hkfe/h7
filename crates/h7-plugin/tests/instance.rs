@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use h7_plugin::instance::{Budgets, Health, InstanceConfig, PluginHandle};
 use h7_plugin::limits::DEFAULT_MEMORY_BYTES;
 use h7_protocol::event::{AgentEvent, SessionState, ToolKind};
+use h7_protocol::plugin::CommandInfo;
 use h7_server::plugins::StatusCx;
 use serde_json::json;
 
@@ -97,7 +98,12 @@ async fn a_plugin_loads_and_reports_what_it_registered() {
     assert_eq!(p.loaded().hooks, 1);
     assert_eq!(
         p.loaded().commands,
-        vec![("notes".to_string(), "List notes".to_string())]
+        vec![CommandInfo {
+            name: "notes".into(),
+            description: "List notes".into(),
+            plugin: String::new(),
+            args: vec![],
+        }]
     );
     assert_eq!(p.loaded().tools[0].name, "note_add");
     assert!(p.loaded().status);

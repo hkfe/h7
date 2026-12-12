@@ -22,7 +22,8 @@ use h7_protocol::methods::{
     SessionSubscribeParams, SessionSubscribeResult, capability, method,
 };
 use h7_protocol::plugin::{
-    CommandRunParams, ConfigEntry, ConfigListResult, StatusSegment, StatusUpdatedParams,
+    CommandCompleteParams, CommandCompleteResult, CommandListResult, CommandRunParams, ConfigEntry,
+    ConfigListResult, KeyBinding, PluginListResult, StatusSegment, StatusUpdatedParams,
 };
 use h7_protocol::rpc::{RpcError, code};
 use h7_protocol::test_support::TempHome;
@@ -46,6 +47,8 @@ struct Harness {
     manager: Arc<PluginManager>,
     events: Events,
     statuses: Statuses,
+    /// The methods of the other notifications received, oldest first.
+    others: Arc<Mutex<Vec<String>>>,
     collector: JoinHandle<()>,
     server: Option<JoinHandle<()>>,
     /// How many notices each session had when its last command was run.
@@ -124,6 +127,8 @@ impl Harness {
         let sink = Arc::clone(&events);
         let statuses = Statuses::default();
         let status_sink = Arc::clone(&statuses);
+        let others = Arc::new(Mutex::new(Vec::new()));
+        let other_sink = Arc::clone(&others);
         let collector = tokio::spawn(async move {
             while let Some(notification) = notifications.recv().await {
                 if notification.method == method::SESSION_EVENT {
@@ -138,6 +143,8 @@ impl Harness {
                     let p: StatusUpdatedParams =
                         serde_json::from_value(notification.params).unwrap();
                     status_sink.lock().unwrap().insert(p.session_id, p.segments);
+                } else {
+                    other_sink.lock().unwrap().push(notification.method);
                 }
             }
         });
@@ -146,6 +153,7 @@ impl Harness {
             manager,
             events,
             statuses,
+            others,
             collector,
             server: Some(server),
             notice_marks: Mutex::default(),
@@ -417,6 +425,45 @@ impl Harness {
             Ok(_) => Ok(()),
             Err(ClientError::Rpc(error)) => Err(error),
             Err(other) => panic!("not an RPC error: {other:?}"),
+        }
+    }
+
+    /// What `command.complete` answers for the arguments typed so far.
+    async fn complete(&self, session: &str, name: &str, args: &str) -> Vec<String> {
+        let result: CommandCompleteResult = self
+            .request(
+                method::COMMAND_COMPLETE,
+                serde_json::to_value(CommandCompleteParams {
+                    session_id: session.into(),
+                    name: name.into(),
+                    args: args.into(),
+                })
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        result.candidates
+    }
+
+    /// Forgets the notifications received so far (those of other kinds than session events and
+    /// status updates).
+    fn forget_notifications(&self) {
+        self.others.lock().unwrap().clear();
+    }
+
+    /// Waits up to `within` for a notification of `method` received since the last
+    /// `forget_notifications`.
+    async fn expect_notification(&self, method: &str, within: Duration) {
+        let deadline = tokio::time::Instant::now() + within;
+        loop {
+            if self.others.lock().unwrap().iter().any(|m| m == method) {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no {method} notification"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
@@ -851,4 +898,80 @@ async fn settings_come_from_config_and_change_live() {
         .await
         .unwrap();
     assert_eq!((entry.value, entry.is_set), (json!(false), false));
+}
+
+#[tokio::test]
+async fn declared_arguments_reach_the_plugin_parsed() {
+    let h = Harness::start(&["review"]).await;
+    let project = h.project_dir();
+    let s = h.session_in(&project).await;
+    h.run_command(&s, "review", r#"src/a.rs style be "very" careful"#)
+        .await
+        .unwrap();
+    assert_eq!(
+        h.last_notice(&s).await,
+        format!(
+            "{}|style|be \"very\" careful",
+            project.join("src/a.rs").display()
+        )
+    );
+    h.run_command(&s, "review", "x.rs").await.unwrap();
+    assert!(h.last_notice(&s).await.ends_with("x.rs|nil|nil"));
+    let error = h.run_command(&s, "review", "x.rs loud").await.unwrap_err();
+    assert_eq!(
+        error.message,
+        "usage: /review <file> [focus] [note\u{2026}] (focus must be one of: bugs, style, tests)"
+    );
+    h.run_command(&s, "plain", "  a  b ").await.unwrap();
+    assert_eq!(h.last_notice(&s).await, "plain:a  b");
+}
+
+#[tokio::test]
+async fn completion_by_core_and_by_plugin() {
+    let h = Harness::start(&["review"]).await;
+    let project = h.project_dir();
+    std::fs::create_dir(project.join("src")).unwrap();
+    let s = h.session_in(&project).await;
+    let complete = |args: &'static str| h.complete(&s, "review", args);
+    assert_eq!(complete("sr").await, ["src/"]);
+    assert_eq!(complete("src/ t").await, ["tests"]);
+    assert_eq!(complete("src/ tests q").await, ["quickly"]);
+    assert_eq!(
+        complete("src/ tests ").await,
+        ["carefully", "please", "quickly"]
+    );
+    // Built-ins complete through the same method.
+    assert_eq!(h.complete(&s, "model", "fake-").await, ["fake-1", "fake-2"]);
+}
+
+#[tokio::test]
+async fn keys_are_listed_and_changes_are_announced() {
+    let h = Harness::start(&["review"]).await;
+    let list: CommandListResult = h.request(method::COMMAND_LIST, json!({})).await.unwrap();
+    assert_eq!(
+        list.keys,
+        [
+            KeyBinding {
+                key: "ctrl+r".into(),
+                command: "review".into(),
+                args: "README.md bugs".into(),
+                plugin: "review".into()
+            },
+            KeyBinding {
+                key: "alt+m".into(),
+                command: "model".into(),
+                args: String::new(),
+                plugin: "review".into()
+            },
+        ]
+    );
+    let review = list.commands.iter().find(|c| c.name == "review").unwrap();
+    assert_eq!(review.args.len(), 3);
+    // A reload announces a change to completion clients.
+    h.forget_notifications();
+    h.request::<PluginListResult>(method::PLUGIN_RELOAD, json!({"name": "review"}))
+        .await
+        .unwrap();
+    h.expect_notification(method::COMMAND_CHANGED, Duration::from_secs(1))
+        .await;
 }

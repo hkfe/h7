@@ -472,6 +472,66 @@ async fn list_reports_every_state() {
 }
 
 #[tokio::test]
+async fn a_key_is_held_by_the_first_plugin_and_bad_completions_are_empty() {
+    let home = TempHome::new();
+    place(
+        &home,
+        "a",
+        r#"h7.key("ctrl+r", "one")
+           h7.command("cmd", { args = {
+               { name = "boom", complete = function() error("no") end },
+               { name = "wrong", complete = function() return 5 end },
+               { name = "good", optional = true, complete = function() return { "xb", "xa", "y" } end },
+           } }, function() end)"#,
+    );
+    place(
+        &home,
+        "b",
+        r#"h7.key("ctrl+r", "two") h7.key("alt+x", "two")"#,
+    );
+    let h = serve().await;
+    let list: CommandListResult = h
+        .client
+        .request(method::COMMAND_LIST, json!({}))
+        .await
+        .unwrap();
+    let held: Vec<(&str, &str)> = list
+        .keys
+        .iter()
+        .map(|k| (k.key.as_str(), k.plugin.as_str()))
+        .collect();
+    assert_eq!(held, [("ctrl+r", "a"), ("alt+x", "b")]);
+    let b = h.info("b").await.unwrap();
+    assert_eq!(b.detail.as_deref(), Some("key ctrl+r is held by a"));
+    let ask = |args: &'static str| {
+        let h = &h;
+        async move {
+            let result: h7_protocol::plugin::CommandCompleteResult = h
+                .client
+                .request(
+                    method::COMMAND_COMPLETE,
+                    h7_protocol::plugin::CommandCompleteParams {
+                        session_id: h.session.clone(),
+                        name: "cmd".into(),
+                        args: args.into(),
+                    },
+                )
+                .await
+                .unwrap();
+            result.candidates
+        }
+    };
+    // A raise and a bad return give nothing, and are no fault: the plugin goes on.
+    for _ in 0..7 {
+        assert!(ask("").await.is_empty());
+        assert!(ask("a ").await.is_empty());
+    }
+    assert_eq!(ask("a b x").await, ["xa", "xb"]);
+    assert_eq!(h.info("a").await.unwrap().state, PluginState::Loaded);
+    h.finish().await;
+}
+
+#[tokio::test]
 async fn commands_and_tools_through_the_server() {
     let home = TempHome::new();
     place(
