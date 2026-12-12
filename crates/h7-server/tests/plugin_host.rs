@@ -24,6 +24,7 @@ use h7_server::bus::{AfterRecord, Interceptor, ServerTopic};
 use h7_server::memory::{MemoryChange, Scope};
 use h7_server::plugins::{
     CommandArgs, CoreError, PluginError, PluginHost, SessionActions, StatusCx,
+    refuse_unasked_session,
 };
 use h7_server::session::{SessionError, WaitFor, WaitOutcome};
 use h7_server::{ServerConfig, run};
@@ -881,24 +882,54 @@ async fn plugins_cannot_pick_a_mode_that_never_asks() {
         permission_mode: mode.map(str::to_string),
     };
     let a = actions.create(new(None)).await.unwrap();
-    // A mode that never asks would let a plugin run anything through the agent
-    // without the user's approval: refused before the backend's own list.
-    for mode in ["bypassPermissions", "dontAsk", "full-access"] {
+    // Only the modes the backend lists as asking are open to plugins: an
+    // allow-list, so `acceptEdits` (edits without asking) and any mode a
+    // backend adds later are refused too.
+    for mode in [
+        "bypassPermissions",
+        "dontAsk",
+        "full-access",
+        "acceptEdits",
+        "PLAN",
+    ] {
         let error = actions.set_mode(&a, mode.into()).await.unwrap_err();
         assert!(
-            matches!(error, CoreError::Denied(_)) && error.to_string().contains("never asks"),
+            matches!(error, CoreError::Denied(_)) && error.to_string().contains("ask"),
             "{mode}: {error}"
         );
         let error = actions.create(new(Some(mode))).await.unwrap_err();
         assert!(
-            matches!(error, CoreError::Denied(_)) && error.to_string().contains("never asks"),
+            matches!(error, CoreError::Denied(_)) && error.to_string().contains("ask"),
             "{mode}: {error}"
         );
     }
     assert_eq!(actions.list().len(), 1);
     // Modes that still ask stay open to plugins.
     actions.set_mode(&a, "plan".into()).await.unwrap();
-    actions.create(new(Some("plan"))).await.unwrap();
+    let b = actions.create(new(Some("plan"))).await.unwrap();
+    assert_eq!(
+        actions.backend("fake").map(|info| info.asking_modes),
+        Some(&["default", "plan"][..])
+    );
+    assert_eq!(actions.backend("nope"), None);
+
+    // A session the user started in a mode that does not ask: a plugin
+    // cannot relay into it, though it can relay out of it.
+    let params =
+        json!({"backend": "fake", "cwd": std::env::temp_dir(), "permission_mode": "acceptEdits"});
+    let wild: SessionCreateResult = ok(c.request(method::SESSION_CREATE, params).await);
+    let wild = wild.session_id;
+    let error = actions.relay(&a, &wild, "hi".into()).await.unwrap_err();
+    assert!(
+        matches!(error, CoreError::Denied(_)) && error.to_string().contains("acceptEdits"),
+        "{error}"
+    );
+    assert!(matches!(
+        refuse_unasked_session(&*actions, &wild),
+        Err(CoreError::Denied(_))
+    ));
+    refuse_unasked_session(&*actions, &b).unwrap();
+    actions.relay(&wild, &b, "hi".into()).await.unwrap();
     shutdown(c, server).await;
 }
 

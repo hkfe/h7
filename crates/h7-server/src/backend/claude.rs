@@ -172,6 +172,10 @@ const BACKEND: &str = "claude";
 pub const MODELS: &[&str] = &["sonnet", "opus", "haiku"];
 /// The permission modes a session can switch to.
 pub const MODES: &[&str] = &["default", "acceptEdits", "plan", "bypassPermissions"];
+/// The modes in which Claude Code asks before an edit or a command:
+/// `acceptEdits` makes edits in its folder without asking, `bypassPermissions`
+/// and `dontAsk` never ask.
+pub const ASKING_MODES: &[&str] = &["default", "plan"];
 /// The reason given to the CLI (and so to the model) for a denied tool.
 const DENIED: &str = "denied by user";
 
@@ -265,6 +269,7 @@ impl Backend for ClaudeBackend {
             gate_tools: false,
             models: MODELS,
             modes: MODES,
+            asking_modes: ASKING_MODES,
         }
     }
 

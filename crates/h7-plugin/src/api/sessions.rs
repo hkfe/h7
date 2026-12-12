@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use h7_protocol::methods::{SessionCreateParams, SessionInfo};
 use h7_protocol::plugin::SessionAccess;
-use h7_server::plugins::{CoreError, SessionActions, refuse_unprompted_mode};
+use h7_server::plugins::{CoreError, SessionActions, refuse_unasked_mode, refuse_unasked_session};
 use h7_server::session::{HISTORY_LIMIT, WaitFor};
 use mlua::{Lua, Table, Value};
 use serde::Serialize;
@@ -293,19 +293,19 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
                     prompt: optional("prompt")?,
                     permission_mode: optional("permission_mode")?,
                 };
-                if let Some(mode) = &params.permission_mode {
-                    refuse_unprompted_mode(mode).map_err(core_host_error)?;
-                }
                 rate_check(&log)?;
                 Ok(params)
             })();
             let l = l.clone();
             async move {
                 let params = prepared?;
-                on_server(
-                    l,
-                    move |actions| async move { actions.create(params).await },
-                )
+                on_server(l, move |actions| async move {
+                    // Also refused by the server's actions; checked here so no call is made.
+                    if let Some(backend) = actions.backend(&params.backend) {
+                        refuse_unasked_mode(&backend, params.permission_mode.as_deref())?;
+                    }
+                    actions.create(params).await
+                })
                 .await
             }
         })?,
@@ -331,6 +331,8 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
             async move {
                 let (id, text, from) = prepared?;
                 on_server(l, move |actions| async move {
+                    // The user chose a mode that does not ask for their own messages only.
+                    refuse_unasked_session(&*actions, &id)?;
                     match from {
                         Some(from) => actions.relay(&from, &id, text).await,
                         None => actions.send(&id, text).await.map_err(CoreError::from),
@@ -506,6 +508,27 @@ mod tests {
     }
 
     #[test]
+    fn no_send_into_a_session_that_does_not_ask() {
+        // "wild" runs in a mode in which its agent acts without asking: the
+        // user chose it for their own messages, not for a plugin's.
+        let (out, calls) = run(
+            SessionAccess::Drive,
+            &format!(
+                "{CODES}{}",
+                r#"
+            local ok, e = pcall(h7.sessions.send, "wild", "x")
+            return table.concat({
+                code(h7.sessions.send, "wild", "x", { from = "a" }),
+                e.code, tostring(e.message:find("plugins cannot send to it", 1, true) ~= nil),
+                code(h7.sessions.send, "a", "y", { from = "wild" }),
+            }, ",")"#
+            ),
+        );
+        assert_eq!(out, "permission_denied,permission_denied,true,ok");
+        assert_eq!(calls, ["relay wild a y"]);
+    }
+
+    #[test]
     fn create_and_close() {
         let (out, calls) = run(
             SessionAccess::Drive,
@@ -535,20 +558,30 @@ mod tests {
                 "{CODES}{}",
                 r#"
             local codes = {}
-            for _, mode in { "bypassPermissions", "dontAsk", "full-access" } do
+            for _, mode in { "bypassPermissions", "dontAsk", "full-access", "acceptEdits" } do
                 table.insert(codes, code(h7.sessions.create,
                     { backend = "claude", cwd = "/tmp", prompt = "hi", permission_mode = mode }))
             end
             table.insert(codes, code(h7.sessions.create,
                 { backend = "fake", cwd = "/tmp", permission_mode = "plan" }))
+            -- No mode is the backend's default, which Codex runs without asking.
+            table.insert(codes, code(h7.sessions.create, { backend = "codex", cwd = "/tmp" }))
+            table.insert(codes, code(h7.sessions.create,
+                { backend = "codex", cwd = "/tmp", permission_mode = "read-only" }))
             return table.concat(codes, ",")"#
             ),
         );
         assert_eq!(
             out,
-            "permission_denied,permission_denied,permission_denied,ok"
+            "permission_denied,permission_denied,permission_denied,permission_denied,ok,permission_denied,ok"
         );
-        assert_eq!(calls, ["create fake prompt=None mode=Some(\"plan\")"]);
+        assert_eq!(
+            calls,
+            [
+                "create fake prompt=None mode=Some(\"plan\")",
+                "create codex prompt=None mode=Some(\"read-only\")"
+            ]
+        );
     }
 
     #[test]

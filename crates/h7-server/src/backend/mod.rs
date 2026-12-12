@@ -131,6 +131,12 @@ pub struct BackendInfo {
     pub models: &'static [&'static str],
     /// The mode names the backend can switch to (empty: it cannot switch).
     pub modes: &'static [&'static str],
+    /// The permission modes in which the agent asks the user before it edits
+    /// a file or runs a command. `default` stands for a session started with
+    /// no mode. These are the only modes a plugin may start a session in,
+    /// switch one to, or send a message into: in any other the agent would act
+    /// on the plugin's words without asking anyone (empty: none).
+    pub asking_modes: &'static [&'static str],
 }
 
 /// A running backend session. Its `events` stream ends with `SessionExited`,
@@ -152,6 +158,7 @@ pub trait Backend: Send + Sync {
             gate_tools: false,
             models: &[],
             modes: &[],
+            asking_modes: &[],
         }
     }
 
@@ -357,7 +364,8 @@ mod tests {
                 // would prompt twice.
                 gate_tools: false,
                 models: claude::MODELS,
-                modes: claude::MODES
+                modes: claude::MODES,
+                asking_modes: &["default", "plan"]
             }
         );
         assert_eq!(
@@ -368,7 +376,10 @@ mod tests {
                 // Codex may call an MCP tool without asking: H7 asks itself.
                 gate_tools: true,
                 models: &[],
-                modes: &[]
+                modes: &[],
+                // `default` is Codex's workspace-write sandbox, where it edits
+                // and runs commands in its folder without asking.
+                asking_modes: &["read-only", "plan"]
             }
         );
         assert_eq!(
@@ -382,7 +393,8 @@ mod tests {
                 tool_injection: true,
                 gate_tools: false,
                 models: &["fake-1", "fake-2"],
-                modes: &["default", "plan"]
+                modes: &["default", "plan"],
+                asking_modes: &["default", "plan"]
             }
         );
         assert_eq!(
@@ -392,7 +404,8 @@ mod tests {
                 tool_injection: false,
                 gate_tools: false,
                 models: &[],
-                modes: &[]
+                modes: &[],
+                asking_modes: &[]
             }
         );
         for grace in [
