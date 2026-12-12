@@ -49,7 +49,7 @@ pub struct Registry {
     pub keys: Vec<KeyBinding>,
     /// Panel handlers, by local panel id (sidebar, bottom).
     pub ui: HashMap<String, UiHandlers>,
-    /// Overlay handlers, by local overlay id.
+    /// Overlay handlers, by full overlay id (`<plugin>/<local>@<client>`): one set per window.
     pub overlays: HashMap<String, UiHandlers>,
     /// `h7.ui.formatter` functions, by custom event name.
     pub formatters: HashMap<String, Function>,

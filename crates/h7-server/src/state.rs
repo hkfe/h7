@@ -89,6 +89,11 @@ impl ClientHandle {
         }
     }
 
+    /// True once the client has been unregistered.
+    pub(crate) fn is_disconnected(&self) -> bool {
+        *self.disconnected.borrow()
+    }
+
     /// Completes once the client has been unregistered (immediately if it already was).
     pub async fn wait_disconnected(&self) {
         let mut rx = self.disconnected.clone();
@@ -216,11 +221,13 @@ impl ServerState {
     }
 
     /// Removes the client and signals `wait_disconnected`; its outbound channel
-    /// closes once every clone is dropped.
+    /// closes once every clone is dropped. Its overlays go with it, however
+    /// its connection ended and whether or not it ever called `ui.attach`.
     pub fn unregister_client(&self, id: u64) {
         if let Some((_, gone)) = self.clients().remove(&id) {
             gone.send_replace(true);
         }
+        self.ui().remove_client(id);
     }
 
     pub fn client_count(&self) -> u32 {
@@ -323,6 +330,32 @@ mod tests {
         client.set_capabilities(vec!["commands".into()]);
         assert!(client.has_capability("commands"));
         assert!(!client.has_capability("plugins"));
+    }
+
+    #[test]
+    fn unregistering_a_client_drops_its_overlays_and_its_attachment() {
+        use h7_protocol::ui::{PanelSpec, Region, Widget, panel_id};
+        let state = state();
+        let client = state.register_client(mpsc::channel(1).0);
+        state.ui().attach(client.id);
+        let overlay = PanelSpec {
+            id: panel_id("p", "pick", Some(client.id)),
+            plugin: "p".into(),
+            region: Region::Overlay,
+            title: String::new(),
+            order: 0,
+            width: None,
+            height: None,
+            session: None,
+            client: Some(client.id),
+            events: vec![],
+            widget: Widget::Text { lines: vec![] },
+        };
+        state.ui().upsert(overlay.clone()).unwrap();
+        state.unregister_client(client.id);
+        assert!(state.ui().get(&overlay.id).is_none());
+        assert!(!state.ui().is_attached(client.id));
+        assert!(state.ui().upsert(overlay).is_err());
     }
 
     #[test]

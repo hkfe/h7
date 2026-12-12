@@ -640,6 +640,7 @@ async fn events_for_missing_or_foreign_panels_are_refused() {
     a.hello(&["commands"]).await;
     let mut b = Conn::open().await;
     let b_id = b.hello(&["commands"]).await.client_id;
+    attach(&mut b).await;
     hub.upsert(with_events(
         overlay("stub", "pick", b_id),
         &[UiEventKind::Cancel],

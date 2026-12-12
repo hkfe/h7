@@ -796,6 +796,7 @@ async fn an_overlay_closes_with_its_event() {
     use h7_protocol::ui::UiEvent;
     let hub = h7_server::ui::UiHub::new();
     let (_, mut directed) = hub.subscribe();
+    hub.attach(3);
     let p = start_ui(
         r#"h7.command({ name = "pick", description = "d" }, function(args, ctx)
             ctx.overlay({ id = "o", widget = { type = "picker", items = { { id = "x", text = "X" } } },
@@ -819,12 +820,16 @@ async fn an_overlay_closes_with_its_event() {
         item: Some("x".into()),
     };
     assert_eq!(
-        p.ui_event("o", true, event.clone(), origin(3, "s")).await,
+        p.ui_event("t/o@3", true, event.clone(), origin(3, "s"))
+            .await,
         Ok(())
     );
     assert_eq!(next_toast(&mut directed), "got x");
     // The handlers went with the overlay: a second submit does nothing.
-    assert_eq!(p.ui_event("o", true, event, origin(3, "s")).await, Ok(()));
+    assert_eq!(
+        p.ui_event("t/o@3", true, event, origin(3, "s")).await,
+        Ok(())
+    );
     assert!(directed.try_recv().is_err());
 }
 

@@ -2,7 +2,7 @@
 //! so that a window can close and reopen without losing them, and diffed
 //! per client so that each gets only what changed.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -60,6 +60,8 @@ struct Inner {
 struct HubState {
     panels: BTreeMap<String, PanelSpec>,
     toasts: HashMap<String, VecDeque<Instant>>,
+    /// The clients that called `ui.attach` and have not gone: only they get overlays.
+    attached: HashSet<u64>,
 }
 
 impl UiHub {
@@ -90,6 +92,13 @@ impl UiHub {
         let mut state = self.lock();
         if state.panels.get(&panel.id) == Some(&panel) {
             return Ok(());
+        }
+        if let Some(client) = panel.client
+            && !state.attached.contains(&client)
+        {
+            return Err(UiError::Invalid(format!(
+                "window {client} shows no plugin UI: it has not called ui.attach"
+            )));
         }
         if !state.panels.contains_key(&panel.id) {
             match panel.client {
@@ -147,7 +156,19 @@ impl UiHub {
         self.remove_where(|p| p.plugin == plugin);
     }
 
+    /// Marks `client` as showing plugin UI (it called `ui.attach`).
+    pub fn attach(&self, client: u64) {
+        self.lock().attached.insert(client);
+    }
+
+    /// True while `client` shows plugin UI: from `ui.attach` until it goes.
+    pub fn is_attached(&self, client: u64) -> bool {
+        self.lock().attached.contains(&client)
+    }
+
+    /// Forgets a client that went: its overlays and its attachment.
     pub fn remove_client(&self, client: u64) {
+        self.lock().attached.remove(&client);
         self.remove_where(|p| p.client == Some(client));
     }
 
@@ -375,6 +396,8 @@ mod tests {
         ));
         hub.upsert(text("p", "p0", "y")).unwrap();
         hub.upsert(text("q", "a", "x")).unwrap();
+        hub.attach(1);
+        hub.attach(2);
         for i in 0..limits::MAX_OVERLAYS_PER_CLIENT {
             hub.upsert(overlay("p", &format!("o{i}"), 1)).unwrap();
         }
@@ -386,8 +409,24 @@ mod tests {
     }
 
     #[test]
+    fn an_overlay_needs_an_attached_window() {
+        let hub = UiHub::new();
+        assert!(!hub.is_attached(1));
+        assert!(matches!(
+            hub.upsert(overlay("p", "pick", 1)),
+            Err(UiError::Invalid(m)) if m.contains("ui.attach")
+        ));
+        hub.attach(1);
+        hub.upsert(overlay("p", "pick", 1)).unwrap();
+        hub.remove_client(1);
+        assert!(!hub.is_attached(1));
+        assert!(hub.get("p/pick@1").is_none());
+    }
+
+    #[test]
     fn overlays_are_visible_to_their_client_only() {
         let hub = UiHub::new();
+        hub.attach(1);
         hub.upsert(text("p", "a", "x")).unwrap();
         hub.upsert(overlay("p", "pick", 1)).unwrap();
         assert_eq!(
@@ -419,6 +458,7 @@ mod tests {
             hub.get("p/a").unwrap().widget,
             Widget::Progress { .. }
         ));
+        hub.attach(3);
         hub.upsert(overlay("p", "o", 3)).unwrap();
         hub.upsert(text("q", "b", "x")).unwrap();
         hub.remove_plugin("p");

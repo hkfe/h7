@@ -675,6 +675,11 @@ async fn ui_attach(
     plugins(state)?;
     client.stop_forwarder(ui::FORWARDER_KEY).await;
     let hub = state.ui().clone();
+    hub.attach(client.id);
+    // Unregistered meanwhile: `unregister_client` may already have detached it.
+    if client.is_disconnected() {
+        hub.remove_client(client.id);
+    }
     // Subscribe before the snapshot: a change in between is seen by the forwarder.
     let (revs, directed) = hub.subscribe();
     let snapshot = hub.snapshot(client.id);
@@ -692,7 +697,8 @@ async fn ui_attach(
             tokio::select! {
                 biased;
                 () = task_state.wait_closing() => {}
-                () = task_client.wait_disconnected() => hub.remove_client(task_client.id),
+                // `unregister_client` drops the client's overlays.
+                () = task_client.wait_disconnected() => {}
                 () = forwarder => {}
             }
         }
