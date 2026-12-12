@@ -47,4 +47,4 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          scripts/pr-label-and-preview.sh $LABELS_ONLY "$PR"
+          scripts/pr-label-and-preview.sh ${LABELS_ONLY:+"$LABELS_ONLY"} "$PR"
