@@ -3,12 +3,18 @@
 pub mod args;
 pub mod backend;
 pub mod bus;
+pub mod child;
 pub mod commands;
 pub mod config;
 pub mod connection;
+pub mod devtools;
 pub mod exec;
+mod glob;
 pub mod handlers;
+pub mod http;
+pub mod input;
 pub mod memory;
+pub mod os_bridge;
 pub mod plugins;
 pub mod project;
 pub mod session;
@@ -16,6 +22,7 @@ pub mod state;
 pub mod status;
 mod tree;
 pub mod ui;
+pub mod watch;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,7 +31,6 @@ use std::time::Duration;
 use anyhow::Context;
 use h7_protocol::plugin::{PermissionSet, PluginApprovalNeededParams, PluginInfo, PluginState};
 use h7_protocol::{paths, transport};
-use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::instrument::WithSubscriber;
 
@@ -105,7 +111,7 @@ async fn serve(config: ServerConfig) -> anyhow::Result<()> {
     if let Some(plugins) = &plugins {
         bus.add(plugins.interceptor());
     }
-    let (ready_tx, ready_rx) = watch::channel(plugins.is_none());
+    let (ready_tx, ready_rx) = tokio::sync::watch::channel(plugins.is_none());
     let options = SessionOptions {
         ready: Some(ready_rx),
         plugins: plugins.clone(),

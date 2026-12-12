@@ -65,6 +65,18 @@ pub mod method {
     pub const UI_EVENT: &str = "ui.event";
     /// Server -> client notification: `UiPatchParams`.
     pub const UI_PATCH: &str = "ui.patch";
+    /// `MentionCompleteParams` -> `MentionCompleteResult` (Task 13).
+    pub const MENTION_COMPLETE: &str = "mention.complete";
+    /// Server -> client notification, `OsRequestParams`: do an OS action for a plugin (Task 22).
+    pub const OS_REQUEST: &str = "os.request";
+    /// `OsRespondParams` -> `Empty`: the answer to an `os.request` (Task 22).
+    pub const OS_RESPOND: &str = "os.respond";
+    /// `PluginLogsParams` -> `PluginLogsResult` (Task 4).
+    pub const PLUGIN_LOGS: &str = "plugin.logs";
+    /// Server -> client notification, `PluginLogLine`, after `plugin.logs { follow: true }` (Task 4).
+    pub const PLUGIN_LOG: &str = "plugin.log";
+    /// `PluginDevParams` -> `PluginInfo`: load a plugin from a folder while this client stays connected (Task 5).
+    pub const PLUGIN_DEV: &str = "plugin.dev";
 }
 
 /// Optional features a server advertises in `HelloResult.capabilities`.
@@ -91,6 +103,14 @@ pub mod capability {
     /// `tool.call` takes the session from `ToolCallParams.bridge_token`, never
     /// from a claimed `session_id`. Advertised only with a plugin host.
     pub const BRIDGE_TOKEN: &str = "bridge_token";
+    /// Rich completion items, `mention.complete`, mentions on `session.send` and refusals (Task 13).
+    pub const INPUT_HOOKS: &str = "input_hooks";
+    /// A client listing it in its hello can do OS actions (`os.request`, `os.respond`) (Task 22).
+    pub const OS: &str = "os";
+    /// `plugin.logs` and `plugin.log` (Task 4).
+    pub const PLUGIN_LOGS: &str = "plugin_logs";
+    /// `plugin.dev` (Task 5).
+    pub const PLUGIN_DEV: &str = "plugin_dev";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

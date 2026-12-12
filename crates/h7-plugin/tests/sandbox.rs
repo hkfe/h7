@@ -381,6 +381,7 @@ fn plugin(plugin_dir: &Path, memory_bytes: usize) -> Plugin {
         link: None,
         sends: Default::default(),
         tasks: Default::default(),
+        ext: Default::default(),
         system: Default::default(),
         grants: Rc::new(h7_plugin::permissions::Grants::none(
             "test-plugin",

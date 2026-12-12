@@ -38,6 +38,10 @@ fn config(dir: &tempfile::TempDir) -> InstanceConfig {
         grants: h7_plugin::permissions::Grants::none("t", dir.path()),
         status_dirty: None,
         test_globals: None,
+        manifest: None,
+        libraries: Vec::new(),
+        peers: None,
+        log_sink: None,
     }
 }
 

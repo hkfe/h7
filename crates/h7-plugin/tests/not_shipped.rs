@@ -1,10 +1,12 @@
 //! H7 ships no plugins (owner decision, M5). Nothing outside the tests may name the test plugins
-//! or embed plugin sources. The embedded Luau files are library code: the prelude and the
-//! standard library.
+//! or embed plugin sources. The embedded Luau files are library code: the prelude, the API glue
+//! chunks of the M10 modules and the standard library.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 const STD_MODULES: usize = 2;
+/// `api/glue.rs`: one glue chunk per M10 module (watch, process, http, input, peers, os).
+const GLUE_MODULES: usize = 6;
 
 #[test]
 fn no_plugin_source_is_embedded_or_installed() {
@@ -28,11 +30,13 @@ fn no_plugin_source_is_embedded_or_installed() {
                         .is_some_and(|line| line.contains(".luau\")"))
                 })
                 .count();
-            // The prelude and the standard library are the embedded Luau files, each in its one place.
+            // The prelude, the API glue and the standard library are the embedded Luau files, each in
+            // its one place.
             let allowed = (file.ends_with("prelude.rs")
                 && text.contains("include_str!(\"prelude.luau\")")
                 && luau == 1)
-                || (file.ends_with("stdlib.rs") && luau <= STD_MODULES);
+                || (file.ends_with("stdlib.rs") && luau <= STD_MODULES)
+                || (file.ends_with("glue.rs") && luau <= GLUE_MODULES);
             assert!(
                 luau == 0 || allowed,
                 "{}: embeds Luau source",

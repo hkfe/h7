@@ -37,7 +37,9 @@ end
 local log = raw.log
 
 local h7 = {
-    api = 1,
+    api = raw.api_version,
+    api_version = raw.api_version,
+    has = raw.has,
     null = null,
     plugin = raw.plugin,
     json = {

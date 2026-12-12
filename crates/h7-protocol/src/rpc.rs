@@ -83,6 +83,10 @@ pub mod code {
     pub const APPROVAL_STALE: i32 = -32011;
     /// `ui.event` for a panel that does not exist or is another window's overlay.
     pub const UI_PANEL_NOT_FOUND: i32 = -32020;
+    /// `session.send`: a plugin's pre-send hook refused the message; `data` is `MessageRefused`.
+    pub const MESSAGE_REFUSED: i32 = -32030;
+    /// `plugin.dev`: the folder is not a plugin (no `init.luau`, bad name, or a name an installed plugin holds).
+    pub const PLUGIN_DEV_INVALID: i32 = -32031;
 }
 
 impl Request {

@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::FutureExt;
+use futures_util::future::LocalBoxFuture;
 use h7_protocol::event::AgentEvent;
 use h7_protocol::plugin::{
     CommandInfo, KeyBinding, PermissionSet, SettingInfo, ToolCallResult, ToolInfo,
@@ -78,6 +79,13 @@ impl Default for Budgets {
     }
 }
 
+/// A job made outside this file (input hooks, plugin calls, plugin events): it runs on the plugin
+/// thread as its own local task and gets the thread's `Shared`.
+pub(crate) type ExtRun = Box<dyn FnOnce(Rc<Shared>) -> LocalBoxFuture<'static, ()> + Send>;
+
+/// Where a plugin's log lines also go, besides the server log (Task 4's log book).
+pub type LogSink = Arc<dyn Fn(LogLevel, &str) + Send + Sync>;
+
 pub struct InstanceConfig {
     pub name: String,
     /// Holds `init.luau`.
@@ -93,6 +101,14 @@ pub struct InstanceConfig {
     /// Tests only: runs after the API is installed, before the sandbox closes.
     #[doc(hidden)]
     pub test_globals: Option<fn(&Lua) -> mlua::Result<()>>,
+    /// The parsed `plugin.toml`, if there is one (version, api, dependencies).
+    pub manifest: Option<crate::permissions::Manifest>,
+    /// Library plugins this one may `require("@name")`, with their directories (Task 17).
+    pub libraries: Vec<(String, PathBuf)>,
+    /// The other plugins, for calls and events (Task 18).
+    pub peers: Option<Arc<dyn crate::api::peers::Peers>>,
+    /// Gets every log line too (Task 4).
+    pub log_sink: Option<LogSink>,
 }
 
 impl InstanceConfig {
@@ -107,6 +123,10 @@ impl InstanceConfig {
             link,
             status_dirty: None,
             test_globals: None,
+            manifest: None,
+            libraries: Vec::new(),
+            peers: None,
+            log_sink: None,
         }
     }
 }
@@ -127,6 +147,14 @@ pub struct Loaded {
     pub topics: Vec<String>,
     /// The settings the plugin declared.
     pub settings: Vec<SettingInfo>,
+    /// `h7.export` names (Task 18).
+    pub exports: Vec<String>,
+    /// `h7.mention` providers: name and description (Task 14).
+    pub mentions: Vec<(String, String)>,
+    /// Whether `h7.input.on_submit` is set (Task 14).
+    pub on_submit: bool,
+    /// The full `plugin:event` names some handler takes, each once (Task 19).
+    pub plugin_events: Vec<String>,
 }
 
 impl From<&Registry> for Loaded {
@@ -148,6 +176,22 @@ impl From<&Registry> for Loaded {
             status: registry.status.is_some(),
             settings: registry.settings.clone(),
             keys: registry.keys.clone(),
+            exports: registry.exports.iter().map(|e| e.name.clone()).collect(),
+            mentions: registry
+                .mentions
+                .iter()
+                .map(|m| (m.name.clone(), m.description.clone()))
+                .collect(),
+            on_submit: registry.on_submit.is_some(),
+            plugin_events: {
+                let mut names: Vec<String> = Vec::new();
+                for hook in &registry.plugin_events {
+                    if !names.contains(&hook.name) {
+                        names.push(hook.name.clone());
+                    }
+                }
+                names
+            },
             topics: {
                 let mut names: Vec<String> = Vec::new();
                 for topic in &registry.topics {
@@ -282,11 +326,17 @@ pub(crate) enum Job {
         deadline: Instant,
         reply: oneshot::Sender<Result<Option<Block>, Fault>>,
     },
+    /// A job made outside this file (input hooks, plugin calls, plugin events).
+    #[allow(
+        dead_code,
+        reason = "made by input hooks, plugin calls and plugin events (Tasks 14, 18, 19)"
+    )]
+    Ext(ExtRun),
     Stop,
 }
 
 /// The health of a plugin, and the way to make its thread leave.
-struct HealthTx {
+pub(crate) struct HealthTx {
     tx: watch::Sender<Health>,
     stop_now: Notify,
 }
@@ -444,7 +494,7 @@ impl PluginHandle {
         self.queued.load(Ordering::Relaxed)
     }
 
-    fn is_running(&self) -> bool {
+    pub(crate) fn is_running(&self) -> bool {
         matches!(*self.health.tx.borrow(), Health::Running)
     }
 
@@ -471,8 +521,40 @@ impl PluginHandle {
     }
 
     /// Logs a fault and counts it; the plugin is stopped at `FAULT_LIMIT`.
-    fn note_fault(&self, fault: &Fault) {
+    pub(crate) fn note_fault(&self, fault: &Fault) {
         self.faults.fault(&self.name, fault);
+    }
+
+    /// Queues a job built outside this file and waits for its answer until `deadline`.
+    #[allow(
+        dead_code,
+        reason = "used by input hooks and plugin calls (Tasks 14, 18)"
+    )]
+    pub(crate) async fn submit_ext<T>(
+        &self,
+        deadline: Instant,
+        make: impl FnOnce(oneshot::Sender<T>) -> ExtRun,
+    ) -> Result<T, Fault> {
+        if !self.is_running() {
+            return Err(Fault::Stopped);
+        }
+        self.submit(deadline, |reply| Job::Ext(make(reply))).await
+    }
+
+    /// Queues a job nobody waits for.
+    #[allow(dead_code, reason = "used by plugin events (Task 19)")]
+    pub(crate) fn post_ext(&self, run: ExtRun) -> Result<(), Fault> {
+        if !self.is_running() {
+            return Err(Fault::Stopped);
+        }
+        match self.jobs.try_send(Job::Ext(run)) {
+            Ok(()) => {
+                self.queued.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(TrySendError::Full(_)) => Err(Fault::QueueFull),
+            Err(TrySendError::Closed(_)) => Err(Fault::Stopped),
+        }
     }
 
     /// Whether some handler of this plugin takes the server topic `name`.
@@ -777,17 +859,17 @@ impl Drop for RunningGuard {
 }
 
 /// What the jobs of one plugin share. Lives on the plugin thread.
-struct Shared {
-    name: String,
-    lua: Lua,
-    gate: Arc<Gate>,
-    shim: Function,
-    wrap: Function,
-    memory_for: Function,
-    registry: Rc<RefCell<Registry>>,
-    link: Option<SessionLink>,
-    ui: Rc<UiCx>,
-    health: Arc<HealthTx>,
+pub(crate) struct Shared {
+    pub(crate) name: String,
+    pub(crate) lua: Lua,
+    pub(crate) gate: Arc<Gate>,
+    pub(crate) shim: Function,
+    pub(crate) wrap: Function,
+    pub(crate) memory_for: Function,
+    pub(crate) registry: Rc<RefCell<Registry>>,
+    pub(crate) link: Option<SessionLink>,
+    pub(crate) ui: Rc<UiCx>,
+    pub(crate) health: Arc<HealthTx>,
 }
 
 fn log_line(plugin: &str, level: LogLevel, line: String) {
@@ -855,6 +937,10 @@ async fn load(
         grants,
         status_dirty,
         test_globals,
+        manifest,
+        libraries: _libraries,
+        peers: _peers,
+        log_sink,
     } = config;
     let registry = Rc::new(RefCell::new(Registry {
         open: true,
@@ -863,14 +949,23 @@ async fn load(
     let plugin = name.clone();
     let cx = Rc::new(ApiContext {
         name: name.clone(),
-        version: String::new(),
+        version: manifest
+            .as_ref()
+            .and_then(|m| m.version)
+            .map_or_else(String::new, |v| v.to_string()),
         dir: dir.clone(),
         registry: Rc::clone(&registry),
         link: link.clone(),
         sends: Default::default(),
         tasks: Default::default(),
+        ext: Default::default(),
         grants: Rc::new(grants),
-        log: Box::new(move |level, line| log_line(&plugin, level, line)),
+        log: Box::new(move |level, line| {
+            if let Some(sink) = &log_sink {
+                sink(level, &line);
+            }
+            log_line(&plugin, level, line)
+        }),
         system: SystemState::new(faults, status_dirty),
     });
     let timers = Rc::clone(&cx);
@@ -994,7 +1089,13 @@ async fn plugin_main(args: ThreadArgs) {
 }
 
 async fn run_guarded(shared: Rc<Shared>, job: Job) {
-    if let Err(payload) = AssertUnwindSafe(shared.run(job)).catch_unwind().await {
+    let work = async {
+        match job {
+            Job::Ext(run) => run(Rc::clone(&shared)).await,
+            job => shared.run(job).await,
+        }
+    };
+    if let Err(payload) = AssertUnwindSafe(work).catch_unwind().await {
         let reason = panic_reason(&*payload);
         tracing::error!(plugin = %shared.name, %reason, "a plugin job panicked; stopping the plugin");
         shared.health.stop(format!("panicked: {reason}"));
@@ -1086,7 +1187,7 @@ impl Shared {
                     faults.fault(&self.name, &fault);
                 }
             }
-            Job::Stop => {}
+            Job::Ext(_) | Job::Stop => {}
         }
     }
 
@@ -1115,7 +1216,7 @@ impl Shared {
     }
 
     /// `prelude::invoke`, plus what the instance does about the state it leaves.
-    async fn call(
+    pub(crate) async fn call(
         &self,
         function: &Function,
         args: impl IntoLuaMulti,
@@ -1591,6 +1692,84 @@ mod tests {
             handle: Arc::new(handle),
             _dir: dir,
         }
+    }
+
+    #[tokio::test]
+    async fn ext_jobs_run_on_the_plugin_thread_and_stop_with_it() {
+        let p = start("function double(n) return n * 2 end", None, |_| {}).await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let doubled = p
+            .handle
+            .submit_ext(deadline, |reply| {
+                Box::new(move |shared: Rc<Shared>| {
+                    Box::pin(async move {
+                        let double: Function = shared.lua.globals().get("double").unwrap();
+                        let out = shared.call(&double, (21,), deadline).await.unwrap();
+                        let _ = reply.send(out.into_iter().next().and_then(|v| v.as_i64()));
+                    })
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(doubled, Some(42));
+
+        let (seen_tx, seen_rx) = oneshot::channel();
+        p.handle
+            .post_ext(Box::new(move |shared: Rc<Shared>| {
+                Box::pin(async move {
+                    let _ = seen_tx.send(shared.name.clone());
+                })
+            }))
+            .unwrap();
+        assert_eq!(seen_rx.await.unwrap(), "t");
+
+        p.handle.stop().await;
+        assert!(matches!(
+            p.handle.post_ext(Box::new(|_| Box::pin(async {}))),
+            Err(Fault::Stopped)
+        ));
+        let stopped = p
+            .handle
+            .submit_ext(deadline, |reply: oneshot::Sender<()>| {
+                Box::new(move |_| {
+                    Box::pin(async move {
+                        let _ = reply.send(());
+                    })
+                })
+            })
+            .await;
+        assert!(matches!(stopped, Err(Fault::Stopped)));
+    }
+
+    #[tokio::test]
+    async fn the_manifest_gives_the_version_and_log_lines_reach_the_sink() {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink_lines = Arc::clone(&lines);
+        let p = start(
+            "h7.log.warn('version ' .. h7.plugin.version)",
+            None,
+            move |config| {
+                config.manifest = Some(crate::permissions::Manifest {
+                    description: None,
+                    permissions: Default::default(),
+                    api: 2,
+                    version: Some(h7_protocol::version::Version {
+                        major: 1,
+                        minor: 4,
+                        patch: 0,
+                    }),
+                });
+                config.log_sink = Some(Arc::new(move |level, line: &str| {
+                    sink_lines.lock().unwrap().push((level, line.to_owned()));
+                }));
+            },
+        )
+        .await;
+        assert_eq!(
+            *lines.lock().unwrap(),
+            [(LogLevel::Warn, "version 1.4.0".to_owned())]
+        );
+        p.handle.stop().await;
     }
 
     #[tokio::test]

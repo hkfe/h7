@@ -1,7 +1,13 @@
 //! Plugin, command, status and tool types, and the name rules for them.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// The plugin API this H7 provides. A plugin whose `plugin.toml` asks for more is not loaded.
+/// M4 to M9: 1. M10: 2.
+pub const PLUGIN_API_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -11,6 +17,8 @@ pub enum PluginState {
     Failed,
     /// Its `plugin.toml` asks for permissions nobody approved yet; not loaded.
     NeedsApproval,
+    /// A dependency is missing, has the wrong version, or is in a cycle; not loaded. `detail` says which.
+    Blocked,
     #[serde(other)]
     Unknown,
 }
@@ -75,6 +83,64 @@ pub struct PermissionSet {
     pub sessions: SessionAccess,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub memory: Vec<MemoryScope>,
+    /// Hosts `h7.http` may reach (Task 10 checks the syntax).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub net: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notify: bool,
+    #[serde(default, skip_serializing_if = "ClipboardAccess::is_none")]
+    pub clipboard: ClipboardAccess,
+    /// Plugins this one may call (`h7.plugins.call`) and hear (`h7.on("<plugin>:<event>")`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<String>,
+    /// `[dependencies]`: library plugin name to version requirement, as written (trimmed).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dependencies: BTreeMap<String, String>,
+}
+
+/// What a plugin may do with the clipboard.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClipboardAccess {
+    #[default]
+    None,
+    Read,
+    Write,
+    ReadWrite,
+}
+
+impl ClipboardAccess {
+    pub fn can_read(self) -> bool {
+        matches!(self, Self::Read | Self::ReadWrite)
+    }
+    pub fn can_write(self) -> bool {
+        matches!(self, Self::Write | Self::ReadWrite)
+    }
+    pub fn is_none(&self) -> bool {
+        *self == Self::None
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::ReadWrite => "read-write",
+        }
+    }
+}
+
+/// `localhost`, `127.0.0.1` or `[::1]`, with or without `:port`: the `net` entries for which
+/// plain `http` is allowed (the traffic never leaves the machine).
+pub fn is_loopback_host_entry(entry: &str) -> bool {
+    let host = if let Some(rest) = entry.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((inside, port)) if port.is_empty() || port.starts_with(':') => inside,
+            _ => return false,
+        }
+    } else {
+        entry.split_once(':').map_or(entry, |(host, _)| host)
+    };
+    matches!(host, "localhost" | "127.0.0.1" | "::1")
 }
 
 impl PermissionSet {
@@ -84,11 +150,22 @@ impl PermissionSet {
             && self.exec.is_empty()
             && self.sessions == SessionAccess::None
             && self.memory.is_empty()
+            && self.net.is_empty()
+            && !self.notify
+            && self.clipboard.is_none()
+            && self.plugins.is_empty()
+            && self.dependencies.is_empty()
     }
 
     /// Sorted and deduplicated: two sets asking for the same are equal.
     pub fn normalized(mut self) -> Self {
-        for list in [&mut self.fs_read, &mut self.fs_write, &mut self.exec] {
+        for list in [
+            &mut self.fs_read,
+            &mut self.fs_write,
+            &mut self.exec,
+            &mut self.net,
+            &mut self.plugins,
+        ] {
             list.sort();
             list.dedup();
         }
@@ -116,6 +193,32 @@ impl PermissionSet {
             self.memory
                 .iter()
                 .map(|s| format!("use {} memory", s.as_str())),
+        );
+        lines.extend(self.net.iter().map(|host| {
+            if is_loopback_host_entry(host) {
+                format!("connect to http(s)://{host} on this machine")
+            } else {
+                format!("connect to https://{host}")
+            }
+        }));
+        if self.notify {
+            lines.push("show desktop notifications".into());
+        }
+        match self.clipboard {
+            ClipboardAccess::None => {}
+            ClipboardAccess::Read => lines.push("read the clipboard".into()),
+            ClipboardAccess::Write => lines.push("write the clipboard".into()),
+            ClipboardAccess::ReadWrite => lines.push("read and write the clipboard".into()),
+        }
+        lines.extend(
+            self.plugins
+                .iter()
+                .map(|p| format!("call and hear plugin {p}")),
+        );
+        lines.extend(
+            self.dependencies
+                .iter()
+                .map(|(name, req)| format!("load code from library plugin {name} ({req})")),
         );
         lines
     }
@@ -499,6 +602,7 @@ mod tests {
             exec: vec!["git".into()],
             sessions: SessionAccess::Drive,
             memory: vec![MemoryScope::Session, MemoryScope::Project],
+            ..Default::default()
         }
         .normalized();
         assert_eq!(set.fs_read, ["{project}", "~/b"]);
@@ -530,6 +634,72 @@ mod tests {
         );
     }
 
+    #[test]
+    fn api_2_permissions_are_normalized_described_and_optional_on_the_wire() {
+        let set = PermissionSet {
+            net: vec![
+                "b.example.com".into(),
+                "127.0.0.1:11434".into(),
+                "b.example.com".into(),
+            ],
+            notify: true,
+            clipboard: ClipboardAccess::ReadWrite,
+            plugins: vec!["zeta".into(), "alpha".into()],
+            dependencies: [("mylib".to_string(), "^1.2".to_string())].into(),
+            ..Default::default()
+        }
+        .normalized();
+        assert_eq!(set.net, ["127.0.0.1:11434", "b.example.com"]);
+        assert_eq!(set.plugins, ["alpha", "zeta"]);
+        assert_eq!(
+            set.describe(),
+            [
+                "connect to http(s)://127.0.0.1:11434 on this machine",
+                "connect to https://b.example.com",
+                "show desktop notifications",
+                "read and write the clipboard",
+                "call and hear plugin alpha",
+                "call and hear plugin zeta",
+                "load code from library plugin mylib (^1.2)",
+            ]
+        );
+        assert!(!set.is_empty());
+        // An M5 set serialises exactly as before: no new keys.
+        assert_eq!(
+            serde_json::to_value(PermissionSet {
+                exec: vec!["git".into()],
+                ..Default::default()
+            })
+            .unwrap(),
+            json!({"exec": ["git"], "sessions": "none"})
+        );
+        let back: PermissionSet = serde_json::from_value(json!({
+            "net": ["a.example.com"], "notify": true, "clipboard": "read-write",
+            "plugins": ["p"], "dependencies": {"l": "1"}
+        }))
+        .unwrap();
+        assert_eq!(back.clipboard, ClipboardAccess::ReadWrite);
+        assert_eq!(
+            serde_json::to_value(ClipboardAccess::Read).unwrap(),
+            json!("read")
+        );
+        assert!(ClipboardAccess::ReadWrite.can_read() && ClipboardAccess::ReadWrite.can_write());
+        assert!(!ClipboardAccess::Read.can_write() && !ClipboardAccess::Write.can_read());
+    }
+
+    #[test]
+    fn blocked_is_a_state_older_clients_read_as_unknown() {
+        assert_eq!(
+            serde_json::to_value(PluginState::Blocked).unwrap(),
+            json!("blocked")
+        );
+        assert_eq!(PLUGIN_API_VERSION, 2);
+        assert!(is_loopback_host_entry("localhost") && is_loopback_host_entry("127.0.0.1:8080"));
+        assert!(is_loopback_host_entry("[::1]:9") && is_loopback_host_entry("[::1]"));
+        assert!(
+            !is_loopback_host_entry("localhost.example.com") && !is_loopback_host_entry("10.0.0.1")
+        );
+    }
     #[test]
     fn needs_approval_is_a_state_older_clients_read_as_unknown() {
         assert_eq!(

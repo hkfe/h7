@@ -30,13 +30,32 @@ use crate::registry::Registry;
 
 pub mod basics;
 pub(crate) mod ctx;
+pub mod features;
+pub(crate) mod glue;
+pub mod http;
+pub mod input;
 pub mod memory;
+pub mod os;
+pub mod peers;
+pub mod process;
 pub mod register;
 pub mod sessions;
 pub mod settings;
 pub mod system;
 pub mod task;
 pub(crate) mod ui;
+pub mod watch;
+
+/// What the M10 modules keep for one plugin state, one field each.
+#[derive(Default)]
+pub struct ApiExt {
+    pub http: http::HttpState,
+    pub process: process::ProcessState,
+    pub watch: watch::WatchState,
+    pub input: input::InputState,
+    pub peers: peers::PeerState,
+    pub os: os::OsState,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -66,6 +85,8 @@ pub struct ApiContext {
     pub system: system::SystemState,
     /// The plugin's tasks (`h7.task`).
     pub tasks: RefCell<task::Tasks>,
+    /// The M10 modules' state (`h7.http`, `h7.process`, `h7.fs.watch`, input hooks, peers, `h7.os`).
+    pub ext: ApiExt,
 }
 
 /// What a plugin sees of a failed core action. The message is the error's `Display`.
@@ -106,7 +127,15 @@ pub fn install(lua: &Lua, cx: Rc<ApiContext>) -> mlua::Result<Prelude> {
     settings::install(lua, &raw, &cx)?;
     system::install(lua, &raw, &cx)?;
     task::install(lua, &raw, &cx)?;
-    let prelude = prelude::load(lua, raw)?;
+    features::install(lua, &raw, &cx)?;
+    watch::install(lua, &raw, &cx)?;
+    process::install(lua, &raw, &cx)?;
+    http::install(lua, &raw, &cx)?;
+    input::install(lua, &raw, &cx)?;
+    peers::install(lua, &raw, &cx)?;
+    os::install(lua, &raw, &cx)?;
+    let prelude = prelude::load(lua, raw.clone())?;
+    glue::install(lua, &prelude.h7, &raw, &prelude.wrap)?;
     system::set_shim(&cx, prelude.invoke.clone());
     crate::stdlib::install(lua, &prelude.h7)?;
     let log: Table = prelude.h7.get("log")?;

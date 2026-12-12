@@ -46,7 +46,7 @@ use crate::instance::{Budgets, Health, HookResult, InstanceConfig, PluginHandle}
 use crate::limits::DEFAULT_MEMORY_BYTES;
 use crate::link::AbortOnDrop;
 use crate::link::SessionLink;
-use crate::permissions::{Grants, read_manifest};
+use crate::permissions::{Grants, Manifest, read_manifest};
 
 pub struct ManagerOptions {
     pub plugins_dir: PathBuf,
@@ -69,7 +69,7 @@ impl ManagerOptions {
 
 /// The running plugins and who holds each command and tool name. Replaced
 /// whole, never edited in place.
-struct Chain {
+pub(crate) struct Chain {
     /// Running plugins in name order.
     plugins: Vec<Arc<PluginHandle>>,
     /// Who holds each command and tool name: the first plugin in name order.
@@ -173,7 +173,7 @@ fn needs_approval(name: &str, asked: PermissionSet) -> PluginInfo {
 
 /// Whether a plugin may load. (Not `Gate`: `crate::gate::Gate` is the sandbox's call gate.)
 enum Admit {
-    Load(Grants),
+    Load(Grants, Option<Box<Manifest>>),
     Ask(PermissionSet),
     Fail(String),
 }
@@ -181,11 +181,14 @@ enum Admit {
 fn admit(name: &str, dir: &Path, file: &PluginsFile) -> Admit {
     match read_manifest(dir) {
         Err(error) => Admit::Fail(error),
-        Ok(None) => Admit::Load(Grants::none(name, dir)),
-        Ok(Some(m)) if m.permissions.is_empty() => Admit::Load(Grants::none(name, dir)),
-        Ok(Some(m)) if file.approved.get(name) == Some(&m.permissions) => {
-            Admit::Load(Grants::new(name, dir, m.permissions))
+        Ok(None) => Admit::Load(Grants::none(name, dir), None),
+        Ok(Some(m)) if m.permissions.is_empty() => {
+            Admit::Load(Grants::none(name, dir), Some(Box::new(m)))
         }
+        Ok(Some(m)) if file.approved.get(name) == Some(&m.permissions) => Admit::Load(
+            Grants::new(name, dir, m.permissions.clone()),
+            Some(Box::new(m)),
+        ),
         Ok(Some(m)) => Admit::Ask(m.permissions),
     }
 }
@@ -216,6 +219,8 @@ pub struct PluginManager {
     status_dirty: Arc<watch::Sender<u64>>,
     /// Hands server topics to the plugins that hooked them; ends with the manager.
     forwarder: Mutex<Option<AbortOnDrop<()>>>,
+    /// Plugins loaded from folders outside `plugins/` by `h7 plugin dev` (Task 5), by name.
+    pub(crate) dev_dirs: Mutex<BTreeMap<String, PathBuf>>,
 }
 
 impl PluginManager {
@@ -235,6 +240,7 @@ impl PluginManager {
             changes: watch::channel(0).0,
             status_dirty: Arc::new(watch::channel(0).0),
             forwarder: Mutex::new(None),
+            dev_dirs: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -249,8 +255,23 @@ impl PluginManager {
             .collect()
     }
 
-    fn chain(&self) -> Arc<Chain> {
+    pub(crate) fn chain(&self) -> Arc<Chain> {
         Arc::clone(&self.chain.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Every plugin directory to consider: `plugins/`, then the dev folders (a dev name wins).
+    pub(crate) fn wanted_dirs(&self) -> Vec<(String, PathBuf)> {
+        let mut found: BTreeMap<String, PathBuf> =
+            discover(&self.options.plugins_dir).into_iter().collect();
+        for (name, dir) in self
+            .dev_dirs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+        {
+            found.insert(name.clone(), dir.clone());
+        }
+        found.into_iter().collect()
     }
 
     fn infos(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, PluginInfo>> {
@@ -278,9 +299,11 @@ impl PluginManager {
         name: &str,
         dir: PathBuf,
         grants: Grants,
+        manifest: Option<Box<Manifest>>,
     ) -> Result<Arc<PluginHandle>, String> {
         let mut config = InstanceConfig::new(name, dir, self.link.get().cloned());
         config.grants = grants;
+        config.manifest = manifest.map(|m| *m);
         let dirty = Arc::clone(&self.status_dirty);
         config.status_dirty = Some(Arc::new(move || {
             dirty.send_modify(|n| *n += 1);
@@ -370,16 +393,18 @@ impl PluginManager {
         let mut to_start = Vec::new();
         for (name, dir) in on {
             match admit(&name, &dir, file) {
-                Admit::Load(grants) => to_start.push((name, dir, grants)),
+                Admit::Load(grants, manifest) => to_start.push((name, dir, grants, manifest)),
                 Admit::Ask(asked) => asking.push((name, asked)),
                 Admit::Fail(error) => broken.push((name, error)),
             }
         }
         let mut outcome = BTreeMap::new();
-        let started = join_all(to_start.into_iter().map(|(name, dir, grants)| async move {
-            let result = self.start_one(&name, dir, grants).await;
-            (name, result)
-        }))
+        let started = join_all(to_start.into_iter().map(
+            |(name, dir, grants, manifest)| async move {
+                let result = self.start_one(&name, dir, grants, manifest).await;
+                (name, result)
+            },
+        ))
         .await;
         let mut fresh = Vec::new();
         {
@@ -484,7 +509,7 @@ impl PluginHost for PluginManager {
             runtime: tokio::runtime::Handle::current(),
             actions,
         });
-        let wanted = discover(&self.options.plugins_dir);
+        let wanted = self.wanted_dirs();
         let file = PluginsFile::load(&self.options.plugins_file);
         let affected = BTreeSet::new();
         self.reload_set(&affected, wanted, &file).await;
@@ -646,7 +671,7 @@ impl PluginHost for PluginManager {
 
     async fn reload(&self, name: Option<&str>) -> Result<Vec<PluginInfo>, PluginError> {
         let _control = self.control.lock().await;
-        let found = discover(&self.options.plugins_dir);
+        let found = self.wanted_dirs();
         let file = PluginsFile::load(&self.options.plugins_file);
         match name {
             Some(name) => {
@@ -677,9 +702,7 @@ impl PluginHost for PluginManager {
 
     async fn set_enabled(&self, name: &str, enabled: bool) -> Result<PluginInfo, PluginError> {
         let _control = self.control.lock().await;
-        let dir = discover(&self.options.plugins_dir)
-            .into_iter()
-            .find(|(n, _)| n == name);
+        let dir = self.wanted_dirs().into_iter().find(|(n, _)| n == name);
         if dir.is_none() && self.info(name).is_none() {
             return Err(PluginError::NotFound(name.to_owned()));
         }
@@ -718,9 +741,7 @@ impl PluginHost for PluginManager {
         approved: bool,
     ) -> Result<PluginInfo, PluginError> {
         let _control = self.control.lock().await;
-        let dir = discover(&self.options.plugins_dir)
-            .into_iter()
-            .find(|(n, _)| n == name);
+        let dir = self.wanted_dirs().into_iter().find(|(n, _)| n == name);
         if dir.is_none() && self.info(name).is_none() {
             return Err(PluginError::NotFound(name.to_owned()));
         }

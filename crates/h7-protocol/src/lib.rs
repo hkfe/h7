@@ -2,8 +2,11 @@
 
 pub mod codec;
 pub mod command;
+pub mod devtools;
 pub mod event;
+pub mod input;
 pub mod methods;
+pub mod os;
 pub mod paths;
 pub mod plugin;
 pub mod rpc;
@@ -11,5 +14,6 @@ pub mod rpc;
 pub mod test_support;
 pub mod transport;
 pub mod ui;
+pub mod version;
 
 pub const PROTOCOL_VERSION: u32 = 1;

@@ -502,7 +502,7 @@ impl Requests {
                             .plugins
                             .into_iter()
                             .filter(|p| p.state == PluginState::NeedsApproval)
-                            .map(Action::PluginApprovalNeeded)
+                            .map(|p| Action::PluginApprovalNeeded(Box::new(p)))
                             .collect(),
                     ))
                 },
@@ -623,7 +623,7 @@ fn notified(notification: Notification) -> Option<Action> {
         method::PLUGIN_APPROVAL_NEEDED => {
             let params: PluginApprovalNeededParams =
                 serde_json::from_value(notification.params).ok()?;
-            Some(Action::PluginApprovalNeeded(params.plugin))
+            Some(Action::PluginApprovalNeeded(Box::new(params.plugin)))
         }
         _ => None,
     }

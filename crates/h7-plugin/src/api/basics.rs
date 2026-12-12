@@ -351,7 +351,7 @@ mod tests {
                     "test-plugin".to_owned(),
                     "1.2.3".to_owned(),
                     state.dir().to_string_lossy().into_owned(),
-                    "1".to_owned(),
+                    "2".to_owned(),
                 ]
             );
         });

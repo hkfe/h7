@@ -124,3 +124,73 @@ pub const MAX_TASK_BUDGET: Duration = Duration::from_secs(4 * 60 * 60);
 pub const FINALLY_BUDGET: Duration = Duration::from_secs(10);
 /// Finished tasks whose outcome is kept for `join` and `status`; older ones are forgotten.
 pub const FINISHED_TASKS_KEPT: usize = 256;
+
+// ---- M10 ------------------------------------------------------------------
+
+/// `h7.http` (Task 12): bodies, time, and how many at once and per minute, per plugin.
+pub const HTTP_MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+pub const HTTP_MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+pub const HTTP_DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+pub const HTTP_MAX_TIMEOUT: Duration = Duration::from_secs(120);
+pub const HTTP_MAX_CONCURRENT: usize = 4;
+pub const HTTP_PER_MINUTE: usize = 120;
+pub const HTTP_MAX_REDIRECTS: usize = 5;
+/// Request headers a plugin may set, and their total size.
+pub const HTTP_MAX_HEADERS: usize = 64;
+pub const HTTP_HEADER_BYTES: usize = 16 * 1024;
+
+/// `h7.process.spawn` (Task 8): processes alive at once, per plugin.
+pub const MAX_PROCESSES: usize = 4;
+/// Longest line handed to a `lines` callback; a longer one arrives in pieces marked `partial`.
+pub const PROCESS_LINE_BYTES: usize = 64 * 1024;
+/// Biggest chunk handed to a `raw` callback.
+pub const PROCESS_CHUNK_BYTES: usize = 64 * 1024;
+/// Lines or chunks waiting for the plugin, per stream, before H7 stops reading the pipe.
+pub const PROCESS_QUEUE: usize = 64;
+/// One output or exit callback.
+pub const PROCESS_CALLBACK_BUDGET: Duration = Duration::from_secs(1);
+/// One `handle:write(data)`.
+pub const PROCESS_WRITE_BYTES: usize = 1024 * 1024;
+
+/// `h7.fs.watch` (Task 9).
+pub const MAX_WATCHES: usize = 8;
+pub const WATCH_DEFAULT_DEBOUNCE: Duration = Duration::from_millis(200);
+pub const WATCH_MIN_DEBOUNCE: Duration = Duration::from_millis(50);
+pub const WATCH_MAX_DEBOUNCE: Duration = Duration::from_secs(5);
+/// Events per callback; more in one window are dropped and the batch says `overflow`.
+pub const WATCH_MAX_BATCH: usize = 1000;
+pub const WATCH_MAX_IGNORES: usize = 32;
+pub const WATCH_CALLBACK_BUDGET: Duration = Duration::from_secs(1);
+
+/// Input hooks (Task 14).
+pub const SUBMIT_BUDGET: Duration = Duration::from_millis(100);
+pub const SUBMIT_CHAIN_BUDGET: Duration = Duration::from_millis(300);
+pub const MENTION_BUDGET: Duration = Duration::from_millis(150);
+pub const EXPAND_BUDGET: Duration = Duration::from_millis(500);
+pub const MAX_MENTION_PROVIDERS: usize = 4;
+pub const MAX_MENTION_ITEMS: usize = 50;
+/// A rich completion item's label and detail, in characters.
+pub const ITEM_LABEL_CHARS: usize = 80;
+pub const ITEM_DETAIL_CHARS: usize = 120;
+
+/// Plugin to plugin (Tasks 16-19).
+pub const MAX_DEPENDENCIES: usize = 16;
+pub const MAX_EXPORTS: usize = 32;
+pub const CALL_BUDGET: Duration = Duration::from_secs(5);
+pub const MAX_CALL_BUDGET: Duration = Duration::from_secs(60);
+pub const MAX_CALL_DEPTH: u32 = 4;
+/// Arguments and result of one call, as JSON.
+pub const CALL_IO_BYTES: usize = 1024 * 1024;
+pub const PLUGIN_EVENT_BUDGET: Duration = Duration::from_millis(100);
+pub const PLUGIN_EVENT_BYTES: usize = 64 * 1024;
+pub const EMITS_PER_SECOND: usize = 100;
+
+/// `h7.os` (Task 22).
+pub const NOTIFY_BURST: usize = 3;
+pub const NOTIFY_BURST_WINDOW: Duration = Duration::from_secs(10);
+pub const NOTIFY_PER_HOUR: usize = 30;
+pub const CLIPBOARD_READS_PER_MINUTE: usize = 10;
+pub const CLIPBOARD_WRITES_PER_MINUTE: usize = 30;
+pub const NOTIFY_TITLE_CHARS: usize = 100;
+pub const NOTIFY_BODY_CHARS: usize = 500;
+pub const CLIPBOARD_MAX_BYTES: usize = 1024 * 1024;
