@@ -1393,3 +1393,24 @@ fn help_lists_the_backend_flag() {
         describe(&output)
     );
 }
+
+#[test]
+fn mcp_bridge_is_hidden_from_help() {
+    let home = tempfile::tempdir().unwrap();
+    let out = h7(home.path()).arg("--help").output().unwrap();
+    assert!(out.status.success());
+    assert!(!stdout(&out).contains("mcp-bridge"));
+}
+
+#[test]
+fn mcp_bridge_without_a_server_fails_quietly_on_stdout() {
+    let home = tempfile::tempdir().unwrap();
+    let out = h7(home.path()).arg("mcp-bridge").output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("cannot reach the H7 server"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

@@ -4,6 +4,7 @@ pub mod approve;
 pub mod attach;
 pub mod close;
 pub mod ls;
+pub mod mcp_bridge;
 pub mod run;
 pub mod send;
 pub mod server;
@@ -37,6 +38,7 @@ pub async fn connect(autostart: bool) -> anyhow::Result<Client> {
     Ok(Client::connect(ConnectOptions {
         autostart,
         kind: ClientKind::Cli,
+        capabilities: vec![],
     })
     .await?)
 }

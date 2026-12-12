@@ -24,6 +24,7 @@ fn options() -> ConnectOptions {
     ConnectOptions {
         autostart: false,
         kind: ClientKind::Other,
+        capabilities: vec![],
     }
 }
 

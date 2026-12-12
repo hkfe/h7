@@ -49,6 +49,8 @@ pub struct ConnectOptions {
     /// Start the server if it is not running.
     pub autostart: bool,
     pub kind: ClientKind,
+    /// Capabilities offered to the server in `hello`.
+    pub capabilities: Vec<String>,
 }
 
 /// Requests waiting for a response. `None` once the connection is closed.
@@ -110,7 +112,7 @@ impl Client {
 
         let hello = tokio::time::timeout(
             handshake_timeout,
-            handshake(&mut reader, &mut write, options.kind),
+            handshake(&mut reader, &mut write, options.kind, options.capabilities),
         )
         .await
         .map_err(|_| {
@@ -343,8 +345,13 @@ async fn handshake(
     reader: &mut MessageReader<ReadHalf<Stream>>,
     writer: &mut WriteHalf<Stream>,
     kind: ClientKind,
+    capabilities: Vec<String>,
 ) -> Result<HelloResult, ClientError> {
-    let params = hello_params(kind, std::env::current_dir().unwrap_or_default());
+    let params = hello_params(
+        kind,
+        std::env::current_dir().unwrap_or_default(),
+        capabilities,
+    );
     let params = serde_json::to_value(params)
         .map_err(|e| ClientError::Protocol(format!("cannot serialise hello: {e}")))?;
     write_message(
@@ -371,7 +378,7 @@ async fn handshake(
 /// `cwd` is only informational (the server logs who connected), and JSON
 /// cannot carry a path that is not valid Unicode: such a path is sent with
 /// the offending parts replaced rather than failing the handshake.
-fn hello_params(kind: ClientKind, cwd: PathBuf) -> HelloParams {
+fn hello_params(kind: ClientKind, cwd: PathBuf, capabilities: Vec<String>) -> HelloParams {
     let cwd = match cwd.to_str() {
         Some(_) => cwd,
         None => PathBuf::from(cwd.to_string_lossy().into_owned()),
@@ -385,7 +392,7 @@ fn hello_params(kind: ClientKind, cwd: PathBuf) -> HelloParams {
             pid: std::process::id(),
             cwd,
         },
-        capabilities: vec![],
+        capabilities,
     }
 }
 
@@ -544,14 +551,14 @@ mod tests {
     fn hello_is_serialisable_from_a_non_unicode_cwd() {
         let cwd = non_unicode_path();
         assert!(cwd.to_str().is_none(), "the path is valid Unicode");
-        let params = hello_params(ClientKind::Other, cwd);
+        let params = hello_params(ClientKind::Other, cwd, vec![]);
         let value = serde_json::to_value(&params).expect("hello cannot be serialised");
         let sent = value["client"]["cwd"].as_str().unwrap();
         assert!(sent.contains("caf"), "{sent}");
 
         // A path that is valid Unicode is sent as it is.
         let plain = std::env::temp_dir();
-        let params = hello_params(ClientKind::Other, plain.clone());
+        let params = hello_params(ClientKind::Other, plain.clone(), vec![]);
         assert_eq!(params.client.cwd, plain);
     }
 
@@ -617,6 +624,7 @@ mod tests {
         within(Client::connect(ConnectOptions {
             autostart: false,
             kind: ClientKind::Other,
+            capabilities: vec![],
         }))
         .await
         .unwrap()
@@ -1084,6 +1092,7 @@ mod tests {
         let options = ConnectOptions {
             autostart: false,
             kind: ClientKind::Other,
+            capabilities: vec![],
         };
         let connected = tokio::time::timeout(
             Duration::from_secs(10),

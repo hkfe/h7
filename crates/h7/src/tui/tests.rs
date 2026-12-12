@@ -207,6 +207,7 @@ async fn connect() -> Client {
             let options = ConnectOptions {
                 autostart: false,
                 kind: ClientKind::Cli,
+                capabilities: vec![],
             };
             match Client::connect(options).await {
                 Ok(client) => return client,

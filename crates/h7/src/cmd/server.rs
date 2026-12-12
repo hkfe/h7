@@ -201,6 +201,7 @@ fn options(autostart: bool) -> ConnectOptions {
     ConnectOptions {
         autostart,
         kind: ClientKind::Cli,
+        capabilities: vec![],
     }
 }
 

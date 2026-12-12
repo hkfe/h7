@@ -51,6 +51,9 @@ enum Command {
     /// Manage the H7 server.
     #[command(subcommand)]
     Server(ServerCommand),
+    /// Serve plugin tools to an agent CLI over MCP (started by H7 itself).
+    #[command(hide = true)]
+    McpBridge,
 }
 
 fn main() -> ExitCode {
@@ -64,6 +67,7 @@ fn main() -> ExitCode {
         Some(Command::Close(args)) => cmd::close::run(args),
         Some(Command::Approve(args)) => cmd::approve::run(args),
         Some(Command::Server(command)) => cmd::server::run(command),
+        Some(Command::McpBridge) => cmd::mcp_bridge::run(),
         None if !std::io::stdout().is_terminal() => {
             eprintln!(
                 "h7: the interactive UI needs a terminal; use `h7 run <PROMPT>` to run a prompt without one"

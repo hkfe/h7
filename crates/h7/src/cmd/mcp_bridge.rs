@@ -1,0 +1,322 @@
+//! `h7 mcp-bridge`: started by an agent CLI from the `--mcp-config` H7
+//! passes; serves plugin tools over MCP (JSON-RPC 2.0, one message per line
+//! on stdin/stdout) by asking the server (`tool.list`, `tool.call`). Nothing
+//! else is ever written to stdout.
+
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use h7_client::{Client, ConnectOptions};
+use h7_protocol::methods::{ClientKind, Empty, method};
+use h7_protocol::plugin::{ToolCallParams, ToolCallResult, ToolInfo, ToolListResult};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+
+#[async_trait::async_trait]
+pub trait Tools: Send + Sync {
+    async fn list(&self) -> anyhow::Result<Vec<ToolInfo>>;
+    async fn call(&self, name: &str, input: Value) -> anyhow::Result<ToolCallResult>;
+}
+
+const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+
+pub async fn relay<R, W>(tools: Arc<dyn Tools>, input: R, output: W) -> anyhow::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+    let writer = tokio::spawn(async move {
+        let mut output = output;
+        while let Some(message) = rx.recv().await {
+            let mut line = serde_json::to_vec(&message)?;
+            line.push(b'\n');
+            output.write_all(&line).await?;
+            output.flush().await?;
+        }
+        anyhow::Ok(())
+    });
+    let mut lines = BufReader::new(input).lines();
+    let mut tasks = JoinSet::new();
+    while let Some(line) = lines.next_line().await? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let message: Value = match serde_json::from_str(&line) {
+            Ok(message) => message,
+            Err(error) => {
+                let _ = tx.send(error_reply(
+                    Value::Null,
+                    -32700,
+                    &format!("parse error: {error}"),
+                ));
+                continue;
+            }
+        };
+        let Some(id) = message.get("id").cloned() else {
+            continue; // a notification
+        };
+        let (tools, tx) = (Arc::clone(&tools), tx.clone());
+        tasks.spawn(async move {
+            let _ = tx.send(answer(tools.as_ref(), id, &message).await);
+        });
+    }
+    while tasks.join_next().await.is_some() {}
+    drop(tx);
+    writer.await??;
+    Ok(())
+}
+
+async fn answer(tools: &dyn Tools, id: Value, message: &Value) -> Value {
+    let params = message.get("params").cloned().unwrap_or(Value::Null);
+    match message.get("method").and_then(Value::as_str).unwrap_or("") {
+        "initialize" => {
+            let asked = params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let version = if VERSIONS.contains(&asked) {
+                asked
+            } else {
+                VERSIONS[0]
+            };
+            ok_reply(
+                id,
+                json!({"protocolVersion": version, "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "h7", "version": env!("CARGO_PKG_VERSION")}}),
+            )
+        }
+        "ping" => ok_reply(id, json!({})),
+        "tools/list" => match tools.list().await {
+            Ok(mut list) => {
+                list.sort_by(|a, b| a.name.cmp(&b.name));
+                let tools: Vec<Value> = list
+                    .into_iter()
+                    .map(|t| {
+                        json!({"name": t.name, "description": t.description, "inputSchema": t.input_schema})
+                    })
+                    .collect();
+                ok_reply(id, json!({"tools": tools}))
+            }
+            Err(error) => error_reply(id, -32603, &format!("{error:#}")),
+        },
+        "tools/call" => {
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let input = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            match tools.call(&name, input).await {
+                Ok(result) => ok_reply(
+                    id,
+                    json!({"content": [{"type": "text", "text": result.text}], "isError": result.is_error}),
+                ),
+                Err(error) => error_reply(id, -32603, &format!("{error:#}")),
+            }
+        }
+        other => error_reply(id, -32601, &format!("method not found: {other}")),
+    }
+}
+
+fn ok_reply(id: Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn error_reply(id: Value, code: i32, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+struct ServerTools(Client);
+
+#[async_trait::async_trait]
+impl Tools for ServerTools {
+    async fn list(&self) -> anyhow::Result<Vec<ToolInfo>> {
+        let result: ToolListResult = self.0.request(method::TOOL_LIST, Empty {}).await?;
+        Ok(result.tools)
+    }
+    async fn call(&self, name: &str, input: Value) -> anyhow::Result<ToolCallResult> {
+        Ok(self
+            .0
+            .request(
+                method::TOOL_CALL,
+                ToolCallParams {
+                    name: name.into(),
+                    input,
+                },
+            )
+            .await?)
+    }
+}
+
+pub fn run() -> anyhow::Result<ExitCode> {
+    crate::cmd::runtime()?.block_on(async {
+        // Never auto-start: the agent that started us was started by a running server.
+        let client = match Client::connect(ConnectOptions {
+            autostart: false,
+            kind: ClientKind::Other,
+            capabilities: vec![],
+        })
+        .await
+        {
+            Ok(client) => client,
+            Err(error) => {
+                eprintln!("h7 mcp-bridge: cannot reach the H7 server: {error}");
+                return Ok(ExitCode::FAILURE);
+            }
+        };
+        relay(
+            Arc::new(ServerTools(client)),
+            tokio::io::stdin(),
+            tokio::io::stdout(),
+        )
+        .await?;
+        Ok(ExitCode::SUCCESS)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::io::{AsyncReadExt, duplex};
+
+    use super::*;
+
+    struct StubTools;
+    #[async_trait::async_trait]
+    impl Tools for StubTools {
+        async fn list(&self) -> anyhow::Result<Vec<ToolInfo>> {
+            Ok(vec![
+                ToolInfo {
+                    name: "slow".into(),
+                    description: "s".into(),
+                    input_schema: json!({"type":"object"}),
+                },
+                ToolInfo {
+                    name: "echo".into(),
+                    description: "e".into(),
+                    input_schema: json!({"type":"object"}),
+                },
+            ])
+        }
+        async fn call(&self, name: &str, input: Value) -> anyhow::Result<ToolCallResult> {
+            if name == "slow" {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            Ok(ToolCallResult {
+                text: input["text"].as_str().unwrap_or("").into(),
+                is_error: false,
+            })
+        }
+    }
+
+    /// Feeds `lines` to the relay and returns every output line, parsed.
+    async fn exchange(lines: &[&str]) -> Vec<Value> {
+        let (mut in_w, in_r) = duplex(64 * 1024);
+        let (out_w, mut out_r) = duplex(64 * 1024);
+        let relay = tokio::spawn(relay(Arc::new(StubTools), in_r, out_w));
+        for line in lines {
+            in_w.write_all(line.as_bytes()).await.unwrap();
+            in_w.write_all(b"\n").await.unwrap();
+        }
+        drop(in_w);
+        let mut text = String::new();
+        out_r.read_to_string(&mut text).await.unwrap();
+        relay.await.unwrap().unwrap();
+        text.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    fn init(version: &str) -> String {
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":version}})
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn initialize_echoes_a_known_version() {
+        let out = exchange(&[&init("2024-11-05")]).await;
+        assert_eq!(
+            out,
+            vec![json!({"jsonrpc":"2.0","id":1,"result":{
+                "protocolVersion":"2024-11-05","capabilities":{"tools":{}},
+                "serverInfo":{"name":"h7","version":env!("CARGO_PKG_VERSION")}}})]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_version_gets_the_newest() {
+        let out = exchange(&[&init("1999-01-01")]).await;
+        assert_eq!(out[0]["result"]["protocolVersion"], "2025-06-18");
+    }
+
+    #[tokio::test]
+    async fn tools_are_listed_sorted() {
+        let out = exchange(&[r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#]).await;
+        let names: Vec<&str> = out[0]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["echo", "slow"]);
+        assert_eq!(
+            out[0]["result"]["tools"][0]["inputSchema"],
+            json!({"type":"object"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_call_returns_text_content() {
+        let out = exchange(&[
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"echo","arguments":{"text":"hi"}}}"#,
+        ])
+        .await;
+        assert_eq!(
+            out[0]["result"],
+            json!({"content":[{"type":"text","text":"hi"}],"isError":false})
+        );
+    }
+
+    #[tokio::test]
+    async fn notifications_get_no_answer() {
+        let out = exchange(&[r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#]).await;
+        assert!(out.is_empty());
+    }
+
+    #[tokio::test]
+    async fn requests_run_concurrently() {
+        let out = exchange(&[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+        ])
+        .await;
+        assert_eq!(out[0]["id"], 2);
+        assert_eq!(out[1]["id"], 1);
+    }
+
+    #[tokio::test]
+    async fn garbage_is_a_parse_error_and_the_relay_goes_on() {
+        let out = exchange(&["nope", r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#]).await;
+        assert_eq!(out[0]["id"], Value::Null);
+        assert_eq!(out[0]["error"]["code"], -32700);
+        assert_eq!(out[1]["result"], json!({}));
+    }
+
+    #[tokio::test]
+    async fn unknown_methods_are_refused() {
+        let out = exchange(&[r#"{"jsonrpc":"2.0","id":5,"method":"resources/list"}"#]).await;
+        assert_eq!(out[0]["error"]["code"], -32601);
+    }
+
+    #[tokio::test]
+    async fn it_ends_when_stdin_closes() {
+        assert!(exchange(&[]).await.is_empty());
+    }
+}
