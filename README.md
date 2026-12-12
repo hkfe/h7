@@ -686,7 +686,9 @@ under `crates/h7-plugin/tests/plugins/`, which H7 never installs or embeds.
   `workflow = <id>`. `cx.session` goes through `h7.sessions.create`, so it
   too refuses a mode in which the agent does not ask. The result is `{ status, output, error, steps, sessions }`.
   When a workflow ends other than `done`, its running sessions are
-  interrupted; `close_sessions = true` closes them all. `wf:cancel()`,
+  interrupted; `close_sessions = true` closes them all, side by side and
+  after `on_end` has run, so a backend slow to exit holds nothing up.
+  `wf:cancel()`,
   `wf:wait()` and `wf:status()` control it. Example (a test fixture, from
   `crates/h7-plugin/tests/plugins/review-loop/init.luau`; H7 does not install
   it):

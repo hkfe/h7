@@ -209,3 +209,35 @@ h7.command("wf-unasked", function(_, ctx)
         on_end = report(ctx, "unasked"),
     })
 end)
+
+-- Six sessions that each take 2 s to exit (the fake's `stubborn`), then one held turn:
+-- closing them one after another would outlast the workflow's 10 s finally budget.
+local stubborn
+h7.command("wf-stubborn", function(_, ctx)
+    local me = h7.sessions.get(ctx.session)
+    stubborn = h7.workflow.run({
+        name = "stubborn",
+        close_sessions = true,
+        steps = {
+            { name = "hold", run = function(cx)
+                for _ = 1, 6 do
+                    local s = cx.session({ backend = me.backend, cwd = me.cwd, role = "stubborn" })
+                    cx.ask(s, "stubborn")
+                end
+                local held = cx.session({ backend = me.backend, cwd = me.cwd, role = "held" })
+                return cx.ask(held, "approve")
+            end },
+        },
+        on_end = report(ctx, "stubborn"),
+    })
+    ctx.notice("started " .. stubborn.id)
+end)
+
+h7.command("wf-stubborn-cancel", function(_, ctx)
+    stubborn:cancel()
+    ctx.notice("cancelling")
+end)
+
+h7.command("wf-count", function(_, ctx)
+    ctx.notice("workflows " .. #h7.workflow.list())
+end)
