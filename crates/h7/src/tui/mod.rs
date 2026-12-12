@@ -850,4 +850,6 @@ fn draw_screensaver(
 }
 
 #[cfg(test)]
+mod snapshot;
+#[cfg(test)]
 mod tests;

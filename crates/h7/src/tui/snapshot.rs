@@ -1,0 +1,669 @@
+//! Pictures of the UI for pull requests, drawn without a terminal.
+//!
+//! Each scene is an `App` brought into a representative state by feeding it
+//! the same `Action`s the runtime would, drawn by the real `view::draw` and
+//! `Theme` on a 100x30 `TestBackend`, and written out as an SVG: one text run
+//! per stretch of cells of one style, on the cells' background colours.
+//!
+//! This module is compiled for the tests only, so it never reaches the
+//! shipped binary. To write the pictures:
+//!
+//! ```text
+//! H7_SNAPSHOT_DIR=out cargo test -p h7 --bin h7 tui::snapshot::tests::write_snapshots -- --ignored --exact
+//! ```
+//!
+//! which leaves `<scene>.svg` for every scene and `scenes.tsv` (name, tab,
+//! caption) in `out`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState, ToolKind};
+use h7_protocol::methods::{SessionInfo, capability};
+use h7_protocol::plugin::{CommandInfo, StatusSegment};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::buffer::{Buffer, Cell};
+use ratatui::style::{Color, Modifier};
+use serde_json::json;
+use unicode_width::UnicodeWidthStr;
+
+use super::app::{Action, App};
+use super::theme::Theme;
+use super::view;
+
+const COLUMNS: u16 = 100;
+const ROWS: u16 = 30;
+
+/// The hour whose palette the pictures are painted in.
+const HOUR: f64 = 20.0;
+
+const CWD: &str = "/work/project";
+const SESSION: &str = "7f3a9c";
+
+/// Cell size in pixels, and the margin around the grid.
+const CELL_W: f64 = 9.0;
+const CELL_H: f64 = 19.0;
+const FONT_SIZE: f64 = 15.0;
+const MARGIN: f64 = 12.0;
+
+/// The terminal the theme is made for: light text on black.
+const DEFAULT_FG: [u8; 3] = [212, 212, 216];
+const DEFAULT_BG: [u8; 3] = [12, 12, 16];
+
+/// A picture to take: a file name, a caption and the model to draw.
+pub struct Scene {
+    pub name: &'static str,
+    pub caption: &'static str,
+    pub app: App,
+}
+
+/// Every scene, in the order a reader should see them.
+pub fn scenes() -> Vec<Scene> {
+    vec![
+        Scene {
+            name: "empty",
+            caption: "No session yet: the H7 mark and a hint",
+            app: sized(app(&[])),
+        },
+        Scene {
+            name: "transcript",
+            caption: "A transcript with tool calls of several kinds, results, notices and plugin status segments",
+            app: transcript(),
+        },
+        Scene {
+            name: "approval",
+            caption: "A pending approval: the bar above the input",
+            app: approval(false),
+        },
+        Scene {
+            name: "approval-details",
+            caption: "The approval's full input (v)",
+            app: approval(true),
+        },
+        Scene {
+            name: "help",
+            caption: "The help overlay (F1), with plugin commands",
+            app: help(),
+        },
+        Scene {
+            name: "switcher",
+            caption: "The session switcher (Ctrl+S)",
+            app: switcher(),
+        },
+        Scene {
+            name: "completion",
+            caption: "Slash-command completion (Tab) listing the matches",
+            app: completion(),
+        },
+    ]
+}
+
+/// Draws `app` with the real view and theme.
+pub fn draw(app: &App) -> Buffer {
+    let theme = Theme::for_hour(HOUR, false);
+    let mut terminal = Terminal::new(TestBackend::new(COLUMNS, ROWS)).unwrap();
+    terminal
+        .draw(|frame| view::draw(frame, app, &theme))
+        .unwrap();
+    terminal.backend().buffer().clone()
+}
+
+// ----- scenes -----
+
+/// The instant the scenes' models start at.
+fn epoch() -> Instant {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
+fn app(extra: &[&str]) -> App {
+    let mut capabilities: Vec<String> = [
+        capability::TURNS,
+        capability::APPROVALS,
+        capability::UNSUBSCRIBE,
+    ]
+    .iter()
+    .chain(extra)
+    .map(|c| (*c).to_owned())
+    .collect();
+    capabilities.dedup();
+    App::new(PathBuf::from(CWD), capabilities, None, epoch())
+}
+
+fn sized(mut app: App) -> App {
+    app.update(Action::Resize(COLUMNS, ROWS));
+    app
+}
+
+fn info(id: &str, cwd: &str, created_at_ms: u64, state: SessionState) -> SessionInfo {
+    SessionInfo {
+        id: id.into(),
+        backend: "claude".into(),
+        cwd: PathBuf::from(cwd),
+        state,
+        created_at_ms,
+        last_seq: 0,
+        queued: 0,
+        pending_approvals: 0,
+        model: Some("opus".into()),
+    }
+}
+
+/// An app attached to `SESSION` in this cwd, one of three sessions.
+fn attached(extra: &[&str]) -> App {
+    let mut app = sized(app(extra));
+    app.update(Action::Sessions(vec![
+        info("2b81e0", "/work/other", 1, SessionState::Running),
+        info(SESSION, CWD, 2, SessionState::Idle),
+        info("c05d44", "/home/dev/notes", 3, SessionState::Exited),
+    ]));
+    app
+}
+
+fn feed(app: &mut App, events: Vec<AgentEvent>) {
+    for (seq, event) in (1..).zip(events) {
+        app.update(Action::Event {
+            session_id: SESSION.into(),
+            seq,
+            event,
+        });
+    }
+}
+
+fn key(code: KeyCode) -> Action {
+    Action::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn ctrl(c: char) -> Action {
+    Action::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+}
+
+fn tool(id: &str, name: &str, kind: ToolKind, input: serde_json::Value) -> AgentEvent {
+    AgentEvent::ToolCall {
+        id: id.into(),
+        name: name.into(),
+        kind,
+        input,
+    }
+}
+
+fn result(id: &str, output: &str, is_error: bool) -> AgentEvent {
+    AgentEvent::ToolResult {
+        id: id.into(),
+        output: json!(output),
+        is_error,
+    }
+}
+
+fn conversation() -> Vec<AgentEvent> {
+    vec![
+        AgentEvent::UserMessage {
+            text: "Why does the config loader ignore H7_HOME on Windows?".into(),
+            turn: Some(1),
+        },
+        AgentEvent::AssistantText {
+            text: "Let me look at how the home directory is resolved.".into(),
+            partial: false,
+        },
+        tool(
+            "t1",
+            "Read",
+            ToolKind::Read,
+            json!({"file_path": "crates/h7-server/src/home.rs"}),
+        ),
+        result("t1", "pub fn home() -> PathBuf {", false),
+        tool(
+            "t2",
+            "Grep",
+            ToolKind::Search,
+            json!({"pattern": "H7_HOME", "path": "crates"}),
+        ),
+        result("t2", "crates/h7-server/src/home.rs:12", false),
+        tool(
+            "t3",
+            "Bash",
+            ToolKind::Shell,
+            json!({"command": "cargo test -p h7-server home"}),
+        ),
+        result("t3", "error: test failed, to rerun pass `-p h7-server`", true),
+        tool(
+            "t4",
+            "Edit",
+            ToolKind::Edit,
+            json!({"file_path": "crates/h7-server/src/home.rs"}),
+        ),
+        result("t4", "ok", false),
+        tool(
+            "t5",
+            "WebFetch",
+            ToolKind::Web,
+            json!({"url": "https://doc.rust-lang.org/std/env/fn.var_os.html"}),
+        ),
+        tool(
+            "t6",
+            "notes.add",
+            ToolKind::Plugin,
+            json!({"text": "H7_HOME fixed on Windows"}),
+        ),
+        result("t6", "saved", false),
+        AgentEvent::Notice {
+            level: NoticeLevel::Info,
+            text: "plugin notes reloaded".into(),
+        },
+        AgentEvent::Notice {
+            level: NoticeLevel::Warn,
+            text: "plugin git-status took 1.2s".into(),
+        },
+        AgentEvent::AssistantText {
+            text: "`var_os` was read before the override was set. The fix:\n\n```rust\nlet home = env::var_os(\"H7_HOME\").map(PathBuf::from);\n```\n\nThe tests pass now."
+                .into(),
+            partial: false,
+        },
+        AgentEvent::Usage {
+            input_tokens: 48_210,
+            output_tokens: 3_904,
+            cost_usd: Some(0.42),
+        },
+        AgentEvent::TurnCompleted {
+            is_error: false,
+            result: None,
+            turn: Some(1),
+        },
+    ]
+}
+
+fn transcript() -> App {
+    let mut app = attached(&[capability::COMMANDS]);
+    feed(&mut app, conversation());
+    app.update(Action::Status {
+        session_id: SESSION.into(),
+        segments: vec![
+            StatusSegment {
+                plugin: "git-status".into(),
+                text: "main +2".into(),
+            },
+            StatusSegment {
+                plugin: "notes".into(),
+                text: "3 notes".into(),
+            },
+        ],
+    });
+    app
+}
+
+fn approval(details: bool) -> App {
+    let mut app = attached(&[]);
+    let mut events = conversation();
+    events.truncate(6);
+    events.push(AgentEvent::ApprovalRequested {
+        id: "a1".into(),
+        tool: "Bash".into(),
+        kind: ToolKind::Shell,
+        input: json!({"command": "rm -rf target/debug/incremental", "timeout": 60}),
+    });
+    feed(&mut app, events);
+    if details {
+        // Past the second during which a new approval's keys are ignored.
+        app.update(Action::Tick(epoch() + Duration::from_secs(2)));
+        app.update(key(KeyCode::Char('v')));
+    }
+    app
+}
+
+fn commands() -> Vec<CommandInfo> {
+    let command = |name: &str, description: &str, plugin: &str| CommandInfo {
+        name: name.into(),
+        description: description.into(),
+        plugin: plugin.into(),
+    };
+    vec![
+        command("notes", "List saved notes", "notes"),
+        command("note-add", "Save a note", "notes"),
+        command("status", "Show the git status", "git-status"),
+    ]
+}
+
+fn help() -> App {
+    let mut app = attached(&[capability::COMMANDS]);
+    app.update(Action::Commands(commands()));
+    app.update(key(KeyCode::F(1)));
+    app
+}
+
+fn switcher() -> App {
+    let mut app = attached(&[]);
+    feed(&mut app, conversation());
+    app.update(ctrl('s'));
+    app
+}
+
+fn completion() -> App {
+    let mut app = attached(&[capability::COMMANDS]);
+    feed(&mut app, conversation());
+    app.update(Action::Commands(commands()));
+    for c in "/no".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    app.update(key(KeyCode::Tab));
+    app
+}
+
+// ----- SVG -----
+
+/// The SVG of a drawn screen: a background, a rectangle per run of cells of
+/// one non-default background, and a text run per stretch of cells of one
+/// style, stretched to the grid so that any monospace font lines up.
+pub fn svg(buffer: &Buffer) -> String {
+    let area = buffer.area;
+    let width = f64::from(area.width) * CELL_W + 2.0 * MARGIN;
+    let height = f64::from(area.height) * CELL_H + 2.0 * MARGIN;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">"#
+    );
+    let _ = writeln!(
+        out,
+        r#"<style>text{{font-family:"Cascadia Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:{FONT_SIZE}px;white-space:pre}}</style>"#
+    );
+    let _ = writeln!(
+        out,
+        r#"<rect width="100%" height="100%" rx="6" fill="{}"/>"#,
+        hex(DEFAULT_BG)
+    );
+    for y in 0..area.height {
+        let cells = row(buffer, y);
+        // Backgrounds.
+        let mut x = 0;
+        while x < cells.len() {
+            let bg = cells[x].bg;
+            let start = x;
+            let mut span = 0;
+            while x < cells.len() && cells[x].bg == bg {
+                span += cells[x].width;
+                x += 1;
+            }
+            if bg != DEFAULT_BG {
+                let column: usize = cells[..start].iter().map(|c| c.width).sum();
+                let _ = writeln!(
+                    out,
+                    r#"<rect x="{}" y="{}" width="{}" height="{CELL_H}" fill="{}"/>"#,
+                    MARGIN + column as f64 * CELL_W,
+                    MARGIN + f64::from(y) * CELL_H,
+                    span as f64 * CELL_W,
+                    hex(bg)
+                );
+            }
+        }
+        // Text.
+        let mut x = 0;
+        let mut column = 0;
+        while x < cells.len() {
+            let style = cells[x].text_style();
+            let start_column = column;
+            let mut text = String::new();
+            let mut span = 0;
+            while x < cells.len() && cells[x].text_style() == style {
+                text.push_str(&cells[x].symbol);
+                span += cells[x].width;
+                x += 1;
+            }
+            column += span;
+            if text.trim().is_empty() {
+                continue;
+            }
+            // Trailing spaces draw nothing (the background is done).
+            let trimmed = text.trim_end_matches(' ');
+            let span = span - (text.len() - trimmed.len());
+            let text = trimmed;
+            let (fg, bold, italic, underline, dim) = style;
+            let mut attributes = format!(r#" fill="{}""#, hex(fg));
+            if bold {
+                attributes.push_str(r#" font-weight="bold""#);
+            }
+            if italic {
+                attributes.push_str(r#" font-style="italic""#);
+            }
+            if underline {
+                attributes.push_str(r#" text-decoration="underline""#);
+            }
+            if dim {
+                attributes.push_str(r#" opacity="0.6""#);
+            }
+            let _ = writeln!(
+                out,
+                r#"<text x="{}" y="{}" textLength="{}" lengthAdjust="spacingAndGlyphs"{attributes}>{}</text>"#,
+                MARGIN + start_column as f64 * CELL_W,
+                MARGIN + f64::from(y) * CELL_H + CELL_H * 0.75,
+                span as f64 * CELL_W,
+                escape(text)
+            );
+        }
+    }
+    out.push_str("</svg>\n");
+    out
+}
+
+/// One drawn cell, resolved to colours and a width in columns.
+struct Drawn {
+    symbol: String,
+    width: usize,
+    fg: [u8; 3],
+    bg: [u8; 3],
+    modifier: Modifier,
+}
+
+impl Drawn {
+    fn text_style(&self) -> ([u8; 3], bool, bool, bool, bool) {
+        (
+            self.fg,
+            self.modifier.contains(Modifier::BOLD),
+            self.modifier.contains(Modifier::ITALIC),
+            self.modifier.contains(Modifier::UNDERLINED),
+            self.modifier.contains(Modifier::DIM),
+        )
+    }
+}
+
+/// The cells of row `y`, a wide symbol taking the columns it covers.
+fn row(buffer: &Buffer, y: u16) -> Vec<Drawn> {
+    let mut cells = Vec::new();
+    let mut x = 0;
+    while x < buffer.area.width {
+        let cell: &Cell = &buffer[(x, y)];
+        let symbol = cell.symbol();
+        let width = symbol.width().max(1);
+        let (mut fg, mut bg) = (
+            rgb(cell.fg).unwrap_or(DEFAULT_FG),
+            rgb(cell.bg).unwrap_or(DEFAULT_BG),
+        );
+        if cell.modifier.contains(Modifier::REVERSED) {
+            std::mem::swap(&mut fg, &mut bg);
+        }
+        let printable = symbol.chars().all(|c| !c.is_control());
+        cells.push(Drawn {
+            symbol: if printable {
+                symbol.to_owned()
+            } else {
+                " ".into()
+            },
+            width,
+            fg,
+            bg,
+            modifier: cell.modifier,
+        });
+        x += u16::try_from(width).unwrap_or(1);
+    }
+    cells
+}
+
+/// A ratatui colour as RGB; `None` for the terminal's default.
+fn rgb(color: Color) -> Option<[u8; 3]> {
+    Some(match color {
+        Color::Reset => return None,
+        Color::Rgb(r, g, b) => [r, g, b],
+        Color::Black => [0, 0, 0],
+        Color::Red => [205, 49, 49],
+        Color::Green => [13, 188, 121],
+        Color::Yellow => [229, 229, 16],
+        Color::Blue => [36, 114, 200],
+        Color::Magenta => [188, 63, 188],
+        Color::Cyan => [17, 168, 205],
+        Color::Gray => [204, 204, 204],
+        Color::DarkGray => [118, 118, 118],
+        Color::LightRed => [241, 76, 76],
+        Color::LightGreen => [35, 209, 139],
+        Color::LightYellow => [245, 245, 67],
+        Color::LightBlue => [59, 142, 234],
+        Color::LightMagenta => [214, 112, 214],
+        Color::LightCyan => [41, 184, 219],
+        Color::White => [242, 242, 242],
+        Color::Indexed(i) => indexed(i),
+    })
+}
+
+/// The xterm 256-colour palette.
+fn indexed(i: u8) -> [u8; 3] {
+    const BASE: [[u8; 3]; 16] = [
+        [0, 0, 0],
+        [205, 49, 49],
+        [13, 188, 121],
+        [229, 229, 16],
+        [36, 114, 200],
+        [188, 63, 188],
+        [17, 168, 205],
+        [204, 204, 204],
+        [118, 118, 118],
+        [241, 76, 76],
+        [35, 209, 139],
+        [245, 245, 67],
+        [59, 142, 234],
+        [214, 112, 214],
+        [41, 184, 219],
+        [242, 242, 242],
+    ];
+    match i {
+        0..=15 => BASE[usize::from(i)],
+        16..=231 => {
+            let i = i - 16;
+            let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
+            [level(i / 36), level((i / 6) % 6), level(i % 6)]
+        }
+        _ => {
+            let v = 8 + (i - 232) * 10;
+            [v, v, v]
+        }
+    }
+}
+
+fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+// ----- tests -----
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small check that `svg` is well-formed XML: every tag closes in
+    /// order, attribute values are quoted, and text holds no bare `<` or `&`.
+    fn assert_well_formed(svg: &str) {
+        assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
+        assert!(svg.trim_end().ends_with("</svg>"));
+        let mut open: Vec<&str> = Vec::new();
+        let mut rest = svg;
+        while let Some(start) = rest.find('<') {
+            let text = &rest[..start];
+            assert!(!text.contains('>'), "stray '>' in {text:?}");
+            for (i, _) in text.match_indices('&') {
+                let entity = &text[i..];
+                assert!(
+                    ["&amp;", "&lt;", "&gt;", "&quot;", "&apos;"]
+                        .iter()
+                        .any(|e| entity.starts_with(e)),
+                    "bare '&' in {text:?}"
+                );
+            }
+            let end = rest[start..].find('>').expect("unclosed tag") + start;
+            let tag = &rest[start + 1..end];
+            assert_eq!(tag.matches('"').count() % 2, 0, "unbalanced quotes: {tag}");
+            if let Some(name) = tag.strip_prefix('/') {
+                assert_eq!(open.pop(), Some(name), "mismatched </{name}>");
+            } else if !tag.ends_with('/') {
+                let name = tag.split_whitespace().next().unwrap();
+                open.push(name);
+            }
+            rest = &rest[end + 1..];
+        }
+        assert!(open.is_empty(), "unclosed: {open:?}");
+    }
+
+    #[test]
+    fn every_scene_draws_as_a_well_formed_svg() {
+        let scenes = scenes();
+        assert!(scenes.len() >= 7);
+        for scene in &scenes {
+            let svg = svg(&draw(&scene.app));
+            assert_well_formed(&svg);
+            assert!(svg.contains("<text"), "{} has no text", scene.name);
+        }
+    }
+
+    #[test]
+    fn the_transcript_scene_shows_its_tools_and_segments() {
+        let scene = scenes()
+            .into_iter()
+            .find(|s| s.name == "transcript")
+            .unwrap();
+        let svg = svg(&draw(&scene.app));
+        for needle in ["Read", "Grep", "Bash", "notes.add", "3 notes", "main +2"] {
+            assert!(svg.contains(needle), "{needle} missing");
+        }
+    }
+
+    #[test]
+    fn markup_in_cells_is_escaped() {
+        let mut buffer = Buffer::empty(ratatui::layout::Rect::new(0, 0, 12, 1));
+        buffer.set_string(0, 0, "<a & 'b\">", ratatui::style::Style::new());
+        let svg = svg(&buffer);
+        assert_well_formed(&svg);
+        assert!(svg.contains("&lt;a &amp; &apos;b&quot;&gt;"));
+    }
+
+    /// Writes every scene to `$H7_SNAPSHOT_DIR` (see the module docs).
+    #[test]
+    #[ignore = "writes files; run on demand with H7_SNAPSHOT_DIR set"]
+    fn write_snapshots() {
+        let dir = std::env::var_os("H7_SNAPSHOT_DIR").expect("set H7_SNAPSHOT_DIR");
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut index = String::new();
+        for scene in scenes() {
+            let path = dir.join(format!("{}.svg", scene.name));
+            std::fs::write(&path, svg(&draw(&scene.app))).unwrap();
+            let _ = writeln!(index, "{}\t{}", scene.name, scene.caption);
+        }
+        std::fs::write(dir.join("scenes.tsv"), index).unwrap();
+    }
+}
