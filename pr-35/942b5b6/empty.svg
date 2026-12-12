@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="924" height="594" viewBox="0 0 924 594">
+<style>text{font-family:"Cascadia Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px;white-space:pre}</style>
+<rect width="100%" height="100%" rx="6" fill="#0c0c10"/>
+<text x="129" y="178.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#dc7085" font-weight="bold">H7</text>
+<text x="165" y="178.25" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#868a9c">0.1.0</text>
+<text x="12" y="216.25" textLength="495" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">             Type a message below to start a session in</text>
+<text x="129" y="235.25" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">/work/project</text>
+<text x="129" y="254.25" textLength="162" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8">your default agent</text>
+<text x="291" y="254.25" textLength="153" lengthAdjust="spacingAndGlyphs" fill="#868a9c">  ·  permissions:</text>
+<text x="453" y="254.25" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8">ask first</text>
+<text x="129" y="292.25" textLength="171" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">Three things to try</text>
+<text x="129" y="330.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc7085">›</text>
+<text x="156" y="330.25" textLength="360" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">explain how this repository is organised</text>
+<text x="561" y="330.25" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#868a9c">just ask</text>
+<text x="129" y="349.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc7085">/</text>
+<text x="156" y="349.25" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">commands</text>
+<text x="561" y="349.25" textLength="243" lengthAdjust="spacingAndGlyphs" fill="#868a9c">/model, /permissions, /help</text>
+<text x="129" y="368.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#dc7085">f1</text>
+<text x="156" y="368.25" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">every key</text>
+<text x="561" y="368.25" textLength="216" lengthAdjust="spacingAndGlyphs" fill="#868a9c">ctrl+s switches sessions</text>
+<text x="12" y="539.25" textLength="900" lengthAdjust="spacingAndGlyphs" fill="#3d4459">────────────────────────────────────────────────────────────────────────────────────────────────────</text>
+<text x="21" y="558.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc7085" font-weight="bold">›</text>
+<text x="39" y="558.25" textLength="342" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-style="italic">type a message to start a session here</text>
+<text x="21" y="577.25" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#868a9c">○ no session</text>
+<text x="561" y="577.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold">/</text>
+<text x="579" y="577.25" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#868a9c">commands</text>
+<text x="678" y="577.25" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold">ctrl+s</text>
+<text x="741" y="577.25" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#868a9c">sessions</text>
+<text x="840" y="577.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold">f1</text>
+<text x="867" y="577.25" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#868a9c">help</text>
+</svg>
