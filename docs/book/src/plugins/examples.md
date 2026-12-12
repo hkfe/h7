@@ -1,0 +1,107 @@
+# Examples
+
+> **These are examples, not features.** H7 ships no plugins. Nothing on this
+> page is installed, embedded in the binary or enabled by default. Copy one
+> into `<home>/plugins/<name>/init.luau` only if you want it, and read it
+> first: a plugin runs inside your server.
+
+Each example works with the plugin API available today.
+
+## redact: mask API keys in what the agent says
+
+A hook on `assistant_text` that masks strings that look like keys before they
+are recorded or shown.
+
+```lua
+-- plugins/redact/init.luau (example)
+local patterns = {
+    { "sk%-[%w_%-]+", "sk-***" },
+    { "ghp_%w+", "ghp_***" },
+}
+
+local function mask(text)
+    for _, p in patterns do
+        text = string.gsub(text, p[1], p[2])
+    end
+    return text
+end
+
+h7.on("assistant_text", function(event)
+    local masked = mask(event.text)
+    if masked ~= event.text then
+        event.text = masked
+        return event
+    end
+end)
+```
+
+A key split across two streamed chunks is not caught in the chunks; the
+final, whole message is.
+
+## auto-read: approve reads and searches
+
+Approves requests by kind, so it means the same for every backend. With
+Codex, commands are always kind `shell`, so this approves nothing there.
+
+```lua
+-- plugins/auto-read/init.luau (example)
+h7.on("approval_requested", function(event, ctx)
+    if event.kind == "read" or event.kind == "search" then
+        ctx.approve(event.id, true)
+    end
+end)
+```
+
+## notes: a tool, a command and a status segment
+
+The agent saves notes with a tool; `/notes` lists them; the status line
+counts them. Notes live in the plugin's memory until the server stops or the
+plugin reloads.
+
+```lua
+-- plugins/notes/init.luau (example)
+local notes = {}
+
+h7.tool({
+    name = "note_add",
+    description = "Save a short note for the user. They can list notes with /notes.",
+    input_schema = {
+        type = "object",
+        properties = { text = { type = "string", description = "The note" } },
+        required = { "text" },
+    },
+}, function(input)
+    if type(input.text) ~= "string" or input.text == "" then
+        error({ code = "invalid_argument", message = "text must be a non-empty string" })
+    end
+    table.insert(notes, input.text)
+    return "saved note " .. #notes
+end)
+
+h7.command({ name = "notes", description = "List the saved notes" }, function(_, ctx)
+    if #notes == 0 then
+        ctx.notice("no notes")
+        return
+    end
+    local lines = {}
+    for i, note in notes do
+        lines[i] = i .. ". " .. note
+    end
+    ctx.notice(table.concat(lines, "\n"))
+end)
+
+h7.status(function()
+    if #notes == 0 then return nil end
+    return #notes .. (#notes == 1 and " note" or " notes")
+end)
+```
+
+## shout: a command that sends a message
+
+```lua
+-- plugins/shout/init.luau (example)
+h7.command({ name = "shout", description = "Send a message in capitals" }, function(args, ctx)
+    ctx.send(string.upper(args))
+    ctx.notice("sent")
+end)
+```
