@@ -302,6 +302,10 @@ Every backend now speaks the same vocabulary inside H7:
   `plugin` or `other`. The agent's own tool name stays beside it.
 - A new event, `notice` (`level` `info`, `warn` or `error`, and a `text`),
   carries messages from H7 itself or, later, from plugins.
+- The server checks what each backend sends before recording it: a tool
+  result for a tool call the agent never made, or the answer to a permission
+  request it never asked (or already answered), is replaced in the session by
+  an error saying what was dropped, and the session goes on.
 
 The protocol version is still 1. Both changes are additive: an event without
 `kind` (a session log or a milestone 2 server) reads as kind `other`, and a

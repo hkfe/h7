@@ -2,7 +2,10 @@
 //! output arrives as `AgentEvent`s, plus the registry of available backends.
 
 pub mod claude;
+pub mod conform;
 pub mod fake;
+#[cfg(test)]
+mod kit;
 pub mod process;
 mod tree;
 

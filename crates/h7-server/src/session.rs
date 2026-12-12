@@ -23,6 +23,19 @@
 //! always runs in a task of its own, so dropping a `send` future cannot leave
 //! a turn current that nothing will ever finish.
 //!
+//! # Conformance
+//!
+//! Every event from the backend first passes the `conform` stage
+//! ([`crate::backend::conform`]), before the turn stamp and the bus. An event
+//! that breaks the backend contract (a `ToolResult` for a tool call the
+//! backend never made, an `ApprovalResolved` for a request it did not open or
+//! already resolved) is not recorded: a `BackendError` naming it is recorded
+//! in its place, and the session goes on. The stage sees the backend's stream
+//! only, so a request answered by a client or cancelled by the session is
+//! still open to it: the backend's own later resolution passes, and is then
+//! not recorded (see "Approvals"). Nothing after `SessionExited` is let
+//! through; the pump stops there anyway.
+//!
 //! # Approvals
 //!
 //! Approval events pass through the bus like any other. What is pending is
@@ -121,6 +134,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tracing::instrument::WithSubscriber;
 
+use crate::backend::conform::{Conform, Violation};
 use crate::backend::{AgentCommand, BackendHandle, BackendRegistry, SessionConfig};
 use crate::bus::EventBus;
 
@@ -429,6 +443,9 @@ struct Session {
     cwd: PathBuf,
     created_at_ms: u64,
     bus: Arc<EventBus>,
+    /// Checks the backend's events before anything else sees them; locked
+    /// only on its own, never with `log`.
+    conform: Mutex<Conform>,
     commands: mpsc::Sender<AgentCommand>,
     log: Mutex<Log>,
     /// Mirrors `Log::state` so `close` can wait for `Exited` without the lock.
@@ -615,6 +632,7 @@ impl Session {
             cwd,
             created_at_ms: now_ms(),
             bus,
+            conform: Mutex::new(Conform::default()),
             commands,
             log: Mutex::new(Log {
                 state: SessionState::Starting,
@@ -673,6 +691,10 @@ impl Session {
     /// its one `SessionExited` (the backend's may follow one recorded after a
     /// panic).
     fn ingest(&self, event: AgentEvent) -> Ingested {
+        // See "Conformance" in the module docs.
+        let Some(event) = self.conformed(event) else {
+            return Ingested::Exited;
+        };
         // Stamp a turn end with the turn the backend was working on.
         let (event, ends_turn) = match event {
             AgentEvent::TurnCompleted {
@@ -735,6 +757,25 @@ impl Session {
             Ingested::Dispatch
         } else {
             Ingested::Recorded
+        }
+    }
+
+    /// Runs a backend event through the `conform` stage: a violation is
+    /// replaced by a `BackendError` saying what was dropped, and an event
+    /// after `SessionExited` is dropped (`None`).
+    fn conformed(&self, event: AgentEvent) -> Option<AgentEvent> {
+        let checked = self
+            .conform
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .check(&event);
+        match checked {
+            Ok(()) => Some(event),
+            Err(Violation::AfterExit) => None,
+            Err(violation) => {
+                tracing::warn!(session_id = %self.id, %violation, ?event, "backend event breaks the contract; dropped");
+                Some(violation.into_event())
+            }
         }
     }
 
@@ -3194,6 +3235,127 @@ mod tests {
             .unwrap();
         assert_not_pending(result, "x");
         let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(resolutions(&events), vec![resolved("x", false)]);
+    }
+
+    // ---- Conformance ----
+
+    fn tool_call(id: &str) -> AgentEvent {
+        AgentEvent::ToolCall {
+            id: id.into(),
+            name: "read".into(),
+            kind: ToolKind::Read,
+            input: serde_json::json!({}),
+        }
+    }
+
+    fn tool_result(id: &str) -> AgentEvent {
+        AgentEvent::ToolResult {
+            id: id.into(),
+            output: serde_json::json!("ok"),
+            is_error: false,
+        }
+    }
+
+    fn dropped(message: &str) -> AgentEvent {
+        AgentEvent::BackendError {
+            message: format!("backend event dropped: {message}"),
+        }
+    }
+
+    /// Sends `events` from the stuck backend, then a marker, and returns what
+    /// the session recorded up to the marker.
+    async fn recorded_from_backend(events: Vec<AgentEvent>) -> (SessionManager, Vec<AgentEvent>) {
+        let (sessions, backend) = stuck_manager(EventBus::new());
+        let id = create(&sessions, stuck_params()).await;
+        for event in events {
+            backend.events().send(event).await.unwrap();
+        }
+        backend.events().send(text("marker", false)).await.unwrap();
+        let events = events_until(&sessions, &id, |e| *e == text("marker", false)).await;
+        (sessions, events.into_iter().map(|(_, e)| e).collect())
+    }
+
+    #[tokio::test]
+    async fn a_tool_result_without_its_call_becomes_a_backend_error() {
+        let _home = TempHome::new();
+        let (sessions, recorded) = recorded_from_backend(vec![
+            tool_result("ghost"),
+            tool_call("t1"),
+            tool_result("t1"),
+        ])
+        .await;
+        assert_eq!(
+            recorded,
+            vec![
+                dropped("tool result for unknown tool call ghost"),
+                tool_call("t1"),
+                tool_result("t1"),
+                text("marker", false),
+            ]
+        );
+        // The session goes on.
+        assert_ne!(sessions.list()[0].state, SessionState::Exited);
+    }
+
+    #[tokio::test]
+    async fn a_resolution_the_backend_never_asked_for_becomes_a_backend_error() {
+        let _home = TempHome::new();
+        let (sessions, recorded) = recorded_from_backend(vec![
+            resolved("nope", true),
+            requested("x"),
+            resolved("x", true),
+            resolved("x", true),
+        ])
+        .await;
+        let not_open = |id: &str| {
+            dropped(&format!(
+                "approval {id} was resolved, but it is not an open request"
+            ))
+        };
+        assert_eq!(
+            recorded,
+            vec![
+                not_open("nope"),
+                requested("x"),
+                resolved("x", true),
+                not_open("x"),
+                text("marker", false),
+            ]
+        );
+        assert_eq!(sessions.list()[0].pending_approvals, 0);
+    }
+
+    /// The session cancels pending approvals on an interrupt, but the stage
+    /// sees the backend's stream only: the backend's own resolution of the
+    /// same id (the Claude CLI's late cancel) passes, and the log drops it. A
+    /// second one is the violation.
+    #[tokio::test]
+    async fn a_resolution_after_an_interrupt_passes_once() {
+        let _home = TempHome::new();
+        let (sessions, backend) = asker_manager(EventBus::new());
+        let id = create(&sessions, asker_params()).await;
+        sessions.send(&id, "x".into()).await.unwrap();
+        wait_pending(&sessions, 1).await;
+        sessions.interrupt(&id).await.unwrap();
+        assert_eq!(sessions.list()[0].pending_approvals, 0);
+
+        backend.events().send(resolved("x", false)).await.unwrap();
+        backend.events().send(resolved("x", false)).await.unwrap();
+        backend.events().send(text("marker", false)).await.unwrap();
+        let events = events_until(&sessions, &id, |e| *e == text("marker", false)).await;
+        let errors: Vec<_> = events
+            .iter()
+            .filter(|(_, e)| matches!(e, AgentEvent::BackendError { .. }))
+            .map(|(_, e)| e.clone())
+            .collect();
+        assert_eq!(
+            errors,
+            vec![dropped(
+                "approval x was resolved, but it is not an open request"
+            )]
+        );
+        // Only the session's own cancellation is recorded.
         assert_eq!(resolutions(&events), vec![resolved("x", false)]);
     }
 }
