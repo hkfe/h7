@@ -14,10 +14,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use h7_protocol::methods::{SessionCreateParams, SessionInfo};
+use h7_protocol::methods::{
+    LABEL_VALUE_CHARS, MAX_LABELS, SessionCreateParams, SessionInfo, is_label_key, is_label_value,
+};
 use h7_protocol::plugin::SessionAccess;
 use h7_server::plugins::{CoreError, SessionActions, refuse_unasked_mode, refuse_unasked_session};
-use h7_server::session::{HISTORY_LIMIT, WaitFor};
+use h7_server::session::{HISTORY_LIMIT, LabelChanges, WaitFor};
 use mlua::{Lua, Table, Value};
 use serde::Serialize;
 
@@ -203,6 +205,26 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
         })?,
     )?;
 
+    let (g, l) = (Rc::clone(&grants), link.clone());
+    raw.set(
+        "sessions_label",
+        host_fn(lua, move |lua, (id, labels): (Value, Value)| {
+            let result = (|| {
+                g.sessions(SessionAccess::Drive)?;
+                let id = text_arg(&id, "sessions.label(id, labels): the id")?;
+                let changes = label_changes(labels, true)?;
+                let link = l.as_ref().ok_or_else(no_server)?;
+                let now = link.actions.label(&id, changes).map_err(core_host_error)?;
+                let table = lua.create_table().map_err(internal)?;
+                for (key, value) in now {
+                    table.raw_set(key, value).map_err(internal)?;
+                }
+                Ok(table)
+            })();
+            reply(lua, result)
+        })?,
+    )?;
+
     // --- asynchronous: they wait for the core ---
     let (g, l) = (Rc::clone(&grants), link.clone());
     raw.set(
@@ -293,18 +315,30 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
                     prompt: optional("prompt")?,
                     permission_mode: optional("permission_mode")?,
                 };
+                let labels = match field(&opts, "labels") {
+                    Value::Nil => None,
+                    value => Some(label_changes(value, false)?),
+                };
                 rate_check(&log)?;
-                Ok(params)
+                Ok((params, labels))
             })();
             let l = l.clone();
             async move {
-                let params = prepared?;
+                let (params, labels) = prepared?;
                 on_server(l, move |actions| async move {
                     // Also refused by the server's actions; checked here so no call is made.
                     if let Some(backend) = actions.backend(&params.backend) {
                         refuse_unasked_mode(&backend, params.permission_mode.as_deref())?;
                     }
-                    actions.create(params).await
+                    let id = actions.create(params).await?;
+                    if let Some(labels) = labels {
+                        actions.label(&id, labels).map_err(|error| {
+                            CoreError::Invalid(format!(
+                                "session {id} was created but not labelled: {error}"
+                            ))
+                        })?;
+                    }
+                    Ok(id)
                 })
                 .await
             }
@@ -393,6 +427,63 @@ impl mlua::IntoLua for WaitResult {
     }
 }
 
+/// A Luau table of labels: string keys; a string value sets, `false` removes (only if `allow_remove`).
+/// Checked here too, so that a bad label fails before anything happens (e.g. before a create).
+pub(crate) fn label_changes(value: Value, allow_remove: bool) -> Result<LabelChanges, HostError> {
+    let what = if allow_remove {
+        "a string or false"
+    } else {
+        "a string"
+    };
+    let Value::Table(table) = value else {
+        return Err(HostError::invalid_argument(
+            "labels must be a table of key = value",
+        ));
+    };
+    let mut changes = LabelChanges::new();
+    // `pairs` uses raw `next`: no plugin metamethod runs here.
+    for pair in table.pairs::<Value, Value>() {
+        let (key, value) = pair.map_err(|error| HostError::invalid_argument(error.to_string()))?;
+        let Value::String(key) = key else {
+            return Err(HostError::invalid_argument("label keys are strings"));
+        };
+        let key = key
+            .to_str()
+            .map_err(|_| HostError::invalid_argument("a label key is not UTF-8"))?
+            .to_string();
+        if !is_label_key(&key) {
+            return Err(HostError::invalid_argument(format!(
+                "label key '{key}' must match [a-z][a-z0-9_.-]* (at most 32)"
+            )));
+        }
+        let value = match value {
+            Value::String(text) => {
+                let text = text
+                    .to_str()
+                    .map_err(|_| HostError::invalid_argument("a label value is not UTF-8"))?
+                    .to_string();
+                if !is_label_value(&text) {
+                    return Err(HostError::invalid_argument(format!(
+                        "label {key}: 1 to {LABEL_VALUE_CHARS} characters without control characters"
+                    )));
+                }
+                Some(text)
+            }
+            Value::Boolean(false) if allow_remove => None,
+            _ => {
+                return Err(HostError::invalid_argument(format!("label {key}: {what}")));
+            }
+        };
+        changes.insert(key, value);
+    }
+    if changes.len() > MAX_LABELS {
+        return Err(HostError::invalid_argument(format!(
+            "at most {MAX_LABELS} labels"
+        )));
+    }
+    Ok(changes)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -453,22 +544,84 @@ mod tests {
             return table.concat({
                 code(s.list), code(s.get, "a"), code(s.history, "a", 0, 1), code(s.wait, "a", { turn = 1 }),
                 code(s.create, { backend = "fake", cwd = "/tmp" }), code(s.send, "a", "x"),
-                code(s.interrupt, "a"), code(s.close, "a"),
+                code(s.interrupt, "a"), code(s.close, "a"), code(s.label, "a", { role = "x" }),
             }, ",")"#;
         let denied = "permission_denied";
         let (out, calls) = run(SessionAccess::None, source);
-        assert_eq!(out, [denied; 8].join(","));
+        assert_eq!(out, [denied; 9].join(","));
         assert!(calls.is_empty(), "{calls:?}");
 
         let (out, calls) = run(SessionAccess::Read, source);
         assert_eq!(
             out,
-            format!("ok,ok,ok,ok,{denied},{denied},{denied},{denied}")
+            format!("ok,ok,ok,ok,{denied},{denied},{denied},{denied},{denied}")
         );
         assert_eq!(calls, ["history a 0 1", "wait a Turn(1) 600s"]);
 
         let (out, _) = run(SessionAccess::Drive, source);
-        assert_eq!(out, "ok,ok,ok,ok,ok,ok,ok,ok");
+        assert_eq!(out, "ok,ok,ok,ok,ok,ok,ok,ok,ok");
+    }
+
+    #[test]
+    fn label_needs_drive_and_goes_to_the_core() {
+        let (out, calls) = run(
+            SessionAccess::Read,
+            r#"local ok, e = pcall(h7.sessions.label, "a", { role = "x" })
+               return ok and "ok" or e.code"#,
+        );
+        assert_eq!(out, "permission_denied");
+        assert!(calls.is_empty(), "{calls:?}");
+        let (out, calls) = run(
+            SessionAccess::Drive,
+            r#"local l = h7.sessions.label("a", { role = "x", team = false })
+               return l.role .. "," .. tostring(l.team)"#,
+        );
+        assert_eq!(out, "x,nil");
+        assert_eq!(calls, [r#"label a {"role": Some("x"), "team": None}"#]);
+    }
+
+    #[test]
+    fn label_arguments_are_checked_before_the_core() {
+        let (out, calls) = run(
+            SessionAccess::Drive,
+            r#"
+            local function code(...)
+                local ok, e = pcall(h7.sessions.label, ...)
+                return ok and "ok" or e.code
+            end
+            return table.concat({
+                code("a", { role = 3 }),
+                code("a", { "positional" }),
+                code("a", { Bad = "x" }),
+                code("a", { role = string.rep("v", 65) }),
+                code("a", "role"),
+                code(42, { role = "x" }),
+                code("a", { refused = "x" }),
+            }, " ")"#,
+        );
+        assert_eq!(out, ["invalid_argument"; 7].join(" "));
+        // Only the last one reached the core (which refused it).
+        assert_eq!(calls, [r#"label a {"refused": Some("x")}"#]);
+    }
+
+    #[test]
+    fn create_labels_the_new_session() {
+        let (out, calls) = run(
+            SessionAccess::Drive,
+            r#"
+            local id = h7.sessions.create({ backend = "fake", cwd = "/tmp", labels = { role = "worker" } })
+            -- `false` is not allowed at create, and a bad label creates nothing.
+            local ok, e = pcall(h7.sessions.create, { backend = "fake", cwd = "/tmp", labels = { role = false } })
+            return id .. "," .. e.code"#,
+        );
+        assert_eq!(out, "c1,invalid_argument");
+        assert_eq!(
+            calls,
+            [
+                "create fake prompt=None mode=None",
+                r#"label c1 {"role": Some("worker")}"#
+            ]
+        );
     }
 
     #[test]

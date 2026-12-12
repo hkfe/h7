@@ -85,6 +85,7 @@ local h7 = {
         list = wrap(raw.sessions_list),
         get = wrap(raw.sessions_get),
         history = wrap(raw.sessions_history),
+        label = wrap(raw.sessions_label),
         wait = wrap(raw.sessions_wait),
         create = wrap(raw.sessions_create),
         send = wrap(raw.sessions_send),
