@@ -683,7 +683,8 @@ under `crates/h7-plugin/tests/plugins/`, which H7 never installs or embeds.
 - `h7.workflow.run(spec, input)` runs named steps in order (or `parallel`
   branches, failing fast) as one task. Each step gets `cx` with `session`,
   `ask`, `relay` and `label`; sessions it makes are labelled
-  `workflow = <id>`. The result is `{ status, output, error, steps, sessions }`.
+  `workflow = <id>`. `cx.session` goes through `h7.sessions.create`, so it
+  too refuses a mode in which the agent does not ask. The result is `{ status, output, error, steps, sessions }`.
   When a workflow ends other than `done`, its running sessions are
   interrupted; `close_sessions = true` closes them all. `wf:cancel()`,
   `wf:wait()` and `wf:status()` control it. Example (a test fixture, from

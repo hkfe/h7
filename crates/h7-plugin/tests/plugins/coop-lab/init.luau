@@ -184,3 +184,28 @@ h7.command("wf-bad", function(_, ctx)
     end
     ctx.notice(table.concat(codes, " "))
 end)
+
+-- A plugin may not start a session that never asks, neither directly nor through a workflow.
+h7.command("create-unasked", function(_, ctx)
+    local me = h7.sessions.get(ctx.session)
+    local ok, err = pcall(h7.sessions.create, {
+        backend = me.backend,
+        cwd = me.cwd,
+        permission_mode = "bypassPermissions",
+        labels = { role = "unasked" },
+    })
+    ctx.notice(if ok then "created " .. tostring(err) else "refused " .. err.code)
+end)
+
+h7.command("wf-unasked", function(_, ctx)
+    local me = h7.sessions.get(ctx.session)
+    h7.workflow.run({
+        name = "unasked",
+        steps = {
+            { name = "start", run = function(cx)
+                return cx.session({ backend = me.backend, cwd = me.cwd, role = "unasked", permission_mode = "bypassPermissions" })
+            end },
+        },
+        on_end = report(ctx, "unasked"),
+    })
+end)

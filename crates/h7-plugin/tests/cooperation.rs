@@ -392,3 +392,19 @@ async fn the_cooperation_test_plugins_load_together() {
         "no review loop is running for this session"
     );
 }
+
+#[tokio::test]
+async fn a_plugin_cannot_create_a_labelled_session_that_never_asks() {
+    let h = Harness::start(&["coop-lab"]).await;
+    let s = h.session().await;
+    h.run_command(&s, "create-unasked", "").await.unwrap();
+    assert_eq!(h.last_notice(&s).await, "refused permission_denied");
+    let text = workflow_notice(&h, &s, "wf-unasked", "unasked").await;
+    assert_eq!(text, "unasked failed (permission_denied) [start=failed]");
+    let sessions = h.sessions().await;
+    assert!(
+        sessions.iter().all(|i| !i.labels.contains_key("role")),
+        "{sessions:?}"
+    );
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+}
