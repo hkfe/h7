@@ -50,7 +50,12 @@ pub struct Git {
 impl Git {
     /// `$H7_GIT` if set and not empty, otherwise `git` on `PATH`.
     pub fn from_env() -> Self {
-        let program = std::env::var_os(GIT_ENV)
+        Self::from_var(std::env::var_os(GIT_ENV))
+    }
+
+    /// [`Git::from_env`] given the value of `$H7_GIT`.
+    fn from_var(value: Option<OsString>) -> Self {
+        let program = value
             .filter(|program| !program.is_empty())
             .unwrap_or_else(|| OsString::from("git"));
         Self::with_program(program)
@@ -202,17 +207,18 @@ mod tests {
         assert_eq!(inside, "true");
     }
 
+    /// Tests never set `H7_GIT` in the process environment: every other
+    /// test's git would pick it up while it is set.
     #[test]
     fn h7_git_names_the_program() {
-        let _lock = h7_protocol::test_support::env_lock();
-        // SAFETY: the env lock is held.
-        unsafe { std::env::set_var(GIT_ENV, "h7-no-such-git-program") };
-        let error = Git::from_env().version().unwrap_err();
-        // SAFETY: the env lock is held.
-        unsafe { std::env::remove_var(GIT_ENV) };
+        let error = Git::from_var(Some("h7-no-such-git-program".into()))
+            .version()
+            .unwrap_err();
         let GitError::Missing { program } = error else {
             panic!("{error:?}");
         };
         assert_eq!(program, "h7-no-such-git-program");
+        assert_eq!(Git::from_var(Some("".into())).program, "git");
+        assert_eq!(Git::from_var(None).program, "git");
     }
 }
