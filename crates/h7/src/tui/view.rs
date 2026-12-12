@@ -1202,7 +1202,7 @@ mod tests {
             ],
         );
         let screen = resized(&mut app, 80, 24);
-        let at = screen.row_with("⏵ Read (read)");
+        let at = screen.row_with("Reading src/main.rs");
         assert_eq!(
             [
                 &screen.rows[at],
@@ -1212,9 +1212,9 @@ mod tests {
                 &screen.rows[at + 4],
             ],
             [
-                " ⏵ Read (read)  src/main.rs",
+                " ⠋ Reading src/main.rs",
                 "",
-                " ⏵ Frobnicate  x",
+                " ⠋ Frobnicate x",
                 "",
                 " ! plugin slow",
             ]
@@ -1260,10 +1260,10 @@ mod tests {
                 "",
                 " ◆ hi there",
                 "",
-                " ⏵ shell  ls -la",
+                " ⠋ shell ls -la",
                 "",
-                " ⏵ read  missing.txt",
-                " ✗ no such file",
+                " ✗ read missing.txt",
+                "   ╰ second line",
                 "",
                 " ✗ backend fell over",
                 "",

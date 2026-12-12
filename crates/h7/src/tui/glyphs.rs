@@ -40,6 +40,9 @@ pub struct Glyphs {
     pub context: &'static str,
     pub relay: &'static str,
     pub custom: &'static str,
+    /// A call inside an exploring group (drawn once Task 9 expands it).
+    #[allow(dead_code)]
+    pub tool: &'static str,
     pub dot_on: &'static str,
     pub dot_start: &'static str,
     pub dot_off: &'static str,
@@ -81,6 +84,7 @@ pub static UNICODE: Glyphs = Glyphs {
     context: "+",
     relay: "↪",
     custom: "◇",
+    tool: "⏵",
     dot_on: "●",
     dot_start: "◌",
     dot_off: "○",
@@ -121,6 +125,7 @@ pub static ASCII: Glyphs = Glyphs {
     context: "+",
     relay: ">",
     custom: "o",
+    tool: ">",
     dot_on: "*",
     dot_start: ".",
     dot_off: "o",
@@ -212,6 +217,7 @@ mod tests {
             g.context,
             g.relay,
             g.custom,
+            g.tool,
             g.dot_on,
             g.dot_start,
             g.dot_off,

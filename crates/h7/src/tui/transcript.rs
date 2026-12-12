@@ -2,6 +2,7 @@
 
 use h7_protocol::event::{AgentEvent, NoticeLevel, ToolKind};
 use h7_protocol::ui::{Span, StyleToken};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -11,6 +12,7 @@ use unicode_width::UnicodeWidthStr;
 use super::glyphs::{Glyphs, UNICODE};
 use super::rows::{Row, Seg};
 use super::theme::Tone;
+use super::tools::{self, Output};
 
 /// How a tool call ended, as far as the transcript knows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,8 +21,10 @@ pub enum ToolStatus {
     Running,
     /// Finished without error.
     Done,
-    /// Finished with an error; holds the first line of its output.
+    /// Finished with an error; holds the reason (`tools::failure_reason`).
     Failed(String),
+    /// The turn ended, or the session did, without a result.
+    Interrupted,
 }
 
 /// What became of an approval request.
@@ -38,14 +42,21 @@ pub enum Item {
     User { text: String, turn: Option<u64> },
     /// Assistant text; `partial` while streamed chunks are still arriving.
     Assistant { text: String, partial: bool },
-    /// A tool call with a one-line summary of its input.
+    /// A tool call: its input, what it acts on, how it ended and what it printed.
     Tool {
         id: String,
         /// The agent's own name for the tool.
         name: String,
         kind: ToolKind,
-        summary: String,
+        input: Value,
+        /// What the call acts on, made when it arrived (`tools::subject`).
+        subject: Vec<Seg>,
         status: ToolStatus,
+        output: Option<Output>,
+        /// When this client saw the call begin live (None while replaying).
+        started: Option<Instant>,
+        /// How long it took, for a call seen live from start to end.
+        took: Option<Duration>,
     },
     /// An approval request with a one-line summary of its input.
     Approval {
@@ -106,6 +117,8 @@ pub struct Transcript {
     /// is the notice that says so.
     dropped: usize,
     last_seq: u64,
+    /// The session's working directory, which paths are shown relative to.
+    cwd: PathBuf,
     /// Wrapped lines of each item at `counted_width`; None when the item
     /// changed since it was last counted. Parallel to `items`.
     line_counts: Vec<Option<usize>>,
@@ -119,6 +132,14 @@ pub struct Transcript {
 }
 
 impl Transcript {
+    /// An empty transcript of a session working in `cwd`.
+    pub fn with_cwd(cwd: PathBuf) -> Transcript {
+        Transcript {
+            cwd,
+            ..Transcript::default()
+        }
+    }
+
     /// The items, oldest first.
     pub fn items(&self) -> &[Item] {
         &self.items
@@ -176,12 +197,12 @@ impl Transcript {
         let wrap_width = usize::from(width.max(1));
         let mut scratch = Vec::new();
         let mut total = 0usize;
-        for (index, (item, count)) in self.items.iter().zip(&mut self.line_counts).enumerate() {
+        for (index, count) in self.line_counts.iter_mut().enumerate() {
             let lines = match *count {
                 Some(lines) => lines,
                 None => {
                     scratch.clear();
-                    wrap_item(index, item, wrap_width, &mut scratch, &UNICODE);
+                    wrap_item(&self.items, index, wrap_width, &mut scratch, &UNICODE);
                     *count = Some(scratch.len());
                     scratch.len()
                 }
@@ -226,6 +247,7 @@ impl Transcript {
             }
             AgentEvent::UserMessage { text, turn } => {
                 self.close_partial();
+                self.interrupt_running();
                 self.turn_tools = 0;
                 self.turn_tokens = None;
                 self.turn_cost = None;
@@ -248,8 +270,12 @@ impl Transcript {
                     id: id.clone(),
                     name: sanitize(name),
                     kind: *kind,
-                    summary: summarize(input),
+                    input: input.clone(),
+                    subject: tools::subject(*kind, input, &self.cwd),
                     status: ToolStatus::Running,
+                    output: None,
+                    started: now,
+                    took: None,
                 });
             }
             AgentEvent::ToolResult {
@@ -262,14 +288,26 @@ impl Transcript {
                     .iter()
                     .rposition(|item| matches!(item, Item::Tool { id: call, .. } if call == id));
                 if let Some(index) = found {
-                    if let Some(Item::Tool { status, .. }) = self.items.get_mut(index) {
+                    if let Some(Item::Tool {
+                        status,
+                        output: kept,
+                        started,
+                        took,
+                        ..
+                    }) = self.items.get_mut(index)
+                    {
+                        let out = tools::output_of(output);
                         *status = if *is_error {
-                            ToolStatus::Failed(first_line(output))
+                            ToolStatus::Failed(sanitize(&tools::failure_reason(&out)))
                         } else {
                             ToolStatus::Done
                         };
+                        *kept = Some(out);
+                        *took = started
+                            .zip(now)
+                            .map(|(start, now)| now.saturating_duration_since(start));
                     }
-                    self.touch(index);
+                    self.touch_tool(index);
                 }
             }
             AgentEvent::ApprovalRequested {
@@ -304,6 +342,7 @@ impl Transcript {
                 // An interrupted turn may leave streamed text without its
                 // final chunk; it is all there will be.
                 self.close_partial();
+                self.interrupt_running();
                 if let (true, Some(result)) = (is_error, result) {
                     self.push(Item::Error(sanitize(result)));
                 }
@@ -333,6 +372,7 @@ impl Transcript {
             }
             AgentEvent::SessionExited { code } => {
                 self.close_partial();
+                self.interrupt_running();
                 self.push(Item::Exited(*code));
             }
             AgentEvent::Notice { level, text } => {
@@ -415,6 +455,38 @@ impl Transcript {
         });
     }
 
+    /// Marks the tool calls of the turn in progress that have no result as
+    /// interrupted.
+    fn interrupt_running(&mut self) {
+        let mut changed = Vec::new();
+        for (index, item) in self.items.iter_mut().enumerate().rev() {
+            match item {
+                Item::User { .. } | Item::TurnEnd { .. } => break,
+                Item::Tool { status, .. } if *status == ToolStatus::Running => {
+                    *status = ToolStatus::Interrupted;
+                    changed.push(index);
+                }
+                _ => {}
+            }
+        }
+        for index in changed {
+            self.touch(index);
+        }
+    }
+
+    /// Marks tool item `index` as changed, with what its row can change in
+    /// the rows around it: the next item may now fold into it, and a folded
+    /// run's row is on its first item.
+    fn touch_tool(&mut self, index: usize) {
+        self.touch(index);
+        self.touch(index + 1);
+        let mut start = index;
+        while start > 0 && explorable(&self.items[start - 1]) {
+            start -= 1;
+        }
+        self.touch(start);
+    }
+
     /// Marks a trailing streamed text as finished, so later chunks start a
     /// new item.
     fn close_partial(&mut self) {
@@ -471,20 +543,6 @@ fn one_line(text: &str) -> String {
         .join(" ")
 }
 
-/// The first non-blank line of a tool's output.
-fn first_line(output: &Value) -> String {
-    let text = match output {
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
-    };
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("");
-    sanitize(line)
-}
-
 #[cfg(test)]
 thread_local! {
     /// Items wrapped on this thread, so tests can prove the line-count
@@ -508,8 +566,8 @@ pub fn reset_wrap_calls() {
 pub fn wrap(items: &[Item], width: u16) -> Vec<Row> {
     let width = usize::from(width.max(1));
     let mut rows = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        wrap_item(index, item, width, &mut rows, &UNICODE);
+    for index in 0..items.len() {
+        wrap_item(items, index, width, &mut rows, &UNICODE);
     }
     rows
 }
@@ -523,12 +581,12 @@ pub fn wrap_tail(items: &[Item], width: u16, at_least: usize, g: &Glyphs) -> Vec
     // The rows of each item wrapped, newest item first.
     let mut wrapped = Vec::new();
     let mut count = 0;
-    for (index, item) in items.iter().enumerate().rev() {
+    for index in (0..items.len()).rev() {
         if count >= at_least {
             break;
         }
         let mut rows = Vec::new();
-        wrap_item(index, item, width, &mut rows, g);
+        wrap_item(items, index, width, &mut rows, g);
         count += rows.len();
         wrapped.push(rows);
     }
@@ -642,10 +700,13 @@ fn token_tone(token: StyleToken) -> (Tone, bool) {
 /// Appends the rows of item `index` wrapped to `width` (at least 1) content
 /// cells, behind exactly one blank row unless it is the first item (an item
 /// that draws nothing adds nothing).
-fn wrap_item(index: usize, item: &Item, width: usize, rows: &mut Vec<Row>, g: &Glyphs) {
+fn wrap_item(items: &[Item], index: usize, width: usize, rows: &mut Vec<Row>, g: &Glyphs) {
     #[cfg(test)]
     WRAP_CALLS.with(|calls| calls.set(calls.get() + 1));
-    if !has_rows(item) {
+    let item = &items[index];
+    let fold = explored(items, index);
+    // The rest of a folded run is on the row of its first item.
+    if !has_rows(item) || fold == Fold::Inside {
         return;
     }
     if index != 0 {
@@ -683,39 +744,7 @@ fn wrap_item(index: usize, item: &Item, width: usize, rows: &mut Vec<Row>, g: &G
                 rows.push(Row::new(index, gutter, vec![Seg::new(line, tone)]));
             }
         }
-        Item::Tool {
-            name,
-            kind,
-            summary,
-            status,
-            ..
-        } => {
-            let tone = match status {
-                ToolStatus::Running => Tone::Accent,
-                ToolStatus::Done => Tone::Ok,
-                ToolStatus::Failed(_) => Tone::Err,
-            };
-            // `other` says nothing the name does not.
-            let label = match kind {
-                ToolKind::Other => name.clone(),
-                kind => format!("{name} ({})", kind.as_str()),
-            };
-            rows.push(Row::new(
-                index,
-                Some(Seg::new("⏵", tone)),
-                vec![Seg::new(
-                    truncate(&format!("{label}  {summary}"), width),
-                    tone,
-                )],
-            ));
-            if let ToolStatus::Failed(error) = status {
-                rows.push(Row::new(
-                    index,
-                    Some(Seg::new(g.failed, Tone::Err)),
-                    vec![Seg::new(truncate(error, width), Tone::Err)],
-                ));
-            }
-        }
+        Item::Tool { .. } => tool_rows(item, fold, index, width, rows, g),
         Item::Approval {
             tool,
             summary,
@@ -828,6 +857,196 @@ fn wrap_item(index: usize, item: &Item, width: usize, rows: &mut Vec<Row>, g: &G
             let text = truncate(&turn_end_text(item, false, g), width);
             rows.push(Row::new(index, None, vec![Seg::new(text, tone)]));
         }
+    }
+}
+
+/// What the folding of read and search calls makes of an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fold {
+    /// Drawn as itself.
+    No,
+    /// The first of a run: draws the `Explored` row for all of them.
+    Start { files: usize, searches: usize },
+    /// A later one of a run: draws nothing.
+    Inside,
+}
+
+/// Whether the item is a finished read or search that can fold.
+fn explorable(item: &Item) -> bool {
+    matches!(
+        item,
+        Item::Tool {
+            kind: ToolKind::Read | ToolKind::Search,
+            status: ToolStatus::Done,
+            ..
+        }
+    )
+}
+
+/// How item `index` folds: a run of two or more finished reads and searches
+/// with nothing between them (a turn's end or a new message is an item, so a
+/// run is always inside one turn) is one row.
+fn explored(items: &[Item], index: usize) -> Fold {
+    if !explorable(&items[index]) {
+        return Fold::No;
+    }
+    if index > 0 && explorable(&items[index - 1]) {
+        return Fold::Inside;
+    }
+    let (mut files, mut searches) = (0, 0);
+    for item in items[index..].iter().take_while(|item| explorable(item)) {
+        match item {
+            Item::Tool {
+                kind: ToolKind::Search,
+                ..
+            } => searches += 1,
+            _ => files += 1,
+        }
+    }
+    if files + searches < 2 {
+        Fold::No
+    } else {
+        Fold::Start { files, searches }
+    }
+}
+
+/// `2 files, 1 search`.
+fn explored_text(files: usize, searches: usize) -> String {
+    let files = (files > 0).then(|| format!("{files} file{}", if files == 1 { "" } else { "s" }));
+    let searches = (searches > 0)
+        .then(|| format!("{searches} search{}", if searches == 1 { "" } else { "es" }));
+    [files, searches]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Cuts `segs` to `width` cells, the last one ending with `…` when cut. In
+/// the ASCII set, `…` is `...`.
+fn fit_segs(segs: Vec<Seg>, width: usize, g: &Glyphs) -> Vec<Seg> {
+    let mut out = Vec::new();
+    let mut left = width;
+    for mut seg in segs {
+        if left == 0 {
+            break;
+        }
+        if g.h.is_ascii() {
+            seg.text = seg.text.replace('…', "...");
+        }
+        let text = truncate(&seg.text, left);
+        let cut = text != seg.text;
+        left = left.saturating_sub(display_width(&text));
+        seg.text = text;
+        out.push(seg);
+        if cut {
+            break;
+        }
+    }
+    out
+}
+
+/// The rows of a tool call: the state glyph, the verb and the subject, then
+/// the failure reason or the preview of the output behind an elbow.
+fn tool_rows(item: &Item, fold: Fold, index: usize, width: usize, rows: &mut Vec<Row>, g: &Glyphs) {
+    let Item::Tool {
+        name,
+        kind,
+        subject,
+        status,
+        output,
+        took,
+        ..
+    } = item
+    else {
+        return;
+    };
+    if let Fold::Start { files, searches } = fold {
+        let segs = vec![
+            Seg::new("Explored", Tone::Text).bold(),
+            Seg::new(format!(" {}", explored_text(files, searches)), Tone::Text),
+        ];
+        rows.push(Row::new(
+            index,
+            Some(Seg::new(g.done, Tone::Ok)),
+            fit_segs(segs, width, g),
+        ));
+        return;
+    }
+    let running = *status == ToolStatus::Running;
+    let (glyph, tone) = match status {
+        ToolStatus::Running => (g.spin(0, false), Tone::Accent),
+        ToolStatus::Done => (g.done, Tone::Ok),
+        ToolStatus::Failed(_) => (g.failed, Tone::Err),
+        ToolStatus::Interrupted => (g.interrupted, Tone::Dim),
+    };
+    let mut segs = vec![Seg::new(tools::verb(*kind, name, running), Tone::Text).bold()];
+    if *kind == ToolKind::Plugin {
+        segs.push(Seg::new(
+            format!(" {}", sanitize(&tools::plugin_label(name))),
+            Tone::Code,
+        ));
+    }
+    for (i, seg) in subject.iter().enumerate() {
+        let mut seg = seg.clone();
+        if i == 0 {
+            seg.text.insert(0, ' ');
+        }
+        segs.push(seg);
+    }
+    let mut row = Row::new(index, Some(Seg::new(glyph, tone)), fit_segs(segs, width, g));
+    if tools::shows_duration(*kind, *took, running)
+        && let Some(took) = took
+    {
+        row.meta = Some(Seg::new(
+            tools::compact_duration(*took),
+            tools::duration_tone(*took),
+        ));
+    }
+    rows.push(row);
+
+    let elbow = |first: bool| {
+        let text = if first {
+            format!("{} ", g.elbow)
+        } else {
+            "  ".to_owned()
+        };
+        Seg::new(text, Tone::Muted)
+    };
+    let room = width.saturating_sub(2);
+    match (status, output) {
+        (ToolStatus::Failed(reason), _) => {
+            let reason = truncate(&one_line(reason), room);
+            rows.push(Row::new(
+                index,
+                None,
+                vec![elbow(true), Seg::new(reason, Tone::Err)],
+            ));
+        }
+        (ToolStatus::Done, Some(output)) => {
+            let (shown, hidden) = tools::preview(*kind, output);
+            let last = shown.len().saturating_sub(1);
+            for (i, line) in shown.iter().enumerate() {
+                let suffix = (i == last && hidden > 0).then(|| {
+                    format!(
+                        "   {} {hidden} more line{}",
+                        g.fold,
+                        if hidden == 1 { "" } else { "s" }
+                    )
+                });
+                let line = sanitize(line);
+                let mut segs = vec![elbow(i == 0)];
+                match suffix {
+                    Some(suffix) if display_width(&line) + display_width(&suffix) <= room => {
+                        segs.push(Seg::new(line, Tone::Muted));
+                        segs.push(Seg::new(suffix, Tone::Dim));
+                    }
+                    _ => segs.push(Seg::new(truncate(&line, room), Tone::Muted)),
+                }
+                rows.push(Row::new(index, None, fit_segs(segs, width, g)));
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1079,6 +1298,28 @@ mod tests {
         rows.iter().map(Row::text).collect()
     }
 
+    /// A tool item whose input is `{"command": command}`.
+    fn tool_item(
+        id: String,
+        name: String,
+        kind: ToolKind,
+        command: String,
+        status: ToolStatus,
+    ) -> Item {
+        let input = json!({ "command": command });
+        Item::Tool {
+            id,
+            name,
+            kind,
+            subject: tools::subject(kind, &input, std::path::Path::new("")),
+            input,
+            status,
+            output: None,
+            started: None,
+            took: None,
+        }
+    }
+
     #[test]
     fn items_wrap_with_their_prefixes_and_kinds() {
         let items = [
@@ -1087,13 +1328,13 @@ mod tests {
                 turn: None,
             },
             assistant("one two three", false),
-            Item::Tool {
-                id: "t".into(),
-                name: "Bash".into(),
-                kind: ToolKind::Other,
-                summary: "ls -la /a/very/long/path/that/does/not/fit".into(),
-                status: ToolStatus::Failed("permission denied for everything".into()),
-            },
+            tool_item(
+                "t".into(),
+                "Bash".into(),
+                ToolKind::Other,
+                "ls -la /a/very/long/path/that/does/not/fit".into(),
+                ToolStatus::Failed("permission denied for everything".into()),
+            ),
             Item::User {
                 text: "again".into(),
                 turn: None,
@@ -1108,8 +1349,8 @@ mod tests {
                 "",
                 "◆ one two three",
                 "",
-                "⏵ Bash  ls -la…",
-                "✗ permission de…",
+                "✗ Bash ls -la /…",
+                "  ╰ permission…",
                 "",
                 "▎ again",
             ]
@@ -1122,20 +1363,20 @@ mod tests {
     #[test]
     fn every_other_item_has_a_line() {
         let items = [
-            Item::Tool {
-                id: "t".into(),
-                name: "Read".into(),
-                kind: ToolKind::Other,
-                summary: "src/main.rs".into(),
-                status: ToolStatus::Running,
-            },
-            Item::Tool {
-                id: "u".into(),
-                name: "Read".into(),
-                kind: ToolKind::Other,
-                summary: "b".into(),
-                status: ToolStatus::Done,
-            },
+            tool_item(
+                "t".into(),
+                "Read".into(),
+                ToolKind::Other,
+                "src/main.rs".into(),
+                ToolStatus::Running,
+            ),
+            tool_item(
+                "u".into(),
+                "Read".into(),
+                ToolKind::Other,
+                "b".into(),
+                ToolStatus::Done,
+            ),
             Item::Approval {
                 id: "a".into(),
                 tool: "shell".into(),
@@ -1171,8 +1412,8 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "⏵ Read  src/main.rs",
-                "⏵ Read  b",
+                "⠋ Read src/main.rs",
+                "✓ Read b",
                 "? Allow shell: echo hi",
                 "✓ Allowed shell: rm",
                 "✗ Denied shell: rm",
@@ -1194,17 +1435,17 @@ mod tests {
                 text: "ab".into(),
                 turn: None,
             },
-            Item::Tool {
-                id: "t".into(),
-                name: "Bash".into(),
-                kind: ToolKind::Other,
-                summary: "ls".into(),
-                status: ToolStatus::Running,
-            },
+            tool_item(
+                "t".into(),
+                "Bash".into(),
+                ToolKind::Other,
+                "ls".into(),
+                ToolStatus::Running,
+            ),
         ];
         for width in [0, 1] {
             let lines = wrap(&items, width);
-            assert_eq!(texts(&lines), ["▎ a", "▎ b", "", "⏵ …"]);
+            assert_eq!(texts(&lines), ["▎ a", "▎ b", "", "⠋ …"]);
         }
     }
 
@@ -1393,24 +1634,33 @@ mod tests {
                 is_error: true,
             },
         ]);
+        let statuses: Vec<(&str, &ToolStatus, &Option<Output>)> = t
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                Item::Tool {
+                    id, status, output, ..
+                } => Some((id.as_str(), status, output)),
+                _ => None,
+            })
+            .collect();
+        let out = |lines: &[&str]| {
+            Some(Output {
+                lines: lines.iter().map(|l| (*l).to_owned()).collect(),
+                cut: false,
+            })
+        };
         assert_eq!(
-            t.items(),
+            statuses,
             [
-                Item::Tool {
-                    id: "t1".into(),
-                    name: "Bash".into(),
-                    kind: ToolKind::Other,
-                    summary: "ls -la".into(),
-                    status: ToolStatus::Done,
-                },
-                Item::Tool {
-                    id: "t2".into(),
-                    name: "Bash".into(),
-                    kind: ToolKind::Other,
-                    summary: "ls -la".into(),
-                    status: ToolStatus::Failed("no such file".into()),
-                },
-            ]
+                ("t1", &ToolStatus::Done, &out(&["fine"])),
+                (
+                    "t2",
+                    &ToolStatus::Failed("more".into()),
+                    &out(&["", "no such file", "more"])
+                ),
+            ],
+            "a failure's reason is the last line when nothing else explains it"
         );
     }
 
@@ -1610,24 +1860,35 @@ mod tests {
                 message: "boom\r\n\u{9b}".into(),
             },
         ]);
+        let items = t.items();
+        assert_eq!(items.len(), 4);
         assert_eq!(
-            t.items(),
-            [
-                Item::User {
-                    text: "a    b\u{FFFD}".into(),
-                    turn: None
-                },
-                assistant("x\ny\u{FFFD}", false),
-                Item::Tool {
-                    id: "t1".into(),
-                    name: "Ba\u{FFFD}sh".into(),
-                    kind: ToolKind::Other,
-                    summary: "ls    -la\u{FFFD}".into(),
-                    status: ToolStatus::Failed("bad\u{FFFD}[0m".into()),
-                },
-                Item::Error("boom\n\u{FFFD}".into()),
-            ]
+            items[0],
+            Item::User {
+                text: "a    b\u{FFFD}".into(),
+                turn: None
+            }
         );
+        assert_eq!(items[1], assistant("x\ny\u{FFFD}", false));
+        let Item::Tool {
+            name,
+            subject,
+            status,
+            output,
+            ..
+        } = &items[2]
+        else {
+            panic!("{:?}", items[2]);
+        };
+        assert_eq!(name, "Ba\u{FFFD}sh");
+        assert_eq!(subject[0].text, "ls    -la\u{FFFD}");
+        assert_eq!(status, &ToolStatus::Failed("bad".into()));
+        assert_eq!(
+            output.as_ref().map(|o| o.lines.clone()),
+            Some(vec!["bad".to_owned()]),
+            "escape sequences are stripped from output"
+        );
+        assert_eq!(items[3], Item::Error("boom\n\u{FFFD}".into()));
     }
 
     /// Every line of `lines` holds whole graphemes of `text`, in order.
@@ -1803,13 +2064,13 @@ mod tests {
                 "a reply that is long enough to wrap twice",
                 false,
             ));
-            items.push(Item::Tool {
-                id: format!("t{n}"),
-                name: "Bash".into(),
-                kind: ToolKind::Other,
-                summary: "ls".into(),
-                status: ToolStatus::Failed("no such file".into()),
-            });
+            items.push(tool_item(
+                format!("t{n}"),
+                "Bash".into(),
+                ToolKind::Other,
+                "ls".into(),
+                ToolStatus::Failed("no such file".into()),
+            ));
         }
         for width in [1, 12, 30] {
             let all = wrap(&items, width);
@@ -1894,24 +2155,20 @@ mod tests {
         }]);
         assert_eq!(
             t.items(),
-            [Item::Tool {
-                id: "t1".into(),
-                name: "Bash".into(),
-                kind: ToolKind::Shell,
-                summary: "ls".into(),
-                status: ToolStatus::Running,
-            }]
+            [tool_item(
+                "t1".into(),
+                "Bash".into(),
+                ToolKind::Shell,
+                "ls".into(),
+                ToolStatus::Running
+            )]
         );
     }
 
     #[test]
     fn a_tool_line_shows_the_kind_unless_it_is_other() {
-        let tool = |name: &str, kind| Item::Tool {
-            id: "t".into(),
-            name: name.into(),
-            kind,
-            summary: "x".into(),
-            status: ToolStatus::Done,
+        let tool = |name: &str, kind| {
+            tool_item("t".into(), name.into(), kind, "x".into(), ToolStatus::Done)
         };
         let items = [
             tool("Read", ToolKind::Read),
@@ -1922,13 +2179,13 @@ mod tests {
         assert_eq!(
             texts(&wrap(&items, 60)),
             [
-                "⏵ Read (read)  x",
+                "✓ Read x",
                 "",
-                "⏵ Write (edit)  x",
+                "✓ Edited x",
                 "",
-                "⏵ mcp__h7__note_add (plugin)  x",
+                "✓ Called h7.note_add x",
                 "",
-                "⏵ Task  x",
+                "✓ Task x",
             ]
         );
     }
@@ -1992,6 +2249,210 @@ mod tests {
             name: name.into(),
             kind,
             input,
+        }
+    }
+
+    #[test]
+    fn a_tool_row_has_state_glyph_verb_subject_and_child() {
+        let mut t = applied(&[tool_call(
+            "t1",
+            "Bash",
+            ToolKind::Shell,
+            json!({"command": "cargo test"}),
+        )]);
+        assert_eq!(
+            texts(&wrap_tail(t.items(), 60, 5, &UNICODE)),
+            ["⠋ Running cargo test"]
+        );
+        t.apply(
+            2,
+            &AgentEvent::ToolResult {
+                id: "t1".into(),
+                output: json!("a\nb\ntest result: ok"),
+                is_error: false,
+            },
+        );
+        assert_eq!(
+            texts(&wrap_tail(t.items(), 60, 5, &UNICODE)),
+            ["✓ Ran cargo test", "  ╰ test result: ok   ⋯ 2 more lines"]
+        );
+    }
+
+    #[test]
+    fn a_failed_tool_always_shows_its_reason() {
+        let mut t = applied(&[tool_call(
+            "t1",
+            "Bash",
+            ToolKind::Shell,
+            json!({"command": "cargo build"}),
+        )]);
+        t.apply(
+            2,
+            &AgentEvent::ToolResult {
+                id: "t1".into(),
+                output: json!("error[E0425]: cannot find value\nmore\nmore"),
+                is_error: true,
+            },
+        );
+        let rows = texts(&wrap_tail(t.items(), 60, 5, &UNICODE));
+        assert_eq!(rows[0], "✗ Ran cargo build");
+        assert_eq!(rows[1], "  ╰ error[E0425]: cannot find value");
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn a_tool_left_without_a_result_is_interrupted() {
+        let t = applied(&[
+            AgentEvent::UserMessage {
+                text: "go".into(),
+                turn: Some(1),
+            },
+            tool_call("t1", "Bash", ToolKind::Shell, json!({"command": "sleep 9"})),
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: None,
+                turn: None,
+            },
+        ]);
+        let rows = texts(&wrap_tail(t.items(), 60, 9, &UNICODE));
+        assert!(rows.contains(&"■ Ran sleep 9".to_owned()), "{rows:?}");
+    }
+
+    #[test]
+    fn a_slow_tool_shows_its_time_in_the_meta() {
+        let mut t = Transcript::default();
+        let now = Instant::now();
+        t.apply_live(
+            1,
+            &tool_call("t1", "Bash", ToolKind::Shell, json!({"command": "make"})),
+            now,
+        );
+        t.apply_live(
+            2,
+            &AgentEvent::ToolResult {
+                id: "t1".into(),
+                output: json!("ok"),
+                is_error: false,
+            },
+            now + Duration::from_millis(12_300),
+        );
+        let rows = wrap_tail(t.items(), 60, 5, &UNICODE);
+        assert_eq!(rows[0].text(), "✓ Ran make  12s");
+        assert_eq!(rows[0].meta.as_ref().map(|m| m.tone), Some(Tone::Warn));
+    }
+
+    #[test]
+    fn consecutive_reads_and_searches_fold_into_explored() {
+        let mut events = vec![AgentEvent::UserMessage {
+            text: "go".into(),
+            turn: Some(1),
+        }];
+        for (id, path) in [("t1", "a.rs"), ("t2", "b.rs")] {
+            events.push(tool_call(
+                id,
+                "Read",
+                ToolKind::Read,
+                json!({"file_path": path}),
+            ));
+            events.push(AgentEvent::ToolResult {
+                id: id.into(),
+                output: json!("x"),
+                is_error: false,
+            });
+        }
+        events.push(tool_call(
+            "t3",
+            "Grep",
+            ToolKind::Search,
+            json!({"pattern": "Theme", "path": "src"}),
+        ));
+        events.push(AgentEvent::ToolResult {
+            id: "t3".into(),
+            output: json!("hit"),
+            is_error: false,
+        });
+        let mut t = applied(&events);
+        let rows = texts(&wrap_tail(t.items(), 60, 10, &UNICODE));
+        assert_eq!(
+            &rows[2..],
+            ["✓ Explored 2 files, 1 search"],
+            "folded to one row; ctrl+o shows the calls"
+        );
+        assert_eq!(t.line_count(60), wrap(t.items(), 60).len());
+        // A running call stays its own row until it finishes.
+        t.apply(
+            100,
+            &tool_call("t4", "Read", ToolKind::Read, json!({"file_path": "c.rs"})),
+        );
+        let rows = texts(&wrap_tail(t.items(), 60, 10, &UNICODE));
+        assert_eq!(rows[rows.len() - 1], "⠋ Reading c.rs");
+        assert_eq!(t.line_count(60), wrap(t.items(), 60).len());
+        t.apply(
+            101,
+            &AgentEvent::ToolResult {
+                id: "t4".into(),
+                output: json!("x"),
+                is_error: false,
+            },
+        );
+        let rows = texts(&wrap_tail(t.items(), 60, 10, &UNICODE));
+        assert_eq!(&rows[2..], ["✓ Explored 3 files, 1 search"]);
+        assert_eq!(t.line_count(60), wrap(t.items(), 60).len());
+    }
+
+    #[test]
+    fn a_lone_read_is_not_folded_and_a_failed_one_breaks_the_run() {
+        let ok = |id: &str| AgentEvent::ToolResult {
+            id: id.into(),
+            output: json!("x"),
+            is_error: false,
+        };
+        let t = applied(&[
+            tool_call("t1", "Read", ToolKind::Read, json!({"file_path": "a.rs"})),
+            ok("t1"),
+        ]);
+        assert_eq!(
+            texts(&wrap_tail(t.items(), 60, 5, &UNICODE)),
+            ["✓ Read a.rs"]
+        );
+        let t = applied(&[
+            tool_call("t1", "Read", ToolKind::Read, json!({"file_path": "a.rs"})),
+            ok("t1"),
+            tool_call("t2", "Read", ToolKind::Read, json!({"file_path": "b.rs"})),
+            AgentEvent::ToolResult {
+                id: "t2".into(),
+                output: json!("nope"),
+                is_error: true,
+            },
+        ]);
+        let rows = texts(&wrap_tail(t.items(), 60, 9, &UNICODE));
+        assert_eq!(rows[0], "✓ Read a.rs");
+        assert!(rows.contains(&"✗ Read b.rs".to_owned()), "{rows:?}");
+    }
+
+    #[test]
+    fn tool_rows_use_the_ascii_set_and_stay_in_width() {
+        let t = applied(&[
+            tool_call("t1", "Bash", ToolKind::Shell, json!({"command": "ls -la"})),
+            AgentEvent::ToolResult {
+                id: "t1".into(),
+                output: json!("a\nb"),
+                is_error: false,
+            },
+            tool_call(
+                "t2",
+                "Bash",
+                ToolKind::Shell,
+                json!({"command": "a very long command that will not fit in the row"}),
+            ),
+        ]);
+        let rows = wrap_tail(t.items(), 24, 9, &crate::tui::glyphs::ASCII);
+        let texts = texts(&rows);
+        assert_eq!(texts[0], "+ Ran ls -la");
+        assert_eq!(texts[1], "  ` b   ... 1 more line");
+        assert!(texts[3].starts_with("| Running"), "{texts:?}");
+        for row in &rows {
+            assert!(row.width() <= 24, "{row:?}");
         }
     }
 

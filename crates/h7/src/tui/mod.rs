@@ -16,6 +16,7 @@ pub mod layout;
 pub mod modes;
 pub mod rows;
 pub mod theme;
+pub mod tools;
 pub mod transcript;
 pub mod ui;
 pub mod view;

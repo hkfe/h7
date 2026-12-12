@@ -322,8 +322,8 @@ impl Session {
     fn new(info: SessionInfo) -> Self {
         Session {
             replay_until: info.last_seq,
+            transcript: Transcript::with_cwd(info.cwd.clone()),
             info,
-            transcript: Transcript::default(),
             scroll: 0,
             follow: true,
             input_tokens: 0,
