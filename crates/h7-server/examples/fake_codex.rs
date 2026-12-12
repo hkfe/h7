@@ -21,12 +21,15 @@
 //! - `edit`: the same for a file change.
 //! - `read`, `plugin`, `web`: a finished tool use, then the answer.
 //! - `plugin [<tool> [<json>]]` with the bridge given (`-c mcp_servers.h7.command=...`):
-//!   an `mcpServer/elicitation/request` for server `h7` first (`_meta.tool_title`,
-//!   `_meta.tool_params`); on `accept` the stand-in starts the bridge and makes one
-//!   MCP `tools/call` (default `note_add {"text":"from codex"}`) and the answer is
-//!   `tool: <the tool's text>` (`tool failed: <text>` for an error result); on
-//!   `decline` the answer is `denied` and the bridge is never started; `cancel`
-//!   interrupts the turn.
+//!   an `mcpToolCall` item for server `h7` (default `note_add {"text":"from codex"}`).
+//!   Unless the approval policy is `never`, Codex asks first, as it does before
+//!   an MCP tool call: an `mcpServer/elicitation/request` (`_meta.tool_title`,
+//!   `_meta.tool_params`); `decline` -> the answer `denied`, the bridge never
+//!   started; `cancel` -> an interrupted turn. On `accept`, or at once under
+//!   `never`, the stand-in starts the bridge in the background and makes one MCP
+//!   `tools/call`, still reading its input (a `turn/interrupt` meanwhile
+//!   interrupts the turn and the call's result is dropped); the answer is
+//!   `tool: <the tool's text>`, or `tool failed: <text>` for an error result.
 //! - `late`: a tool use completed without having started.
 //! - `warn`: warning, configuration warning, failed MCP server, retried error.
 //! - `slow`: one delta, then waits for `turn/interrupt`.
@@ -89,14 +92,25 @@ enum Pending {
     Elicit {
         request_id: u64,
     },
-    /// The elicitation before a call to H7's bridge.
+    /// Codex's question before a call to H7's bridge.
     Mcp {
         request_id: u64,
-        tool: String,
-        arguments: Value,
+        call: BridgeCall,
+    },
+    /// A call to H7's bridge is running.
+    Bridge {
         item: Value,
     },
     Interrupt,
+}
+
+/// One `tools/call` to H7's bridge for the turn `turn`.
+#[derive(Debug, Clone, PartialEq)]
+struct BridgeCall {
+    turn: u64,
+    tool: String,
+    arguments: Value,
+    item: Value,
 }
 
 /// How to start H7's bridge, from the `-c mcp_servers.h7.*` overrides.
@@ -118,7 +132,7 @@ fn bridge_from(overrides: &[String]) -> Option<Bridge> {
         let Some(key) = key.strip_prefix("mcp_servers.h7.") else {
             continue;
         };
-        // TOML basic strings and arrays of them are JSON as written here.
+        // TOML basic strings, arrays of them and integers are JSON as written here.
         let value: Value = serde_json::from_str(value).ok()?;
         match key {
             "command" => {
@@ -204,6 +218,8 @@ struct State {
     tokens: (u64, u64),
     /// The turn in flight (its number) and what it waits for.
     turn: Option<(u64, Option<Pending>)>,
+    /// Bridge calls to start, taken by the main loop.
+    jobs: Vec<BridgeCall>,
 }
 
 impl State {
@@ -220,6 +236,7 @@ impl State {
             requests: 0,
             tokens: (0, 0),
             turn: None,
+            jobs: Vec::new(),
         }
     }
 
@@ -335,6 +352,7 @@ impl State {
         let unknown = json!([{"type": "unknown", "command": "echo hi"}]);
         let bridge = bridge_from(&self.config.overrides);
         let read = json!([{"type": "read", "command": "cat note.txt", "name": "note.txt", "path": "note.txt"}]);
+        let bridge = bridge_from(&self.config.overrides);
         match text {
             "approve" => {
                 out.push(
@@ -404,22 +422,24 @@ impl State {
                 let item = json!({"type": "mcpToolCall", "id": n, "server": "h7", "tool": tool,
                     "arguments": arguments, "status": "inProgress", "result": null, "error": null});
                 out.push(self.item_event("item/started", item.clone()));
-                let request_id = self.next_request();
-                out.push(json!({"method": "mcpServer/elicitation/request", "id": request_id,
-                    "params": {"threadId": THREAD, "turnId": turn, "serverName": "h7", "mode": "form",
-                        "message": format!("Allow the h7 MCP server to run tool \"{tool}\"?"),
-                        "requestedSchema": {"type": "object", "properties": {}},
-                        "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_title": tool,
-                            "tool_params": arguments}}}));
-                self.turn = Some((
-                    self.turns,
-                    Some(Pending::Mcp {
-                        request_id,
-                        tool,
-                        arguments,
-                        item,
-                    }),
-                ));
+                let call = BridgeCall {
+                    turn: self.turns,
+                    tool: tool.clone(),
+                    arguments: arguments.clone(),
+                    item,
+                };
+                if self.approval_policy == json!("never") {
+                    self.start_bridge(call);
+                } else {
+                    let request_id = self.next_request();
+                    out.push(json!({"method": "mcpServer/elicitation/request", "id": request_id,
+                        "params": {"threadId": THREAD, "turnId": turn, "serverName": "h7", "mode": "form",
+                            "message": format!("Allow the h7 MCP server to run tool \"{tool}\"?"),
+                            "requestedSchema": {"type": "object", "properties": {}},
+                            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_title": tool,
+                                "tool_params": arguments}}}));
+                    self.turn = Some((self.turns, Some(Pending::Mcp { request_id, call })));
+                }
             }
             "plugin" => {
                 let n = self.next_item();
@@ -491,7 +511,9 @@ impl State {
                 request_id, kind, ..
             } => (*request_id, Some(*kind)),
             Pending::Elicit { request_id } | Pending::Mcp { request_id, .. } => (*request_id, None),
-            Pending::Interrupt => return Err(format!("unexpected response {id}")),
+            Pending::Bridge { .. } | Pending::Interrupt => {
+                return Err(format!("unexpected response {id}"));
+            }
         };
         if *id != json!(request_id) {
             return Err(format!("response {id} answers no request"));
@@ -500,47 +522,23 @@ impl State {
         let mut out = vec![
             json!({"method": "serverRequest/resolved", "params": {"threadId": THREAD, "requestId": request_id}}),
         ];
-        if let Pending::Mcp {
-            tool,
-            arguments,
-            item,
-            ..
-        } = &pending
-        {
+        if let Pending::Mcp { call, .. } = pending {
             let action = msg
                 .get("result")
                 .and_then(|r| r.get("action"))
                 .and_then(Value::as_str);
-            let mut item = item.clone();
-            let text = match action {
-                Some("accept") => {
-                    let bridge = bridge_from(&self.config.overrides).ok_or("no bridge")?;
-                    match call_bridge(&bridge, tool, arguments) {
-                        Ok((text, false)) => {
-                            item["status"] = json!("completed");
-                            item["result"] = json!({"content": [{"type": "text", "text": text}]});
-                            format!("tool: {text}")
-                        }
-                        Ok((text, true)) | Err(text) => {
-                            item["status"] = json!("failed");
-                            item["error"] = json!({"message": text});
-                            format!("tool failed: {text}")
-                        }
-                    }
-                }
+            match action {
+                Some("accept") => self.start_bridge(call),
                 Some("decline") => {
+                    let mut item = call.item;
                     item["status"] = json!("failed");
                     item["error"] = json!({"message": "user rejected MCP tool call"});
-                    "denied".to_owned()
+                    out.push(self.item_event("item/completed", item));
+                    out.extend(self.answer("denied"));
                 }
-                Some("cancel") => {
-                    out.extend(self.interrupted());
-                    return Ok(out);
-                }
+                Some("cancel") => out.extend(self.interrupted()),
                 other => return Err(format!("bad elicitation action {other:?}")),
-            };
-            out.push(self.item_event("item/completed", item));
-            out.extend(self.answer(&text));
+            }
             return Ok(out);
         }
         let (Pending::Approval { item, .. }, Some(kind)) = (&pending, kind) else {
@@ -574,6 +572,45 @@ impl State {
         out.push(self.item_event("item/completed", item));
         out.extend(self.answer(text));
         Ok(out)
+    }
+}
+
+impl State {
+    /// Queues a bridge call for the main loop; the turn waits for its result.
+    fn start_bridge(&mut self, call: BridgeCall) {
+        self.turn = Some((
+            self.turns,
+            Some(Pending::Bridge {
+                item: call.item.clone(),
+            }),
+        ));
+        self.jobs.push(call);
+    }
+
+    /// The result of a bridge call for turn `turn`: the tool use completes and
+    /// the turn ends with the answer. Dropped if that turn is over.
+    fn bridge_done(&mut self, turn: u64, result: Result<(String, bool), String>) -> Vec<Value> {
+        let item = match &self.turn {
+            Some((t, Some(Pending::Bridge { item }))) if *t == turn => item.clone(),
+            _ => return Vec::new(),
+        };
+        self.turn = Some((turn, None));
+        let mut item = item;
+        let text = match result {
+            Ok((text, false)) => {
+                item["status"] = json!("completed");
+                item["result"] = json!({"content": [{"type": "text", "text": text}]});
+                format!("tool: {text}")
+            }
+            Ok((text, true)) | Err(text) => {
+                item["status"] = json!("failed");
+                item["error"] = json!({"message": text});
+                format!("tool failed: {text}")
+            }
+        };
+        let mut out = vec![self.item_event("item/completed", item)];
+        out.extend(self.answer(&text));
+        out
     }
 }
 
@@ -677,6 +714,16 @@ fn request(
     })
 }
 
+/// What the main loop of the stand-in reacts to.
+enum Input {
+    Line(String),
+    Eof,
+    Bridge {
+        turn: u64,
+        result: Result<(String, bool), String>,
+    },
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let config = match parse_args(&args) {
@@ -687,14 +734,47 @@ fn main() {
         }
     };
     let delay = Duration::from_millis(config.exit_delay_ms);
+    let bridge = bridge_from(&config.overrides);
     let mut state = State::new(config);
     let mut out = std::io::stdout().lock();
-    for line in std::io::stdin().lock().lines() {
-        let line = line.unwrap();
-        if line.trim().is_empty() {
-            continue;
+    // Input lines and bridge results arrive on one channel, so a running
+    // bridge call never stops the stand-in from reading its input.
+    let (tx, rx) = std::sync::mpsc::channel::<Input>();
+    let stdin_tx = tx.clone();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if stdin_tx.send(Input::Line(line)).is_err() {
+                return;
+            }
         }
-        match step(&mut state, &line) {
+        let _ = stdin_tx.send(Input::Eof);
+    });
+    while let Ok(input) = rx.recv() {
+        let result = match input {
+            Input::Eof => break,
+            Input::Line(line) if line.trim().is_empty() => continue,
+            Input::Line(line) => step(&mut state, &line),
+            Input::Bridge { turn, result } => Ok(state
+                .bridge_done(turn, result)
+                .iter()
+                .map(Value::to_string)
+                .collect()),
+        };
+        for call in state.jobs.drain(..) {
+            let (tx, bridge) = (tx.clone(), bridge.clone());
+            std::thread::spawn(move || {
+                let result = match &bridge {
+                    Some(bridge) => call_bridge(bridge, &call.tool, &call.arguments),
+                    None => Err("no bridge".to_owned()),
+                };
+                let _ = tx.send(Input::Bridge {
+                    turn: call.turn,
+                    result,
+                });
+            });
+        }
+        match result {
             Ok(lines) => {
                 for l in lines {
                     writeln!(out, "{l}").unwrap();
@@ -1114,6 +1194,8 @@ mod tests {
                 format!("mcp_servers.h7.command={}", json!(command)),
                 r#"mcp_servers.h7.args=["mcp-bridge", "x\\y"]"#.into(),
                 r#"mcp_servers.h7.env.H7_HOME="/home/h""#.into(),
+                r#"mcp_servers.h7.env.H7_SESSION="s1""#.into(),
+                "mcp_servers.h7.tool_timeout_sec=130".into(),
                 "other=1".into(),
             ],
             ..Config::default()
@@ -1129,83 +1211,119 @@ mod tests {
             Some(Bridge {
                 command: "C:\\bin\\h7.exe".into(),
                 args: vec!["mcp-bridge".into(), "x\\y".into()],
-                env: vec![("H7_HOME".into(), "/home/h".into())],
+                env: vec![
+                    ("H7_HOME".into(), "/home/h".into()),
+                    ("H7_SESSION".into(), "s1".into())
+                ],
             })
         );
     }
 
-    fn ready_with(config: Config) -> State {
+    fn ready_with(config: Config, policy: &str) -> State {
         let mut s = State::new(config);
         feed(&mut s, r#"{"id":1,"method":"initialize","params":{}}"#);
         feed(&mut s, r#"{"method":"initialized"}"#);
         feed(
             &mut s,
-            r#"{"id":2,"method":"thread/start","params":{"cwd":"/w","sandbox":"read-only","approvalPolicy":"never"}}"#,
+            &format!(
+                r#"{{"id":2,"method":"thread/start","params":{{"cwd":"/w","sandbox":"read-only","approvalPolicy":"{policy}"}}}}"#
+            ),
         );
         s
     }
 
+    fn mcp_done(out: &[Value]) -> &Value {
+        out.iter()
+            .find(|v| {
+                v["method"] == "item/completed" && v["params"]["item"]["type"] == "mcpToolCall"
+            })
+            .unwrap()
+    }
+
+    fn answer_of(out: &[Value]) -> String {
+        find(out, "turn/completed")["params"]["turn"]["items"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
     #[test]
-    fn plugin_with_a_bridge_asks_first_and_a_decline_never_starts_it() {
-        let mut s = ready_with(bridge_overrides("/no/such/bridge"));
+    fn plugin_with_a_bridge_asks_first_and_a_decline_never_calls_it() {
+        let mut s = ready_with(bridge_overrides("/no/such/bridge"), "on-request");
         let out = turn(&mut s, 3, "plugin note_add {\\\"text\\\":\\\"hi\\\"}");
         let req = out.last().unwrap();
         assert_eq!(req["method"], "mcpServer/elicitation/request");
         assert_eq!(req["params"]["serverName"], "h7");
         assert_eq!(req["params"]["_meta"]["tool_title"], "note_add");
         assert_eq!(req["params"]["_meta"]["tool_params"], json!({"text": "hi"}));
-        assert!(
-            out.iter()
-                .any(|v| v["method"] == "item/started"
-                    && v["params"]["item"]["type"] == "mcpToolCall")
-        );
         let out = feed(
             &mut s,
             r#"{"id":0,"result":{"action":"decline","content":null}}"#,
         );
-        assert_eq!(
-            find(&out, "turn/completed")["params"]["turn"]["items"][0]["text"],
-            "denied"
-        );
-        let done = out
-            .iter()
-            .find(|v| {
-                v["method"] == "item/completed" && v["params"]["item"]["type"] == "mcpToolCall"
-            })
-            .unwrap();
-        assert_eq!(done["params"]["item"]["status"], "failed");
+        assert_eq!(answer_of(&out), "denied");
+        assert_eq!(mcp_done(&out)["params"]["item"]["status"], "failed");
+        assert!(s.jobs.is_empty());
     }
 
     #[test]
-    fn plugin_with_a_bridge_that_cannot_start_reports_the_failure() {
-        let mut s = ready_with(bridge_overrides("/no/such/bridge"));
+    fn plugin_with_a_bridge_accepted_calls_it_and_answers_with_its_text() {
+        let mut s = ready_with(bridge_overrides("/no/such/bridge"), "on-request");
         turn(&mut s, 3, "plugin");
         let out = feed(
             &mut s,
             r#"{"id":0,"result":{"action":"accept","content":null}}"#,
         );
-        let text = find(&out, "turn/completed")["params"]["turn"]["items"][0]["text"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        assert!(
-            text.starts_with("tool failed: cannot start /no/such/bridge"),
-            "{text}"
-        );
+        assert_eq!(names(&out), ["serverRequest/resolved"]);
+        let jobs: Vec<BridgeCall> = s.jobs.drain(..).collect();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].tool, "note_add");
+        assert_eq!(jobs[0].arguments, json!({"text": "from codex"}));
+        let out = s.bridge_done(jobs[0].turn, Ok(("saved note 1".into(), false)));
+        assert_eq!(answer_of(&out), "tool: saved note 1");
+        assert_eq!(mcp_done(&out)["params"]["item"]["status"], "completed");
     }
 
     #[test]
-    fn plugin_with_a_bridge_cancelled_is_interrupted() {
-        let mut s = ready_with(bridge_overrides("/no/such/bridge"));
+    fn plugin_with_a_bridge_under_never_calls_it_without_asking() {
+        let mut s = ready_with(bridge_overrides("/no/such/bridge"), "never");
+        let out = turn(&mut s, 3, "plugin note_add");
+        assert!(
+            out.iter()
+                .all(|v| v["method"] != "mcpServer/elicitation/request")
+        );
+        let job = s.jobs.pop().unwrap();
+        assert_eq!(job.arguments, json!({}));
+        let out = s.bridge_done(job.turn, Ok(("not approved".into(), true)));
+        assert_eq!(answer_of(&out), "tool failed: not approved");
+    }
+
+    #[test]
+    fn an_interrupt_during_a_bridge_call_ends_the_turn_and_drops_the_result() {
+        let mut s = ready_with(bridge_overrides("/no/such/bridge"), "never");
         turn(&mut s, 3, "plugin");
+        let job = s.jobs.pop().unwrap();
         let out = feed(
             &mut s,
-            r#"{"id":0,"result":{"action":"cancel","content":null}}"#,
+            r#"{"id":4,"method":"turn/interrupt","params":{"threadId":"thread-1","turnId":"turn-1"}}"#,
         );
         assert_eq!(
             find(&out, "turn/completed")["params"]["turn"]["status"],
             "interrupted"
         );
+        assert!(
+            s.bridge_done(job.turn, Ok(("late".into(), false)))
+                .is_empty()
+        );
+        // The session goes on.
+        let out = turn(&mut s, 5, "hello");
+        assert_eq!(answer_of(&out), "echo: hello");
+    }
+
+    #[test]
+    fn a_bridge_that_cannot_start_is_a_failed_tool_use() {
+        let bridge = bridge_from(&bridge_overrides("/no/such/bridge").overrides).unwrap();
+        let error = call_bridge(&bridge, "note_add", &json!({})).unwrap_err();
+        assert!(error.starts_with("cannot start /no/such/bridge"), "{error}");
     }
 
     #[test]
