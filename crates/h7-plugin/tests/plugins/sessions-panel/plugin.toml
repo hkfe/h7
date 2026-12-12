@@ -1,0 +1,3 @@
+# Test fixture for the UI API; never installed.
+[permissions]
+sessions = "read"
