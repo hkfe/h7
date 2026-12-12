@@ -438,7 +438,8 @@ the usual `ctx` functions, `ctx` has `ctx.overlay(spec)` (a panel for that
 window only: `id`, `title?`, `widget`, handlers), `ctx.notify(text, opts?)` (a
 toast for that window only), `ctx.emit(name, data)` (records a custom event in
 the session; it is shown with the plugin's formatter, in every client and in
-`h7 attach`) and `ctx.switch_session(id)` (that window shows the session).
+`h7 attach`, always under a `[plugin/name]` line and, in the TUI, with every
+line behind a `│` gutter, so it cannot pass for the user's or the agent's text) and `ctx.switch_session(id)` (that window shows the session).
 `ctx.overlay` and `ctx.notify` raise `invalid_argument` when the window shows
 no plugin UI (a client that never called `ui.attach`): nothing would show there.
 
@@ -457,7 +458,9 @@ end)
 **Keys.** F2 moves focus to the next plugin panel; Esc returns to the input. In a focused list, picker or
 table: Up and Down, PageUp and PageDown move; Enter chooses the row. In a
 picker, typing filters the rows. An overlay takes the keys at once, and Esc
-cancels it.
+cancels it. Ctrl+C cancels it too and then does what it always does
+(interrupts the running turn, or quits on a second press), so an overlay can
+never keep a window from interrupting or quitting.
 
 **Limits.** A panel is at most 64 KiB, with at most 2000 items or rows, 500
 text lines, 16 spans per line, 8 table columns and a 64-character title. A
