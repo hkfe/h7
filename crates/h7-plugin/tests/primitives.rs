@@ -968,8 +968,8 @@ async fn keys_are_listed_and_changes_are_announced() {
                 plugin: "review".into()
             },
             KeyBinding {
-                key: "alt+m".into(),
-                command: "model".into(),
+                key: "alt+p".into(),
+                command: "plain".into(),
                 args: String::new(),
                 plugin: "review".into()
             },
