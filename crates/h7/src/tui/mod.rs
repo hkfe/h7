@@ -590,6 +590,19 @@ impl Requests {
                     },
                 )
             }
+            Effect::Walk { root } => {
+                let root = root.clone();
+                Box::pin(async move {
+                    // Reads the disk: off the runtime's threads.
+                    let paths = tokio::task::spawn_blocking({
+                        let root = root.clone();
+                        move || popup::walk(&root, popup::WALK_LIMIT)
+                    })
+                    .await
+                    .unwrap_or_default();
+                    Ok(Some(Outcome::Action(Action::Walked { root, paths })))
+                })
+            }
             Effect::ApprovePlugin {
                 name,
                 permissions,
@@ -674,6 +687,7 @@ fn failure(effect: &Effect, error: &ClientError) -> String {
         Effect::ApprovePlugin { name, .. } => {
             return format!("could not approve plugin {name}: {error}");
         }
+        Effect::Walk { .. } => "could not list files",
         Effect::ListPlugins => "could not list plugins",
         Effect::AttachUi => "could not show plugin panels",
         // The plugin's own toast already names what went wrong.

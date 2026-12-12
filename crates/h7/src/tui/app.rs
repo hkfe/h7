@@ -162,6 +162,11 @@ pub enum Action {
         input: String,
         candidates: Vec<String>,
     },
+    /// The paths under `root` (`Effect::Walk`'s answer).
+    Walked {
+        root: PathBuf,
+        paths: Vec<String>,
+    },
     /// A plugin waits for approval of the permissions it asks for.
     PluginApprovalNeeded(PluginInfo),
     /// The server's commands changed (`command.changed`): fetch them again.
@@ -222,6 +227,10 @@ pub enum Effect {
         session_id: String,
         name: String,
         args: String,
+    },
+    /// List the paths under `root` for `@` mentions, off the UI thread.
+    Walk {
+        root: PathBuf,
     },
     /// Answer a plugin's request for permissions (`plugin.approve`).
     ApprovePlugin {
@@ -397,6 +406,17 @@ struct Status {
     until: Option<Instant>,
 }
 
+/// A cached walk of one directory (`@` mentions).
+#[derive(Debug, Clone)]
+struct WalkCache {
+    root: PathBuf,
+    at: Instant,
+    entries: Vec<Entry>,
+}
+
+/// How long a walk is reused before the popup asks for a fresh one.
+const WALK_MAX_AGE: Duration = Duration::from_secs(10);
+
 /// The completion popup: what `App::popup` says the view should list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PopupModel {
@@ -440,6 +460,10 @@ pub struct App {
     /// The input text Esc closed the popup at: it stays closed until the
     /// text changes.
     popup_dismissed: Option<String>,
+    /// The paths of the last walk of a session directory, ready to rank.
+    walk: Option<WalkCache>,
+    /// The directory being walked.
+    walk_asked: Option<PathBuf>,
     /// Values an enum argument is missing from `command.list`, fetched from
     /// the server: (the input asked at, the candidates).
     /// (session id, the input asked at, the candidates): per session, as
@@ -520,6 +544,8 @@ impl App {
             search: None,
             popup_selected: (String::new(), 0),
             popup_dismissed: None,
+            walk: None,
+            walk_asked: None,
             arg_values: None,
             arg_asked: None,
             modes_wanted: None,
@@ -674,6 +700,30 @@ impl App {
                 }
                 Vec::new()
             }
+            Action::Walked { root, paths } => {
+                if self.walk_asked.as_ref() == Some(&root) {
+                    self.walk_asked = None;
+                }
+                let entries = paths
+                    .into_iter()
+                    .map(|path| Entry {
+                        label: path,
+                        detail: String::new(),
+                        tag: String::new(),
+                        current: false,
+                        disabled: None,
+                        danger: false,
+                        lead: Vec::new(),
+                        tag_tone: None,
+                    })
+                    .collect();
+                self.walk = Some(WalkCache {
+                    root,
+                    at: self.now,
+                    entries,
+                });
+                Vec::new()
+            }
             Action::PluginApprovalNeeded(info) => {
                 self.plugin_later.remove(&info.name);
                 match self.plugin_prompts.iter_mut().find(|p| p.name == info.name) {
@@ -713,6 +763,11 @@ impl App {
                         .is_some_and(|(s, i)| s == session_id && *i == format!("/{name} {args}"))
                 {
                     self.arg_asked = None;
+                }
+                if let Effect::Walk { root } = &effect
+                    && self.walk_asked.as_ref() == Some(root)
+                {
+                    self.walk_asked = None;
                 }
                 if matches!(&effect, Effect::Complete { name, .. } if name == "permissions") {
                     self.modes_wanted = None;
@@ -890,6 +945,7 @@ impl App {
             self.popup_dismissed = None;
         }
         effects.extend(self.popup_fetch());
+        effects.extend(self.walk_fetch());
         effects
     }
 
@@ -1627,11 +1683,17 @@ impl App {
     /// The completion popup for the input, if one is open: the commands
     /// matching `/pre`, or the values of the argument being typed.
     pub fn popup(&self) -> Option<PopupModel> {
-        if !self.popup_allowed() {
+        if !self.popup_open() {
             return None;
         }
         let text = self.input.text();
         let completion = popup::completion_at(text, self.input.cursor)?;
+        // Paths are listed here; everything else is the server's.
+        if !matches!(completion, Completion::Path { .. })
+            && !self.has_capability(capability::COMMANDS)
+        {
+            return None;
+        }
         let facts = self.status_facts();
         let (title, entries, query) = match &completion {
             Completion::Commands { query } => {
@@ -1725,7 +1787,13 @@ impl App {
                 };
                 (title, entries, query.clone())
             }
-            Completion::Path { .. } => return None,
+            Completion::Path { query } => {
+                let cache = self
+                    .walk
+                    .as_ref()
+                    .filter(|w| w.root == self.mention_root())?;
+                ("Files".to_owned(), cache.entries.clone(), query.clone())
+            }
         };
         let ranked = if entries.iter().all(|e| e.disabled.is_some()) {
             (0..entries.len()).map(|i| (i, Vec::new())).collect()
@@ -1741,7 +1809,11 @@ impl App {
             0
         };
         // A command's label carries its slash, which the query leaves out.
-        let slash = usize::from(matches!(completion, Completion::Commands { .. }));
+        // A path's `@` is replaced too.
+        let slash = usize::from(matches!(
+            completion,
+            Completion::Commands { .. } | Completion::Path { .. }
+        ));
         let start = self.input.cursor - query.len() - slash;
         Some(PopupModel {
             title,
@@ -1755,10 +1827,42 @@ impl App {
 
     /// Whether a popup may open now (it still needs something to complete).
     fn popup_allowed(&self) -> bool {
+        self.has_capability(capability::COMMANDS) && self.popup_open()
+    }
+
+    /// The directory `@` completes paths of: the session's, else this one.
+    fn mention_root(&self) -> PathBuf {
+        self.active_session()
+            .map_or_else(|| self.cwd.clone(), |s| s.cwd.clone())
+    }
+
+    /// Asks for a walk of the session directory when `@path` is being typed
+    /// and the last walk is missing, of another directory or over 10 s old.
+    fn walk_fetch(&mut self) -> Vec<Effect> {
+        if !self.popup_open()
+            || !matches!(
+                popup::completion_at(self.input.text(), self.input.cursor),
+                Some(Completion::Path { .. })
+            )
+        {
+            return Vec::new();
+        }
+        let root = self.mention_root();
+        let fresh = self.walk.as_ref().is_some_and(|w| {
+            w.root == root && self.now.saturating_duration_since(w.at) < WALK_MAX_AGE
+        });
+        if fresh || self.walk_asked.as_ref() == Some(&root) {
+            return Vec::new();
+        }
+        self.walk_asked = Some(root.clone());
+        vec![Effect::Walk { root }]
+    }
+
+    /// Whether a popup may open now, whatever it completes.
+    fn popup_open(&self) -> bool {
         self.mode == Mode::Normal
             && self.search.is_none()
             && !self.disconnected
-            && self.has_capability(capability::COMMANDS)
             && self.ui.focus().is_none()
             && self.ui.top_overlay(self.active.as_deref()).is_none()
             && self.popup_dismissed.as_deref() != Some(self.input.text())
@@ -7707,5 +7811,76 @@ mod permissions_tests {
         });
         let effects = app.update(press(KeyCode::Char('q'), KeyModifiers::CONTROL));
         assert!(effects.is_empty(), "{effects:?}");
+    }
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use super::*;
+
+    fn plain(code: KeyCode) -> Action {
+        Action::Key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    /// Types `text`, answering each walk request the way the client would.
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            for effect in app.update(plain(KeyCode::Char(c))) {
+                if let Effect::Walk { root } = effect {
+                    let paths = popup::walk(&root, popup::WALK_LIMIT);
+                    app.update(Action::Walked { root, paths });
+                }
+            }
+        }
+    }
+
+    fn in_dir(files: &[&str]) -> (App, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        for p in files {
+            let path = dir.path().join(p);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let app = App::new(dir.path().to_path_buf(), Vec::new(), None, Instant::now());
+        (app, dir)
+    }
+
+    #[test]
+    fn picking_a_path_inserts_it_plainly() {
+        let (mut app, _dir) = in_dir(&["src/main.rs", "README.md"]);
+        type_text(&mut app, "look at @ma");
+        assert!(app.popup().is_some());
+        app.update(plain(KeyCode::Tab));
+        assert_eq!(app.input_text(), "look at src/main.rs ");
+    }
+
+    #[test]
+    fn the_walk_is_asked_once_then_again_when_stale() {
+        let (mut app, _dir) = in_dir(&["a.txt"]);
+        let first = app.update(plain(KeyCode::Char('@')));
+        assert!(
+            matches!(first.as_slice(), [Effect::Walk { .. }]),
+            "{first:?}"
+        );
+        // In flight: not asked again.
+        assert!(app.update(plain(KeyCode::Char('a'))).is_empty());
+        let Effect::Walk { root } = first.into_iter().next().unwrap() else {
+            unreachable!()
+        };
+        app.update(Action::Walked {
+            root,
+            paths: vec!["a.txt".into()],
+        });
+        // Fresh: not asked again.
+        assert!(app.update(plain(KeyCode::Char('t'))).is_empty());
+        let later = app.now() + Duration::from_secs(11);
+        app.update(Action::Tick(later));
+        let again = app.update(plain(KeyCode::Char('x')));
+        assert!(
+            matches!(again.as_slice(), [Effect::Walk { .. }]),
+            "{again:?}"
+        );
     }
 }

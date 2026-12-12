@@ -3,6 +3,9 @@
 //! A rounded `line` card with no fill; the selected row has an accent `›`
 //! (ASCII `>`) and bold text, never a background.
 
+use std::collections::VecDeque;
+use std::path::Path;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -384,6 +387,54 @@ pub fn draw_list(
     card.height
 }
 
+/// The most paths `walk` lists.
+pub const WALK_LIMIT: usize = 20_000;
+/// How many directories deep `walk` goes (the root's children are depth 1).
+pub const WALK_DEPTH: usize = 8;
+/// Directories `walk` never enters (names starting with `.` are skipped too).
+pub const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules"];
+
+/// The paths under `root`, relative with `/`, directories ending in `/`:
+/// breadth first, at most `limit` of them and `WALK_DEPTH` deep. Hidden
+/// names and `SKIP_DIRS` are left out and symlinks are not followed. File
+/// contents are never read. This blocks on the disk: run it off the UI thread.
+pub fn walk(root: &Path, limit: usize) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut queue = VecDeque::from([(root.to_path_buf(), String::new(), 1usize)]);
+    while let Some((dir, prefix, depth)) = queue.pop_front() {
+        let Ok(read) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut children: Vec<(String, bool)> = read
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let kind = entry.file_type().ok()?;
+                // `file_type` does not follow a symlink: it is neither.
+                let is_dir = kind.is_dir();
+                let skip = name.starts_with('.') || (is_dir && SKIP_DIRS.contains(&name.as_str()));
+                (!skip && (is_dir || kind.is_file())).then_some((name, is_dir))
+            })
+            .collect();
+        children.sort();
+        for (name, is_dir) in children {
+            if found.len() >= limit {
+                return found;
+            }
+            let rel = format!("{prefix}{name}");
+            if is_dir {
+                found.push(format!("{rel}/"));
+                if depth < WALK_DEPTH {
+                    queue.push_back((dir.join(&name), format!("{rel}/"), depth + 1));
+                }
+            } else {
+                found.push(rel);
+            }
+        }
+    }
+    found
+}
+
 /// What the input asks to complete.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Completion {
@@ -524,5 +575,49 @@ mod tests {
                 query: String::new()
             })
         );
+    }
+
+    fn tree(files: &[&str]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for p in files {
+            let path = dir.path().join(p);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn walk_skips_heavy_and_hidden_dirs_and_respects_the_limit() {
+        let dir = tree(&[
+            "src/main.rs",
+            "src/tui/view.rs",
+            "target/debug/x",
+            ".git/HEAD",
+            ".cache/y",
+            "README.md",
+        ]);
+        let mut got = walk(dir.path(), WALK_LIMIT);
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                "README.md",
+                "src/",
+                "src/main.rs",
+                "src/tui/",
+                "src/tui/view.rs"
+            ]
+        );
+        assert_eq!(walk(dir.path(), 2).len(), 2);
+    }
+
+    #[test]
+    fn walk_is_bounded_in_depth() {
+        let deep = ["d"; WALK_DEPTH + 3].join("/") + "/f.txt";
+        let dir = tree(&[deep.as_str()]);
+        let got = walk(dir.path(), WALK_LIMIT);
+        assert_eq!(got.len(), WALK_DEPTH);
+        assert!(got.iter().all(|p| !p.ends_with("f.txt")));
     }
 }
