@@ -386,7 +386,9 @@ fn plugin(plugin_dir: &Path, memory_bytes: usize) -> Plugin {
         Ok(prelude.h7)
     })
     .expect("build the state");
-    let watch = Watchdog::global().watch(&gate, Box::new(|| {}));
+    let watch = Watchdog::global()
+        .watch(&gate, Box::new(|| {}))
+        .expect("watch the state");
     Plugin {
         lua,
         gate,

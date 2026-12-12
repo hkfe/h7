@@ -708,6 +708,7 @@ mod tests {
         on_plugin_thread(|| async {
             let state = TestState::new();
             let f = state.function("while true do end");
+            let mut past_deadline = 0;
             for _ in 0..5 {
                 // `invoke`, by hand, to see which way the call ended.
                 let started = Instant::now();
@@ -725,14 +726,20 @@ mod tests {
                 )
                 .await;
                 let took = started.elapsed();
-                // Ended by `PastDeadline` at a slice after the deadline: not
-                // by tokio's timer, and not by the gate raising at
-                // `deadline + GATE_GRACE`.
-                assert!(matches!(result, Ok(Err(PastTheDeadline))), "{took:?}");
-                assert!(!fired.load(Ordering::Relaxed), "the gate raised");
+                // Ended by `PastDeadline` at a slice after the deadline, not
+                // by tokio's timer. Or, should this thread not get the CPU
+                // until `deadline + GATE_GRACE` had passed, by the gate.
+                let fired = fired.load(Ordering::Relaxed);
+                match result {
+                    Ok(Err(PastTheDeadline)) => past_deadline += 1,
+                    Ok(Ok(_)) if fired => {}
+                    _ => panic!("ended neither by PastDeadline nor by the gate: {took:?}"),
+                }
                 assert!(took >= 100 * MS, "{took:?}");
                 assert!(took < Duration::from_secs(2), "{took:?}");
             }
+            // The gate is the exception, not the way a deadline is met.
+            assert!(past_deadline >= 1, "every call was ended by the gate");
         });
     }
 

@@ -330,7 +330,8 @@ struct Watched {
 struct WatchdogState {
     next_id: u64,
     watched: Vec<Watched>,
-    /// Whether the watchdog thread exists.
+    /// Whether the watchdog thread exists. Cleared by the thread itself if it
+    /// ever ends, so that the next registration starts another.
     running: bool,
 }
 
@@ -370,6 +371,13 @@ impl Watchdog {
     /// The registration every gate gets from `Gate::install`: arming only.
     fn register(&self, gate: &Arc<Gate>) -> std::io::Result<WatchGuard> {
         let mut state = self.shared.lock();
+        self.start(&mut state)?;
+        Ok(self.push(state, gate, Duration::MAX, None))
+    }
+
+    /// Starts the watchdog thread unless it is running: on first use, and
+    /// again should it ever have ended.
+    fn start(&self, state: &mut WatchdogState) -> std::io::Result<()> {
         if !state.running {
             let shared = Arc::clone(&self.shared);
             let tick = self.tick;
@@ -378,28 +386,32 @@ impl Watchdog {
                 .spawn(move || run_watchdog(&shared, tick))?;
             state.running = true;
         }
-        Ok(self.push(state, gate, Duration::MAX, None))
+        Ok(())
     }
 
     /// Calls `on_unresponsive` once if one poll of `gate` lasts UNRESPONSIVE_AFTER. (The gate is watched
     /// for its time limits anyway, from `Gate::install` on.)
-    pub fn watch(&self, gate: &Arc<Gate>, on_unresponsive: Box<dyn Fn() + Send>) -> WatchGuard {
+    pub fn watch(
+        &self,
+        gate: &Arc<Gate>,
+        on_unresponsive: Box<dyn Fn() + Send>,
+    ) -> std::io::Result<WatchGuard> {
         self.watch_with(gate, UNRESPONSIVE_AFTER, on_unresponsive)
     }
 
     /// [`Watchdog::watch`] with another threshold than `UNRESPONSIVE_AFTER`.
     /// `on_unresponsive` runs on the watchdog thread, at most once for this
-    /// registration.
+    /// registration; a panic in it is caught there. The error is that of
+    /// starting the watchdog thread, should it have ended.
     pub fn watch_with(
         &self,
         gate: &Arc<Gate>,
         unresponsive_after: Duration,
         on_unresponsive: Box<dyn Fn() + Send>,
-    ) -> WatchGuard {
-        // The thread exists: `Gate::install`, the only way to make a gate,
-        // started it or failed.
-        let state = self.shared.lock();
-        self.push(state, gate, unresponsive_after, Some(on_unresponsive))
+    ) -> std::io::Result<WatchGuard> {
+        let mut state = self.shared.lock();
+        self.start(&mut state)?;
+        Ok(self.push(state, gate, unresponsive_after, Some(on_unresponsive)))
     }
 
     fn push(
@@ -430,6 +442,14 @@ impl Watchdog {
 const SHORTEST_PAUSE: Duration = Duration::from_millis(1);
 
 fn run_watchdog(shared: &WatchdogShared, tick: Duration) {
+    /// Marks the thread as gone on every way out, a panic included.
+    struct Ended<'a>(&'a WatchdogShared);
+    impl Drop for Ended<'_> {
+        fn drop(&mut self) {
+            self.0.lock().running = false;
+        }
+    }
+    let _ended = Ended(shared);
     let tick_nanos = u64::try_from(tick.as_nanos()).unwrap_or(u64::MAX);
     let mut pause = tick;
     loop {
@@ -477,9 +497,12 @@ fn run_watchdog(shared: &WatchdogShared, tick: Duration) {
             }
         }
         drop(looked_at);
-        // Outside the lock: a callback may drop a `WatchGuard`.
+        // Outside the lock: a callback may drop a `WatchGuard`. A callback
+        // that panics must not end the thread that watches every plugin.
         for callback in unresponsive {
-            callback();
+            if std::panic::catch_unwind(AssertUnwindSafe(callback)).is_err() {
+                tracing::error!("an on_unresponsive callback of the plugin watchdog panicked");
+            }
         }
     }
 }
@@ -674,13 +697,15 @@ mod tests {
             let gate = Gate::install(&lua).unwrap();
             let calls = Arc::new(AtomicUsize::new(0));
             let counter = Arc::clone(&calls);
-            let _watch = Watchdog::global().watch_with(
-                &gate,
-                100 * MS,
-                Box::new(move || {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                }),
-            );
+            let _watch = Watchdog::global()
+                .watch_with(
+                    &gate,
+                    100 * MS,
+                    Box::new(move || {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                    }),
+                )
+                .unwrap();
             let deadline = Instant::now() + Duration::from_secs(60);
             gate.guard(deadline, Blocks(300 * MS)).await;
             assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -690,16 +715,96 @@ mod tests {
             // A poll shorter than the threshold is not reported.
             let quiet = Arc::new(AtomicUsize::new(0));
             let counter = Arc::clone(&quiet);
-            let _watch = Watchdog::global().watch_with(
-                &gate,
-                Duration::from_secs(60),
-                Box::new(move || {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                }),
-            );
+            let _watch = Watchdog::global()
+                .watch_with(
+                    &gate,
+                    Duration::from_secs(60),
+                    Box::new(move || {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                    }),
+                )
+                .unwrap();
             gate.guard(deadline, Blocks(100 * MS)).await;
             assert_eq!(quiet.load(Ordering::SeqCst), 0);
         });
+    }
+
+    /// A callback that panics on the watchdog thread must not end the
+    /// watchdog: every state of the process would then spin unchecked. And
+    /// should the thread die anyway, the next registration starts another.
+    /// In a child process: a dead watchdog hangs every later test.
+    #[test]
+    fn the_watchdog_outlives_a_panicking_callback() {
+        /// A future whose only poll blocks its thread.
+        struct Blocks(Duration);
+        impl Future for Blocks {
+            type Output = ();
+            fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+                std::thread::sleep(self.0);
+                Poll::Ready(())
+            }
+        }
+        /// A panic payload whose drop panics too: what is left of the
+        /// callback's panic takes the thread down after it was caught.
+        struct PanicsOnDrop;
+        impl Drop for PanicsOnDrop {
+            fn drop(&mut self) {
+                panic!("a panic payload that panics when dropped (this test expects it)");
+            }
+        }
+
+        if !crate::test_util::in_child_process(
+            "gate::tests::the_watchdog_outlives_a_panicking_callback",
+        ) {
+            return;
+        }
+        on_plugin_thread(|| async {
+            let earlier = TestState::new();
+            let deadline = Instant::now() + Duration::from_secs(60);
+            // A callback that panics.
+            let lua = sandbox::new_state().unwrap();
+            let gate = Gate::install(&lua).unwrap();
+            let _watch = Watchdog::global()
+                .watch_with(
+                    &gate,
+                    50 * MS,
+                    Box::new(|| {
+                        panic!("an on_unresponsive callback panicked (this test expects it)")
+                    }),
+                )
+                .unwrap();
+            gate.guard(deadline, Blocks(300 * MS)).await;
+            // The watchdog still arms the gates it had.
+            stopped(&earlier, SPIN).await;
+            // A callback whose panic cannot even be dropped.
+            let _watch = Watchdog::global()
+                .watch_with(
+                    &gate,
+                    50 * MS,
+                    Box::new(|| std::panic::panic_any(PanicsOnDrop)),
+                )
+                .unwrap();
+            gate.guard(deadline, Blocks(300 * MS)).await;
+            // The next registration starts a new watchdog, which watches
+            // every gate.
+            let later = TestState::new();
+            stopped(&later, SPIN).await;
+            stopped(&earlier, SPIN).await;
+        });
+    }
+
+    /// Whether `condition` holds within 2 s. The watchdog upgrades every
+    /// gate it watches for a moment at each tick, so a strong count read at
+    /// the wrong time can be one too high.
+    fn settles(condition: impl Fn() -> bool) -> bool {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(2) {
+            if condition() {
+                return true;
+            }
+            std::thread::sleep(MS);
+        }
+        false
     }
 
     #[test]
@@ -711,15 +816,23 @@ mod tests {
             // the sentinel. (The state's app data is the third reference; the
             // watchdog holds it weakly.) A cycle through `InterruptHandle`
             // would keep the closure, and so a reference, alive.
-            assert_eq!(Arc::strong_count(&gate), 3);
+            assert!(
+                settles(|| Arc::strong_count(&gate) == 3),
+                "{}",
+                Arc::strong_count(&gate)
+            );
             drop(lua);
-            assert_eq!(Arc::strong_count(&gate), 1);
+            assert!(
+                settles(|| Arc::strong_count(&gate) == 1),
+                "{}",
+                Arc::strong_count(&gate)
+            );
             // Arming a gate whose state is gone is harmless.
             gate.arm();
             // And the watchdog lets go of a dropped gate.
             let weak = Arc::downgrade(&gate);
             drop(gate);
-            assert!(weak.upgrade().is_none());
+            assert!(settles(|| weak.upgrade().is_none()));
         });
     }
 }
