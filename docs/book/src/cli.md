@@ -95,6 +95,7 @@ sequences. Their output lines:
 | `⊕ context from <plugin>: ...` | stdout | Context a plugin attached to the next message (first line). |
 | `⇄ <from> → <to> (hop N): ...` | stdout | A message relayed from one session to another (first line). |
 | `[exited N]` | stdout | The session exited. |
+| `[plugin/name] ...` | stdout | A plugin's own item (first line). |
 
 If the server stops while one of them is following a session, it exits 1
 with `server connection closed`.
