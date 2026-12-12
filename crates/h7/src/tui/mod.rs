@@ -86,6 +86,10 @@ pub struct TuiArgs {
     #[arg(long)]
     ascii: bool,
 
+    /// Colours for a dark or a light terminal background (also H7_THEME).
+    #[arg(long, value_parser = ["dark", "light"])]
+    theme: Option<String>,
+
     /// Attach to this session instead of the most recent one for this
     /// working directory.
     #[arg(long, value_name = "ID")]
@@ -110,6 +114,8 @@ pub struct Options {
     /// What the terminal can show: glyph set, colour depth, motion.
     #[allow(dead_code)] // read by the view once it draws rows
     pub caps: glyphs::Caps,
+    /// Dark or light terminal background.
+    pub variant: theme::Variant,
     /// The session to attach to at start (`--session`).
     pub session: Option<String>,
     /// Height of a terminal cell over its width, for the screensaver.
@@ -177,6 +183,10 @@ pub fn run(args: TuiArgs) -> anyhow::Result<()> {
             idle_after,
             no_color: args.no_color || std::env::var_os("NO_COLOR").is_some(),
             caps: glyphs::Caps::detect(|k| std::env::var(k).ok(), args.ascii, cfg!(windows)),
+            variant: theme::Variant::detect(
+                |k| std::env::var(k).ok(),
+                args.theme.as_deref().and_then(theme::Variant::parse),
+            ),
             session: args.session,
             aspect,
             #[cfg(test)]
@@ -743,7 +753,7 @@ where
 
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut theme = Theme::for_hour(clock.hour(), options.no_color);
+    let mut theme = Theme::new(clock.hour(), options.variant, options.no_color);
     let mut animation = Animation::new(options.aspect);
     let mut showing: Option<Showing> = None;
     let mut dirty = true;
@@ -876,7 +886,7 @@ where
             }
             Wake::Tick => {
                 actions.push(Action::Tick(clock.now()));
-                let current = Theme::for_hour(clock.hour(), options.no_color);
+                let current = Theme::new(clock.hour(), options.variant, options.no_color);
                 if current != theme {
                     theme = current;
                     dirty = true;

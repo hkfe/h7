@@ -726,6 +726,7 @@ mod tests {
     use h7_protocol::plugin::StatusSegment;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::style::{Color, Modifier};
     use serde_json::json;
 
     use super::super::app::Action;
@@ -1422,9 +1423,12 @@ mod tests {
         let x = (0..80)
             .find(|x| screen.buffer[(*x, y)].symbol() == "▸")
             .unwrap();
-        assert_eq!(screen.buffer[(x, y)].bg, theme.selection.bg.unwrap());
-        assert_ne!(screen.buffer[(x, y - 1)].bg, theme.selection.bg.unwrap());
-        assert_ne!(screen.buffer[(x, y + 1)].bg, theme.selection.bg.unwrap());
+        let accent = theme.selection.fg.unwrap();
+        assert_eq!(screen.buffer[(x, y)].fg, accent);
+        assert!(screen.buffer[(x, y)].modifier.contains(Modifier::BOLD));
+        assert_eq!(screen.buffer[(x, y)].bg, Color::Reset);
+        assert_ne!(screen.buffer[(x + 2, y - 1)].fg, accent);
+        assert_ne!(screen.buffer[(x + 2, y + 1)].fg, accent);
 
         app.update(key(KeyCode::Down));
         let screen = render(&app, 80, 24);
