@@ -39,7 +39,11 @@ use h7_protocol::methods::{
     SessionIdParams, SessionInfo, SessionListResult, SessionSendParams, SessionSendResult,
     SessionStateParams, SessionSubscribeParams, SessionSubscribeResult, capability, method,
 };
-use h7_protocol::plugin::{CommandListResult, CommandRunParams, StatusUpdatedParams};
+use h7_protocol::plugin::{
+    CommandCompleteParams, CommandCompleteResult, CommandListResult, CommandRunParams,
+    PluginApprovalNeededParams, PluginApproveParams, PluginListResult, PluginState,
+    StatusUpdatedParams,
+};
 use h7_protocol::rpc::Notification;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
@@ -140,7 +144,15 @@ pub fn run(args: TuiArgs) -> anyhow::Result<()> {
         );
         // Before the terminal is taken over, so that a server that cannot be
         // reached or started is reported like in any other command.
-        let client = crate::cmd::connect_with(true, vec![capability::COMMANDS.into()]).await?;
+        let client = crate::cmd::connect_with(
+            true,
+            vec![
+                capability::COMMANDS.into(),
+                capability::COMPLETION.into(),
+                capability::PLUGIN_APPROVALS.into(),
+            ],
+        )
+        .await?;
 
         let guard = TerminalGuard::enter().context("cannot take over the terminal")?;
         let mut out = io::stdout();
@@ -249,6 +261,8 @@ fn restore_terminal() {
 /// What a finished request tells the loop.
 enum Outcome {
     Action(Action),
+    /// Several actions, applied in order.
+    Actions(Vec<Action>),
     /// A session list, and which list request (counted from 1) it answers.
     Sessions {
         generation: u64,
@@ -432,7 +446,61 @@ impl Requests {
             Effect::ListCommands => answer(
                 client.start_request(method::COMMAND_LIST, Empty {}),
                 |listed: CommandListResult| {
-                    Some(Outcome::Action(Action::Commands(listed.commands)))
+                    Some(Outcome::Action(Action::Commands {
+                        commands: listed.commands,
+                        keys: listed.keys,
+                    }))
+                },
+            ),
+            Effect::Complete {
+                session_id,
+                name,
+                args,
+            } => {
+                // What the input was when asked: the answer applies only if
+                // it still is.
+                let input = format!("/{name} {args}");
+                let params = CommandCompleteParams {
+                    session_id: session_id.clone(),
+                    name: name.clone(),
+                    args: args.clone(),
+                };
+                answer(
+                    client.start_request(method::COMMAND_COMPLETE, params),
+                    move |done: CommandCompleteResult| {
+                        Some(Outcome::Action(Action::Completions {
+                            input,
+                            candidates: done.candidates,
+                        }))
+                    },
+                )
+            }
+            Effect::ApprovePlugin {
+                name,
+                permissions,
+                approved,
+            } => {
+                let params = PluginApproveParams {
+                    name: name.clone(),
+                    permissions: permissions.clone(),
+                    approved: *approved,
+                };
+                answer(
+                    client.start_request(method::PLUGIN_APPROVE, params),
+                    |_: Empty| None,
+                )
+            }
+            Effect::ListPlugins => answer(
+                client.start_request(method::PLUGIN_LIST, Empty {}),
+                |listed: PluginListResult| {
+                    Some(Outcome::Actions(
+                        listed
+                            .plugins
+                            .into_iter()
+                            .filter(|p| p.state == PluginState::NeedsApproval)
+                            .map(Action::PluginApprovalNeeded)
+                            .collect(),
+                    ))
                 },
             ),
             Effect::RunCommand {
@@ -479,6 +547,11 @@ fn failure(effect: &Effect, error: &ClientError) -> String {
         Effect::Close { .. } => "could not close the session",
         Effect::RefreshSessions => "could not list the sessions",
         Effect::ListCommands => "could not list commands",
+        Effect::Complete { .. } => return format!("could not complete: {error}"),
+        Effect::ApprovePlugin { name, .. } => {
+            return format!("could not approve plugin {name}: {error}");
+        }
+        Effect::ListPlugins => "could not list plugins",
         // The model puts `/<name>: ` in front of the server's own words.
         Effect::RunCommand { .. } => return error.to_string(),
         Effect::Quit => "could not quit",
@@ -511,6 +584,12 @@ fn notified(notification: Notification) -> Option<Action> {
                 session_id: params.session_id,
                 segments: params.segments,
             })
+        }
+        method::COMMAND_CHANGED => Some(Action::CommandsChanged),
+        method::PLUGIN_APPROVAL_NEEDED => {
+            let params: PluginApprovalNeededParams =
+                serde_json::from_value(notification.params).ok()?;
+            Some(Action::PluginApprovalNeeded(params.plugin))
         }
         _ => None,
     }
@@ -728,6 +807,7 @@ where
                 }
             }
             Wake::Outcome(Outcome::Action(action)) => actions.push(action),
+            Wake::Outcome(Outcome::Actions(list)) => actions.extend(list),
             Wake::Outcome(Outcome::Sessions {
                 generation,
                 sessions,

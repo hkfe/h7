@@ -12,7 +12,10 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use h7_protocol::event::{AgentEvent, SessionState};
 use h7_protocol::methods::{SessionInfo, capability};
-use h7_protocol::plugin::{CLIENT_COMMANDS, CommandInfo, StatusSegment, is_command_name};
+use h7_protocol::plugin::{
+    CLIENT_COMMANDS, CommandInfo, KeyBinding, PermissionSet, PluginInfo, StatusSegment,
+    is_command_name,
+};
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -55,6 +58,12 @@ pub const MAX_INPUT_LINES: u16 = 8;
 
 /// Rows of the status line.
 pub const STATUS_LINES: u16 = 1;
+
+/// The keys of the plugin approval bar.
+const PLUGIN_KEYS: &str = "a approve · d deny · Esc later";
+
+/// The most completion candidates the status line lists.
+const MAX_LISTED_CANDIDATES: usize = 8;
 
 /// Rows of the approval bar, when one is shown.
 pub const APPROVAL_BAR_LINES: u16 = 1;
@@ -101,7 +110,19 @@ pub enum Action {
     },
     Disconnected,
     /// The server's `command.list` answer.
-    Commands(Vec<CommandInfo>),
+    Commands {
+        commands: Vec<CommandInfo>,
+        keys: Vec<KeyBinding>,
+    },
+    /// The server's `command.complete` answer for the input as it was asked.
+    Completions {
+        input: String,
+        candidates: Vec<String>,
+    },
+    /// A plugin waits for approval of the permissions it asks for.
+    PluginApprovalNeeded(PluginInfo),
+    /// The server's commands changed (`command.changed`): fetch them again.
+    CommandsChanged,
     /// A `status.updated` notification: the plugin segments of a session.
     Status {
         session_id: String,
@@ -149,6 +170,20 @@ pub enum Effect {
         name: String,
         args: String,
     },
+    /// Complete the last word of `args` of `/name` (`command.complete`).
+    Complete {
+        session_id: String,
+        name: String,
+        args: String,
+    },
+    /// Answer a plugin's request for permissions (`plugin.approve`).
+    ApprovePlugin {
+        name: String,
+        permissions: PermissionSet,
+        approved: bool,
+    },
+    /// Fetch the plugins (`plugin.list`); each one waiting for approval is asked about.
+    ListPlugins,
     Quit,
 }
 
@@ -184,6 +219,29 @@ pub struct ApprovalPrompt<'a> {
     pub full_input: String,
     /// Whether the user asked to see the whole input (`v`).
     pub show_full: bool,
+}
+
+/// A plugin waiting for its permissions to be approved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginPrompt<'a> {
+    pub name: &'a str,
+    /// What it asks to do, as one line.
+    pub asks: String,
+}
+
+impl PluginPrompt<'_> {
+    /// The text of the bar.
+    pub fn text(&self) -> String {
+        format!(
+            "plugin {} asks to: {}   {PLUGIN_KEYS}",
+            self.name, self.asks
+        )
+    }
+
+    /// The keys part of the bar: always shown whole.
+    pub fn keys() -> &'static str {
+        PLUGIN_KEYS
+    }
 }
 
 /// Rows of the input box for an input of `lines` lines: 1 to `MAX_INPUT_LINES`.
@@ -275,6 +333,12 @@ pub struct App {
     capabilities: Vec<String>,
     /// The commands for completion and help, from the last `command.list`.
     commands: Vec<CommandInfo>,
+    /// The plugin key bindings, from the last `command.list`.
+    keys: Vec<KeyBinding>,
+    /// Plugins waiting for approval, oldest first.
+    plugin_prompts: Vec<PluginInfo>,
+    /// Plugins whose prompt was put off (Esc) until the server asks again.
+    plugin_later: HashSet<String>,
     idle_after: Option<Duration>,
     /// The `--session` id, tried when the first session list arrives.
     preferred: Option<String>,
@@ -323,6 +387,9 @@ impl App {
             cwd,
             capabilities,
             commands: Vec::new(),
+            keys: Vec::new(),
+            plugin_prompts: Vec::new(),
+            plugin_later: HashSet::new(),
             idle_after,
             preferred: None,
             sessions: Vec::new(),
@@ -393,13 +460,30 @@ impl App {
                 if first && self.has_capability(capability::COMMANDS) {
                     effects.push(Effect::ListCommands);
                 }
+                if first && self.has_capability(capability::PLUGIN_APPROVALS) {
+                    effects.push(Effect::ListPlugins);
+                }
                 effects
             }
-            Action::Commands(list) => {
-                self.commands = list
+            Action::Commands { commands, keys } => {
+                self.commands = commands
                     .into_iter()
                     .filter(|c| !CLIENT_COMMANDS.contains(&c.name.as_str()))
                     .collect();
+                self.keys = keys;
+                Vec::new()
+            }
+            Action::CommandsChanged => vec![Effect::ListCommands],
+            Action::Completions { input, candidates } => {
+                self.completions(&input, &candidates);
+                Vec::new()
+            }
+            Action::PluginApprovalNeeded(info) => {
+                self.plugin_later.remove(&info.name);
+                match self.plugin_prompts.iter_mut().find(|p| p.name == info.name) {
+                    Some(known) => *known = info,
+                    None => self.plugin_prompts.push(info),
+                }
                 Vec::new()
             }
             Action::Status {
@@ -438,6 +522,8 @@ impl App {
                         self.answered.remove(&(session_id, approval_id));
                     }
                     Effect::Create { .. } => self.awaiting_create = false,
+                    // The prompt is gone: the server asks again with what it
+                    // wants now (a stale set), or not at all.
                     _ => {}
                 }
                 let until = self.now + FAILURE_SHOWN_FOR;
@@ -523,6 +609,9 @@ impl App {
                 Vec::new()
             };
         }
+        if let Some(effects) = self.plugin_key(&key) {
+            return effects;
+        }
         let command = keys::map(&key, &self.mode);
         let answer = matches!(
             command,
@@ -563,6 +652,7 @@ impl App {
         match command {
             Command::Submit => self.submit(),
             Command::Complete => self.complete(),
+            Command::Bound(name) => self.bound(&name),
             Command::Insert(c) => {
                 self.input.insert_char(c);
                 self.typed_during_approval();
@@ -881,8 +971,11 @@ impl App {
         let Some(prefix) = text.strip_prefix('/') else {
             return Vec::new();
         };
-        if prefix.contains(char::is_whitespace) || prefix.starts_with('/') {
+        if prefix.starts_with('/') {
             return Vec::new();
+        }
+        if let Some((name, args)) = prefix.split_once(char::is_whitespace) {
+            return self.complete_args(name.to_owned(), args.to_owned());
         }
         let names: Vec<&str> = CLIENT_COMMANDS
             .iter()
@@ -920,6 +1013,113 @@ impl App {
             }
         }
         refresh
+    }
+
+    /// Tab after `/name `: asks the server to complete the last word.
+    fn complete_args(&self, name: String, args: String) -> Vec<Effect> {
+        let known = self.commands.iter().any(|c| c.name == name);
+        match &self.active {
+            Some(session_id) if known && self.has_capability(capability::COMPLETION) => {
+                vec![Effect::Complete {
+                    session_id: session_id.clone(),
+                    name,
+                    args,
+                }]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Applies completion candidates to the last word of `asked`, if the input
+    /// is still that.
+    fn completions(&mut self, asked: &str, candidates: &[String]) {
+        if self.input.text() != asked {
+            return;
+        }
+        let base = asked.trim_end_matches(|c: char| !c.is_whitespace());
+        match candidates {
+            [] => {}
+            [only] => {
+                let space = if only.ends_with('/') { "" } else { " " };
+                self.input.set_text(format!("{base}{only}{space}"));
+            }
+            [first, rest @ ..] => {
+                let mut common = first.chars().count();
+                for candidate in rest {
+                    common = common.min(
+                        first
+                            .chars()
+                            .zip(candidate.chars())
+                            .take_while(|(a, b)| a == b)
+                            .count(),
+                    );
+                }
+                let common: String = first.chars().take(common).collect();
+                self.input.set_text(format!("{base}{common}"));
+                let mut listing = candidates
+                    .iter()
+                    .take(MAX_LISTED_CANDIDATES)
+                    .map(|c| transcript::sanitize(c).replace('\n', " "))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if candidates.len() > MAX_LISTED_CANDIDATES {
+                    listing.push_str(" …");
+                }
+                let until = self.now + FAILURE_SHOWN_FOR;
+                self.set_status(&listing, Some(until));
+            }
+        }
+    }
+
+    /// A key a plugin may have bound: runs its command in the active session.
+    fn bound(&mut self, name: &str) -> Vec<Effect> {
+        if keys::BUILTIN_KEYS.contains(&name) {
+            return Vec::new();
+        }
+        let Some(binding) = self.keys.iter().find(|b| b.key == name).cloned() else {
+            return Vec::new();
+        };
+        let Some(session_id) = self.active.clone() else {
+            let until = self.now + FAILURE_SHOWN_FOR;
+            self.set_status(NO_SESSION_FOR_COMMAND, Some(until));
+            return Vec::new();
+        };
+        vec![Effect::RunCommand {
+            session_id,
+            name: binding.command,
+            args: binding.args,
+        }]
+    }
+
+    /// The plugin approval keys: `a`, `d` and Esc, while the bar shows and
+    /// the input is empty (so that typing is never taken for an answer).
+    /// None when the key is not one of them.
+    fn plugin_key(&mut self, key: &KeyEvent) -> Option<Vec<Effect>> {
+        if self.mode != Mode::Normal || !self.input.is_empty() || self.plugin_prompt().is_none() {
+            return None;
+        }
+        let approved = match (key.code, keys::typed_char(key)) {
+            (KeyCode::Esc, _) if key.modifiers.is_empty() => None,
+            (_, Some('a')) => Some(true),
+            (_, Some('d')) => Some(false),
+            _ => return None,
+        };
+        let name = self.plugin_prompt()?.name.to_owned();
+        let Some(index) = self.plugin_prompts.iter().position(|p| p.name == name) else {
+            return Some(Vec::new());
+        };
+        let info = self.plugin_prompts.remove(index);
+        let Some(approved) = approved else {
+            // Later: back when the server asks about it again.
+            self.plugin_later.insert(info.name.clone());
+            self.plugin_prompts.insert(index, info);
+            return Some(Vec::new());
+        };
+        Some(vec![Effect::ApprovePlugin {
+            name: info.name,
+            permissions: info.permissions.unwrap_or_default(),
+            approved,
+        }])
     }
 
     /// Sends `text` to the active session, or starts one with it.
@@ -1314,6 +1514,38 @@ impl App {
         })
     }
 
+    /// The plugin bar: the first plugin waiting for approval and not put off.
+    /// A tool approval of the active session is shown first, so then none.
+    pub fn plugin_prompt(&self) -> Option<PluginPrompt<'_>> {
+        if self.active_pending().is_some() {
+            return None;
+        }
+        let info = self
+            .plugin_prompts
+            .iter()
+            .find(|p| !self.plugin_later.contains(&p.name))?;
+        let asks = info
+            .permissions
+            .as_ref()
+            .map(PermissionSet::describe)
+            .unwrap_or_default()
+            .join("; ");
+        Some(PluginPrompt {
+            name: &info.name,
+            asks: transcript::sanitize(&asks).replace('\n', " "),
+        })
+    }
+
+    /// Whether the approval bar row is on screen: a tool's or a plugin's.
+    pub fn approval_bar(&self) -> bool {
+        self.active_pending().is_some() || self.plugin_prompt().is_some()
+    }
+
+    /// The plugin key bindings, from the last `command.list`.
+    pub fn keys(&self) -> &[KeyBinding] {
+        &self.keys
+    }
+
     /// The status-line message, if any.
     pub fn status_message(&self) -> Option<&str> {
         self.status.as_ref().map(|s| s.text.as_str())
@@ -1347,7 +1579,7 @@ impl App {
     /// input's wrapped rows at the last known width.
     pub fn transcript_height(&self) -> u16 {
         let (rows, _) = self.input.wrapped(input_width(self.size.0));
-        transcript_height(self.size.1, rows.len(), self.active_pending().is_some())
+        transcript_height(self.size.1, rows.len(), self.approval_bar())
     }
 
     /// The input box laid out in `width` cells (pass
@@ -1972,6 +2204,13 @@ mod model_tests {
 
     fn idle(id: &str, created_at_ms: u64) -> SessionInfo {
         info(id, CWD, created_at_ms, SessionState::Idle)
+    }
+
+    fn commands_action(commands: Vec<CommandInfo>) -> Action {
+        Action::Commands {
+            commands,
+            keys: Vec::new(),
+        }
     }
 
     fn app_with(capabilities: &[&str]) -> (App, Instant) {
@@ -3630,7 +3869,7 @@ mod model_tests {
             ..cmd_info("model", "Switch the model")
         };
         let notes = cmd_info("notes", "List notes");
-        app.update(Action::Commands(vec![model.clone(), notes.clone()]));
+        app.update(commands_action(vec![model.clone(), notes.clone()]));
         assert_eq!(app.commands(), [model, notes]);
         typed(&mut app, "/model sonnet");
         assert_eq!(
@@ -3656,7 +3895,7 @@ mod model_tests {
             args: vec![],
         };
         let notes = cmd_info("notes", "List notes");
-        app.update(Action::Commands(vec![help, notes.clone()]));
+        app.update(commands_action(vec![help, notes.clone()]));
         assert_eq!(app.commands(), [notes]);
         typed(&mut app, "/help");
         assert_eq!(app.update(key(KeyCode::Enter)), vec![Effect::ListCommands]);
@@ -3692,7 +3931,7 @@ mod model_tests {
     #[test]
     fn tab_completes_a_unique_command() {
         let mut app = attached_with(&["commands"]);
-        app.update(Action::Commands(vec![
+        app.update(commands_action(vec![
             cmd_info("notes", ""),
             cmd_info("note-add", ""),
             cmd_info("help-me", ""),
@@ -3706,7 +3945,7 @@ mod model_tests {
         app.update(key(KeyCode::Tab));
         assert_eq!(app.input_text(), "/notes ");
         let mut app2 = attached_with(&["commands"]);
-        app2.update(Action::Commands(vec![cmd_info("help-me", "")]));
+        app2.update(commands_action(vec![cmd_info("help-me", "")]));
         typed(&mut app2, "/help-");
         app2.update(key(KeyCode::Tab));
         assert_eq!(app2.input_text(), "/help-me ");
@@ -3719,7 +3958,7 @@ mod model_tests {
     #[test]
     fn tab_completes_help_too() {
         let mut app = attached_with(&["commands"]);
-        app.update(Action::Commands(vec![cmd_info("notes", "")]));
+        app.update(commands_action(vec![cmd_info("notes", "")]));
         typed(&mut app, "/he");
         app.update(key(KeyCode::Tab));
         assert_eq!(app.input_text(), "/help ");
@@ -3763,5 +4002,237 @@ mod model_tests {
         app.update(key(KeyCode::Enter));
         assert_eq!(app.status_facts().session_id, Some("s2"));
         assert!(app.status_facts().segments.is_empty());
+    }
+
+    fn review_command() -> CommandInfo {
+        cmd_info("review", "review")
+    }
+
+    fn completing_app() -> App {
+        let mut app = attached_with(&["commands", "completion", "plugin_approvals"]);
+        app.update(commands_action(vec![review_command()]));
+        app
+    }
+
+    fn completions(input: &str, candidates: &[&str]) -> Action {
+        Action::Completions {
+            input: input.into(),
+            candidates: candidates.iter().map(|c| (*c).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn tab_after_a_command_asks_for_completions() {
+        let mut app = completing_app();
+        typed(&mut app, "/review src/ t");
+        assert_eq!(
+            app.update(key(KeyCode::Tab)),
+            vec![Effect::Complete {
+                session_id: "s1".into(),
+                name: "review".into(),
+                args: "src/ t".into()
+            }]
+        );
+        // Not for an unknown command, nor without the capability.
+        let mut app = completing_app();
+        typed(&mut app, "/nope x");
+        assert_eq!(app.update(key(KeyCode::Tab)), []);
+        let mut app = attached_with(&["commands"]);
+        app.update(commands_action(vec![review_command()]));
+        typed(&mut app, "/review x");
+        assert_eq!(app.update(key(KeyCode::Tab)), []);
+    }
+
+    #[test]
+    fn completions_replace_the_last_word() {
+        let mut app = completing_app();
+        typed(&mut app, "/review src/ t");
+        app.update(completions("/review src/ t", &["tests"]));
+        assert_eq!(app.input_text(), "/review src/ tests ");
+
+        let mut app = completing_app();
+        typed(&mut app, "/review sr");
+        app.update(completions("/review sr", &["src/"]));
+        assert_eq!(app.input_text(), "/review src/");
+
+        let mut app = completing_app();
+        typed(&mut app, "/review x care");
+        app.update(completions("/review x care", &["carefully", "careless"]));
+        assert_eq!(app.input_text(), "/review x care");
+        let status = app.status_message().unwrap_or_default();
+        assert!(status.contains("carefully") && status.contains("careless"));
+
+        // Nothing: nothing changes.
+        app.update(completions("/review x care", &[]));
+        assert_eq!(app.input_text(), "/review x care");
+
+        // The input changed meanwhile: the answer is stale.
+        let mut app = completing_app();
+        typed(&mut app, "/review sr");
+        typed(&mut app, "c");
+        app.update(completions("/review sr", &["src/"]));
+        assert_eq!(app.input_text(), "/review src");
+    }
+
+    #[test]
+    fn many_candidates_are_listed_up_to_eight() {
+        let mut app = completing_app();
+        typed(&mut app, "/review f");
+        let names: Vec<String> = (0..10).map(|i| format!("f{i}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        app.update(completions("/review f", &refs));
+        assert_eq!(app.input_text(), "/review f");
+        let status = app.status_message().unwrap_or_default().to_owned();
+        assert!(status.contains("f7") && !status.contains("f8"), "{status}");
+        assert!(status.ends_with('…'), "{status}");
+    }
+
+    fn binding(key: &str, command: &str, args: &str) -> KeyBinding {
+        KeyBinding {
+            key: key.into(),
+            command: command.into(),
+            args: args.into(),
+            plugin: "p".into(),
+        }
+    }
+
+    #[test]
+    fn a_bound_key_runs_its_command() {
+        let mut app = completing_app();
+        app.update(Action::Commands {
+            commands: vec![review_command()],
+            keys: vec![binding("ctrl+r", "review", "README.md bugs")],
+        });
+        assert_eq!(
+            app.update(Action::Key(KeyEvent::new(
+                KeyCode::Char('r'),
+                KeyModifiers::CONTROL
+            ))),
+            vec![Effect::RunCommand {
+                session_id: "s1".into(),
+                name: "review".into(),
+                args: "README.md bugs".into()
+            }]
+        );
+        // An unbound key does nothing.
+        assert_eq!(app.update(ctrl('t')), []);
+        // A binding to a built-in key never fires: Ctrl+N still opens a session.
+        app.update(Action::Commands {
+            commands: vec![review_command()],
+            keys: vec![binding("ctrl+n", "review", "")],
+        });
+        let effects = app.update(ctrl('n'));
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::RunCommand { .. })),
+            "{effects:?}"
+        );
+    }
+
+    fn git_plugin(name: &str) -> PluginInfo {
+        PluginInfo {
+            name: name.into(),
+            state: h7_protocol::plugin::PluginState::NeedsApproval,
+            detail: None,
+            commands: vec![],
+            tools: vec![],
+            status: false,
+            permissions: Some(PermissionSet {
+                exec: vec!["git".into()],
+                ..PermissionSet::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn plugin_approval_prompt() {
+        let mut app = completing_app();
+        app.update(Action::PluginApprovalNeeded(git_plugin("g")));
+        assert_eq!(
+            app.plugin_prompt().map(|p| p.text()),
+            Some("plugin g asks to: run git   a approve · d deny · Esc later".to_owned())
+        );
+        assert!(app.approval_bar());
+        // Typing is not an answer: the bar's keys apply on an empty input only.
+        typed(&mut app, "x");
+        typed(&mut app, "a");
+        assert_eq!(app.input_text(), "xa");
+        assert!(app.plugin_prompt().is_some());
+        app.update(key(KeyCode::Esc));
+        assert_eq!(app.input_text(), "");
+        assert_eq!(
+            app.update(key(KeyCode::Char('a'))),
+            vec![Effect::ApprovePlugin {
+                name: "g".into(),
+                permissions: PermissionSet {
+                    exec: vec!["git".into()],
+                    ..PermissionSet::default()
+                },
+                approved: true
+            }]
+        );
+        assert_eq!(app.plugin_prompt(), None);
+        assert!(!app.approval_bar());
+    }
+
+    #[test]
+    fn plugin_prompt_deny_and_later() {
+        let mut app = completing_app();
+        app.update(Action::PluginApprovalNeeded(git_plugin("g")));
+        app.update(key(KeyCode::Esc));
+        assert_eq!(app.plugin_prompt(), None);
+        // Asked again: it shows again.
+        app.update(Action::PluginApprovalNeeded(git_plugin("g")));
+        assert!(app.plugin_prompt().is_some());
+        let effects = app.update(key(KeyCode::Char('d')));
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [Effect::ApprovePlugin {
+                    approved: false,
+                    ..
+                }]
+            ),
+            "{effects:?}"
+        );
+    }
+
+    #[test]
+    fn a_tool_approval_is_shown_before_the_plugin_bar() {
+        let mut app = completing_app();
+        app.update(Action::PluginApprovalNeeded(git_plugin("g")));
+        app.update(event("s1", 1, request("a1")));
+        assert_eq!(app.plugin_prompt(), None);
+        assert!(app.pending_approval().is_some());
+        // `a` does not approve the plugin while a tool waits.
+        let effects = app.update(key(KeyCode::Char('a')));
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::ApprovePlugin { .. })),
+            "{effects:?}"
+        );
+        app.update(event("s1", 2, resolved("a1", true)));
+        assert!(app.plugin_prompt().is_some());
+    }
+
+    #[test]
+    fn commands_changed_refetches() {
+        let mut app = completing_app();
+        assert_eq!(
+            app.update(Action::CommandsChanged),
+            vec![Effect::ListCommands]
+        );
+    }
+
+    #[test]
+    fn startup_lists_plugins_when_the_server_can_ask() {
+        let (mut app, _) = app_with(&["commands", "plugin_approvals"]);
+        let effects = app.update(Action::Sessions(vec![idle("s1", 2)]));
+        assert!(effects.contains(&Effect::ListPlugins), "{effects:?}");
+        let (mut app, _) = app_with(&["commands"]);
+        let effects = app.update(Action::Sessions(vec![idle("s1", 2)]));
+        assert!(!effects.contains(&Effect::ListPlugins), "{effects:?}");
     }
 }
