@@ -10,6 +10,8 @@ pub enum ErrorCode {
     Timeout,
     Limit,
     Internal,
+    Cancelled,
+    Failed,
 }
 
 impl ErrorCode {
@@ -22,6 +24,8 @@ impl ErrorCode {
             ErrorCode::Timeout => "timeout",
             ErrorCode::Limit => "limit",
             ErrorCode::Internal => "internal",
+            ErrorCode::Cancelled => "cancelled",
+            ErrorCode::Failed => "failed",
         }
     }
 }

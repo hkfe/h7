@@ -110,6 +110,7 @@ fn main() {
             registry: Default::default(),
             link: None,
             sends: Default::default(),
+            tasks: Default::default(),
             system: Default::default(),
             grants: Rc::new(h7_plugin::permissions::Grants::none("probe", &dir)),
         });

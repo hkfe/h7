@@ -142,6 +142,12 @@ async fn timer_task(cx: Rc<ApiContext>, weak: WeakLua, id: u64, spec: TimerSpec)
     }
 }
 
+/// The prelude's `invoke`, once `api::install` has stored it: for plugin functions
+/// called from host-spawned local tasks (timers, `h7.task`).
+pub(crate) fn shim(cx: &ApiContext) -> Option<Function> {
+    cx.system.timers.borrow().shim.clone()
+}
+
 /// Calls one timer callback; `false` when the state is gone or unusable.
 async fn fire(cx: &Rc<ApiContext>, weak: &WeakLua, handler: &Function) -> bool {
     let Some(lua) = weak.try_upgrade() else {
