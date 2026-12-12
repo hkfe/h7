@@ -16,6 +16,7 @@ set, otherwise `~/.h7` (on Windows, `.h7` in your user profile directory).
   config.toml          plugin settings
   memory/              the memory store plugins use (global.json, project/, session/)
   plugin-data/<name>/  a plugin's own data directory ({data}), created on first use
+  profile/             optional: when this folder exists, config.toml and plugins/ are read from it
 ```
 
 - **`server.lock`**: a client holds it while it starts a server, until that
@@ -33,6 +34,25 @@ set, otherwise `~/.h7` (on Windows, `.h7` in your user profile directory).
   `deny`. Approvals are per machine.
 - **`memory/`**: see [Memory](plugins/api.md#memory). Session entries are
   deleted when their session exits.
+- **`profile/`**: the shareable files, see below.
+
+### The profile folder
+
+`config.toml` and `plugins/` are the **shareable** files: the ones you may
+want on every machine. When a directory named `profile` exists in the home,
+H7 reads them from there, so `<home>/profile/config.toml` and
+`<home>/profile/plugins/`; without one, from the home itself. It is one or
+the other, never a mix: once `profile/` exists, a `config.toml` or `plugins/`
+directly in the home is ignored. `h7 config set` and `unset` write to the
+same place H7 reads from.
+
+Everything else stays in the home and is machine-only: sessions, logs, the
+memory store, plugin data and `plugins.json`, so plugin approvals are never
+shared. The server decides where to read once, when it starts; after
+creating or removing `profile/`, run `h7 server restart`.
+
+You can keep `profile/` in a git repository yourself. Commands that manage it
+for you are planned; see [Profiles and registry](profiles.md).
 
 On Unix the home is made `0700` and the socket `0600`. On Windows the pipe
 is owned by your user with an access list that names nobody else. See the
@@ -67,7 +87,8 @@ these variables, run `h7 server restart`.
 
 ## config.toml
 
-`<home>/config.toml` holds the values of plugin settings, one table per
+`<home>/config.toml` (or `<home>/profile/config.toml`, see
+[The profile folder](#the-profile-folder)) holds the values of plugin settings, one table per
 plugin. A plugin declares its settings (name, type, default, description)
 while it loads; you change the values.
 

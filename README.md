@@ -560,6 +560,12 @@ Everything lives in the H7 home: `$H7_HOME` if set, otherwise `~/.h7`.
 - `memory/`: the memory store (`global.json`, `project/`, `session/`).
 - `plugin-data/<name>/`: a plugin's own data directory (`{data}`), created on
   first use.
+- `profile/` (optional): when this directory exists, the shareable files,
+  `config.toml` and `plugins/`, are read from it instead of from the home
+  (never a mix: copies directly in the home are then ignored). Everything
+  else, approvals in `plugins.json` included, stays machine-only. The server
+  picks the location when it starts, so restart it after adding or removing
+  `profile/`.
 
 Setting `H7_HOME` to another directory gives a completely separate server.
 
