@@ -1,9 +1,19 @@
 # Security model
 
-This page summarises what H7 protects and what it does not. The security
-policy that comes with the source (`SECURITY.md`) is the reference, including
-how to report a vulnerability privately. Please do not report security
-problems in public issues.
+This page summarises what H7 protects and what it does not. The project's
+security policy (`SECURITY.md`) is the reference.
+
+## Reporting a vulnerability
+
+Report privately through GitHub private vulnerability reporting on the
+repository (**Security, Advisories, Report a vulnerability**). Do not open a
+public issue or pull request about it. Include the H7 version
+(`h7 --version`), your OS and backend, what an attacker can do and from
+where, and steps to reproduce. Leave secrets and private paths out of logs
+you attach.
+
+H7 is pre-1.0: only the latest released 0.x minor version gets security
+fixes, shipped as a new patch release.
 
 ## What H7 is
 
@@ -58,6 +68,11 @@ send escape sequences (a title change, a clipboard write) to your terminal.
   file, program and session APIs. See
   [plugin.toml and permissions](plugins/manifest.md).
 
+## H7 holds no API keys
+
+H7 does not talk to model APIs. The agent CLIs sign in and hold their own
+credentials; H7 never reads, stores or forwards them.
+
 ## The agent CLIs
 
 H7 does not sandbox the agents itself. Codex's sandbox modes apply to Codex
@@ -69,3 +84,11 @@ and tools of those MCP servers are not confined by H7.
 
 Release archives are published with a `SHA256SUMS` file. Verify the archive
 before you install it; see [Install](install.md#verify-and-install).
+
+## Out of scope
+
+- What Claude Code or Codex do themselves: their sandboxes, their MCP servers
+  and their credential handling. Report those to their vendors.
+- An action you approved, and sessions in a "never ask" mode you chose.
+- Code already running as your user.
+- What a plugin you installed does within what it is allowed to do.
