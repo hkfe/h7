@@ -53,6 +53,10 @@ pub enum Item {
     Exited(Option<i32>),
     /// Something worth a line that is not part of the conversation.
     Notice(String),
+    /// Context a plugin attached to a message: `⊕ context from <from>: <first line>`.
+    Context(String),
+    /// A message relayed between sessions: `⇄ <from> → <to> (hop <n>): <first line>`.
+    Relay(String),
 }
 
 /// The most items a transcript keeps. A session can run for days; what the
@@ -275,12 +279,27 @@ impl Transcript {
                     NoticeLevel::Error => Item::Error(sanitize(text)),
                 });
             }
-            // Task 15 of M5 renders `Context` and `Relay`.
-            AgentEvent::Usage { .. }
-            | AgentEvent::Raw { .. }
-            | AgentEvent::Context { .. }
-            | AgentEvent::Relay { .. }
-            | AgentEvent::Unknown => {}
+            AgentEvent::Context { text, from } => {
+                self.close_partial();
+                let line = format!("⊕ context from {from}: {}", head_line(text));
+                self.push(Item::Context(sanitize(&line)));
+            }
+            AgentEvent::Relay {
+                from,
+                to,
+                hop,
+                text,
+            } => {
+                self.close_partial();
+                let line = format!(
+                    "⇄ {} → {} (hop {hop}): {}",
+                    crate::render::short_id(from),
+                    crate::render::short_id(to),
+                    head_line(text)
+                );
+                self.push(Item::Relay(sanitize(&line)));
+            }
+            AgentEvent::Usage { .. } | AgentEvent::Raw { .. } | AgentEvent::Unknown => {}
         }
         true
     }
@@ -546,7 +565,16 @@ fn wrap_item(first: bool, item: &Item, width: usize, lines: &mut Vec<Line>) {
                 push(LineKind::Notice, line);
             }
         }
+        // One dim line each; the rest of the text is in the session's log.
+        Item::Context(text) | Item::Relay(text) => {
+            push(LineKind::Notice, truncate(text, width));
+        }
     }
+}
+
+/// The first line of `text`.
+fn head_line(text: &str) -> &str {
+    text.lines().next().unwrap_or("")
 }
 
 /// Wraps `text` behind `prefix`, indenting continuation lines to match; when
@@ -1545,6 +1573,38 @@ mod tests {
                 Item::Notice("plugin loaded".into()),
                 Item::Notice("warning: plugin slow\u{FFFD}".into()),
                 Item::Error("plugin failed".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn context_and_relay_are_one_dim_line_each() {
+        let mut t = Transcript::default();
+        t.apply(
+            1,
+            &AgentEvent::Context {
+                text: "first\nsecond\u{1b}".into(),
+                from: "notes".into(),
+            },
+        );
+        t.apply(
+            2,
+            &AgentEvent::Relay {
+                from: "abcdefghijkl".into(),
+                to: "s2".into(),
+                hop: 1,
+                text: "hi\nthere".into(),
+            },
+        );
+        let lines: Vec<(LineKind, String)> = wrap_tail(t.items(), 80, 10)
+            .into_iter()
+            .map(|l| (l.kind, l.text))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (LineKind::Notice, "⊕ context from notes: first".to_owned()),
+                (LineKind::Notice, "⇄ abcdefgh → s2 (hop 1): hi".to_owned()),
             ]
         );
     }

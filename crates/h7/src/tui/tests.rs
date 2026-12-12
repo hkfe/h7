@@ -20,7 +20,10 @@ use h7_protocol::codec::{MessageReader, write_message};
 use h7_protocol::event::SessionState;
 use h7_protocol::event::{AgentEvent, NoticeLevel};
 use h7_protocol::methods::{ClientKind, HelloResult, capability};
-use h7_protocol::plugin::{CommandInfo, PluginInfo, StatusSegment, ToolCallResult, ToolInfo};
+use h7_protocol::plugin::{
+    ArgKind, ArgSpec, CommandInfo, KeyBinding, PermissionSet, PluginInfo, PluginState,
+    StatusSegment, ToolCallResult, ToolInfo,
+};
 use h7_protocol::rpc::{Message, Response, RpcError, code};
 use h7_protocol::test_support::TempHome;
 use h7_protocol::transport;
@@ -263,7 +266,12 @@ impl Ui {
             fault: None,
         };
         adjust(&mut options);
-        let client = connect_with(vec![capability::COMMANDS.into()]).await;
+        let client = connect_with(vec![
+            capability::COMMANDS.into(),
+            capability::COMPLETION.into(),
+            capability::PLUGIN_APPROVALS.into(),
+        ])
+        .await;
         let screen = Arc::new(Mutex::new(TestBackend::new(COLUMNS, ROWS)));
         let (draws_tx, draws) = watch::channel(0);
         let backend = SharedBackend {
@@ -1318,4 +1326,168 @@ async fn a_plugin_command_runs_and_its_status_segment_is_shown() {
 
     ui.quit().await;
     server.stop().await;
+}
+
+/// A plugin host with `/review` (three arguments, completing to "quickly"),
+/// a Ctrl+R binding for it and one plugin, `g`, that waits for its `exec git`
+/// to be approved. Calls that matter are recorded.
+struct ReviewHost {
+    record: Arc<Mutex<Vec<String>>>,
+    changes: watch::Sender<u64>,
+}
+
+fn git_permissions() -> PermissionSet {
+    PermissionSet {
+        exec: vec!["git".into()],
+        ..PermissionSet::default()
+    }
+}
+
+#[async_trait::async_trait]
+impl PluginHost for ReviewHost {
+    async fn start(&self, _: Arc<dyn SessionActions>) {}
+    async fn stop(&self) {}
+    fn interceptor(&self) -> Arc<dyn Interceptor> {
+        Arc::new(PassThrough)
+    }
+    fn commands(&self) -> Vec<CommandInfo> {
+        let arg = |name: &str, kind| ArgSpec {
+            name: name.into(),
+            kind,
+            description: String::new(),
+            values: Vec::new(),
+            optional: true,
+        };
+        vec![CommandInfo {
+            name: "review".into(),
+            description: "Reviews".into(),
+            plugin: "r".into(),
+            args: vec![
+                arg("file", ArgKind::Path),
+                arg("scope", ArgKind::String),
+                arg("note", ArgKind::Rest),
+            ],
+        }]
+    }
+    async fn run_command(&self, _: &str, name: &str, args: CommandArgs) -> Result<(), PluginError> {
+        let args = match args {
+            CommandArgs::Text(text) => text,
+            CommandArgs::Declared(map) => map
+                .values()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        };
+        self.record
+            .lock()
+            .unwrap()
+            .push(format!("run_command {name} \"{args}\""));
+        Ok(())
+    }
+    fn keys(&self) -> Vec<KeyBinding> {
+        vec![KeyBinding {
+            key: "ctrl+r".into(),
+            command: "review".into(),
+            args: "README.md bugs".into(),
+            plugin: "r".into(),
+        }]
+    }
+    async fn complete(&self, _: &str, _: &str, _: &str, _: &str) -> Vec<String> {
+        vec!["quickly".into()]
+    }
+    fn tools(&self) -> Vec<ToolInfo> {
+        Vec::new()
+    }
+    async fn call_tool(&self, _: Option<&str>, name: &str, _: serde_json::Value) -> ToolCallResult {
+        ToolCallResult {
+            text: format!("unknown tool: {name}"),
+            is_error: true,
+        }
+    }
+    async fn status(&self, _: &StatusCx) -> Vec<StatusSegment> {
+        Vec::new()
+    }
+    fn list(&self) -> Vec<PluginInfo> {
+        vec![PluginInfo {
+            name: "g".into(),
+            state: PluginState::NeedsApproval,
+            detail: None,
+            commands: Vec::new(),
+            tools: Vec::new(),
+            status: false,
+            permissions: Some(git_permissions()),
+        }]
+    }
+    async fn reload(&self, _: Option<&str>) -> Result<Vec<PluginInfo>, PluginError> {
+        Ok(self.list())
+    }
+    async fn set_enabled(&self, name: &str, _: bool) -> Result<PluginInfo, PluginError> {
+        Err(PluginError::NotFound(name.into()))
+    }
+    fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+    async fn approve(
+        &self,
+        name: &str,
+        permissions: &PermissionSet,
+        approved: bool,
+    ) -> Result<PluginInfo, PluginError> {
+        assert_eq!(permissions, &git_permissions());
+        self.record
+            .lock()
+            .unwrap()
+            .push(format!("approve {name} {approved}"));
+        let mut info = self.list().remove(0);
+        info.state = PluginState::Loaded;
+        Ok(info)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn completion_key_bindings_and_plugin_approval_work_against_a_server() {
+    let record = Arc::new(Mutex::new(Vec::new()));
+    let host: Arc<dyn PluginHost> = Arc::new(ReviewHost {
+        record: record.clone(),
+        changes: watch::channel(0).0,
+    });
+    let server = Server::start_with(Some(host)).await;
+    let mut ui = Ui::open(server.cwd()).await;
+    ui.say("hi");
+    ui.wait_for(&["echo: hi", "idle"]).await;
+
+    // The plugin bar asks about `g`.
+    ui.wait_for(&["plugin g asks to: run git"]).await;
+
+    // Tab completes the last argument through the server.
+    ui.type_text("/review src/ tests q");
+    ui.key(KeyCode::Tab);
+    ui.wait_for(&["› /review src/ tests quickly"]).await;
+    ui.key(KeyCode::Esc);
+
+    // The binding runs its command.
+    ui.ctrl('r');
+    // A path argument is made absolute by the server.
+    wait_record(&record, "README.md bugs\"").await;
+
+    // `a` approves the plugin.
+    ui.key(KeyCode::Char('a'));
+    wait_record(&record, "approve g true").await;
+
+    ui.quit().await;
+    server.stop().await;
+}
+
+async fn wait_record(record: &Arc<Mutex<Vec<String>>>, wanted: &str) {
+    let found = async {
+        loop {
+            if record.lock().unwrap().iter().any(|r| r.ends_with(wanted)) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    if timeout(WAIT, found).await.is_err() {
+        panic!("never recorded {wanted:?}: {:?}", record.lock().unwrap());
+    }
 }

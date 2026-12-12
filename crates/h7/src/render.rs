@@ -119,12 +119,36 @@ pub fn render(
         | AgentEvent::Usage { .. }
         | AgentEvent::TurnCompleted { .. }
         | AgentEvent::Raw { .. }
-        // Rendered by Task 15 of M5.
-        | AgentEvent::Context { .. }
-        | AgentEvent::Relay { .. }
         // An event type from a newer server.
         | AgentEvent::Unknown => Ok(()),
+        AgentEvent::Context { text: said, from } => writeln!(
+            out,
+            "⊕ context from {}: {}",
+            field(from, on_out),
+            field(first_line(said), on_out)
+        ),
+        AgentEvent::Relay {
+            from,
+            to,
+            hop,
+            text: said,
+        } => writeln!(
+            out,
+            "⇄ {} → {} (hop {hop}): {}",
+            field(&short_id(from), on_out),
+            field(&short_id(to), on_out),
+            field(first_line(said), on_out)
+        ),
     }
+}
+
+/// A session id as shown next to others: its first 8 characters.
+pub(crate) fn short_id(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or("")
 }
 
 /// A one-line field as written to a terminal (`terminal`) or elsewhere.
@@ -419,6 +443,28 @@ mod tests {
         assert_eq!(
             rendered_to(&error, out_only).1,
             format!("[error] boom{osc}\n")
+        );
+    }
+
+    #[test]
+    fn context_and_relay_print_their_first_line() {
+        let context = AgentEvent::Context {
+            text: "line one\nline two".into(),
+            from: "notes".into(),
+        };
+        assert_eq!(
+            rendered(&context),
+            ("⊕ context from notes: line one\n".into(), String::new())
+        );
+        let relay = AgentEvent::Relay {
+            from: "abcdefghijkl".into(),
+            to: "s2".into(),
+            hop: 2,
+            text: "hello\nthere\u{1b}".into(),
+        };
+        assert_eq!(
+            rendered(&relay),
+            ("⇄ abcdefgh → s2 (hop 2): hello\n".into(), String::new())
         );
     }
 

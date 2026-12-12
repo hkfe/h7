@@ -13,10 +13,10 @@ use ratatui::widgets::{Block, Clear, Widget};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::app::{
-    APPROVAL_BAR_LINES, App, ApprovalPrompt, INPUT_PROMPT_WIDTH, Mode, STATUS_LINES, StatusFacts,
-    input_width, transcript_height, transcript_width,
+    APPROVAL_BAR_LINES, App, ApprovalPrompt, INPUT_PROMPT_WIDTH, Mode, PluginPrompt, STATUS_LINES,
+    StatusFacts, input_width, transcript_height, transcript_width,
 };
-use h7_protocol::plugin::CommandInfo;
+use h7_protocol::plugin::{CommandInfo, KeyBinding};
 
 use super::keys;
 use super::theme::Theme;
@@ -61,8 +61,9 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
     }
 
     let approval = app.pending_approval();
+    let plugin = app.plugin_prompt();
     let (input_rows, _, _) = app.input_layout(input_width(area.width));
-    let regions = regions(area, input_rows, approval.is_some());
+    let regions = regions(area, input_rows, app.approval_bar());
 
     draw_transcript(buf, regions.transcript, app, theme);
     if let (Some(bar), Some(prompt)) = (regions.approval, &approval) {
@@ -71,12 +72,15 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
             draw_approval_details(buf, regions.transcript, prompt, theme);
         }
     }
+    if let (Some(bar), Some(prompt)) = (regions.approval, &plugin) {
+        draw_plugin_bar(buf, bar, prompt, theme);
+    }
     draw_input(buf, regions.input, app, theme);
     draw_status(buf, regions.status, app, theme);
 
     match app.mode() {
         Mode::Switcher { selected } => draw_switcher(buf, area, app, *selected, theme),
-        Mode::Help => draw_help(buf, area, theme, app.commands()),
+        Mode::Help => draw_help(buf, area, theme, app.commands(), app.keys()),
         // The screensaver itself is the runtime's; under it the screen stays
         // as it was.
         Mode::Normal | Mode::Approval { .. } | Mode::Screensaver => {}
@@ -133,7 +137,7 @@ fn cursor_position(app: &App, area: Rect) -> Option<Position> {
         return None;
     }
     let (input_rows, cursor_row, cursor_column) = app.input_layout(input_width(area.width));
-    let input = regions(area, input_rows, app.pending_approval().is_some()).input;
+    let input = regions(area, input_rows, app.approval_bar()).input;
     if input.is_empty() {
         return None;
     }
@@ -220,6 +224,21 @@ fn draw_approval_bar(buf: &mut Buffer, area: Rect, prompt: &ApprovalPrompt, them
         APPROVAL_KEYS_SHORT
     };
     let text = format!("{} ?  {keys}", truncate(&question, room(keys)));
+    put(buf, area, area.x, area.y, &text, theme.approval_bar);
+}
+
+/// The plugin approval bar: what the plugin asks for, cut to leave the keys.
+fn draw_plugin_bar(buf: &mut Buffer, area: Rect, prompt: &PluginPrompt, theme: &Theme) {
+    buf.set_style(area, theme.approval_bar);
+    let full = prompt.text();
+    let text = if display_width(&full) <= usize::from(area.width) {
+        full
+    } else {
+        let keys = PluginPrompt::keys();
+        let room = usize::from(area.width).saturating_sub(display_width(keys) + 3);
+        let head = format!("plugin {} asks to: {}", one_line(prompt.name), prompt.asks);
+        format!("{}   {keys}", truncate(&head, room))
+    };
     put(buf, area, area.x, area.y, &text, theme.approval_bar);
 }
 
@@ -415,12 +434,19 @@ fn draw_switcher(buf: &mut Buffer, area: Rect, app: &App, selected: usize, theme
     }
 }
 
-fn draw_help(buf: &mut Buffer, area: Rect, theme: &Theme, commands: &[CommandInfo]) {
+fn draw_help(
+    buf: &mut Buffer,
+    area: Rect,
+    theme: &Theme,
+    commands: &[CommandInfo],
+    keys: &[KeyBinding],
+) {
     let width = area.width.min(HELP_WIDTH);
     let lines = help_lines(
         usize::from(width.saturating_sub(4)),
         usize::from(area.height.saturating_sub(2)),
         commands,
+        keys,
     );
     let height = cells(lines.len()).saturating_add(2).min(area.height);
     let inner = draw_box(
@@ -440,7 +466,12 @@ fn draw_help(buf: &mut Buffer, area: Rect, theme: &Theme, commands: &[CommandInf
 /// lines, each marked true when it holds section titles. The sections go one
 /// under another; when that is too tall, those after the first go side by
 /// side in pairs; what still does not fit ends in a `…` line.
-fn help_lines(width: usize, height: usize, commands: &[CommandInfo]) -> Vec<(bool, String)> {
+fn help_lines(
+    width: usize,
+    height: usize,
+    commands: &[CommandInfo],
+    keys: &[KeyBinding],
+) -> Vec<(bool, String)> {
     type Section = (String, Vec<(String, String)>);
 
     fn section(entry: &Section, width: usize) -> Vec<(bool, String)> {
@@ -484,6 +515,33 @@ fn help_lines(width: usize, height: usize, commands: &[CommandInfo]) -> Vec<(boo
         };
         (format!("/{}", one_line(&command.name)), description)
     }));
+    if !keys.is_empty() {
+        let rows = keys
+            .iter()
+            .map(|binding| {
+                let args = one_line(&binding.args);
+                let args = if args.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {args}")
+                };
+                let shadowed = if keys::BUILTIN_KEYS.contains(&binding.key.as_str()) {
+                    " (shadowed)"
+                } else {
+                    ""
+                };
+                (
+                    one_line(&binding.key),
+                    format!(
+                        "/{}{args}  ({}){shadowed}",
+                        one_line(&binding.command),
+                        one_line(&binding.plugin)
+                    ),
+                )
+            })
+            .collect();
+        sections.push(("Plugin keys".to_owned(), rows));
+    }
     // Last: in a small terminal the keys matter more, and a long list of
     // plugin commands is what ends in the `…`.
     sections.push(("Commands".to_owned(), rows));
@@ -1435,7 +1493,7 @@ mod tests {
 
     #[test]
     fn help_is_one_column_where_that_fits() {
-        let lines = help_lines(86, 60, &[]);
+        let lines = help_lines(86, 60, &[], &[]);
         // The sections, their titles, the blank lines between them and the
         // Commands section (a title and the `//` escape).
         let rows: usize = keys::HELP.iter().map(|(_, rows)| rows.len() + 1).sum();
@@ -1749,7 +1807,7 @@ mod tests {
             args: vec![],
         };
         let commands = [command("notes", "List saved notes"), command("bare", "")];
-        let lines = help_lines(86, 60, &commands);
+        let lines = help_lines(86, 60, &commands, &[]);
         assert!(
             lines
                 .iter()
@@ -1772,12 +1830,37 @@ mod tests {
     fn help_tells_how_to_send_a_slash_to_the_agent() {
         // On a server with commands, `/word` never reaches the agent: the
         // help says that an unknown name is an error and how to escape it.
-        let lines = help_lines(86, 60, &[]);
+        let lines = help_lines(86, 60, &[], &[]);
         let escape = lines
             .iter()
             .find(|(_, line)| line.trim_start().starts_with("//text"));
         let (_, line) = escape.unwrap_or_else(|| panic!("{lines:?}"));
         assert!(line.contains("send /text to the agent"), "{line}");
         assert!(line.contains("unknown /name is an error"), "{line}");
+    }
+
+    #[test]
+    fn help_lists_plugin_keys_and_marks_shadowed_ones() {
+        let binding = |key: &str, command: &str, args: &str, plugin: &str| KeyBinding {
+            key: key.into(),
+            command: command.into(),
+            args: args.into(),
+            plugin: plugin.into(),
+        };
+        let keys = [
+            binding("ctrl+r", "review", "README.md bugs", "review"),
+            binding("ctrl+n", "notes", "", "p"),
+        ];
+        let lines = help_lines(86, 60, &[], &keys);
+        let texts: Vec<&str> = lines.iter().map(|(_, l)| l.trim()).collect();
+        assert!(texts.contains(&"Plugin keys"), "{texts:?}");
+        assert!(
+            texts.contains(&"ctrl+r  /review README.md bugs  (review)"),
+            "{texts:?}"
+        );
+        assert!(
+            texts.contains(&"ctrl+n  /notes  (p) (shadowed)"),
+            "{texts:?}"
+        );
     }
 }

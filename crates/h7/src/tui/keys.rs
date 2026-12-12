@@ -5,7 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use super::app::Mode;
 
 /// What a key asks for. Which commands a key can produce depends on the mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     // Normal mode (some also in Approval mode).
     /// Send the input (Enter).
@@ -47,8 +47,11 @@ pub enum Command {
     Bottom,
     /// F1.
     Help,
-    /// Tab: complete a `/command` name.
+    /// Tab: complete a `/command` name or its arguments.
     Complete,
+    /// A key no built-in binding uses, normalised (`ctrl+r`); Normal mode.
+    /// A plugin may have bound it.
+    Bound(String),
     // Switcher.
     /// Up or k.
     SelectPrev,
@@ -171,7 +174,7 @@ fn normal(key: &KeyEvent) -> Option<Command> {
                 'n' => NewSession,
                 's' => OpenSwitcher,
                 'w' => CloseSession,
-                _ => return None,
+                _ => return bound(key),
             }
         }
         KeyCode::Backspace => Backspace,
@@ -190,8 +193,54 @@ fn normal(key: &KeyEvent) -> Option<Command> {
         KeyCode::PageDown => PageDown,
         KeyCode::F(1) => Help,
         KeyCode::Tab => Complete,
-        _ => return None,
+        _ => return bound(key),
     })
+}
+
+/// The binding name of a key that has no built-in meaning, if it can be bound.
+fn bound(key: &KeyEvent) -> Option<Command> {
+    key_name(key).map(Command::Bound)
+}
+
+/// The keys with a built-in meaning in Normal mode, as binding names: a plugin
+/// binding to one never fires.
+pub const BUILTIN_KEYS: [&str; 7] = [
+    "ctrl+c", "ctrl+d", "ctrl+j", "ctrl+n", "ctrl+s", "ctrl+w", "f1",
+];
+
+/// The name a plugin binds `key` by (`ctrl+r`, `alt+shift+x`, `f5`), in the form
+/// of `h7_protocol::plugin::normalize_key`; `None` for a key that cannot be
+/// bound (a plain character, Enter, the arrows...).
+pub fn key_name(key: &KeyEvent) -> Option<String> {
+    let ctrl = is_ctrl(key);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    let (base, shift) = match key.code {
+        KeyCode::Char(c) => {
+            // Ctrl+Alt is AltGr on Windows: it types.
+            if ctrl == alt && ctrl {
+                return None;
+            }
+            if !(ctrl || alt) || !c.is_ascii_alphanumeric() {
+                return None;
+            }
+            (
+                c.to_ascii_lowercase().to_string(),
+                key.modifiers.contains(KeyModifiers::SHIFT) || c.is_ascii_uppercase(),
+            )
+        }
+        KeyCode::F(n) if (1..=12).contains(&n) => {
+            (format!("f{n}"), key.modifiers.contains(KeyModifiers::SHIFT))
+        }
+        _ => return None,
+    };
+    let mut name = String::new();
+    for (on, prefix) in [(ctrl, "ctrl+"), (alt, "alt+"), (shift, "shift+")] {
+        if on {
+            name.push_str(prefix);
+        }
+    }
+    name.push_str(&base);
+    Some(name)
 }
 
 fn switcher(key: &KeyEvent) -> Option<Command> {
@@ -277,7 +326,7 @@ mod tests {
             (press(KeyCode::Char('A'), shift), Some(Insert('A'))),
             // AltGr arrives as Ctrl+Alt on Windows.
             (press(KeyCode::Char('@'), ctrl_mod | alt), Some(Insert('@'))),
-            (press(KeyCode::Char('x'), alt), None),
+            (press(KeyCode::Char('x'), alt), Some(Bound("alt+x".into()))),
             (plain(KeyCode::Backspace), Some(Backspace)),
             (plain(KeyCode::Delete), Some(Delete)),
             (plain(KeyCode::Left), Some(Left)),
@@ -295,16 +344,57 @@ mod tests {
             (ctrl('n'), Some(NewSession)),
             (ctrl('s'), Some(OpenSwitcher)),
             (ctrl('w'), Some(CloseSession)),
-            (ctrl('q'), None),
+            (ctrl('q'), Some(Bound("ctrl+q".into()))),
             (plain(KeyCode::PageUp), Some(PageUp)),
             (plain(KeyCode::PageDown), Some(PageDown)),
             (plain(KeyCode::F(1)), Some(Help)),
-            (plain(KeyCode::F(2)), None),
+            (plain(KeyCode::F(2)), Some(Bound("f2".into()))),
             (plain(KeyCode::Tab), Some(Complete)),
             (plain(KeyCode::BackTab), None),
         ];
         for (key, expected) in table {
             assert_eq!(map(&key, &Mode::Normal), expected, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn key_names_follow_the_protocol_form() {
+        let name = |key: KeyEvent| key_name(&key);
+        assert_eq!(name(ctrl('r')), Some("ctrl+r".into()));
+        assert_eq!(
+            name(press(
+                KeyCode::Char('X'),
+                KeyModifiers::ALT | KeyModifiers::SHIFT
+            )),
+            Some("alt+shift+x".into())
+        );
+        assert_eq!(name(plain(KeyCode::F(5))), Some("f5".into()));
+        assert_eq!(name(plain(KeyCode::Char('r'))), None);
+        assert_eq!(name(plain(KeyCode::Enter)), None);
+        for key in ["ctrl+r", "alt+shift+x", "f5", "ctrl+5"] {
+            assert_eq!(
+                h7_protocol::plugin::normalize_key(key).as_deref(),
+                Some(key)
+            );
+        }
+    }
+
+    #[test]
+    fn unbuilt_keys_map_to_bound_and_builtins_win() {
+        let normal = |key: KeyEvent| map(&key, &Mode::Normal);
+        assert_eq!(normal(ctrl('r')), Some(Command::Bound("ctrl+r".into())));
+        assert_eq!(normal(ctrl('n')), Some(Command::NewSession));
+        assert_eq!(normal(plain(KeyCode::F(1))), Some(Command::Help));
+        assert_eq!(
+            normal(plain(KeyCode::F(2))),
+            Some(Command::Bound("f2".into()))
+        );
+        assert_eq!(
+            normal(press(KeyCode::Char('x'), KeyModifiers::ALT)),
+            Some(Command::Bound("alt+x".into()))
+        );
+        for name in BUILTIN_KEYS {
+            assert!(h7_protocol::plugin::normalize_key(name).is_some());
         }
     }
 
