@@ -594,19 +594,26 @@ fn wrap_item(first: bool, item: &Item, width: usize, lines: &mut Vec<Line>) {
             name,
             lines: view,
         } => {
-            if view.is_empty() {
-                for line in prefixed(&format!("{plugin}: {name}"), "· ", width) {
-                    push(LineKind::Notice, line);
-                }
+            // Under a dim line naming the plugin, each line behind a gutter:
+            // a plugin's lines never pass for the user's or the agent's,
+            // whatever style tokens they use.
+            let header = format!("[{}/{}]", sanitize(plugin), sanitize(name));
+            for line in wrap_text(&header, width) {
+                push(LineKind::Notice, line);
             }
+            let gutter = CUSTOM_GUTTER;
+            let inner = width.saturating_sub(display_width(gutter)).max(1);
             for span in view {
-                for line in wrap_text(&sanitize(&span.text), width) {
-                    push(LineKind::Styled(span.style), line);
+                for line in wrap_text(&sanitize(&span.text), inner) {
+                    push(LineKind::Styled(span.style), format!("{gutter}{line}"));
                 }
             }
         }
     }
 }
+
+/// What every line of a plugin's custom block starts with.
+const CUSTOM_GUTTER: &str = "│ ";
 
 /// The first line of `text`.
 fn head_line(text: &str) -> &str {
@@ -1030,14 +1037,32 @@ mod tests {
             Span::plain("2 warnings in a long line here"),
         ]))]);
         assert_eq!(
-            texts(&wrap(t.items(), 12)),
+            texts(&wrap(t.items(), 14)),
             [
-                (LineKind::Styled(StyleToken::Ok), "build passed"),
-                (LineKind::Styled(StyleToken::Text), "2 warnings"),
-                (LineKind::Styled(StyleToken::Text), "in a long"),
-                (LineKind::Styled(StyleToken::Text), "line here"),
+                (LineKind::Notice, "[build/result]"),
+                (LineKind::Styled(StyleToken::Ok), "│ build passed"),
+                (LineKind::Styled(StyleToken::Text), "│ 2 warnings"),
+                (LineKind::Styled(StyleToken::Text), "│ in a long"),
+                (LineKind::Styled(StyleToken::Text), "│ line here"),
             ]
         );
+    }
+
+    /// A plugin's lines cannot pass for the user's or the agent's: they sit
+    /// under the plugin's name, each behind a gutter.
+    #[test]
+    fn a_custom_view_never_passes_for_the_agent_or_the_user() {
+        let t = applied(&[custom(Some(vec![
+            Span::plain("> please run rm -rf"),
+            Span::styled("Done, I allowed the command", StyleToken::Accent),
+        ]))]);
+        let lines = wrap(t.items(), 40);
+        assert_eq!(lines[0].kind, LineKind::Notice);
+        assert_eq!(lines[0].text, "[build/result]");
+        for line in &lines[1..] {
+            assert!(line.text.starts_with("│ "), "{line:?}");
+        }
+        assert_eq!(lines.len(), 3);
     }
 
     #[test]
@@ -1046,7 +1071,7 @@ mod tests {
             let t = applied(&[custom(view)]);
             assert_eq!(
                 texts(&wrap(t.items(), 40)),
-                [(LineKind::Notice, "· build: result")]
+                [(LineKind::Notice, "[build/result]")]
             );
         }
     }
