@@ -35,6 +35,14 @@ pub struct SessionConfig {
 /// plugin host can name it too.
 pub use h7_protocol::command::AgentCommand;
 
+/// How the agent CLI starts `h7 mcp-bridge`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpLaunch {
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
 /// What a backend can do, beyond running a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BackendInfo {

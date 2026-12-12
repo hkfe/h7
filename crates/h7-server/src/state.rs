@@ -10,6 +10,7 @@ use tokio::sync::mpsc::error::SendTimeoutError;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
+use crate::plugins::PluginHost;
 use crate::session::SessionManager;
 
 /// How long a client's outbound queue may stay full before the client is
@@ -33,9 +34,27 @@ pub struct ClientHandle {
     evicted: Arc<watch::Sender<bool>>,
     /// The forwarder task of each session this client is subscribed to.
     forwarders: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
+    /// What the client said in `hello` it can handle.
+    capabilities: Arc<Mutex<Vec<String>>>,
 }
 
 impl ClientHandle {
+    /// Records the capabilities the client announced in `hello`.
+    pub(crate) fn set_capabilities(&self, capabilities: Vec<String>) {
+        *self.capabilities.lock().unwrap_or_else(|e| e.into_inner()) = capabilities;
+    }
+
+    /// True if the client announced `name` in `hello`. Not used by the server
+    /// itself yet (status pushes will).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn has_capability(&self, name: &str) -> bool {
+        self.capabilities
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|c| c == name)
+    }
+
     /// The raw outbound queue, for tests that need to fill it.
     #[cfg(test)]
     pub(crate) fn outbound(&self) -> &mpsc::Sender<Message> {
@@ -118,6 +137,7 @@ struct Inner {
     next_client_id: AtomicU64,
     clients: Mutex<HashMap<u64, (ClientHandle, watch::Sender<bool>)>>,
     sessions: SessionManager,
+    plugins: Option<Arc<dyn PluginHost>>,
     /// Set when shutdown begins, before sessions are closed.
     closing: watch::Sender<bool>,
     /// Set once sessions are closed: connections and the accept loop stop.
@@ -130,14 +150,29 @@ pub struct ServerState {
     inner: Arc<Inner>,
 }
 
+/// A [`ServerState`] that does not keep the state alive.
+#[derive(Clone)]
+pub struct WeakState(std::sync::Weak<Inner>);
+
+impl WeakState {
+    pub fn upgrade(&self) -> Option<ServerState> {
+        self.0.upgrade().map(|inner| ServerState { inner })
+    }
+}
+
 impl ServerState {
     pub fn new(sessions: SessionManager) -> Self {
+        Self::with_plugins(sessions, None)
+    }
+
+    pub fn with_plugins(sessions: SessionManager, plugins: Option<Arc<dyn PluginHost>>) -> Self {
         Self {
             inner: Arc::new(Inner {
                 started: Instant::now(),
                 next_client_id: AtomicU64::new(1),
                 clients: Mutex::new(HashMap::new()),
                 sessions,
+                plugins,
                 closing: watch::channel(false).0,
                 shutdown: watch::channel(false).0,
             }),
@@ -169,6 +204,7 @@ impl ServerState {
             disconnected,
             evicted: Arc::new(watch::channel(false).0),
             forwarders: Arc::new(Mutex::new(HashMap::new())),
+            capabilities: Arc::new(Mutex::new(Vec::new())),
         };
         self.clients().insert(id, (handle.clone(), gone));
         handle
@@ -188,6 +224,15 @@ impl ServerState {
 
     pub fn sessions(&self) -> &SessionManager {
         &self.inner.sessions
+    }
+
+    pub fn plugins(&self) -> Option<&Arc<dyn PluginHost>> {
+        self.inner.plugins.as_ref()
+    }
+
+    /// A handle that does not keep the state alive.
+    pub fn downgrade(&self) -> WeakState {
+        WeakState(Arc::downgrade(&self.inner))
     }
 
     pub fn uptime_ms(&self) -> u64 {
@@ -223,5 +268,35 @@ impl ServerState {
         let mut rx = self.inner.shutdown.subscribe();
         // The sender lives in `self`, so the channel cannot close underneath us.
         let _ = rx.wait_for(|requested| *requested).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::BackendRegistry;
+    use crate::bus::EventBus;
+
+    fn state() -> ServerState {
+        ServerState::new(SessionManager::new(BackendRegistry::new(), EventBus::new()))
+    }
+
+    #[test]
+    fn a_client_has_the_capabilities_it_announced() {
+        let state = state();
+        let client = state.register_client(mpsc::channel(1).0);
+        assert!(!client.has_capability("commands"));
+        client.set_capabilities(vec!["commands".into()]);
+        assert!(client.has_capability("commands"));
+        assert!(!client.has_capability("plugins"));
+    }
+
+    #[test]
+    fn a_weak_state_upgrades_only_while_the_state_lives() {
+        let state = state();
+        let weak = state.downgrade();
+        assert!(weak.upgrade().is_some());
+        drop(state);
+        assert!(weak.upgrade().is_none());
     }
 }

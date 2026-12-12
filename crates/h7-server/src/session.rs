@@ -144,8 +144,9 @@ use tokio::task::{JoinHandle, JoinSet};
 use tracing::instrument::WithSubscriber;
 
 use crate::backend::conform::{Conform, Violation};
-use crate::backend::{AgentCommand, BackendHandle, BackendRegistry, SessionConfig};
+use crate::backend::{AgentCommand, BackendHandle, BackendRegistry, McpLaunch, SessionConfig};
 use crate::bus::{AfterRecord, EventBus, Processed};
+use crate::plugins::PluginHost;
 
 /// Live updates a subscriber may fall behind by before it starts losing them.
 pub const LIVE_CAPACITY: usize = 1024;
@@ -158,6 +159,19 @@ const CLOSE_MARGIN: Duration = Duration::from_secs(3);
 
 /// The longest the bus may take for one event; past it the event goes on unchanged.
 /// Each plugin is bounded by its own budget; this is the backstop for the whole chain.
+/// How long `create` waits for the plugin host to finish loading.
+pub const READY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What a [`SessionManager`] takes besides its backends and its bus.
+#[derive(Default)]
+pub struct SessionOptions {
+    /// `create` waits (at most `READY_TIMEOUT`) until this is true. `None`: no wait.
+    pub ready: Option<watch::Receiver<bool>>,
+    pub plugins: Option<Arc<dyn PluginHost>>,
+    /// How agent CLIs start `h7 mcp-bridge`. `None`: no bridge.
+    pub bridge: Option<McpLaunch>,
+}
+
 pub const BUS_BACKSTOP: Duration = Duration::from_secs(5);
 /// The result of a turn whose message an interceptor dropped.
 const DROPPED: &str = "message was dropped before reaching the backend";
@@ -240,18 +254,35 @@ pub struct SessionManager {
     max_exited: usize,
     /// The longest the bus may take for one event.
     backstop: Duration,
+    options: SessionOptions,
+    /// How long `create` waits for `options.ready`.
+    ready_timeout: Duration,
 }
 
 impl SessionManager {
     pub fn new(registry: BackendRegistry, bus: EventBus) -> Self {
-        Self::with_max_exited(registry, bus, MAX_EXITED)
+        Self::with_options(registry, bus, SessionOptions::default())
+    }
+
+    pub fn with_options(registry: BackendRegistry, bus: EventBus, options: SessionOptions) -> Self {
+        Self::build(registry, bus, MAX_EXITED, options)
     }
 
     /// [`Self::new`], keeping at most `max_exited` exited sessions in memory.
+    #[cfg(test)]
     pub(crate) fn with_max_exited(
         registry: BackendRegistry,
         bus: EventBus,
         max_exited: usize,
+    ) -> Self {
+        Self::build(registry, bus, max_exited, SessionOptions::default())
+    }
+
+    fn build(
+        registry: BackendRegistry,
+        bus: EventBus,
+        max_exited: usize,
+        options: SessionOptions,
     ) -> Self {
         Self {
             registry,
@@ -259,7 +290,16 @@ impl SessionManager {
             sessions: Arc::new(Mutex::new(Registry::default())),
             max_exited,
             backstop: BUS_BACKSTOP,
+            options,
+            ready_timeout: READY_TIMEOUT,
         }
+    }
+
+    /// [`Self::new`], with the wait for the plugin host limited to `timeout`.
+    #[cfg(test)]
+    pub(crate) fn with_ready_timeout(mut self, timeout: Duration) -> Self {
+        self.ready_timeout = timeout;
+        self
     }
 
     /// [`Self::new`], with the bus backstop set to `backstop`.
@@ -313,6 +353,18 @@ impl SessionManager {
     ) -> Result<SessionCreateResult, SessionError> {
         if self.sessions().closing {
             return Err(SessionError::ShuttingDown);
+        }
+        if let Some(ready) = &self.options.ready {
+            let mut ready = ready.clone();
+            if tokio::time::timeout(self.ready_timeout, ready.wait_for(|r| *r))
+                .await
+                .is_err()
+            {
+                tracing::warn!(
+                    "plugins still loading after {} s; creating the session anyway",
+                    self.ready_timeout.as_secs()
+                );
+            }
         }
         let backend = self
             .registry
@@ -1398,6 +1450,42 @@ mod tests {
         let mut registry = BackendRegistry::new();
         registry.register(Arc::new(FakeBackend));
         SessionManager::new(registry, bus)
+    }
+
+    /// A manager whose `create` waits for `ready`, at most `timeout`.
+    fn gated(ready: watch::Receiver<bool>, timeout: Duration) -> SessionManager {
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(FakeBackend));
+        let options = SessionOptions {
+            ready: Some(ready),
+            ..SessionOptions::default()
+        };
+        SessionManager::with_options(registry, EventBus::new(), options).with_ready_timeout(timeout)
+    }
+
+    #[tokio::test]
+    async fn create_waits_for_the_ready_gate_but_only_so_long() {
+        let _home = h7_protocol::test_support::TempHome::new();
+        // Opened late: create returns once it is.
+        let (tx, rx) = watch::channel(false);
+        let sessions = Arc::new(gated(rx, Duration::from_secs(5)));
+        let started = tokio::time::Instant::now();
+        let creating = tokio::spawn({
+            let sessions = sessions.clone();
+            async move { sessions.create(params(None)).await }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!creating.is_finished(), "create did not wait for the gate");
+        tx.send_replace(true);
+        creating.await.unwrap().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(4));
+
+        // Never opened: create goes ahead after the timeout.
+        let (_tx, rx) = watch::channel(false);
+        let sessions = gated(rx, Duration::from_millis(200));
+        let started = tokio::time::Instant::now();
+        sessions.create(params(None)).await.unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(200));
     }
 
     fn manager() -> SessionManager {

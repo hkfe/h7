@@ -627,6 +627,7 @@ mod tests {
             enable_fake_backend: true,
             handle_signals: false,
             take_start_lock: true,
+            ..Default::default()
         }));
         let mut me = connect_retry().await;
         let mut other = connect_retry().await;

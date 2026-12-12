@@ -16,6 +16,7 @@ fn start() -> ServerTask {
         enable_fake_backend: false,
         handle_signals: false,
         take_start_lock: true,
+        ..Default::default()
     }))
 }
 

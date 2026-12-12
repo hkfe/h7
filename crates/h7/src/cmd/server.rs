@@ -191,6 +191,7 @@ async fn run_foreground(lock_held: bool) -> anyhow::Result<ExitCode> {
         enable_fake_backend,
         handle_signals: true,
         take_start_lock: !lock_held,
+        ..Default::default()
     })
     .await?;
     Ok(ExitCode::SUCCESS)

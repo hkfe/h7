@@ -171,6 +171,7 @@ impl Server {
             enable_fake_backend: true,
             handle_signals: false,
             take_start_lock: true,
+            ..Default::default()
         }));
         let server = Server { task, home };
         // Wait until it has bound.
