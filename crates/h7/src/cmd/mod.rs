@@ -4,6 +4,7 @@ pub mod approve;
 pub mod attach;
 pub mod close;
 pub mod config;
+pub mod install;
 pub mod ls;
 pub mod mcp_bridge;
 pub mod plugin;
