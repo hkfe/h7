@@ -52,8 +52,12 @@ pub fn reply<T: IntoLuaMulti>(lua: &Lua, result: Result<T, HostError>) -> mlua::
 /// collected, so the state is usable again.
 ///
 /// A host function that panicked during the call (or during an earlier call
-/// whose `invoke` was dropped) panics here, with the same payload, whatever
-/// the plugin made of the error it saw.
+/// whose `invoke` was dropped, or one interleaved with this one) panics here,
+/// with the same payload, whatever the plugin made of the error it saw.
+/// Poisoning is terminal: once a panic has been resumed, this call (if it
+/// was interleaved with the one that panicked) and every later one on the
+/// state fail with `HandlerError::Poisoned`, the first without running any
+/// plugin code. The owner of the state must drop it.
 pub async fn invoke(
     lua: &Lua,
     gate: &Arc<Gate>,
@@ -62,8 +66,11 @@ pub async fn invoke(
     args: impl IntoLuaMulti,
     deadline: Instant,
 ) -> Result<MultiValue, HandlerError> {
-    if let Some(payload) = gate.take_panic() {
-        std::panic::resume_unwind(payload);
+    if gate.is_poisoned() {
+        if let Some(payload) = gate.take_panic() {
+            std::panic::resume_unwind(payload);
+        }
+        return Err(HandlerError::Poisoned);
     }
     let call = shim.call_async::<MultiValue>((f.clone(), args));
     let guarded = gate.guard(deadline, call);
@@ -77,10 +84,13 @@ pub async fn invoke(
     let result = tokio::time::timeout_at(deadline.into(), guarded)
         .await
         .unwrap_or(Err(PastTheDeadline));
-    if let Some(payload) = gate.take_panic() {
+    if gate.is_poisoned() {
         drop(result);
         collect_if_full(lua);
-        std::panic::resume_unwind(payload);
+        if let Some(payload) = gate.take_panic() {
+            std::panic::resume_unwind(payload);
+        }
+        return Err(HandlerError::Poisoned);
     }
     // Whatever came back, an error raised by the gate is a budget error: it
     // is a plain string a plugin could have caught, wrapped or replaced.
@@ -426,12 +436,14 @@ mod tests {
         });
     }
 
-    /// Runs each source, which calls a host function that panics and tries
-    /// to go on after it (`print('swallowed')`). The panic must come out of
-    /// `invoke`, with its payload; no host function may run after it; and the
-    /// state must work afterwards.
-    async fn panics_cross(state: &TestState, sources: &[&str], expected: &str) {
+    /// Runs each source, on a fresh state from `make`, which calls a host
+    /// function that panics and tries to go on after it (`print('swallowed')`).
+    /// The panic must come out of `invoke`, with its payload; no host function
+    /// may run after it; and the state is poisoned for good: every later call
+    /// is refused.
+    async fn panics_cross(make: impl Fn() -> TestState, sources: &[&str], expected: &str) {
         for source in sources {
+            let state = make();
             let f = state.function(source);
             let outcome = AssertUnwindSafe(state.call(&f, (), BUDGET))
                 .catch_unwind()
@@ -454,9 +466,22 @@ mod tests {
                 state.logged.borrow()
             );
             assert!(state.gate.take_panic().is_none(), "{source}");
-            let values = state.run("return 1 + 1", BUDGET).await.unwrap();
-            assert_eq!(first_i64(&values), Some(2), "{source}");
+            assert!(state.gate.is_poisoned(), "{source}");
+            let result = state.run("return 1 + 1", BUDGET).await;
+            assert!(
+                matches!(result, Err(HandlerError::Poisoned)),
+                "{source}: {result:?}"
+            );
         }
+    }
+
+    /// A state with `raw_panic`, a host function that panics.
+    fn with_raw_panic() -> TestState {
+        TestState::with(64 * 1024 * 1024, |lua| {
+            let panics =
+                crate::api::host_fn(lua, |_, ()| -> mlua::Result<()> { panic!("{}", PANICKED) })?;
+            lua.globals().set("raw_panic", panics)
+        })
     }
 
     const PANICKED: &str = "a host function panicked (this test expects it)";
@@ -464,12 +489,11 @@ mod tests {
     #[test]
     fn a_host_panic_cannot_be_swallowed() {
         on_plugin_thread(|| async {
-            let state = TestState::with(64 * 1024 * 1024, |lua| {
-                let panics = crate::api::host_fn(lua, |_, ()| -> mlua::Result<()> {
-                    panic!("{}", PANICKED)
-                })?;
-                lua.globals().set("raw_panic", panics)
-            });
+            let make = || {
+                let state = with_raw_panic();
+                std::fs::write(state.dir().join("panics.luau"), "raw_panic() return {}").unwrap();
+                state
+            };
             let sources = [
                 "local ok = pcall(raw_panic) print('swallowed') return ok",
                 // Not through the global name.
@@ -497,34 +521,31 @@ mod tests {
                 "pcall(require, 'panics') print('swallowed')",
                 "pcall(require, 'panics') pcall(require, 'panics') print('swallowed')",
             ];
-            std::fs::write(state.dir().join("panics.luau"), "raw_panic() return {}").unwrap();
-            panics_cross(&state, &sources, PANICKED).await;
-            // A module whose load panicked is not left "loading".
-            std::fs::write(state.dir().join("panics.luau"), "return 7").unwrap();
-            let values = state.run("return require('panics')", BUDGET).await.unwrap();
-            assert_eq!(first_i64(&values), Some(7));
+            panics_cross(make, &sources, PANICKED).await;
         });
     }
 
     #[test]
     fn a_panic_in_an_async_host_function_cannot_be_swallowed() {
         on_plugin_thread(|| async {
-            let state = TestState::with(64 * 1024 * 1024, |lua| {
-                // 0: returns at once; 1: panics at once; more: panics after
-                // waiting that long.
-                let panics = crate::api::host_async_fn(lua, |lua, ms: u64| async move {
-                    drop(lua);
-                    if ms == 1 {
-                        panic!("{}", PANICKED);
-                    }
-                    tokio::time::sleep(Duration::from_millis(ms)).await;
-                    if ms > 0 {
-                        panic!("{}", PANICKED);
-                    }
-                    Ok(())
-                })?;
-                lua.globals().set("panic_later", panics)
-            });
+            let make = || {
+                TestState::with(64 * 1024 * 1024, |lua| {
+                    // 0: returns at once; 1: panics at once; more: panics after
+                    // waiting that long.
+                    let panics = crate::api::host_async_fn(lua, |lua, ms: u64| async move {
+                        drop(lua);
+                        if ms == 1 {
+                            panic!("{}", PANICKED);
+                        }
+                        tokio::time::sleep(Duration::from_millis(ms)).await;
+                        if ms > 0 {
+                            panic!("{}", PANICKED);
+                        }
+                        Ok(())
+                    })?;
+                    lua.globals().set("panic_later", panics)
+                })
+            };
             let sources = [
                 "local ok = pcall(panic_later, 5) print('swallowed') return ok",
                 "local ok = xpcall(panic_later, function() return 1 end, 5) print('swallowed') return ok",
@@ -533,15 +554,15 @@ mod tests {
                 "local ok = xpcall(error, function() return pcall(panic_later, 1) end) print('swallowed') return ok",
                 "pcall(table.sort, {2, 1}, function() pcall(panic_later, 1) return true end) print('swallowed')",
             ];
-            panics_cross(&state, &sources, PANICKED).await;
+            panics_cross(make, &sources, PANICKED).await;
             // It works when it does not panic.
-            let values = state.run("panic_later(0) return 3", BUDGET).await.unwrap();
+            let values = make().run("panic_later(0) return 3", BUDGET).await.unwrap();
             assert_eq!(first_i64(&values), Some(3));
         });
     }
 
     #[test]
-    fn a_latched_panic_stops_all_plugin_code_until_invoke_resumes_it() {
+    fn a_latched_panic_stops_all_plugin_code_for_good() {
         on_plugin_thread(|| async {
             let state = TestState::new();
             // As if a host function had panicked in a call whose `invoke`
@@ -561,10 +582,92 @@ mod tests {
             let payload = outcome.expect_err("the latched panic comes out");
             assert_eq!(payload.downcast_ref::<&str>(), Some(&"left over"));
             assert!(state.logged.borrow().is_empty());
-            // And then the state works.
-            let values = state.run("return 1 + 1", BUDGET).await.unwrap();
-            assert_eq!(first_i64(&values), Some(2));
-            assert_eq!(f.call::<i64>(()).unwrap(), 1);
+            // And then the state refuses everything: `invoke` at once, Luau
+            // run outside it at its first interrupt.
+            for _ in 0..3 {
+                let result = state.run("print('ran')", BUDGET).await;
+                assert!(matches!(result, Err(HandlerError::Poisoned)), "{result:?}");
+            }
+            assert!(f.call::<i64>(()).is_err());
+            assert!(state.logged.borrow().is_empty());
+        });
+    }
+
+    /// Metamethods are called without an interrupt check (Luau's VM_INTERRUPT
+    /// sits at calls, returns, back-edges and FASTPCALL only), so a host
+    /// function set as one could run after a panic; it refuses instead.
+    #[test]
+    fn host_functions_refuse_a_poisoned_state() {
+        on_plugin_thread(|| async {
+            for source in [
+                "local t = setmetatable({}, { __index = count }) pcall(raw_panic) local m = t.mymod",
+                "local t = setmetatable({}, { __newindex = count }) pcall(raw_panic) t.x = 1",
+                "local t = setmetatable({}, { __add = count }) pcall(raw_panic) local m = t + 1",
+                "local t = setmetatable({}, { __concat = count }) pcall(raw_panic) local m = t .. 'x'",
+                "local t = setmetatable({}, { __len = count }) pcall(raw_panic) local m = #t",
+                "local t = setmetatable({}, { __lt = count }) pcall(raw_panic) local m = t < t",
+                "local t = setmetatable({}, { __index = require }) pcall(raw_panic) local m = t.mymod",
+            ] {
+                let calls = Rc::new(std::cell::Cell::new(0usize));
+                let counter = Rc::clone(&calls);
+                let state = TestState::with(64 * 1024 * 1024, move |lua| {
+                    let panics = crate::api::host_fn(lua, |_, ()| -> mlua::Result<()> {
+                        panic!("{}", PANICKED)
+                    })?;
+                    lua.globals().set("raw_panic", panics)?;
+                    let count = crate::api::host_fn(lua, move |_, _: MultiValue| {
+                        counter.set(counter.get() + 1);
+                        Ok(true)
+                    })?;
+                    lua.globals().set("count", count)
+                });
+                // A module whose top level would log, were `require` to run it.
+                std::fs::write(state.dir().join("mymod.luau"), "return 1").unwrap();
+                let outcome = AssertUnwindSafe(state.run(source, BUDGET))
+                    .catch_unwind()
+                    .await;
+                let payload = outcome.expect_err(source);
+                assert_eq!(
+                    payload.downcast_ref::<String>().map(String::as_str),
+                    Some(PANICKED)
+                );
+                assert_eq!(
+                    calls.get(),
+                    0,
+                    "{source}: a host function ran after the panic"
+                );
+            }
+        });
+    }
+
+    /// Calls interleaved with the one that panicked end too: none of them
+    /// goes on, whichever `invoke` resumes the panic.
+    #[test]
+    fn a_panic_poisons_the_calls_interleaved_with_it() {
+        on_plugin_thread(|| async {
+            let state = with_raw_panic();
+            let a = state.function("h7.sleep(50) print('a went on') return 1");
+            let b = state.function("h7.sleep(10) pcall(raw_panic) print('b went on') return 2");
+            let (from_a, from_b) = futures_util::future::join(
+                AssertUnwindSafe(state.call(&a, (), BUDGET)).catch_unwind(),
+                AssertUnwindSafe(state.call(&b, (), BUDGET)).catch_unwind(),
+            )
+            .await;
+            // B looks first: it resumes the panic. A finds the state poisoned.
+            let payload = from_b.expect_err("the panic comes out of B");
+            assert_eq!(
+                payload.downcast_ref::<String>().map(String::as_str),
+                Some(PANICKED)
+            );
+            let from_a = from_a.expect("A does not panic");
+            assert!(matches!(from_a, Err(HandlerError::Poisoned)), "{from_a:?}");
+            assert!(
+                state.logged.borrow().is_empty(),
+                "{:?}",
+                state.logged.borrow()
+            );
+            let later = state.run("return 1", BUDGET).await;
+            assert!(matches!(later, Err(HandlerError::Poisoned)), "{later:?}");
         });
     }
 
@@ -573,27 +676,30 @@ mod tests {
         const ON_A_FULL_HEAP: &str =
             "a host function panicked on a full heap (this test expects it)";
         on_plugin_thread(|| async {
-            let state = TestState::with(8 * 1024 * 1024, |lua| {
-                // Fills the plugin's heap to the last byte, then panics: every
-                // allocation on the way back to Rust fails.
-                let fill_then_panic = crate::api::host_fn(lua, |lua, ()| -> mlua::Result<()> {
-                    let mut kept = Vec::new();
-                    for size in [4096, 256, 16, 1] {
-                        while let Ok(text) = lua.create_string(vec![b'x'; size]) {
-                            kept.push(text);
-                        }
-                    }
-                    panic!("{}", ON_A_FULL_HEAP)
-                })?;
-                lua.globals().set("fill_then_panic", fill_then_panic)
-            });
+            let make = || {
+                TestState::with(8 * 1024 * 1024, |lua| {
+                    // Fills the plugin's heap to the last byte, then panics: every
+                    // allocation on the way back to Rust fails.
+                    let fill_then_panic =
+                        crate::api::host_fn(lua, |lua, ()| -> mlua::Result<()> {
+                            let mut kept = Vec::new();
+                            for size in [4096, 256, 16, 1] {
+                                while let Ok(text) = lua.create_string(vec![b'x'; size]) {
+                                    kept.push(text);
+                                }
+                            }
+                            panic!("{}", ON_A_FULL_HEAP)
+                        })?;
+                    lua.globals().set("fill_then_panic", fill_then_panic)
+                })
+            };
             let sources = [
                 "local ok = pcall(fill_then_panic) print('swallowed') return ok",
                 "local ok = xpcall(fill_then_panic, function(e) return e end) print('swallowed') return ok",
                 "local ok = xpcall(error, function() fill_then_panic() end) print('swallowed') return ok",
                 "fill_then_panic()",
             ];
-            panics_cross(&state, &sources, ON_A_FULL_HEAP).await;
+            panics_cross(make, &sources, ON_A_FULL_HEAP).await;
         });
     }
 

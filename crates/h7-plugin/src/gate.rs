@@ -11,9 +11,12 @@
 //! the host ends the job.
 //!
 //! A host function that panics (see `api::host_fn`) leaves the panic here
-//! and poisons the gate: from then on every interrupt raises, between polls
-//! too, until `prelude::invoke` takes the panic and resumes it in Rust. The
-//! plugin can catch the error the host function raised, but not the panic.
+//! and poisons the gate, for good: from then on every interrupt raises,
+//! between polls too, and every host function refuses to run.
+//! `prelude::invoke` takes the panic and resumes it in Rust, and refuses
+//! every later call (`HandlerError::Poisoned`): the host state may be broken,
+//! so the plugin's state must be dropped. The plugin can catch the error the
+//! host function raised, but not the panic.
 
 use std::any::Any;
 use std::future::Future;
@@ -56,8 +59,8 @@ pub struct Gate {
     /// (`Guarded::fired`): the raised error is a plain string with no position, so that flag is the only
     /// reliable way to tell a budget error from a plugin's own error.
     fired: AtomicBool,
-    /// Set while a host function's panic is latched. While set, every interrupt raises, and the end of a
-    /// poll does not clear it: only `take_panic` does.
+    /// Set once a host function panicked, and never cleared: every interrupt raises, every host
+    /// function refuses to run and `invoke` refuses every call.
     poisoned: AtomicBool,
     /// The first latched panic not yet taken by `take_panic`.
     panic: Mutex<Option<PanicPayload>>,
@@ -155,7 +158,7 @@ impl Gate {
     }
 
     /// Keeps the panic of a host function for `take_panic` (the first one,
-    /// if several), and poisons the gate.
+    /// if several), and poisons the gate for good.
     pub(crate) fn latch_panic(&self, payload: PanicPayload) {
         let mut slot = self.panic.lock().unwrap_or_else(PoisonError::into_inner);
         let later = match *slot {
@@ -173,16 +176,19 @@ impl Gate {
         drop(later);
     }
 
-    /// The latched panic, if any; unpoisons the gate. `prelude::invoke`
-    /// resumes what this returns.
+    /// Whether a host function of this state ever panicked. Terminal: the
+    /// state refuses every call, and its owner must drop it.
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned.load(Ordering::Relaxed)
+    }
+
+    /// The latched panic, if not taken yet. The gate stays poisoned.
+    /// `prelude::invoke` resumes what this returns.
     pub fn take_panic(&self) -> Option<PanicPayload> {
-        let payload = self
-            .panic
+        self.panic
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        self.poisoned.store(false, Ordering::Relaxed);
-        payload
+            .take()
     }
 
     /// Wraps a future that runs plugin code: per poll it marks the gate busy, sets the deadline and the
@@ -263,8 +269,8 @@ impl<F: Future> Future for Guarded<F> {
                 gate.raise_after.store(outer.raise_after, Ordering::Relaxed);
                 gate.expired.store(outer.expired, Ordering::Relaxed);
                 // ALWAYS disarm between polls: an arm left over from this job would hit the next one.
-                // Not inside an outer poll (it goes on, and may want its slice), and not while a panic
-                // is latched (the gate must keep raising).
+                // Not inside an outer poll (it goes on, and may want its slice), and not once the gate
+                // is poisoned (it must keep raising).
                 if outer.poll_started == 0
                     && !gate.poisoned.load(Ordering::Relaxed)
                     && let Some(handle) = gate.handle.get()

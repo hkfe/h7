@@ -63,11 +63,16 @@ fn gate_of(lua: &Lua) -> mlua::Result<Arc<Gate>> {
 /// The only way to make a synchronous host function.
 ///
 /// The arguments are converted and `f` runs inside `catch_unwind`. A panic
-/// is latched in the state's gate (which then raises at every interrupt
-/// until `prelude::invoke` resumes the panic in Rust) and Luau sees an
-/// ordinary error. Luau's own protected calls (the fast `pcall`, an error
-/// in an `xpcall` handler, `coroutine.resume`) would catch or drop a panic
-/// that crossed into Luau; one that never does cannot be lost.
+/// is latched in the state's gate, which is then poisoned for good (it
+/// raises at every interrupt; `prelude::invoke` resumes the panic in Rust)
+/// and Luau sees an ordinary error. Luau's own protected calls (the fast
+/// `pcall`, an error in an `xpcall` handler, `coroutine.resume`) would catch
+/// or drop a panic that crossed into Luau; one that never does cannot be
+/// lost.
+///
+/// On a poisoned state the function refuses to run (the same error): Luau
+/// calls metamethods without an interrupt check, so plugin code can still
+/// reach a host function between the panic and the next interrupt.
 pub fn host_fn<F, A, R>(lua: &Lua, f: F) -> mlua::Result<Function>
 where
     F: Fn(&Lua, A) -> mlua::Result<R> + 'static,
@@ -76,6 +81,9 @@ where
 {
     let gate = gate_of(lua)?;
     lua.create_function(move |lua, args: MultiValue| {
+        if gate.is_poisoned() {
+            return Err(mlua::Error::runtime(PANIC_MESSAGE));
+        }
         let call = || {
             let args = A::from_lua_multi(args, lua)?;
             f(lua, args)?.into_lua_multi(lua)
@@ -93,7 +101,7 @@ where
 /// The only way to make an asynchronous host function: [`host_fn`] for a
 /// function returning a future. The conversion of the arguments, the call
 /// of `f`, every poll of its future and the conversion of its result run
-/// inside `catch_unwind`.
+/// inside `catch_unwind`. It refuses to start on a poisoned state.
 ///
 /// `f` gets a strong `Lua`: let go of it before waiting, so that a waiting
 /// handler does not keep its state alive.
@@ -110,6 +118,9 @@ where
         let f = Rc::clone(&f);
         let gate = Arc::clone(&gate);
         async move {
+            if gate.is_poisoned() {
+                return Err(mlua::Error::runtime(PANIC_MESSAGE));
+            }
             let call = async move {
                 let weak = lua.weak();
                 let args = A::from_lua_multi(args, &lua)?;

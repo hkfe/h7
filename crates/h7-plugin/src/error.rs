@@ -60,4 +60,9 @@ pub enum HandlerError {
     /// The gate fired, or the deadline passed.
     Budget,
     Memory,
+    /// A host function panicked on this state, in this call or an earlier
+    /// one (whose `invoke` resumed the panic, or another call interleaved
+    /// with it did). Poisoning is terminal: the state refuses every later
+    /// call and must be dropped.
+    Poisoned,
 }
