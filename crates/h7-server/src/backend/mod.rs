@@ -7,6 +7,8 @@ pub mod fake;
 #[cfg(test)]
 mod kit;
 pub mod process;
+#[cfg(test)]
+pub(crate) mod testing;
 mod tree;
 
 use std::collections::HashMap;
