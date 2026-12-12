@@ -154,7 +154,6 @@ impl Expansion<'_> {
     }
 }
 
-#[cfg(test)]
 impl Expansion<'static> {
     /// Nothing open, nothing selected.
     pub fn none() -> Expansion<'static> {

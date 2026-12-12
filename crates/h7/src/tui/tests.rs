@@ -533,7 +533,7 @@ async fn a_second_ui_attached_to_the_session_shows_the_same_transcript() {
     first.ctrl('s');
     first
         .wait("both sessions in the switcher", |rows| {
-            has(rows, "Enter switch") && count(rows, &cwd) == 2
+            has(rows, "enter open") && count(rows, &cwd) == 2
         })
         .await;
     first.key(KeyCode::Esc);
@@ -602,7 +602,7 @@ async fn the_switcher_lists_both_sessions_and_switching_repeats_nothing() {
         .unwrap()
         .to_owned();
     ui.ctrl('s');
-    let rows = ui.wait_for(&["Sessions", "Enter switch"]).await;
+    let rows = ui.wait_for(&["Sessions", "enter open"]).await;
     assert_eq!(count(&rows, &cwd), 2, "{rows:#?}");
 
     // To the first session: its transcript, and nothing of the other's.
@@ -615,7 +615,7 @@ async fn the_switcher_lists_both_sessions_and_switching_repeats_nothing() {
     ui.key(KeyCode::Enter);
     let rows = ui
         .wait("the first session", |rows| {
-            has(rows, "echo: hello") && !has(rows, "Enter switch")
+            has(rows, "echo: hello") && !has(rows, "enter open")
         })
         .await;
     assert!(!has(&rows, "second"), "{rows:#?}");
@@ -625,12 +625,12 @@ async fn the_switcher_lists_both_sessions_and_switching_repeats_nothing() {
 
     // And back: the transcript seen before is not replayed on top of itself.
     ui.ctrl('s');
-    ui.wait_for(&["Enter switch"]).await;
+    ui.wait_for(&["enter open"]).await;
     ui.key(to_new);
     ui.key(KeyCode::Enter);
     let rows = ui
         .wait("the second session", |rows| {
-            has(rows, "echo: second") && !has(rows, "Enter switch")
+            has(rows, "echo: second") && !has(rows, "enter open")
         })
         .await;
     assert!(!has(&rows, "hello"), "{rows:#?}");

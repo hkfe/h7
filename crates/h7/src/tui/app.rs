@@ -89,7 +89,10 @@ pub const DISCONNECTED_MESSAGE: &str = "server connection closed — press any k
 pub enum Mode {
     Normal,
     Switcher {
+        /// An index into the sessions the filter leaves (`switcher_ranked`).
         selected: usize,
+        /// `/` started it: what the sessions are matched against.
+        filter: Option<String>,
     },
     /// `/permissions` without an argument: the backend's modes; Enter
     /// switches at once.
@@ -785,9 +788,7 @@ impl App {
 
     fn leave_screensaver(&mut self) {
         let mut mode = std::mem::replace(&mut self.before_screensaver, Mode::Normal);
-        if let Mode::Switcher { selected } = &mut mode {
-            *selected = (*selected).min(self.sessions.len().saturating_sub(1));
-        }
+        self.clamp_switcher(&mut mode);
         self.mode = mode;
     }
 
@@ -1107,10 +1108,9 @@ impl App {
                 self.mode = Mode::Normal;
                 self.create(None)
             }
-            Command::SwitcherClose => match self.mode {
-                Mode::Switcher { selected } => self
-                    .sessions
-                    .get(selected)
+            Command::SwitcherClose => match &self.mode {
+                Mode::Switcher { selected, filter } => self
+                    .switcher_session(*selected, filter.as_deref())
                     .map(|s| Effect::Close {
                         session_id: s.info.id.clone(),
                     })
@@ -1118,6 +1118,42 @@ impl App {
                     .collect(),
                 _ => Vec::new(),
             },
+            Command::FilterStart => {
+                if let Mode::Switcher { selected, filter } = &mut self.mode {
+                    filter.get_or_insert_with(String::new);
+                    *selected = 0;
+                }
+                Vec::new()
+            }
+            Command::FilterChar(c) => {
+                if let Mode::Switcher {
+                    selected,
+                    filter: Some(filter),
+                } = &mut self.mode
+                {
+                    filter.push(c);
+                    *selected = 0;
+                }
+                Vec::new()
+            }
+            Command::FilterBackspace => {
+                if let Mode::Switcher {
+                    selected,
+                    filter: Some(filter),
+                } = &mut self.mode
+                {
+                    filter.pop();
+                    *selected = 0;
+                }
+                Vec::new()
+            }
+            Command::FilterClear => {
+                if let Mode::Switcher { selected, filter } = &mut self.mode {
+                    *filter = None;
+                    *selected = 0;
+                }
+                Vec::new()
+            }
             Command::Approve => self.answer(true),
             Command::Deny => self.answer(false),
             Command::ToggleInput => {
@@ -1128,12 +1164,20 @@ impl App {
             Command::OpenSwitcher => {
                 self.mode = Mode::Switcher {
                     selected: self.active_index().unwrap_or(0),
+                    filter: None,
                 };
                 // Sessions other clients started or closed are only in a
                 // fresh list (`session.state` reaches subscribers only).
                 vec![Effect::RefreshSessions]
             }
             Command::SelectPrev | Command::SelectNext => {
+                let last = match &self.mode {
+                    Mode::Switcher { filter, .. } => self
+                        .switcher_ranked(filter.as_deref())
+                        .len()
+                        .saturating_sub(1),
+                    _ => 0,
+                };
                 match self.mode {
                     Mode::Permissions {
                         ref entries,
@@ -1147,8 +1191,9 @@ impl App {
                             (*selected + 1) % count
                         };
                     }
-                    Mode::Switcher { ref mut selected } => {
-                        let last = self.sessions.len().saturating_sub(1);
+                    Mode::Switcher {
+                        ref mut selected, ..
+                    } => {
                         *selected = if command == Command::SelectPrev {
                             selected.saturating_sub(1)
                         } else {
@@ -1191,15 +1236,15 @@ impl App {
                     self.mode = Mode::Normal;
                     return effects;
                 }
-                let Mode::Switcher { selected } = self.mode else {
+                let Mode::Switcher { selected, filter } = &self.mode else {
                     return Vec::new();
                 };
+                let id = self
+                    .switcher_session(*selected, filter.as_deref())
+                    .map(|s| s.info.id.clone());
                 self.mode = Mode::Normal;
-                match self.sessions.get(selected) {
-                    Some(session) => {
-                        let id = session.info.id.clone();
-                        self.switch_to(&id)
-                    }
+                match id {
+                    Some(id) => self.switch_to(&id),
                     None => Vec::new(),
                 }
             }
@@ -2092,9 +2137,9 @@ impl App {
         {
             self.cancel_close();
         }
-        if let Mode::Switcher { selected } = &mut self.mode {
-            *selected = (*selected).min(self.sessions.len().saturating_sub(1));
-        }
+        let mut mode = std::mem::replace(&mut self.mode, Mode::Normal);
+        self.clamp_switcher(&mut mode);
+        self.mode = mode;
 
         if self.picked {
             return Vec::new();
@@ -2340,6 +2385,66 @@ impl App {
 
     // ----- read-only accessors for the view -----
 
+    /// The sessions the switcher lists: indices into `sessions()`, the ones
+    /// whose id, backend, model or directory match `filter` (all of them
+    /// without one), best match first.
+    pub fn switcher_ranked(&self, filter: Option<&str>) -> Vec<usize> {
+        let query = filter.unwrap_or("").trim();
+        if query.is_empty() {
+            return (0..self.sessions.len()).collect();
+        }
+        let entries: Vec<Entry> = self
+            .sessions
+            .iter()
+            .map(|s| Entry {
+                label: format!(
+                    "{} {} {} {}",
+                    s.info.id,
+                    s.info.backend,
+                    s.info.model.as_deref().unwrap_or(""),
+                    s.info.cwd.display()
+                ),
+                detail: String::new(),
+                tag: String::new(),
+                current: false,
+                disabled: None,
+                danger: false,
+            })
+            .collect();
+        popup::rank(&entries, query)
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn switcher_session(&self, selected: usize, filter: Option<&str>) -> Option<&Session> {
+        let index = *self.switcher_ranked(filter).get(selected)?;
+        self.sessions.get(index)
+    }
+
+    /// Keeps a switcher selection inside what the filter leaves.
+    fn clamp_switcher(&self, mode: &mut Mode) {
+        if let Mode::Switcher { selected, filter } = mode {
+            let last = self
+                .switcher_ranked(filter.as_deref())
+                .len()
+                .saturating_sub(1);
+            *selected = (*selected).min(last);
+        }
+    }
+
+    /// What the preview pane of the switcher shows of a session: its
+    /// transcript (empty until this client has loaded it), token total and
+    /// cost.
+    pub fn session_preview(&self, id: &str) -> Option<(&[Item], u64, Option<f64>)> {
+        let s = self.sessions.iter().find(|s| s.info.id == id)?;
+        Some((
+            s.transcript.items(),
+            s.input_tokens.saturating_add(s.output_tokens),
+            s.cost_usd,
+        ))
+    }
+
     /// The current mode.
     pub fn mode(&self) -> &Mode {
         &self.mode
@@ -2438,6 +2543,14 @@ impl App {
     pub fn animating(&self) -> bool {
         if self.caps.reduced_motion {
             return false;
+        }
+        if matches!(self.mode, Mode::Switcher { .. })
+            && self
+                .sessions
+                .iter()
+                .any(|s| s.info.state == SessionState::Running && s.info.pending_approvals == 0)
+        {
+            return true;
         }
         match self.phase() {
             Phase::Idle => false,
@@ -2866,7 +2979,11 @@ impl App {
     /// keys are on screen.
     pub fn hints(&self) -> Vec<Hint> {
         let hints = match &self.mode {
-            Mode::Switcher { .. } => vec![hint("↑↓", "choose"), hint("esc", "back")],
+            Mode::Switcher { .. } => vec![
+                hint("↑↓", "choose"),
+                hint("/", "filter"),
+                hint("esc", "back"),
+            ],
             Mode::Permissions { .. } => vec![
                 hint("↑↓", "choose"),
                 hint("enter", "switch"),
@@ -4287,7 +4404,13 @@ mod model_tests {
     fn switching_to_the_active_session_does_nothing() {
         let (mut app, _) = attached();
         app.update(ctrl('s'));
-        assert_eq!(app.mode(), &Mode::Switcher { selected: 0 });
+        assert_eq!(
+            app.mode(),
+            &Mode::Switcher {
+                selected: 0,
+                filter: None
+            }
+        );
         assert_eq!(app.update(key(KeyCode::Enter)), []);
         assert_eq!(app.mode(), &Mode::Normal);
     }
@@ -5013,11 +5136,67 @@ mod model_tests {
     fn opening_the_switcher_asks_for_a_fresh_session_list() {
         let (mut app, _) = attached();
         assert_eq!(app.update(ctrl('s')), [Effect::RefreshSessions]);
-        assert_eq!(app.mode(), &Mode::Switcher { selected: 0 });
+        assert_eq!(
+            app.mode(),
+            &Mode::Switcher {
+                selected: 0,
+                filter: None
+            }
+        );
         // Not again for what happens inside it.
         assert_eq!(app.update(key(KeyCode::Down)), []);
         assert_eq!(app.update(key(KeyCode::Esc)), []);
         assert_eq!(app.update(ctrl('s')), [Effect::RefreshSessions]);
+    }
+
+    #[test]
+    fn the_switcher_filter_picks_among_the_matches() {
+        let (mut app, _) = app();
+        app.update(Action::Sessions(vec![
+            idle("s1", 3),
+            idle("s2", 2),
+            idle("s3", 1),
+        ]));
+        app.update(ctrl('s'));
+        app.update(key(KeyCode::Char('/')));
+        // `x` and `n` edit the filter now, they do not close or create.
+        for c in "s3".chars() {
+            assert_eq!(app.update(key(KeyCode::Char(c))), []);
+        }
+        assert_eq!(
+            app.mode(),
+            &Mode::Switcher {
+                selected: 0,
+                filter: Some("s3".into())
+            }
+        );
+        // Selection 0 of the matches is the third session.
+        let effects = app.update(key(KeyCode::Enter));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::Subscribe { session_id, .. } if session_id == "s3")),
+            "{effects:?}"
+        );
+        assert_eq!(app.mode(), &Mode::Normal);
+    }
+
+    #[test]
+    fn backspace_edits_the_switcher_filter_and_esc_clears_then_closes() {
+        let (mut app, _) = app();
+        app.update(Action::Sessions(vec![idle("s1", 3), idle("s2", 2)]));
+        app.update(ctrl('s'));
+        app.update(key(KeyCode::Char('/')));
+        app.update(key(KeyCode::Char('s')));
+        app.update(key(KeyCode::Char('9')));
+        assert!(app.switcher_ranked(Some("s9")).is_empty());
+        // Nothing matches: Enter does nothing but close.
+        app.update(key(KeyCode::Backspace));
+        assert_eq!(app.switcher_ranked(Some("s")).len(), 2);
+        app.update(key(KeyCode::Esc));
+        assert!(matches!(app.mode(), Mode::Switcher { filter: None, .. }));
+        app.update(key(KeyCode::Esc));
+        assert_eq!(app.mode(), &Mode::Normal);
     }
 
     #[test]
@@ -5040,7 +5219,14 @@ mod model_tests {
         for (action, selected) in table {
             let label = format!("{action:?}");
             assert_eq!(app.update(action), [], "{label}");
-            assert_eq!(app.mode(), &Mode::Switcher { selected }, "{label}");
+            assert_eq!(
+                app.mode(),
+                &Mode::Switcher {
+                    selected,
+                    filter: None
+                },
+                "{label}"
+            );
         }
         assert_eq!(
             app.update(key(KeyCode::Char('x'))),
@@ -5048,7 +5234,13 @@ mod model_tests {
                 session_id: "s2".into()
             }]
         );
-        assert_eq!(app.mode(), &Mode::Switcher { selected: 1 });
+        assert_eq!(
+            app.mode(),
+            &Mode::Switcher {
+                selected: 1,
+                filter: None
+            }
+        );
         assert_eq!(app.update(key(KeyCode::Esc)), []);
         assert_eq!(app.mode(), &Mode::Normal);
         app.update(ctrl('s'));
@@ -5314,7 +5506,13 @@ mod model_tests {
         let (mut app, _) = attached();
         app.update(event("s1", 1, request("a1")));
         assert_eq!(app.update(ctrl('s')), [Effect::RefreshSessions]);
-        assert_eq!(app.mode(), &Mode::Switcher { selected: 0 });
+        assert_eq!(
+            app.mode(),
+            &Mode::Switcher {
+                selected: 0,
+                filter: None
+            }
+        );
         assert_eq!(app.update(key(KeyCode::Esc)), []);
         assert_eq!(app.mode(), &approval_mode("a1"));
         // Switching to a session without an approval leaves Approval mode.
@@ -5634,11 +5832,29 @@ mod model_tests {
         app.update(ctrl('s'));
         app.update(key(KeyCode::Down));
         app.update(key(KeyCode::Down));
-        assert_eq!(app.mode(), &Mode::Switcher { selected: 2 });
+        assert_eq!(
+            app.mode(),
+            &Mode::Switcher {
+                selected: 2,
+                filter: None
+            }
+        );
         app.update(Action::Sessions(vec![idle("s1", 3), idle("s2", 2)]));
-        assert_eq!(app.mode(), &Mode::Switcher { selected: 1 });
+        assert_eq!(
+            app.mode(),
+            &Mode::Switcher {
+                selected: 1,
+                filter: None
+            }
+        );
         app.update(Action::Sessions(vec![]));
-        assert_eq!(app.mode(), &Mode::Switcher { selected: 0 });
+        assert_eq!(
+            app.mode(),
+            &Mode::Switcher {
+                selected: 0,
+                filter: None
+            }
+        );
         assert_eq!(app.update(key(KeyCode::Enter)), []);
         assert_eq!(app.update(key(KeyCode::Char('x'))), []);
     }

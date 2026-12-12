@@ -91,6 +91,14 @@ pub enum Command {
     SwitcherClose,
     /// Esc.
     Back,
+    /// `/` in the switcher: start the filter.
+    FilterStart,
+    /// A character typed while the switcher filter is on.
+    FilterChar(char),
+    /// Backspace while the switcher filter is on.
+    FilterBackspace,
+    /// Esc while the switcher filter is on: clear it and stay.
+    FilterClear,
     // Approval.
     /// y (never Enter).
     Approve,
@@ -103,93 +111,97 @@ pub enum Command {
     Dismiss,
 }
 
-/// The help overlay, one section per mode: (title, rows of (keys, what they
-/// do)). The view renders every section from here.
+/// The help overlay, one group per area: (title, rows of (keys, what they
+/// do)). The view renders every group from here; keys are spelled in lower
+/// case with `+` between modifiers, as everywhere on screen.
 pub const HELP: &[(&str, &[(&str, &str)])] = &[
-    ("Normal", NORMAL_HELP),
-    ("Session switcher", SWITCHER_HELP),
+    ("Input", INPUT_HELP),
+    ("Transcript", TRANSCRIPT_HELP),
+    ("Sessions", SESSIONS_HELP),
     ("Approval", APPROVAL_HELP),
     ("Browse", BROWSE_HELP),
     ("Panels", PANEL_HELP),
 ];
 
-/// The keys of the session switcher (Ctrl+S).
-const SWITCHER_HELP: &[(&str, &str)] = &[
-    ("Up, Down, k, j", "move the selection"),
-    ("Enter", "switch to the selected session"),
-    ("n", "new session in this directory"),
-    ("x", "close the selected session"),
-    ("Esc", "back"),
+/// The keys of the sessions: the ones in Normal mode and the switcher's.
+const SESSIONS_HELP: &[(&str, &str)] = &[
+    (
+        "ctrl+n, ctrl+s, ctrl+w",
+        "new, switch, close (asks y/n) session",
+    ),
+    ("up, down, k, j", "switcher: move; enter opens"),
+    ("/", "switcher: filter by id, directory, model"),
+    (
+        "n, x, esc",
+        "switcher: new, close, back (esc clears a filter first)",
+    ),
 ];
 
-/// The keys of browse mode (Ctrl+Up).
+/// The keys of browse mode (ctrl+up).
 const BROWSE_HELP: &[(&str, &str)] = &[
-    ("Ctrl+Up", "start; Up, Down pick an item"),
+    ("ctrl+up", "start; up, down pick an item"),
     (
-        "Enter, Space, Esc",
+        "enter, space, esc",
         "open or close it; leave (typing leaves too)",
     ),
 ];
 
 /// The keys of the approval bar.
 const APPROVAL_HELP: &[(&str, &str)] = &[
-    ("y", "allow (not Enter; after 1 s without typing)"),
-    ("n, Esc", "deny"),
+    ("y", "allow (not enter; after 1 s without typing)"),
+    ("n, esc", "deny"),
     ("v", "show or hide the full input"),
-    ("Ctrl+S", "switch session"),
-    ("PageUp, PageDown", "scroll the transcript"),
+    ("ctrl+s", "switch session"),
+    ("pageup, pagedown", "scroll the transcript"),
 ];
 
-/// The keys of the plugin panels (F2).
+/// The keys of the plugin panels (f2).
 const PANEL_HELP: &[(&str, &str)] = &[
-    ("F2", "focus the next plugin panel"),
-    ("Up, Down, PageUp, PageDown", "move"),
-    ("Enter", "choose"),
-    ("Esc", "back to the input"),
+    ("f2", "focus the next plugin panel"),
+    ("up, down, enter", "move, choose"),
+    ("esc", "back to the input"),
 ];
 
-/// The keys of Normal mode.
-const NORMAL_HELP: &[(&str, &str)] = &[
-    ("Enter", "send (starts a session if there is none)"),
-    ("Shift+Enter, Alt+Enter, Ctrl+J", "new line"),
+/// The keys of the transcript.
+const TRANSCRIPT_HELP: &[(&str, &str)] = &[
     (
-        "Esc",
+        "pageup, pagedown, wheel",
+        "scroll (end, ctrl+end: the bottom)",
+    ),
+    (
+        "ctrl+o, alt+up, alt+down",
+        "hidden rows; previous, next prompt",
+    ),
+];
+
+/// The keys of the input.
+const INPUT_HELP: &[(&str, &str)] = &[
+    ("enter", "send (starts a session if there is none)"),
+    ("shift+enter, alt+enter, ctrl+j", "new line"),
+    (
+        "esc",
         "interrupt the running turn; if idle, clear the input",
     ),
     (
-        "Ctrl+C, Ctrl+D",
-        "interrupt; idle: twice quits, Ctrl+D if empty",
+        "ctrl+c, ctrl+d",
+        "interrupt; idle: twice quits, ctrl+d if empty",
     ),
     (
-        "Ctrl+N, Ctrl+S, Ctrl+W",
-        "new, switch, close (asks y/n) session",
+        "up, down, ctrl+r",
+        "input history, search it (ctrl+left/right: by word)",
     ),
     (
-        "PageUp, PageDown, mouse wheel",
-        "scroll (End, Ctrl+End: the bottom)",
-    ),
-    (
-        "Ctrl+O, Alt+Up, Alt+Down",
-        "hidden rows; previous, next prompt",
-    ),
-    (
-        "Up, Down, Ctrl+R",
-        "input history, search it (Ctrl+Left/Right: by word)",
-    ),
-    (
-        "Ctrl+A, E, U, K",
+        "ctrl+a, e, u, k",
         "line start, end; delete to start, to end",
     ),
     (
-        "Alt+Backspace, B, F",
+        "alt+backspace, b, f",
         "delete word; move back, forward by word",
     ),
-    ("F1, /help", "this help, with the commands"),
-    ("F2", "plugin panels"),
-    ("Tab", "complete a /command"),
+    ("f1, /help", "this help, with the commands"),
     (
-        "Shift+Tab",
-        "next permission mode (/permissions lists them)",
+        "tab, shift+tab",
+        "complete a /command; next permission mode",
     ),
 ];
 
@@ -201,7 +213,7 @@ pub fn map(key: &KeyEvent, mode: &Mode) -> Option<Command> {
     }
     match mode {
         Mode::Normal => normal(key),
-        Mode::Switcher { .. } => switcher(key),
+        Mode::Switcher { filter, .. } => switcher(key, filter.is_some()),
         Mode::Permissions { .. } => permissions(key),
         Mode::Approval { .. } => approval(key),
         Mode::Browse { .. } => browse(key),
@@ -329,12 +341,24 @@ pub fn key_name(key: &KeyEvent) -> Option<String> {
     Some(name)
 }
 
-fn switcher(key: &KeyEvent) -> Option<Command> {
+fn switcher(key: &KeyEvent, filtering: bool) -> Option<Command> {
     use Command::*;
     if is_ctrl_c(key) {
         return Some(CtrlC);
     }
+    if filtering {
+        return match (key.code, typed_char(key)) {
+            (KeyCode::Up, _) => Some(SelectPrev),
+            (KeyCode::Down, _) => Some(SelectNext),
+            (KeyCode::Enter, _) => Some(SwitchTo),
+            (KeyCode::Esc, _) => Some(FilterClear),
+            (KeyCode::Backspace, _) => Some(FilterBackspace),
+            (_, Some(c)) if !c.is_control() => Some(FilterChar(c)),
+            _ => None,
+        };
+    }
     Some(match (key.code, typed_char(key)) {
+        (_, Some('/')) => FilterStart,
         (KeyCode::Up, _) | (_, Some('k')) => SelectPrev,
         (KeyCode::Down, _) | (_, Some('j')) => SelectNext,
         (KeyCode::Enter, _) => SwitchTo,
@@ -610,7 +634,10 @@ mod tests {
     #[test]
     fn switcher_keys() {
         use Command::*;
-        let mode = Mode::Switcher { selected: 0 };
+        let mode = Mode::Switcher {
+            selected: 0,
+            filter: None,
+        };
         let table = [
             (plain(KeyCode::Up), Some(SelectPrev)),
             (plain(KeyCode::Char('k')), Some(SelectPrev)),
@@ -620,8 +647,32 @@ mod tests {
             (plain(KeyCode::Char('n')), Some(SwitcherNew)),
             (plain(KeyCode::Char('x')), Some(SwitcherClose)),
             (plain(KeyCode::Esc), Some(Back)),
+            (plain(KeyCode::Char('/')), Some(FilterStart)),
             (ctrl('c'), Some(CtrlC)),
             (plain(KeyCode::Char('q')), None),
+        ];
+        for (key, expected) in table {
+            assert_eq!(map(&key, &mode), expected, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn while_filtering_characters_edit_the_filter() {
+        use Command::*;
+        let mode = Mode::Switcher {
+            selected: 0,
+            filter: Some(String::new()),
+        };
+        let table = [
+            (plain(KeyCode::Char('n')), Some(FilterChar('n'))),
+            (plain(KeyCode::Char('x')), Some(FilterChar('x'))),
+            (plain(KeyCode::Char('/')), Some(FilterChar('/'))),
+            (plain(KeyCode::Backspace), Some(FilterBackspace)),
+            (plain(KeyCode::Esc), Some(FilterClear)),
+            (plain(KeyCode::Up), Some(SelectPrev)),
+            (plain(KeyCode::Down), Some(SelectNext)),
+            (plain(KeyCode::Enter), Some(SwitchTo)),
+            (ctrl('c'), Some(CtrlC)),
         ];
         for (key, expected) in table {
             assert_eq!(map(&key, &mode), expected, "{key:?}");
@@ -648,14 +699,6 @@ mod tests {
         for (key, expected) in table {
             assert_eq!(map(&key, &mode), expected, "{key:?}");
         }
-    }
-
-    #[test]
-    fn help_lists_shift_tab_and_permissions() {
-        assert_lists("Normal", &["Shift+Tab"]);
-        let rows = HELP.iter().find(|(t, _)| *t == "Normal").unwrap().1;
-        assert!(rows.iter().any(|(_, what)| what.contains("/permissions")));
-        assert!(!rows.iter().any(|(_, what)| what.contains("/mode")));
     }
 
     #[test]
@@ -702,7 +745,10 @@ mod tests {
     fn only_presses_and_repeats_count() {
         let modes = [
             Mode::Normal,
-            Mode::Switcher { selected: 0 },
+            Mode::Switcher {
+                selected: 0,
+                filter: None,
+            },
             Mode::Permissions {
                 session_id: "s1".into(),
                 entries: Vec::new(),
@@ -744,44 +790,61 @@ mod tests {
 
     #[test]
     fn help_lists_every_normal_mode_key() {
-        assert_lists(
-            "Normal",
-            &[
-                "Enter",
-                "Shift+Enter",
-                "Esc",
-                "Ctrl+C",
-                "Ctrl+D",
-                "Ctrl+N",
-                "Ctrl+S",
-                "Ctrl+W",
-                "PageUp",
-                "mouse wheel",
-                "Up",
-                "F1",
-                "Ctrl+O",
-                "Alt+Up",
-                "Alt+Down",
-            ],
-        );
-        assert_lists("Browse", &["Ctrl+Up", "Enter", "Space", "Esc"]);
+        let expected = [
+            "enter",
+            "shift+enter",
+            "esc",
+            "ctrl+c",
+            "ctrl+d",
+            "ctrl+n",
+            "ctrl+s",
+            "ctrl+w",
+            "pageup",
+            "wheel",
+            "up",
+            "f1",
+            "ctrl+o",
+            "alt+up",
+            "alt+down",
+        ];
+        let all: Vec<&str> = ["Input", "Transcript", "Sessions"]
+            .iter()
+            .flat_map(|title| section(title))
+            .collect();
+        for key in expected {
+            assert!(all.iter().any(|k| k.contains(key)), "{key} missing");
+        }
+        assert_lists("Browse", &["ctrl+up", "enter", "space", "esc"]);
     }
 
     #[test]
-    fn help_lists_the_switcher_and_approval_keys_in_their_own_sections() {
+    fn help_lists_shift_tab_and_permissions() {
+        assert_lists("Input", &["shift+tab"]);
+        let rows = HELP.iter().find(|(t, _)| *t == "Input").unwrap().1;
+        assert!(rows.iter().any(|(_, what)| what.contains("permission")));
+        assert!(!rows.iter().any(|(_, what)| what.contains("/mode")));
+    }
+
+    #[test]
+    fn help_lists_the_switcher_and_approval_keys_in_their_own_groups() {
         assert_eq!(
             HELP.iter().map(|(title, _)| *title).collect::<Vec<_>>(),
-            ["Normal", "Session switcher", "Approval", "Browse", "Panels"]
+            [
+                "Input",
+                "Transcript",
+                "Sessions",
+                "Approval",
+                "Browse",
+                "Panels"
+            ]
         );
-        assert_lists(
-            "Session switcher",
-            &["Up", "j", "k", "Enter", "n", "x", "Esc"],
-        );
-        assert_lists("Approval", &["y", "n", "Esc", "v"]);
-        assert_lists("Panels", &["F2", "Enter", "Esc"]);
+        assert_lists("Sessions", &["up", "j", "k", "/", "n", "x", "esc"]);
+        assert_lists("Approval", &["y", "n", "esc", "v"]);
+        assert_lists("Panels", &["f2", "enter", "esc"]);
         for (title, rows) in HELP {
             for (keys, what) in *rows {
                 assert!(!keys.is_empty() && !what.is_empty(), "{title}");
+                assert_eq!(*keys, keys.to_lowercase(), "{keys}");
             }
         }
     }

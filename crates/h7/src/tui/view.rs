@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, Clear, Widget};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -20,7 +20,7 @@ use super::app::{
 };
 use super::widgets::{self, PanelView};
 use h7_protocol::methods::ROLE_LABEL;
-use h7_protocol::plugin::{CommandInfo, KeyBinding};
+use h7_protocol::plugin::{BUILTIN_PLUGIN, CommandInfo, KeyBinding};
 
 use super::bottom::{self, RuleLabel};
 use super::card;
@@ -30,8 +30,9 @@ use super::layout::Layout;
 use super::popup;
 use super::rows::{self, READ_WIDTH, Row, Seg};
 use super::theme::{Theme, Tone};
+use super::tools;
 use super::transcript::{self, Item, display_width, truncate, wrap_text};
-use crate::cmd::ls::state_name;
+use h7_protocol::event::SessionState;
 
 /// Below this many columns or rows only `TOO_SMALL` is drawn.
 pub const MIN_COLUMNS: u16 = 40;
@@ -48,8 +49,9 @@ pub const EMPTY_HINT: &str = "Type a message below to start a session in";
 const ID_WIDTH: usize = 12;
 
 /// The widest the overlays grow, borders included.
-const SWITCHER_WIDTH: u16 = 100;
 const HELP_WIDTH: u16 = 90;
+/// The help card from `PREVIEW_MIN_COLUMNS` columns: room for two columns.
+const HELP_WIDE_WIDTH: u16 = 120;
 
 /// Draws the whole screen for `app` in the colours of `theme`.
 pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
@@ -133,7 +135,9 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
     }
 
     match app.mode() {
-        Mode::Switcher { selected } => draw_switcher(buf, area, app, *selected, theme),
+        Mode::Switcher { selected, filter } => {
+            draw_switcher(buf, area, app, *selected, filter.as_deref(), theme);
+        }
         Mode::Permissions {
             entries, selected, ..
         } => {
@@ -189,6 +193,7 @@ fn draw_popup(buf: &mut Buffer, layout: &Layout, app: &App, theme: &Theme) {
         max_rows: popup::POPUP_ROWS.min(room),
         show_detail: transcript.width >= popup::DETAIL_MIN_COLUMNS,
         note: None,
+        min_rows: 0,
     };
     let height = list.height();
     let width = transcript
@@ -228,6 +233,7 @@ fn draw_permissions(
         max_rows: room.min(entries.len()),
         show_detail: transcript.width >= popup::DETAIL_MIN_COLUMNS,
         note: Some(&note),
+        min_rows: 0,
     };
     let height = list.height();
     let width = transcript
@@ -624,7 +630,6 @@ fn session_position(facts: &StatusFacts) -> Option<String> {
 }
 
 /// A count in at most a few cells: `999`, `1.2k`, `3.4M`. Rounded down.
-#[cfg_attr(not(test), allow(dead_code))] // the switcher shows usage with it
 fn compact(count: u64) -> String {
     const UNITS: [(u64, &str); 4] = [
         (1_000_000_000_000, "T"),
@@ -644,60 +649,406 @@ fn compact(count: u64) -> String {
 /// The most cells of a role the switcher shows.
 const ROLE_WIDTH: usize = 16;
 
-fn draw_switcher(buf: &mut Buffer, area: Rect, app: &App, selected: usize, theme: &Theme) {
-    let sessions = app.sessions();
-    let active = app.active_index();
-    let width = area.width.saturating_sub(2).min(SWITCHER_WIDTH);
-    let height = cells(sessions.len())
-        .max(1)
-        .saturating_add(2)
-        .min(area.height.saturating_sub(2));
-    let frame = centered(area, width, height);
-    let hints = " Enter switch · n new · x close · Esc back ";
-    let inner = draw_box(buf, frame, " Sessions ", hints, theme);
-    if inner.is_empty() {
-        return;
+/// The widest the switcher card grows, borders included.
+const SWITCHER_MAX_WIDTH: u16 = 150;
+
+/// From this many columns the switcher has a preview pane.
+const PREVIEW_MIN_COLUMNS: u16 = 100;
+
+/// Cells of the preview pane, its divider included.
+const PREVIEW_WIDTH: u16 = 34;
+
+/// The most transcript rows the preview shows.
+const PREVIEW_ROWS: usize = 8;
+
+/// The widest the `backend · model` column of a switcher row grows.
+const IDENTITY_WIDTH: usize = 24;
+
+/// The state of a session as the switcher says it: the word, its tone and
+/// the glyph. A session waiting for an approval "needs you".
+fn session_state(
+    info: &h7_protocol::methods::SessionInfo,
+    app: &App,
+) -> (&'static str, Tone, String) {
+    let g = app.glyphs();
+    if info.pending_approvals > 0 && info.state != SessionState::Exited {
+        return ("needs you", Tone::Warn, g.pending.to_owned());
     }
-    if sessions.is_empty() {
-        put(buf, inner, inner.x, inner.y, "no sessions", theme.dim);
+    match info.state {
+        SessionState::Running => (
+            "running",
+            Tone::Accent,
+            g.spin(app.spin_frame(), app.reduced_motion()).to_owned(),
+        ),
+        SessionState::Idle => ("idle", Tone::Ok, g.dot_on.to_owned()),
+        SessionState::Starting => ("starting", Tone::Dim, g.dot_start.to_owned()),
+        SessionState::Exited => ("exited", Tone::Dim, g.dot_off.to_owned()),
+    }
+}
+
+/// One list entry per session, in the server's order: the bar, state glyph
+/// and id as the label, `backend · model` and the cwd as the detail and the
+/// state word as the tag.
+fn switcher_entries(app: &App) -> Vec<popup::Entry> {
+    let g = app.glyphs();
+    let sessions = app.sessions();
+    let identities: Vec<String> = sessions
+        .iter()
+        .map(|info| {
+            let mut text = one_line(&info.backend);
+            if let Some(model) = &info.model {
+                text.push_str(&format!(" {} {}", g.sep, one_line(model)));
+            }
+            if let Some(role) = info.labels.get(ROLE_LABEL) {
+                text.push_str(&format!(
+                    " {} {}",
+                    g.sep,
+                    truncate(&one_line(role), ROLE_WIDTH)
+                ));
+            }
+            truncate(&text, IDENTITY_WIDTH)
+        })
+        .collect();
+    let width = identities
+        .iter()
+        .map(|text| display_width(text))
+        .max()
+        .unwrap_or(0);
+    sessions
+        .iter()
+        .zip(&identities)
+        .map(|(info, identity)| {
+            let (word, _, glyph) = session_state(info, app);
+            let cwd = tools::shorten_middle(&one_line(&info.cwd.display().to_string()), 24, "…");
+            popup::Entry {
+                label: format!(
+                    "{} {glyph} {}",
+                    g.bar,
+                    truncate(&one_line(&info.id), ID_WIDTH)
+                ),
+                detail: format!("{}  {cwd}", pad(identity, width)),
+                tag: word.to_owned(),
+                current: false,
+                disabled: None,
+                danger: false,
+            }
+        })
+        .collect()
+}
+
+fn draw_switcher(
+    buf: &mut Buffer,
+    area: Rect,
+    app: &App,
+    selected: usize,
+    filter: Option<&str>,
+    theme: &Theme,
+) {
+    let g = app.glyphs();
+    let sessions = app.sessions();
+    let entries = switcher_entries(app);
+    let order = app.switcher_ranked(filter);
+    let ranked: Vec<(usize, Vec<usize>)> = order.iter().map(|&i| (i, Vec::new())).collect();
+    let wide = area.width >= PREVIEW_MIN_COLUMNS;
+
+    let width = area.width.saturating_sub(4).min(SWITCHER_MAX_WIDTH);
+    let tallest = area.height.saturating_sub(4).max(5).min(area.height);
+    let max_rows = usize::from(tallest.saturating_sub(4)).max(1);
+    let list_width = if wide {
+        width.saturating_sub(PREVIEW_WIDTH)
+    } else {
+        width
+    };
+    let list = popup::ListView {
+        entries: &entries,
+        ranked: &ranked,
+        selected,
+        max_rows,
+        show_detail: true,
+        note: None,
+        min_rows: if wide { 6 } else { 0 },
+    };
+    let height = match list.height() {
+        0 => 5.min(tallest),
+        n => n,
+    };
+    let card = centered(area, width, height);
+    if card.width < 12 || card.height < 5 {
         return;
     }
 
-    // The model does not promise a selection within the list.
-    let selected = selected.min(sessions.len() - 1);
-    let visible = usize::from(inner.height);
-    let top = selected.saturating_sub(visible - 1);
-    let ids: Vec<String> = sessions.iter().map(|s| one_line(&s.id)).collect();
-    let id_width = ids
-        .iter()
-        .map(|id| display_width(id))
-        .max()
-        .unwrap_or(0)
-        .min(ID_WIDTH);
-    let rows = sessions.iter().zip(&ids).enumerate().skip(top);
-    for (y, (index, (info, id))) in (inner.y..inner.bottom()).zip(rows) {
-        let marker = if index == selected { "▸" } else { " " };
-        let star = if active == Some(index) { "*" } else { " " };
-        let role = info
-            .labels
-            .get(ROLE_LABEL)
-            .map(|role| format!("{}  ", truncate(&one_line(role), ROLE_WIDTH)))
-            .unwrap_or_default();
-        let head = format!(
-            "{marker}{star} {}  {}  {role}",
-            pad(id, id_width),
-            pad(state_name(info.state), 8)
-        );
-        let room = usize::from(inner.width).saturating_sub(display_width(&head));
-        let cwd = keep_end(&one_line(&info.cwd.display().to_string()), room);
-        let style = if index == selected {
-            buf.set_style(Rect::new(inner.x, y, inner.width, 1), theme.selection);
-            theme.selection
-        } else {
-            theme.assistant
-        };
-        put(buf, inner, inner.x, y, &format!("{head}{cwd}"), style);
+    // Cleared margin, so a wide character under the edge is not left in half.
+    let margin = Rect::new(
+        card.x.saturating_sub(1),
+        card.y.saturating_sub(1),
+        card.width + 2,
+        card.height + 2,
+    )
+    .intersection(buf.area);
+    if margin.x > buf.area.x {
+        for y in margin.y..margin.bottom() {
+            let cell = &mut buf[(margin.x - 1, y)];
+            if display_width(cell.symbol()) > 1 {
+                cell.reset();
+            }
+        }
     }
+    for y in margin.y..margin.bottom() {
+        for x in margin.x..margin.right() {
+            buf[(x, y)].reset();
+        }
+    }
+    popup::draw_card_frame(buf, card, theme, g);
+
+    let count = sessions.len();
+    let title = [
+        Seg::new("Sessions", Tone::Text).bold(),
+        Seg::new(format!(" {} {count}", g.sep), Tone::Dim),
+    ];
+    let list_area = Rect::new(card.x, card.y, list_width, card.height);
+    if list.height() > 0 {
+        popup::draw_list(buf, list_area, &title, &list, theme, g);
+    } else {
+        let mut x = card.x + 2;
+        put(buf, card, card.x + 1, card.y, " ", theme.rule());
+        for seg in &title {
+            put(buf, card, x, card.y, &seg.text, seg.style(theme));
+            x = x.saturating_add(cells(display_width(&seg.text)));
+        }
+        put(buf, card, x, card.y, " ", theme.rule());
+        let none = if sessions.is_empty() {
+            "no sessions"
+        } else {
+            "no session matches"
+        };
+        put(buf, card, card.x + 4, card.y + 2, none, theme.fg(Tone::Dim));
+    }
+    let border = theme.rule();
+    if wide && list.height() > 0 {
+        // The list card's right edge is the divider; its corners join the
+        // card's own top and bottom lines.
+        put(buf, card, list_area.right() - 1, card.y, g.h, border);
+        put(
+            buf,
+            card,
+            list_area.right() - 1,
+            card.bottom() - 1,
+            g.h,
+            border,
+        );
+    }
+
+    // The filter, on the blank row under the top border.
+    let filter_area = Rect::new(card.x + 2, card.y + 1, list_width.saturating_sub(4), 1);
+    let slash = theme.fg(Tone::Dim);
+    put(buf, filter_area, filter_area.x, filter_area.y, "/", slash);
+    match filter {
+        None => put(
+            buf,
+            filter_area,
+            filter_area.x + 2,
+            filter_area.y,
+            "type to filter",
+            theme.fg(Tone::Dim).add_modifier(Modifier::ITALIC),
+        ),
+        Some(query) => {
+            let text = one_line(query);
+            let room = usize::from(filter_area.width).saturating_sub(4);
+            let text = keep_end(&text, room);
+            put(
+                buf,
+                filter_area,
+                filter_area.x + 2,
+                filter_area.y,
+                &text,
+                theme.fg(Tone::Text),
+            );
+            put(
+                buf,
+                filter_area,
+                filter_area.x + 2 + cells(display_width(&text)),
+                filter_area.y,
+                g.cursor,
+                theme.fg(Tone::Accent),
+            );
+        }
+    }
+
+    // The right title: how many sessions wait for an answer.
+    let waiting = sessions
+        .iter()
+        .filter(|s| s.pending_approvals > 0 && s.state != SessionState::Exited)
+        .count();
+    if waiting > 0 {
+        let text = format!(
+            " {waiting} {} you ",
+            if waiting == 1 { "needs" } else { "need" }
+        );
+        let x = card.right().saturating_sub(cells(display_width(&text)) + 2);
+        if x > card.x + 14 {
+            put(buf, card, x, card.y, &text, theme.fg(Tone::Warn));
+        }
+    }
+
+    // What the keys on the bottom border do.
+    let keys = " enter open   n new   x close ";
+    let keys_width = cells(display_width(keys));
+    let hint_x = card.right().saturating_sub(keys_width + 2);
+    let counter = ranked.len() > max_rows && !wide;
+    if !counter && hint_x > card.x + 2 {
+        put(
+            buf,
+            card,
+            hint_x,
+            card.bottom() - 1,
+            keys,
+            theme.fg(Tone::Dim),
+        );
+    }
+
+    // The identity bar, the state glyph and the state word in their own
+    // colours, over what the list drew.
+    if list.height() > 0 {
+        let (top, shown) = list.window();
+        let on_row = selected.min(ranked.len() - 1);
+        for row in top..top + shown {
+            let y = list_area.y + 2 + cells(row - top);
+            if y >= list_area.y + list.height() - 1 {
+                break;
+            }
+            let info = sessions[ranked[row].0];
+            let (word, tone, _) = session_state(info, app);
+            let bold = if row == on_row {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            };
+            let x = list_area.x + 4;
+            put(
+                buf,
+                list_area,
+                x,
+                y,
+                g.bar,
+                theme.swatch(&info.id).add_modifier(bold),
+            );
+            put(
+                buf,
+                list_area,
+                x + 2,
+                y,
+                &glyph_of(info, app),
+                theme.fg(tone).add_modifier(bold),
+            );
+            let tag_x = list_area
+                .right()
+                .saturating_sub(3 + cells(display_width(word)));
+            put(
+                buf,
+                list_area,
+                tag_x,
+                y,
+                word,
+                theme.fg(tone).add_modifier(bold),
+            );
+        }
+    }
+
+    if wide && list.height() > 0 {
+        let pane = Rect::new(
+            list_area.right() + 1,
+            card.y + 1,
+            card.width.saturating_sub(list_width + 3),
+            card.height.saturating_sub(2),
+        );
+        let current = ranked
+            .get(selected.min(ranked.len() - 1))
+            .map(|(i, _)| sessions[*i]);
+        if let Some(info) = current {
+            draw_preview(buf, pane, app, info, theme);
+        }
+    }
+}
+
+/// The glyph of a session's state.
+fn glyph_of(info: &h7_protocol::methods::SessionInfo, app: &App) -> String {
+    session_state(info, app).2
+}
+
+/// The preview pane: the session id, the last rows of its transcript (when
+/// this client holds it) and its tokens and cost.
+fn draw_preview(
+    buf: &mut Buffer,
+    pane: Rect,
+    app: &App,
+    info: &h7_protocol::methods::SessionInfo,
+    theme: &Theme,
+) {
+    if pane.width < 8 || pane.height < 3 {
+        return;
+    }
+    let g = app.glyphs();
+    let id = truncate(&one_line(&info.id), ID_WIDTH);
+    put(
+        buf,
+        pane,
+        pane.x,
+        pane.y,
+        &id,
+        theme.swatch(&info.id).add_modifier(Modifier::BOLD),
+    );
+    put(
+        buf,
+        pane,
+        pane.x + cells(display_width(&id)),
+        pane.y,
+        &format!(" {} last lines", g.sep),
+        theme.fg(Tone::Dim),
+    );
+    let Some((items, tokens, cost)) = app.session_preview(&info.id) else {
+        return;
+    };
+    let room = usize::from(pane.height.saturating_sub(3)).min(PREVIEW_ROWS);
+    if items.is_empty() {
+        put(
+            buf,
+            pane,
+            pane.x,
+            pane.y + 2,
+            "open to load",
+            theme.fg(Tone::Dim),
+        );
+    } else {
+        let live = transcript::Live {
+            now: Some(app.now()),
+            tick: app.spin_frame(),
+            reduced: app.reduced_motion(),
+        };
+        let rows = transcript::wrap_tail_live(
+            items,
+            pane.width.saturating_sub(3).max(1),
+            room,
+            &transcript::Expansion::none(),
+            g,
+            &live,
+        );
+        let skip = rows.len().saturating_sub(room);
+        for (y, row) in (pane.y + 2..).zip(rows.iter().skip(skip)) {
+            rows::draw_row(buf, pane, y, row, theme);
+        }
+    }
+    let mut usage = format!("{} tokens", compact(tokens));
+    if let Some(cost) = cost {
+        usage.push_str(&format!(" {} ${cost:.2}", g.sep));
+    }
+    put(
+        buf,
+        pane,
+        pane.x,
+        pane.bottom() - 1,
+        &usage,
+        theme.fg(Tone::Dim),
+    );
 }
 
 fn draw_help(
@@ -707,8 +1058,12 @@ fn draw_help(
     commands: &[CommandInfo],
     keys: &[KeyBinding],
 ) {
-    let width = area.width.min(HELP_WIDTH);
-    let lines = help_lines(
+    let width = area.width.min(if area.width >= PREVIEW_MIN_COLUMNS {
+        HELP_WIDE_WIDTH
+    } else {
+        HELP_WIDTH
+    });
+    let lines = help_layout(
         usize::from(width.saturating_sub(4)),
         usize::from(area.height.saturating_sub(2)),
         commands,
@@ -722,25 +1077,72 @@ fn draw_help(
         " any key closes ",
         theme,
     );
-    for (y, (title, line)) in (inner.y..inner.bottom()).zip(&lines) {
-        let style = if *title { theme.title } else { theme.assistant };
-        put(buf, inner, inner.x, y, line, style);
+    for (y, line) in (inner.y..inner.bottom()).zip(&lines) {
+        let style = if line.title {
+            theme.fg(Tone::Text).add_modifier(Modifier::BOLD)
+        } else {
+            theme.fg(Tone::Text)
+        };
+        put(buf, inner, inner.x, y, &line.text, style);
+        // The keys, over the description: accent and bold.
+        let chars: Vec<char> = line.text.chars().collect();
+        for (start, end) in &line.keys {
+            let text: String = chars
+                .iter()
+                .skip(*start)
+                .take(end.saturating_sub(*start))
+                .collect();
+            put(
+                buf,
+                inner,
+                inner.x + cells(*start),
+                y,
+                text.trim_end(),
+                theme.fg(Tone::Accent).add_modifier(Modifier::BOLD),
+            );
+        }
     }
 }
 
-/// The help (`keys::HELP`) laid out in `width` cells and at most `height`
-/// lines, each marked true when it holds section titles. The sections go one
-/// under another; when that is too tall, those after the first go side by
-/// side in pairs; what still does not fit ends in a `…` line.
+/// One line of the help: its text and the (start, end) char columns of the
+/// keys in it.
+#[derive(Debug, Clone, Default)]
+struct HelpLine {
+    title: bool,
+    text: String,
+    keys: Vec<(usize, usize)>,
+}
+
+/// Below this many cells inside the card the help is one column.
+const HELP_TWO_COLUMNS: usize = 96;
+
+/// `help_layout` as plain text, for the tests: (is a title line, the line).
+#[cfg(test)]
 fn help_lines(
     width: usize,
     height: usize,
     commands: &[CommandInfo],
     keys: &[KeyBinding],
 ) -> Vec<(bool, String)> {
+    help_layout(width, height, commands, keys)
+        .into_iter()
+        .map(|line| (line.title, line.text))
+        .collect()
+}
+
+/// The help (`keys::HELP`) laid out in `width` cells and at most `height`
+/// lines. From `HELP_TWO_COLUMNS` cells the groups go in two columns; below,
+/// one under another, and when that is too tall, those after the first go
+/// side by side in pairs; what still does not fit ends in a `…` line.
+fn help_layout(
+    width: usize,
+    height: usize,
+    commands: &[CommandInfo],
+    keys: &[KeyBinding],
+) -> Vec<HelpLine> {
     type Section = (String, Vec<(String, String)>);
 
-    fn section(entry: &Section, width: usize) -> Vec<(bool, String)> {
+    fn section(entry: &Section, width: usize) -> Vec<HelpLine> {
         let (title, rows) = entry;
         let keys_width = rows
             .iter()
@@ -748,12 +1150,42 @@ fn help_lines(
             .max()
             .unwrap_or(0)
             .min(width / 2);
-        let mut lines = vec![(true, truncate(title, width))];
+        let mut lines = vec![HelpLine {
+            title: true,
+            text: truncate(title, width),
+            keys: Vec::new(),
+        }];
         lines.extend(rows.iter().map(|(keys, what)| {
             let line = format!("  {}  {what}", pad(keys, keys_width));
-            (false, truncate(&line, width))
+            HelpLine {
+                title: false,
+                text: truncate(&line, width),
+                keys: vec![(2, (2 + keys_width).min(width))],
+            }
         }));
         lines
+    }
+
+    /// Two columns of lines side by side, `half` cells each.
+    fn side_by_side(left: &[HelpLine], right: &[HelpLine], half: usize) -> Vec<HelpLine> {
+        (0..left.len().max(right.len()))
+            .map(|row| {
+                let blank = HelpLine::default();
+                let (l, r) = (
+                    left.get(row).unwrap_or(&blank),
+                    right.get(row).unwrap_or(&blank),
+                );
+                let text = format!("{}  {}", pad(&l.text, half), r.text);
+                let shift = half + 2;
+                let mut keys = l.keys.clone();
+                keys.extend(r.keys.iter().map(|(a, b)| (a + shift, b + shift)));
+                HelpLine {
+                    title: l.title || r.title,
+                    text: text.trim_end().to_owned(),
+                    keys,
+                }
+            })
+            .collect()
     }
 
     let mut sections: Vec<Section> = keys::HELP
@@ -766,7 +1198,8 @@ fn help_lines(
             ((*title).to_owned(), rows)
         })
         .collect();
-    // `/help` is in the Normal section already.
+    // `/help` is in the Input section already. The tag is where a command
+    // comes from.
     let rows: Vec<(String, String)> = commands
         .iter()
         .map(|command| {
@@ -776,7 +1209,15 @@ fn help_lines(
             } else {
                 description
             };
-            (format!("/{}", one_line(&command.name)), description)
+            let tag = if command.plugin == BUILTIN_PLUGIN {
+                popup::BUILTIN_TAG.to_owned()
+            } else {
+                one_line(&command.plugin)
+            };
+            (
+                format!("/{}", one_line(&command.name)),
+                format!("{description}  ({tag})"),
+            )
         })
         .collect();
     if !keys.is_empty() {
@@ -810,16 +1251,34 @@ fn help_lines(
     // plugin commands is what ends in the `…`.
     sections.push(("Commands".to_owned(), rows));
 
-    let mut lines: Vec<(bool, String)> = Vec::new();
-    for entry in &sections {
-        if !lines.is_empty() {
-            lines.push((false, String::new()));
+    let half = width.saturating_sub(2) / 2;
+    let mut lines: Vec<HelpLine> = Vec::new();
+    if width >= HELP_TWO_COLUMNS {
+        // Alternate the groups into two columns, balanced by their length.
+        let (mut left, mut right): (Vec<HelpLine>, Vec<HelpLine>) = (Vec::new(), Vec::new());
+        for entry in &sections {
+            let lines = section(entry, half);
+            let target = if left.len() <= right.len() {
+                &mut left
+            } else {
+                &mut right
+            };
+            if !target.is_empty() {
+                target.push(HelpLine::default());
+            }
+            target.extend(lines);
         }
-        lines.extend(section(entry, width));
+        lines = side_by_side(&left, &right, half);
+    } else {
+        for entry in &sections {
+            if !lines.is_empty() {
+                lines.push(HelpLine::default());
+            }
+            lines.extend(section(entry, width));
+        }
     }
 
     if lines.len() > height {
-        let half = width.saturating_sub(2) / 2;
         lines = sections
             .first()
             .map_or_else(Vec::new, |e| section(e, width));
@@ -829,21 +1288,21 @@ fn help_lines(
                 lines.extend(section(&pair[0], width));
                 continue;
             }
-            let left = section(&pair[0], half);
-            let right = section(&pair[1], half);
-            for row in 0..left.len().max(right.len()) {
-                let cell = |side: &[(bool, String)]| side.get(row).cloned().unwrap_or_default();
-                let ((title, left), (_, right)) = (cell(&left), cell(&right));
-                let line = format!("{}  {right}", pad(&left, half));
-                lines.push((title, line.trim_end().to_owned()));
-            }
+            lines.extend(side_by_side(
+                &section(&pair[0], half),
+                &section(&pair[1], half),
+                half,
+            ));
         }
     }
 
     if lines.len() > height {
         lines.truncate(height.saturating_sub(1));
         if height > 0 {
-            lines.push((false, "…".to_owned()));
+            lines.push(HelpLine {
+                text: "…".to_owned(),
+                ..HelpLine::default()
+            });
         }
     }
     lines
@@ -2512,6 +2971,130 @@ mod tests {
 
     // ----- overlays -----
 
+    fn attached_with(sessions: Vec<SessionInfo>) -> App {
+        let mut app = app();
+        app.update(Action::Sessions(sessions));
+        app
+    }
+
+    fn info_with_pending(id: &str, cwd: &str, pending: u32) -> SessionInfo {
+        let mut session = info(id, cwd, 9, SessionState::Idle);
+        session.pending_approvals = pending;
+        session
+    }
+
+    #[test]
+    fn switcher_rows_have_swatch_state_id_backend_cwd_and_state() {
+        let mut app = attached();
+        app.update(ctrl('s'));
+        let s = resized(&mut app, 100, 30);
+        assert!(s.has("Sessions · 3"), "{}", s.text());
+        // (The preview header, on the filter row, also names the id.)
+        let row = s.row_with("▎ ● s1");
+        assert!(
+            s.rows[row].contains("▎ ● s1")
+                && s.rows[row].contains("claude · opus")
+                && s.rows[row].contains("idle"),
+            "{}",
+            s.rows[row]
+        );
+        assert!(s.has("▎ ○ s2") && s.has("exited"), "{}", s.text());
+        assert!(
+            s.last().ends_with("↑↓ choose   / filter   esc back"),
+            "{}",
+            s.last()
+        );
+        assert!(s.has("enter open   n new   x close"));
+    }
+
+    #[test]
+    fn a_session_waiting_for_approval_says_needs_you() {
+        let mut app = attached_with(vec![info_with_pending("s9", "/x", 1)]);
+        app.update(ctrl('s'));
+        let s = resized(&mut app, 100, 30);
+        assert!(
+            s.has("▎ ? s9") && s.has("needs you") && s.has("1 needs you"),
+            "{}",
+            s.text()
+        );
+    }
+
+    #[test]
+    fn slash_filters_and_single_keys_still_work() {
+        let mut app = attached();
+        app.update(ctrl('s'));
+        assert!(resized(&mut app, 100, 30).has("/ type to filter"));
+        app.update(key(KeyCode::Char('/')));
+        type_text(&mut app, "else");
+        let s = resized(&mut app, 100, 30);
+        assert!(
+            s.has("s0") && s.has("s2") && !s.has("▎ ● s1") && s.has("/ else▍"),
+            "{}",
+            s.text()
+        );
+        app.update(key(KeyCode::Esc)); // clears the filter
+        app.update(key(KeyCode::Char('j')));
+        assert!(matches!(
+            app.mode(),
+            Mode::Switcher {
+                selected: 1,
+                filter: None
+            }
+        ));
+    }
+
+    #[test]
+    fn the_preview_pane_shows_only_from_100_columns() {
+        let mut app = attached();
+        app.update(ctrl('s'));
+        let wide = resized(&mut app, 100, 30);
+        assert!(wide.has("last lines") && wide.has("open to load"));
+        assert!(!resized(&mut app, 99, 30).has("last lines"));
+    }
+
+    #[test]
+    fn the_preview_shows_the_last_rows_and_the_usage_of_a_loaded_session() {
+        let mut app = attached();
+        events(
+            &mut app,
+            vec![
+                assistant("the answer is forty-two"),
+                AgentEvent::Usage {
+                    input_tokens: 1200,
+                    output_tokens: 300,
+                    cost_usd: Some(0.5),
+                },
+            ],
+        );
+        app.update(ctrl('s'));
+        let s = resized(&mut app, 120, 30);
+        assert!(s.has("forty-two") && !s.has("open to load"), "{}", s.text());
+        assert!(s.has("1.5k tokens · $0.50"), "{}", s.text());
+    }
+
+    #[test]
+    fn the_switcher_in_ascii_has_only_ascii_cells() {
+        let mut app = attached();
+        app.set_caps(crate::tui::glyphs::Caps {
+            ascii: true,
+            ..Default::default()
+        });
+        app.update(ctrl('s'));
+        let s = resized(&mut app, 100, 30);
+        assert!(s.has("Sessions | 3") && s.has("> | * s1"), "{}", s.text());
+        assert!(s.buffer.content().iter().all(|c| c.symbol().is_ascii()));
+    }
+
+    #[test]
+    fn help_fits_80x24_and_lists_every_group() {
+        let mut app = attached();
+        app.update(key(KeyCode::F(1)));
+        let s = resized(&mut app, 80, 24);
+        for group in ["Input", "Transcript", "Sessions", "Approval", "Browse"] {
+            assert!(s.has(group), "{group} in:\n{}", s.text());
+        }
+    }
+
     #[test]
     fn the_switcher_shows_a_session_role() {
         let mut app = app();
@@ -2525,20 +3108,22 @@ mod tests {
             reviewer,
             long,
         ]));
-        app.update(Action::Resize(100, 24));
+        app.update(Action::Resize(120, 24));
         app.update(ctrl('s'));
-        let screen = render(&app, 100, 24);
+        let screen = render(&app, 120, 24);
         let first = screen.row_with("s0");
         let row = |n: usize| screen.rows[first + n].clone();
-        assert!(row(0).contains("s0  running   /elsewhere"), "{}", row(0));
+        assert!(row(0).contains("claude · opus ") && row(0).contains("/elsewhere"));
+        assert!(row(0).contains("running"), "{}", row(0));
         assert!(
-            row(1).contains("s1  idle      reviewer  /work/project"),
+            row(1).contains("claude · opus · reviewer  /work/project"),
             "{}",
             row(1)
         );
-        // Cut to 16 cells, so a long role cannot push the cwd out.
+        // The role is cut with the rest of the identity, so a long role
+        // cannot push the cwd out.
         assert!(
-            row(2).contains("a-role-name-lon…  /somewhere/else"),
+            row(2).contains("claude · opus · a-role-…  /somewhere/else"),
             "{}",
             row(2)
         );
@@ -2548,39 +3133,50 @@ mod tests {
     fn the_switcher_lists_sessions_with_state_and_cwd() {
         let mut app = attached();
         app.update(ctrl('s'));
-        let Mode::Switcher { selected } = *app.mode() else {
+        let Mode::Switcher { selected, .. } = *app.mode() else {
             panic!("not in the switcher");
         };
         let theme = Theme::for_hour(12.0, false);
         app.update(Action::Resize(80, 24));
         let screen = render_with(&app, 80, 24, &theme);
-        assert!(screen.has("┌ Sessions ─"));
-        assert!(screen.has("Enter switch · n new · x close · Esc back"));
-        let first = screen.row_with("s0");
-        assert!(screen.rows[first].contains("s0  running   /elsewhere"));
-        assert!(screen.rows[first + 1].contains("s1  idle      /work/project"));
-        assert!(screen.rows[first + 2].contains("s2  exited    /somewhere/else"));
-        // The active session is starred, the selected one marked and
-        // highlighted.
-        assert!(screen.rows[first + 1].contains("* s1"));
+        assert!(screen.has("╭ Sessions · 3 ─"));
+        assert!(screen.has("enter open   n new   x close"));
+        let first = screen.row_with("▎ ⠋ s0");
+        assert!(screen.rows[first].contains("claude · opus  /elsewhere"));
+        assert!(screen.rows[first + 1].contains("claude · opus  /work/project"));
+        assert!(screen.rows[first + 2].contains("claude · opus  /somewhere/else"));
+        // The selected row has the accent `›` and is bold, with no fill.
         let row = first + selected;
-        assert!(screen.rows[row].contains('▸'));
-        assert_eq!(screen.text().matches('▸').count(), 1);
+        assert!(screen.rows[row].contains('›'));
+        assert_eq!(screen.text().matches('›').count(), 2, "one is the input's");
         let y = cells(row);
         let x = (0..80)
-            .find(|x| screen.buffer[(*x, y)].symbol() == "▸")
+            .find(|x| screen.buffer[(*x, y)].symbol() == "›")
             .unwrap();
-        let accent = theme.selection.fg.unwrap();
+        let accent = theme.fg(Tone::Accent).fg.unwrap();
         assert_eq!(screen.buffer[(x, y)].fg, accent);
         assert!(screen.buffer[(x, y)].modifier.contains(Modifier::BOLD));
         assert_eq!(screen.buffer[(x, y)].bg, Color::Reset);
-        assert_ne!(screen.buffer[(x + 2, y - 1)].fg, accent);
-        assert_ne!(screen.buffer[(x + 2, y + 1)].fg, accent);
+        assert!(screen.buffer[(x + 4, y)].modifier.contains(Modifier::BOLD));
+        assert!(
+            !screen.buffer[(x + 4, y - 1)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        assert!(
+            !screen.buffer[(x + 4, y + 1)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        // The identity bar is the session's own colour.
+        let bar = |y: u16| screen.buffer[(x + 2, y)].fg;
+        assert_eq!(bar(y), theme.swatch("s1").fg.unwrap());
+        assert_eq!(bar(y - 1), theme.swatch("s0").fg.unwrap());
 
         app.update(key(KeyCode::Down));
         let screen = render(&app, 80, 24);
-        assert!(screen.rows[first + selected + 1].contains('▸'));
-        assert_eq!(screen.text().matches('▸').count(), 1);
+        assert!(screen.rows[first + selected + 1].contains('›'));
+        assert_eq!(screen.text().matches('›').count(), 2);
     }
 
     #[test]
@@ -2591,14 +3187,16 @@ mod tests {
         assert_eq!(before.buffer[(3, 10)].symbol(), "好");
         app.update(ctrl('s'));
         let screen = render(&app, 80, 24);
-        let top = cells(screen.row_with("┌ Sessions ─"));
-        // The box starts in the second column, on the right half of a 好.
-        assert_eq!(screen.buffer[(1, top)].symbol(), "┌");
-        for y in top..top + 5 {
-            assert_eq!(screen.buffer[(0, y)].symbol(), " ");
+        let top = cells(screen.row_with("╭ Sessions ·"));
+        // The card starts in the third column; the cleared margin takes the
+        // column before it, with whatever wide character it cut.
+        assert_eq!(screen.buffer[(2, top)].symbol(), "╭");
+        for y in top - 1..top + 8 {
+            assert_eq!(screen.buffer[(0, y)].symbol(), " ", "row {y}");
+            assert_eq!(screen.buffer[(1, y)].symbol(), " ", "row {y}");
         }
-        assert_eq!(screen.buffer[(3, top - 1)].symbol(), "好");
-        assert_eq!(screen.buffer[(3, top + 5)].symbol(), "好");
+        assert_eq!(screen.buffer[(3, top - 2)].symbol(), "好");
+        assert_eq!(screen.buffer[(3, top + 8)].symbol(), "好");
     }
 
     #[test]
@@ -2612,12 +3210,12 @@ mod tests {
         for _ in 0..40 {
             app.update(key(KeyCode::Down));
         }
-        let Mode::Switcher { selected } = *app.mode() else {
+        let Mode::Switcher { selected, .. } = *app.mode() else {
             panic!("not in the switcher");
         };
         for (columns, rows) in [(80, 24), (40, 8)] {
             let screen = resized(&mut app, columns, rows);
-            let row = screen.row_with("▸");
+            let row = screen.row_with("› ▎");
             assert!(screen.rows[row].contains(&format!("id{selected:02}")));
             assert!(screen.has("Sessions"));
         }
@@ -2629,8 +3227,8 @@ mod tests {
         app.update(ctrl('s'));
         assert!(matches!(app.mode(), Mode::Switcher { .. }));
         let screen = resized(&mut app, 40, 8);
-        assert!(screen.has("┌ Sessions ─"));
-        assert!(screen.has("│ no sessions"));
+        assert!(screen.has("╭ Sessions · 0 ─"));
+        assert!(screen.has("│   no sessions"));
     }
 
     #[test]
@@ -2686,8 +3284,8 @@ mod tests {
                 assert!(screen.has(&probe), "no {keys:?} in:\n{}", screen.text());
             }
         }
-        assert!(screen.has(&format!("│ Normal{}│", " ".repeat(71))));
-        assert!(screen.has(&format!("  {}  send (starts a", pad("Enter", 30))));
+        assert!(screen.has(&format!("│ Input{}│", " ".repeat(72))));
+        assert!(screen.has(&format!("  {}  send (starts a", pad("enter", 30))));
         // Nothing is left out.
         assert!(!screen.has("│ … "), "{}", screen.text());
         // The footer is still there under the overlay.
@@ -2717,8 +3315,9 @@ mod tests {
         assert_eq!(
             titles,
             [
-                "Normal",
-                "Session switcher",
+                "Input",
+                "Transcript",
+                "Sessions",
                 "Approval",
                 "Browse",
                 "Panels",
@@ -2734,8 +3333,8 @@ mod tests {
         let screen = resized(&mut app, 40, 8);
         assert!(screen.rows[0].starts_with("┌ Keys ─"));
         let inside = |text: &str| format!("│ {} │", pad(text, 36));
-        assert_eq!(screen.rows[1], inside("Normal"));
-        assert!(screen.rows[2].starts_with("│   Enter"));
+        assert_eq!(screen.rows[1], inside("Input"));
+        assert!(screen.rows[2].starts_with("│   enter"));
         assert_eq!(screen.rows[6], inside("…"));
         assert!(screen.rows[7].starts_with("└ any key closes ─"));
         for row in &screen.rows {
@@ -3037,7 +3636,8 @@ mod tests {
         let row = |name: &str, what: &str| {
             lines.iter().any(|(_, line)| {
                 line.trim_start().starts_with(name)
-                    && line.ends_with(what)
+                    && line.ends_with("(p)")
+                    && line.contains(what)
                     && line.len() >= name.len() + 2 + what.len() + 2
             })
         };

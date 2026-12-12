@@ -94,11 +94,20 @@ pub struct ListView<'a> {
     pub show_detail: bool,
     /// A dim line under the entries (after a blank row).
     pub note: Option<&'a str>,
+    /// Entry rows the card keeps when fewer are listed (at most `max_rows`).
+    pub min_rows: usize,
 }
 
 impl ListView<'_> {
     fn shown(&self) -> usize {
         self.ranked.len().min(self.max_rows)
+    }
+
+    /// The first row drawn (an index into `ranked`) and how many rows.
+    pub fn window(&self) -> (usize, usize) {
+        let shown = self.shown();
+        let selected = self.selected.min(self.ranked.len().saturating_sub(1));
+        ((selected + 1).saturating_sub(shown), shown)
     }
 
     /// Rows the card takes: the entries, a blank row above and below them,
@@ -107,27 +116,21 @@ impl ListView<'_> {
     pub fn height(&self) -> u16 {
         match self.shown() {
             0 => 0,
-            n => cells(n + 4 + if self.note.is_some() { 2 } else { 0 }),
+            n => cells(
+                n.max(self.min_rows.min(self.max_rows))
+                    + 4
+                    + if self.note.is_some() { 2 } else { 0 },
+            ),
         }
     }
 }
 
-/// Draws a rounded `line` card from the top of `area` (its cells reset, no
-/// fill) with the entries inside; the selected one has an accent `›` and a
-/// bold label and detail. Returns the rows used.
-pub fn draw_list(
-    buf: &mut Buffer,
-    area: Rect,
-    title: &[Seg],
-    view: &ListView,
-    theme: &Theme,
-    g: &Glyphs,
-) -> u16 {
-    let shown = view.shown();
-    let area = area.intersection(buf.area);
-    let card = Rect::new(area.x, area.y, area.width, view.height().min(area.height));
-    if shown == 0 || card.width < 12 || card.height < 3 {
-        return 0;
+/// Clears `card` (cells reset, no fill) and draws the rounded `line` border.
+/// Nothing when it is under 2 x 2.
+pub fn draw_card_frame(buf: &mut Buffer, card: Rect, theme: &Theme, g: &Glyphs) {
+    let card = card.intersection(buf.area);
+    if card.width < 2 || card.height < 2 {
+        return;
     }
     for y in card.y..card.bottom() {
         for x in card.x..card.right() {
@@ -149,6 +152,30 @@ pub fn draw_list(
         put(buf, card, left, y, g.v, border);
         put(buf, card, right, y, g.v, border);
     }
+}
+
+/// Draws a rounded `line` card from the top of `area` (its cells reset, no
+/// fill) with the entries inside; the selected one has an accent `›` and a
+/// bold label and detail. Returns the rows used.
+pub fn draw_list(
+    buf: &mut Buffer,
+    area: Rect,
+    title: &[Seg],
+    view: &ListView,
+    theme: &Theme,
+    g: &Glyphs,
+) -> u16 {
+    let shown = view.shown();
+    let area = area.intersection(buf.area);
+    let card = Rect::new(area.x, area.y, area.width, view.height().min(area.height));
+    if shown == 0 || card.width < 12 || card.height < 3 {
+        return 0;
+    }
+    draw_card_frame(buf, card, theme, g);
+    let border = theme.rule();
+    let left = card.x;
+    let right = card.right() - 1;
+    let last = card.bottom() - 1;
     let mut x = left + 2;
     put(buf, card, left + 1, card.y, " ", border);
     for seg in title {
@@ -168,7 +195,7 @@ pub fn draw_list(
     }
 
     let selected = view.selected.min(view.ranked.len() - 1);
-    let top = (selected + 1).saturating_sub(shown);
+    let (top, _) = view.window();
     let label_width = view
         .ranked
         .iter()
