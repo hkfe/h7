@@ -30,6 +30,8 @@ pub enum ProfileError {
     NotARepo(PathBuf),
     #[error("the profile has no remote named origin; add one with `git -C {} remote add origin <url>`", .0.display())]
     NoRemote(PathBuf),
+    #[error("{0:?} is not a git URL H7 accepts")]
+    BadUrl(String),
     #[error(transparent)]
     Git(#[from] GitError),
     #[error("{}: {source}", .path.display())]
@@ -209,6 +211,118 @@ pub fn status(layout: &Layout, git: &Git) -> Result<ProfileStatus, ProfileError>
     Ok(status)
 }
 
+pub const DEFAULT_PUSH_MESSAGE: &str = "Update H7 profile";
+
+/// A URL git must not read as an option or a command.
+pub(crate) fn url_ok(url: &str) -> bool {
+    !url.trim().is_empty() && !url.starts_with('-') && !url.chars().any(char::is_control)
+}
+
+/// The profile folder, checked to be a git repository.
+pub(crate) fn repo_dir(layout: &Layout) -> Result<PathBuf, ProfileError> {
+    let dir = layout.profile_dir();
+    if !dir.is_dir() {
+        return Err(ProfileError::NoProfile(dir));
+    }
+    if !dir.join(".git").exists() {
+        return Err(ProfileError::NotARepo(dir));
+    }
+    Ok(dir)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CloneReport {
+    pub dir: PathBuf,
+    /// It holds at least one shareable file; otherwise the URL may be the wrong repository.
+    pub looks_like_profile: bool,
+    pub ignored_legacy: Vec<PathBuf>,
+}
+
+/// Clones `url` into `<home>/profile`. The clone is made beside it and
+/// renamed into place, so a failed clone leaves nothing behind.
+pub fn clone(layout: &Layout, git: &Git, url: &str) -> Result<CloneReport, ProfileError> {
+    if !url_ok(url) {
+        return Err(ProfileError::BadUrl(url.to_owned()));
+    }
+    let profile = layout.profile_dir();
+    if profile.exists() {
+        return Err(ProfileError::Exists(profile));
+    }
+    git.version()?;
+    let home = layout.home();
+    std::fs::create_dir_all(home).map_err(io_error(home))?;
+    let staging = home.join(format!("{PROFILE_DIR}.clone-{}", unique_suffix()));
+    let cloned = git.run_visible(
+        None,
+        [
+            OsStr::new("clone"),
+            OsStr::new("--quiet"),
+            OsStr::new("--"),
+            OsStr::new(url),
+            staging.as_os_str(),
+        ],
+    );
+    if let Err(error) = cloned {
+        let _ = remove_tree(&staging);
+        return Err(error.into());
+    }
+    if let Err(source) = std::fs::rename(&staging, &profile) {
+        let _ = remove_tree(&staging);
+        return Err(ProfileError::Io {
+            path: profile,
+            source,
+        });
+    }
+    Ok(CloneReport {
+        looks_like_profile: SHAREABLE.iter().any(|name| profile.join(name).exists()),
+        dir: profile,
+        ignored_legacy: layout.ignored_legacy(),
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PullReport {
+    pub lock_changed: bool,
+}
+
+/// `git pull --ff-only`. Reports whether `plugins.lock` changed; installs nothing.
+pub fn pull(layout: &Layout, git: &Git) -> Result<PullReport, ProfileError> {
+    let dir = repo_dir(layout)?;
+    let lock = dir.join("plugins.lock");
+    let before = std::fs::read(&lock).ok();
+    git.run_visible(Some(&dir), ["pull", "--quiet", "--ff-only"])?;
+    let after = std::fs::read(&lock).ok();
+    Ok(PullReport {
+        lock_changed: before != after,
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PushReport {
+    pub committed: bool,
+}
+
+/// Commits every change in the profile (`git add -A`) and pushes to origin.
+pub fn push(layout: &Layout, git: &Git, message: Option<&str>) -> Result<PushReport, ProfileError> {
+    let dir = repo_dir(layout)?;
+    if git
+        .run(Some(&dir), ["remote", "get-url", "origin"])
+        .is_err()
+    {
+        return Err(ProfileError::NoRemote(dir));
+    }
+    git.run(Some(&dir), ["add", "-A"])?;
+    let committed = !git
+        .run_text(Some(&dir), ["status", "--porcelain"])?
+        .is_empty();
+    if committed {
+        let message = message.unwrap_or(DEFAULT_PUSH_MESSAGE);
+        git.run_visible(Some(&dir), ["commit", "--quiet", "-m", message])?;
+    }
+    git.run_visible(Some(&dir), ["push", "--quiet", "-u", "origin", "HEAD"])?;
+    Ok(PushReport { committed })
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -327,5 +441,96 @@ mod tests {
         assert_eq!(s.ignored_legacy, vec![layout.home().join("plugins")]);
         assert_eq!(s.remote, None);
         assert_eq!(s.ahead_behind, None);
+    }
+
+    use crate::test_support::{bare_repo, file_url};
+
+    /// A home with an initialised profile whose origin is a fresh bare repo.
+    fn home_with_remote() -> (tempfile::TempDir, Layout, tempfile::TempDir, String) {
+        let (dir, layout) = home();
+        init(&layout, &git()).unwrap();
+        let (remote_dir, bare) = bare_repo();
+        let url = file_url(&bare);
+        git()
+            .run(
+                Some(&layout.profile_dir()),
+                ["remote", "add", "origin", url.as_str()],
+            )
+            .unwrap();
+        (dir, layout, remote_dir, url)
+    }
+
+    #[test]
+    fn push_then_clone_on_another_home_then_pull() {
+        crate::skip_without_git!();
+        let (_a, a, _remote, url) = home_with_remote();
+        std::fs::write(a.profile_dir().join("config.toml"), "[plugins.x]\nv = 1\n").unwrap();
+        assert!(push(&a, &git(), None).unwrap().committed);
+        assert!(!push(&a, &git(), None).unwrap().committed, "nothing new");
+
+        let (_b, b) = home();
+        let cloned = clone(&b, &git(), &url).unwrap();
+        assert!(cloned.looks_like_profile);
+        assert_eq!(
+            std::fs::read_to_string(b.profile_dir().join("config.toml")).unwrap(),
+            "[plugins.x]\nv = 1\n"
+        );
+        assert!(!b.profile_dir().join("plugins.json").exists());
+        let s = status(&b, &git()).unwrap();
+        assert_eq!(s.ahead_behind, Some((0, 0)));
+        assert_eq!(s.remote.as_deref(), Some(url.as_str()));
+
+        std::fs::write(a.profile_dir().join("plugins.lock"), "format = 1\n").unwrap();
+        push(&a, &git(), Some("lock")).unwrap();
+        assert!(pull(&b, &git()).unwrap().lock_changed);
+        assert!(!pull(&b, &git()).unwrap().lock_changed);
+        assert!(b.profile_dir().join("plugins.lock").is_file());
+    }
+
+    #[test]
+    fn clone_refuses_an_existing_profile_and_a_failed_clone_leaves_nothing() {
+        crate::skip_without_git!();
+        let (_dir, layout) = home();
+        let missing = file_url(&layout.home().join("no-such.git"));
+        assert!(clone(&layout, &git(), &missing).is_err());
+        assert!(!layout.profile_dir().exists());
+        let names: Vec<_> = std::fs::read_dir(layout.home()).unwrap().collect();
+        assert!(names.is_empty(), "no staging folder left: {names:?}");
+
+        init(&layout, &git()).unwrap();
+        assert!(matches!(
+            clone(&layout, &git(), &missing),
+            Err(ProfileError::Exists(_))
+        ));
+    }
+
+    #[test]
+    fn clone_refuses_an_option_disguised_as_a_url() {
+        let (_dir, layout) = home();
+        assert!(matches!(
+            clone(&layout, &git(), "--upload-pack=evil"),
+            Err(ProfileError::BadUrl(_))
+        ));
+    }
+
+    #[test]
+    fn push_needs_a_profile_repository_and_a_remote() {
+        crate::skip_without_git!();
+        let (_dir, layout) = home();
+        assert!(matches!(
+            push(&layout, &git(), None),
+            Err(ProfileError::NoProfile(_))
+        ));
+        std::fs::create_dir(layout.profile_dir()).unwrap();
+        assert!(matches!(
+            push(&layout, &git(), None),
+            Err(ProfileError::NotARepo(_))
+        ));
+        std::fs::remove_dir(layout.profile_dir()).unwrap();
+        init(&layout, &git()).unwrap();
+        assert!(matches!(
+            push(&layout, &git(), None),
+            Err(ProfileError::NoRemote(_))
+        ));
     }
 }

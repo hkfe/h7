@@ -13,6 +13,16 @@ pub enum ProfileCommand {
     Init,
     /// Show where H7 reads its shareable files, and the profile's git state.
     Status,
+    /// Clone a profile into <home>/profile (on a new machine).
+    Clone { url: String },
+    /// Fetch and fast-forward the profile; reports plugins.lock changes.
+    Pull,
+    /// Commit every change in the profile and push it.
+    Push {
+        /// Commit message.
+        #[arg(short, long)]
+        message: Option<String>,
+    },
 }
 
 pub fn run(command: ProfileCommand) -> anyhow::Result<ExitCode> {
@@ -39,6 +49,45 @@ pub fn run(command: ProfileCommand) -> anyhow::Result<ExitCode> {
         ProfileCommand::Status => {
             let status = profile::status(&layout, &git)?;
             print!("{}", status_text(&status, layout.home()));
+            Ok(ExitCode::SUCCESS)
+        }
+        ProfileCommand::Clone { url } => {
+            let report = profile::clone(&layout, &git, &url)?;
+            println!("cloned {url} into {}", report.dir.display());
+            if !report.looks_like_profile {
+                println!(
+                    "note: it holds no config.toml, plugins/, plugins.lock or registries.toml"
+                );
+            }
+            for path in &report.ignored_legacy {
+                println!("ignored while the profile is in use: {}", path.display());
+            }
+            println!(
+                "next: `h7 plugin sync` installs what plugins.lock lists; \
+                 each plugin asks for its permissions on this machine"
+            );
+            server_running_hint();
+            Ok(ExitCode::SUCCESS)
+        }
+        ProfileCommand::Pull => {
+            let report = profile::pull(&layout, &git)?;
+            println!("profile up to date");
+            if report.lock_changed {
+                println!("plugins.lock changed: `h7 plugin sync` installs and removes to match");
+            }
+            println!("changed plugins take effect after `h7 plugin reload`");
+            Ok(ExitCode::SUCCESS)
+        }
+        ProfileCommand::Push { message } => {
+            let report = profile::push(&layout, &git, message.as_deref())?;
+            println!(
+                "{}",
+                if report.committed {
+                    "committed and pushed"
+                } else {
+                    "pushed (nothing new to commit)"
+                }
+            );
             Ok(ExitCode::SUCCESS)
         }
     }
