@@ -214,6 +214,39 @@ local function handle(wf)
     })
 end
 
+-- Closing a session waits for its backend to exit (up to its shutdown grace plus a margin,
+-- 13 s for Codex), longer than a task's finally may take (limits::FINALLY_BUDGET, 10 s). So
+-- the closes run last, side by side, in a task of their own with its own deadline.
+local CLOSE_TIMEOUT = 60 * 1000
+
+local function close_all(ids)
+    local function close_one(id)
+        pcall(h7.sessions.close, id)
+    end
+    local ok = pcall(h7.task.spawn, function(closer)
+        local children = {}
+        for _, id in ids do
+            local spawned, child = pcall(h7.task.spawn, function()
+                close_one(id)
+            end, { parent = closer })
+            if spawned then
+                table.insert(children, child)
+            else
+                close_one(id) -- at the task limit: one after another
+            end
+        end
+        for _, child in children do
+            pcall(child.join, child)
+        end
+    end, { timeout = CLOSE_TIMEOUT })
+    if not ok then
+        -- At the task limit: close them here, as far as the finally budget allows.
+        for _, id in ids do
+            close_one(id)
+        end
+    end
+end
+
 local function cleanup(wf, spec, outcome)
     local state = wf.state
     state.status = outcome.status
@@ -224,15 +257,13 @@ local function cleanup(wf, spec, outcome)
         end
         record.started = nil
     end
-    for _, id in wf.sessions do
-        if outcome.status ~= "done" then
+    -- Interrupts first, all of them: they only send a command, and interrupt always wins.
+    if outcome.status ~= "done" then
+        for _, id in wf.sessions do
             local ok, info = pcall(h7.sessions.get, id)
             if ok and (info.state == "running" or info.state == "starting") then
                 pcall(h7.sessions.interrupt, id)
             end
-        end
-        if spec.close_sessions then
-            pcall(h7.sessions.close, id)
         end
     end
     wf.result = {
@@ -248,6 +279,10 @@ local function cleanup(wf, spec, outcome)
         if not ok then
             h7.log.warn("workflow " .. wf.id .. ": on_end failed: " .. tostring(type(e) == "table" and e.message or e))
         end
+    end
+    -- Closes last: slow ones cannot stop anything above.
+    if spec.close_sessions and #wf.sessions > 0 then
+        close_all(table.clone(wf.sessions))
     end
 end
 
