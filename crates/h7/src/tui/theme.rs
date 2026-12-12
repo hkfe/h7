@@ -28,9 +28,18 @@ const LIGHT: [f64; 3] = [225.0, 225.0, 235.0];
 /// The style of everything the view draws. Without colour every style is
 /// `Style::default()`: no colours and no modifiers, so the view never relies
 /// on a style alone to say something.
+///
+/// Two themes are equal when they draw the same: the runtime compares the
+/// theme of the moment with the one on screen to know whether to draw
+/// again. So a theme holds nothing finer than what reaches the screen:
+/// 8-bit colours, and a palette in whole numbers. The time of day moves the
+/// palette continuously, but the theme only every so often; without colour,
+/// never.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
-    /// The palette the styles were taken from; the H7 mark is painted in it.
+    /// The palette the H7 mark is painted in: that of the hour to the
+    /// nearest whole number, or a fixed one without colour (the mark's
+    /// glyphs do not depend on it).
     palette: Palette,
     color: bool,
     pub user: Style,
@@ -64,17 +73,17 @@ impl Theme {
     /// The theme for a local time of day, `hour` in 0..24. With `no_color`
     /// (`--no-color` or `NO_COLOR`) it has no colours at all.
     pub fn for_hour(hour: f64, no_color: bool) -> Self {
-        let palette = palette_at(hour);
         if no_color {
-            return Theme::plain(palette);
+            return Theme::plain(palette_at(0.0));
         }
+        let palette = palette_at(hour);
         let [first, second, third, fourth, fifth] = palette;
         let fg = |stop| Style::new().fg(rgb(stop, 1.0));
         // The night's indigo at 70% is close to black: `rgb` lifts it just
         // far enough to read, which still leaves it well under ordinary text.
         let dim = Style::new().fg(rgb(first, DIM));
         Theme {
-            palette,
+            palette: palette.map(|stop| stop.map(f64::round)),
             color: true,
             user: fg(second).add_modifier(Modifier::BOLD),
             assistant: Style::new(),
@@ -299,6 +308,34 @@ mod tests {
         assert_eq!(noon.mark([1, 2, 3]).fg, Some(Color::Rgb(1, 2, 3)));
         assert_ne!(noon, Theme::for_hour(0.0, false));
         assert_eq!(Theme::for_hour(0.0, false), Theme::for_hour(24.0, false));
+    }
+
+    /// The runtime draws again when the theme is no longer equal to the one
+    /// on screen: a second later it almost always still is.
+    #[test]
+    fn themes_differ_only_when_what_they_draw_does() {
+        const SECOND: f64 = 1.0 / 3600.0;
+        // Three in the afternoon: when the palette moves fastest.
+        let mut changes = 0;
+        let mut theme = Theme::for_hour(15.0, false);
+        for second in 1..=60 {
+            let next = Theme::for_hour(15.0 + f64::from(second) * SECOND, false);
+            if next != theme {
+                changes += 1;
+                theme = next;
+            }
+        }
+        assert!(changes <= 6, "{changes} changes in a minute");
+        // It does follow the time of day.
+        assert_ne!(Theme::for_hour(15.0, false), Theme::for_hour(15.5, false));
+    }
+
+    #[test]
+    fn without_colour_the_theme_never_changes() {
+        let noon = Theme::for_hour(12.0, true);
+        for hour in [0.0, 6.5, 12.0 + 1.0 / 3600.0, 19.25] {
+            assert_eq!(Theme::for_hour(hour, true), noon, "at {hour}h");
+        }
     }
 
     #[test]
