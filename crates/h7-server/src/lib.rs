@@ -5,6 +5,7 @@ pub mod bus;
 pub mod connection;
 pub mod handlers;
 pub mod plugins;
+pub mod project;
 pub mod session;
 pub mod state;
 pub mod status;

@@ -41,6 +41,8 @@ use h7_protocol::plugin::{CommandInfo, PluginInfo, StatusSegment, ToolCallResult
 /// What a backend needs to start a session.
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
+    /// The id H7 gave the session; chosen before the spawn.
+    pub session_id: String,
     pub cwd: PathBuf,
     pub permission_mode: Option<String>,
     /// The plugin tools the session's agent is given; `None`: none.
@@ -310,6 +312,8 @@ mod tests {
         assert_eq!(launch.args, base.args);
         assert_eq!(launch.env[..1], base.env[..]);
         assert_eq!(launch.env[1], ("H7_SESSION".to_string(), "s1".to_string()));
+        let config: Value = serde_json::from_str(&launch.config_json()).unwrap();
+        assert_eq!(config["mcpServers"]["h7"]["env"]["H7_SESSION"], "s1");
     }
 
     /// A backend that keeps the default description.

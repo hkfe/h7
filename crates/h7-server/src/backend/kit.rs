@@ -150,6 +150,7 @@ async fn fake_session(
     approved: bool,
 ) -> Vec<AgentEvent> {
     let config = SessionConfig {
+        session_id: "test".into(),
         cwd: std::env::temp_dir(),
         permission_mode: None,
         tools,
@@ -258,6 +259,7 @@ async fn every_fake_script_conforms() {
 /// Runs a Codex stand-in session: the twin of `fake_session`.
 async fn codex_session(messages: &[&str], approved: bool) -> Vec<AgentEvent> {
     let config = SessionConfig {
+        session_id: "test".into(),
         cwd: std::env::temp_dir(),
         permission_mode: None,
         tools: None,
@@ -314,6 +316,7 @@ async fn codex_turn(
 #[tokio::test]
 async fn every_codex_script_conforms() {
     let config = SessionConfig {
+        session_id: "test".into(),
         cwd: std::env::temp_dir(),
         permission_mode: None,
         tools: None,
