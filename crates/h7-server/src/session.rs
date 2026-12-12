@@ -44,12 +44,19 @@
 //! session's pending set, a recorded `ApprovalResolved` removes it, and a
 //! resolution of an id that is not pending (one a backend resolves after a
 //! client already did, say) is not recorded at all, so each request is
-//! resolved at most once in the log. `approve` reserves a slot in the command
-//! channel first, then, under the lock, checks that the approval is pending,
-//! records `ApprovalResolved` and sends `AgentCommand::Approval` on the
-//! slot: the check-and-remove is atomic, so the first answer wins and later
-//! ones get `ApprovalNotPending`. A backend's own `ApprovalResolved` clears
-//! the entry too, with nothing sent back.
+//! resolved at most once in the log. An answer (`approve`) first claims its
+//! approval: from then on other answers get `ApprovalNotPending`, yet the
+//! approval stays pending (an interrupt or an exit can still cancel it, and
+//! it still counts) until the claim is released (the answer is done or
+//! dropped). The answer then passes through the bus, where hooks may change
+//! the verdict and nothing else: an answer cannot be dropped. `approve`
+//! reserves a slot in the command channel, then, under the lock, checks that
+//! the approval is still pending, records `ApprovalResolved` and sends
+//! `AgentCommand::Approval` on the slot: the check-and-remove is atomic, so
+//! the first answer wins. Approvals a hook asked for are applied once the
+//! event they came with is recorded. A backend's own `ApprovalResolved`
+//! clears the entry too, with nothing sent back. Notices
+//! (`SessionManager::notice`) are recorded without the bus.
 //!
 //! Pending approvals are cancelled (recorded as `ApprovalResolved { approved:
 //! false }`, oldest first, bypassing the bus, with nothing sent to the
@@ -127,7 +134,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::FutureExt;
-use h7_protocol::event::{AgentEvent, SessionState};
+use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState};
 use h7_protocol::methods::{SessionCreateParams, SessionCreateResult, SessionInfo};
 use h7_protocol::paths;
 use serde::Serialize;
@@ -425,6 +432,18 @@ impl SessionManager {
         self.get(id)?.approve(approval_id, approved).await
     }
 
+    /// Records a `Notice` from H7 or a plugin in the session's log. It bypasses
+    /// the bus: plugins never see notices, so one cannot loop on another's.
+    pub fn notice(&self, id: &str, level: NoticeLevel, text: String) -> Result<(), SessionError> {
+        let session = self.get(id)?;
+        let mut log = session.lock();
+        if log.state == SessionState::Exited {
+            return Err(SessionError::Exited(id.to_string()));
+        }
+        log.append(AgentEvent::Notice { level, text });
+        Ok(())
+    }
+
     /// Asks the backend to shut down and waits for it to exit. Closing an
     /// exited session succeeds at once. The exit is noted at once too (rather
     /// than when the exit watcher gets to it), so closes evict in their order.
@@ -515,6 +534,8 @@ struct Log {
     model: Option<String>,
     /// Ids of the recorded `ApprovalRequested`s not yet resolved, oldest first.
     pending: Vec<String>,
+    /// Pending approvals whose answer is in the bus: other answers refuse them.
+    claimed: Vec<String>,
 }
 
 impl Log {
@@ -540,6 +561,7 @@ impl Log {
                     return false;
                 };
                 self.pending.remove(index);
+                self.claimed.retain(|c| c != id);
             }
             _ => {}
         }
@@ -569,12 +591,15 @@ impl Log {
             self.disk = None;
             // Already cancelled on every exit path; nothing can answer them now.
             self.pending.clear();
+            self.claimed.clear();
         }
     }
 
     /// True if approval `id` can still be answered.
     fn is_pending(&self, id: &str) -> bool {
-        self.state != SessionState::Exited && self.pending.iter().any(|p| p == id)
+        self.state != SessionState::Exited
+            && self.pending.iter().any(|p| p == id)
+            && !self.claimed.iter().any(|c| c == id)
     }
 
     /// Records every pending approval as denied, oldest first, bypassing the
@@ -673,6 +698,7 @@ impl Session {
                 queue: VecDeque::new(),
                 model: None,
                 pending: Vec::new(),
+                claimed: Vec::new(),
             }),
             state,
             disk_done,
@@ -1087,37 +1113,80 @@ impl Session {
         Ok(())
     }
 
-    /// Answers approval `approval_id` if it is pending. The slot for the
-    /// answer is reserved first, without the lock; then, under the lock, the
-    /// approval is checked, `ApprovalResolved` recorded (which removes it from
-    /// the pending set) and the answer sent on the slot. So exactly one answer
-    /// wins, every subscriber sees one resolution, and the backend gets the
-    /// answers in log order. An exit while waiting for the slot cancels the
-    /// approval itself, so this answer then loses.
-    async fn approve(&self, approval_id: String, approved: bool) -> Result<(), SessionError> {
-        // Fails fast on unknown or answered ids, without waiting for a slot.
-        if !self.lock().is_pending(&approval_id) {
-            return Err(SessionError::ApprovalNotPending(approval_id));
+    /// Answers approval `approval_id` if it is pending and not claimed.
+    /// The answer first claims the approval (other answers then lose, but an
+    /// interrupt or an exit can still cancel it, and it still counts as
+    /// pending) and passes through the bus, where hooks may change the
+    /// verdict and nothing else: an answer cannot be dropped. Then the slot
+    /// for the answer is reserved, without the lock; under the lock the
+    /// approval is checked again, `ApprovalResolved` recorded and the answer
+    /// sent on the slot. So exactly one answer wins, every subscriber sees one
+    /// resolution, and the backend gets the answers in log order. Hooks'
+    /// approvals asked for by the answer's event are applied once it is
+    /// recorded.
+    async fn approve(
+        self: &Arc<Self>,
+        approval_id: String,
+        approved: bool,
+    ) -> Result<(), SessionError> {
+        let not_pending = || SessionError::ApprovalNotPending(approval_id.clone());
+        {
+            let mut log = self.lock();
+            if !log.is_pending(&approval_id) {
+                return Err(not_pending());
+            }
+            log.claimed.push(approval_id.clone());
         }
-        let Some(permit) = self.reserve().await else {
-            return Err(SessionError::ApprovalNotPending(approval_id));
+        let _claim = Claim {
+            session: self,
+            id: approval_id.clone(),
         };
-        let permit = permit?;
-        let mut log = self.lock();
-        if !log.is_pending(&approval_id) {
-            // Another answer won, or the approval was cancelled, meanwhile.
-            return Err(SessionError::ApprovalNotPending(approval_id));
-        }
-        let recorded = log.append(AgentEvent::ApprovalResolved {
+        let answer = AgentEvent::ApprovalResolved {
             id: approval_id.clone(),
             approved,
-        });
-        debug_assert!(recorded, "checked pending under this lock");
-        // Milestone 4: the answer will pass through the bus (to-backend direction) here.
-        permit.send(AgentCommand::Approval {
-            id: approval_id,
-            approved,
-        });
+        };
+        let Processed { events, after } = match AssertUnwindSafe(self.through_bus(answer))
+            .catch_unwind()
+            .await
+        {
+            Ok(processed) => processed,
+            Err(panic) => {
+                self.exit_after_failure(format!(
+                    "session pump panicked: {}",
+                    panic_reason(panic.as_ref())
+                ));
+                return Err(not_pending());
+            }
+        };
+        let approved = events
+            .iter()
+            .find_map(|e| match e {
+                AgentEvent::ApprovalResolved { id, approved } if *id == approval_id => {
+                    Some(*approved)
+                }
+                _ => None,
+            })
+            .unwrap_or(approved); // an answer cannot be dropped
+        let Some(permit) = self.reserve().await else {
+            return Err(not_pending());
+        };
+        let permit = permit?;
+        {
+            let mut log = self.lock();
+            if log.state == SessionState::Exited || !log.pending.contains(&approval_id) {
+                return Err(not_pending()); // cancelled while the bus ran
+            }
+            let recorded = log.append(AgentEvent::ApprovalResolved {
+                id: approval_id.clone(),
+                approved,
+            });
+            debug_assert!(recorded, "checked pending under this lock");
+            permit.send(AgentCommand::Approval {
+                id: approval_id,
+                approved,
+            });
+        }
+        self.apply_after(after);
         Ok(())
     }
 
@@ -1170,6 +1239,18 @@ fn abandon(
         }
         .with_current_subscriber(),
     );
+}
+
+/// Releases an approval's claim when its answer is done or abandoned.
+struct Claim<'a> {
+    session: &'a Session,
+    id: String,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.session.lock().claimed.retain(|c| *c != self.id);
+    }
 }
 
 /// The message of a caught panic.
@@ -1309,7 +1390,7 @@ mod tests {
     use super::*;
     use crate::backend::fake::FakeBackend;
     use crate::bus::{AfterRecord, Interceptor};
-    use h7_protocol::event::ToolKind;
+    use h7_protocol::event::{NoticeLevel, ToolKind};
 
     const WAIT: Duration = Duration::from_secs(5);
 
@@ -3776,5 +3857,252 @@ mod tests {
                 text("marker", false)
             ]
         );
+    }
+
+    /// Flips the verdict of every approval_resolved it sees.
+    struct Flip;
+
+    #[async_trait::async_trait]
+    impl Interceptor for Flip {
+        async fn intercept(
+            &self,
+            _: &str,
+            event: AgentEvent,
+            _: &mut AfterRecord,
+        ) -> Vec<AgentEvent> {
+            match event {
+                AgentEvent::ApprovalResolved { id, approved } => {
+                    vec![AgentEvent::ApprovalResolved {
+                        id,
+                        approved: !approved,
+                    }]
+                }
+                other => vec![other],
+            }
+        }
+    }
+
+    /// How long `Hold` keeps an approval_resolved.
+    const HOLD: Duration = Duration::from_millis(200);
+
+    /// Holds every approval_resolved for `HOLD`.
+    struct Hold;
+
+    #[async_trait::async_trait]
+    impl Interceptor for Hold {
+        async fn intercept(
+            &self,
+            _: &str,
+            event: AgentEvent,
+            _: &mut AfterRecord,
+        ) -> Vec<AgentEvent> {
+            if matches!(event, AgentEvent::ApprovalResolved { .. }) {
+                tokio::time::sleep(HOLD).await;
+            }
+            vec![event]
+        }
+    }
+
+    /// Returns no events for an approval_resolved.
+    struct Swallow;
+
+    #[async_trait::async_trait]
+    impl Interceptor for Swallow {
+        async fn intercept(
+            &self,
+            _: &str,
+            event: AgentEvent,
+            _: &mut AfterRecord,
+        ) -> Vec<AgentEvent> {
+            match event {
+                AgentEvent::ApprovalResolved { .. } => vec![],
+                other => vec![other],
+            }
+        }
+    }
+
+    /// Asks, on every approval_requested, for it to be approved once recorded.
+    struct AutoApprove;
+
+    #[async_trait::async_trait]
+    impl Interceptor for AutoApprove {
+        async fn intercept(
+            &self,
+            _: &str,
+            event: AgentEvent,
+            after: &mut AfterRecord,
+        ) -> Vec<AgentEvent> {
+            if let AgentEvent::ApprovalRequested { id, .. } = &event {
+                after.approvals.push((id.clone(), true));
+            }
+            vec![event]
+        }
+    }
+
+    /// Panics on any notice it is handed.
+    struct PanicOnNotice;
+
+    #[async_trait::async_trait]
+    impl Interceptor for PanicOnNotice {
+        async fn intercept(
+            &self,
+            _: &str,
+            event: AgentEvent,
+            _: &mut AfterRecord,
+        ) -> Vec<AgentEvent> {
+            if matches!(event, AgentEvent::Notice { .. }) {
+                panic!("a notice reached the bus");
+            }
+            vec![event]
+        }
+    }
+
+    fn approval(id: &str, approved: bool) -> AgentCommand {
+        AgentCommand::Approval {
+            id: id.into(),
+            approved,
+        }
+    }
+
+    /// An asker session with `interceptor` on the bus, asking for `a1`.
+    async fn asking(
+        interceptor: Arc<dyn Interceptor>,
+    ) -> (Arc<SessionManager>, Arc<Asker>, String) {
+        let mut bus = EventBus::new();
+        bus.add(interceptor);
+        let (sessions, backend) = asker_manager(bus);
+        let sessions = Arc::new(sessions);
+        let id = create(&sessions, asker_params()).await;
+        sessions.send(&id, "a1".into()).await.unwrap();
+        wait_pending(&sessions, 1).await;
+        (sessions, backend, id)
+    }
+
+    #[tokio::test]
+    async fn an_interceptor_can_change_the_verdict() {
+        let _home = TempHome::new();
+        let (sessions, backend, id) = asking(Arc::new(Flip)).await;
+        sessions.approve(&id, "a1".into(), true).await.unwrap();
+        wait_approvals_received(&backend, 1).await;
+        assert_eq!(backend.approvals(), vec![approval("a1", false)]);
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(resolutions(&events), vec![resolved("a1", false)]);
+    }
+
+    #[tokio::test]
+    async fn an_answer_cannot_be_dropped() {
+        let _home = TempHome::new();
+        let (sessions, backend, id) = asking(Arc::new(Swallow)).await;
+        sessions.approve(&id, "a1".into(), true).await.unwrap();
+        wait_approvals_received(&backend, 1).await;
+        assert_eq!(backend.approvals(), vec![approval("a1", true)]);
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(resolutions(&events), vec![resolved("a1", true)]);
+        assert_eq!(sessions.list()[0].pending_approvals, 0);
+    }
+
+    #[tokio::test]
+    async fn a_claimed_approval_refuses_other_answers_but_still_counts() {
+        let _home = TempHome::new();
+        let (sessions, backend, id) = asking(Arc::new(Hold)).await;
+        let first = {
+            let (sessions, id) = (sessions.clone(), id.clone());
+            tokio::spawn(async move { sessions.approve(&id, "a1".into(), true).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // The first answer is in the bus: it holds the claim.
+        assert_not_pending(sessions.approve(&id, "a1".into(), false).await, "a1");
+        assert_eq!(sessions.list()[0].pending_approvals, 1);
+        first.await.unwrap().unwrap();
+        wait_approvals_received(&backend, 1).await;
+        assert_eq!(backend.approvals(), vec![approval("a1", true)]);
+        assert_eq!(sessions.list()[0].pending_approvals, 0);
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_beats_an_answer_still_in_the_bus() {
+        let _home = TempHome::new();
+        let (sessions, backend, id) = asking(Arc::new(Hold)).await;
+        let first = {
+            let (sessions, id) = (sessions.clone(), id.clone());
+            tokio::spawn(async move { sessions.approve(&id, "a1".into(), true).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        sessions.interrupt(&id).await.unwrap();
+        assert_not_pending(first.await.unwrap(), "a1");
+        // The Asker ends the turn on the interrupt.
+        let events = turns(&sessions, &id, 1).await;
+        assert_eq!(resolutions(&events), vec![resolved("a1", false)]);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(backend.approvals().is_empty(), "{:?}", backend.approvals());
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_answer_releases_its_claim() {
+        let _home = TempHome::new();
+        let (sessions, backend, id) = asking(Arc::new(Hold)).await;
+        let abandoned = tokio::time::timeout(
+            Duration::from_millis(50),
+            sessions.approve(&id, "a1".into(), true),
+        )
+        .await;
+        assert!(abandoned.is_err(), "the answer should still be in the bus");
+        // Dropping it released the claim: this answer is taken (after its own hold).
+        sessions.approve(&id, "a1".into(), false).await.unwrap();
+        wait_approvals_received(&backend, 1).await;
+        assert_eq!(backend.approvals(), vec![approval("a1", false)]);
+    }
+
+    #[tokio::test]
+    async fn a_hook_can_approve_the_request_it_sees() {
+        let _home = TempHome::new();
+        // Not `asking`: the hook answers at once, so nothing stays pending.
+        let mut bus = EventBus::new();
+        bus.add(Arc::new(AutoApprove));
+        let (sessions, backend) = asker_manager(bus);
+        let id = create(&sessions, asker_params()).await;
+        sessions.send(&id, "a1".into()).await.unwrap();
+        wait_approvals_received(&backend, 1).await;
+        assert_eq!(backend.approvals(), vec![approval("a1", true)]);
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        let asked = position(&events, is_requested);
+        let answered = position(&events, |e| *e == resolved("a1", true));
+        assert!(asked < answered, "{events:?}");
+        assert_eq!(sessions.list()[0].pending_approvals, 0);
+    }
+
+    #[tokio::test]
+    async fn a_notice_is_recorded_without_the_bus() {
+        let _home = TempHome::new();
+        let mut bus = EventBus::new();
+        bus.add(Arc::new(PanicOnNotice));
+        let sessions = manager_with(bus);
+        let id = create(&sessions, params(None)).await;
+        sessions
+            .notice(&id, NoticeLevel::Warn, "careful".into())
+            .unwrap();
+        let notice = AgentEvent::Notice {
+            level: NoticeLevel::Warn,
+            text: "careful".into(),
+        };
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert!(events.iter().any(|(_, e)| *e == notice), "{events:?}");
+        assert_ne!(sessions.list()[0].state, SessionState::Exited);
+        assert!(matches!(
+            sessions.notice("nope", NoticeLevel::Info, "x".into()),
+            Err(SessionError::NotFound(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_notice_to_an_exited_session_fails() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(None)).await;
+        sessions.close(&id).await.unwrap();
+        assert!(matches!(
+            sessions.notice(&id, NoticeLevel::Info, "late".into()),
+            Err(SessionError::Exited(_))
+        ));
     }
 }
