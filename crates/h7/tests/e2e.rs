@@ -1229,6 +1229,159 @@ fn closing_a_codex_session_ends_the_process() {
     assert!(line.contains("exited"), "{line}");
 }
 
+/// Two `h7 send` issued while a turn is pending: the server queues them, each
+/// prints only its own turn, and the stand-in (which exits 70 on a
+/// `turn/start` during a turn) never sees them overlap.
+#[test]
+fn concurrent_codex_sends_are_queued_and_print_their_own_turn() {
+    use std::io::{BufRead, BufReader};
+
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    // A turn that stays open until its approval is answered.
+    let mut run = ChildGuard(
+        h7_codex(home.path())
+            .args(["run", "--backend", "codex", "approve"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut run_stderr = BufReader::new(run.0.stderr.take().unwrap());
+    let mut line = String::new();
+    run_stderr.read_line(&mut line).unwrap();
+    let id = line
+        .trim()
+        .strip_prefix("session ")
+        .unwrap_or_else(|| panic!("no session line: {line:?}"))
+        .to_string();
+
+    let senders: Vec<_> = ["one", "two"]
+        .into_iter()
+        .map(|text| {
+            ChildGuard(
+                h7_codex(home.path())
+                    .args(["send", &id, text])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            )
+        })
+        .collect();
+    // Give both sends time to reach the server while the turn is open.
+    std::thread::sleep(Duration::from_millis(500));
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let approve = loop {
+        let approve = h7_codex(home.path())
+            .args(["approve", &id, "0"])
+            .output()
+            .unwrap();
+        if approve.status.success() || Instant::now() >= deadline {
+            break approve;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(approve.status.success(), "{}", describe(&approve));
+
+    for (mut sender, text) in senders.into_iter().zip(["one", "two"]) {
+        let status =
+            exited_within(&mut sender.0, Duration::from_secs(20)).expect("send did not exit");
+        let mut out = String::new();
+        sender
+            .0
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut out)
+            .unwrap();
+        assert!(status.success(), "send exited with {status}: {out}");
+        assert_eq!(out, format!("> {text}\necho: {text}\n"));
+    }
+    let status = exited_within(&mut run.0, Duration::from_secs(20)).expect("run did not exit");
+    assert!(status.success(), "run exited with {status}");
+    let log = session_log(home.path(), &id);
+    assert!(!log.contains("protocol violation"), "{log}");
+}
+
+/// True when a process started from the executable `path` is still running.
+#[cfg(unix)]
+fn process_running(path: &Path) -> bool {
+    Command::new("pgrep")
+        .arg("-f")
+        .arg(path)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn process_running(path: &Path) -> bool {
+    let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let powershell = Path::new(&system)
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    let output = Command::new(powershell)
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(format!(
+            "if (Get-Process -Name '{stem}' -ErrorAction SilentlyContinue) {{ 'running' }}"
+        ))
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).contains("running")
+}
+
+/// `h7 server stop` with a Codex session open exits 0 promptly and takes the
+/// whole process tree with it. The stand-in is copied to a name of its own so
+/// that no other test's stand-in can be mistaken for it.
+#[test]
+fn server_stop_leaves_no_codex_process() {
+    let home = tempfile::tempdir().unwrap();
+    let guard = ServerGuard::new(home.path());
+
+    let extension = fake_codex().extension().map(|e| e.to_owned());
+    let mut copy = home.path().join(format!(
+        "fake_codex_stop_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    if let Some(extension) = extension {
+        copy.set_extension(extension);
+    }
+    std::fs::copy(fake_codex(), &copy).unwrap();
+
+    let run = h7(home.path())
+        .env("H7_CODEX_BIN", &copy)
+        .args(["run", "--backend", "codex", "hello"])
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(0), "{}", describe(&run));
+    assert!(process_running(&copy), "the stand-in is not running");
+
+    let started = Instant::now();
+    let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
+    assert!(stop.status.success(), "{}", describe(&stop));
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "server stop took {:?}",
+        started.elapsed()
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process_running(&copy) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!process_running(&copy), "the stand-in outlived the server");
+    drop(guard);
+}
+
 #[test]
 fn help_lists_the_backend_flag() {
     let home = tempfile::tempdir().unwrap();

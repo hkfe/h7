@@ -225,6 +225,46 @@ appears in those modes.
 If the server stops while `run`, `attach` or `send` is following a session,
 the command exits with status 1 and reports `server connection closed`.
 
+## Codex backend
+
+`h7 run --backend codex ...` (or `h7 --backend codex`) drives `codex app-server`.
+
+- Needs: the Codex CLI 0.162.0 or newer, signed in with `codex login`.
+  `H7_CODEX_BIN` names a specific executable. When two versions are installed,
+  the first `codex` on `PATH` is used; put the newer one first, or set
+  `H7_CODEX_BIN`. An older version is refused with a message naming it.
+- Permission modes (`--permission-mode`):
+
+  | Mode | Codex approval policy | Codex sandbox |
+  |---|---|---|
+  | none, `default`, `acceptEdits` | `on-request` | `workspace-write` |
+  | `read-only`, `plan` | `untrusted` | `read-only` |
+  | `full-access`, `bypassPermissions` | `never` | `danger-full-access` |
+
+  Any other value is refused.
+- Tool kinds: every command Codex runs shows as kind `shell`, even one Codex
+  itself parses as a read or a search (Codex's own classification stays in the
+  tool input as `commandActions`). File changes are `edit`, web searches `web`,
+  calls to Codex's own MCP servers `other`.
+- Approvals: Codex's command and file-change approvals appear as H7 approvals
+  (`h7 approve <session> <id>`, add `--deny` to refuse). Denying lets the turn
+  go on: Codex is told the command was declined and carries on. Any other
+  Codex prompt (for instance an MCP elicitation) is refused automatically and
+  H7 shows a notice.
+- Interrupt: Ctrl+C or an interrupt cancels pending approvals and then
+  interrupts the turn; the session stays usable.
+- Usage shows token counts and no cost: Codex reports none.
+- Codex warnings (configuration warnings, MCP servers that fail to start,
+  retried errors) show as notices.
+- Sessions are ephemeral Codex threads: nothing is left in the Codex home, and
+  they cannot be resumed with `codex resume`.
+- Your Codex configuration applies, including the MCP servers it lists. Tool
+  calls of those MCP servers are not confined by the Codex sandbox.
+- On Windows, a failed command with `setup refresh had errors` is a problem of
+  the Codex sandbox on that machine. It is fixed in Codex, not in H7.
+- Closing a session can take up to 10 s: H7 closes Codex's input and waits for
+  it to exit before ending its process tree.
+
 ## Files
 
 Everything lives in the H7 home: `$H7_HOME` if set, otherwise `~/.h7`.
@@ -327,7 +367,7 @@ milestone 2 client ignores `kind` and skips `notice` events.
 
 ## Current limits
 
-- One real backend: Claude Code.
+- Two real backends: Claude Code and Codex.
 - No plugins yet.
 - One UI theme, no configuration file: the keys and colours are fixed.
 - The UI shows text as plain wrapped text: no Markdown rendering, no syntax
