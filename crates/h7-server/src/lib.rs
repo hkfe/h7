@@ -3,6 +3,7 @@
 pub mod backend;
 pub mod bus;
 pub mod connection;
+pub mod exec;
 pub mod handlers;
 pub mod memory;
 pub mod plugins;
@@ -10,6 +11,7 @@ pub mod project;
 pub mod session;
 pub mod state;
 pub mod status;
+mod tree;
 
 use std::path::PathBuf;
 use std::sync::Arc;
