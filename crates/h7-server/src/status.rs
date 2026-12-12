@@ -18,10 +18,12 @@ pub(crate) async fn drive(session: Arc<Session>, plugins: Arc<dyn PluginHost>) {
     // No replay is needed: the usage totals live in the log.
     let mut live = session.subscribe(u64::MAX).live;
     let mut changes = plugins.changes();
+    let mut status_dirty = plugins.status_dirty();
     let mut last: Option<tokio::time::Instant> = None;
     // A host that has dropped its sender never changes again; the session's
     // own updates still drive the status.
     let mut changes_open = true;
+    let mut status_dirty_open = true;
     let mut dirty = true;
     loop {
         if dirty {
@@ -51,6 +53,10 @@ pub(crate) async fn drive(session: Arc<Session>, plugins: Arc<dyn PluginHost>) {
             changed = changes.changed(), if changes_open => {
                 changes_open = changed.is_ok();
                 dirty = changes_open;
+            }
+            changed = status_dirty.changed(), if status_dirty_open => {
+                status_dirty_open = changed.is_ok();
+                dirty = status_dirty_open;
             }
         }
     }
@@ -116,7 +122,12 @@ mod tests {
         fn tools(&self) -> Vec<ToolInfo> {
             Vec::new()
         }
-        async fn call_tool(&self, _: &str, _: serde_json::Value) -> ToolCallResult {
+        async fn call_tool(
+            &self,
+            _: Option<&str>,
+            _: &str,
+            _: serde_json::Value,
+        ) -> ToolCallResult {
             unreachable!("not used by the status tests")
         }
         async fn status(&self, cx: &StatusCx) -> Vec<StatusSegment> {

@@ -1262,7 +1262,7 @@ impl PluginHost for HelloHost {
     fn tools(&self) -> Vec<ToolInfo> {
         Vec::new()
     }
-    async fn call_tool(&self, name: &str, _: serde_json::Value) -> ToolCallResult {
+    async fn call_tool(&self, _: Option<&str>, name: &str, _: serde_json::Value) -> ToolCallResult {
         ToolCallResult {
             text: format!("unknown tool: {name}"),
             is_error: true,

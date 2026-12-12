@@ -24,12 +24,23 @@ use tokio::task::JoinSet;
 #[async_trait::async_trait]
 pub trait Tools: Send + Sync {
     async fn list(&self) -> anyhow::Result<Vec<ToolInfo>>;
-    async fn call(&self, name: &str, input: Value) -> anyhow::Result<ToolCallResult>;
+    /// `session` is the H7 session the calling agent belongs to, when known.
+    async fn call(
+        &self,
+        session: Option<&str>,
+        name: &str,
+        input: Value,
+    ) -> anyhow::Result<ToolCallResult>;
 }
 
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
-pub async fn relay<R, W>(tools: Arc<dyn Tools>, input: R, output: W) -> anyhow::Result<()>
+pub async fn relay<R, W>(
+    tools: Arc<dyn Tools>,
+    session: Option<String>,
+    input: R,
+    output: W,
+) -> anyhow::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -65,9 +76,9 @@ where
         let Some(id) = message.get("id").cloned() else {
             continue; // a notification
         };
-        let (tools, tx) = (Arc::clone(&tools), tx.clone());
+        let (tools, tx, session) = (Arc::clone(&tools), tx.clone(), session.clone());
         tasks.spawn(async move {
-            let _ = tx.send(answer(tools.as_ref(), id, &message).await);
+            let _ = tx.send(answer(tools.as_ref(), session.as_deref(), id, &message).await);
         });
     }
     while tasks.join_next().await.is_some() {}
@@ -76,7 +87,7 @@ where
     Ok(())
 }
 
-async fn answer(tools: &dyn Tools, id: Value, message: &Value) -> Value {
+async fn answer(tools: &dyn Tools, session: Option<&str>, id: Value, message: &Value) -> Value {
     let params = message.get("params").cloned().unwrap_or(Value::Null);
     match message.get("method").and_then(Value::as_str).unwrap_or("") {
         "initialize" => {
@@ -124,7 +135,7 @@ async fn answer(tools: &dyn Tools, id: Value, message: &Value) -> Value {
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match tools.call(&name, input).await {
+            match tools.call(session, &name, input).await {
                 Ok(result) => ok_reply(
                     id,
                     json!({"content": [{"type": "text", "text": result.text}], "isError": result.is_error}),
@@ -153,7 +164,6 @@ fn session_from(value: Option<std::ffi::OsString>) -> Option<String> {
 
 struct ServerTools {
     client: Client,
-    session: Option<String>,
 }
 
 #[async_trait::async_trait]
@@ -162,7 +172,12 @@ impl Tools for ServerTools {
         let result: ToolListResult = self.client.request(method::TOOL_LIST, Empty {}).await?;
         Ok(result.tools)
     }
-    async fn call(&self, name: &str, input: Value) -> anyhow::Result<ToolCallResult> {
+    async fn call(
+        &self,
+        session: Option<&str>,
+        name: &str,
+        input: Value,
+    ) -> anyhow::Result<ToolCallResult> {
         Ok(self
             .client
             .request(
@@ -170,7 +185,7 @@ impl Tools for ServerTools {
                 ToolCallParams {
                     name: name.into(),
                     input,
-                    session_id: self.session.clone(),
+                    session_id: session.map(str::to_string),
                 },
             )
             .await?)
@@ -195,7 +210,8 @@ pub fn run() -> anyhow::Result<ExitCode> {
         };
         let session = session_from(std::env::var_os(SESSION_ENV));
         relay(
-            Arc::new(ServerTools { client, session }),
+            Arc::new(ServerTools { client }),
+            session,
             tokio::io::stdin(),
             tokio::io::stdout(),
         )
@@ -212,6 +228,7 @@ mod tests {
 
     use super::*;
 
+    /// Records the session of each call and echoes it in `session`.
     struct StubTools;
     #[async_trait::async_trait]
     impl Tools for StubTools {
@@ -229,12 +246,22 @@ mod tests {
                 },
             ])
         }
-        async fn call(&self, name: &str, input: Value) -> anyhow::Result<ToolCallResult> {
+        async fn call(
+            &self,
+            session: Option<&str>,
+            name: &str,
+            input: Value,
+        ) -> anyhow::Result<ToolCallResult> {
             if name == "slow" {
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
+            let text = if name == "whoami" {
+                session.unwrap_or("none").to_string()
+            } else {
+                input["text"].as_str().unwrap_or("").into()
+            };
             Ok(ToolCallResult {
-                text: input["text"].as_str().unwrap_or("").into(),
+                text,
                 is_error: false,
             })
         }
@@ -242,9 +269,18 @@ mod tests {
 
     /// Feeds `lines` to the relay and returns every output line, parsed.
     async fn exchange(lines: &[&str]) -> Vec<Value> {
+        exchange_as(None, lines).await
+    }
+
+    async fn exchange_as(session: Option<&str>, lines: &[&str]) -> Vec<Value> {
         let (mut in_w, in_r) = duplex(64 * 1024);
         let (out_w, mut out_r) = duplex(64 * 1024);
-        let relay = tokio::spawn(relay(Arc::new(StubTools), in_r, out_w));
+        let relay = tokio::spawn(relay(
+            Arc::new(StubTools),
+            session.map(str::to_string),
+            in_r,
+            out_w,
+        ));
         for line in lines {
             in_w.write_all(line.as_bytes()).await.unwrap();
             in_w.write_all(b"\n").await.unwrap();
@@ -325,6 +361,15 @@ mod tests {
             out[0]["result"],
             json!({"content":[{"type":"text","text":"hi"}],"isError":false})
         );
+    }
+
+    #[tokio::test]
+    async fn a_call_carries_the_session_of_the_bridge() {
+        let call = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"whoami","arguments":{}}}"#;
+        let out = exchange_as(Some("s9"), &[call]).await;
+        assert_eq!(out[0]["result"]["content"][0]["text"], "s9");
+        let out = exchange(&[call]).await;
+        assert_eq!(out[0]["result"]["content"][0]["text"], "none");
     }
 
     #[tokio::test]

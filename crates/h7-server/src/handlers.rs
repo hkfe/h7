@@ -179,6 +179,7 @@ fn plugin_error(error: PluginError) -> RpcError {
         PluginError::UnknownCommand(_) => code::UNKNOWN_COMMAND,
         PluginError::NotFound(_) => code::PLUGIN_NOT_FOUND,
         PluginError::Failed(_) => code::PLUGIN_FAILED,
+        PluginError::Stale(_) => code::APPROVAL_STALE,
     };
     RpcError::new(code, error.to_string())
 }
@@ -350,7 +351,10 @@ async fn tool_call(state: &ServerState, params: Value) -> Result<Value, RpcError
             });
         }
     }
-    to_value(host.call_tool(&params.name, params.input).await)
+    to_value(
+        host.call_tool(Some(session_id), &params.name, params.input)
+            .await,
+    )
 }
 
 pub(crate) fn session_error(error: SessionError) -> RpcError {

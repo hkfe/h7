@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use h7_protocol::PROTOCOL_VERSION;
 use h7_protocol::codec::{MessageReader, write_message};
-use h7_protocol::event::{AgentEvent, NoticeLevel};
+use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState};
 use h7_protocol::methods::{
     ClientInfo, ClientKind, Empty, HelloParams, HelloResult, ServerStatusResult,
-    SessionCreateResult, SessionEventParams, SessionSubscribeResult, method,
+    SessionCreateParams, SessionCreateResult, SessionEventParams, SessionSubscribeResult, method,
 };
 use h7_protocol::plugin::{
     CommandInfo, CommandListResult, PluginInfo, PluginListResult, PluginState, StatusSegment,
@@ -20,11 +20,16 @@ use h7_protocol::plugin::{
 use h7_protocol::rpc::{Message, Notification, Outcome, Request, Response, code};
 use h7_protocol::test_support::TempHome;
 use h7_protocol::transport::{Stream, connect};
-use h7_server::bus::{AfterRecord, Interceptor};
-use h7_server::plugins::{CommandArgs, PluginError, PluginHost, SessionActions, StatusCx};
+use h7_server::bus::{AfterRecord, Interceptor, ServerTopic};
+use h7_server::memory::{MemoryChange, Scope};
+use h7_server::plugins::{
+    CommandArgs, CoreError, PluginError, PluginHost, SessionActions, StatusCx,
+};
+use h7_server::session::{SessionError, WaitFor, WaitOutcome};
 use h7_server::{ServerConfig, run};
 use serde_json::{Value, json};
 use tokio::io::{ReadHalf, WriteHalf};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 type ServerTask = JoinHandle<anyhow::Result<()>>;
@@ -55,6 +60,10 @@ impl Interceptor for Upper {
 struct StubHost {
     record: Mutex<Vec<String>>,
     actions: Mutex<Option<Arc<dyn SessionActions>>>,
+    changes: watch::Sender<u64>,
+    status_dirty: watch::Sender<u64>,
+    /// Status computations so far, per (session, state).
+    calls: Mutex<HashMap<(String, String), u32>>,
 }
 
 impl StubHost {
@@ -64,6 +73,29 @@ impl StubHost {
 
     fn record(&self) -> Vec<String> {
         self.record.lock().unwrap().clone()
+    }
+
+    /// The actions `start` was given; waits for `start` to have run.
+    async fn actions(&self) -> Arc<dyn SessionActions> {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            if let Some(actions) = self.actions.lock().unwrap().clone() {
+                return actions;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the host was not started"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn bump_changes(&self) {
+        self.changes.send_modify(|n| *n += 1);
+    }
+
+    fn bump_status_dirty(&self) {
+        self.status_dirty.send_modify(|n| *n += 1);
     }
 
     fn info(state: PluginState) -> PluginInfo {
@@ -140,7 +172,13 @@ impl PluginHost for StubHost {
         }]
     }
 
-    async fn call_tool(&self, name: &str, input: Value) -> ToolCallResult {
+    async fn call_tool(
+        &self,
+        session_id: Option<&str>,
+        name: &str,
+        input: Value,
+    ) -> ToolCallResult {
+        self.note(&format!("call {session_id:?} {name}"));
         match name {
             "echo" => ToolCallResult {
                 text: input["text"].as_str().unwrap_or_default().to_string(),
@@ -155,9 +193,25 @@ impl PluginHost for StubHost {
 
     async fn status(&self, cx: &StatusCx) -> Vec<StatusSegment> {
         let state = serde_json::to_value(cx.state).unwrap();
+        let state = state.as_str().unwrap();
+        // The first answer for a session in a state is the bare state name (what the
+        // status tests wait for); each recomputation after it is numbered.
+        let n = {
+            let mut calls = self.calls.lock().unwrap();
+            let n = calls
+                .entry((cx.session.clone(), state.to_string()))
+                .or_insert(0);
+            *n += 1;
+            *n
+        };
+        let text = if n == 1 {
+            state.to_string()
+        } else {
+            format!("{state} #{n}")
+        };
         vec![StatusSegment {
             plugin: "stub".into(),
-            text: state.as_str().unwrap().to_string(),
+            text,
         }]
     }
 
@@ -181,8 +235,12 @@ impl PluginHost for StubHost {
         }))
     }
 
-    fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
-        tokio::sync::watch::channel(0).1
+    fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    fn status_dirty(&self) -> watch::Receiver<u64> {
+        self.status_dirty.subscribe()
     }
 }
 
@@ -733,4 +791,166 @@ async fn a_late_subscriber_gets_the_status_right_after_the_state() {
     assert_eq!(methods[n - 2], method::SESSION_STATE, "{methods:?}");
     drop(late);
     shutdown(first, server).await;
+}
+
+#[tokio::test]
+async fn core_actions_reach_the_sessions() {
+    let _home = TempHome::new();
+    let stub = Arc::new(StubHost::default());
+    let server = start(Some(stub.clone()));
+    let mut c = Conn::open().await;
+    c.hello(&[]).await;
+    let actions = stub.actions().await;
+    let cwd = std::env::temp_dir();
+    let new = |cwd: &std::path::Path| SessionCreateParams {
+        backend: "fake".into(),
+        cwd: cwd.to_path_buf(),
+        prompt: None,
+        permission_mode: None,
+    };
+    let a = actions.create(new(&cwd)).await.unwrap();
+    let b = actions.create(new(&cwd)).await.unwrap();
+    assert_eq!(actions.list().len(), 2);
+    assert_eq!(
+        actions.backend_info(&a).unwrap().models,
+        ["fake-1", "fake-2"]
+    );
+    actions.attach(&b, "stub", "ctx".into()).unwrap();
+    let turn = actions.relay(&a, &b, "ping".into()).await.unwrap();
+    let outcome = actions
+        .wait(&b, WaitFor::Turn(turn), Duration::from_secs(5))
+        .await
+        .unwrap();
+    // The fake's turn result is its echo of what it was sent: the attached context, then the message.
+    assert_eq!(
+        outcome.turn.unwrap().result.as_deref(),
+        Some("echo: ctx\n\nping")
+    );
+    let history = actions.history(&b, 0, 100).unwrap();
+    assert!(
+        history
+            .iter()
+            .any(|(_, e)| matches!(e, AgentEvent::Relay { hop: 1, .. }))
+    );
+    actions.set_mode(&a, "plan".into()).await.unwrap();
+    assert!(matches!(
+        actions.set_model(&a, "nope".into()).await,
+        Err(CoreError::Session(SessionError::Unsupported(_)))
+    ));
+    let memory = actions.memory().unwrap();
+    let mut topics = actions.topics().unwrap();
+    memory
+        .set(&Scope::Global, "k", json!(1), Some("stub"))
+        .unwrap();
+    assert!(matches!(
+        topics.recv().await.unwrap(),
+        ServerTopic::MemoryChanged(MemoryChange { by: Some(_), .. })
+    ));
+    assert_eq!(
+        actions.project_root(&a).unwrap(),
+        h7_server::project::project_root(&std::env::temp_dir())
+    );
+    actions.interrupt(&a).await.unwrap();
+    actions.close(&a).await.unwrap();
+    assert!(matches!(
+        actions
+            .wait(&a, WaitFor::Exited, Duration::from_secs(1))
+            .await,
+        Ok(WaitOutcome {
+            state: SessionState::Exited,
+            ..
+        })
+    ));
+    assert_eq!(actions.setting("stub", "nothing"), None);
+    shutdown(c, server).await;
+}
+
+#[tokio::test]
+async fn tool_calls_carry_their_session() {
+    let _home = TempHome::new();
+    let stub = Arc::new(StubHost::default());
+    let server = start(Some(stub.clone()));
+    let mut c = Conn::open().await;
+    c.hello(&[]).await;
+    stub.actions().await; // started
+    let call = |session: Option<&str>| json!({"name": "echo", "input": {"text": "hi"}, "session_id": session});
+    let _: ToolCallResult = ok(c.request(method::TOOL_CALL, call(Some("s1"))).await);
+    let _: ToolCallResult = ok(c.request(method::TOOL_CALL, call(None)).await);
+    assert_eq!(
+        stub.record(),
+        ["started", "call Some(\"s1\") echo", "call None echo"]
+    );
+
+    // A fake session making the call itself passes its own id.
+    let id = c.create(None).await;
+    c.subscribe(&id).await;
+    let _: Value = ok(c
+        .request(
+            method::SESSION_SEND,
+            json!({"session_id": id, "text": "call echo {\"text\":\"x\"}"}),
+        )
+        .await);
+    c.events_until(|e| matches!(e, AgentEvent::ApprovalRequested { .. }))
+        .await;
+    let _: Value = ok(c
+        .request(
+            method::SESSION_APPROVE,
+            json!({"session_id": id, "approval_id": "c1", "approved": true}),
+        )
+        .await);
+    c.events_until(is_turn_end).await;
+    assert_eq!(
+        stub.record().last().cloned(),
+        Some(format!("call Some({id:?}) echo"))
+    );
+    shutdown(c, server).await;
+}
+
+#[tokio::test]
+async fn command_changed_reaches_completion_clients() {
+    let _home = TempHome::new();
+    let stub = Arc::new(StubHost::default());
+    let server = start(Some(stub.clone()));
+    let mut a = Conn::open().await;
+    a.hello(&["completion"]).await;
+    let mut b = Conn::open().await;
+    b.hello(&[]).await;
+
+    stub.bump_changes();
+    let n = a.notification().await;
+    assert_eq!(n.method, method::COMMAND_CHANGED);
+    assert!(
+        b.try_notification(Duration::from_millis(300))
+            .await
+            .is_none()
+    );
+    drop(b);
+    shutdown(a, server).await;
+}
+
+#[tokio::test]
+async fn status_dirty_recomputes_the_segments() {
+    let _home = TempHome::new();
+    let stub = Arc::new(StubHost::default());
+    let server = start(Some(stub.clone()));
+    let mut c = Conn::open().await;
+    c.hello(&["commands"]).await;
+    let id = c.create(Some("hi")).await;
+    c.subscribe(&id).await;
+    c.methods_until_status("idle").await;
+
+    stub.bump_status_dirty();
+    loop {
+        let n = c.notification().await;
+        if n.method == method::STATUS_UPDATED {
+            let p: StatusUpdatedParams = serde_json::from_value(n.params).unwrap();
+            if p.segments
+                .first()
+                .is_some_and(|s| s.text.starts_with("idle #"))
+            {
+                break;
+            }
+        }
+    }
+    shutdown(c, server).await;
 }
