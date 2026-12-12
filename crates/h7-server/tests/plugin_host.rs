@@ -1020,16 +1020,18 @@ async fn tool_calls_carry_their_session() {
     let mut c = Conn::open().await;
     c.hello(&[]).await;
     stub.actions().await; // started
+    let id = c.create(None).await;
     let call = |session: Option<&str>| json!({"name": "echo", "input": {"text": "hi"}, "session_id": session});
-    let _: ToolCallResult = ok(c.request(method::TOOL_CALL, call(Some("s1"))).await);
-    let _: ToolCallResult = ok(c.request(method::TOOL_CALL, call(None)).await);
+    let _: ToolCallResult = ok(c.request(method::TOOL_CALL, call(Some(&id))).await);
+    // A call for no session never reaches the host.
+    let (code, _) = err(c.request(method::TOOL_CALL, call(None)).await);
+    assert_eq!(code, code::INVALID_PARAMS);
     assert_eq!(
         stub.record(),
-        ["started", "call Some(\"s1\") echo", "call None echo"]
+        ["started".to_string(), format!("call Some({id:?}) echo")]
     );
 
     // A fake session making the call itself passes its own id.
-    let id = c.create(None).await;
     c.subscribe(&id).await;
     let _: Value = ok(c
         .request(
