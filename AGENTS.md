@@ -96,7 +96,7 @@ Also:
 - Branch from `staging`; open the PR into `staging`. Only release and hotfix
   PRs target `master`.
 - Small PRs, one change each. The PR title becomes the changelog line.
-- Merge commits only (`gh pr merge --merge`). Never squash or rebase-merge.
+- Feature PRs into `staging`: `gh pr merge --rebase`. Release PRs and back-merges: `gh pr merge --merge`. Never squash.
 - Commit messages: plain imperative, optional area prefix
   (`TUI: ...`, `Tests: ...`).
 - Commit messages and PR bodies carry no `Co-Authored-By` trailer and no

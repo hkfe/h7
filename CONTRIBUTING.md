@@ -82,8 +82,11 @@ instructions for AI coding agents.
 ## Branches
 
 Branch from `staging` and open the PR into `staging`. Only release and
-hotfix PRs go into `master` (see `RELEASING.md`). Every PR is merged with a
-**merge commit**; never squash or rebase-merge. Never force-push `master` or
+hotfix PRs go into `master` (see `RELEASING.md`). Feature PRs into `staging` are
+**rebase-merged** so every commit lands on `staging` as written; never
+squash. Release PRs (`staging` into `master`) and back-merges (`master` into
+`staging`) use a **merge commit**, because rebasing them would rewrite
+commits and make the two branches diverge. Never force-push `master` or
 `staging`.
 
 ## Pull requests
@@ -110,7 +113,8 @@ hotfix PRs go into `master` (see `RELEASING.md`). Every PR is merged with a
   needed), commits the SVGs to the `pr-assets` branch and fills in the
   "UI preview" section of the PR body, adding the `ui-preview` label. If a
   change adds a screen, add a scene to `crates/h7/src/tui/snapshot.rs`.
-- **Merge commits only.** Merge with *Create a merge commit*.
+- **Rebase and merge** for feature PRs (`gh pr merge --rebase`); never
+  squash. Release and back-merge PRs use *Create a merge commit*.
 
 To render the previews yourself:
 

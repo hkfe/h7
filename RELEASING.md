@@ -52,7 +52,8 @@ Tags are `vX.Y.Z` and always match `Cargo.toml` on the tagged commit.
    `master`. It also starts CI on that branch.
 2. Review the PR. Edit `CHANGELOG.md` on the `release/vX.Y.Z` branch if the
    entry needs work (sort lines into *Added*, *Fixed*, ...; drop noise).
-3. **Merge the PR** once CI is green. Prefer *Create a merge commit*.
+3. **Merge the PR** once CI is green. Use *Create a merge commit* (not rebase: rebasing would rewrite the
+   commits and make `master` and `staging` diverge).
 
 That is all. The push to `master` runs *Tag release*, which:
 
