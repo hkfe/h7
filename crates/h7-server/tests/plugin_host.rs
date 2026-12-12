@@ -15,7 +15,7 @@ use h7_protocol::methods::{
 };
 use h7_protocol::plugin::{
     CommandInfo, CommandListResult, PluginInfo, PluginListResult, PluginState, StatusSegment,
-    ToolCallResult, ToolInfo, ToolListResult,
+    StatusUpdatedParams, ToolCallResult, ToolInfo, ToolListResult,
 };
 use h7_protocol::rpc::{Message, Notification, Outcome, Request, Response, code};
 use h7_protocol::test_support::TempHome;
@@ -145,8 +145,12 @@ impl PluginHost for StubHost {
         }
     }
 
-    async fn status(&self, _cx: &StatusCx) -> Vec<StatusSegment> {
-        Vec::new()
+    async fn status(&self, cx: &StatusCx) -> Vec<StatusSegment> {
+        let state = serde_json::to_value(cx.state).unwrap();
+        vec![StatusSegment {
+            plugin: "stub".into(),
+            text: state.as_str().unwrap().to_string(),
+        }]
     }
 
     fn list(&self) -> Vec<PluginInfo> {
@@ -286,6 +290,35 @@ impl Conn {
     async fn subscribe(&mut self, id: &str) {
         let params = json!({"session_id": id, "from_seq": 0});
         let _: SessionSubscribeResult = ok(self.request(method::SESSION_SUBSCRIBE, params).await);
+    }
+
+    /// The next notification, or None if none comes within `within`.
+    async fn try_notification(&mut self, within: Duration) -> Option<Notification> {
+        if let Some(n) = self.inbox.pop_front() {
+            return Some(n);
+        }
+        match tokio::time::timeout(within, self.reader.next()).await {
+            Ok(Ok(Some(Message::Notification(n)))) => Some(n),
+            Ok(other) => panic!("expected a notification, got {other:?}"),
+            Err(_) => None,
+        }
+    }
+
+    /// Methods of the notifications up to and including the first
+    /// `status.updated` whose text is `text`.
+    async fn methods_until_status(&mut self, text: &str) -> Vec<String> {
+        let mut methods = Vec::new();
+        loop {
+            let n = self.notification().await;
+            let done = n.method == method::STATUS_UPDATED && {
+                let p: StatusUpdatedParams = serde_json::from_value(n.params).unwrap();
+                p.segments.len() == 1 && p.segments[0].text == text
+            };
+            methods.push(n.method);
+            if done {
+                return methods;
+            }
+        }
     }
 
     /// Events (in order) until `done` accepts them.
@@ -531,4 +564,68 @@ async fn shutdown_stops_the_host_once_after_the_sessions() {
         std::fs::read_to_string(home.path().join("sessions").join(format!("{id}.jsonl"))).unwrap();
     let last = log.lines().last().unwrap();
     assert!(last.contains("session_exited"), "{last}");
+}
+
+fn is_turn_end(event: &AgentEvent) -> bool {
+    matches!(event, AgentEvent::TurnCompleted { .. })
+}
+
+#[tokio::test]
+async fn a_client_with_commands_gets_status_updates() {
+    let _home = TempHome::new();
+    let server = start(Some(Arc::new(StubHost::default())));
+    let mut c = Conn::open().await;
+    c.hello(&["commands"]).await;
+    let id = c.create(Some("hi")).await;
+    c.subscribe(&id).await;
+    let methods = c.methods_until_status("idle").await;
+    assert!(methods.contains(&method::SESSION_EVENT.to_string()));
+    shutdown(c, server).await;
+}
+
+#[tokio::test]
+async fn a_client_without_commands_gets_no_status_updates() {
+    let _home = TempHome::new();
+    let server = start(Some(Arc::new(StubHost::default())));
+    let mut c = Conn::open().await;
+    c.hello(&[]).await;
+    let id = c.create(Some("hi")).await;
+    c.subscribe(&id).await;
+    c.events_until(is_turn_end).await;
+    // Longer than the status interval, so a status would have been pushed.
+    let mut seen = Vec::new();
+    while let Some(n) = c.try_notification(Duration::from_millis(700)).await {
+        seen.push(n.method);
+    }
+    assert!(
+        !seen.iter().any(|m| m == method::STATUS_UPDATED),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .all(|m| m == method::SESSION_EVENT || m == method::SESSION_STATE),
+        "{seen:?}"
+    );
+    shutdown(c, server).await;
+}
+
+#[tokio::test]
+async fn a_late_subscriber_gets_the_status_right_after_the_state() {
+    let _home = TempHome::new();
+    let server = start(Some(Arc::new(StubHost::default())));
+    let mut first = Conn::open().await;
+    first.hello(&["commands"]).await;
+    let id = first.create(Some("hi")).await;
+    first.subscribe(&id).await;
+    first.methods_until_status("idle").await;
+
+    let mut late = Conn::open().await;
+    late.hello(&["commands"]).await;
+    late.subscribe(&id).await;
+    let methods = late.methods_until_status("idle").await;
+    let n = methods.len();
+    assert_eq!(methods[n - 1], method::STATUS_UPDATED, "{methods:?}");
+    assert_eq!(methods[n - 2], method::SESSION_STATE, "{methods:?}");
+    drop(late);
+    shutdown(first, server).await;
 }

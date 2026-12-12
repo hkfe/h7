@@ -146,7 +146,9 @@ use tracing::instrument::WithSubscriber;
 use crate::backend::conform::{Conform, Violation};
 use crate::backend::{AgentCommand, BackendHandle, BackendRegistry, McpLaunch, SessionConfig};
 use crate::bus::{AfterRecord, EventBus, Processed};
-use crate::plugins::PluginHost;
+use crate::plugins::{PluginHost, StatusCx};
+use crate::status;
+use h7_protocol::plugin::StatusSegment;
 
 /// Live updates a subscriber may fall behind by before it starts losing them.
 pub const LIVE_CAPACITY: usize = 1024;
@@ -180,8 +182,13 @@ const EXITED: &str = "session exited";
 
 #[derive(Debug, Clone)]
 pub enum SessionUpdate {
-    Event { seq: u64, event: AgentEvent },
+    Event {
+        seq: u64,
+        event: AgentEvent,
+    },
     State(SessionState),
+    /// The plugins' status segments changed. Never recorded in the log.
+    Status(Vec<StatusSegment>),
 }
 
 /// Stored events with seq > `from_seq`, and a receiver for everything after them.
@@ -192,6 +199,8 @@ pub struct Subscription {
     pub last_seq: u64,
     pub replay: Vec<(u64, AgentEvent)>,
     pub live: broadcast::Receiver<SessionUpdate>,
+    /// The plugins' status segments at the moment of subscribing.
+    pub status: Vec<StatusSegment>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -334,7 +343,7 @@ impl SessionManager {
         );
     }
 
-    fn get(&self, id: &str) -> Result<Arc<Session>, SessionError> {
+    pub(crate) fn get(&self, id: &str) -> Result<Arc<Session>, SessionError> {
         self.sessions()
             .all
             .iter()
@@ -407,6 +416,9 @@ impl SessionManager {
             session
         };
         self.watch_exit(&session);
+        if let Some(plugins) = &self.options.plugins {
+            tokio::spawn(status::drive(session.clone(), plugins.clone()).with_current_subscriber());
+        }
         tracing::info!(session_id = %session.id, backend = %session.backend, "session created");
 
         // Record what the backend has emitted so far before the prompt. Best
@@ -528,7 +540,7 @@ impl SessionManager {
     }
 }
 
-struct Session {
+pub(crate) struct Session {
     id: String,
     backend: String,
     cwd: PathBuf,
@@ -588,6 +600,12 @@ struct Log {
     pending: Vec<String>,
     /// Pending approvals whose answer is in the bus: other answers refuse them.
     claimed: Vec<String>,
+    /// Summed from the recorded `Usage` events.
+    input_tokens: u64,
+    output_tokens: u64,
+    cost_usd: Option<f64>,
+    /// The plugins' status segments, as last set.
+    status: Vec<StatusSegment>,
 }
 
 impl Log {
@@ -603,6 +621,17 @@ impl Log {
     fn append(&mut self, event: AgentEvent) -> bool {
         match &event {
             AgentEvent::SessionStarted { model, .. } => self.model.clone_from(model),
+            AgentEvent::Usage {
+                input_tokens,
+                output_tokens,
+                cost_usd,
+            } => {
+                self.input_tokens = self.input_tokens.saturating_add(*input_tokens);
+                self.output_tokens = self.output_tokens.saturating_add(*output_tokens);
+                if let Some(cost) = cost_usd {
+                    self.cost_usd = Some(self.cost_usd.unwrap_or(0.0) + cost);
+                }
+            }
             // A repeated request for an id already pending stays one entry.
             AgentEvent::ApprovalRequested { id, .. } if !self.pending.contains(id) => {
                 self.pending.push(id.clone());
@@ -751,6 +780,10 @@ impl Session {
                 model: None,
                 pending: Vec::new(),
                 claimed: Vec::new(),
+                input_tokens: 0,
+                output_tokens: 0,
+                cost_usd: None,
+                status: Vec::new(),
             }),
             state,
             disk_done,
@@ -780,7 +813,7 @@ impl Session {
         }
     }
 
-    fn subscribe(&self, from_seq: u64) -> Subscription {
+    pub(crate) fn subscribe(&self, from_seq: u64) -> Subscription {
         let log = self.lock();
         let start = log.events.partition_point(|(seq, _)| *seq <= from_seq);
         Subscription {
@@ -788,6 +821,28 @@ impl Session {
             last_seq: log.last_seq(),
             replay: log.events[start..].to_vec(),
             live: log.live.subscribe(),
+            status: log.status.clone(),
+        }
+    }
+
+    /// Stores the segments and broadcasts them if they changed.
+    pub(crate) fn set_status(&self, segments: Vec<StatusSegment>) {
+        let mut log = self.lock();
+        if log.status != segments {
+            log.status.clone_from(&segments);
+            let _ = log.live.send(SessionUpdate::Status(segments));
+        }
+    }
+
+    pub(crate) fn status_cx(&self) -> StatusCx {
+        let log = self.lock();
+        StatusCx {
+            session: self.id.clone(),
+            state: log.state,
+            model: log.model.clone(),
+            input_tokens: log.input_tokens,
+            output_tokens: log.output_tokens,
+            cost_usd: log.cost_usd,
         }
     }
 
@@ -2316,7 +2371,7 @@ mod tests {
             match update {
                 SessionUpdate::State(state) => states.push(state),
                 SessionUpdate::Event { event, .. } if is_turn_end(&event) => ends += 1,
-                SessionUpdate::Event { .. } => {}
+                SessionUpdate::Event { .. } | SessionUpdate::Status(_) => {}
             }
         }
         wait_idle(&sessions).await;

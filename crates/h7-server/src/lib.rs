@@ -7,6 +7,7 @@ pub mod handlers;
 pub mod plugins;
 pub mod session;
 pub mod state;
+pub mod status;
 
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -44,9 +44,7 @@ impl ClientHandle {
         *self.capabilities.lock().unwrap_or_else(|e| e.into_inner()) = capabilities;
     }
 
-    /// True if the client announced `name` in `hello`. Not used by the server
-    /// itself yet (status pushes will).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// True if the client announced `name` in `hello`.
     pub(crate) fn has_capability(&self, name: &str) -> bool {
         self.capabilities
             .lock()

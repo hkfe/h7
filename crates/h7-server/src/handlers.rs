@@ -10,7 +10,7 @@ use h7_protocol::methods::{
 };
 use h7_protocol::plugin::{
     CommandListResult, CommandRunParams, PluginListResult, PluginNameParams, PluginReloadParams,
-    ToolCallParams, ToolListResult,
+    StatusSegment, StatusUpdatedParams, ToolCallParams, ToolListResult,
 };
 use h7_protocol::rpc::{Message, Notification, Request, Response, RpcError, code};
 use serde::Serialize;
@@ -412,6 +412,22 @@ async fn push_state(
     push(client, method::SESSION_STATE, params).await
 }
 
+async fn push_status(
+    client: &ClientHandle,
+    session_id: &str,
+    segments: Vec<StatusSegment>,
+) -> bool {
+    // Only clients that listed `commands` know `status.updated`.
+    if !client.has_capability(capability::COMMANDS) {
+        return true;
+    }
+    let params = StatusUpdatedParams {
+        session_id: session_id.to_string(),
+        segments,
+    };
+    push(client, method::STATUS_UPDATED, params).await
+}
+
 /// Delivers the replay, the state at subscription time and then every live
 /// update to the client. If the broadcast receiver lags, subscribes again from
 /// the last seq delivered, so the stream has no gap and no duplicate.
@@ -441,6 +457,11 @@ async fn forward(
         if !push_state(&client, &session_id, subscription.state).await {
             return;
         }
+        if !subscription.status.is_empty()
+            && !push_status(&client, &session_id, subscription.status.clone()).await
+        {
+            return;
+        }
         loop {
             match subscription.live.recv().await {
                 Ok(SessionUpdate::Event { seq, event }) => {
@@ -451,6 +472,11 @@ async fn forward(
                 }
                 Ok(SessionUpdate::State(session_state)) => {
                     if !push_state(&client, &session_id, session_state).await {
+                        return;
+                    }
+                }
+                Ok(SessionUpdate::Status(segments)) => {
+                    if !push_status(&client, &session_id, segments).await {
                         return;
                     }
                 }
