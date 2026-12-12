@@ -1424,6 +1424,26 @@ mod tests {
         assert_gone(&grandchild).await;
     }
 
+    /// A child that exits by itself, cleanly, does not leave its descendants
+    /// running: the group is killed once more right after the child is
+    /// reaped. (Windows kills them when the job handle closes.)
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_clean_exit_kills_the_grandchild() {
+        let (mut h, grandchild) = spawn_with_grandchild().await;
+        // `burst 0` prints nothing more and exits with code 0.
+        send(&h, message("burst 0")).await;
+        let events = rest(&mut h).await;
+        assert!(
+            matches!(
+                events.last(),
+                Some(AgentEvent::SessionExited { code: Some(0) })
+            ),
+            "{events:?}"
+        );
+        assert_gone(&grandchild).await;
+    }
+
     /// A script shim (`.cmd` on Windows, a shell script elsewhere) runs like a program.
     #[tokio::test]
     async fn a_script_shim_can_be_spawned() {

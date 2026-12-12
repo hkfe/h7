@@ -10,8 +10,10 @@
 //!   its assignment is not in the job.
 //! - Unix: the child leads its own process group (`process_group(0)`), which
 //!   its descendants inherit. A kill sends `SIGKILL` to the group, and so
-//!   does dropping the tree before the child was reaped. A descendant that
-//!   moves to another group or session (`setsid`, `setpgid`) escapes.
+//!   does dropping the tree before the child was reaped, and so does the
+//!   child being reaped: whatever it left running (a dev server it started,
+//!   say) goes with it. A descendant that moves to another group or session
+//!   (`setsid`, `setpgid`) escapes.
 //!
 //! If the tree cannot be set up, a warning is logged and a kill reaches only
 //! the direct child, which the caller always kills as well.
@@ -60,13 +62,20 @@ impl ProcessTree {
         }
     }
 
-    /// The child has been reaped. On Unix its process group id may be reused
-    /// once the group is empty, so the group is no longer killed, not even
-    /// on drop. On Windows the job stays: dropping it still kills any
-    /// descendant left running.
+    /// The child has been reaped: kills the descendants it left running.
+    /// On Unix the group is killed once, now; after that its id may be
+    /// reused once the group is empty, so it is never killed again, not even
+    /// on drop. On Windows the job stays: dropping it kills any descendant
+    /// left running. Call it right after the reap, and only once.
     pub(super) fn child_reaped(&mut self) {
-        if let Some(tree) = &mut self.inner {
-            tree.child_reaped();
+        if let Some(tree) = &mut self.inner
+            && let Err(error) = tree.child_reaped()
+        {
+            tracing::warn!(
+                backend = self.backend,
+                %error,
+                "cannot kill what the backend left running"
+            );
         }
     }
 }
@@ -147,7 +156,9 @@ mod imp {
 
         /// The job handle stays open: on drop it kills any leftover
         /// descendant, and its id cannot be reused while it is open.
-        pub(super) fn child_reaped(&mut self) {}
+        pub(super) fn child_reaped(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
 }
 
@@ -180,9 +191,10 @@ mod imp {
             let Some(pgid) = self.pgid else {
                 return Ok(());
             };
-            // SAFETY: killpg takes no pointers. `pgid` is the group the child
-            // leads; the child is not yet reaped, so its pid, and with it the
-            // group id, cannot have been reused.
+            // SAFETY: killpg takes no pointers, so it cannot break memory
+            // safety. `pgid` is the group the child leads: before the child
+            // is reaped its id cannot have been reused; right after the reap
+            // see `child_reaped`.
             if unsafe { libc::killpg(pgid, libc::SIGKILL) } != 0 {
                 let error = io::Error::last_os_error();
                 // No process left in the group (some systems say so for a
@@ -196,8 +208,17 @@ mod imp {
             Ok(())
         }
 
-        pub(super) fn child_reaped(&mut self) {
+        /// Kills what is left in the group, once, and forgets the group.
+        /// The child has just been reaped, so its group id stays valid only
+        /// while descendants are still in the group; a group id cannot be
+        /// reused while the group has members. If none are left, the kill
+        /// finds nothing (`ESRCH`, which `kill` takes as success) unless, in
+        /// the moment since the reap, the pid space has wrapped around and
+        /// a new process has taken that id and made itself a group leader.
+        pub(super) fn child_reaped(&mut self) -> io::Result<()> {
+            let killed = self.kill();
             self.pgid = None;
+            killed
         }
     }
 
