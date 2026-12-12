@@ -1,7 +1,4 @@
 //! The `ctx` tables a plugin function gets: one for hooks, one for commands, one for status.
-//!
-//! The plugin instance that calls them arrives with the next tasks.
-#![allow(dead_code)]
 
 use std::cell::RefCell;
 use std::rc::Rc;

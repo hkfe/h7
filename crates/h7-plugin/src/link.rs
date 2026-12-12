@@ -13,7 +13,6 @@ pub struct SessionLink {
     pub actions: Arc<dyn SessionActions>,
 }
 
-#[allow(dead_code)] // used by `ctx.send`; see `api::ctx`
 /// A task on the server runtime, aborted when this is dropped.
 pub(crate) struct AbortOnDrop<T>(pub tokio::task::JoinHandle<T>);
 
