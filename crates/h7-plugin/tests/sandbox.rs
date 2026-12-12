@@ -448,7 +448,12 @@ fn a_plugin_can_catch_its_own_out_of_memory() {
             // depends on the allocator: either the plugin sees `false`, or the
             // error reaches the host as a memory fault. Both leave the state usable.
             match plugin.call(&source).await {
-                Ok(values) => assert_eq!(values.front(), Some(&Value::Boolean(false))),
+                Ok(values) => {
+                    assert_eq!(values.front(), Some(&Value::Boolean(false)));
+                    // The plugin caught the error and its garbage is still on the heap: without
+                    // a collection, even compiling the next chunk can run out of memory.
+                    plugin.lua.gc_collect().expect("collect");
+                }
                 Err(error) => assert!(matches!(error, HandlerError::Memory), "{error:?}"),
             }
             plugin.works().await;

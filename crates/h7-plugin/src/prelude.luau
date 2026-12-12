@@ -92,6 +92,13 @@ local h7 = {
         interrupt = wrap(raw.sessions_interrupt),
         close = wrap(raw.sessions_close),
     },
+    ui = {
+        panel = wrap(raw.ui_panel),
+        update = wrap(raw.ui_update),
+        remove = wrap(raw.ui_remove),
+        notify = wrap(raw.ui_notify),
+        formatter = wrap(raw.ui_formatter),
+    },
 }
 
 -- Task handles: `t:join()`, `t:cancel()`, `t:status()`; the functions ignore the `self` the colon passes.

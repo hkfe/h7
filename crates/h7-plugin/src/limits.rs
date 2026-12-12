@@ -67,6 +67,12 @@ pub const HOOK_BUDGET: Duration = Duration::from_millis(100);
 pub const STATUS_BUDGET: Duration = Duration::from_millis(100);
 /// One run of a slash command.
 pub const COMMAND_BUDGET: Duration = Duration::from_secs(10);
+/// One widget event handler.
+pub const UI_BUDGET: Duration = Duration::from_secs(10);
+/// One formatter call.
+pub const FORMAT_BUDGET: Duration = Duration::from_millis(50);
+/// Formatters one plugin may register.
+pub const MAX_FORMATTERS: usize = 32;
 /// One call of a plugin tool.
 pub const TOOL_BUDGET: Duration = Duration::from_secs(60);
 /// A tool may ask for up to this (`timeout_ms`), e.g. to wait for another agent.
