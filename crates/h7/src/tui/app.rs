@@ -1121,12 +1121,14 @@ impl App {
 
     /// The plugin approval keys: `a`, `d` and Esc, while the bar shows and
     /// the input is empty (so that typing is never taken for an answer).
-    /// None when the key is not one of them.
+    /// None when the key is not one of them. While a turn runs, Esc is the
+    /// interrupt, not "later".
     fn plugin_key(&mut self, key: &KeyEvent) -> Option<Vec<Effect>> {
         if self.mode != Mode::Normal || !self.input.is_empty() || self.plugin_prompt().is_none() {
             return None;
         }
         let approved = match (key.code, keys::typed_char(key)) {
+            (KeyCode::Esc, _) if self.running_session().is_some() => return None,
             (KeyCode::Esc, _) if key.modifiers.is_empty() => None,
             (_, Some('a')) => Some(true),
             (_, Some('d')) => Some(false),
@@ -4277,6 +4279,27 @@ mod model_tests {
         );
         assert_eq!(app.plugin_prompt(), None);
         assert!(!app.approval_bar());
+    }
+
+    #[test]
+    fn esc_interrupts_a_running_turn_even_with_the_plugin_bar_up() {
+        let mut app = completing_app();
+        running(&mut app, "s1");
+        app.update(Action::PluginApprovalNeeded(git_plugin("g")));
+        wait(&mut app, 2000);
+        assert_eq!(
+            app.update(key(KeyCode::Esc)),
+            [Effect::Interrupt {
+                session_id: "s1".into()
+            }]
+        );
+        // The bar is still up: Esc was not taken for "later".
+        assert!(app.plugin_prompt().is_some());
+        // Its letters still answer while the turn runs.
+        assert!(matches!(
+            app.update(key(KeyCode::Char('a'))).as_slice(),
+            [Effect::ApprovePlugin { approved: true, .. }]
+        ));
     }
 
     #[test]
