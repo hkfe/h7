@@ -157,6 +157,7 @@ impl Theme {
             | LineKind::ApprovalDenied
             | LineKind::Error => self.error,
             LineKind::Exited | LineKind::Notice => self.dim,
+            LineKind::Styled(token) => self.token(token),
         }
     }
 
@@ -366,6 +367,15 @@ mod tests {
             assert_eq!(theme.line(kind).fg, Some(ERROR));
         }
         assert_eq!(theme.line(LineKind::Assistant), Style::default());
+    }
+
+    #[test]
+    fn a_styled_line_takes_its_tokens_style() {
+        let theme = Theme::for_hour(9.0, false);
+        assert_eq!(theme.line(LineKind::Styled(StyleToken::Error)), theme.error);
+        for token in [StyleToken::Text, StyleToken::Ok, StyleToken::Dim] {
+            assert_eq!(theme.line(LineKind::Styled(token)), theme.token(token));
+        }
     }
 
     /// Relative luminance of an sRGB colour (WCAG 2).

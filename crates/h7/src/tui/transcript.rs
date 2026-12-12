@@ -1,6 +1,7 @@
 //! Agent events -> transcript items -> wrapped lines.
 
 use h7_protocol::event::{AgentEvent, NoticeLevel, ToolKind};
+use h7_protocol::ui::{Span, StyleToken};
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -57,6 +58,12 @@ pub enum Item {
     Context(String),
     /// A message relayed between sessions: `⇄ <from> → <to> (hop <n>): <first line>`.
     Relay(String),
+    /// A plugin's own event: the lines its formatter made (empty: the fallback line).
+    Custom {
+        plugin: String,
+        name: String,
+        lines: Vec<Span>,
+    },
 }
 
 /// The most items a transcript keeps. A session can run for days; what the
@@ -299,10 +306,18 @@ impl Transcript {
                 );
                 self.push(Item::Relay(sanitize(&line)));
             }
-            AgentEvent::Usage { .. }
-            | AgentEvent::Raw { .. }
-            | AgentEvent::Custom { .. }
-            | AgentEvent::Unknown => {}
+            AgentEvent::Custom {
+                plugin, name, view, ..
+            } => {
+                self.close_partial();
+                let lines = view.as_ref().map(|v| v.lines.clone()).unwrap_or_default();
+                self.push(Item::Custom {
+                    plugin: sanitize(plugin),
+                    name: sanitize(name),
+                    lines,
+                });
+            }
+            AgentEvent::Usage { .. } | AgentEvent::Raw { .. } | AgentEvent::Unknown => {}
         }
         true
     }
@@ -420,6 +435,8 @@ pub enum LineKind {
     Error,
     Exited,
     Notice,
+    /// A line drawn in a plugin's style token.
+    Styled(StyleToken),
 }
 
 /// One screen line of the transcript, never wider than the width it was
@@ -571,6 +588,22 @@ fn wrap_item(first: bool, item: &Item, width: usize, lines: &mut Vec<Line>) {
         // One dim line each; the rest of the text is in the session's log.
         Item::Context(text) | Item::Relay(text) => {
             push(LineKind::Notice, truncate(text, width));
+        }
+        Item::Custom {
+            plugin,
+            name,
+            lines: view,
+        } => {
+            if view.is_empty() {
+                for line in prefixed(&format!("{plugin}: {name}"), "· ", width) {
+                    push(LineKind::Notice, line);
+                }
+            }
+            for span in view {
+                for line in wrap_text(&sanitize(&span.text), width) {
+                    push(LineKind::Styled(span.style), line);
+                }
+            }
         }
     }
 }
@@ -755,6 +788,7 @@ pub fn display_width(text: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use h7_protocol::ui::Block;
     use serde_json::json;
 
     use super::*;
@@ -978,6 +1012,73 @@ mod tests {
             assert!(transcript.apply(i as u64 + 1, event), "{event:?}");
         }
         transcript
+    }
+
+    fn custom(view: Option<Vec<Span>>) -> AgentEvent {
+        AgentEvent::Custom {
+            plugin: "build".into(),
+            name: "result".into(),
+            data: json!({}),
+            view: view.map(|lines| Block { lines }),
+        }
+    }
+
+    #[test]
+    fn a_custom_event_shows_its_view() {
+        let t = applied(&[custom(Some(vec![
+            Span::styled("build passed", StyleToken::Ok),
+            Span::plain("2 warnings in a long line here"),
+        ]))]);
+        assert_eq!(
+            texts(&wrap(t.items(), 12)),
+            [
+                (LineKind::Styled(StyleToken::Ok), "build passed"),
+                (LineKind::Styled(StyleToken::Text), "2 warnings"),
+                (LineKind::Styled(StyleToken::Text), "in a long"),
+                (LineKind::Styled(StyleToken::Text), "line here"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_custom_event_without_a_view_has_a_fallback_line() {
+        for view in [None, Some(vec![])] {
+            let t = applied(&[custom(view)]);
+            assert_eq!(
+                texts(&wrap(t.items(), 40)),
+                [(LineKind::Notice, "· build: result")]
+            );
+        }
+    }
+
+    #[test]
+    fn custom_view_text_is_sanitised() {
+        let t = applied(&[custom(Some(vec![Span::plain("a\x1b[2Jb")]))]);
+        let lines = wrap(t.items(), 40);
+        assert!(!lines.is_empty());
+        assert!(lines.iter().all(|l| !l.text.contains('\x1b')), "{lines:?}");
+    }
+
+    #[test]
+    fn custom_lines_count_like_any_other() {
+        let mut t = applied(&[
+            AgentEvent::UserMessage {
+                text: "hello there friend".into(),
+                turn: Some(1),
+            },
+            custom(Some(vec![
+                Span::styled("build passed", StyleToken::Ok),
+                Span::plain("2 warnings in a long line here"),
+            ])),
+            custom(None),
+            AgentEvent::AssistantText {
+                text: "one two three four".into(),
+                partial: false,
+            },
+        ]);
+        for width in [1, 5, 12, 40] {
+            assert_eq!(t.line_count(width), wrap(t.items(), width).len(), "{width}");
+        }
     }
 
     #[test]
