@@ -33,12 +33,13 @@ use h7_protocol::plugin::{
 };
 use h7_server::bus::{AfterRecord, Interceptor};
 use h7_server::plugins::{CommandArgs, PluginError, PluginHost, SessionActions, StatusCx};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use tracing::instrument::WithSubscriber;
 
 use crate::config::{PluginsFile, discover};
 use crate::instance::{Budgets, Health, HookResult, InstanceConfig, PluginHandle};
 use crate::limits::DEFAULT_MEMORY_BYTES;
+use crate::link::AbortOnDrop;
 use crate::link::SessionLink;
 use crate::permissions::{Grants, read_manifest};
 
@@ -193,6 +194,8 @@ pub struct PluginManager {
     /// Serialises start, reload, enable, disable and stop. The interceptor never takes it.
     control: tokio::sync::Mutex<()>,
     changes: watch::Sender<u64>,
+    /// Hands server topics to the plugins that hooked them; ends with the manager.
+    forwarder: Mutex<Option<AbortOnDrop<()>>>,
 }
 
 impl PluginManager {
@@ -209,6 +212,7 @@ impl PluginManager {
             })),
             control: tokio::sync::Mutex::new(()),
             changes: watch::channel(0).0,
+            forwarder: Mutex::new(None),
         })
     }
 
@@ -387,6 +391,40 @@ impl PluginManager {
     fn info(&self, name: &str) -> Option<PluginInfo> {
         self.infos().get(name).cloned()
     }
+
+    /// Sends every server topic to the plugins that hooked it. It takes the current chain for
+    /// each topic, as the interceptor does, so a reload is seen at once.
+    fn forward_topics(&self) {
+        let Some(link) = self.link.get() else {
+            return;
+        };
+        let Some(mut topics) = link.actions.topics() else {
+            return;
+        };
+        let me = self.me.clone();
+        let task = link.runtime.spawn(async move {
+            loop {
+                match topics.recv().await {
+                    Ok(topic) => {
+                        let Some(manager) = me.upgrade() else {
+                            return;
+                        };
+                        for plugin in &manager.chain().plugins {
+                            plugin.topic(&topic);
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        tracing::warn!(missed, "plugins missed server topics");
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        });
+        *self
+            .forwarder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(AbortOnDrop(task));
+    }
 }
 
 #[async_trait::async_trait]
@@ -401,10 +439,15 @@ impl PluginHost for PluginManager {
         let file = PluginsFile::load(&self.options.plugins_file);
         let affected = BTreeSet::new();
         self.reload_set(&affected, wanted, &file).await;
+        self.forward_topics();
     }
 
     async fn stop(&self) {
         let _control = self.control.lock().await;
+        self.forwarder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         let chain = self.chain();
         join_all(chain.plugins.iter().map(|p| p.stop())).await;
         self.publish(Vec::new());

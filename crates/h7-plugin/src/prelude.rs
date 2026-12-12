@@ -21,14 +21,24 @@ pub struct Prelude {
     pub h7: Table,
     pub invoke: Function,
     pub wrap: Function,
+    /// `memory_for(session)`: the table that becomes `ctx.memory`.
+    pub memory_for: Function,
 }
 
 /// Runs prelude.luau with (raw, null, array_mt) and returns the public table, the shim and `wrap`.
 pub fn load(lua: &Lua, raw: Table) -> mlua::Result<Prelude> {
     let chunk = load_text(lua, PRELUDE.as_bytes(), "=h7/prelude")?;
-    let (h7, invoke, wrap) =
-        chunk.call::<(Table, Function, Function)>((raw, lua.null(), lua.array_metatable()))?;
-    Ok(Prelude { h7, invoke, wrap })
+    let (h7, invoke, wrap, memory_for) = chunk.call::<(Table, Function, Function, Function)>((
+        raw,
+        lua.null(),
+        lua.array_metatable(),
+    ))?;
+    Ok(Prelude {
+        h7,
+        invoke,
+        wrap,
+        memory_for,
+    })
 }
 
 /// For raw host functions: `Ok(v)` becomes `(true, v…)`, `Err(HostError)` becomes `(false, { code, message })`.

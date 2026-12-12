@@ -44,6 +44,11 @@ local h7 = {
         encode = wrap(raw.json_encode),
         decode = wrap(raw.json_decode),
         array = function(t)
+            -- A list the host made (h7.memory.list, h7.sessions.list) already is one: its
+            -- metatable is protected, and getmetatable shows that as `false`.
+            if t ~= nil and getmetatable(t) == false then
+                return t
+            end
             return setmetatable(t or {}, array_mt)
         end,
     },
@@ -71,4 +76,39 @@ local h7 = {
     },
 }
 
-return h7, invoke, wrap
+-- h7.memory.update runs plugin code between a read and a compare-and-set: no lock is held meanwhile.
+local function update(scope, key, fn, opts)
+    for _ = 1, raw.memory_update_retries do
+        local value, version = wrap(raw.memory_get_versioned)(scope, key, opts)
+        local new = fn(value)
+        local ok, written = wrap(raw.memory_cas)(scope, key, version, new, opts)
+        if ok then
+            return written
+        end
+    end
+    error({ code = "limit", message = "h7.memory.update: the value kept changing; gave up" }, 2)
+end
+
+local memory = {
+    get = wrap(raw.memory_get),
+    set = wrap(raw.memory_set),
+    delete = wrap(raw.memory_delete),
+    list = wrap(raw.memory_list),
+    update = update,
+}
+h7.memory = memory
+
+-- ctx.memory: the same calls bound to one session (nil: a tool called without one). Never inferred
+-- from the running job, because the jobs of one plugin interleave at awaits.
+local function memory_for(session)
+    local opts = if session then table.freeze({ session = session }) else table.freeze({})
+    return table.freeze({
+        get = function(scope, key) return memory.get(scope, key, opts) end,
+        set = function(scope, key, value) return memory.set(scope, key, value, opts) end,
+        delete = function(scope, key) return memory.delete(scope, key, opts) end,
+        list = function(scope, prefix) return memory.list(scope, prefix, opts) end,
+        update = function(scope, key, fn) return update(scope, key, fn, opts) end,
+    })
+end
+
+return h7, invoke, wrap, memory_for

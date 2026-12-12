@@ -75,6 +75,8 @@ pub const MAX_TOOL_BUDGET: Duration = Duration::from_secs(600);
 pub const SESSION_SENDS_PER_MINUTE: usize = 120;
 /// `h7.sessions.wait` without a timeout: the calling job's own budget still applies.
 pub const WAIT_DEFAULT: Duration = Duration::from_secs(600);
+/// `h7.memory.update` tries this many times before it gives up.
+pub const UPDATE_RETRIES: u32 = 8;
 pub const MAX_HOOKS: usize = 64;
 pub const MAX_COMMANDS: usize = 32;
 pub const MAX_TOOLS: usize = 32;

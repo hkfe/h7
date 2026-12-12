@@ -144,13 +144,48 @@ impl Harness {
     /// A fake session in a fresh temporary directory, subscribed from its start.
     async fn session(&self) -> String {
         let cwd = tempfile::tempdir().unwrap();
+        let id = self.session_in(cwd.path()).await;
+        self.dirs.lock().unwrap().push(cwd);
+        id
+    }
+
+    /// A temporary project directory (it has a `.git`), kept for the life of the test.
+    fn project_dir(&self) -> PathBuf {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let path = dir.path().to_path_buf();
+        self.dirs.lock().unwrap().push(dir);
+        path
+    }
+
+    /// Runs `command` every 50 ms until its notice satisfies `until`, for at most one second;
+    /// returns the last notice either way.
+    async fn poll_notice(
+        &self,
+        session: &str,
+        command: &str,
+        until: impl Fn(&str) -> bool,
+    ) -> String {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            self.run_command(session, command, "").await.unwrap();
+            let text = self.last_notice(session).await;
+            if until(&text) || tokio::time::Instant::now() >= deadline {
+                return text;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// A fake session in `cwd`, subscribed from its start.
+    async fn session_in(&self, cwd: &std::path::Path) -> String {
         let created: SessionCreateResult = self
             .client
             .request(
                 method::SESSION_CREATE,
                 SessionCreateParams {
                     backend: "fake".into(),
-                    cwd: cwd.path().to_path_buf(),
+                    cwd: cwd.to_path_buf(),
                     // A session without a prompt stays `starting`: the first turn makes it idle.
                     prompt: Some("hello".into()),
                     permission_mode: None,
@@ -158,7 +193,6 @@ impl Harness {
             )
             .await
             .unwrap();
-        self.dirs.lock().unwrap().push(cwd);
         let _: SessionSubscribeResult = self
             .client
             .request(
@@ -505,4 +539,92 @@ async fn a_plugin_cannot_loop_sessions_past_four_hops() {
     });
     assert!(refused, "{events:?}");
     h.finish().await;
+}
+
+#[tokio::test]
+async fn memory_tools_share_project_memory_across_sessions() {
+    let h = Harness::start(&["notes-memory"]).await;
+    let project = h.project_dir();
+    let a = h.session_in(&project).await;
+    let b = h.session_in(&project).await;
+    h.turn_approving_tools(&a, r#"call memory_write {"key":"style","value":"tabs"}"#)
+        .await;
+    let events = h
+        .turn_approving_tools(&b, r#"call memory_read {"key":"style"}"#)
+        .await;
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ToolResult { output, .. } if output == "tabs")),
+        "{events:?}"
+    );
+    let elsewhere = h.session().await;
+    let events = h
+        .turn_approving_tools(&elsewhere, r#"call memory_read {}"#)
+        .await;
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ToolResult { output, .. } if output == "[]")),
+        "{events:?}"
+    );
+    for _ in 0..3 {
+        h.run_command(&a, "count", "").await.unwrap();
+    }
+    assert_eq!(h.last_notice(&a).await, "count 3");
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn memory_changes_reach_hooked_plugins() {
+    let h = Harness::start(&["notes-memory", "memory-watch"]).await;
+    let s = h.session().await;
+    h.run_command(&s, "poke", "").await.unwrap();
+    assert_eq!(h.last_notice(&s).await, "project: permission_denied");
+    h.run_command(&s, "count", "").await.unwrap();
+    // Topics are delivered asynchronously: poll the watcher for up to 1 s.
+    let heard = h
+        .poll_notice(&s, "heard", |t| t.contains("project:notes-memory/count"))
+        .await;
+    assert!(heard.contains("global:poked:memory-watch"), "{heard}");
+    assert!(
+        heard.contains("project:notes-memory/count:notes-memory"),
+        "{heard}"
+    );
+    // The test plugin's /remember writes are heard too, signed by it.
+    h.run_command(&s, "remember", "x").await.unwrap();
+    let heard = h
+        .poll_notice(&s, "heard", |t| t.contains("notes-memory/note/"))
+        .await;
+    assert!(
+        heard.contains("project:notes-memory/note/000002:notes-memory"),
+        "{heard}"
+    );
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn remember_and_recall_live_only_in_the_test_plugin() {
+    let h = Harness::start(&["notes-memory"]).await;
+    let project = h.project_dir();
+    let a = h.session_in(&project).await;
+    h.run_command(&a, "remember", "we use tabs").await.unwrap();
+    let b = h.session_in(&project).await;
+    h.run_command(&b, "recall", "").await.unwrap();
+    assert_eq!(h.last_notice(&b).await, "- we use tabs");
+    let events = h.turn(&b, "go").await;
+    assert!(
+        events.contains(&AgentEvent::Context {
+            text: "Notes the user asked you to recall:\n- we use tabs".into(),
+            from: "notes-memory".into()
+        }),
+        "{events:?}"
+    );
+    h.finish().await;
+    // Without the plugin, H7 has no such commands.
+    let bare = Harness::start(&[]).await;
+    let s = bare.session().await;
+    let error = bare.run_command(&s, "remember", "x").await.unwrap_err();
+    assert_eq!(error.code, h7_protocol::rpc::code::UNKNOWN_COMMAND);
+    bare.finish().await;
 }

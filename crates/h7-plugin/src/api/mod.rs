@@ -30,6 +30,7 @@ use crate::registry::Registry;
 
 pub mod basics;
 pub(crate) mod ctx;
+pub mod memory;
 pub mod register;
 pub mod sessions;
 
@@ -87,6 +88,7 @@ pub fn install(lua: &Lua, cx: Rc<ApiContext>) -> mlua::Result<Prelude> {
     basics::install(lua, &raw, &cx)?;
     register::install(lua, &raw, &cx)?;
     sessions::install(lua, &raw, &cx)?;
+    memory::install(lua, &raw, &cx)?;
     let prelude = prelude::load(lua, raw)?;
     let log: Table = prelude.h7.get("log")?;
     lua.globals().set("print", log.get::<Function>("info")?)?;

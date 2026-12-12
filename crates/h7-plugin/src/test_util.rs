@@ -112,6 +112,7 @@ pub struct TestState {
     pub gate: Arc<Gate>,
     pub shim: Function,
     pub wrap: Function,
+    pub memory_for: Function,
     pub registry: Rc<RefCell<Registry>>,
     pub logged: Logged,
     dir: tempfile::TempDir,
@@ -155,11 +156,13 @@ impl TestState {
         });
         let mut shim = None;
         let mut wrap = None;
+        let mut memory_for = None;
         let (lua, gate) = sandbox::build(dir.path(), memory_bytes, |lua| {
             let prelude = api::install(lua, cx)?;
             extra(lua)?;
             shim = Some(prelude.invoke);
             wrap = Some(prelude.wrap);
+            memory_for = Some(prelude.memory_for);
             Ok(prelude.h7)
         })
         .expect("build the state");
@@ -168,6 +171,7 @@ impl TestState {
             gate,
             shim: shim.expect("the API was installed"),
             wrap: wrap.expect("the API was installed"),
+            memory_for: memory_for.expect("the API was installed"),
             registry,
             logged,
             dir,
@@ -242,9 +246,27 @@ pub struct RecordingActions {
     pub thread: std::sync::Mutex<Option<String>>,
     /// Set when a `send` of "hang" is dropped.
     pub hung: Arc<std::sync::atomic::AtomicBool>,
+    /// The topics the store publishes on.
+    pub topics: h7_server::bus::Topics,
+    /// A real store, when made with `with_memory`.
+    pub store: Option<Arc<h7_server::memory::MemoryStore>>,
 }
 
 impl RecordingActions {
+    /// With a real `MemoryStore` in `dir`; every session's project root is `/proj`.
+    pub fn with_memory(dir: &Path) -> Self {
+        let topics = h7_server::bus::Topics::new();
+        let store = Arc::new(h7_server::memory::MemoryStore::new(
+            dir.to_path_buf(),
+            topics.clone(),
+        ));
+        Self {
+            topics,
+            store: Some(store),
+            ..Self::default()
+        }
+    }
+
     fn note(&self, line: String) {
         self.calls.lock().unwrap().push(line);
     }
@@ -405,6 +427,19 @@ impl h7_server::plugins::SessionActions for RecordingActions {
             state: h7_protocol::event::SessionState::Idle,
             turn,
         })
+    }
+
+    fn project_root(&self, id: &str) -> Result<std::path::PathBuf, h7_server::plugins::CoreError> {
+        Self::fail(id)?;
+        Ok(std::path::PathBuf::from("/proj"))
+    }
+
+    fn memory(&self) -> Option<Arc<h7_server::memory::MemoryStore>> {
+        self.store.clone()
+    }
+
+    fn topics(&self) -> Option<tokio::sync::broadcast::Receiver<h7_server::bus::ServerTopic>> {
+        Some(self.topics.subscribe())
     }
 
     fn attach(

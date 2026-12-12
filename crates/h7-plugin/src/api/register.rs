@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use h7_protocol::event::NOT_HOOKABLE;
 use h7_protocol::plugin::{BUILTIN_COMMANDS, ToolInfo, is_command_name, is_tool_name};
+use h7_server::bus::TOPIC_NAMES;
 use mlua::{Lua, Table, Value};
 
 use super::{ApiContext, host_fn};
@@ -17,19 +18,20 @@ use crate::limits::{
     COMMAND_DESCRIPTION_CHARS, MAX_COMMANDS, MAX_HOOKS, MAX_TOOL_BUDGET, MAX_TOOLS,
     TOOL_DESCRIPTION_BYTES, TOOL_SCHEMA_BYTES,
 };
+use crate::permissions::Grants;
 use crate::prelude::reply;
-use crate::registry::{ALL_HOOKS, CommandEntry, Hook, Registry, ToolEntry, mask_of};
+use crate::registry::{ALL_HOOKS, CommandEntry, Hook, Registry, ToolEntry, TopicHook, mask_of};
 
 fn closed(what: &str) -> HostError {
     HostError::invalid_argument(format!("{what} can only be called while the plugin loads"))
 }
 
 pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Result<()> {
-    let registry = Rc::clone(&cx.registry);
+    let (registry, grants) = (Rc::clone(&cx.registry), Rc::clone(&cx.grants));
     raw.set(
         "on",
         host_fn(lua, move |lua, (kind, handler): (Value, Value)| {
-            reply(lua, on(&registry, kind, handler))
+            reply(lua, on(&registry, &grants, kind, handler))
         })?,
     )?;
     let registry = Rc::clone(&cx.registry);
@@ -64,7 +66,12 @@ fn utf8(value: mlua::LuaString, what: &str) -> Result<String, HostError> {
         .map_err(|_| HostError::invalid_argument(format!("{what} is not UTF-8")))
 }
 
-fn on(registry: &RefCell<Registry>, kind: Value, handler: Value) -> Result<(), HostError> {
+fn on(
+    registry: &RefCell<Registry>,
+    grants: &Grants,
+    kind: Value,
+    handler: Value,
+) -> Result<(), HostError> {
     let mut reg = registry.borrow_mut();
     if !reg.open {
         return Err(closed("h7.on"));
@@ -79,6 +86,33 @@ fn on(registry: &RefCell<Registry>, kind: Value, handler: Value) -> Result<(), H
         return Err(HostError::invalid_argument(format!(
             "h7.on: {kind} events do not pass through plugins"
         )));
+    }
+    if TOPIC_NAMES.contains(&kind.as_str()) {
+        // Topics carry the keys of every scope: some memory grant is needed to hear them.
+        if !grants.any_memory() {
+            return Err(HostError::new(
+                ErrorCode::PermissionDenied,
+                format!(
+                    "h7.on: '{kind}' needs a memory grant in plugin.toml (permissions: memory = [...])"
+                ),
+            ));
+        }
+        let Value::Function(handler) = handler else {
+            return Err(HostError::invalid_argument(
+                "h7.on: the handler must be a function",
+            ));
+        };
+        if reg.hooks.len() + reg.topics.len() >= MAX_HOOKS {
+            return Err(HostError::new(
+                ErrorCode::Limit,
+                format!("h7.on: at most {MAX_HOOKS} hooks"),
+            ));
+        }
+        reg.topics.push(TopicHook {
+            name: kind,
+            handler,
+        });
+        return Ok(());
     }
     let mask = if kind == "*" {
         ALL_HOOKS
@@ -515,6 +549,43 @@ mod tests {
                 );
                 assert_eq!(code_of(&st, &body).await, "invalid_argument", "{bad}");
             }
+        });
+    }
+
+    #[test]
+    fn memory_changed_needs_a_memory_grant() {
+        use h7_protocol::plugin::{MemoryScope, PermissionSet};
+        on_plugin_thread(|| async {
+            let st = TestState::new();
+            st.open_registry();
+            assert_eq!(
+                code_of(&st, r#"h7.on("memory_changed", f)"#).await,
+                "permission_denied"
+            );
+            assert!(st.registry.borrow().topics.is_empty());
+
+            let granted = TestState::with_parts(
+                Grants::new(
+                    "test-plugin",
+                    std::path::Path::new("."),
+                    PermissionSet {
+                        memory: vec![MemoryScope::Global],
+                        ..PermissionSet::default()
+                    },
+                ),
+                None,
+            );
+            granted.open_registry();
+            granted
+                .run(r#"h7.on("memory_changed", function() end)"#, SECOND)
+                .await
+                .unwrap();
+            assert_eq!(granted.registry.borrow().topics.len(), 1);
+            assert_eq!(granted.registry.borrow().topics[0].name, "memory_changed");
+            assert_eq!(
+                code_of(&granted, r#"h7.on("memory_changed", 42)"#).await,
+                "invalid_argument"
+            );
         });
     }
 }
