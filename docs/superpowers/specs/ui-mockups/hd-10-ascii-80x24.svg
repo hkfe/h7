@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="432" viewBox="0 0 720 432">
+<title>H7 Horizon: ASCII fallback</title>
+<style>text{font-family:"JetBrains Mono","Cascadia Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px;white-space:pre}</style>
+<rect width="720" height="432" fill="#0f1117"/>
+<text x="9" y="157.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" font-weight="bold" xml:space="preserve">|</text>
+<text x="27" y="157.5" textLength="207" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">run the full test suite</text>
+<text x="9" y="193.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" font-weight="bold" xml:space="preserve">*</text>
+<text x="27" y="193.5" textLength="297" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">I&#x27;ll run it across the workspace.</text>
+<text x="9" y="229.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#5ad48c" font-weight="bold" xml:space="preserve">+</text>
+<text x="27" y="229.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve">Edited</text>
+<text x="90" y="229.5" textLength="171" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">src/tui/snapshot.rs</text>
+<text x="279" y="229.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#7fe3a3" xml:space="preserve">+2</text>
+<text x="306" y="229.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#ff9a9a" xml:space="preserve">-1</text>
+<text x="9" y="265.5" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">+-</text>
+<text x="36" y="265.5" textLength="153" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" font-weight="bold" xml:space="preserve">Permission needed</text>
+<text x="198" y="265.5" textLength="405" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">---------------------------------------------</text>
+<text x="612" y="265.5" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">1 of 1</text>
+<text x="675" y="265.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">---+</text>
+<text x="9" y="283.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">|</text>
+<text x="702" y="283.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">|</text>
+<text x="9" y="301.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">|</text>
+<text x="36" y="301.5" textLength="171" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve">Allow Claude to run</text>
+<text x="216" y="301.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff" font-weight="bold" xml:space="preserve">cargo</text>
+<text x="270" y="301.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff" xml:space="preserve">test</text>
+<text x="315" y="301.5" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">--workspace</text>
+<text x="414" y="301.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" font-weight="bold" xml:space="preserve">?</text>
+<text x="702" y="301.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">|</text>
+<text x="9" y="319.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">|</text>
+<text x="702" y="319.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">|</text>
+<text x="9" y="337.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">|</text>
+<text x="36" y="337.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#5ad48c" font-weight="bold" xml:space="preserve">y</text>
+<text x="54" y="337.5" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">allow</text>
+<text x="126" y="337.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#ff6e6e" font-weight="bold" xml:space="preserve">n</text>
+<text x="144" y="337.5" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">deny</text>
+<text x="207" y="337.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" font-weight="bold" xml:space="preserve">v</text>
+<text x="225" y="337.5" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#e4e6ee" xml:space="preserve">full input</text>
+<text x="522" y="337.5" textLength="162" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">enter never allows</text>
+<text x="702" y="337.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">|</text>
+<text x="9" y="355.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">|</text>
+<text x="702" y="355.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">|</text>
+<text x="9" y="373.5" textLength="702" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">+----------------------------------------------------------------------------+</text>
+<text x="0" y="391.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459" xml:space="preserve">-</text>
+<text x="18" y="391.5" textLength="153" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" font-weight="bold" xml:space="preserve">? waiting for you</text>
+<text x="189" y="391.5" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#868a9c" xml:space="preserve">12s</text>
+<text x="225" y="391.5" textLength="495" lengthAdjust="spacingAndGlyphs" fill="#3d4459" xml:space="preserve">-------------------------------------------------------</text>
+<text x="9" y="409.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3fd6ff" font-weight="bold" xml:space="preserve">&gt;</text>
+<text x="27" y="409.5" textLength="207" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-style="italic" xml:space="preserve">type to queue a message</text>
+<text x="9" y="427.5" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" font-weight="bold" xml:space="preserve">?</text>
+<text x="27" y="427.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" xml:space="preserve">needs you</text>
+<text x="135" y="427.5" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">claude | opus</text>
+<text x="279" y="427.5" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" xml:space="preserve">ask first</text>
+</svg>
