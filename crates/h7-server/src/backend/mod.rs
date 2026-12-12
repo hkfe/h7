@@ -249,7 +249,13 @@ impl PluginHost for StubHost {
     fn commands(&self) -> Vec<CommandInfo> {
         Vec::new()
     }
-    async fn run_command(&self, _: &str, name: &str, _: CommandArgs) -> Result<(), PluginError> {
+    async fn run_command(
+        &self,
+        _: &str,
+        name: &str,
+        _: CommandArgs,
+        _: Option<u64>,
+    ) -> Result<(), PluginError> {
         Err(PluginError::UnknownCommand(name.into()))
     }
     fn tools(&self) -> Vec<ToolInfo> {

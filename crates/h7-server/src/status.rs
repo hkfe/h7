@@ -116,7 +116,13 @@ mod tests {
         fn commands(&self) -> Vec<CommandInfo> {
             Vec::new()
         }
-        async fn run_command(&self, _: &str, _: &str, _: CommandArgs) -> Result<(), PluginError> {
+        async fn run_command(
+            &self,
+            _: &str,
+            _: &str,
+            _: CommandArgs,
+            _: Option<u64>,
+        ) -> Result<(), PluginError> {
             Ok(())
         }
         fn tools(&self) -> Vec<ToolInfo> {

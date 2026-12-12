@@ -16,6 +16,7 @@ use h7_protocol::plugin::{
     ToolListResult,
 };
 use h7_protocol::rpc::{Message, Notification, Request, Response, RpcError, code};
+use h7_protocol::ui::{Region, UiEvent, UiEventKind, UiEventParams};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -26,7 +27,7 @@ use tracing::instrument::WithSubscriber;
 use crate::args::{ArgCx, Completion, complete, parse_args};
 use crate::commands::{builtin_commands, complete_builtin, is_builtin, run_builtin};
 use crate::config;
-use crate::plugins::{CommandArgs, PluginError, PluginHost};
+use crate::plugins::{CommandArgs, Origin, PluginError, PluginHost};
 use crate::session::{SessionError, SessionUpdate, Subscription};
 use crate::state::{ClientHandle, ServerState};
 use crate::ui;
@@ -65,6 +66,7 @@ pub fn is_long_running(method: &str) -> bool {
             | method::PLUGIN_DISABLE
             | method::PLUGIN_APPROVE
             | method::TOOL_CALL
+            | method::UI_EVENT
     )
 }
 
@@ -92,7 +94,8 @@ async fn long_running(
         }
         method::SESSION_CREATE => session_create(state, params).await,
         method::SESSION_CLOSE => session_close(state, params).await,
-        method::COMMAND_RUN => command_run(state, params).await,
+        method::COMMAND_RUN => command_run(state, client_id, params).await,
+        method::UI_EVENT => ui_event(state, client_id, params).await,
         method::PLUGIN_RELOAD => plugin_reload(state, params).await,
         method::PLUGIN_ENABLE => plugin_set_enabled(state, params, true).await,
         method::PLUGIN_DISABLE => plugin_set_enabled(state, params, false).await,
@@ -313,7 +316,47 @@ fn session_facts(
     Ok((list.into_iter().map(|s| s.id).collect(), cwd))
 }
 
-async fn command_run(state: &ServerState, params: Value) -> Result<Value, RpcError> {
+async fn ui_event(state: &ServerState, client_id: u64, params: Value) -> Result<Value, RpcError> {
+    let params: UiEventParams = parse(params)?;
+    let host = plugins(state)?;
+    let not_found = || {
+        RpcError::new(
+            code::UI_PANEL_NOT_FOUND,
+            format!("no panel {}", params.panel),
+        )
+    };
+    let panel = state.ui().get(&params.panel).ok_or_else(not_found)?;
+    if panel.client.is_some_and(|c| c != client_id) {
+        return Err(not_found());
+    }
+    // An overlay closes on submit and cancel, whatever its handler does.
+    if panel.region == Region::Overlay
+        && matches!(params.event, UiEvent::Submit { .. } | UiEvent::Cancel)
+    {
+        state.ui().remove(&panel.id);
+    }
+    let kind = match &params.event {
+        UiEvent::Select { .. } => UiEventKind::Select,
+        UiEvent::Submit { .. } => UiEventKind::Submit,
+        UiEvent::Cancel => UiEventKind::Cancel,
+    };
+    if panel.events.contains(&kind) {
+        let origin = Origin {
+            client: Some(client_id),
+            session: params.session_id.clone(),
+        };
+        host.ui_event(&origin, &panel, params.event)
+            .await
+            .map_err(plugin_error)?;
+    }
+    to_value(Empty {})
+}
+
+async fn command_run(
+    state: &ServerState,
+    client_id: u64,
+    params: Value,
+) -> Result<Value, RpcError> {
     let params: CommandRunParams = parse(params)?;
     // An unknown session is the caller's mistake, whatever the command.
     let (ids, cwd) = session_facts(state, &params.session_id)?;
@@ -350,7 +393,7 @@ async fn command_run(state: &ServerState, params: Value) -> Result<Value, RpcErr
             )
         }
     };
-    host.run_command(&params.session_id, &params.name, args)
+    host.run_command(&params.session_id, &params.name, args, Some(client_id))
         .await
         .map_err(plugin_error)?;
     to_value(Empty {})

@@ -13,6 +13,7 @@ use h7_protocol::plugin::{
     CommandInfo, KeyBinding, PermissionSet, PluginInfo, SettingInfo, StatusSegment, ToolCallResult,
     ToolInfo,
 };
+use h7_protocol::ui::{Block, PanelSpec, UiEvent};
 use serde_json::Value;
 use tokio::sync::{broadcast, watch};
 
@@ -204,6 +205,23 @@ pub trait SessionActions: Send + Sync {
     fn ui(&self) -> Option<UiHub> {
         None
     }
+    /// Records `AgentEvent::Custom` from `plugin` in the session; returns its seq.
+    async fn emit(
+        &self,
+        _session_id: &str,
+        _plugin: &str,
+        _name: &str,
+        _data: Value,
+    ) -> Result<u64, SessionError> {
+        Err(SessionError::ShuttingDown)
+    }
+}
+
+/// Who acted: the window (when the request came from one) and its session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Origin {
+    pub client: Option<u64>,
+    pub session: Option<String>,
 }
 
 /// The arguments of a plugin command: the raw text for plain commands, the
@@ -228,7 +246,21 @@ pub trait PluginHost: Send + Sync {
         session_id: &str,
         name: &str,
         args: CommandArgs,
+        client: Option<u64>,
     ) -> Result<(), PluginError>;
+    /// A widget event for `panel`, run by its owning plugin.
+    async fn ui_event(
+        &self,
+        _origin: &Origin,
+        panel: &PanelSpec,
+        _event: UiEvent,
+    ) -> Result<(), PluginError> {
+        Err(PluginError::NotFound(panel.plugin.clone()))
+    }
+    /// The plugin's formatter for its custom event `name`; None without one, or when it failed.
+    async fn format(&self, _plugin: &str, _name: &str, _data: &Value) -> Option<Block> {
+        None
+    }
     /// Key bindings declared by plugins.
     fn keys(&self) -> Vec<KeyBinding> {
         Vec::new()
@@ -397,6 +429,20 @@ impl SessionActions for ServerActions {
 
     fn ui(&self) -> Option<UiHub> {
         self.0.upgrade().map(|state| state.ui().clone())
+    }
+
+    async fn emit(
+        &self,
+        session_id: &str,
+        plugin: &str,
+        name: &str,
+        data: Value,
+    ) -> Result<u64, SessionError> {
+        let state = self.0.upgrade().ok_or(SessionError::ShuttingDown)?;
+        state
+            .sessions()
+            .emit_custom(session_id, plugin, name, data)
+            .await
     }
 }
 
