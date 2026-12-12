@@ -645,22 +645,47 @@ mod tests {
     #[test]
     fn a_panic_poisons_the_calls_interleaved_with_it() {
         on_plugin_thread(|| async {
-            let state = with_raw_panic();
-            let a = state.function("h7.sleep(50) print('a went on') return 1");
-            let b = state.function("h7.sleep(10) pcall(raw_panic) print('b went on') return 2");
+            // A waits in a host function until B's panicking call has started:
+            // A is suspended when the panic happens, whatever the timing.
+            let state = TestState::with(64 * 1024 * 1024, |lua| {
+                let panicking = Rc::new(tokio::sync::Notify::new());
+                let signal = Rc::clone(&panicking);
+                let panics = crate::api::host_fn(lua, move |_, ()| -> mlua::Result<()> {
+                    signal.notify_one();
+                    panic!("{}", PANICKED)
+                })?;
+                lua.globals().set("raw_panic", panics)?;
+                let wait = crate::api::host_async_fn(lua, move |lua, ()| {
+                    drop(lua);
+                    let panicking = Rc::clone(&panicking);
+                    async move {
+                        panicking.notified().await;
+                        Ok(())
+                    }
+                })?;
+                lua.globals().set("wait_for_the_panic", wait)
+            });
+            let a = state.function("wait_for_the_panic() print('a went on') return 1");
+            let b = state.function("pcall(raw_panic) print('b went on') return 2");
             let (from_a, from_b) = futures_util::future::join(
                 AssertUnwindSafe(state.call(&a, (), BUDGET)).catch_unwind(),
                 AssertUnwindSafe(state.call(&b, (), BUDGET)).catch_unwind(),
             )
             .await;
-            // B looks first: it resumes the panic. A finds the state poisoned.
-            let payload = from_b.expect_err("the panic comes out of B");
+            // One of them resumes the panic (B, unless its call gave its
+            // thread back before ending); the other finds the state poisoned.
+            let (panicked, poisoned) = match (from_a, from_b) {
+                (Ok(other), Err(payload)) | (Err(payload), Ok(other)) => (payload, other),
+                (a, b) => panic!("exactly one call panics: {a:?} {b:?}"),
+            };
             assert_eq!(
-                payload.downcast_ref::<String>().map(String::as_str),
+                panicked.downcast_ref::<String>().map(String::as_str),
                 Some(PANICKED)
             );
-            let from_a = from_a.expect("A does not panic");
-            assert!(matches!(from_a, Err(HandlerError::Poisoned)), "{from_a:?}");
+            assert!(
+                matches!(poisoned, Err(HandlerError::Poisoned)),
+                "{poisoned:?}"
+            );
             assert!(
                 state.logged.borrow().is_empty(),
                 "{:?}",
