@@ -13,6 +13,7 @@ is why the window, the plain commands and plugins work the same with both.
 | Tool kinds | per tool (`Read` is `read`, `Bash` is `shell`, ...) | every command is `shell` |
 | Cost in status line | tokens and cost | tokens only (Codex reports no cost) |
 | Interrupt | yes | yes; pending approvals are cancelled first |
+| `/model`, `/mode` | `sonnet`, `opus`, `haiku`; four modes | models Codex lists; `default`, `read-only`, `full-access` |
 
 ## Claude Code
 
@@ -54,6 +55,19 @@ server's `PATH`.
   | `full-access`, `bypassPermissions` | `never` | `danger-full-access` |
 
   Any other value is refused.
+- **Switching model and mode.** `/mode` takes `default`, `read-only` or
+  `full-access` (the rows above; the Claude names are accepted when a
+  session is created only). `/model` takes a model Codex lists: H7 asks
+  Codex for its visible models when a Codex session opens its thread and
+  the server has no list yet, then keeps the list. H7 guesses no model
+  name: until Codex has answered, or if it gives none, `/model <name>` says
+  Codex cannot switch models (a failed list is asked again by the next
+  session). A switch is sent with the next turn: no restart, and a turn
+  already running is not affected. Tab completes the same names.
+- **Only you pick `full-access` or `default`**, with `--permission-mode` or
+  `/mode`. A plugin asking for either (`ctx.set_mode`,
+  `h7.sessions.create`) is refused with `permission_denied`, whatever its
+  grants; `read-only` stays open to plugins.
 - **Approvals.** Codex's command and file-change approvals appear as H7
   approvals. Denying lets the turn go on: Codex is told the command was
   declined. Any other Codex prompt (from another MCP server, say) is refused
@@ -88,6 +102,9 @@ to. In the window, `/model` and `/mode` without a name list them, and
 | Backend | Models | Modes |
 |---|---|---|
 | Claude Code | `sonnet`, `opus`, `haiku` | `default`, `acceptEdits`, `plan`, `bypassPermissions` |
+| Codex | the visible models Codex lists | `default`, `read-only`, `full-access` |
 
 With Claude Code, H7 sends the switch to the running CLI (its `set_model`
 and `set_permission_mode` control requests): the session is not restarted.
+With Codex, the new model and policy go with the next turn; see
+[Codex](#codex).
