@@ -1946,3 +1946,96 @@ async fn the_ticker_runs_fast_while_working_and_slow_when_idle() {
         "no change, no new timer"
     );
 }
+
+/// An app that has been idle for five minutes, in its screensaver mode,
+/// drawn once by `draw_screensaver` on a `columns` x `rows` terminal at `hour`.
+fn screensaver_screen(
+    caps: super::glyphs::Caps,
+    columns: u16,
+    rows: u16,
+    hour: f64,
+) -> (Vec<String>, ratatui::buffer::Buffer) {
+    let t0 = Instant::now();
+    let mut app = App::new(
+        PathBuf::from("/work/project"),
+        Vec::new(),
+        Some(Duration::from_secs(300)),
+        t0,
+    );
+    app.set_caps(caps);
+    let now = t0 + Duration::from_secs(300);
+    app.update(Action::Tick(now));
+    assert_eq!(app.mode(), &Mode::Screensaver);
+
+    let grain = if caps.ascii {
+        screensaver::Grain::Ascii
+    } else {
+        screensaver::Grain::Braille
+    };
+    let mut animation = Animation::new(2.0, grain).with_caption_room();
+    let theme = Theme::for_hour(hour, false);
+    let caption = app.saver_caption(now, hour);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(columns, rows)).unwrap();
+    terminal
+        .draw(|frame| {
+            draw_screensaver(
+                frame,
+                &mut animation,
+                &SaverFrame {
+                    running: Duration::from_secs(6),
+                    hour,
+                    exit: None,
+                    color: true,
+                    caps,
+                    theme: &theme,
+                    caption: &caption,
+                },
+            );
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let text = (0..rows)
+        .map(|y| {
+            (0..columns)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect();
+    (text, buffer)
+}
+
+#[test]
+fn the_screensaver_draws_braille_with_a_caption_and_ascii_under_caps() {
+    let (rows, buffer) = screensaver_screen(Default::default(), 213, 60, 18.5);
+    assert!(rows[57].contains("press any key to come back — that key is not typed"));
+    assert!(rows[56].contains("18:30") && rows[56].contains("idle 5 min"));
+    assert!(rows[56].contains("sessions"));
+    assert!(
+        rows.iter()
+            .any(|r| r.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)))
+    );
+    assert!(buffer.content().iter().all(|c| c.bg == Color::Reset));
+
+    let ascii = super::glyphs::Caps {
+        ascii: true,
+        ..Default::default()
+    };
+    let (rows, buffer) = screensaver_screen(ascii, 80, 24, 18.5);
+    assert!(
+        rows.iter()
+            .all(|r| r.chars().all(|c| (' '..='~').contains(&c)))
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("press any key to come back - that key is not typed"))
+    );
+    assert!(buffer.content().iter().all(|c| c.bg == Color::Reset));
+    assert!(
+        buffer
+            .content()
+            .iter()
+            .all(|c| c.symbol().bytes().all(|b| (0x20..=0x7e).contains(&b)))
+    );
+}

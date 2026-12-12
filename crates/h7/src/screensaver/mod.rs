@@ -18,7 +18,7 @@ use crossterm::{
 use chrono::Timelike;
 use clap::Args;
 use logo::Scene;
-pub use logo::{Palette, Px};
+pub use logo::{CAPTION_ROWS, Grain, Px};
 
 const DEFAULT_PRINT_ROWS: usize = 40;
 /// Cell height over width when the terminal will not say: Windows Terminal's
@@ -26,7 +26,7 @@ const DEFAULT_PRINT_ROWS: usize = 40;
 pub const DEFAULT_ASPECT: f64 = if cfg!(windows) { 1.875 } else { 2.0 };
 /// Time between two frames of the animation: 60 a second.
 pub const FRAME_TIME: Duration = Duration::from_micros(16_667);
-const BLANK: Px = (b' ', [0; 3]);
+const BLANK: Px = (' ', [0; 3]);
 /// Length of the closing animation.
 pub const EXIT_TIME: Duration = Duration::from_millis(280);
 /// Mouse reports are ignored for this long after start-up.
@@ -104,7 +104,12 @@ pub fn run(args: ScreensaverArgs) -> anyhow::Result<()> {
 
 /// Writes one still frame, `rows` lines tall, to stdout.
 fn print_frame(rows: usize, aspect: f64, hour: Option<f64>, color: bool) -> io::Result<()> {
-    let scene = Scene::new((rows as f64 * aspect * 1.25) as usize, rows, aspect);
+    let scene = Scene::new(
+        (rows as f64 * aspect * 1.25) as usize,
+        rows,
+        aspect,
+        Grain::Ascii,
+    );
     let mut frame = Vec::new();
     scene.paint(
         0.0,
@@ -118,11 +123,11 @@ fn print_frame(rows: usize, aspect: f64, hour: Option<f64>, color: bool) -> io::
         let mut line = String::new();
         let mut pen = None;
         for &(glyph, rgb) in row {
-            if color && glyph != b' ' && pen != Some(rgb) {
+            if color && glyph != ' ' && pen != Some(rgb) {
                 let _ = write!(line, "\x1b[38;2;{};{};{}m", rgb[0], rgb[1], rgb[2]);
                 pen = Some(rgb);
             }
-            line.push(glyph as char);
+            line.push(glyph);
         }
         let line = line.trim_end();
         writeln!(out, "{line}{}", if color { "\x1b[0m" } else { "" })?;
@@ -169,6 +174,9 @@ pub fn cell_aspect(out: &mut impl Write) -> f64 {
 /// idle.
 pub struct Animation {
     aspect: f64,
+    grain: Grain,
+    /// Whether the scene leaves `CAPTION_ROWS` free in either grain.
+    caption_room: bool,
     /// Terminal (columns, rows) the scene is laid out for.
     size: (u16, u16),
     scene: Scene,
@@ -178,13 +186,22 @@ pub struct Animation {
 impl Animation {
     /// An animation for a terminal whose cells are `aspect` times as tall as
     /// they are wide. It has no size until `resize`.
-    pub fn new(aspect: f64) -> Self {
+    pub fn new(aspect: f64, grain: Grain) -> Self {
         Animation {
             aspect,
+            grain,
+            caption_room: false,
             size: (0, 0),
-            scene: Scene::new(0, 0, DEFAULT_ASPECT),
+            scene: Scene::new(0, 0, DEFAULT_ASPECT, grain),
             frame: Vec::new(),
         }
+    }
+
+    /// Leaves `CAPTION_ROWS` free at the bottom in either grain, for a
+    /// screen that draws a caption there (braille always does).
+    pub fn with_caption_room(mut self) -> Self {
+        self.caption_room = true;
+        self
     }
 
     /// Lays the scene out for a `columns` x `rows` terminal. Returns whether
@@ -194,8 +211,28 @@ impl Animation {
             return false;
         }
         self.size = (columns, rows);
-        self.scene = Scene::new(usize::from(columns), usize::from(rows), self.aspect);
+        self.layout();
         true
+    }
+
+    /// Changes the grain of the dots the scene is sampled in. Returns whether
+    /// that is a change.
+    pub fn set_grain(&mut self, grain: Grain) -> bool {
+        if self.grain == grain {
+            return false;
+        }
+        self.grain = grain;
+        self.layout();
+        true
+    }
+
+    fn layout(&mut self) {
+        let (columns, rows) = (usize::from(self.size.0), usize::from(self.size.1));
+        self.scene = if self.caption_room {
+            Scene::with_caption_room(columns, rows, self.aspect, self.grain)
+        } else {
+            Scene::new(columns, rows, self.aspect, self.grain)
+        };
     }
 
     /// Cells in a row of `paint`'s frame.
@@ -225,7 +262,7 @@ pub fn exit_progress(since: Duration) -> f64 {
 fn animate(out: &mut impl Write, aspect: f64, hour: Option<f64>, color: bool) -> io::Result<()> {
     let start = Instant::now();
     let mut next_frame = start;
-    let mut animation = Animation::new(aspect);
+    let mut animation = Animation::new(aspect, Grain::Ascii);
     // What is on screen now: only the difference to the next frame is sent.
     let mut shown: Vec<Px> = Vec::new();
     let mut output = String::new();
@@ -296,11 +333,11 @@ fn diff(shown: &[Px], frame: &[Px], width: usize, color: bool, output: &mut Stri
         if cursor != Some(i) {
             let _ = write!(output, "\x1b[{};{}H", i / width + 1, i % width + 1);
         }
-        if color && glyph != b' ' && pen != Some(rgb) {
+        if color && glyph != ' ' && pen != Some(rgb) {
             let _ = write!(output, "\x1b[38;2;{};{};{}m", rgb[0], rgb[1], rgb[2]);
             pen = Some(rgb);
         }
-        output.push(glyph as char);
+        output.push(glyph);
         // The cursor does not reliably wrap after the last column.
         cursor = Some(i + 1).filter(|next| next % width != 0);
     }
@@ -352,28 +389,6 @@ pub fn local_hour() -> f64 {
     f64::from(now.hour()) + f64::from(now.minute()) / 60.0 + f64::from(now.second()) / 3600.0
 }
 
-/// The most rows `mark` returns.
-#[cfg_attr(not(test), allow(dead_code))] // the first-run card is text; the still is unused for now
-pub const MARK_ROWS: usize = 9;
-
-/// A small still of the logo for the TUI's empty state: at most `MARK_ROWS`
-/// rows of equal width, each cell a glyph and its colour in `palette`.
-#[cfg_attr(not(test), allow(dead_code))] // the first-run card is text; the still is unused for now
-pub fn mark(palette: &Palette) -> Vec<Vec<Px>> {
-    // The scene leaves a margin row above and below the logo.
-    const ROWS: usize = MARK_ROWS + 2;
-    const ASPECT: f64 = 2.0;
-    let scene = Scene::new((ROWS as f64 * ASPECT * 1.25) as usize, ROWS, ASPECT);
-    let mut frame = Vec::new();
-    scene.paint(0.0, palette, None, &mut frame);
-    frame
-        .chunks(scene.width().max(1))
-        .skip(1)
-        .take(MARK_ROWS)
-        .map(<[Px]>::to_vec)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,26 +415,14 @@ mod tests {
     }
 
     #[test]
-    fn the_mark_is_small_rectangular_and_not_blank() {
-        let mark = mark(&logo::palette_at(12.0));
-        assert!((1..=MARK_ROWS).contains(&mark.len()));
-        let width = mark[0].len();
-        assert!((1..=40).contains(&width));
-        assert!(mark.iter().all(|row| row.len() == width));
-        for row in [0, mark.len() - 1] {
-            assert!(mark[row].iter().any(|&(glyph, _)| glyph != b' '));
-        }
-    }
-
-    #[test]
     fn an_animation_is_laid_out_for_the_size_it_is_given() {
-        let mut animation = Animation::new(2.0);
+        let mut animation = Animation::new(2.0, Grain::Ascii);
         assert!(animation.resize(80, 24));
         assert!(!animation.resize(80, 24));
         assert_eq!(animation.width(), 80);
         let frame = animation.paint(Duration::from_secs(1), 12.0, None, true);
         assert_eq!(frame.len(), 80 * 24);
-        assert!(frame.iter().any(|&(glyph, _)| glyph != b' '));
+        assert!(frame.iter().any(|&(glyph, _)| glyph != ' '));
         assert!(frame.iter().any(|&(_, rgb)| rgb != [0; 3]));
 
         assert!(animation.resize(40, 12));

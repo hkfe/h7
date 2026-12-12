@@ -5,7 +5,7 @@ use h7_protocol::event::SessionState;
 use h7_protocol::ui::StyleToken;
 use ratatui::style::{Color, Modifier, Style};
 
-use crate::palette::{Palette, palette_at};
+use crate::palette::palette_at;
 
 /// The least contrast ratio (WCAG 2) of any text tone against both
 /// reference backgrounds of its variant, at every hour. A little over the
@@ -158,12 +158,9 @@ const LIGHT: Tokens = Tokens {
 /// Two themes are equal when they draw the same: the runtime compares the
 /// theme of the moment with the one on screen to know whether to draw
 /// again. So a theme holds nothing finer than what reaches the screen:
-/// 8-bit colours, and a palette in whole numbers.
+/// 8-bit colours.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
-    /// The palette the H7 mark is painted in: that of the hour to the
-    /// nearest whole number, or a fixed one without colour.
-    palette: Palette,
     color: bool,
     variant: Variant,
     /// The colour of each tone, in `TEXT_TONES` order; `None` for the
@@ -213,8 +210,8 @@ impl Theme {
     /// background. With `no_color` (`--no-color` or `NO_COLOR`) it has no
     /// colours at all.
     pub fn new(hour: f64, variant: Variant, no_color: bool) -> Self {
-        let (palette, tones, line, swatches) = if no_color {
-            (palette_at(0.0), [None; 10], None, [None; 6])
+        let (tones, line, swatches) = if no_color {
+            ([None; 10], None, [None; 6])
         } else {
             let palette = palette_at(hour);
             let t = match variant {
@@ -238,7 +235,6 @@ impl Theme {
                 Some(color(t.del)),
             ];
             (
-                palette.map(|stop| stop.map(f64::round)),
                 tones,
                 Some(color(t.line)),
                 t.swatches.map(|s| Some(color(s))),
@@ -260,7 +256,6 @@ impl Theme {
             None => Style::new(),
         };
         Theme {
-            palette,
             color: !no_color,
             variant,
             tones,
@@ -327,12 +322,6 @@ impl Theme {
         }
     }
 
-    /// The palette the H7 mark is painted in.
-    #[allow(dead_code)] // the card colours its H7 from it later
-    pub fn palette(&self) -> &Palette {
-        &self.palette
-    }
-
     /// The style of a session state (the switcher).
     #[allow(dead_code)] // the switcher redesign draws states with it
     pub fn state(&self, state: SessionState) -> Style {
@@ -355,16 +344,6 @@ impl Theme {
             StyleToken::Ok => self.fg(Tone::Ok),
             StyleToken::Warn => self.fg(Tone::Warn),
             StyleToken::Error => self.fg(Tone::Err),
-        }
-    }
-
-    /// The style of a cell of the H7 mark painted in `rgb`.
-    #[cfg_attr(not(test), allow(dead_code))] // the still of the H7 mark
-    pub fn mark(&self, rgb: [u8; 3]) -> Style {
-        if self.color {
-            Style::new().fg(Color::Rgb(rgb[0], rgb[1], rgb[2]))
-        } else {
-            Style::new()
         }
     }
 }
@@ -447,7 +426,6 @@ mod tests {
                 ] {
                     assert_eq!(style, Style::default());
                 }
-                assert_eq!(theme.mark([255, 0, 128]), Style::default());
             }
         }
     }
@@ -569,7 +547,6 @@ mod tests {
     fn the_accent_comes_from_the_palette_of_the_hour() {
         let noon = Theme::for_hour(12.0, false);
         assert_eq!(noon.selection.fg, noon.fg(Tone::Accent).fg);
-        assert_eq!(noon.mark([1, 2, 3]).fg, Some(Color::Rgb(1, 2, 3)));
         assert_ne!(noon, Theme::for_hour(0.0, false));
         assert_eq!(Theme::for_hour(0.0, false), Theme::for_hour(24.0, false));
     }

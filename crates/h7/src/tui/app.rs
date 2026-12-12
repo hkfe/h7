@@ -2603,6 +2603,38 @@ impl App {
         self.caps
     }
 
+    /// The two lines under the screensaver at `now`, the clock showing
+    /// `hour` (0..24): the time, how long it has been idle and what the
+    /// sessions are doing; and how to leave it.
+    pub fn saver_caption(&self, now: Instant, hour: f64) -> (String, String) {
+        let glyphs = Glyphs::for_caps(self.caps);
+        let sep = format!(" {} ", glyphs.sep);
+        let minutes_of_day = (hour.rem_euclid(24.0) * 60.0).floor() as u32;
+        let idle = now.saturating_duration_since(self.last_activity).as_secs() / 60;
+        let sessions = self.sessions.len();
+        let running = self
+            .sessions
+            .iter()
+            .filter(|s| s.info.state == SessionState::Running)
+            .count();
+        let mut counts = match sessions {
+            1 => "1 session".to_owned(),
+            n => format!("{n} sessions"),
+        };
+        if running > 0 {
+            counts.push_str(&format!(", {running} running"));
+        }
+        let dash = if self.caps.ascii { "-" } else { "\u{2014}" };
+        (
+            format!(
+                "{:02}:{:02}{sep}idle {idle} min{sep}{counts}",
+                minutes_of_day / 60,
+                minutes_of_day % 60
+            ),
+            format!("press any key to come back {dash} that key is not typed"),
+        )
+    }
+
     /// The active session's transcript items (empty without one).
     pub fn transcript(&self) -> &[Item] {
         self.active_entry().map_or(&[], |s| s.transcript.items())
@@ -5546,6 +5578,42 @@ mod model_tests {
         assert_eq!(app.mode(), &Mode::Normal);
         assert_eq!(tick(&mut app, t0, 300_000), []);
         assert_eq!(app.mode(), &Mode::Screensaver);
+    }
+
+    #[test]
+    fn the_screensaver_caption_says_the_time_the_idleness_and_how_to_leave() {
+        let (mut app, t0) = attached();
+        let later = t0 + Duration::from_secs(17 * 60 + 59);
+        let (status, leave) = app.saver_caption(later, 18.5);
+        assert_eq!(status, "18:30 \u{b7} idle 17 min \u{b7} 2 sessions");
+        assert_eq!(
+            leave,
+            "press any key to come back \u{2014} that key is not typed"
+        );
+
+        app.update(Action::State {
+            session_id: "s1".into(),
+            state: SessionState::Running,
+        });
+        assert_eq!(
+            app.saver_caption(t0, 9.0).0,
+            "09:00 \u{b7} idle 0 min \u{b7} 2 sessions, 1 running"
+        );
+
+        let mut one = App::new(PathBuf::from(CWD), Vec::new(), None, t0);
+        one.update(Action::Sessions(vec![idle("s1", 1)]));
+        assert_eq!(
+            one.saver_caption(t0, 0.0).0,
+            "00:00 \u{b7} idle 0 min \u{b7} 1 session"
+        );
+
+        one.set_caps(Caps {
+            ascii: true,
+            ..Caps::default()
+        });
+        let (status, leave) = one.saver_caption(t0, 23.99);
+        assert_eq!(status, "23:59 | idle 0 min | 1 session");
+        assert_eq!(leave, "press any key to come back - that key is not typed");
     }
 
     #[test]

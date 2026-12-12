@@ -69,7 +69,7 @@ use tokio::time::MissedTickBehavior;
 
 use self::app::{Action, App, Effect, Mode};
 use self::theme::Theme;
-use crate::screensaver::{self, Animation};
+use crate::screensaver::{self, Animation, Grain};
 
 /// What the terminal reports: keys, pastes, the mouse, focus and size.
 pub type TermEvent = Event;
@@ -848,7 +848,7 @@ where
     let mut tick = Ticker::new(tick_interval(&app));
     let mut focused = true;
     let mut theme = Theme::new(clock.hour(), options.variant, options.no_color);
-    let mut animation = Animation::new(options.aspect);
+    let mut animation = Animation::new(options.aspect, Grain::Braille).with_caption_room();
     let mut showing: Option<Showing> = None;
     let mut dirty = true;
 
@@ -884,10 +884,17 @@ where
                         .exiting
                         .map(|at| screensaver::exit_progress(now.saturating_duration_since(at)));
                     let hour = clock.hour();
-                    let color = !options.no_color;
-                    terminal.draw(|frame| {
-                        draw_screensaver(frame, &mut animation, running, hour, exit, color);
-                    })?;
+                    let caption = app.saver_caption(now, hour);
+                    let saver = SaverFrame {
+                        running,
+                        hour,
+                        exit,
+                        color: !options.no_color,
+                        caps: options.caps,
+                        theme: &theme,
+                        caption: &caption,
+                    };
+                    terminal.draw(|frame| draw_screensaver(frame, &mut animation, &saver))?;
                     shown.next_frame = (shown.next_frame + screensaver::FRAME_TIME).max(due);
                 }
             }
@@ -1064,33 +1071,63 @@ async fn frame_due(at: Option<tokio::time::Instant>) {
     }
 }
 
-/// Draws one frame of the screensaver over the whole screen.
-fn draw_screensaver(
-    frame: &mut ratatui::Frame,
-    animation: &mut Animation,
+/// What `draw_screensaver` draws one frame from.
+struct SaverFrame<'a> {
+    /// Time since the screensaver began.
     running: Duration,
+    /// Time of day, for the colours.
     hour: f64,
+    /// Progress of the closing animation, once it has begun.
     exit: Option<f64>,
     color: bool,
-) {
+    caps: glyphs::Caps,
+    theme: &'a Theme,
+    /// The two caption lines (`App::saver_caption`).
+    caption: &'a (String, String),
+}
+
+/// Draws one frame of the screensaver over the whole screen: the scene in
+/// braille dots (plain ASCII under `caps.ascii`) and, while it is not
+/// closing, two caption lines under it. No cell gets a background.
+fn draw_screensaver(frame: &mut ratatui::Frame, animation: &mut Animation, saver: &SaverFrame) {
     let area = frame.area();
+    animation.set_grain(if saver.caps.ascii {
+        Grain::Ascii
+    } else {
+        Grain::Braille
+    });
     animation.resize(area.width, area.height);
     let width = animation.width();
     if width == 0 {
         return;
     }
-    let cells = animation.paint(running, hour, exit, color);
+    let cells = animation.paint(saver.running, saver.hour, saver.exit, saver.color);
     let buf = frame.buffer_mut();
     for (row, y) in cells.chunks(width).zip(area.y..area.bottom()) {
         for (&(glyph, rgb), x) in row.iter().zip(area.x..area.right()) {
-            if glyph == b' ' {
+            if glyph == ' ' {
                 continue;
             }
             let cell = &mut buf[(x, y)];
-            cell.set_char(char::from(glyph));
-            if color {
+            cell.set_char(glyph);
+            if saver.color {
                 cell.set_fg(Color::Rgb(rgb[0], rgb[1], rgb[2]));
             }
+        }
+    }
+
+    // Two lines, centred, in the rows the scene leaves free.
+    if saver.exit.is_none() && usize::from(area.height) > 2 * screensaver::CAPTION_ROWS {
+        let (status, leave) = saver.caption;
+        let lines = [
+            (status, saver.theme.fg(theme::Tone::Dim)),
+            (leave, saver.theme.fg(theme::Tone::Muted)),
+        ];
+        for (offset, (text, style)) in lines.into_iter().enumerate() {
+            let used = view::cells(transcript::display_width(text));
+            let x = area.x + area.width.saturating_sub(used) / 2;
+            let y = area.bottom() - screensaver::CAPTION_ROWS as u16 + offset as u16;
+            view::put(buf, area, x, y, text, style);
         }
     }
 }
