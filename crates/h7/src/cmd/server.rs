@@ -16,7 +16,13 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 #[derive(Debug, Subcommand)]
 pub enum ServerCommand {
     /// Run the server in the foreground (what auto-start spawns).
-    Run,
+    Run {
+        /// The caller holds the `server.lock` file lock and keeps it until
+        /// this server accepts connections, so the server must not wait for
+        /// it. Passed by a client that auto-starts the server.
+        #[arg(long, hide = true)]
+        lock_held: bool,
+    },
     /// Start the server in the background if it is not running.
     Start,
     /// Show whether the server is running.
@@ -31,7 +37,7 @@ pub fn run(command: ServerCommand) -> anyhow::Result<ExitCode> {
     let runtime = super::runtime()?;
     runtime.block_on(async {
         match command {
-            ServerCommand::Run => run_foreground().await,
+            ServerCommand::Run { lock_held } => run_foreground(lock_held).await,
             ServerCommand::Start => start().await,
             ServerCommand::Status => status().await,
             ServerCommand::Stop => stop().await,
@@ -43,11 +49,12 @@ pub fn run(command: ServerCommand) -> anyhow::Result<ExitCode> {
     })
 }
 
-async fn run_foreground() -> anyhow::Result<ExitCode> {
+async fn run_foreground(lock_held: bool) -> anyhow::Result<ExitCode> {
     let enable_fake_backend = std::env::var("H7_ENABLE_FAKE_BACKEND").is_ok_and(|v| v == "1");
     h7_server::run(ServerConfig {
         enable_fake_backend,
         handle_signals: true,
+        take_start_lock: !lock_held,
     })
     .await?;
     Ok(ExitCode::SUCCESS)

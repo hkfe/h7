@@ -4,6 +4,11 @@
 //! input `{"command":"echo hi"}`), waits for the answer, then replies
 //! `approved` or `denied` and ends the turn; an interrupt ends the turn in
 //! error instead.
+//! The message `burst N` is answered with N whole texts, `line 1` to
+//! `line N`, as fast as they are taken, then the end of the turn; commands
+//! that arrive meanwhile wait until it is over. `drip N` is the same turn
+//! with a short pause after every 50th text, so that it lasts long enough
+//! for a test to do something in the middle of it.
 //! After the message `stubborn` it takes [`STUBBORN_DELAY`] to obey
 //! `Shutdown`, ignoring every command meanwhile, so closing it takes time.
 
@@ -21,6 +26,9 @@ const SLOW_DELAY: Duration = Duration::from_millis(500);
 /// How long a session told `stubborn` waits before it obeys `Shutdown`.
 /// Shorter than the session close timeout, so the close still succeeds.
 pub const STUBBORN_DELAY: Duration = Duration::from_secs(2);
+/// How many texts a `drip` turn emits between two pauses of `DRIP_PAUSE`.
+const DRIP_BATCH: u32 = 50;
+const DRIP_PAUSE: Duration = Duration::from_millis(5);
 /// The id of the approval the `approve` script asks for.
 pub const APPROVAL_ID: &str = "a1";
 
@@ -112,6 +120,27 @@ async fn script(mut commands: mpsc::Receiver<BackendCommand>, events: mpsc::Send
             }
             continue;
         }
+        if let Some((count, paced)) = burst_count(&text) {
+            for line in 1..=count {
+                let _ = events
+                    .send(AgentEvent::AssistantText {
+                        text: format!("line {line}"),
+                        partial: false,
+                    })
+                    .await;
+                if paced && line % DRIP_BATCH == 0 {
+                    tokio::time::sleep(DRIP_PAUSE).await;
+                }
+            }
+            let _ = events
+                .send(AgentEvent::TurnCompleted {
+                    is_error: false,
+                    result: Some(format!("burst of {count}")),
+                    turn: None,
+                })
+                .await;
+            continue;
+        }
         for chunk in ["echo: ", text.as_str()] {
             let _ = events
                 .send(AgentEvent::AssistantText {
@@ -157,6 +186,16 @@ async fn script(mut commands: mpsc::Receiver<BackendCommand>, events: mpsc::Send
         }
     };
     let _ = events.send(AgentEvent::SessionExited { code }).await;
+}
+
+/// N and whether the turn pauses on its way, if `text` is `burst N` (it
+/// does not) or `drip N` (it does).
+fn burst_count(text: &str) -> Option<(u32, bool)> {
+    let (count, paced) = match text.strip_prefix("burst ") {
+        Some(count) => (count, false),
+        None => (text.strip_prefix("drip ")?, true),
+    };
+    Some((count.parse().ok()?, paced))
 }
 
 enum SlowOutcome {
@@ -276,6 +315,49 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn burst_emits_that_many_texts_and_ends_the_turn() {
+        let mut h = spawn().await;
+        send(&h, BackendCommand::UserMessage("burst 300".into())).await;
+        let events = next_n(&mut h, 301).await;
+        for (i, event) in events[..300].iter().enumerate() {
+            let expected = AgentEvent::AssistantText {
+                text: format!("line {}", i + 1),
+                partial: false,
+            };
+            assert_eq!(event, &expected);
+        }
+        assert_eq!(
+            events[300],
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: Some("burst of 300".into()),
+                turn: None,
+            }
+        );
+        // `drip` is the same turn, with pauses.
+        send(&h, BackendCommand::UserMessage("drip 120".into())).await;
+        let events = next_n(&mut h, 121).await;
+        assert_eq!(
+            events[119],
+            AgentEvent::AssistantText {
+                text: "line 120".into(),
+                partial: false,
+            }
+        );
+        assert_eq!(
+            events[120],
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: Some("burst of 120".into()),
+                turn: None,
+            }
+        );
+        // Not a number: an ordinary message.
+        send(&h, BackendCommand::UserMessage("burst x".into())).await;
+        assert_eq!(next(&mut h).await, Some(partial("echo: ")));
     }
 
     #[tokio::test]

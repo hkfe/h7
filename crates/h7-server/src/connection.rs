@@ -16,7 +16,7 @@ use crate::state::{ClientHandle, ServerState};
 
 /// Bound of each client's outbound queue. A client whose queue stays full for
 /// `state::SLOW_CLIENT_TIMEOUT` is disconnected.
-const OUTBOUND_QUEUE: usize = 256;
+pub(crate) const OUTBOUND_QUEUE: usize = 256;
 /// How long a closing connection waits for its writer to flush queued messages.
 const WRITER_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a new connection may take to complete the `hello` handshake.

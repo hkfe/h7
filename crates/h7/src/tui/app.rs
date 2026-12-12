@@ -896,6 +896,7 @@ impl App {
     /// Applies an event to its session's transcript and bookkeeping.
     fn event(&mut self, session_id: &str, seq: u64, event: &AgentEvent) {
         let width = transcript_width(self.size.0);
+        let height = usize::from(self.transcript_height());
         let Some(session) = self.sessions.iter_mut().find(|s| s.info.id == session_id) else {
             return;
         };
@@ -904,12 +905,23 @@ impl App {
         // Only items that changed are wrapped again (see
         // `Transcript::line_count`).
         let before = (!session.follow).then(|| session.transcript.line_count(width));
+        let dropped = session.transcript.dropped();
         if !session.transcript.apply(seq, event) {
             return;
         }
         if let Some(before) = before {
             let after = session.transcript.line_count(width);
-            session.scroll = session.scroll.saturating_add(after).saturating_sub(before);
+            if session.transcript.dropped() == dropped {
+                session.scroll = session.scroll.saturating_add(after).saturating_sub(before);
+            } else {
+                // The transcript was full and dropped its oldest items. The
+                // offset counts from the bottom, so lines gone from the top
+                // leave it as it is, unless the view was showing them: then
+                // it shows the new top. (The lines this one event added are
+                // not accounted for.)
+                session.scroll = session.scroll.min(after.saturating_sub(height));
+                session.follow = session.scroll == 0;
+            }
         }
         match event {
             AgentEvent::SessionStarted {
@@ -2447,6 +2459,44 @@ mod model_tests {
         // Following, new lines keep the bottom in view.
         app.update(event("s1", 12, user("newer")));
         assert_eq!(app.scroll_offset(), 0);
+    }
+
+    /// The transcript drops its oldest items when it is full. A view
+    /// scrolled up to them ends up at the new top; one scrolled up only a
+    /// little stays where it is.
+    #[test]
+    fn a_scrolled_view_stays_inside_a_transcript_that_drops_its_oldest_items() {
+        use transcript::MAX_ITEMS;
+        let width = 20;
+        for at_the_top in [true, false] {
+            let (mut app, _) = attached();
+            // Tall, so that a few pages reach the top.
+            app.update(Action::Resize(width, 3_000));
+            for seq in 1..=MAX_ITEMS as u64 {
+                app.update(event("s1", seq, user("m")));
+            }
+            let height = usize::from(app.transcript_height());
+            let lines = transcript::wrap(app.transcript(), width).len();
+            let pages = if at_the_top { lines / height + 1 } else { 1 };
+            for _ in 0..pages {
+                app.update(key(KeyCode::PageUp));
+            }
+            let before = app.scroll_offset();
+            assert_eq!(before, if at_the_top { lines - height } else { height });
+
+            // The item that makes the transcript drop its oldest ones.
+            app.update(event("s1", MAX_ITEMS as u64 + 1, user("m")));
+            let lines = transcript::wrap(app.transcript(), width).len();
+            assert!(app.transcript().len() < MAX_ITEMS);
+            assert!(!app.following(), "top: {at_the_top}");
+            if at_the_top {
+                assert_eq!(app.scroll_offset(), lines - height);
+            } else {
+                // Still the same lines, give or take the new item's two.
+                let offset = app.scroll_offset();
+                assert!((before..=before + 2).contains(&offset), "{offset}");
+            }
+        }
     }
 
     #[test]

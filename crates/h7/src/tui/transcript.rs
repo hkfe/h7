@@ -53,11 +53,31 @@ pub enum Item {
     Notice(String),
 }
 
+/// The most items a transcript keeps. A session can run for days; what the
+/// UI holds of it must not grow with it. The server's log of the session
+/// stays whole.
+pub const MAX_ITEMS: usize = 10_000;
+
+/// How many of the oldest items go at once when a transcript is full.
+/// Dropping them one by one would move every item for every new one.
+const DROP_BATCH: usize = 1_000;
+
+/// The text of the notice that stands where dropped items were.
+fn dropped_notice(dropped: usize) -> String {
+    format!("{dropped} older items dropped: a transcript keeps at most {MAX_ITEMS}")
+}
+
 /// A session's transcript: its items, the seq of the last event applied, and
 /// how many lines each item wraps to.
+///
+/// It keeps at most [`MAX_ITEMS`] items: when one more arrives, the oldest
+/// are dropped and a `Notice` at the top says how many have been so far.
 #[derive(Debug, Clone, Default)]
 pub struct Transcript {
     items: Vec<Item>,
+    /// Items dropped from the top so far. While it is not 0, the first item
+    /// is the notice that says so.
+    dropped: usize,
     last_seq: u64,
     /// Wrapped lines of each item at `counted_width`; None when the item
     /// changed since it was last counted. Parallel to `items`.
@@ -76,10 +96,38 @@ impl Transcript {
         self.last_seq
     }
 
+    /// How many of the oldest items have been dropped so far.
+    pub fn dropped(&self) -> usize {
+        self.dropped
+    }
+
     /// Appends an item that did not come from the event stream.
     pub fn push(&mut self, item: Item) {
         self.items.push(item);
         self.line_counts.push(None);
+        if self.items.len() > MAX_ITEMS {
+            self.drop_oldest();
+        }
+    }
+
+    /// Drops the `DROP_BATCH` oldest items and leaves, as the first item, a
+    /// notice of how many have been dropped so far.
+    fn drop_oldest(&mut self) {
+        self.line_counts.resize(self.items.len(), None);
+        // The notice of earlier drops stays where it is and is rewritten.
+        let first = usize::from(self.dropped > 0);
+        let end = (first + DROP_BATCH).min(self.items.len());
+        self.items.drain(first..end);
+        self.line_counts.drain(first..end);
+        self.dropped += end - first;
+        let notice = Item::Notice(dropped_notice(self.dropped));
+        if first == 0 {
+            self.items.insert(0, notice);
+            self.line_counts.insert(0, None);
+        } else {
+            self.items[0] = notice;
+            self.touch(0);
+        }
     }
 
     /// Wrapped lines of all the items at `width`, the same as
@@ -353,7 +401,9 @@ pub fn reset_wrap_calls() {
     WRAP_CALLS.with(|calls| calls.set(0));
 }
 
-/// Wraps the items to `width` display cells (0 counts as 1).
+/// Wraps the items to `width` display cells (0 counts as 1). The view draws
+/// from `wrap_tail`; this is what the tests hold it and the line count to.
+#[cfg(test)]
 pub fn wrap(items: &[Item], width: u16) -> Vec<Line> {
     let width = usize::from(width.max(1));
     let mut lines = Vec::new();
@@ -361,6 +411,26 @@ pub fn wrap(items: &[Item], width: u16) -> Vec<Line> {
         wrap_item(index == 0, item, width, &mut lines);
     }
     lines
+}
+
+/// The end of the items wrapped to `width` display cells (0 counts as 1):
+/// the last `at_least` lines or more, all of them if there are fewer. Only the items those lines come from are wrapped,
+/// so drawing the bottom of a long transcript does not cost its length.
+pub fn wrap_tail(items: &[Item], width: u16, at_least: usize) -> Vec<Line> {
+    let width = usize::from(width.max(1));
+    // The lines of each item wrapped, newest item first.
+    let mut wrapped = Vec::new();
+    let mut count = 0;
+    for (index, item) in items.iter().enumerate().rev() {
+        if count >= at_least {
+            break;
+        }
+        let mut lines = Vec::new();
+        wrap_item(index == 0, item, width, &mut lines);
+        count += lines.len();
+        wrapped.push(lines);
+    }
+    wrapped.into_iter().rev().flatten().collect()
 }
 
 /// Appends the lines of one item wrapped to `width` (at least 1) cells. A
@@ -1194,6 +1264,126 @@ mod tests {
         }
         t.push(Item::Notice("a notice that wraps".into()));
         assert_eq!(t.line_count(5), wrap(t.items(), 5).len());
+    }
+
+    #[test]
+    fn a_transcript_keeps_at_most_max_items_and_says_what_it_dropped() {
+        let line = |n: usize| assistant(&format!("line {n}"), false);
+        let mut t = Transcript::default();
+        let add = |t: &mut Transcript, n: usize| {
+            assert!(t.apply(n as u64, &text(&format!("line {n}"), false)));
+        };
+        for n in 1..=MAX_ITEMS {
+            add(&mut t, n);
+        }
+        // Full, and nothing dropped yet.
+        assert_eq!(t.items().len(), MAX_ITEMS);
+        assert_eq!(t.items()[0], line(1));
+        assert_eq!(t.dropped(), 0);
+
+        // One more: the oldest go, a batch at once, and a notice says so.
+        add(&mut t, MAX_ITEMS + 1);
+        assert_eq!(t.dropped(), DROP_BATCH);
+        assert_eq!(t.items().len(), MAX_ITEMS + 1 - DROP_BATCH + 1);
+        assert_eq!(t.items()[0], Item::Notice(dropped_notice(DROP_BATCH)));
+        assert_eq!(t.items()[1], line(DROP_BATCH + 1));
+        assert_eq!(t.items().last(), Some(&line(MAX_ITEMS + 1)));
+
+        // However long it goes on: never more than the maximum, one notice
+        // with the running total, and the newest items all there.
+        let total = 2 * MAX_ITEMS + MAX_ITEMS / 2;
+        for n in MAX_ITEMS + 2..=total {
+            add(&mut t, n);
+            assert!(t.items().len() <= MAX_ITEMS, "{} items", t.items().len());
+        }
+        let kept = t.items().len() - 1;
+        assert!(kept > MAX_ITEMS - DROP_BATCH - 1, "{kept}");
+        assert_eq!(t.dropped(), total - kept);
+        assert_eq!(t.items()[0], Item::Notice(dropped_notice(total - kept)));
+        let notices = t.items().iter().filter(|i| matches!(i, Item::Notice(_)));
+        assert_eq!(notices.count(), 1);
+        for (item, n) in t.items()[1..].iter().zip(total - kept + 1..) {
+            assert_eq!(item, &line(n));
+        }
+        assert_eq!(t.last_seq(), total as u64);
+        // The line count is still that of what is kept.
+        assert_eq!(t.line_count(30), wrap(t.items(), 30).len());
+    }
+
+    #[test]
+    fn the_notice_of_dropped_items_says_how_many() {
+        assert_eq!(
+            dropped_notice(1_000),
+            "1000 older items dropped: a transcript keeps at most 10000"
+        );
+    }
+
+    /// A result for a call that was dropped changes nothing, like one for a
+    /// call never seen.
+    #[test]
+    fn a_tool_result_for_a_dropped_call_adds_nothing() {
+        let mut t = Transcript::default();
+        t.apply(
+            1,
+            &AgentEvent::ToolCall {
+                id: "t1".into(),
+                name: "Bash".into(),
+                input: json!({"command": "ls"}),
+            },
+        );
+        for seq in 2..=MAX_ITEMS as u64 + 1 {
+            t.apply(seq, &text("x", false));
+        }
+        let before = t.items().to_vec();
+        assert!(!before.iter().any(|i| matches!(i, Item::Tool { .. })));
+        t.apply(
+            MAX_ITEMS as u64 + 2,
+            &AgentEvent::ToolResult {
+                id: "t1".into(),
+                output: json!("done"),
+                is_error: false,
+            },
+        );
+        assert_eq!(t.items(), before);
+    }
+
+    #[test]
+    fn the_tail_is_the_end_of_the_whole_wrap() {
+        let mut items = vec![Item::Notice("session started: fake".into())];
+        for n in 0..12 {
+            items.push(Item::User(format!("message number {n} of them")));
+            items.push(assistant(
+                "a reply that is long enough to wrap twice",
+                false,
+            ));
+            items.push(Item::Tool {
+                id: format!("t{n}"),
+                name: "Bash".into(),
+                summary: "ls".into(),
+                status: ToolStatus::Failed("no such file".into()),
+            });
+        }
+        for width in [1, 12, 30] {
+            let all = wrap(&items, width);
+            for at_least in 0..all.len() + 3 {
+                let tail = wrap_tail(&items, width, at_least);
+                assert!(tail.len() >= at_least.min(all.len()), "{width} {at_least}");
+                assert_eq!(
+                    tail[..],
+                    all[all.len() - tail.len()..],
+                    "{width} {at_least}"
+                );
+            }
+        }
+
+        // Only the items the lines come from are wrapped.
+        let many: Vec<Item> = (0..1_000)
+            .map(|n| assistant(&format!("line {n}"), false))
+            .collect();
+        reset_wrap_calls();
+        assert_eq!(wrap_tail(&many, 30, 5).len(), 5);
+        assert_eq!(wrap_calls(), 5);
+        assert_eq!(wrap_tail(&[], 30, 5), []);
     }
 
     #[test]

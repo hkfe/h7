@@ -170,6 +170,7 @@ impl Server {
         let task = tokio::spawn(h7_server::run(ServerConfig {
             enable_fake_backend: true,
             handle_signals: false,
+            take_start_lock: true,
         }));
         let server = Server { task, home };
         // Wait until it has bound.
@@ -300,6 +301,12 @@ impl Ui {
         self.press(code, KeyModifiers::NONE);
     }
 
+    /// Gives the screen another size and reports it, as a terminal does.
+    fn resize(&self, columns: u16, rows: u16) {
+        self.screen.lock().unwrap().resize(columns, rows);
+        self.event(Ok(Event::Resize(columns, rows)));
+    }
+
     fn ctrl(&self, c: char) {
         self.press(KeyCode::Char(c), KeyModifiers::CONTROL);
     }
@@ -318,11 +325,12 @@ impl Ui {
     fn rows(&self) -> Vec<String> {
         let screen = self.screen.lock().unwrap();
         let buffer = screen.buffer();
-        (0..ROWS)
+        let (columns, rows) = (buffer.area.width, buffer.area.height);
+        (0..rows)
             .map(|y| {
                 let mut row = String::new();
                 let mut x = 0;
-                while x < COLUMNS {
+                while x < columns {
                     let symbol = buffer[(x, y)].symbol();
                     row.push_str(symbol);
                     x += u16::try_from(symbol.width()).unwrap().max(1);
@@ -575,6 +583,61 @@ async fn the_switcher_lists_both_sessions_and_switching_repeats_nothing() {
     ui.say("third");
     let rows = ui.wait_for(&["echo: third", "idle"]).await;
     assert_eq!(count(&rows, "> third"), 1, "{rows:#?}");
+
+    ui.quit().await;
+    server.stop().await;
+}
+
+/// A turn of 20 000 events: the UI follows it to its end, keeps no more of
+/// it than a transcript may hold, says so at the top, and still answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_of_20_000_events_is_followed_to_its_end_and_the_oldest_lines_are_dropped() {
+    const TEXTS: usize = 20_000;
+    /// The turn is long: more patience than `WAIT`.
+    const LONG: Duration = Duration::from_secs(60);
+
+    let server = Server::start().await;
+    let mut ui = Ui::open(server.cwd()).await;
+    ui.say(&format!("burst {TEXTS}"));
+    let last = format!("line {TEXTS}");
+    let rows = ui
+        .wait_up_to(LONG, |rows| has(rows, &last) && has(rows, "idle"))
+        .await
+        .unwrap_or_else(|| panic!("the turn was not followed to its end: {:#?}", ui.rows()));
+    // Following: the newest lines, in order, fill the transcript.
+    let shown = transcript(&rows);
+    assert_eq!(shown.last().unwrap(), &last, "{rows:#?}");
+    assert_eq!(shown[0], format!("line {}", TEXTS + 1 - shown.len()));
+
+    // To the top of what is kept, on a taller screen so that a few pages
+    // get there. The session's start, the message and the 20 000 lines are
+    // 20 002 items. The transcript dropped 1 000 when the 10 001st arrived
+    // and 1 000 more for every 1 000 after that: 11 000, the first 10 998
+    // lines among them.
+    ui.resize(COLUMNS, 1_000);
+    for _ in 0..12 {
+        ui.key(KeyCode::PageUp);
+    }
+    let rows = ui
+        .wait("the top of the transcript", |rows| {
+            rows.len() == 1_000 && rows[0].contains("older items dropped")
+        })
+        .await;
+    assert_eq!(
+        rows[..3],
+        [
+            "· 11000 older items dropped: a transcript keeps at most 10000",
+            "line 10999",
+            "line 11000",
+        ]
+    );
+
+    // Back at the bottom, the UI still answers.
+    ui.resize(COLUMNS, ROWS);
+    ui.press(KeyCode::End, KeyModifiers::CONTROL);
+    ui.say("hello");
+    let rows = ui.wait_for(&["> hello", "echo: hello", "idle"]).await;
+    assert_eq!(rows.len(), usize::from(ROWS));
 
     ui.quit().await;
     server.stop().await;

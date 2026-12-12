@@ -160,9 +160,13 @@ fn draw_transcript(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
         draw_empty_state(buf, area, theme);
         return;
     }
-    let lines = transcript::wrap(app.transcript(), transcript_width(area.width));
     let height = usize::from(area.height);
-    // The model does not promise an offset within the transcript.
+    // The lines down from the top of the view, which is all the view needs:
+    // the whole transcript is wrapped only when it is scrolled to the top.
+    let shown = app.scroll_offset().saturating_add(height);
+    let lines = transcript::wrap_tail(app.transcript(), transcript_width(area.width), shown);
+    // The model does not promise an offset within the transcript. Fewer
+    // lines than asked for are the whole transcript.
     let offset = app.scroll_offset().min(lines.len().saturating_sub(height));
     let end = lines.len() - offset;
     let start = end.saturating_sub(height);

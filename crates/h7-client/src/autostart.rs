@@ -21,7 +21,9 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(50);
 ///
 /// Takes an exclusive lock on `server.lock` so that concurrent clients start
 /// exactly one server: whoever gets the lock first spawns it, the others find
-/// it running once they get the lock. The spawned server does not take the lock.
+/// it running once they get the lock. The spawned server is told not to take
+/// the lock (`--lock-held`); a server started by hand takes it while it binds,
+/// so it cannot bind in the middle of an auto-start either.
 ///
 /// If the server does not accept connections within `START_TIMEOUT`, it is
 /// killed and the start fails (see `release`).
@@ -124,7 +126,9 @@ fn spawn_server() -> Result<std::process::Child, ClientError> {
     };
     let mut command = Command::new(exe);
     command
-        .args(["server", "run"])
+        // We hold `server.lock` until the server accepts connections; a
+        // server started by hand takes it itself while it binds.
+        .args(["server", "run", "--lock-held"])
         // The server outlives the client that starts it: it must not hold
         // that client's working directory (on Windows that would stop it from
         // being deleted). The home exists by now; the lock file lives in it.

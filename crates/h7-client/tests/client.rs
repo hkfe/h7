@@ -15,6 +15,7 @@ fn start() -> ServerTask {
     tokio::spawn(run(ServerConfig {
         enable_fake_backend: false,
         handle_signals: false,
+        take_start_lock: true,
     }))
 }
 

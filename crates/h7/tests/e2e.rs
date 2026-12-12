@@ -117,6 +117,85 @@ fn autostart_race() {
     );
 }
 
+/// Waits for `child` to exit, up to `limit`.
+fn exited_within(child: &mut Child, limit: Duration) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Some(status);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Two servers started by hand at the same moment: one binds, the other
+/// finds it running. Neither takes the other's socket for a stale one.
+#[test]
+fn two_manual_starts_leave_exactly_one_server() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let mut servers: Vec<Child> = (0..2)
+        .map(|_| {
+            h7(home.path())
+                .args(["server", "run"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+
+    // One of them gives up, and soon.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let loser = loop {
+        let exited = servers
+            .iter_mut()
+            .position(|server| server.try_wait().unwrap().is_some());
+        if let Some(index) = exited {
+            break servers.remove(index);
+        }
+        if Instant::now() >= deadline {
+            for server in &mut servers {
+                let _ = server.kill();
+            }
+            panic!("both servers are still running");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut winner = servers.remove(0);
+    let lost = loser.wait_with_output().unwrap();
+    assert_eq!(lost.status.code(), Some(1), "{}", describe(&lost));
+    assert!(
+        stderr(&lost).contains("already running"),
+        "{}",
+        describe(&lost)
+    );
+
+    // The other one stays up and is the server of this home.
+    let status = h7(home.path()).args(["server", "status"]).output().unwrap();
+    assert!(status.status.success(), "{}", describe(&status));
+    assert!(
+        stdout(&status).contains(&format!("pid: {}", winner.id())),
+        "{}",
+        describe(&status)
+    );
+    assert!(
+        winner.try_wait().unwrap().is_none(),
+        "the surviving server exited"
+    );
+
+    let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
+    assert!(stop.status.success(), "{}", describe(&stop));
+    if exited_within(&mut winner, Duration::from_secs(10)).is_none() {
+        let _ = winner.kill();
+        panic!("the server was still running 10 s after `server stop`");
+    }
+}
+
 #[test]
 fn server_outlives_client() {
     let home = tempfile::tempdir().unwrap();

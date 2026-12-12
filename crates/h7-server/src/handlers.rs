@@ -657,4 +657,92 @@ mod tests {
         }
         assert_eq!(seqs, (1..=last_seq).collect::<Vec<_>>());
     }
+    /// A turn far longer than a client's queue, followed by a client that
+    /// does not read: the server keeps a queue's worth for it and no more
+    /// (the rest waits in the session's log), and once the client reads, it
+    /// gets every event once, in order.
+    #[tokio::test]
+    async fn a_long_turn_queues_no_more_than_the_bound_for_a_client() {
+        use h7_protocol::methods::SessionEventParams;
+        use h7_protocol::rpc::Message;
+
+        use crate::connection::OUTBOUND_QUEUE;
+
+        const TEXTS: u64 = 20_000;
+        const LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+        let _home = TempHome::new();
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(FakeBackend));
+        let state = ServerState::new(SessionManager::new(registry, EventBus::new()));
+        // The queue every connection gets. Nothing reads it until the turn
+        // is over, which must not get the client evicted meanwhile.
+        let (outbound, mut queue) = mpsc::channel(OUTBOUND_QUEUE);
+        let client = state.register_client_with(outbound, std::time::Duration::from_secs(600));
+        let id = state
+            .sessions()
+            .create(SessionCreateParams {
+                backend: "fake".into(),
+                cwd: std::env::temp_dir(),
+                prompt: None,
+                permission_mode: None,
+            })
+            .await
+            .unwrap()
+            .session_id;
+        let subscribe = Request::new(
+            1,
+            method::SESSION_SUBSCRIBE,
+            json!({"session_id": id, "from_seq": 0}),
+        );
+        let dispatched = dispatch(&state, &client, subscribe).await;
+        dispatched.after_response.unwrap().send(()).unwrap();
+
+        state
+            .sessions()
+            .send(&id, format!("burst {TEXTS}"))
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + LIMIT;
+        let last_seq = loop {
+            let info = state.sessions().list().remove(0);
+            // The turn is over and the forwarder has queued all it can.
+            if info.state == SessionState::Idle
+                && info.last_seq > TEXTS
+                && queue.len() == OUTBOUND_QUEUE
+            {
+                break info.last_seq;
+            }
+            assert!(
+                queue.len() <= OUTBOUND_QUEUE,
+                "{} messages queued",
+                queue.len()
+            );
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the turn did not end with a full queue: {info:?}, {} queued",
+                queue.len()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        };
+
+        let mut seqs = Vec::new();
+        let mut deepest = queue.len();
+        while seqs.last() != Some(&last_seq) {
+            deepest = deepest.max(queue.len());
+            let message = tokio::time::timeout(LIMIT, queue.recv())
+                .await
+                .unwrap_or_else(|_| panic!("events were lost: got {} of them", seqs.len()))
+                .expect("queue closed");
+            if let Message::Notification(n) = message
+                && n.method == method::SESSION_EVENT
+            {
+                let p: SessionEventParams = serde_json::from_value(n.params).unwrap();
+                seqs.push(p.seq);
+            }
+        }
+        assert_eq!(deepest, OUTBOUND_QUEUE);
+        assert_eq!(seqs.len() as u64, last_seq);
+        assert!(seqs.iter().copied().eq(1..=last_seq), "out of order");
+    }
 }

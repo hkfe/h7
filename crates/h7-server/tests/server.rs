@@ -25,6 +25,7 @@ fn start() -> ServerTask {
     tokio::spawn(run(ServerConfig {
         enable_fake_backend: false,
         handle_signals: false,
+        take_start_lock: true,
     }))
 }
 
@@ -32,6 +33,7 @@ fn start_fake() -> ServerTask {
     tokio::spawn(run(ServerConfig {
         enable_fake_backend: true,
         handle_signals: false,
+        take_start_lock: true,
     }))
 }
 
@@ -403,6 +405,7 @@ async fn second_server_refuses_to_start() {
     let err = run(ServerConfig {
         enable_fake_backend: false,
         handle_signals: false,
+        take_start_lock: true,
     })
     .await
     .expect_err("second server must not start");
@@ -1228,5 +1231,123 @@ async fn the_first_answer_to_an_approval_wins() {
         .await;
     assert_eq!(err_code(unknown), code::SESSION_NOT_FOUND);
     a.shutdown().await;
+    stop(server).await;
+}
+
+/// SplitMix64 with a fixed seed: a stress test must do the same thing on
+/// every run.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, bound: u64) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (z ^ (z >> 31)) % bound
+    }
+}
+
+/// Panics unless `seqs` is exactly 1, 2, ..., `last`.
+fn assert_every_seq_once(seqs: &[u64], last: u64, who: &str) {
+    let wrong = seqs
+        .iter()
+        .zip(1u64..)
+        .find(|(seq, expected)| *seq != expected);
+    if let Some((seq, expected)) = wrong {
+        panic!("{who}: seq {seq} where {expected} belongs");
+    }
+    assert_eq!(seqs.len() as u64, last, "{who}: wrong number of events");
+}
+
+/// Eight clients subscribe at scattered points of one long turn. Whatever
+/// part of the turn each finds already recorded and whatever part it sees
+/// live, it ends with every event exactly once and in order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn subscribers_attaching_mid_turn_see_every_event_once_in_order() {
+    const SUBSCRIBERS: u64 = 8;
+    const TEXTS: u64 = 2000;
+    const LIMIT: Duration = Duration::from_secs(20);
+
+    let _home = TempHome::new();
+    let server = start_fake();
+    // Follows the turn from its start and lets each subscriber go when the
+    // turn has reached that subscriber's point.
+    let mut pilot = Conn::open().await;
+    pilot.hello().await;
+    let id = pilot.create(None).await;
+    pilot.subscribe(&id, 0).await;
+
+    let mut rng = Rng(0x00c0_ffee);
+    let slot = TEXTS / SUBSCRIBERS;
+    let mut waiting = Vec::new();
+    let mut subscribers = Vec::new();
+    for index in 0..SUBSCRIBERS {
+        // One point in each eighth of the turn.
+        let attach_at = index * slot + 1 + rng.below(slot);
+        let (go, gone) = tokio::sync::oneshot::channel::<()>();
+        // Connected before the turn: its point is when it subscribes.
+        let mut conn = Conn::open().await;
+        conn.hello().await;
+        let id = id.clone();
+        subscribers.push(tokio::spawn(async move {
+            gone.await.unwrap();
+            let subscribed = conn.subscribe(&id, 0).await;
+            let (events, _) = conn.collect_until(turns_done(1)).await;
+            let seqs: Vec<u64> = events.iter().map(|(seq, _)| *seq).collect();
+            (subscribed.last_seq, seqs)
+        }));
+        waiting.push((attach_at, Some(go)));
+    }
+
+    pilot.send_text(&id, &format!("drip {TEXTS}")).await;
+    let mut seen = Vec::new();
+    let following = async {
+        loop {
+            let n = pilot.notification().await;
+            if n.method != method::SESSION_EVENT {
+                continue;
+            }
+            let p: SessionEventParams = serde_json::from_value(n.params).unwrap();
+            seen.push(p.seq);
+            for (attach_at, go) in &mut waiting {
+                if p.seq >= *attach_at
+                    && let Some(go) = go.take()
+                {
+                    go.send(()).unwrap();
+                }
+            }
+            if matches!(p.event, AgentEvent::TurnCompleted { .. }) {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(LIMIT, following)
+        .await
+        .expect("the turn did not end in time");
+    let last = *seen.last().unwrap();
+    assert!(last >= TEXTS, "{last}");
+    assert_every_seq_once(&seen, last, "the subscriber from the start");
+
+    let mut attached = Vec::new();
+    for subscriber in subscribers {
+        let (found, seqs) = tokio::time::timeout(LIMIT, subscriber)
+            .await
+            .expect("a subscriber did not finish in time")
+            .unwrap();
+        assert_every_seq_once(
+            &seqs,
+            last,
+            &format!("the subscriber that found {found} events"),
+        );
+        attached.push(found);
+    }
+    // What the test is about: some of them subscribed while the turn ran.
+    assert!(
+        attached.iter().any(|found| *found > 2 && *found < last),
+        "nobody subscribed mid-turn: they found {attached:?} of {last} events"
+    );
+
+    pilot.shutdown().await;
     stop(server).await;
 }

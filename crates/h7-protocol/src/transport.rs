@@ -416,11 +416,11 @@ fn restrict_home_permissions() -> io::Result<()> {
 ///   backlog, `EINTR`, ...) says nothing about staleness, so it is returned
 ///   and nothing is deleted.
 ///
-/// This check-delete-bind sequence is not race-free between two servers
-/// starting at once. The server itself takes no lock: only the client
-/// auto-start code serialises starts, by holding the `server.lock` file lock
-/// (see `paths::lock_file`) while it spawns a server and waits for it. Two
-/// servers started by hand at the same moment can still race here.
+/// This check-delete-bind sequence is not race-free by itself between two
+/// servers starting at once: the callers serialise it with the `server.lock`
+/// file lock (see `paths::lock_file`). The server holds it while it binds,
+/// and a client that auto-starts a server holds it, for that server, from
+/// before it spawns it until it accepts connections.
 #[cfg(unix)]
 fn remove_stale_socket() -> io::Result<()> {
     remove_stale_socket_at(&socket_path())
