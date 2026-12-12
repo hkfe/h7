@@ -102,6 +102,12 @@
 //! `h7-set-mode-<n>`. The CLI's `control_response` is recorded as `Raw`
 //! (the unchanged parse path).
 //!
+//! Not yet observed against the real CLI: the manual check of milestone 5 (`/model haiku`,
+//! `/mode plan`, `--permission-mode dontAsk` then `/mode default`) needs a person at the
+//! TUI and was not run by the automated work. Until an owner records the `control_response`
+//! lines here, the request shapes above are the assumed ones; if the CLI rejects either
+//! request, or prompts do not arrive after `dontAsk` then `default`, that is a bug to fix.
+//!
 //! # Fixtures
 //!
 //! `tests/fixtures/claude/{text,tool}.jsonl` are real output of
