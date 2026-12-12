@@ -88,7 +88,7 @@ Also:
   is already in `[workspace.dependencies]`.
 - `cargo fmt` clean and `clippy -D warnings` clean. No `unwrap`/`expect` in
   non-test code (clippy warns).
-- Repository tooling is Rust or short bash. No Python or Node.
+- Repository tooling is Rust, bash, or standard-library Python 3. No Node. The shipped binary and plugins are Rust and Luau only.
 - A user-visible change updates `README.md` in the same PR.
 
 ## Git
