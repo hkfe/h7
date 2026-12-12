@@ -151,13 +151,13 @@ pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Reque
         method::SESSION_SEND => session_send(state, request.params).await,
         method::SESSION_INTERRUPT => session_interrupt(state, request.params).await,
         method::SESSION_APPROVE => session_approve(state, request.params).await,
-        method::COMMAND_LIST => command_list(state),
+        method::COMMAND_LIST => command_list(state).await,
         method::COMMAND_COMPLETE => command_complete(state, request.params).await,
-        method::PLUGIN_LIST => plugin_list(state),
-        method::TOOL_LIST => tool_list(state),
-        method::CONFIG_LIST => config_list(state),
-        method::CONFIG_GET => config_get(state, request.params),
-        method::CONFIG_SET => config_set(state, request.params),
+        method::PLUGIN_LIST => plugin_list(state).await,
+        method::TOOL_LIST => tool_list(state).await,
+        method::CONFIG_LIST => config_list(state).await,
+        method::CONFIG_GET => config_get(state, request.params).await,
+        method::CONFIG_SET => config_set(state, request.params).await,
         other => Err(RpcError::new(
             code::METHOD_NOT_FOUND,
             format!("unknown method: {other}"),
@@ -187,6 +187,16 @@ fn plugins(state: &ServerState) -> Result<&Arc<dyn PluginHost>, RpcError> {
     })
 }
 
+/// The plugin host, once its initial load is over (see [`SessionManager::wait_ready`]):
+/// before it, its commands, tools and settings are not all there yet.
+///
+/// [`SessionManager::wait_ready`]: crate::session::SessionManager::wait_ready
+async fn loaded_plugins(state: &ServerState) -> Result<&Arc<dyn PluginHost>, RpcError> {
+    let host = plugins(state)?;
+    state.sessions().wait_ready().await;
+    Ok(host)
+}
+
 fn plugin_error(error: PluginError) -> RpcError {
     let code = match &error {
         PluginError::UnknownCommand(_) => code::UNKNOWN_COMMAND,
@@ -197,10 +207,11 @@ fn plugin_error(error: PluginError) -> RpcError {
     RpcError::new(code, error.to_string())
 }
 
-fn command_list(state: &ServerState) -> Result<Value, RpcError> {
+async fn command_list(state: &ServerState) -> Result<Value, RpcError> {
     let mut commands = builtin_commands();
     let mut keys = Vec::new();
     if let Some(host) = state.plugins() {
+        state.sessions().wait_ready().await;
         // A plugin cannot take a built-in's name; this is a defence in depth.
         commands.extend(host.commands().into_iter().filter(|c| !is_builtin(&c.name)));
         keys = host.keys();
@@ -208,15 +219,15 @@ fn command_list(state: &ServerState) -> Result<Value, RpcError> {
     to_value(CommandListResult { commands, keys })
 }
 
-fn plugin_list(state: &ServerState) -> Result<Value, RpcError> {
+async fn plugin_list(state: &ServerState) -> Result<Value, RpcError> {
     to_value(PluginListResult {
-        plugins: plugins(state)?.list(),
+        plugins: loaded_plugins(state).await?.list(),
     })
 }
 
-fn tool_list(state: &ServerState) -> Result<Value, RpcError> {
+async fn tool_list(state: &ServerState) -> Result<Value, RpcError> {
     to_value(ToolListResult {
-        tools: plugins(state)?.tools(),
+        tools: loaded_plugins(state).await?.tools(),
     })
 }
 
@@ -245,8 +256,9 @@ fn config_entry(state: &ServerState, setting: SettingInfo) -> ConfigEntry {
     }
 }
 
-fn config_list(state: &ServerState) -> Result<Value, RpcError> {
-    let mut entries: Vec<ConfigEntry> = plugins(state)?
+async fn config_list(state: &ServerState) -> Result<Value, RpcError> {
+    let mut entries: Vec<ConfigEntry> = loaded_plugins(state)
+        .await?
         .settings()
         .into_iter()
         .map(|setting| config_entry(state, setting))
@@ -255,15 +267,15 @@ fn config_list(state: &ServerState) -> Result<Value, RpcError> {
     to_value(ConfigListResult { entries })
 }
 
-fn config_get(state: &ServerState, params: Value) -> Result<Value, RpcError> {
+async fn config_get(state: &ServerState, params: Value) -> Result<Value, RpcError> {
     let params: ConfigGetParams = parse(params)?;
-    let setting = find_setting(plugins(state)?, &params.key)?;
+    let setting = find_setting(loaded_plugins(state).await?, &params.key)?;
     to_value(config_entry(state, setting))
 }
 
-fn config_set(state: &ServerState, params: Value) -> Result<Value, RpcError> {
+async fn config_set(state: &ServerState, params: Value) -> Result<Value, RpcError> {
     let params: ConfigSetParams = parse(params)?;
-    let setting = find_setting(plugins(state)?, &params.key)?;
+    let setting = find_setting(loaded_plugins(state).await?, &params.key)?;
     let value = match &params.value {
         None => None,
         Some(text) => Some(
@@ -457,7 +469,7 @@ fn pending_approvals(state: &ServerState, client: &ClientHandle) -> Option<onesh
 /// tool is answered by the host without asking.
 async fn tool_call(state: &ServerState, params: Value) -> Result<Value, RpcError> {
     let params: ToolCallParams = parse(params)?;
-    let host = plugins(state)?;
+    let host = loaded_plugins(state).await?;
     let Some(session_id) = &params.session_id else {
         return Err(RpcError::new(
             code::INVALID_PARAMS,

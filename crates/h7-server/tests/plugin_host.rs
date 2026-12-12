@@ -14,8 +14,9 @@ use h7_protocol::methods::{
     SessionCreateParams, SessionCreateResult, SessionEventParams, SessionSubscribeResult, method,
 };
 use h7_protocol::plugin::{
-    CommandInfo, CommandListResult, PluginInfo, PluginListResult, PluginState, StatusSegment,
-    StatusUpdatedParams, ToolCallResult, ToolInfo, ToolListResult,
+    CommandInfo, CommandListResult, ConfigEntry, ConfigListResult, PluginInfo, PluginListResult,
+    PluginState, SettingInfo, SettingKind, StatusSegment, StatusUpdatedParams, ToolCallResult,
+    ToolInfo, ToolListResult,
 };
 use h7_protocol::rpc::{Message, Notification, Outcome, Request, Response, code};
 use h7_protocol::test_support::TempHome;
@@ -91,6 +92,11 @@ impl StubHost {
         }
     }
 
+    /// Whether `start` has finished: before it, the host has loaded nothing.
+    fn started(&self) -> bool {
+        self.actions.lock().unwrap().is_some()
+    }
+
     fn bump_changes(&self) {
         self.changes.send_modify(|n| *n += 1);
     }
@@ -135,6 +141,9 @@ impl PluginHost for StubHost {
             plugin: "stub".into(),
             args: vec![],
         };
+        if !self.started() {
+            return Vec::new();
+        }
         // `model` is a built-in's name: the server must not list it twice.
         vec![info("hello"), info("model")]
     }
@@ -166,6 +175,9 @@ impl PluginHost for StubHost {
     }
 
     fn tools(&self) -> Vec<ToolInfo> {
+        if !self.started() {
+            return Vec::new();
+        }
         vec![ToolInfo {
             name: "echo".into(),
             description: "echoes".into(),
@@ -217,7 +229,24 @@ impl PluginHost for StubHost {
     }
 
     fn list(&self) -> Vec<PluginInfo> {
+        if !self.started() {
+            return Vec::new();
+        }
         vec![Self::info(PluginState::Loaded)]
+    }
+
+    fn settings(&self) -> Vec<SettingInfo> {
+        if !self.started() {
+            return Vec::new();
+        }
+        vec![SettingInfo {
+            plugin: "stub".into(),
+            key: "greeting".into(),
+            kind: SettingKind::String,
+            default: json!("hello"),
+            description: String::new(),
+            values: Vec::new(),
+        }]
     }
 
     async fn reload(&self, name: Option<&str>) -> Result<Vec<PluginInfo>, PluginError> {
@@ -454,6 +483,56 @@ async fn sessions_wait_for_the_plugins_to_start() {
             AgentEvent::AssistantText { text, partial: false } if text == "ECHO: HI"
         )),
         "{events:?}"
+    );
+    shutdown(c, server).await;
+}
+
+#[tokio::test]
+async fn plugin_and_config_queries_wait_for_the_plugins_to_start() {
+    let _home = TempHome::new();
+    let host = Arc::new(StubHost::default());
+    let server = start(Some(host.clone()));
+    let mut c = Conn::open().await;
+    c.hello(&[]).await;
+
+    // Sent right after hello, long before the host's 300 ms start is over.
+    let entry: ConfigEntry = ok(c
+        .request(method::CONFIG_GET, json!({"key": "plugins.stub.greeting"}))
+        .await);
+    assert_eq!(entry.value, json!("hello"));
+    assert_eq!(
+        host.record(),
+        ["started"],
+        "config.get answered before start"
+    );
+    let entries: ConfigListResult = ok(c.request(method::CONFIG_LIST, json!({})).await);
+    assert_eq!(entries.entries.len(), 1, "{entries:?}");
+    let plugins: PluginListResult = ok(c.request(method::PLUGIN_LIST, json!({})).await);
+    assert_eq!(plugins.plugins.len(), 1, "{plugins:?}");
+    let tools: ToolListResult = ok(c.request(method::TOOL_LIST, json!({})).await);
+    assert_eq!(tools.tools.len(), 1, "{tools:?}");
+    let commands: CommandListResult = ok(c.request(method::COMMAND_LIST, json!({})).await);
+    assert!(
+        commands.commands.iter().any(|c| c.name == "hello"),
+        "{commands:?}"
+    );
+    shutdown(c, server).await;
+}
+
+#[tokio::test]
+async fn config_set_waits_for_the_plugins_to_start() {
+    let _home = TempHome::new();
+    let host = Arc::new(StubHost::default());
+    let server = start(Some(host.clone()));
+    let mut c = Conn::open().await;
+    c.hello(&[]).await;
+
+    let params = json!({"key": "plugins.stub.greeting", "value": "hi"});
+    let _: Empty = ok(c.request(method::CONFIG_SET, params).await);
+    assert_eq!(
+        host.record(),
+        ["started"],
+        "config.set answered before start"
     );
     shutdown(c, server).await;
 }
