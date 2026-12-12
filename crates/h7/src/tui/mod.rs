@@ -12,6 +12,7 @@ pub mod app;
 pub mod glyphs;
 pub mod keys;
 pub mod layout;
+pub mod rows;
 pub mod theme;
 pub mod transcript;
 pub mod ui;

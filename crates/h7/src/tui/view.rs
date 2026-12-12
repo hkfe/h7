@@ -21,6 +21,7 @@ use h7_protocol::methods::ROLE_LABEL;
 use h7_protocol::plugin::{CommandInfo, KeyBinding};
 
 use super::keys;
+use super::rows;
 use super::theme::Theme;
 use super::transcript::{self, display_width, truncate, wrap_text};
 use crate::cmd::ls::state_name;
@@ -183,8 +184,8 @@ fn draw_transcript(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
     let offset = app.scroll_offset().min(lines.len().saturating_sub(height));
     let end = lines.len() - offset;
     let start = end.saturating_sub(height);
-    for (y, line) in (area.y..area.bottom()).zip(&lines[start..end]) {
-        put(buf, area, area.x, y, &line.text, theme.line(line.kind));
+    for (y, row) in (area.y..area.bottom()).zip(&lines[start..end]) {
+        rows::draw_row(buf, area, y, row, theme);
     }
 }
 
@@ -923,9 +924,9 @@ mod tests {
         assert_eq!(
             screen.rows[..3],
             [
-                "⏵ Read (read)  src/main.rs",
-                "⏵ Frobnicate  x",
-                "· warning: plugin slow",
+                " ⏵ Read (read)  src/main.rs",
+                " ⏵ Frobnicate  x",
+                " · warning: plugin slow",
             ]
         );
     }
@@ -964,12 +965,12 @@ mod tests {
         assert_eq!(
             screen.rows[..6],
             [
-                "> hello",
-                "hi there",
-                "⏵ shell  ls -la",
-                "⏵ read  missing.txt",
-                "✗ no such file",
-                "✗ backend fell over",
+                " > hello",
+                "   hi there",
+                " ⏵ shell  ls -la",
+                " ⏵ read  missing.txt",
+                " ✗ no such file",
+                " ✗ backend fell over",
             ]
         );
     }
@@ -984,7 +985,13 @@ mod tests {
             let lines = transcript::wrap(app.transcript(), transcript_width(columns));
             assert!(lines.len() >= 4 && lines.len() < 22);
             for (row, line) in screen.rows.iter().zip(&lines) {
-                assert_eq!(row, line.text.trim_end());
+                let text = line.text();
+                let drawn = if text.is_empty() {
+                    text
+                } else {
+                    format!(" {text}")
+                };
+                assert_eq!(*row, drawn);
                 assert!(display_width(row) <= usize::from(columns));
             }
             assert_eq!(screen.rows[lines.len()], "");
@@ -998,13 +1005,13 @@ mod tests {
         let screen = resized(&mut app, 80, 24);
         let height = usize::from(app.transcript_height());
         assert_eq!(height, 22);
-        assert_eq!(screen.rows[0], "line 29");
-        assert_eq!(screen.rows[height - 1], "line 50");
+        assert_eq!(screen.rows[0], "   line 29");
+        assert_eq!(screen.rows[height - 1], "   line 50");
         assert_eq!(screen.rows[height], "›");
 
         events(&mut app, vec![assistant("the newest line")]);
         let screen = render(&app, 80, 24);
-        assert_eq!(screen.rows[height - 1], "the newest line");
+        assert_eq!(screen.rows[height - 1], "   the newest line");
     }
 
     #[test]
@@ -1015,14 +1022,14 @@ mod tests {
         app.update(key(KeyCode::PageUp));
         assert_eq!(app.scroll_offset(), 22);
         let screen = render(&app, 80, 24);
-        assert_eq!(screen.rows[0], "line 7");
-        assert_eq!(screen.rows[21], "line 28");
+        assert_eq!(screen.rows[0], "   line 7");
+        assert_eq!(screen.rows[21], "   line 28");
 
         app.update(key(KeyCode::PageUp));
         assert_eq!(app.scroll_offset(), 28);
         let screen = render(&app, 80, 24);
-        assert_eq!(screen.rows[0], "line 1");
-        assert_eq!(screen.rows[21], "line 22");
+        assert_eq!(screen.rows[0], "   line 1");
+        assert_eq!(screen.rows[21], "   line 22");
     }
 
     #[test]
@@ -1036,12 +1043,12 @@ mod tests {
         // A taller screen than the model was told of: 38 transcript rows, so
         // the furthest the 50 lines scroll is 12.
         let screen = render(&app, 80, 40);
-        assert_eq!(screen.rows[0], "line 1");
-        assert_eq!(screen.rows[37], "line 38");
+        assert_eq!(screen.rows[0], "   line 1");
+        assert_eq!(screen.rows[37], "   line 38");
         // And one that holds the whole transcript.
         let screen = render(&app, 80, 60);
-        assert_eq!(screen.rows[0], "line 1");
-        assert_eq!(screen.rows[49], "line 50");
+        assert_eq!(screen.rows[0], "   line 1");
+        assert_eq!(screen.rows[49], "   line 50");
         assert_eq!(screen.rows[50], "");
     }
 
@@ -1056,7 +1063,7 @@ mod tests {
             let screen = resized(&mut app, 80, 24);
             let top = usize::from(24 - 1 - lines);
             assert_eq!(app.transcript_height(), 24 - 1 - lines);
-            assert_eq!(screen.rows[top - 1], "line 50");
+            assert_eq!(screen.rows[top - 1], "   line 50");
             assert_eq!(screen.rows[top], "› line 1");
             for line in 1..usize::from(lines) {
                 assert_eq!(screen.rows[top + line], format!("  line {}", line + 1));
@@ -1267,7 +1274,7 @@ mod tests {
         events(&mut app, vec![request()]);
         let screen = render(&app, 80, 24);
         assert_eq!(app.transcript_height(), 21);
-        assert_eq!(screen.rows[20], "? Allow shell: echo hi");
+        assert_eq!(screen.rows[20], " ? Allow shell: echo hi");
         assert_eq!(
             screen.rows[21],
             "Allow shell: echo hi ?  [y] allow  [n] deny  [v] details"
@@ -1284,7 +1291,7 @@ mod tests {
         );
         let screen = render(&app, 80, 24);
         assert!(!screen.has("[y] allow"));
-        assert_eq!(screen.rows[21], "✓ Allowed shell: echo hi");
+        assert_eq!(screen.rows[21], " ✓ Allowed shell: echo hi");
     }
 
     #[test]
@@ -1328,12 +1335,12 @@ mod tests {
         assert_eq!(screen.rows[19], inside("}"));
         assert!(screen.rows[20].starts_with("└ v closes ─"));
         assert!(screen.rows[21].starts_with("Allow shell: echo hi ?"));
-        assert_eq!(screen.rows[14], "line 45");
+        assert_eq!(screen.rows[14], "   line 45");
 
         app.update(key(KeyCode::Char('v')));
         let screen = render(&app, 80, 24);
         assert!(!screen.has("timeout"));
-        assert_eq!(screen.rows[20], "? Allow shell: echo hi");
+        assert_eq!(screen.rows[20], " ? Allow shell: echo hi");
     }
 
     #[test]
@@ -1441,7 +1448,7 @@ mod tests {
         let mut app = attached();
         events(&mut app, vec![assistant(&"好".repeat(40 * 30))]);
         let before = resized(&mut app, 80, 24);
-        assert_eq!(before.buffer[(0, 10)].symbol(), "好");
+        assert_eq!(before.buffer[(3, 10)].symbol(), "好");
         app.update(ctrl('s'));
         let screen = render(&app, 80, 24);
         let top = cells(screen.row_with("┌ Sessions ─"));
@@ -1450,8 +1457,8 @@ mod tests {
         for y in top..top + 5 {
             assert_eq!(screen.buffer[(0, y)].symbol(), " ");
         }
-        assert_eq!(screen.buffer[(0, top - 1)].symbol(), "好");
-        assert_eq!(screen.buffer[(0, top + 5)].symbol(), "好");
+        assert_eq!(screen.buffer[(3, top - 1)].symbol(), "好");
+        assert_eq!(screen.buffer[(3, top + 5)].symbol(), "好");
     }
 
     #[test]

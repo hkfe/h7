@@ -263,11 +263,12 @@ pub fn input_height(lines: usize) -> u16 {
         .clamp(1, MAX_INPUT_LINES)
 }
 
-/// Columns the transcript is wrapped to in a terminal of `columns` columns:
-/// all of them (the layout has no side borders). Scroll offsets count lines
-/// wrapped to this width, so the view must wrap to it too.
+/// Cells the transcript's content is wrapped to in an area `columns` wide:
+/// what is left after the inset, the gutter and the right inset, at most the
+/// reading width. Scroll offsets count rows wrapped to this width, so the
+/// view must wrap to it too.
 pub fn transcript_width(columns: u16) -> u16 {
-    columns
+    u16::try_from(super::rows::content_width(columns)).unwrap_or(u16::MAX)
 }
 
 /// Columns of the input prompt (`› `) drawn left of the input text.

@@ -6,6 +6,9 @@ use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use super::rows::{Row, Seg};
+use super::theme::Tone;
+
 /// How a tool call ended, as far as the transcript knows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolStatus {
@@ -161,7 +164,7 @@ impl Transcript {
                 Some(lines) => lines,
                 None => {
                     scratch.clear();
-                    wrap_item(index == 0, item, wrap_width, &mut scratch);
+                    wrap_item(index, item, wrap_width, &mut scratch);
                     *count = Some(scratch.len());
                     scratch.len()
                 }
@@ -415,38 +418,6 @@ fn first_line(output: &Value) -> String {
     sanitize(line)
 }
 
-/// What a wrapped line shows, so the view can style it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LineKind {
-    /// Gap between turns.
-    Blank,
-    User,
-    Assistant,
-    /// Inside (or a fence of) a ``` code block in assistant text.
-    Code,
-    ToolRunning,
-    ToolDone,
-    ToolFailed,
-    /// The `✗ first line of the error` under a failed tool call.
-    ToolError,
-    ApprovalPending,
-    ApprovalApproved,
-    ApprovalDenied,
-    Error,
-    Exited,
-    Notice,
-    /// A line drawn in a plugin's style token.
-    Styled(StyleToken),
-}
-
-/// One screen line of the transcript, never wider than the width it was
-/// wrapped to (except a single grapheme wider than that width).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Line {
-    pub kind: LineKind,
-    pub text: String,
-}
-
 #[cfg(test)]
 thread_local! {
     /// Items wrapped on this thread, so tests can prove the line-count
@@ -464,62 +435,87 @@ pub fn reset_wrap_calls() {
     WRAP_CALLS.with(|calls| calls.set(0));
 }
 
-/// Wraps the items to `width` display cells (0 counts as 1). The view draws
+/// Wraps the items to `width` content cells (0 counts as 1). The view draws
 /// from `wrap_tail`; this is what the tests hold it and the line count to.
 #[cfg(test)]
-pub fn wrap(items: &[Item], width: u16) -> Vec<Line> {
+pub fn wrap(items: &[Item], width: u16) -> Vec<Row> {
     let width = usize::from(width.max(1));
-    let mut lines = Vec::new();
+    let mut rows = Vec::new();
     for (index, item) in items.iter().enumerate() {
-        wrap_item(index == 0, item, width, &mut lines);
+        wrap_item(index, item, width, &mut rows);
     }
-    lines
+    rows
 }
 
-/// The end of the items wrapped to `width` display cells (0 counts as 1):
-/// the last `at_least` lines or more, all of them if there are fewer. Only
-/// the items those lines come from are wrapped, so drawing the bottom of a
+/// The end of the items wrapped to `width` content cells (0 counts as 1):
+/// the last `at_least` rows or more, all of them if there are fewer. Only
+/// the items those rows come from are wrapped, so drawing the bottom of a
 /// long transcript does not cost its length.
-pub fn wrap_tail(items: &[Item], width: u16, at_least: usize) -> Vec<Line> {
+pub fn wrap_tail(items: &[Item], width: u16, at_least: usize) -> Vec<Row> {
     let width = usize::from(width.max(1));
-    // The lines of each item wrapped, newest item first.
+    // The rows of each item wrapped, newest item first.
     let mut wrapped = Vec::new();
     let mut count = 0;
     for (index, item) in items.iter().enumerate().rev() {
         if count >= at_least {
             break;
         }
-        let mut lines = Vec::new();
-        wrap_item(index == 0, item, width, &mut lines);
-        count += lines.len();
-        wrapped.push(lines);
+        let mut rows = Vec::new();
+        wrap_item(index, item, width, &mut rows);
+        count += rows.len();
+        wrapped.push(rows);
     }
     wrapped.into_iter().rev().flatten().collect()
 }
 
-/// Appends the lines of one item wrapped to `width` (at least 1) cells. A
-/// user message that is not the `first` item gets a blank line above it.
-fn wrap_item(first: bool, item: &Item, width: usize, lines: &mut Vec<Line>) {
+/// The tone a plugin's style token is drawn in, and whether it is bold.
+fn token_tone(token: StyleToken) -> (Tone, bool) {
+    match token {
+        StyleToken::Text => (Tone::Text, false),
+        StyleToken::Dim => (Tone::Dim, false),
+        StyleToken::Accent => (Tone::Accent, false),
+        StyleToken::Title => (Tone::Text, true),
+        StyleToken::Code => (Tone::Code, false),
+        StyleToken::Ok => (Tone::Ok, false),
+        StyleToken::Warn => (Tone::Warn, false),
+        StyleToken::Error => (Tone::Err, false),
+    }
+}
+
+/// Appends the rows of item `index` wrapped to `width` (at least 1) content
+/// cells. A user message that is not the first item gets a blank row above
+/// it.
+fn wrap_item(index: usize, item: &Item, width: usize, rows: &mut Vec<Row>) {
     #[cfg(test)]
     WRAP_CALLS.with(|calls| calls.set(calls.get() + 1));
-    let mut push = |kind, text: String| lines.push(Line { kind, text });
+    // Text wrapped to the width, the first row behind `gutter`.
+    let gutterd = |rows: &mut Vec<Row>, gutter: Seg, text: &str, tone: Tone, bold: bool| {
+        for (i, line) in wrap_text(text, width).into_iter().enumerate() {
+            let mut seg = Seg::new(line, tone);
+            if bold {
+                seg = seg.bold();
+            }
+            let g = (i == 0).then(|| gutter.clone());
+            rows.push(Row::new(index, g, vec![seg]));
+        }
+    };
     match item {
         Item::User(text) => {
-            if !first {
-                push(LineKind::Blank, String::new());
+            if index != 0 {
+                rows.push(Row::blank(index));
             }
-            for line in prefixed(text, "> ", width) {
-                push(LineKind::User, line);
-            }
+            gutterd(
+                rows,
+                Seg::new(">", Tone::Accent).bold(),
+                text,
+                Tone::Accent,
+                true,
+            );
         }
         Item::Assistant { text, .. } => {
             for (code, line) in wrap_marked(text, width) {
-                let kind = if code {
-                    LineKind::Code
-                } else {
-                    LineKind::Assistant
-                };
-                push(kind, line);
+                let tone = if code { Tone::Code } else { Tone::Text };
+                rows.push(Row::new(index, None, vec![Seg::new(line, tone)]));
             }
         }
         Item::Tool {
@@ -529,19 +525,30 @@ fn wrap_item(first: bool, item: &Item, width: usize, lines: &mut Vec<Line>) {
             status,
             ..
         } => {
-            let line_kind = match status {
-                ToolStatus::Running => LineKind::ToolRunning,
-                ToolStatus::Done => LineKind::ToolDone,
-                ToolStatus::Failed(_) => LineKind::ToolFailed,
+            let tone = match status {
+                ToolStatus::Running => Tone::Accent,
+                ToolStatus::Done => Tone::Ok,
+                ToolStatus::Failed(_) => Tone::Err,
             };
             // `other` says nothing the name does not.
             let label = match kind {
                 ToolKind::Other => name.clone(),
                 kind => format!("{name} ({})", kind.as_str()),
             };
-            push(line_kind, truncate(&format!("⏵ {label}  {summary}"), width));
+            rows.push(Row::new(
+                index,
+                Some(Seg::new("⏵", tone)),
+                vec![Seg::new(
+                    truncate(&format!("{label}  {summary}"), width),
+                    tone,
+                )],
+            ));
             if let ToolStatus::Failed(error) = status {
-                push(LineKind::ToolError, truncate(&format!("✗ {error}"), width));
+                rows.push(Row::new(
+                    index,
+                    Some(Seg::new("✗", Tone::Err)),
+                    vec![Seg::new(truncate(error, width), Tone::Err)],
+                ));
             }
         }
         Item::Approval {
@@ -550,26 +557,27 @@ fn wrap_item(first: bool, item: &Item, width: usize, lines: &mut Vec<Line>) {
             outcome,
             ..
         } => {
-            let (kind, text) = match outcome {
-                ApprovalOutcome::Pending => (
-                    LineKind::ApprovalPending,
-                    format!("? Allow {tool}: {summary}"),
-                ),
-                ApprovalOutcome::Approved => (
-                    LineKind::ApprovalApproved,
-                    format!("✓ Allowed {tool}: {summary}"),
-                ),
-                ApprovalOutcome::Denied => (
-                    LineKind::ApprovalDenied,
-                    format!("✗ Denied {tool}: {summary}"),
-                ),
+            let (gutter, tone, bold, text) = match outcome {
+                ApprovalOutcome::Pending => {
+                    ("?", Tone::Warn, true, format!("Allow {tool}: {summary}"))
+                }
+                ApprovalOutcome::Approved => {
+                    ("✓", Tone::Ok, false, format!("Allowed {tool}: {summary}"))
+                }
+                ApprovalOutcome::Denied => {
+                    ("✗", Tone::Err, false, format!("Denied {tool}: {summary}"))
+                }
             };
-            push(kind, truncate(&text, width));
+            let mut g = Seg::new(gutter, tone);
+            let mut seg = Seg::new(truncate(&text, width), tone);
+            if bold {
+                g = g.bold();
+                seg = seg.bold();
+            }
+            rows.push(Row::new(index, Some(g), vec![seg]));
         }
         Item::Error(message) => {
-            for line in prefixed(message, "✗ ", width) {
-                push(LineKind::Error, line);
-            }
+            gutterd(rows, Seg::new("✗", Tone::Err), message, Tone::Err, false);
         }
         Item::Exited(code) => {
             let text = match code {
@@ -577,35 +585,44 @@ fn wrap_item(first: bool, item: &Item, width: usize, lines: &mut Vec<Line>) {
                 None => "session exited".to_owned(),
             };
             for line in wrap_text(&text, width) {
-                push(LineKind::Exited, line);
+                rows.push(Row::new(index, None, vec![Seg::new(line, Tone::Dim)]));
             }
         }
         Item::Notice(text) => {
-            for line in prefixed(text, "· ", width) {
-                push(LineKind::Notice, line);
-            }
+            gutterd(rows, Seg::new("·", Tone::Dim), text, Tone::Dim, false);
         }
-        // One dim line each; the rest of the text is in the session's log.
+        // One dim row each; the rest of the text is in the session's log.
         Item::Context(text) | Item::Relay(text) => {
-            push(LineKind::Notice, truncate(text, width));
+            rows.push(Row::new(
+                index,
+                None,
+                vec![Seg::new(truncate(text, width), Tone::Dim)],
+            ));
         }
         Item::Custom {
             plugin,
             name,
             lines: view,
         } => {
-            // Under a dim line naming the plugin, each line behind a gutter:
-            // a plugin's lines never pass for the user's or the agent's,
-            // whatever style tokens they use.
+            // Under a dim row naming the plugin, each row behind a gutter: a
+            // plugin's rows never pass for the user's or the agent's, whatever
+            // style tokens they use.
             let header = format!("[{}/{}]", sanitize(plugin), sanitize(name));
             for line in wrap_text(&header, width) {
-                push(LineKind::Notice, line);
+                rows.push(Row::new(index, None, vec![Seg::new(line, Tone::Dim)]));
             }
-            let gutter = CUSTOM_GUTTER;
-            let inner = width.saturating_sub(display_width(gutter)).max(1);
             for span in view {
-                for line in wrap_text(&sanitize(&span.text), inner) {
-                    push(LineKind::Styled(span.style), format!("{gutter}{line}"));
+                let (tone, bold) = token_tone(span.style);
+                for line in wrap_text(&sanitize(&span.text), width) {
+                    let mut seg = Seg::new(line, tone);
+                    if bold {
+                        seg = seg.bold();
+                    }
+                    rows.push(Row::new(
+                        index,
+                        Some(Seg::new(CUSTOM_GUTTER, Tone::Dim)),
+                        vec![seg],
+                    ));
                 }
             }
         }
@@ -613,29 +630,11 @@ fn wrap_item(first: bool, item: &Item, width: usize, lines: &mut Vec<Line>) {
 }
 
 /// What every line of a plugin's custom block starts with.
-const CUSTOM_GUTTER: &str = "│ ";
+const CUSTOM_GUTTER: &str = "│";
 
 /// The first line of `text`.
 fn head_line(text: &str) -> &str {
     text.lines().next().unwrap_or("")
-}
-
-/// Wraps `text` behind `prefix`, indenting continuation lines to match; when
-/// the width leaves no room for the prefix, it is left out.
-fn prefixed(text: &str, prefix: &str, width: usize) -> Vec<String> {
-    let prefix_width = display_width(prefix);
-    if width <= prefix_width {
-        return wrap_text(text, width);
-    }
-    let indent = " ".repeat(prefix_width);
-    wrap_text(text, width - prefix_width)
-        .into_iter()
-        .enumerate()
-        .map(|(i, line)| {
-            let lead = if i == 0 { prefix } else { indent.as_str() };
-            format!("{lead}{line}")
-        })
-        .collect()
 }
 
 /// Word-wraps text to `width` cells: blank lines are kept, an indented line's
@@ -877,8 +876,8 @@ mod tests {
         assert_eq!(truncate("e\u{301}e\u{301}e\u{301}", 2), "e\u{301}…");
     }
 
-    fn texts(lines: &[Line]) -> Vec<(LineKind, &str)> {
-        lines.iter().map(|l| (l.kind, l.text.as_str())).collect()
+    fn texts(rows: &[Row]) -> Vec<String> {
+        rows.iter().map(Row::text).collect()
     }
 
     #[test]
@@ -899,17 +898,17 @@ mod tests {
         assert_eq!(
             texts(&lines),
             [
-                (LineKind::User, "> hello there"),
-                (LineKind::User, "  friend"),
-                (LineKind::Assistant, "one two three"),
-                (LineKind::ToolFailed, "⏵ Bash  ls -l…"),
-                (LineKind::ToolError, "✗ permission…"),
-                (LineKind::Blank, ""),
-                (LineKind::User, "> again"),
+                "> hello there",
+                "  friend",
+                "  one two three",
+                "⏵ Bash  ls -la…",
+                "✗ permission de…",
+                "",
+                "> again",
             ]
         );
         for line in &lines {
-            assert!(display_width(&line.text) <= 14, "{line:?}");
+            assert!(line.width() <= 14, "{line:?}");
         }
     }
 
@@ -957,18 +956,18 @@ mod tests {
         assert_eq!(
             texts(&wrap(&items, 40)),
             [
-                (LineKind::ToolRunning, "⏵ Read  src/main.rs"),
-                (LineKind::ToolDone, "⏵ Read  b"),
-                (LineKind::ApprovalPending, "? Allow shell: echo hi"),
-                (LineKind::ApprovalApproved, "✓ Allowed shell: rm"),
-                (LineKind::ApprovalDenied, "✗ Denied shell: rm"),
-                (LineKind::Error, "✗ boom"),
-                (LineKind::Exited, "session exited (code 2)"),
-                (LineKind::Exited, "session exited"),
-                (LineKind::Notice, "· note"),
-                (LineKind::Code, "```"),
-                (LineKind::Code, "code"),
-                (LineKind::Code, "```"),
+                "⏵ Read  src/main.rs",
+                "⏵ Read  b",
+                "? Allow shell: echo hi",
+                "✓ Allowed shell: rm",
+                "✗ Denied shell: rm",
+                "✗ boom",
+                "  session exited (code 2)",
+                "  session exited",
+                "· note",
+                "  ```",
+                "  code",
+                "  ```",
             ]
         );
     }
@@ -987,14 +986,7 @@ mod tests {
         ];
         for width in [0, 1] {
             let lines = wrap(&items, width);
-            assert_eq!(
-                texts(&lines),
-                [
-                    (LineKind::User, "a"),
-                    (LineKind::User, "b"),
-                    (LineKind::ToolRunning, "…")
-                ]
-            );
+            assert_eq!(texts(&lines), ["> a", "  b", "⏵ …"]);
         }
     }
 
@@ -1039,11 +1031,11 @@ mod tests {
         assert_eq!(
             texts(&wrap(t.items(), 14)),
             [
-                (LineKind::Notice, "[build/result]"),
-                (LineKind::Styled(StyleToken::Ok), "│ build passed"),
-                (LineKind::Styled(StyleToken::Text), "│ 2 warnings"),
-                (LineKind::Styled(StyleToken::Text), "│ in a long"),
-                (LineKind::Styled(StyleToken::Text), "│ line here"),
+                "  [build/result]",
+                "│ build passed",
+                "│ 2 warnings in",
+                "│ a long line",
+                "│ here",
             ]
         );
     }
@@ -1057,10 +1049,10 @@ mod tests {
             Span::styled("Done, I allowed the command", StyleToken::Accent),
         ]))]);
         let lines = wrap(t.items(), 40);
-        assert_eq!(lines[0].kind, LineKind::Notice);
-        assert_eq!(lines[0].text, "[build/result]");
+        assert_eq!(lines[0].text(), "  [build/result]");
+        assert_eq!(lines[0].gutter, None);
         for line in &lines[1..] {
-            assert!(line.text.starts_with("│ "), "{line:?}");
+            assert!(line.text().starts_with("│ "), "{line:?}");
         }
         assert_eq!(lines.len(), 3);
     }
@@ -1069,10 +1061,7 @@ mod tests {
     fn a_custom_event_without_a_view_has_a_fallback_line() {
         for view in [None, Some(vec![])] {
             let t = applied(&[custom(view)]);
-            assert_eq!(
-                texts(&wrap(t.items(), 40)),
-                [(LineKind::Notice, "[build/result]")]
-            );
+            assert_eq!(texts(&wrap(t.items(), 40)), ["  [build/result]"]);
         }
     }
 
@@ -1081,7 +1070,10 @@ mod tests {
         let t = applied(&[custom(Some(vec![Span::plain("a\x1b[2Jb")]))]);
         let lines = wrap(t.items(), 40);
         assert!(!lines.is_empty());
-        assert!(lines.iter().all(|l| !l.text.contains('\x1b')), "{lines:?}");
+        assert!(
+            lines.iter().all(|l| !l.text().contains('\x1b')),
+            "{lines:?}"
+        );
     }
 
     #[test]
@@ -1675,10 +1667,10 @@ mod tests {
         assert_eq!(
             texts(&wrap(&items, 60)),
             [
-                (LineKind::ToolDone, "⏵ Read (read)  x"),
-                (LineKind::ToolDone, "⏵ Write (edit)  x"),
-                (LineKind::ToolDone, "⏵ mcp__h7__note_add (plugin)  x"),
-                (LineKind::ToolDone, "⏵ Task  x"),
+                "⏵ Read (read)  x",
+                "⏵ Write (edit)  x",
+                "⏵ mcp__h7__note_add (plugin)  x",
+                "⏵ Task  x",
             ]
         );
     }
@@ -1725,15 +1717,12 @@ mod tests {
                 text: "hi\nthere".into(),
             },
         );
-        let lines: Vec<(LineKind, String)> = wrap_tail(t.items(), 80, 10)
-            .into_iter()
-            .map(|l| (l.kind, l.text))
-            .collect();
+        let lines = texts(&wrap_tail(t.items(), 80, 10));
         assert_eq!(
             lines,
             [
-                (LineKind::Notice, "⊕ context from notes: first".to_owned()),
-                (LineKind::Notice, "⇄ abcdefgh → s2 (hop 1): hi".to_owned()),
+                "  ⊕ context from notes: first",
+                "  ⇄ abcdefgh → s2 (hop 1): hi",
             ]
         );
     }

@@ -642,8 +642,8 @@ async fn a_turn_of_20_000_events_is_followed_to_its_end_and_the_oldest_lines_are
         .unwrap_or_else(|| panic!("the turn was not followed to its end: {:#?}", ui.rows()));
     // Following: the newest lines, in order, fill the transcript.
     let shown = transcript(&rows);
-    assert_eq!(shown.last().unwrap(), &last, "{rows:#?}");
-    assert_eq!(shown[0], format!("line {}", TEXTS + 1 - shown.len()));
+    assert_eq!(shown.last().unwrap(), &format!("   {last}"), "{rows:#?}");
+    assert_eq!(shown[0], format!("   line {}", TEXTS + 1 - shown.len()));
 
     // To the top of what is kept, on a taller screen so that a few pages
     // get there. The session's start, the message and the 20 000 lines are
@@ -662,9 +662,9 @@ async fn a_turn_of_20_000_events_is_followed_to_its_end_and_the_oldest_lines_are
     assert_eq!(
         rows[..3],
         [
-            "· 11000 older items dropped: a transcript keeps at most 10000",
-            "line 10999",
-            "line 11000",
+            " · 11000 older items dropped: a transcript keeps at most 10000",
+            "   line 10999",
+            "   line 11000",
         ]
     );
 

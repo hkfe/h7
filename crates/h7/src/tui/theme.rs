@@ -5,7 +5,6 @@ use h7_protocol::event::SessionState;
 use h7_protocol::ui::StyleToken;
 use ratatui::style::{Color, Modifier, Style};
 
-use super::transcript::LineKind;
 use crate::palette::{Palette, palette_at};
 
 /// The least contrast ratio (WCAG 2) of any text tone against both
@@ -346,25 +345,6 @@ impl Theme {
         &self.palette
     }
 
-    /// The style of a transcript line.
-    pub fn line(&self, kind: LineKind) -> Style {
-        match kind {
-            LineKind::Blank | LineKind::Assistant => self.assistant,
-            LineKind::User => self.user,
-            LineKind::Code => self.code,
-            LineKind::ToolRunning => self.tool_running,
-            LineKind::ToolDone => self.tool_done,
-            LineKind::ApprovalPending => self.approval_pending,
-            LineKind::ApprovalApproved => self.approval_approved,
-            LineKind::ToolFailed
-            | LineKind::ToolError
-            | LineKind::ApprovalDenied
-            | LineKind::Error => self.error,
-            LineKind::Exited | LineKind::Notice => self.dim,
-            LineKind::Styled(token) => self.token(token),
-        }
-    }
-
     /// The style of a session state (the status line's dot, the switcher).
     pub fn state(&self, state: SessionState) -> Style {
         match state {
@@ -439,23 +419,6 @@ fn contrast_rgb(a: [u8; 3], b: [u8; 3]) -> f64 {
 mod tests {
     use super::*;
 
-    const KINDS: [LineKind; 14] = [
-        LineKind::Blank,
-        LineKind::User,
-        LineKind::Assistant,
-        LineKind::Code,
-        LineKind::ToolRunning,
-        LineKind::ToolDone,
-        LineKind::ToolFailed,
-        LineKind::ToolError,
-        LineKind::ApprovalPending,
-        LineKind::ApprovalApproved,
-        LineKind::ApprovalDenied,
-        LineKind::Error,
-        LineKind::Exited,
-        LineKind::Notice,
-    ];
-
     const STATES: [SessionState; 4] = [
         SessionState::Starting,
         SessionState::Running,
@@ -484,7 +447,6 @@ mod tests {
                 let theme = Theme::new(hour, variant, true);
                 assert!(!theme.color());
                 assert!(TEXT_TONES.iter().all(|t| theme.fg(*t) == Style::default()));
-                assert!(KINDS.iter().all(|k| theme.line(*k) == Style::default()));
                 assert!(STATES.iter().all(|s| theme.state(*s) == Style::default()));
                 for style in [
                     theme.user,
@@ -652,28 +614,6 @@ mod tests {
         let noon = Theme::for_hour(12.0, true);
         for hour in [0.0, 6.5, 12.0 + 1.0 / 3600.0, 19.25] {
             assert_eq!(Theme::for_hour(hour, true), noon, "at {hour}h");
-        }
-    }
-
-    #[test]
-    fn errors_are_told_apart_from_ordinary_text() {
-        let theme = Theme::for_hour(3.0, false);
-        for kind in [
-            LineKind::ToolFailed,
-            LineKind::ToolError,
-            LineKind::ApprovalDenied,
-            LineKind::Error,
-        ] {
-            assert_eq!(theme.line(kind), theme.fg(Tone::Err));
-        }
-        assert_eq!(theme.line(LineKind::Assistant), Style::default());
-    }
-
-    #[test]
-    fn a_styled_line_takes_its_tokens_style() {
-        let theme = Theme::for_hour(9.0, false);
-        for token in StyleToken::ALL {
-            assert_eq!(theme.line(LineKind::Styled(token)), theme.token(token));
         }
     }
 
