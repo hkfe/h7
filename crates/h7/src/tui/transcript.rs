@@ -272,17 +272,22 @@ impl Transcript {
             } => {
                 self.close_partial();
                 self.turn_tools += 1;
-                let diff = if *kind == ToolKind::Edit {
+                let mut diff = if *kind == ToolKind::Edit {
                     diff::from_input(name, input)
                 } else {
                     Vec::new()
                 };
+                for file in &mut diff {
+                    file.path = file
+                        .path
+                        .split(" \u{2192} ")
+                        .map(|p| tools::relative(p, &self.cwd))
+                        .collect::<Vec<_>>()
+                        .join(" \u{2192} ");
+                }
                 let subject = match diff.as_slice() {
                     [] => tools::subject(*kind, input, &self.cwd),
-                    [one] => vec![Seg::new(
-                        sanitize(&tools::relative(&one.path, &self.cwd)),
-                        Tone::Text,
-                    )],
+                    [one] => vec![Seg::new(sanitize(&one.path), Tone::Text)],
                     many => vec![Seg::new(format!("{} files", many.len()), Tone::Text)],
                 };
                 self.push(Item::Tool {
@@ -959,8 +964,13 @@ pub(super) fn fit_segs(segs: Vec<Seg>, width: usize, g: &Glyphs) -> Vec<Seg> {
         let mut text = truncate(&seg.text, left);
         let cut = text != seg.text;
         if cut && g.h.is_ascii() {
-            // The cut's own ellipsis is one cell; its ASCII form is one too.
-            text = text.replace('…', ".");
+            // In the ASCII set a cut ends with `...` (three cells).
+            text = if left > 3 {
+                let kept = truncate(&seg.text, left - 2);
+                format!("{}...", kept.trim_end_matches('…'))
+            } else {
+                ".".repeat(left)
+            };
         }
         left = left.saturating_sub(display_width(&text));
         seg.text = text;
@@ -1060,13 +1070,7 @@ fn tool_rows(item: &Item, fold: Fold, index: usize, width: usize, rows: &mut Vec
         }
         files => {
             for (i, file) in files.iter().enumerate() {
-                let mut segs = vec![
-                    elbow(true),
-                    Seg::new(
-                        sanitize(&tools::relative(&file.path, &PathBuf::new())),
-                        Tone::Text,
-                    ),
-                ];
+                let mut segs = vec![elbow(true), Seg::new(sanitize(&file.path), Tone::Text)];
                 segs.extend(counts(file.added, file.removed, "  ", g));
                 if i > 0 {
                     segs.push(Seg::new(format!("   {} folded", g.fold), Tone::Dim));
@@ -2369,6 +2373,29 @@ mod tests {
         );
         let rows = texts(&wrap_tail(t.items(), 60, 10, &UNICODE));
         assert_eq!(rows.len(), 3, "no output preview under a diff: {rows:?}");
+    }
+
+    #[test]
+    fn child_paths_are_relative_to_the_working_directory() {
+        let patch = "*** Begin Patch\n*** Update File: /work/project/src/a.rs\n@@\n-1\n+2\n*** Update File: /work/project/b.rs\n@@\n-3\n+4\n*** End Patch";
+        let mut t = Transcript::with_cwd("/work/project".into());
+        t.apply(
+            1,
+            &tool_call("t1", "apply_patch", ToolKind::Edit, json!({"input": patch})),
+        );
+        let rows = texts(&wrap_tail(t.items(), 60, 10, &UNICODE));
+        assert_eq!(rows[1], "  ╰ src/a.rs  +1 −1");
+        assert_eq!(rows[4], "  ╰ b.rs  +1 −1   ⋯ folded");
+    }
+
+    #[test]
+    fn an_ascii_cut_ends_in_three_dots_within_the_width() {
+        use crate::tui::glyphs::ASCII;
+        let segs = vec![Seg::new("a long subject line", Tone::Text)];
+        let out = fit_segs(segs, 10, &ASCII);
+        let text: String = out.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(text, "a long...");
+        assert!(text.len() <= 10);
     }
 
     #[test]

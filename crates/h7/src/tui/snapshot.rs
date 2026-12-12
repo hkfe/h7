@@ -72,7 +72,7 @@ pub fn scenes() -> Vec<Scene> {
         },
         Scene {
             name: "transcript",
-            caption: "A transcript with tool calls of several kinds, results, notices and plugin status segments",
+            caption: "A transcript: tool rows (exploring group, failure, inline diff), notices, markdown with a code frame and plugin status segments",
             app: transcript(),
         },
         Scene {
@@ -237,7 +237,11 @@ fn conversation() -> Vec<AgentEvent> {
             "t4",
             "Edit",
             ToolKind::Edit,
-            json!({"file_path": "crates/h7-server/src/home.rs"}),
+            json!({
+                "file_path": "crates/h7-server/src/home.rs",
+                "old_string": "let home = env::var(\"HOME\")?;",
+                "new_string": "let home = env::var_os(\"H7_HOME\").map(PathBuf::from);"
+            }),
         ),
         result("t4", "ok", false),
         tool(
@@ -646,7 +650,15 @@ mod tests {
             .find(|s| s.name == "transcript")
             .unwrap();
         let svg = svg(&draw(&scene.app));
-        for needle in ["Read", "Grep", "Bash", "notes.add", "3 notes", "main +2"] {
+        // Read and Grep fold into one exploring row.
+        for needle in [
+            "Explored",
+            "Ran",
+            "Edited",
+            "notes.add",
+            "3 notes",
+            "main +2",
+        ] {
             assert!(svg.contains(needle), "{needle} missing");
         }
     }

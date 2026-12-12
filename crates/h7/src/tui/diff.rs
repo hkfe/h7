@@ -168,25 +168,38 @@ pub fn from_input(name: &str, input: &Value) -> Vec<FileDiff> {
     let Some(map) = input.as_object() else {
         return Vec::new();
     };
-    // A patch in any string field (or a command made of words).
-    for value in map.values() {
-        let text = match value {
-            Value::String(s) => s.clone(),
-            Value::Array(words) => {
-                let words: Vec<&str> = words.iter().filter_map(Value::as_str).collect();
-                words.last().map(|w| (*w).to_owned()).unwrap_or_default()
+    // A patch only in the keys that carry one, and only when the input is not
+    // an edit or a write (an edited text may itself begin with `--- `).
+    let edit_like = ["old_string", "new_string", "content", "file_text", "edits"]
+        .iter()
+        .any(|k| map.contains_key(*k));
+    if !edit_like {
+        for key in ["input", "patch", "diff", "command"] {
+            let joined;
+            let text = match map.get(key) {
+                Some(Value::String(s)) => s.as_str(),
+                Some(Value::Array(words)) => {
+                    // A command made of words: the patch is the last one.
+                    match words.iter().rev().find_map(Value::as_str) {
+                        Some(last) => {
+                            joined = last;
+                            joined
+                        }
+                        None => continue,
+                    }
+                }
+                _ => continue,
+            };
+            let files = if text.contains("*** Begin Patch") {
+                codex_patch(text)
+            } else if text.starts_with("--- ") || text.starts_with("diff --git") {
+                unified_patch(text)
+            } else {
+                continue;
+            };
+            if !files.is_empty() {
+                return files;
             }
-            _ => continue,
-        };
-        let files = if text.contains("*** Begin Patch") {
-            codex_patch(&text)
-        } else if text.starts_with("--- ") || text.starts_with("diff --git") {
-            unified_patch(&text)
-        } else {
-            continue;
-        };
-        if !files.is_empty() {
-            return files;
         }
     }
     let path = ["file_path", "path", "notebook_path"]
@@ -576,6 +589,10 @@ pub fn rows(
                 }
                 out.push(draw(slot));
             }
+            // The limit fell on a hunk boundary: no gap above the fold.
+            if matches!(slots.get(out.len().saturating_sub(1)), Some(Slot::Gap)) {
+                out.pop();
+            }
             let hidden = lines - limit;
             let s = if hidden == 1 { "" } else { "s" };
             out.push(more(
@@ -831,6 +848,36 @@ mod tests {
         let r = rows(&big, 60, None, 0, &UNICODE);
         assert_eq!(r.len(), 201);
         assert!(r[100].text().contains("⋮ 300 more"));
+    }
+
+    #[test]
+    fn an_edited_text_that_looks_like_a_patch_is_still_an_edit() {
+        let e = from_input(
+            "Edit",
+            &json!({"file_path": "a.lua", "old_string": "--- Returns x\nlocal a = 1", "new_string": "--- Returns y\nlocal a = 1"}),
+        );
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].path, "a.lua");
+        assert_eq!((e[0].added, e[0].removed), (1, 1));
+    }
+
+    #[test]
+    fn no_gap_row_sits_above_the_fold_row() {
+        let hunk = |n: usize| Hunk {
+            old_start: None,
+            new_start: None,
+            lines: (0..n).map(|i| DiffLine::Add(i.to_string())).collect(),
+        };
+        let file = FileDiff {
+            path: "a".into(),
+            added: 10,
+            removed: 0,
+            hunks: vec![hunk(PREVIEW_ROWS), hunk(2)],
+        };
+        let r = rows(&file, 60, Some(PREVIEW_ROWS), 0, &UNICODE);
+        assert_eq!(r.len(), PREVIEW_ROWS + 1);
+        assert!(r[PREVIEW_ROWS].text().contains("2 more changed lines"));
+        assert!(!r[PREVIEW_ROWS - 1].text().contains('⋮'));
     }
 
     #[test]
