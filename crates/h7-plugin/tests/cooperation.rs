@@ -5,6 +5,8 @@
 mod support;
 
 use h7_protocol::event::{AgentEvent, SessionState};
+use std::time::Duration;
+
 use support::Harness;
 
 #[tokio::test]
@@ -184,4 +186,209 @@ async fn bad_workflow_specs_are_refused() {
     let s = h.session().await;
     h.run_command(&s, "wf-bad", "").await.unwrap();
     assert_eq!(h.last_notice(&s).await, ["invalid_argument"; 7].join(" "));
+}
+
+fn with_role<'a>(
+    sessions: &'a [h7_protocol::methods::SessionInfo],
+    role: &str,
+) -> Vec<&'a h7_protocol::methods::SessionInfo> {
+    sessions
+        .iter()
+        .filter(|s| s.labels.get("role").map(String::as_str) == Some(role))
+        .collect()
+}
+
+#[tokio::test]
+async fn review_loop_implements_reviews_and_hands_the_findings_back_once() {
+    let h = Harness::start(&["review-loop"]).await;
+    let project = h.project_dir();
+    let origin = h.session_in(&project).await;
+    h.run_command(&origin, "review-loop", "add a test")
+        .await
+        .unwrap();
+    let started = h.last_notice(&origin).await;
+    let wf = started
+        .strip_prefix("review-loop started: ")
+        .unwrap_or_else(|| panic!("{started}"))
+        .to_string();
+    assert!(wf.starts_with("review-loop:"), "{wf}");
+    let done = h
+        .wait_notice(&origin, |t| {
+            t.starts_with("review-loop ") && !t.starts_with("review-loop started")
+        })
+        .await;
+    assert!(
+        done.starts_with("review-loop done: echo: Apply these review findings:"),
+        "{done}"
+    );
+
+    let sessions = h.sessions().await;
+    let implementers = with_role(&sessions, "implementer");
+    let reviewers = with_role(&sessions, "reviewer");
+    assert_eq!((implementers.len(), reviewers.len()), (1, 1));
+    let (implementer, reviewer) = (implementers[0], reviewers[0]);
+    assert_eq!(implementer.labels["workflow"], wf);
+    assert_eq!(reviewer.labels["workflow"], wf);
+    // Both stay, idle, for the user to look at.
+    assert_eq!(
+        (implementer.state, reviewer.state),
+        (SessionState::Idle, SessionState::Idle)
+    );
+
+    // The reviewer got the work once, as hop 1.
+    h.watch(&reviewer.id).await;
+    h.watch(&implementer.id).await;
+    h.settle(&[&reviewer.id, &implementer.id], Duration::from_millis(300))
+        .await;
+    let review_events = h.all_events(&reviewer.id).await;
+    let into_reviewer: Vec<_> = review_events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Relay {
+                from,
+                to,
+                hop,
+                text,
+            } if *to == reviewer.id => Some((from.clone(), *hop, text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(into_reviewer.len(), 1);
+    assert_eq!(
+        (into_reviewer[0].0.as_str(), into_reviewer[0].1),
+        (implementer.id.as_str(), 1)
+    );
+    assert!(
+        into_reviewer[0].2.ends_with("\n\necho: add a test"),
+        "{}",
+        into_reviewer[0].2
+    );
+
+    // The findings came back to the implementer exactly once, as hop 2.
+    let implement_events = h.all_events(&implementer.id).await;
+    let into_implementer: Vec<_> = implement_events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Relay {
+                from,
+                to,
+                hop,
+                text,
+            } if *to == implementer.id => Some((from.clone(), *hop, text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(into_implementer.len(), 1);
+    assert_eq!(
+        (into_implementer[0].0.as_str(), into_implementer[0].1),
+        (reviewer.id.as_str(), 2)
+    );
+    assert!(
+        into_implementer[0]
+            .2
+            .starts_with("Apply these review findings:\n\necho: Review this work."),
+        "{}",
+        into_implementer[0].2
+    );
+    // Two turns for the implementer (the task, the findings), one for the reviewer.
+    let turns = |events: &[AgentEvent]| {
+        events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    AgentEvent::TurnCompleted {
+                        is_error: false,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    assert_eq!((turns(&implement_events), turns(&review_events)), (2, 1));
+
+    // The findings were taken from the inbox: nothing is left to hand back again.
+    h.run_command(&origin, "review-inbox", &implementer.id)
+        .await
+        .unwrap();
+    assert_eq!(h.last_notice(&origin).await, "0 messages");
+}
+
+#[tokio::test]
+async fn review_stop_cancels_the_loop_and_interrupts_the_implementer() {
+    let h = Harness::start(&["review-loop"]).await;
+    let origin = h.session().await;
+    // The fake's `approve` asks for an approval and waits: the implement step stays in its turn.
+    h.run_command(&origin, "review-loop", "approve")
+        .await
+        .unwrap();
+    let implementer = h
+        .wait_session(|s| {
+            s.labels.get("role").map(String::as_str) == Some("implementer")
+                && s.pending_approvals == 1
+        })
+        .await;
+    h.watch(&implementer.id).await;
+    h.run_command(&origin, "review-stop", "").await.unwrap();
+    // The end is a warn notice, which `last_notice` (info only) does not see.
+    assert_eq!(
+        h.wait_notice(&origin, |t| t.starts_with("review-loop cancelled"))
+            .await,
+        "review-loop cancelled at implement"
+    );
+    h.wait_event(&implementer.id, |e| {
+        matches!(e, AgentEvent::TurnCompleted { is_error: true, .. })
+    })
+    .await;
+    assert!(with_role(&h.sessions().await, "reviewer").is_empty());
+    // A new loop may start once the old one is over.
+    h.run_command(&origin, "review-loop", "again")
+        .await
+        .unwrap();
+    assert!(
+        h.last_notice(&origin)
+            .await
+            .starts_with("review-loop started: ")
+    );
+}
+
+#[tokio::test]
+async fn review_loop_refuses_bad_use() {
+    let h = Harness::start(&["review-loop"]).await;
+    let origin = h.session().await;
+    let error = h.run_command(&origin, "review-loop", "").await.unwrap_err();
+    assert!(
+        error.message.contains("usage: /review-loop <task>"),
+        "{}",
+        error.message
+    );
+    h.run_command(&origin, "review-stop", "").await.unwrap();
+    assert_eq!(
+        h.last_notice(&origin).await,
+        "no review loop is running for this session"
+    );
+    h.run_command(&origin, "review-loop", "approve")
+        .await
+        .unwrap();
+    let error = h
+        .run_command(&origin, "review-loop", "twice")
+        .await
+        .unwrap_err();
+    assert!(
+        error.message.contains("already running"),
+        "{}",
+        error.message
+    );
+    h.run_command(&origin, "review-stop", "").await.unwrap();
+}
+
+#[tokio::test]
+async fn the_cooperation_test_plugins_load_together() {
+    let h = Harness::start(&["coop-lab", "review-loop"]).await;
+    let s = h.session().await;
+    h.run_command(&s, "review-stop", "").await.unwrap();
+    assert_eq!(
+        h.last_notice(&s).await,
+        "no review loop is running for this session"
+    );
 }

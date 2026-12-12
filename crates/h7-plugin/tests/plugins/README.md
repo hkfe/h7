@@ -1,5 +1,10 @@
 # Test-only plugins
 
-Fixtures for the plugin API tests (`tests/primitives.rs`). H7 does not ship,
-install or embed any of them: each test copies the ones it needs into a
-temporary H7 home. They double as small examples of the API.
+Fixtures for the plugin API tests (`tests/primitives.rs` and
+`tests/cooperation.rs`). H7 does not ship, install or embed any of them: each
+test copies the ones it needs into a temporary H7 home. They double as small
+examples of the API.
+
+`coop-lab` exercises session labels, `h7.task`, `h7.workflow` and
+`h7.mailbox`; `review-loop` puts them together (implement in one session,
+review in another, hand the findings back once).
