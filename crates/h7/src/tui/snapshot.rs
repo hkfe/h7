@@ -151,6 +151,7 @@ fn info(id: &str, cwd: &str, created_at_ms: u64, state: SessionState) -> Session
         queued: 0,
         pending_approvals: 0,
         model: Some("opus".into()),
+        mode: None,
     }
 }
 
@@ -320,6 +321,7 @@ fn commands() -> Vec<CommandInfo> {
         name: name.into(),
         description: description.into(),
         plugin: plugin.into(),
+        args: Vec::new(),
     };
     vec![
         command("notes", "List saved notes", "notes"),

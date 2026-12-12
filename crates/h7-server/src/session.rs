@@ -133,6 +133,16 @@
 //! subscribing again with `from_seq` set to the last seq it delivered, since the
 //! log still holds everything.
 //!
+//! # Model and mode
+//!
+//! `set_model` and `set_mode` check the name against the backend's
+//! `BackendInfo::{models, modes}` (an empty list: the backend cannot switch),
+//! hand the command to the backend and record a `Notice { Info, "model: <name>" }`
+//! (or `"mode: ..."`), all in one critical section like an interrupt. The
+//! switch is recorded when it is handed to the backend; a later
+//! `SessionStarted` (a backend that reports its model again) overrides
+//! `model`, which is the truth. The notice bypasses the bus.
+//!
 //! # Exited sessions
 //!
 //! At most [`MAX_EXITED`] exited sessions stay in memory. A watcher task per
@@ -168,7 +178,8 @@ use tracing::instrument::WithSubscriber;
 
 use crate::backend::conform::{Conform, Violation};
 use crate::backend::{
-    AgentCommand, BackendHandle, BackendRegistry, H7_MCP_SERVER, McpLaunch, PluginTools,
+    AgentCommand, BackendHandle, BackendInfo, BackendRegistry, H7_MCP_SERVER, McpLaunch,
+    PluginTools,
     SessionConfig,
 };
 use crate::bus::{AfterRecord, EventBus, Processed};
@@ -249,6 +260,8 @@ pub enum SessionError {
     ShuttingDown,
     #[error("approval {0} is not pending: it is unknown or was already answered")]
     ApprovalNotPending(String),
+    #[error("{0}")]
+    Unsupported(String),
 }
 
 /// What the session list mutex guards.
@@ -452,7 +465,7 @@ impl SessionManager {
         };
         let config = SessionConfig {
             cwd: params.cwd.clone(),
-            permission_mode: params.permission_mode,
+            permission_mode: params.permission_mode.clone(),
             tools,
         };
         let BackendHandle {
@@ -479,6 +492,8 @@ impl SessionManager {
                 params.backend,
                 params.cwd,
                 info.gate_tools,
+                params.permission_mode,
+                info,
                 commands,
                 self.bus.clone(),
                 close_timeout,
@@ -587,6 +602,21 @@ impl SessionManager {
             .await)
     }
 
+    /// What the session's backend can do.
+    pub fn backend_info(&self, id: &str) -> Result<BackendInfo, SessionError> {
+        Ok(self.get(id)?.backend_info)
+    }
+
+    /// Switches the session's model to `name`, one of its backend's models.
+    pub async fn set_model(&self, id: &str, name: String) -> Result<(), SessionError> {
+        self.get(id)?.switch(Switch::Model, name).await
+    }
+
+    /// Switches the session's mode to `name`, one of its backend's modes.
+    pub async fn set_mode(&self, id: &str, name: String) -> Result<(), SessionError> {
+        self.get(id)?.switch(Switch::Mode, name).await
+    }
+
     /// Records a `Notice` from H7 or a plugin in the session's log. It bypasses
     /// the bus: plugins never see notices, so one cannot loop on another's.
     pub fn notice(&self, id: &str, level: NoticeLevel, text: String) -> Result<(), SessionError> {
@@ -631,9 +661,17 @@ impl SessionManager {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Switch {
+    Model,
+    Mode,
+}
+
 pub(crate) struct Session {
     id: String,
     backend: String,
+    /// What the backend can do (`info` is taken by the method).
+    backend_info: BackendInfo,
     cwd: PathBuf,
     /// H7 asks for approval of the agent's plugin tool calls itself.
     gate_tools: bool,
@@ -689,6 +727,8 @@ struct Log {
     queue: VecDeque<(u64, String)>,
     /// From the last recorded `SessionStarted`.
     model: Option<String>,
+    /// The permission mode: the one the session started with, then the switches.
+    mode: Option<String>,
     /// Ids of the recorded `ApprovalRequested`s not yet resolved, oldest first.
     pending: Vec<String>,
     /// Pending approvals whose answer is in the bus: other answers refuse them.
@@ -850,12 +890,15 @@ impl Log {
 }
 
 impl Session {
+    // One call site, in `create`; a parameter struct would only rename the arguments.
     #[allow(clippy::too_many_arguments)]
     fn start(
         id: String,
         backend: String,
         cwd: PathBuf,
         gate_tools: bool,
+        mode: Option<String>,
+        backend_info: BackendInfo,
         commands: mpsc::Sender<AgentCommand>,
         bus: Arc<EventBus>,
         close_timeout: Duration,
@@ -870,6 +913,7 @@ impl Session {
         Self {
             id,
             backend,
+            backend_info,
             cwd,
             gate_tools,
             created_at_ms: now_ms(),
@@ -888,6 +932,7 @@ impl Session {
                 current: None,
                 queue: VecDeque::new(),
                 model: None,
+                mode,
                 pending: Vec::new(),
                 claimed: Vec::new(),
                 gates: HashMap::new(),
@@ -923,7 +968,7 @@ impl Session {
             queued: u32::try_from(log.queue.len()).unwrap_or(u32::MAX),
             pending_approvals: u32::try_from(log.pending.len()).unwrap_or(u32::MAX),
             model: log.model.clone(),
-            mode: None,
+            mode: log.mode.clone(),
         }
     }
 
@@ -1328,6 +1373,47 @@ impl Session {
             reserved = self.commands.reserve() => Some(reserved.map_err(|_| self.closed_error())),
             _ = state.wait_for(|s| *s == SessionState::Exited) => None,
         }
+    }
+
+    /// Validates a model or mode switch against the backend's lists, hands it
+    /// to the backend and records it, in one critical section.
+    async fn switch(&self, what: Switch, name: String) -> Result<(), SessionError> {
+        let (allowed, noun) = match what {
+            Switch::Model => (self.backend_info.models, "model"),
+            Switch::Mode => (self.backend_info.modes, "mode"),
+        };
+        if allowed.is_empty() {
+            return Err(SessionError::Unsupported(format!(
+                "{} cannot switch {noun}s",
+                self.backend_info.name
+            )));
+        }
+        if !allowed.contains(&name.as_str()) {
+            return Err(SessionError::Unsupported(format!(
+                "{} has no {noun} '{name}' ({noun}s: {})",
+                self.backend_info.name,
+                allowed.join(", ")
+            )));
+        }
+        let exited = || SessionError::Exited(self.id.clone());
+        let permit = self.reserve().await.ok_or_else(exited)??;
+        let mut log = self.lock();
+        if log.state == SessionState::Exited {
+            return Err(exited());
+        }
+        permit.send(match what {
+            Switch::Model => AgentCommand::SetModel(name.clone()),
+            Switch::Mode => AgentCommand::SetMode(name.clone()),
+        });
+        match what {
+            Switch::Model => log.model = Some(name.clone()),
+            Switch::Mode => log.mode = Some(name.clone()),
+        }
+        log.append(AgentEvent::Notice {
+            level: NoticeLevel::Info,
+            text: format!("{noun}: {name}"),
+        });
+        Ok(())
     }
 
     /// Interrupts the turn in flight. Accepting the interrupt (sending it on a
@@ -1851,6 +1937,8 @@ mod tests {
                 name: self.name,
                 tool_injection: self.injects,
                 gate_tools: false,
+                models: &[],
+                modes: &[],
             }
         }
 
@@ -1948,6 +2036,99 @@ mod tests {
             }
         }
         events
+    }
+
+    /// The events of `sub` (its replay first, then live ones), up to and including the first one
+    /// matching `stop`. `sub` keeps its place, so the next call continues after that event.
+    async fn follow(
+        sub: &mut Subscription,
+        stop: fn(&AgentEvent) -> bool,
+    ) -> Vec<(u64, AgentEvent)> {
+        let mut events = Vec::new();
+        while !sub.replay.is_empty() {
+            let (seq, event) = sub.replay.remove(0);
+            let done = stop(&event);
+            events.push((seq, event));
+            if done {
+                return events;
+            }
+        }
+        loop {
+            let update = tokio::time::timeout(WAIT, sub.live.recv())
+                .await
+                .expect("timed out waiting for an event")
+                .unwrap();
+            if let SessionUpdate::Event { seq, event } = update {
+                let done = stop(&event);
+                events.push((seq, event));
+                if done {
+                    return events;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_model_switches_and_is_recorded() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(None)).await;
+        let mut sub = sessions.subscribe(&id, 0).unwrap();
+        sessions.set_model(&id, "fake-2".into()).await.unwrap();
+        let events = follow(&mut sub, |e| matches!(e, AgentEvent::Raw { .. })).await;
+        assert!(events.iter().any(|(_, e)| *e
+            == AgentEvent::Notice {
+                level: NoticeLevel::Info,
+                text: "model: fake-2".into()
+            }));
+        let info = sessions.list().into_iter().find(|s| s.id == id).unwrap();
+        assert_eq!(info.model.as_deref(), Some("fake-2"));
+    }
+
+    #[tokio::test]
+    async fn the_mode_switches_and_is_listed() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(None)).await;
+        sessions.set_mode(&id, "plan".into()).await.unwrap();
+        let info = sessions.list().into_iter().find(|s| s.id == id).unwrap();
+        assert_eq!(info.mode.as_deref(), Some("plan"));
+    }
+
+    #[tokio::test]
+    async fn an_unknown_model_or_mode_is_refused_and_nothing_is_sent() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(None)).await;
+        let error = sessions.set_model(&id, "gpt".into()).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "fake has no model 'gpt' (models: fake-1, fake-2)"
+        );
+        let error = sessions.set_mode(&id, "yolo".into()).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "fake has no mode 'yolo' (modes: default, plan)"
+        );
+        assert!(
+            !sessions
+                .subscribe(&id, 0)
+                .unwrap()
+                .replay
+                .iter()
+                .any(|(_, e)| matches!(e, AgentEvent::Raw { .. } | AgentEvent::Notice { .. }))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_mode_starts_as_the_permission_mode() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let mut p = params(None);
+        p.permission_mode = Some("plan".into());
+        let id = create(&sessions, p).await;
+        assert_eq!(sessions.list()[0].mode.as_deref(), Some("plan"));
+        assert_eq!(sessions.backend_info(&id).unwrap().name, "fake");
     }
 
     fn is_turn_end(event: &AgentEvent) -> bool {
@@ -4674,6 +4855,8 @@ mod tests {
                 name: "gating",
                 tool_injection: true,
                 gate_tools: true,
+                models: &[],
+                modes: &[],
             }
         }
 

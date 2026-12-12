@@ -133,6 +133,14 @@ pub trait LineCodec: Send + 'static {
     fn approval(&mut self, _id: &str, _approved: bool) -> CodecOutput {
         CodecOutput::default()
     }
+    /// Switches the model. `None`: this CLI cannot; the driver drops the switch (logged).
+    fn set_model(&mut self, _model: &str) -> Option<CodecOutput> {
+        None
+    }
+    /// Switches the permission mode. `None`: this CLI cannot; the driver drops the switch (logged).
+    fn set_mode(&mut self, _mode: &str) -> Option<CodecOutput> {
+        None
+    }
 }
 
 /// A codec made of pure functions.
@@ -147,6 +155,10 @@ pub struct StatelessCodec {
     /// One stdin line that answers approval `id` (allowed if the flag is
     /// true). `None`: the backend never asks, and answers are dropped.
     pub encode_approval: Option<fn(&str, bool) -> String>,
+    /// One stdin line that switches the model. `None`: switches are dropped.
+    pub encode_set_model: Option<fn(&str) -> String>,
+    /// One stdin line that switches the mode. `None`: switches are dropped.
+    pub encode_set_mode: Option<fn(&str) -> String>,
 }
 
 impl LineCodec for StatelessCodec {
@@ -174,6 +186,16 @@ impl LineCodec for StatelessCodec {
                 CodecOutput::default()
             }
         }
+    }
+
+    fn set_model(&mut self, model: &str) -> Option<CodecOutput> {
+        self.encode_set_model
+            .map(|encode| CodecOutput::line(encode(model)))
+    }
+
+    fn set_mode(&mut self, mode: &str) -> Option<CodecOutput> {
+        self.encode_set_mode
+            .map(|encode| CodecOutput::line(encode(mode)))
     }
 }
 
@@ -382,8 +404,20 @@ impl Driver {
                         let out = lock(&self.codec).approval(&id, approved);
                         self.apply(out, "approval answer");
                     }
-                    // Task 2 of M5.
-                    Some(AgentCommand::SetModel(_) | AgentCommand::SetMode(_)) => {}
+                    Some(AgentCommand::SetModel(model)) => {
+                        let out = lock(&self.codec).set_model(&model);
+                        match out {
+                            Some(out) => self.apply(out, "model switch"),
+                            None => tracing::debug!(backend = self.backend, %model, "this backend cannot switch models; dropped"),
+                        }
+                    }
+                    Some(AgentCommand::SetMode(mode)) => {
+                        let out = lock(&self.codec).set_mode(&mode);
+                        match out {
+                            Some(out) => self.apply(out, "mode switch"),
+                            None => tracing::debug!(backend = self.backend, %mode, "this backend cannot switch modes; dropped"),
+                        }
+                    }
                     Some(AgentCommand::Shutdown) | None => {
                         if command.is_none() {
                             commands_open = false;
@@ -850,6 +884,8 @@ mod tests {
             encode_user_message: |text| format!("msg {text}"),
             encode_interrupt: Some(|| "interrupt".to_string()),
             encode_approval: Some(|id, approved| format!("approval {id} {approved}")),
+            encode_set_model: None,
+            encode_set_mode: None,
         }
     }
 
@@ -940,6 +976,35 @@ mod tests {
         assert_eq!(next(&mut h).await, Some(text("msg hello")));
         send(&h, message("again")).await;
         assert_eq!(next(&mut h).await, Some(text("msg again")));
+    }
+
+    #[tokio::test]
+    async fn set_model_and_mode_write_their_lines() {
+        let mut h = spawn_with(spec_with(
+            StatelessCodec {
+                encode_set_model: Some(|m| format!("model {m}")),
+                encode_set_mode: Some(|m| format!("mode {m}")),
+                ..codec()
+            },
+            echo_lines(),
+            &[],
+        ));
+        assert_eq!(next(&mut h).await, Some(started()));
+        send(&h, AgentCommand::SetModel("x".into())).await;
+        send(&h, AgentCommand::SetMode("y".into())).await;
+        assert_eq!(next(&mut h).await, Some(text("model x")));
+        assert_eq!(next(&mut h).await, Some(text("mode y")));
+        send(&h, AgentCommand::Shutdown).await;
+    }
+
+    #[tokio::test]
+    async fn without_encoders_the_switches_are_dropped() {
+        // `codec()` has no switch encoders.
+        let mut h = spawn_echo().await;
+        send(&h, AgentCommand::SetModel("x".into())).await;
+        send(&h, message("after")).await;
+        assert_eq!(next(&mut h).await, Some(text("msg after")));
+        send(&h, AgentCommand::Shutdown).await;
     }
 
     #[tokio::test]
@@ -1883,6 +1948,17 @@ mod tests {
             CodecOutput::line("approval a false".into())
         );
         assert_eq!(c.start(), CodecOutput::default());
+        assert_eq!(c.set_model("m"), None);
+    }
+
+    #[test]
+    fn a_stateless_codec_encodes_the_switches_it_has() {
+        let mut c = StatelessCodec {
+            encode_set_model: Some(|m| format!("model {m}")),
+            ..codec()
+        };
+        assert_eq!(c.set_model("m"), Some(CodecOutput::line("model m".into())));
+        assert_eq!(c.set_mode("x"), None);
     }
 
     #[test]
