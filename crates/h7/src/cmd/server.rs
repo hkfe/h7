@@ -1,5 +1,7 @@
-//! `h7 server run|start|status|stop|restart`.
+//! `h7 server run|start|status|stop|restart|logs`.
 
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -7,11 +9,15 @@ use anyhow::Context;
 use clap::Subcommand;
 use h7_client::{Client, ClientError, ConnectOptions};
 use h7_protocol::methods::{ClientKind, Empty, ServerStatusResult, method};
-use h7_protocol::transport;
+use h7_protocol::{paths, transport};
 use h7_server::ServerConfig;
 
 /// How long `stop` waits for the server to stop accepting connections.
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
+/// How many lines of the log `logs` prints: its last ones.
+const LOG_TAIL_LINES: usize = 100;
+/// How often `logs -f` looks for more.
+const LOG_POLL: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Subcommand)]
 pub enum ServerCommand {
@@ -31,9 +37,19 @@ pub enum ServerCommand {
     Stop,
     /// Stop the server, then start it again.
     Restart,
+    /// Print the end of the server's log.
+    Logs {
+        /// Keep printing what the server logs, until Ctrl+C.
+        #[arg(short, long)]
+        follow: bool,
+    },
 }
 
 pub fn run(command: ServerCommand) -> anyhow::Result<ExitCode> {
+    // Reads a file: needs neither a runtime nor a server.
+    if let ServerCommand::Logs { follow } = command {
+        return logs(follow);
+    }
     let runtime = super::runtime()?;
     runtime.block_on(async {
         match command {
@@ -45,8 +61,116 @@ pub fn run(command: ServerCommand) -> anyhow::Result<ExitCode> {
                 let _stopped = stop().await?;
                 start().await
             }
+            // Returned above.
+            ServerCommand::Logs { follow } => logs(follow),
         }
     })
+}
+
+/// Prints the last `LOG_TAIL_LINES` lines of the server's log, then, with
+/// `follow`, whatever is appended to it, until the process is stopped or
+/// nobody reads its output any more.
+fn logs(follow: bool) -> anyhow::Result<ExitCode> {
+    let path = paths::logs_dir().join("server.log");
+    let mut file = match File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            eprintln!(
+                "no server log at {}: no server has run for this home",
+                path.display()
+            );
+            return Ok(ExitCode::FAILURE);
+        }
+        Err(error) => {
+            return Err(anyhow::Error::new(error).context(format!("open {}", path.display())));
+        }
+    };
+    let mut out = io::stdout().lock();
+    let mut offset = tail_start(&mut file, LOG_TAIL_LINES)
+        .with_context(|| format!("read {}", path.display()))?;
+    loop {
+        match copy_new(&mut file, &mut offset, &mut out) {
+            Ok(()) => {}
+            // Whoever read our output has gone: nothing is left to do.
+            Err(CopyError::Write) => return Ok(ExitCode::SUCCESS),
+            Err(CopyError::Read(error)) => {
+                return Err(anyhow::Error::new(error).context(format!("read {}", path.display())));
+            }
+        }
+        if !follow {
+            return Ok(ExitCode::SUCCESS);
+        }
+        std::thread::sleep(LOG_POLL);
+    }
+}
+
+/// Where the last `lines` lines of `file` start: 0 if it has no more than
+/// that. A last line without a newline counts as a line.
+fn tail_start<F: Read + Seek>(file: &mut F, lines: usize) -> io::Result<u64> {
+    const BLOCK: u64 = 8 * 1024;
+    let len = file.seek(SeekFrom::End(0))?;
+    let mut block = vec![0u8; BLOCK as usize];
+    // Line ends seen so far, walking back from the end. The one that ends
+    // the last line is not the start of a line we want.
+    let mut seen = 0usize;
+    let mut end = len;
+    while end > 0 {
+        let start = end.saturating_sub(BLOCK);
+        // At most `BLOCK` bytes, so it fits.
+        let size = usize::try_from(end - start).unwrap_or(block.len());
+        let block = &mut block[..size];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(block)?;
+        for (index, &byte) in block.iter().enumerate().rev() {
+            let at = start + index as u64;
+            if byte != b'\n' || at + 1 == len {
+                continue;
+            }
+            seen += 1;
+            if seen == lines {
+                return Ok(at + 1);
+            }
+        }
+        end = start;
+    }
+    Ok(0)
+}
+
+/// Which side of `copy_new` failed.
+#[derive(Debug)]
+enum CopyError {
+    Read(io::Error),
+    /// Nothing reads the output any more; why does not matter.
+    Write,
+}
+
+/// Writes to `out` what `file` holds from `offset` on, and moves `offset` to
+/// the end of what was written. A file that has become shorter than `offset`
+/// was truncated or replaced: it is read from its start again.
+fn copy_new<F: Read + Seek>(
+    file: &mut F,
+    offset: &mut u64,
+    out: &mut impl Write,
+) -> Result<(), CopyError> {
+    let len = file.seek(SeekFrom::End(0)).map_err(CopyError::Read)?;
+    if len < *offset {
+        *offset = 0;
+    }
+    file.seek(SeekFrom::Start(*offset))
+        .map_err(CopyError::Read)?;
+    let mut block = [0u8; 8 * 1024];
+    loop {
+        let read = match file.read(&mut block) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(CopyError::Read(error)),
+        };
+        out.write_all(&block[..read])
+            .map_err(|_| CopyError::Write)?;
+        *offset += read as u64;
+    }
+    out.flush().map_err(|_| CopyError::Write)
 }
 
 async fn run_foreground(lock_held: bool) -> anyhow::Result<ExitCode> {
@@ -167,6 +291,73 @@ mod tests {
     use h7_protocol::test_support::TempHome;
 
     use super::*;
+
+    #[test]
+    fn the_tail_starts_at_the_first_of_the_last_lines() {
+        let tail = |text: &str, lines: usize| {
+            let mut file = std::io::Cursor::new(text.as_bytes().to_vec());
+            let start = tail_start(&mut file, lines).unwrap();
+            text[usize::try_from(start).unwrap()..].to_owned()
+        };
+        assert_eq!(tail("a\nb\nc\n", 2), "b\nc\n");
+        assert_eq!(tail("a\nb\nc\n", 1), "c\n");
+        // No more lines than asked for: all of it.
+        assert_eq!(tail("a\nb\nc\n", 3), "a\nb\nc\n");
+        assert_eq!(tail("a\nb\nc\n", 100), "a\nb\nc\n");
+        assert_eq!(tail("", 5), "");
+        // A last line still being written counts as a line.
+        assert_eq!(tail("a\nb\nc", 2), "b\nc");
+        // Empty lines are lines.
+        assert_eq!(tail("a\n\n\n", 2), "\n\n");
+
+        // Across the blocks it is read in: 3 000 lines of 10 bytes.
+        let long: String = (0..3_000).map(|n| format!("line {n:04}\n")).collect();
+        let last = tail(&long, 1_500);
+        assert_eq!(last.lines().count(), 1_500);
+        assert!(last.starts_with("line 1500\n"), "{}", &last[..20]);
+        assert!(long.ends_with(&last));
+    }
+
+    #[test]
+    fn copying_goes_on_from_the_offset_and_starts_over_after_a_truncation() {
+        let mut file = std::io::Cursor::new(b"one\ntwo\n".to_vec());
+        let mut offset = 4;
+        let mut out = Vec::new();
+        copy_new(&mut file, &mut offset, &mut out).unwrap();
+        assert_eq!((out.as_slice(), offset), (&b"two\n"[..], 8));
+
+        // Nothing new: nothing written.
+        copy_new(&mut file, &mut offset, &mut out).unwrap();
+        assert_eq!((out.as_slice(), offset), (&b"two\n"[..], 8));
+
+        // More, half a line of it: written as far as it goes.
+        file.get_mut().extend_from_slice(b"three\nfo");
+        copy_new(&mut file, &mut offset, &mut out).unwrap();
+        assert_eq!((out.as_slice(), offset), (&b"two\nthree\nfo"[..], 16));
+
+        // A shorter file is a new one.
+        *file.get_mut() = b"new\n".to_vec();
+        out.clear();
+        copy_new(&mut file, &mut offset, &mut out).unwrap();
+        assert_eq!((out.as_slice(), offset), (&b"new\n"[..], 4));
+    }
+
+    /// A reader that went away is told apart from a log that cannot be read.
+    #[test]
+    fn a_failed_write_is_reported_as_one() {
+        struct Closed;
+        impl Write for Closed {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(Error::from(ErrorKind::BrokenPipe))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut file = std::io::Cursor::new(b"one\n".to_vec());
+        let result = copy_new(&mut file, &mut 0, &mut Closed);
+        assert!(matches!(result, Err(CopyError::Write)), "{result:?}");
+    }
 
     fn failing(kind: ErrorKind) -> impl FnMut() -> std::future::Ready<std::io::Result<()>> {
         move || std::future::ready(Err(Error::from(kind)))

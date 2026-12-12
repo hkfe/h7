@@ -25,6 +25,7 @@ The `claude` backend needs the Claude Code CLI (`claude`) on `PATH`.
 ## Commands
 
 ```
+h7 [--idle-secs N] [--no-color] [--session ID]
 h7 run [--backend claude] [--cwd DIR] [--permission-mode MODE] <PROMPT>
 h7 attach [SESSION_ID] [--no-follow]
 h7 send <SESSION_ID> <TEXT>
@@ -32,9 +33,12 @@ h7 ls
 h7 close <SESSION_ID>
 h7 approve <SESSION_ID> <APPROVAL_ID> [--deny]
 h7 server run|start|status|stop|restart
+h7 server logs [-f]
 h7 screensaver [--print] [--rows N] [--aspect R] [--hour H] [--no-color]
 ```
 
+- `h7` without a command opens the interactive UI (see below). It needs a
+  terminal: without one it prints a pointer to `h7 run` and exits 2.
 - `h7 run` creates a session, prints its events until the turn completes and
   exits 0 (1 if the turn ended in error). It prints `session <id>` to stderr
   first. It starts the server if none is running.
@@ -61,8 +65,111 @@ h7 screensaver [--print] [--rows N] [--aspect R] [--hour H] [--no-color]
   including the `PATH` it uses to find `claude`. Later clients do not change
   it: after changing `PATH` or other settings, `h7 server restart`. Its working
   directory is the H7 home.
+
+  Two servers started at the same moment for the same home, by hand or
+  automatically, end as one: the second exits with status 1 and
+  `an H7 server is already running`.
+- `h7 server logs` prints the last 100 lines of the server's log
+  (`logs/server.log` in the H7 home); with `-f` it then keeps printing what
+  the server logs, until Ctrl+C. It reads the file, so it works whether or
+  not a server is running; it exits 1 if no server has ever run for the home.
 - `h7 screensaver` runs the animated H7 logo full-screen; any key exits.
   `--print` prints a single frame.
+
+## The interactive UI
+
+Bare `h7` opens a full-screen terminal UI on the session most recently
+created in the current directory that has not exited, or on the one named
+with `--session`. With no such session it shows an empty screen: type a
+message and press Enter, and a session starts in the current directory with
+that message as its first prompt. Like every other command, it starts the
+server if none is running.
+
+```
+ > user text
+ assistant text, wrapped to the width
+ ⏵ tool name  one-line summary of its input
+ ✗ tool error, first line
+ Allow shell: echo hi ?  [y] allow  [n] deny  [v] ...      (only while one is pending)
+ › the input, 1 to 8 rows
+ ● a1b2c3  claude · opus  running  +2 queued  1.2k↑ 3.4k↓ $0.04      2/3 sessions   F1 help
+```
+
+The transcript fills the screen above the input. The last row is the status
+line: the session's id, backend and model, its state, the tokens and cost
+reported so far, and which of how many sessions this is. A message (a failed
+request, a question such as the `y/n` of Ctrl+W) takes the status line's
+place while it is shown. A terminal smaller than 40 columns by 8 rows shows
+only `terminal too small`.
+
+Flags:
+
+| Flag | Meaning |
+|---|---|
+| `--idle-secs N` | seconds without input before the screensaver shows (default 300; 0 disables it) |
+| `--no-color` | no colours; also when `NO_COLOR` is set |
+| `--session ID` | attach to this session instead of the most recent one for the current directory |
+
+Keys:
+
+| Key | What it does |
+|---|---|
+| Enter | send the input (starts a session if there is none) |
+| Shift+Enter, Alt+Enter, Ctrl+J | new line in the input |
+| Esc | interrupt the running turn; if idle, clear the input |
+| Ctrl+C | interrupt the running turn; when idle, press twice within 2 s to quit |
+| Ctrl+D | quit when the input is empty |
+| Ctrl+N | new session in the current directory |
+| Ctrl+S | open the session switcher |
+| Ctrl+W | close this session (asks `y/n` in the status line) |
+| PageUp, PageDown, mouse wheel | scroll the transcript |
+| End, Ctrl+End | back to the bottom, following new lines again |
+| Up, Down | input history (the line above or below in a multi-line input) |
+| Ctrl+Left, Ctrl+Right | move by word |
+| F1 | help: these keys, on screen |
+
+In the session switcher: Up/Down or `k`/`j` move the selection, Enter
+switches to the selected session, `n` starts a new one, `x` closes the
+selected one, Esc goes back. Pasted text goes into the input, line breaks
+included.
+
+Quitting the UI leaves its sessions running on the server; `h7`, `h7 attach`
+or another `h7` in a second terminal picks them up again. Two UIs on the same
+session show the same transcript.
+
+A transcript in the UI keeps at most 10 000 items (messages, tool calls,
+notices). When a session grows past that, the UI drops the oldest 1 000 and
+a line at the top says how many have been dropped so far. The server's own
+record of the session is not cut: `h7 attach <id>` still replays all of it.
+
+If the server stops while the UI is open, the transcript stays on screen
+with `server connection closed — press any key to quit`.
+
+### Idle screensaver
+
+After `--idle-secs` seconds without a key, a mouse event or a paste, the UI
+shows the animated H7 logo (the one `h7 screensaver` runs) in place of the
+transcript. Any key, mouse movement, paste or the terminal regaining focus
+brings the UI back as it was; the key that does so is not typed into the
+input. Sessions keep running meanwhile. The screensaver does not start
+while an approval of the session on screen is waiting for an answer.
+
+### Queueing
+
+A session works on one message at a time. Every message sent to it, from the
+UI or with `h7 send`, gets a turn number and is answered in that order: one
+sent while a turn is running waits on the server until the turns ahead of it
+have ended. So Enter in the UI never has to wait for the agent to finish,
+and several clients can send to one session without their messages mixing.
+
+- The session counts as `running` until the queue is empty.
+- Esc or Ctrl+C in the UI (and Ctrl+C in `h7 send`) interrupts the turn in
+  progress only; queued messages stay queued and run next.
+- If the session exits, the turn in progress and every queued one end in
+  error with `session exited`; queued messages never reach the backend.
+- The status line's `+N queued` is the count from the last session list the
+  UI fetched (at start, and whenever the switcher is opened), so it can be
+  behind.
 
 ### Approvals
 
@@ -76,6 +183,13 @@ exactly once, passes it to the backend, and refuses later answers. Interrupting
 the turn, or the session exiting, denies every approval still pending. `ls`
 does not show pending approvals yet; `session.list` reports how many each
 session has (`pending_approvals`).
+
+In the interactive UI a pending approval of the session on screen shows as a
+bar above the input, `Allow <tool>: <summary> ?  [y] allow  [n] deny  [v]`:
+`y` or Enter allows, `n` or Esc denies, `v` shows or hides the request's
+whole input, pretty-printed. While the bar is up the keys answer it instead
+of going to the input; Ctrl+S and PageUp/PageDown still work. An approval
+answered elsewhere (another UI, `h7 approve`) clears the bar in every UI.
 
 With the Claude Code backend, every permission prompt the CLI would show in a
 terminal becomes an approval, for example
@@ -94,17 +208,24 @@ the command exits with status 1 and reports `server connection closed`.
 
 Everything lives in the H7 home: `$H7_HOME` if set, otherwise `~/.h7`.
 
-- `server.lock`: taken by clients while they start the server, so that
-  concurrent commands start exactly one.
+- `server.lock`: a lock file. A client holds it while it starts the server,
+  and `h7 server run` holds it while it binds the socket, so that concurrent
+  starts end with exactly one server.
 - `h7.sock` (Unix): the server's socket. On Windows the server listens on the
   named pipe `\\.\pipe\h7-<username>-<hash of the user name>` instead (with
   a hash of the home's path appended when `H7_HOME` is set, so every home gets
   its own pipe).
-- `logs/server.log`: the server's log.
+- `logs/server.log`: the server's log (`h7 server logs` prints its end).
 - `sessions/<id>.jsonl`: one file per session, one `{"seq": N, "event": ...}`
   line per event.
 
 Setting `H7_HOME` to another directory gives a completely separate server.
+
+Only the user who runs the server can connect to it. On Unix the home
+directory is made `0700` and the socket `0600`. On Windows the pipe is
+created owned by that user with an access list that names nobody else, and a
+client checks that the pipe it reached is owned by its own user before it
+sends anything.
 
 ## Tests
 
@@ -120,14 +241,51 @@ server registers only when it runs with `H7_ENABLE_FAKE_BACKEND=1`; no test
 starts the real `claude` CLI. CI runs the same three commands on Windows,
 Linux and macOS.
 
+## What changed since milestone 1
+
+Milestone 1 was the core slice: the server, the protocol, the Claude Code
+backend and the plain-text commands. Milestone 2 adds the interactive client:
+
+- Bare `h7` opens the terminal UI instead of printing help.
+- Messages to a session queue on the server as numbered turns. In milestone
+  1, `h7 send` refused a session that was mid-turn; now it queues and prints
+  only its own turn.
+- Approvals: a backend's permission request reaches every attached client,
+  any of them can answer, the first answer wins. `h7 approve` answers from a
+  script. With Claude Code, the CLI's permission prompts arrive this way.
+- A client can stop following a session without disconnecting
+  (`session.unsubscribe`), and subscribing twice to one session no longer
+  duplicates its events.
+- When the server has to kill a backend, it kills the backend's whole
+  process tree, not only the process it started.
+- The server keeps at most 20 exited sessions in memory and in `h7 ls`;
+  older ones are forgotten (their `.jsonl` logs stay on disk).
+- `h7 server logs [-f]`.
+- `h7 server run` takes `server.lock` while it binds, so two servers started
+  by hand at the same moment cannot both come up.
+- Windows: the pipe is open to the server's user only and clients verify its
+  owner. Its name now carries a hash of the user name, and `H7_HOME` is made
+  absolute before it is hashed, so a server started by a milestone 1 build is
+  not found by this one: stop it with the old build first.
+
+The protocol version is still 1. Everything new is an added method, an added
+optional field or a capability the server advertises in `hello` (`turns`,
+`approvals`, `unsubscribe`), so a milestone 1 client still works against this
+server.
+
 ## Current limits
 
-This is milestone 1, the core slice:
-
 - One real backend: Claude Code.
-- No interactive UI yet: commands print plain text.
 - No plugins yet.
-- Every session keeps its backend process running until `h7 close <id>` or
-  `h7 server stop`; nothing reaps idle sessions yet.
+- One UI theme, no configuration file: the keys and colours are fixed.
+- The UI shows text as plain wrapped text: no Markdown rendering, no syntax
+  highlighting, no diffs.
+- A transcript in the UI holds at most 10 000 items, and the UI has no key
+  that jumps to its top: PageUp and the mouse wheel are the only way up.
+- `h7 ls` does not show queued messages or pending approvals.
+- Every session keeps its backend process running until it is closed (Ctrl+W
+  in the UI, `h7 close <id>`) or `h7 server stop`; nothing reaps idle
+  sessions yet.
 - Sessions are not restored after a server restart: the `.jsonl` logs are
   only written, never read back, for now.
+- The server's log is one file that is never rotated.

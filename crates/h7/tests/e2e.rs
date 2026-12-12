@@ -196,6 +196,102 @@ fn two_manual_starts_leave_exactly_one_server() {
     }
 }
 
+/// `h7 server logs` prints the server's log, without needing a server.
+#[test]
+fn server_logs_prints_the_log() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    // No server has ever run for this home: there is no log.
+    let none = h7(home.path()).args(["server", "logs"]).output().unwrap();
+    assert_eq!(none.status.code(), Some(1), "{}", describe(&none));
+    assert!(
+        stderr(&none).contains("no server log"),
+        "{}",
+        describe(&none)
+    );
+
+    let start = h7(home.path()).args(["server", "start"]).output().unwrap();
+    assert!(start.status.success(), "{}", describe(&start));
+    let pid = started_pid(&start);
+    let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
+    assert!(stop.status.success(), "{}", describe(&stop));
+
+    let logs = h7(home.path()).args(["server", "logs"]).output().unwrap();
+    assert!(logs.status.success(), "{}", describe(&logs));
+    let text = stdout(&logs);
+    assert_eq!(
+        text,
+        std::fs::read_to_string(home.path().join("logs").join("server.log")).unwrap(),
+        "a short log is printed whole"
+    );
+    let started = text
+        .lines()
+        .position(|line| line.contains("server started") && line.contains(&format!("pid={pid}")))
+        .unwrap_or_else(|| panic!("no start line: {text}"));
+    let stopped = text
+        .lines()
+        .position(|line| line.contains("server stopped"))
+        .unwrap_or_else(|| panic!("no stop line: {text}"));
+    assert!(started < stopped, "{text}");
+}
+
+/// `h7 server logs -f` prints the log so far and then what the server logs
+/// from then on, until it is stopped.
+#[test]
+fn server_logs_follows_the_log() {
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    let start = h7(home.path()).args(["server", "start"]).output().unwrap();
+    assert!(start.status.success(), "{}", describe(&start));
+
+    let mut follower = ChildGuard(
+        h7(home.path())
+            .args(["server", "logs", "-f"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let follower_stdout = follower.0.stdout.take().unwrap();
+    let (lines, printed) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(follower_stdout).lines() {
+            let Ok(line) = line else { break };
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    // Waits for a printed line that contains `needle`.
+    let wait_for = |needle: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match printed.recv_timeout(left) {
+                Ok(line) if line.contains(needle) => return,
+                Ok(line) => seen.push(line),
+                Err(_) => panic!("`{needle}` was not printed; printed: {seen:#?}"),
+            }
+        }
+    };
+
+    // What was logged before it started.
+    wait_for("server started");
+    // And what is logged afterwards, while it is still running.
+    let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
+    assert!(stop.status.success(), "{}", describe(&stop));
+    wait_for("server stopped");
+    assert!(
+        follower.0.try_wait().unwrap().is_none(),
+        "`logs -f` exited by itself"
+    );
+}
+
 #[test]
 fn server_outlives_client() {
     let home = tempfile::tempdir().unwrap();
