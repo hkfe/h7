@@ -33,6 +33,7 @@ pub(crate) mod ctx;
 pub mod memory;
 pub mod register;
 pub mod sessions;
+pub mod system;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
@@ -58,6 +59,8 @@ pub struct ApiContext {
     pub grants: Rc<Grants>,
     /// When this plugin last created or sent to a session (`h7.sessions`), for the rate limit.
     pub sends: Rc<RefCell<VecDeque<Instant>>>,
+    /// What `h7.fs`, `h7.exec`, the timers and `h7.status_changed` keep.
+    pub system: system::SystemState,
 }
 
 /// What a plugin sees of a failed core action. The message is the error's `Display`.
@@ -89,7 +92,9 @@ pub fn install(lua: &Lua, cx: Rc<ApiContext>) -> mlua::Result<Prelude> {
     register::install(lua, &raw, &cx)?;
     sessions::install(lua, &raw, &cx)?;
     memory::install(lua, &raw, &cx)?;
+    system::install(lua, &raw, &cx)?;
     let prelude = prelude::load(lua, raw)?;
+    system::set_shim(&cx, prelude.invoke.clone());
     let log: Table = prelude.h7.get("log")?;
     lua.globals().set("print", log.get::<Function>("info")?)?;
     lua.set_app_data(cx);

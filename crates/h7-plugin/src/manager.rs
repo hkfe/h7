@@ -194,6 +194,8 @@ pub struct PluginManager {
     /// Serialises start, reload, enable, disable and stop. The interceptor never takes it.
     control: tokio::sync::Mutex<()>,
     changes: watch::Sender<u64>,
+    /// Moves when a plugin calls `h7.status_changed()`; the status drivers follow it.
+    status_dirty: Arc<watch::Sender<u64>>,
     /// Hands server topics to the plugins that hooked them; ends with the manager.
     forwarder: Mutex<Option<AbortOnDrop<()>>>,
 }
@@ -212,6 +214,7 @@ impl PluginManager {
             })),
             control: tokio::sync::Mutex::new(()),
             changes: watch::channel(0).0,
+            status_dirty: Arc::new(watch::channel(0).0),
             forwarder: Mutex::new(None),
         })
     }
@@ -259,6 +262,10 @@ impl PluginManager {
     ) -> Result<Arc<PluginHandle>, String> {
         let mut config = InstanceConfig::new(name, dir, self.link.get().cloned());
         config.grants = grants;
+        let dirty = Arc::clone(&self.status_dirty);
+        config.status_dirty = Some(Arc::new(move || {
+            dirty.send_modify(|n| *n += 1);
+        }));
         config.memory_bytes = self.options.memory_bytes;
         config.budgets = self.options.budgets.clone();
         PluginHandle::start(config).await.map(Arc::new)
@@ -659,6 +666,10 @@ impl PluginHost for PluginManager {
 
     fn changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
+    }
+
+    fn status_dirty(&self) -> watch::Receiver<u64> {
+        self.status_dirty.subscribe()
     }
 }
 

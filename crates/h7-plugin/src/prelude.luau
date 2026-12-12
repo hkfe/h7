@@ -64,6 +64,20 @@ local h7 = {
     command = wrap(raw.command),
     tool = wrap(raw.tool),
     status = wrap(raw.status),
+    fs = {
+        read = wrap(raw.fs_read),
+        write = wrap(raw.fs_write),
+        list = wrap(raw.fs_list),
+        exists = wrap(raw.fs_exists),
+    },
+    exec = wrap(raw.exec),
+    after = function(ms, fn)
+        return handle("cancel", raw.timer_cancel, wrap(raw.timer_after)(ms, fn))
+    end,
+    every = function(ms, fn)
+        return handle("cancel", raw.timer_cancel, wrap(raw.timer_every)(ms, fn))
+    end,
+    status_changed = wrap(raw.status_changed),
     sessions = {
         list = wrap(raw.sessions_list),
         get = wrap(raw.sessions_get),

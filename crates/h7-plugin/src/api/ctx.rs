@@ -278,7 +278,7 @@ fn session_host_error(error: SessionError) -> HostError {
     }
 }
 
-/// `{ session, state, model, input_tokens, output_tokens, cost_usd }`.
+/// `{ session, state, cwd, model, input_tokens, output_tokens, cost_usd }`.
 pub(crate) fn status_ctx(lua: &Lua, cx: &StatusCx) -> mlua::Result<Table> {
     let ctx = lua.create_table()?;
     ctx.set("session", cx.session.as_str())?;
@@ -291,6 +291,7 @@ pub(crate) fn status_ctx(lua: &Lua, cx: &StatusCx) -> mlua::Result<Table> {
             h7_protocol::event::SessionState::Exited => "exited",
         },
     )?;
+    ctx.set("cwd", cx.cwd.to_string_lossy().as_ref())?;
     ctx.set("model", cx.model.as_deref())?;
     ctx.set("input_tokens", cx.input_tokens as f64)?;
     ctx.set("output_tokens", cx.output_tokens as f64)?;

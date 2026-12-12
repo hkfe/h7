@@ -152,6 +152,7 @@ impl TestState {
             registry: Rc::clone(&registry),
             link,
             sends: Default::default(),
+            system: Default::default(),
             grants: Rc::new(grants.unwrap_or_else(|| Grants::none("test-plugin", dir.path()))),
         });
         let mut shim = None;
@@ -465,4 +466,42 @@ impl h7_server::plugins::SessionActions for RecordingActions {
         self.note(format!("set_mode {id} {mode}"));
         Ok(())
     }
+}
+
+/// The `echo_lines` example of `h7-server`, built once per test run (its own helpers are
+/// `#[cfg(test)]` there and invisible here). With `--sleep <secs>` it only sleeps; given a file
+/// as its first argument it appends a byte to it every 50 ms while it runs.
+pub fn echo_lines() -> &'static Path {
+    static EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        // Ask cargo where it put the example: the target layout differs between versions.
+        let output = std::process::Command::new(cargo)
+            .args([
+                "build",
+                "--quiet",
+                "-p",
+                "h7-server",
+                "--example",
+                "echo_lines",
+                "--message-format=json",
+            ])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .stderr(std::process::Stdio::inherit())
+            .output()
+            .expect("run cargo build");
+        assert!(output.status.success(), "building echo_lines failed");
+        let path = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|message| {
+                message["reason"] == "compiler-artifact"
+                    && message["target"]["name"] == "echo_lines"
+            })
+            .filter_map(|message| message["executable"].as_str().map(std::path::PathBuf::from))
+            .next_back()
+            .expect("cargo reported no executable for echo_lines");
+        assert!(path.exists(), "{} missing", path.display());
+        path
+    })
 }

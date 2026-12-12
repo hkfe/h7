@@ -1,0 +1,3 @@
+[permissions]
+fs = { read = ["{project}"], write = ["{data}"] }
+exec = ["git"]

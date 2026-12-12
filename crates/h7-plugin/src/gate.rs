@@ -667,6 +667,7 @@ mod tests {
                 registry: Default::default(),
                 link: None,
                 sends: Default::default(),
+                system: Default::default(),
                 grants: std::rc::Rc::new(crate::permissions::Grants::none("unwatched", dir.path())),
             });
             let mut shim = None;
