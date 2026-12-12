@@ -88,7 +88,8 @@
 //! waiting call; the backend is not told, since it never asked. A request the
 //! bus drops, or one made while the session exits or is interrupted, is
 //! denied. If the call's caller goes away, a still pending approval is
-//! resolved as denied.
+//! resolved as denied. The server refuses a `tool.call` that names no
+//! session, so no call reaches a plugin tool without passing through here.
 //!
 //! # Locking
 //!

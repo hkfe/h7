@@ -5,7 +5,9 @@
 //!
 //! `H7_SESSION`, set by the server when it starts the agent, names the
 //! session the agent belongs to; every `tool.call` carries it, so the server
-//! can ask for approval in that session before it runs the tool.
+//! can ask for approval in that session before it runs the tool. Without it
+//! (a bridge started by hand, or from a shell the agent runs) the bridge still
+//! lists the tools, but the server refuses every call.
 
 use std::process::ExitCode;
 use std::sync::Arc;

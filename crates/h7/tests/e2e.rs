@@ -1626,6 +1626,7 @@ fn bridge(home: &Path, lines: &[&str]) -> (Vec<serde_json::Value>, Option<i32>, 
     use std::io::Write;
     let mut child = h7(home)
         .arg("mcp-bridge")
+        .env_remove("H7_SESSION")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1646,8 +1647,11 @@ fn bridge(home: &Path, lines: &[&str]) -> (Vec<serde_json::Value>, Option<i32>, 
     (replies, output.status.code(), stderr(&output))
 }
 
+/// Started outside a session (no `H7_SESSION`, as from a shell the agent
+/// runs), the bridge lists plugin tools but runs none: the server refuses a
+/// call that names no session, so no call skips the session's approval.
 #[test]
-fn the_bridge_serves_a_plugin_tool() {
+fn the_bridge_runs_no_plugin_tool_outside_a_session() {
     let home = tempfile::tempdir().unwrap();
     let _guard = ServerGuard::new(home.path());
     copy_fixtures(home.path(), &["notes"]);
@@ -1667,9 +1671,10 @@ fn the_bridge_serves_a_plugin_tool() {
     let by_id = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap();
     let tools = by_id(2)["result"]["tools"].as_array().unwrap().clone();
     assert!(tools.iter().any(|t| t["name"] == "note_add"), "{tools:?}");
-    let call = &by_id(3)["result"];
-    assert_eq!(call["content"][0]["text"], "saved note 1", "{call}");
-    assert_eq!(call["isError"], false);
+    let call = &by_id(3);
+    assert!(call.get("result").is_none(), "{call}");
+    let message = call["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("session"), "{call}");
 
     let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
     assert!(stop.status.success(), "{}", describe(&stop));

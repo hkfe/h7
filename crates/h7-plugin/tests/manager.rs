@@ -512,7 +512,7 @@ async fn commands_and_tools_through_the_server() {
             ToolCallParams {
                 name: "echo".into(),
                 input: json!({"text": "direct"}),
-                session_id: None,
+                session_id: Some(h.session.clone()),
             },
         )
         .await
@@ -531,7 +531,7 @@ async fn commands_and_tools_through_the_server() {
             ToolCallParams {
                 name: "nope".into(),
                 input: json!({}),
-                session_id: None,
+                session_id: Some(h.session.clone()),
             },
         )
         .await

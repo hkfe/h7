@@ -93,10 +93,10 @@ pub struct ToolCallParams {
     pub name: String,
     #[serde(default)]
     pub input: Value,
-    /// The session whose agent made the call, if any (the bridge reads it
-    /// from `H7_SESSION`). For a backend whose agent may run a plugin tool
-    /// without asking first, the server asks for approval in this session
-    /// before it runs the tool.
+    /// The session whose agent made the call (the bridge reads it from
+    /// `H7_SESSION`). The server refuses a call without one. For a backend
+    /// whose agent may run a plugin tool without asking first, the server
+    /// asks for approval in this session before it runs the tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
 }

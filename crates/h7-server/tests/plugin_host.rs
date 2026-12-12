@@ -496,10 +496,11 @@ async fn plugin_and_tool_methods_reach_the_host() {
     let tools: ToolListResult = ok(c.request(method::TOOL_LIST, json!({})).await);
     assert_eq!(tools.tools.len(), 1);
     assert_eq!(tools.tools[0].name, "echo");
+    let id = c.create(None).await;
     let result: ToolCallResult = ok(c
         .request(
             method::TOOL_CALL,
-            json!({"name": "echo", "input": {"text": "hi"}}),
+            json!({"name": "echo", "input": {"text": "hi"}, "session_id": id}),
         )
         .await);
     assert_eq!(
@@ -509,6 +510,28 @@ async fn plugin_and_tool_methods_reach_the_host() {
             is_error: false
         }
     );
+    shutdown(c, server).await;
+}
+
+/// A plugin tool runs only for a session's agent: a call that names no
+/// session (a bridge started outside a session, say from a shell the agent
+/// runs) is refused, never run without the session's gate.
+#[tokio::test]
+async fn a_tool_call_naming_no_session_is_refused() {
+    let _home = TempHome::new();
+    let server = start(Some(Arc::new(StubHost::default())));
+    let mut c = Conn::open().await;
+    c.hello(&[]).await;
+    for name in ["echo", "ghost"] {
+        let (code_, message) = err(c
+            .request(
+                method::TOOL_CALL,
+                json!({"name": name, "input": {"text": "hi"}}),
+            )
+            .await);
+        assert_eq!(code_, code::INVALID_PARAMS, "{message}");
+        assert!(message.contains("session"), "{message}");
+    }
     shutdown(c, server).await;
 }
 
