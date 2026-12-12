@@ -264,8 +264,10 @@ id and `ctx.approve(id, allowed)` answers an approval request like a user
 would (the first answer wins). A hook cannot change an event's `type`, `id` or
 `kind`, and cannot drop an approval request or an answer: such a change is
 refused and logged, and the event goes on as the plugin received it.
-Interrupt, close and shutdown never pass through plugins, and there is no
-hook for `notice`.
+A hook on `approval_resolved` may turn a user's allow into a deny, never a
+deny into an allow, and cannot change an answer the backend gave itself (a
+cancellation, say). Interrupt, close and shutdown never pass through
+plugins, and there is no hook for `notice`.
 
 ```lua
 h7.on("tool_call", function(event, ctx)

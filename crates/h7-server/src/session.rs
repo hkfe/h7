@@ -48,14 +48,16 @@
 //! approval: from then on other answers get `ApprovalNotPending`, yet the
 //! approval stays pending (an interrupt or an exit can still cancel it, and
 //! it still counts) until the claim is released (the answer is done or
-//! dropped). The answer then passes through the bus, where hooks may change
-//! the verdict and nothing else: an answer cannot be dropped. `approve`
+//! dropped). The answer then passes through the bus, where hooks may turn an
+//! allow into a deny and nothing else: a deny stays a deny, and an answer
+//! cannot be dropped. `approve`
 //! reserves a slot in the command channel, then, under the lock, checks that
 //! the approval is still pending, records `ApprovalResolved` and sends
 //! `AgentCommand::Approval` on the slot: the check-and-remove is atomic, so
 //! the first answer wins. Approvals a hook asked for are applied once the
 //! event they came with is recorded. A backend's own `ApprovalResolved`
-//! clears the entry too, with nothing sent back. Notices
+//! clears the entry too, with nothing sent back; hooks see it but cannot
+//! change its verdict. Notices
 //! (`SessionManager::notice`) are recorded without the bus.
 //!
 //! Pending approvals are cancelled (recorded as `ApprovalResolved { approved:
@@ -895,7 +897,22 @@ impl Session {
             }
         };
         let exits = matches!(event, AgentEvent::SessionExited { .. });
-        let Processed { events, after } = self.through_bus(event).await;
+        // A backend's own resolution is what the backend did: hooks see it
+        // but cannot change its verdict.
+        let backend_verdict = match &event {
+            AgentEvent::ApprovalResolved { id, approved } => Some((id.clone(), *approved)),
+            _ => None,
+        };
+        let Processed { mut events, after } = self.through_bus(event).await;
+        if let Some((resolved_id, verdict)) = backend_verdict {
+            for event in &mut events {
+                if let AgentEvent::ApprovalResolved { id, approved } = event
+                    && *id == resolved_id
+                {
+                    *approved = verdict;
+                }
+            }
+        }
         let mut log = self.lock();
         // It may have exited while the bus ran (a panic in a dispatch, say).
         if log.state == SessionState::Exited {
@@ -1235,8 +1252,9 @@ impl Session {
     /// Answers approval `approval_id` if it is pending and not claimed.
     /// The answer first claims the approval (other answers then lose, but an
     /// interrupt or an exit can still cancel it, and it still counts as
-    /// pending) and passes through the bus, where hooks may change the
-    /// verdict and nothing else: an answer cannot be dropped. Then the slot
+    /// pending) and passes through the bus, where hooks may turn an allow
+    /// into a deny and nothing else: a deny stays a deny, and an answer
+    /// cannot be dropped. Then the slot
     /// for the answer is reserved, without the lock; under the lock the
     /// approval is checked again, `ApprovalResolved` recorded and the answer
     /// sent on the slot. So exactly one answer wins, every subscriber sees one
@@ -1277,15 +1295,18 @@ impl Session {
                 return Err(not_pending());
             }
         };
-        let approved = events
-            .iter()
-            .find_map(|e| match e {
-                AgentEvent::ApprovalResolved { id, approved } if *id == approval_id => {
-                    Some(*approved)
-                }
-                _ => None,
-            })
-            .unwrap_or(approved); // an answer cannot be dropped
+        // An answer cannot be dropped, and hooks may only tighten it: a deny
+        // stays a deny whatever they return.
+        let approved = approved
+            && events
+                .iter()
+                .find_map(|e| match e {
+                    AgentEvent::ApprovalResolved { id, approved } if *id == approval_id => {
+                        Some(*approved)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(approved);
         let Some(permit) = self.reserve().await else {
             return Err(not_pending());
         };
@@ -4189,7 +4210,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_interceptor_can_change_the_verdict() {
+    async fn an_interceptor_can_turn_an_allow_into_a_deny() {
         let _home = TempHome::new();
         let (sessions, backend, id) = asking(Arc::new(Flip)).await;
         sessions.approve(&id, "a1".into(), true).await.unwrap();
@@ -4197,6 +4218,38 @@ mod tests {
         assert_eq!(backend.approvals(), vec![approval("a1", false)]);
         let events = sessions.subscribe(&id, 0).unwrap().replay;
         assert_eq!(resolutions(&events), vec![resolved("a1", false)]);
+    }
+
+    /// A user's deny stands: an interceptor that flips it to an allow is
+    /// ignored, in the log and in what the backend gets.
+    #[tokio::test]
+    async fn an_interceptor_cannot_turn_a_deny_into_an_allow() {
+        let _home = TempHome::new();
+        let (sessions, backend, id) = asking(Arc::new(Flip)).await;
+        sessions.approve(&id, "a1".into(), false).await.unwrap();
+        wait_approvals_received(&backend, 1).await;
+        assert_eq!(backend.approvals(), vec![approval("a1", false)]);
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(resolutions(&events), vec![resolved("a1", false)]);
+    }
+
+    /// A backend's own resolution (a cancellation, say) is what the backend
+    /// did: an interceptor cannot change its verdict in the log.
+    #[tokio::test]
+    async fn an_interceptor_cannot_change_a_backend_resolution() {
+        let _home = TempHome::new();
+        let mut bus = EventBus::new();
+        bus.add(Arc::new(Flip));
+        let (sessions, backend) = stuck_manager(bus);
+        let id = create(&sessions, stuck_params()).await;
+        sessions.send(&id, "first".into()).await.unwrap();
+        backend.events().send(requested("x")).await.unwrap();
+        wait_pending(&sessions, 1).await;
+        backend.events().send(resolved("x", false)).await.unwrap();
+        backend.events().send(text("marker", false)).await.unwrap();
+        events_until(&sessions, &id, |e| *e == text("marker", false)).await;
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(resolutions(&events), vec![resolved("x", false)]);
     }
 
     #[tokio::test]

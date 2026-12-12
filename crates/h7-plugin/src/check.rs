@@ -2,8 +2,19 @@
 
 use h7_protocol::event::AgentEvent;
 
-/// Why a hook's change is refused, if it is: `type`, `id` or `kind` differ (compared as JSON).
+/// Why a hook's change is refused, if it is: `type`, `id` or `kind` differ
+/// (compared as JSON), or an `approval_resolved` that denies would allow.
+/// A hook may turn an allow into a deny, never a deny into an allow.
 pub(crate) fn refuse_change(original: &AgentEvent, proposed: &AgentEvent) -> Option<String> {
+    if let (
+        AgentEvent::ApprovalResolved {
+            approved: false, ..
+        },
+        AgentEvent::ApprovalResolved { approved: true, .. },
+    ) = (original, proposed)
+    {
+        return Some("a hook may not turn a deny into an allow".into());
+    }
     let (before, after) = (
         serde_json::to_value(original).ok()?,
         serde_json::to_value(proposed).ok()?,
@@ -71,6 +82,21 @@ mod tests {
             partial: true,
         };
         assert_eq!(refuse_change(&text, &changed), None);
+    }
+
+    #[test]
+    fn a_verdict_can_be_tightened_but_never_loosened() {
+        let resolved = |approved| AgentEvent::ApprovalResolved {
+            id: "a".into(),
+            approved,
+        };
+        assert_eq!(refuse_change(&resolved(true), &resolved(false)), None);
+        assert_eq!(refuse_change(&resolved(false), &resolved(false)), None);
+        assert!(
+            refuse_change(&resolved(false), &resolved(true))
+                .unwrap()
+                .contains("deny")
+        );
     }
 
     #[test]
