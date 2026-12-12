@@ -483,6 +483,7 @@ dependencies = [
  "futures-core",
  "h7-client",
  "h7-plugin",
+ "h7-profile",
  "h7-protocol",
  "h7-server",
  "ratatui",
@@ -525,6 +526,17 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "h7-profile"
+version = "0.1.0"
+dependencies = [
+ "h7-protocol",
+ "serde",
+ "tempfile",
+ "thiserror",
+ "toml",
 ]
 
 [[package]]

@@ -2018,3 +2018,24 @@ fn permissions_and_settings_end_to_end() {
         describe(&off)
     );
 }
+/// First run: the server writes a commented config.toml where H7 reads it,
+/// and never replaces one the user has.
+#[test]
+fn the_first_server_start_writes_a_starter_config() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    let start = h7(home.path()).args(["server", "start"]).output().unwrap();
+    assert!(start.status.success(), "{}", describe(&start));
+    let text = std::fs::read_to_string(home.path().join("config.toml")).unwrap();
+    assert!(text.starts_with("# H7 settings"), "{text}");
+
+    let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
+    assert!(stop.status.success(), "{}", describe(&stop));
+    std::fs::write(home.path().join("config.toml"), "[plugins.x]\na = 1\n").unwrap();
+    let again = h7(home.path()).args(["server", "start"]).output().unwrap();
+    assert!(again.status.success(), "{}", describe(&again));
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("config.toml")).unwrap(),
+        "[plugins.x]\na = 1\n"
+    );
+}
