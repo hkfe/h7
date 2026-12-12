@@ -13,7 +13,6 @@ pub const SIDEBAR_DEFAULT: u16 = 32;
 pub const PANEL_MIN_ROWS: u16 = 3;
 pub const MIN_TRANSCRIPT_ROWS: u16 = 3;
 /// Content rows when a bottom panel gives no height.
-#[allow(dead_code)] // Used when panels are wired in.
 pub const BOTTOM_DEFAULT_ROWS: u16 = 8;
 
 /// What the panels ask of the layout: (id, width) for the sidebar and

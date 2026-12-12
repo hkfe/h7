@@ -655,13 +655,14 @@ fn shows(action: &Action, before: &Glance, app: &App) -> bool {
 
 /// What a tick or a mouse event can change on screen: the mode, the status
 /// message and how far the transcript is scrolled.
-type Glance = (Mode, Option<String>, usize);
+type Glance = (Mode, Option<String>, usize, usize);
 
 fn glance(app: &App) -> Glance {
     (
         app.mode().clone(),
         app.status_message().map(str::to_owned),
         app.scroll_offset(),
+        app.ui().toasts().len(),
     )
 }
 

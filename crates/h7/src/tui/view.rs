@@ -16,8 +16,8 @@ use super::app::{
     App, ApprovalPrompt, INPUT_PROMPT_WIDTH, Mode, PluginPrompt, StatusFacts, input_width,
     transcript_width,
 };
+use super::widgets::{self, PanelView};
 use h7_protocol::methods::ROLE_LABEL;
-use super::layout::{self, Demand};
 use h7_protocol::plugin::{CommandInfo, KeyBinding};
 
 use super::keys;
@@ -64,21 +64,43 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
 
     let approval = app.pending_approval();
     let plugin = app.plugin_prompt();
-    let (input_rows, _, _) = app.input_layout(input_width(area.width));
-    let regions = layout::compute(area, input_rows, app.approval_bar(), &Demand::default());
+    let layout = app.layout_in(area);
+    let ui = app.ui();
+    let session = app.active_session().map(|s| s.id.as_str());
 
-    draw_transcript(buf, regions.transcript, app, theme);
-    if let (Some(bar), Some(prompt)) = (regions.approval, &approval) {
-        draw_approval_bar(buf, bar, prompt, theme);
-        if prompt.show_full {
-            draw_approval_details(buf, regions.transcript, prompt, theme);
+    draw_transcript(buf, layout.transcript, app, theme);
+    if let Some(prompt) = approval.as_ref().filter(|p| p.show_full) {
+        draw_approval_details(buf, layout.transcript, prompt, theme);
+    }
+    for (id, rect) in layout.bottom.iter().chain(&layout.sidebar) {
+        if let Some(spec) = ui.panel(id) {
+            let view = PanelView {
+                spec,
+                selected: ui.selected(id),
+                focused: ui.focus() == Some(id.as_str()),
+                query: "",
+            };
+            widgets::draw_panel(buf, *rect, &view, theme);
         }
     }
-    if let (Some(bar), Some(prompt)) = (regions.approval, &plugin) {
+    if let (Some(bar), Some(prompt)) = (layout.approval, &approval) {
+        draw_approval_bar(buf, bar, prompt, theme);
+    }
+    if let (Some(bar), Some(prompt)) = (layout.approval, &plugin) {
         draw_plugin_bar(buf, bar, prompt, theme);
     }
-    draw_input(buf, regions.input, app, theme);
-    draw_status(buf, regions.status, app, theme);
+    draw_input(buf, layout.input, app, theme);
+    draw_status(buf, layout.status, app, theme);
+    widgets::draw_toasts(buf, layout.transcript, ui.toasts(), theme);
+    if let Some(spec) = ui.top_overlay(session) {
+        let view = PanelView {
+            spec,
+            selected: ui.selected(&spec.id),
+            focused: true,
+            query: ui.query(),
+        };
+        widgets::draw_overlay(buf, area, &view, theme);
+    }
 
     match app.mode() {
         Mode::Switcher { selected } => draw_switcher(buf, area, app, *selected, theme),
@@ -97,13 +119,32 @@ fn too_small(area: Rect) -> bool {
     area.width < MIN_COLUMNS || area.height < MIN_ROWS
 }
 
-/// Where the terminal cursor goes: in the input, while it takes typing.
+/// Where the terminal cursor goes: in a picker's query while an overlay is
+/// up, nowhere while an overlay or a focused panel has the keys, otherwise in
+/// the input while it takes typing.
 fn cursor_position(app: &App, area: Rect) -> Option<Position> {
     if too_small(area) || *app.mode() != Mode::Normal || app.disconnected() {
         return None;
     }
-    let (input_rows, cursor_row, cursor_column) = app.input_layout(input_width(area.width));
-    let input = layout::compute(area, input_rows, app.approval_bar(), &Demand::default()).input;
+    let ui = app.ui();
+    let session = app.active_session().map(|s| s.id.as_str());
+    if let Some(spec) = ui.top_overlay(session) {
+        // Drawn once more off screen: the widget alone knows where its
+        // query ends.
+        let view = PanelView {
+            spec,
+            selected: ui.selected(&spec.id),
+            focused: true,
+            query: ui.query(),
+        };
+        let mut scratch = Buffer::empty(area);
+        return widgets::draw_overlay(&mut scratch, area, &view, &Theme::for_hour(12.0, true));
+    }
+    if ui.focus().is_some() {
+        return None;
+    }
+    let (_, cursor_row, cursor_column) = app.input_layout(input_width(area.width));
+    let input = app.layout_in(area).input;
     if input.is_empty() {
         return None;
     }
@@ -1883,5 +1924,198 @@ mod tests {
             texts.contains(&"ctrl+n  /notes  (p) (shadowed)"),
             "{texts:?}"
         );
+    }
+
+    mod panels {
+        use super::*;
+        use h7_protocol::ui::{
+            ListItem, PanelSpec, Region, Span, Toast, UiEventKind, UiOp, UiPatchParams, UiSnapshot,
+            Widget, panel_id,
+        };
+
+        fn ui_app() -> App {
+            let capabilities = ["turns", "approvals", "unsubscribe", "ui"].map(str::to_owned);
+            let mut app = App::new(
+                PathBuf::from(CWD),
+                capabilities.to_vec(),
+                None,
+                Instant::now(),
+            );
+            app.update(Action::Sessions(vec![info(
+                "s1",
+                CWD,
+                2,
+                SessionState::Idle,
+            )]));
+            events(
+                &mut app,
+                vec![AgentEvent::AssistantText {
+                    text: "hello".into(),
+                    partial: false,
+                }],
+            );
+            app
+        }
+
+        fn items(ids: &[(&str, &str)]) -> Vec<ListItem> {
+            ids.iter()
+                .map(|(id, text)| ListItem {
+                    id: (*id).into(),
+                    text: vec![Span::plain(*text)],
+                    hint: vec![],
+                })
+                .collect()
+        }
+
+        fn spec(region: Region, local: &str, title: &str, widget: Widget) -> PanelSpec {
+            let client = (region == Region::Overlay).then_some(1);
+            PanelSpec {
+                id: panel_id("p", local, client),
+                plugin: "p".into(),
+                region,
+                title: title.into(),
+                order: 0,
+                width: Some(30),
+                height: None,
+                session: None,
+                client,
+                events: vec![UiEventKind::Submit],
+                widget,
+            }
+        }
+
+        fn sidebar() -> PanelSpec {
+            spec(
+                Region::Sidebar,
+                "s",
+                "Sessions",
+                Widget::List {
+                    items: items(&[("a1", "idle")]),
+                    empty: String::new(),
+                },
+            )
+        }
+
+        fn show(app: &mut App, panels: Vec<PanelSpec>) {
+            app.update(Action::UiSnapshot(UiSnapshot { rev: 1, panels }));
+        }
+
+        #[test]
+        fn a_sidebar_panel_is_drawn_beside_the_transcript() {
+            let mut app = ui_app();
+            show(&mut app, vec![sidebar()]);
+            resized(&mut app, 100, 30);
+            let screen = render(&app, 100, 30);
+            let top: String = screen.rows[0].chars().skip(70).collect();
+            assert!(top.starts_with("┌ p: Sessions"), "{top:?}");
+            let row = &screen.rows[screen.row_with("hello")];
+            let at = row.find("hello").unwrap_or(usize::MAX);
+            assert!(row[..at].chars().count() < 70, "{row:?}");
+            let status = screen.rows.iter().rposition(|r| !r.is_empty()).unwrap_or(0);
+            assert!(
+                !screen.rows[status].contains('│'),
+                "{:?}",
+                screen.rows[status]
+            );
+        }
+
+        #[test]
+        fn a_focused_panel_takes_the_cursor_away_and_shows_its_marker() {
+            let mut app = ui_app();
+            show(&mut app, vec![sidebar()]);
+            resized(&mut app, 100, 30);
+            assert!(cursor_position(&app, Rect::new(0, 0, 100, 30)).is_some());
+            app.update(key(KeyCode::F(2)));
+            assert_eq!(cursor_position(&app, Rect::new(0, 0, 100, 30)), None);
+            assert!(render(&app, 100, 30).has("▸"));
+        }
+
+        #[test]
+        fn an_overlay_is_drawn_above_panels_and_holds_the_cursor() {
+            let mut app = ui_app();
+            let picker = spec(
+                Region::Overlay,
+                "pick",
+                "Pick",
+                Widget::Picker {
+                    placeholder: String::new(),
+                    items: items(&[("a1", "alpha"), ("b1", "beta")]),
+                },
+            );
+            show(&mut app, vec![sidebar(), picker]);
+            resized(&mut app, 100, 30);
+            for c in ['a', '1'] {
+                app.update(key(KeyCode::Char(c)));
+            }
+            let screen = render(&app, 100, 30);
+            let row = screen.row_with("› a1");
+            let col = screen.rows[row].find("› a1").unwrap_or(0);
+            let col = screen.rows[row][..col].chars().count() + 4;
+            assert_eq!(
+                cursor_position(&app, Rect::new(0, 0, 100, 30)),
+                Some(Position::new(
+                    u16::try_from(col).unwrap_or(0),
+                    u16::try_from(row).unwrap_or(0)
+                ))
+            );
+            assert_eq!(
+                screen.cursor,
+                cursor_position(&app, Rect::new(0, 0, 100, 30)).unwrap()
+            );
+        }
+
+        #[test]
+        fn toasts_show_top_right_and_expire() {
+            let mut app = ui_app();
+            let t0 = Instant::now();
+            app.update(Action::UiPatch(UiPatchParams {
+                rev: 1,
+                ops: vec![UiOp::Toast {
+                    toast: Toast {
+                        plugin: "p".into(),
+                        text: "saved".into(),
+                        level: NoticeLevel::Info,
+                        timeout_ms: 1_000,
+                    },
+                }],
+            }));
+            let screen = render(&app, 100, 30);
+            assert!(
+                screen.rows[0].ends_with(" ● p: saved"),
+                "{:?}",
+                screen.rows[0]
+            );
+            app.update(Action::Tick(t0 + Duration::from_secs(60)));
+            assert!(!render(&app, 100, 30).has("saved"));
+        }
+
+        #[test]
+        fn panels_never_draw_into_a_terminal_too_small() {
+            let mut app = ui_app();
+            show(&mut app, vec![sidebar()]);
+            let screen = render(&app, 30, 6);
+            assert_eq!(screen.rows[0], TOO_SMALL);
+            assert!(screen.rows[1..].iter().all(String::is_empty));
+        }
+
+        #[test]
+        fn without_colour_selection_is_still_visible() {
+            let mut app = ui_app();
+            show(&mut app, vec![sidebar()]);
+            resized(&mut app, 100, 30);
+            app.update(key(KeyCode::F(2)));
+            let screen = render_with(&app, 100, 30, &Theme::for_hour(12.0, true));
+            let row = screen.row_with("▸");
+            let x = screen.rows[row]
+                .find('▸')
+                .map(|i| screen.rows[row][..i].chars().count());
+            let cell = &screen.buffer[(
+                u16::try_from(x.unwrap_or(0)).unwrap_or(0),
+                u16::try_from(row).unwrap_or(0),
+            )];
+            assert_eq!(cell.fg, ratatui::style::Color::Reset);
+            assert_eq!(cell.bg, ratatui::style::Color::Reset);
+            assert!(cell.modifier.is_empty());
+        }
     }
 }

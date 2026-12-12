@@ -1,5 +1,4 @@
 //! The core widgets plugins describe, drawn with the TUI's own styles.
-#![allow(dead_code)] // Used by the window state of the next tasks.
 
 use h7_protocol::event::NoticeLevel;
 use h7_protocol::ui::{Column, ListItem, PanelSpec, Span, StyleToken, TableRow, Widget};

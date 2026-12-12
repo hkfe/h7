@@ -172,7 +172,6 @@ impl Theme {
     }
 
     /// The style a plugin's style token names.
-    #[allow(dead_code)] // Used by the widgets once panels are wired in.
     pub fn token(&self, token: StyleToken) -> Style {
         match token {
             StyleToken::Text => self.assistant,

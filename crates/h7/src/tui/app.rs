@@ -1688,7 +1688,6 @@ impl App {
     }
 
     /// What plugins show: panels, overlays, focus and toasts.
-    #[allow(dead_code)] // The view and its redraw check read it in a later task.
     pub fn ui(&self) -> &UiState {
         &self.ui
     }

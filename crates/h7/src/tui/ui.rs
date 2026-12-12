@@ -1,7 +1,5 @@
 //! What this window shows of the plugins' UI: panels, overlays, focus,
 //! selection and toasts. Pure state, like `App`: the clock arrives as an argument.
-// The view reads the model's accessors in a later task.
-#![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
@@ -407,6 +405,9 @@ impl UiState {
         }
     }
 
+    pub fn panel(&self, id: &str) -> Option<&PanelSpec> {
+        self.panels.get(id)
+    }
     pub fn selected(&self, id: &str) -> usize {
         self.selected.get(id).copied().unwrap_or(0)
     }
