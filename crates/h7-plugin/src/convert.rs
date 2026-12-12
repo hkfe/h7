@@ -528,7 +528,7 @@ mod tests {
     }
 
     /// The walk holds Luau references for the tables along one path, not for
-    /// the elements of a wide table: mlua has about 8,000 of them.
+    /// the elements of a wide table: mlua has about a million of them.
     #[test]
     fn a_wide_table_of_tables_converts() {
         on_plugin_thread(|| async {
