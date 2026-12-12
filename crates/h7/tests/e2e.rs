@@ -196,6 +196,28 @@ fn two_manual_starts_leave_exactly_one_server() {
     }
 }
 
+/// Waits until the server log of `home` has a whole line containing `needle`,
+/// up to `limit`.
+fn wait_for_log_line(home: &Path, needle: &str, limit: Duration) {
+    let log = home.join("logs").join("server.log");
+    let deadline = Instant::now() + limit;
+    loop {
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        // Only lines ended by a newline: the last one may still be being written.
+        let whole = text.rfind('\n').map_or("", |end| &text[..end]);
+        if whole.lines().any(|line| line.contains(needle)) {
+            return;
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "`{needle}` did not reach {} within {limit:?}: {text}",
+                log.display()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// `h7 server logs` prints the server's log, without needing a server.
 #[test]
 fn server_logs_prints_the_log() {
@@ -216,6 +238,9 @@ fn server_logs_prints_the_log() {
     let pid = started_pid(&start);
     let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
     assert!(stop.status.success(), "{}", describe(&stop));
+    // `server stop` returns once the server has answered, which can be before
+    // the server has written its last line.
+    wait_for_log_line(home.path(), "server stopped", Duration::from_secs(10));
 
     let logs = h7(home.path()).args(["server", "logs"]).output().unwrap();
     assert!(logs.status.success(), "{}", describe(&logs));
