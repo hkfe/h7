@@ -796,8 +796,11 @@ fn sigterm_shuts_the_server_down() {
     };
     assert!(status.success(), "the server exited with {status}");
 
-    let log =
-        std::fs::read_to_string(home.path().join("sessions").join(format!("{id}.jsonl"))).unwrap();
+    let log = wait_for_log(home.path(), &id, |log| {
+        log.lines()
+            .last()
+            .is_some_and(|line| line.contains("session_exited"))
+    });
     let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
     assert_eq!(last["event"]["type"], "session_exited", "{log}");
 }
@@ -1020,9 +1023,24 @@ fn session_id(output: &Output) -> String {
         .to_string()
 }
 
-/// The text of the session's log file.
-fn session_log(home: &Path, id: &str) -> String {
-    std::fs::read_to_string(home.join("sessions").join(format!("{id}.jsonl"))).unwrap()
+/// Polls the session's log until `ready` accepts its text, then returns it.
+/// The server appends events to the log in the background, so a client can
+/// exit (and the server answer it) before the last lines are on disk. Panics
+/// with the last text read after 10 s.
+fn wait_for_log(home: &Path, id: &str, ready: impl Fn(&str) -> bool) -> String {
+    let path = home.join("sessions").join(format!("{id}.jsonl"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let log = std::fs::read_to_string(&path).unwrap_or_default();
+        if ready(&log) {
+            return log;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the session log never had the expected content: {log}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
@@ -1071,7 +1089,9 @@ fn codex_tool_calls_carry_their_kind() {
         describe(&run)
     );
     assert!(out.contains("h7 fixture"), "{}", describe(&run));
-    let log = session_log(home.path(), &session_id(&run));
+    let log = wait_for_log(home.path(), &session_id(&run), |log| {
+        log.lines().any(|line| line.contains("\"tool_call\""))
+    });
     let call = log
         .lines()
         .find(|line| line.contains("\"tool_call\""))
@@ -1160,7 +1180,10 @@ fn codex_permission_mode_is_passed() {
         .output()
         .unwrap();
     assert_eq!(run.status.code(), Some(0), "{}", describe(&run));
-    let log = session_log(home.path(), &session_id(&run));
+    let log = wait_for_log(home.path(), &session_id(&run), |log| {
+        log.contains("\"approvalPolicy\":\"untrusted\"")
+            && log.contains("\"sandbox\":\"read-only\"")
+    });
     assert!(log.contains("\"approvalPolicy\":\"untrusted\""), "{log}");
     assert!(log.contains("\"sandbox\":\"read-only\""), "{log}");
 }
@@ -1304,7 +1327,13 @@ fn concurrent_codex_sends_are_queued_and_print_their_own_turn() {
     }
     let status = exited_within(&mut run.0, Duration::from_secs(20)).expect("run did not exit");
     assert!(status.success(), "run exited with {status}");
-    let log = session_log(home.path(), &id);
+    // Wait for the second turn's completion, so a late violation would show.
+    let log = wait_for_log(home.path(), &id, |log| {
+        log.lines()
+            .filter(|line| line.contains("\"turn_completed\""))
+            .count()
+            >= 2
+    });
     assert!(!log.contains("protocol violation"), "{log}");
 }
 
@@ -1426,6 +1455,25 @@ fn plugin(home: &Path, name: &str, source: &str) {
     std::fs::write(dir.join("init.luau"), source).unwrap();
 }
 
+/// Runs `plugin list` until it has a row for each of `names`, up to 10 s: the
+/// server loads plugins in the background after it starts accepting clients.
+/// Returns the last listing, which the caller asserts on.
+fn wait_for_plugins(home: &Path, names: &[&str]) -> (Output, String) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let list = h7(home).args(["plugin", "list"]).output().unwrap();
+        assert_eq!(list.status.code(), Some(0), "{}", describe(&list));
+        let text = stdout(&list);
+        let all = names
+            .iter()
+            .all(|name| text.lines().any(|l| l.starts_with(name)));
+        if all || Instant::now() >= deadline {
+            return (list, text);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 const SHOUT: &str =
     r#"h7.on("assistant_text", function(e) e.text = string.upper(e.text) return e end)"#;
 
@@ -1489,10 +1537,11 @@ fn plugin_list_enable_disable_reload() {
     let _guard = ServerGuard::new(home.path());
     plugin(home.path(), "notes", NOTES);
 
-    let list = h7(home.path()).args(["plugin", "list"]).output().unwrap();
-    assert_eq!(list.status.code(), Some(0), "{}", describe(&list));
-    let text = stdout(&list);
-    let row = text.lines().find(|l| l.starts_with("notes")).unwrap();
+    let (list, text) = wait_for_plugins(home.path(), &["notes"]);
+    let row = text
+        .lines()
+        .find(|l| l.starts_with("notes"))
+        .unwrap_or_else(|| panic!("no notes plugin listed: {}", describe(&list)));
     assert!(row.contains("loaded") && row.contains("/notes"), "{text}");
 
     let json = h7(home.path())
@@ -1581,9 +1630,7 @@ fn the_three_example_plugins_end_to_end() {
     let _guard = ServerGuard::new(home.path());
     copy_fixtures(home.path(), &["redact", "notes", "auto-read"]);
 
-    let list = h7(home.path()).args(["plugin", "list"]).output().unwrap();
-    assert_eq!(list.status.code(), Some(0), "{}", describe(&list));
-    let text = stdout(&list);
+    let (_list, text) = wait_for_plugins(home.path(), &["auto-read", "notes", "redact"]);
     for name in ["auto-read", "notes", "redact"] {
         let row = text
             .lines()
