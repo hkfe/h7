@@ -43,7 +43,8 @@ windows (h7 client, today's Rust UI)
 
 Crates: `h7-protocol` (wire and shared types), `h7-server`, `h7-client`,
 `h7-plugin` (new, the Luau host; never linked by anything but `h7-server`
-and the binary's wiring), `h7` (the binary and the TUI).
+and the binary's wiring), `h7-profile` (M9: profiles, registries,
+installs; never linked by the server), `h7` (the binary and the TUI).
 
 ## 4. What stays as it is
 
@@ -295,3 +296,135 @@ progress), notifications, and transcript formatters for their own event
 types. The built-in screens stay Rust in M8; replacing them with plugins is
 later. Test-only example: `sessions-panel` (a sidebar listing sessions and
 their state).
+
+### 9.5 M9 — profiles and plugin registry
+
+Two things a user needs once H7 has real plugins: the same setup on every
+machine, and a safe way to get plugins someone else wrote. H7 still ships no
+plugins; nothing here installs or updates anything on its own.
+
+**Mechanism in core, H7 itself never fetches on behalf of a plugin.** Only the
+`h7` CLI runs `git`, and only when the user types a command that needs it.
+Plugins keep `network = false`. Every git operation wraps the **system `git`
+executable** (`$H7_GIT`, else `git` on `PATH`); H7 links no git library. A
+missing git is a clear error naming what to install. Registry and plugin
+fetches run git with `GIT_ALLOW_PROTOCOL=file:git:ssh:https` and refuse URLs
+that start with `-`, so an index cannot smuggle a git option or transport.
+
+#### Profiles: shareable files apart from machine state
+
+The H7 home (`$H7_HOME` or `~/.h7`) is split in two:
+
+| Shareable (the profile) | Machine-only (never in the profile) |
+|---|---|
+| `config.toml` | `sessions/`, `logs/`, `memory/`, `plugin-data/` |
+| `plugins/` (hand-written plugins, and installed ones) | `plugins.json` (disabled set and **approvals**) |
+| `plugins.lock` | `server.lock`, the socket / pipe |
+| `registries.toml` | `cache/` (registry checkouts, source repos), `install.lock` |
+
+- **Where H7 reads shareable files.** If `<home>/profile/` is a directory,
+  every shareable file is read from there and the copies directly under
+  `<home>` are ignored (no merging; `h7 profile status` names any ignored
+  file). Otherwise they are read from `<home>` as in M4/M5. The server picks
+  the location at start; `h7 profile init|clone` tell the user to run
+  `h7 server restart` when a server is running.
+- **`h7 profile init`** creates `<home>/profile/` as a git repository, moves
+  the shareable files that exist under `<home>` into it (migration), writes a
+  commented starter `config.toml` if there was none, and a `.gitignore`. It
+  stages the files and does not commit.
+- **`h7 profile clone <git-url>`** clones into `<home>/profile/` (refused if
+  one exists). **`h7 profile pull`** is `git pull --ff-only` and reports what
+  changed in `plugins.lock`. **`h7 profile push [-m msg]`** commits every
+  change (`git add -A`) and pushes; it refuses while `plugins/` holds an
+  installed plugin that `plugins.lock` no longer lists (its code would be
+  committed). **`h7 profile status`** shows the location, git
+  state, ahead/behind, ignored legacy files and each plugin against the lock.
+- **Permissions are never shared.** Approvals live in `plugins.json`, which
+  is machine-only; every plugin with a permission list asks again on each
+  machine (M5's flow). A profile can carry code, never consent.
+- **First run.** The server writes a commented starter `config.toml` where
+  H7 reads it, when none exists (never overwriting one).
+
+#### Registries: git repositories of index files
+
+A registry is a **git URL plus an optional subdirectory and branch**, holding
+index files (like a Homebrew tap). The default registry is the folder
+`h7-plugins/` inside the main repository `hkfe/h7` (index files only, never
+embedded in the binary, nothing installed from it by default), on the
+remote's default branch. `hkfe/h7` is private: fetching the default
+registry needs the user's normal git access to it.
+
+```
+<registry root>/            # the repo root or its subdirectory
+  registry.toml             # format = 1
+  plugins/<name>.toml       # one file per plugin
+```
+
+```toml
+# plugins/git-status.toml
+name = "git-status"
+description = "Branch and dirty state in the status line"
+source = "https://github.com/someone/h7-git-status.git"
+path = ""                      # subdirectory of the source repo; "" = root
+
+[[versions]]
+version = "1.2.0"              # MAJOR.MINOR.PATCH
+commit = "<40 or 64 hex>"      # exact pinned commit
+sha256 = "<64 hex>"            # tree checksum, below
+min_h7 = "0.1.0"
+[versions.permissions]         # must equal the plugin.toml at that commit
+exec = ["git"]
+fs_read = ["{project}"]
+```
+
+`registries.toml` (shareable) lists registries; when it is absent the
+default registry alone is configured. `h7 registry add <name> <url> [--path
+<dir>] [--branch <b>] | remove <name> | list | update [name]` manage them;
+`h7 registry entry` prints a ready-to-paste index entry for a commit.
+
+**Cache and offline.** Each registry is fetched as a shallow, blob-filtered,
+sparse clone of just its subdirectory into `<home>/cache/registries/<name>/`
+(machine-only). Only `h7 registry add` and `h7 registry update` touch the
+network for indexes; `search`, `install` and `update` read the cached index
+and say when it is missing or older than 7 days. Plugin sources are fetched
+by exact commit into bare repos under `<home>/cache/sources/`, so a
+reinstall of a commit already fetched works offline.
+
+**Tree checksum.** `sha256` is SHA-256 over the bytes
+`"h7-tree-v1\0"`, then for each regular file of the plugin tree in ascending
+byte order of its path (UTF-8, `/`-separated, relative to the plugin root):
+`path, 0x00, size as 8-byte big-endian, content`. Lowercase hex. The tree is
+read from git objects (`ls-tree`, `cat-file`), never from a checkout, so line
+ending conversion cannot change it. Symlinks, submodules, `..`, `\`, `:`,
+`.git`, case-insensitive duplicates, more than 1000 files or 16 MiB, a
+missing `init.luau` and the reserved root name `.h7-installed` refuse the
+tree. The same function over an installed directory (ignoring its root
+`.h7-installed` marker) detects local edits.
+
+**Lockfile.** `plugins.lock` (shareable, TOML, `format = 1`) records per
+installed plugin: `version`, `registry`, `source`, `path`, `commit`,
+`sha256`. Installed plugin directories are listed in a managed block of the
+profile's `.gitignore`: the lock travels, the code is fetched again and
+verified on each machine. Plugins without a lock entry are the user's own
+and are committed with the profile.
+
+**Commands.** `h7 plugin search <q>` (name, version, description and what
+it asks to do), `h7 plugin install [registry/]<name>[@version]` (resolve in
+the cached index, fetch the pinned commit, verify the checksum and that
+`plugin.toml` asks exactly what the index says, place under `plugins/`,
+record in the lock, then M5's approval), `h7 plugin update [name[@version]]`
+(a changed permission list asks again, as M5 does for any changed
+`plugin.toml`; locally edited plugins are refused without `--force`),
+`h7 plugin remove <name>` (removes the directory, the lock entry and the
+approval; `plugin-data/` is kept), `h7 plugin sync` (installs what the lock
+lists and is missing, removes what it installed and the lock no longer
+lists, reports edited ones).
+
+**Crate.** `h7-profile` (new): git runner, profile operations, tree
+checksum, index, lockfile, install. It depends on `h7-protocol` only; the
+binary passes it the `plugin.toml` reader from `h7-plugin`.
+
+**Done when** a profile made on one home and pushed to a local bare repo is
+cloned on a second home, `h7 plugin sync` installs the locked plugins from a
+local bare registry with checksums verified, each asks for approval on the
+second home, and no test touches the network.
