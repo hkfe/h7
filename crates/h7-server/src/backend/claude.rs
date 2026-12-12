@@ -73,9 +73,12 @@
 //! A permission request is answered with
 //! `{"type":"control_response","response":{"subtype":"success","request_id":"<id>","response":{"behavior":"allow"}}}`
 //! or, to deny, `"response":{"behavior":"deny","message":"<reason>"}`; the
-//! CLI shows the reason to the model as the tool's error result. Allowing
-//! needs no `updatedInput`: the CLI runs the tool with the input it asked
-//! about, so the answer needs only the id.
+//! CLI shows the reason to the model as the tool's error result. Claude Code
+//! 2.1.346 needs no `updatedInput` to allow (it runs the tool with the input
+//! it asked about), but the SDK's permission result carries one and other
+//! versions may insist on it, so an allow echoes the request's own input as
+//! `updatedInput`. The adapter keeps each request's input from the
+//! `can_use_tool` line until the request is answered or cancelled.
 //!
 //! # Permission prompts
 //!
@@ -115,7 +118,9 @@
 //! PowerShell path replaced with `REDACTED_PATH`, and thinking signatures
 //! replaced with `REDACTED`.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use h7_protocol::event::AgentEvent;
 use serde_json::{Value, json};
@@ -129,6 +134,34 @@ const BACKEND: &str = "claude";
 const NEVER_PROMPTING_MODES: [&str; 2] = ["bypassPermissions", "dontAsk"];
 /// The reason given to the CLI (and so to the model) for a denied tool.
 const DENIED: &str = "denied by user";
+
+/// The most permission-request inputs kept at once (across sessions). The
+/// oldest goes first; allowing a request whose input is no longer kept sends
+/// no `updatedInput`, which the recorded CLI accepts.
+const KEPT_INPUTS_LIMIT: usize = 256;
+
+/// The inputs of permission requests not answered or cancelled yet, oldest
+/// first, by request id. `parse_line` and `approval_line` are plain functions
+/// shared by every session, so this is too; the CLI's request ids are UUIDs.
+static KEPT_INPUTS: Mutex<VecDeque<(String, Value)>> = Mutex::new(VecDeque::new());
+
+/// Keeps the input of permission request `id` for its answer.
+fn keep_input(id: &str, input: &Value) {
+    // A panic elsewhere while holding the lock leaves the queue usable.
+    let mut kept = KEPT_INPUTS.lock().unwrap_or_else(PoisonError::into_inner);
+    kept.retain(|(kept_id, _)| kept_id != id);
+    if kept.len() >= KEPT_INPUTS_LIMIT {
+        kept.pop_front();
+    }
+    kept.push_back((id.to_owned(), input.clone()));
+}
+
+/// Takes back the input kept for permission request `id`, if any.
+fn take_input(id: &str) -> Option<Value> {
+    let mut kept = KEPT_INPUTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let index = kept.iter().position(|(kept_id, _)| kept_id == id)?;
+    kept.remove(index).map(|(_, input)| input)
+}
 
 pub struct ClaudeBackend;
 
@@ -253,9 +286,12 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
         // (whose resolution the session then ignores), so the line is kept.
         Some("control_cancel_request") => (
             string(&value["request_id"])
-                .map(|id| AgentEvent::ApprovalResolved {
-                    id,
-                    approved: false,
+                .map(|id| {
+                    take_input(&id);
+                    AgentEvent::ApprovalResolved {
+                        id,
+                        approved: false,
+                    }
                 })
                 .into_iter()
                 .collect(),
@@ -272,18 +308,19 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
     events
 }
 
-/// `ApprovalRequested` for a `can_use_tool` control request; `None` for any
-/// other control request, or one missing its id or tool name.
+/// `ApprovalRequested` for a `can_use_tool` control request, whose input is
+/// kept for the answer; `None` for any other control request, or one missing
+/// its id or tool name.
 fn permission_request(value: &Value) -> Option<AgentEvent> {
     let request = &value["request"];
     if request["subtype"] != "can_use_tool" {
         return None;
     }
-    Some(AgentEvent::ApprovalRequested {
-        id: string(&value["request_id"])?,
-        tool: string(&request["tool_name"])?,
-        input: request["input"].clone(),
-    })
+    let id = string(&value["request_id"])?;
+    let tool = string(&request["tool_name"])?;
+    let input = request["input"].clone();
+    keep_input(&id, &input);
+    Some(AgentEvent::ApprovalRequested { id, tool, input })
 }
 
 /// Maps each block of `message.content` with `map`; the flag is false if
@@ -339,13 +376,14 @@ pub fn user_message_line(text: &str) -> String {
 }
 
 /// One stdin line (no trailing newline) that answers permission request `id`.
-/// The CLI runs the tool with the input it asked about; nothing else from the
-/// request is needed.
+/// An allow echoes the request's input as `updatedInput` when it is still
+/// kept (see the module docs); either answer forgets it.
 pub fn approval_line(id: &str, approved: bool) -> String {
-    let decision = if approved {
-        json!({"behavior": "allow"})
-    } else {
-        json!({"behavior": "deny", "message": DENIED})
+    let input = take_input(id);
+    let decision = match (approved, input) {
+        (true, Some(input)) => json!({"behavior": "allow", "updatedInput": input}),
+        (true, None) => json!({"behavior": "allow"}),
+        (false, _) => json!({"behavior": "deny", "message": DENIED}),
     };
     json!({
         "type": "control_response",
@@ -824,12 +862,80 @@ mod tests {
         }
     }
 
-    /// The answers the recorded runs sent on stdin.
+    /// The allow fixture's permission request, with its id replaced by `id`
+    /// (each test its own: tests run in parallel and the kept inputs are
+    /// shared).
+    fn permission_request_line(id: &str) -> String {
+        APPROVAL_ALLOW
+            .lines()
+            .find(|l| l.contains(r#""subtype":"can_use_tool""#))
+            .unwrap()
+            .replace("c77288bc-646e-43e9-ab69-6646ede63098", id)
+    }
+
+    /// The decision part of an answer line.
+    fn decision(line: &str) -> Value {
+        let value: Value = serde_json::from_str(line).unwrap();
+        value["response"]["response"].clone()
+    }
+
+    #[test]
+    fn allowing_echoes_the_requested_input_as_updated_input() {
+        let id = "test-allow-echoes";
+        assert_eq!(
+            parse_line(&permission_request_line(id)),
+            vec![requested(id)]
+        );
+        let line = approval_line(id, true);
+        assert!(!line.contains('\n'), "{line}");
+        assert_eq!(
+            decision(&line),
+            serde_json::json!({
+                "behavior": "allow",
+                "updatedInput": {"file_path": "REDACTED_PATH\\probe.txt", "content": "hi"},
+            })
+        );
+        // Answered: the input is no longer kept.
+        assert_eq!(
+            decision(&approval_line(id, true)),
+            serde_json::json!({"behavior": "allow"})
+        );
+    }
+
+    #[test]
+    fn denying_sends_no_input_and_forgets_it() {
+        let id = "test-deny-forgets";
+        parse_line(&permission_request_line(id));
+        assert_eq!(
+            decision(&approval_line(id, false)),
+            serde_json::json!({"behavior": "deny", "message": "denied by user"})
+        );
+        assert_eq!(
+            decision(&approval_line(id, true)),
+            serde_json::json!({"behavior": "allow"})
+        );
+    }
+
+    #[test]
+    fn a_cancelled_request_forgets_its_input() {
+        let id = "test-cancel-forgets";
+        parse_line(&permission_request_line(id));
+        parse_line(&format!(
+            r#"{{"type":"control_cancel_request","request_id":"{id}"}}"#
+        ));
+        assert_eq!(
+            decision(&approval_line(id, true)),
+            serde_json::json!({"behavior": "allow"})
+        );
+    }
+
+    /// The answers the recorded runs sent on stdin, for a request whose
+    /// input is not known here (the recorded allow had no `updatedInput`).
     #[test]
     fn approval_line_allows_as_recorded() {
-        let line = approval_line("c77288bc-646e-43e9-ab69-6646ede63098", true);
+        let line = approval_line("never-asked-c77288bc", true);
         assert!(!line.contains('\n'), "{line}");
-        let recorded = r#"{"type":"control_response","response":{"subtype":"success","request_id":"c77288bc-646e-43e9-ab69-6646ede63098","response":{"behavior":"allow"}}}"#;
+        let recorded = r#"{"type":"control_response","response":{"subtype":"success","request_id":"never-asked-c77288bc","response":{"behavior":"allow"}}}"#;
         assert_eq!(
             serde_json::from_str::<Value>(&line).unwrap(),
             serde_json::from_str::<Value>(recorded).unwrap()
