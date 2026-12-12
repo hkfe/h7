@@ -14,6 +14,7 @@ mod tree;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use h7_protocol::event::AgentEvent;
 use tokio::sync::mpsc;
@@ -55,6 +56,13 @@ pub trait Backend: Send + Sync {
             name: self.name(),
             tool_injection: false,
         }
+    }
+
+    /// How long the backend's process may take to exit after `Shutdown`
+    /// before it is killed. A session waits this long, plus a margin, when
+    /// it is closed.
+    fn shutdown_grace(&self) -> Duration {
+        process::DEFAULT_SHUTDOWN_GRACE
     }
 
     async fn spawn(&self, config: SessionConfig) -> anyhow::Result<BackendHandle>;
@@ -122,5 +130,12 @@ mod tests {
                 tool_injection: false,
             }
         );
+        for grace in [
+            claude::ClaudeBackend.shutdown_grace(),
+            fake::FakeBackend.shutdown_grace(),
+            Plain.shutdown_grace(),
+        ] {
+            assert_eq!(grace, process::DEFAULT_SHUTDOWN_GRACE);
+        }
     }
 }

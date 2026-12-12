@@ -143,8 +143,9 @@ pub const LIVE_CAPACITY: usize = 1024;
 /// How many exited sessions stay in memory (and listed); older ones are
 /// forgotten, oldest exit first. Their logs stay on disk.
 const MAX_EXITED: usize = 20;
-/// How long `close` waits for the backend to exit and the log to be written.
-const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// What `close` waits, beyond the backend's shutdown grace, for the backend
+/// to exit and the log to be written.
+const CLOSE_MARGIN: Duration = Duration::from_secs(3);
 /// The result of a turn whose message an interceptor dropped.
 const DROPPED: &str = "message was dropped before reaching the backend";
 /// The result of a turn that was outstanding when the session exited.
@@ -294,6 +295,7 @@ impl SessionManager {
             .registry
             .get(&params.backend)
             .ok_or_else(|| SessionError::UnknownBackend(params.backend.clone()))?;
+        let close_timeout = backend.shutdown_grace() + CLOSE_MARGIN;
         let config = SessionConfig {
             cwd: params.cwd.clone(),
             permission_mode: params.permission_mode,
@@ -313,7 +315,7 @@ impl SessionManager {
             // session either is refused or is among those it closes.
             if sessions.closing {
                 drop(sessions);
-                abandon(commands, events);
+                abandon(commands, events, close_timeout);
                 return Err(SessionError::ShuttingDown);
             }
             let id = unique_id(&sessions.all, &dir, random_id);
@@ -323,6 +325,7 @@ impl SessionManager {
                 params.cwd,
                 commands,
                 self.bus.clone(),
+                close_timeout,
             ));
             sessions.all.push(session.clone());
             session
@@ -447,6 +450,8 @@ struct Session {
     /// only on its own, never with `log`.
     conform: Mutex<Conform>,
     commands: mpsc::Sender<AgentCommand>,
+    /// How long `close` waits: the backend's shutdown grace plus a margin.
+    close_timeout: Duration,
     log: Mutex<Log>,
     /// Mirrors `Log::state` so `close` can wait for `Exited` without the lock.
     state: watch::Receiver<SessionState>,
@@ -619,6 +624,7 @@ impl Session {
         cwd: PathBuf,
         commands: mpsc::Sender<AgentCommand>,
         bus: Arc<EventBus>,
+        close_timeout: Duration,
     ) -> Self {
         let (live, _) = broadcast::channel(LIVE_CAPACITY);
         let (state_watch, state) = watch::channel(SessionState::Starting);
@@ -634,6 +640,7 @@ impl Session {
             bus,
             conform: Mutex::new(Conform::default()),
             commands,
+            close_timeout,
             log: Mutex::new(Log {
                 state: SessionState::Starting,
                 events: Vec::new(),
@@ -1056,13 +1063,13 @@ impl Session {
             let _ = state.wait_for(|s| *s == SessionState::Exited).await;
             let _ = disk_done.changed().await;
         };
-        tokio::time::timeout(CLOSE_TIMEOUT, shutdown)
+        tokio::time::timeout(self.close_timeout, shutdown)
             .await
             .map_err(|_| {
                 SessionError::Backend(format!(
                     "session {} did not exit within {} s",
                     self.id,
-                    CLOSE_TIMEOUT.as_secs()
+                    self.close_timeout.as_secs()
                 ))
             })?;
         tracing::info!(session_id = %self.id, "session closed");
@@ -1072,8 +1079,12 @@ impl Session {
 
 /// Shuts down a backend started for a session that was then refused. Its
 /// events are read (and dropped) until it is gone, so it never blocks on a
-/// full event channel, for at most [`CLOSE_TIMEOUT`].
-fn abandon(commands: mpsc::Sender<AgentCommand>, mut events: mpsc::Receiver<AgentEvent>) {
+/// full event channel, for at most `timeout`.
+fn abandon(
+    commands: mpsc::Sender<AgentCommand>,
+    mut events: mpsc::Receiver<AgentEvent>,
+    timeout: Duration,
+) {
     tokio::spawn(
         async move {
             let stop = async {
@@ -1082,7 +1093,7 @@ fn abandon(commands: mpsc::Sender<AgentCommand>, mut events: mpsc::Receiver<Agen
                 drop(commands);
                 while events.recv().await.is_some() {}
             };
-            if tokio::time::timeout(CLOSE_TIMEOUT, stop).await.is_err() {
+            if tokio::time::timeout(timeout, stop).await.is_err() {
                 tracing::warn!("a backend started during shutdown did not stop in time");
             }
         }
@@ -2685,6 +2696,77 @@ mod tests {
         // And from then on, refused at once.
         let again = sessions.create(params(None)).await.unwrap_err();
         assert!(matches!(again, SessionError::ShuttingDown), "{again:?}");
+    }
+
+    /// A backend with a long shutdown grace whose process takes `exit_after`
+    /// to obey `Shutdown`, or never does.
+    struct SlowExit {
+        grace: Duration,
+        exit_after: Option<Duration>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::backend::Backend for SlowExit {
+        fn name(&self) -> &'static str {
+            "slow-exit"
+        }
+
+        fn shutdown_grace(&self) -> Duration {
+            self.grace
+        }
+
+        async fn spawn(&self, _: SessionConfig) -> anyhow::Result<BackendHandle> {
+            let (commands, mut command_rx) = mpsc::channel(8);
+            let (event_tx, events) = mpsc::channel(8);
+            let exit_after = self.exit_after;
+            tokio::spawn(async move {
+                while let Some(command) = command_rx.recv().await {
+                    if matches!(command, AgentCommand::Shutdown) {
+                        match exit_after {
+                            Some(delay) => tokio::time::sleep(delay).await,
+                            None => continue,
+                        }
+                        break;
+                    }
+                }
+                let _ = event_tx
+                    .send(AgentEvent::SessionExited { code: Some(0) })
+                    .await;
+            });
+            Ok(BackendHandle { commands, events })
+        }
+    }
+
+    async fn create_slow_exit(
+        grace: Duration,
+        exit_after: Option<Duration>,
+    ) -> (SessionManager, String) {
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(SlowExit { grace, exit_after }));
+        let sessions = SessionManager::new(registry, EventBus::new());
+        let mut p = params(None);
+        p.backend = "slow-exit".into();
+        let id = sessions.create(p).await.unwrap().session_id;
+        (sessions, id)
+    }
+
+    #[tokio::test]
+    async fn close_waits_for_a_backend_with_a_long_grace() {
+        let _home = TempHome::new();
+        let (sessions, id) =
+            create_slow_exit(Duration::from_secs(6), Some(Duration::from_millis(5500))).await;
+        sessions.close(&id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn close_still_gives_up_on_a_backend_that_never_exits() {
+        let _home = TempHome::new();
+        let (sessions, id) = create_slow_exit(Duration::from_secs(6), None).await;
+        let error = sessions.close(&id).await.unwrap_err();
+        assert!(
+            matches!(&error, SessionError::Backend(text) if text.contains("did not exit within 9 s")),
+            "{error:?}"
+        );
     }
 
     /// Polls until the listed ids are `expected`.
