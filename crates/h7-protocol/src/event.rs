@@ -86,6 +86,45 @@ pub enum AgentEvent {
     Unknown,
 }
 
+/// Every event type a plugin can name, in variant order; `notice` never passes through plugins.
+pub const EVENT_TYPES: [&str; 13] = [
+    "session_started",
+    "user_message",
+    "assistant_text",
+    "tool_call",
+    "tool_result",
+    "approval_requested",
+    "approval_resolved",
+    "usage",
+    "turn_completed",
+    "backend_error",
+    "session_exited",
+    "raw",
+    "notice",
+];
+
+impl AgentEvent {
+    /// The value of the event's `type` field on the wire; "unknown" for `Unknown`.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            AgentEvent::SessionStarted { .. } => "session_started",
+            AgentEvent::UserMessage { .. } => "user_message",
+            AgentEvent::AssistantText { .. } => "assistant_text",
+            AgentEvent::ToolCall { .. } => "tool_call",
+            AgentEvent::ToolResult { .. } => "tool_result",
+            AgentEvent::ApprovalRequested { .. } => "approval_requested",
+            AgentEvent::ApprovalResolved { .. } => "approval_resolved",
+            AgentEvent::Usage { .. } => "usage",
+            AgentEvent::TurnCompleted { .. } => "turn_completed",
+            AgentEvent::BackendError { .. } => "backend_error",
+            AgentEvent::SessionExited { .. } => "session_exited",
+            AgentEvent::Raw { .. } => "raw",
+            AgentEvent::Notice { .. } => "notice",
+            AgentEvent::Unknown => "unknown",
+        }
+    }
+}
+
 /// What a tool does, whatever the agent calls it. Each backend maps its own
 /// tool names to a kind, so that a rule such as "always allow reads" means
 /// the same for every agent. A kind this build does not know (sent by a newer
@@ -146,6 +185,77 @@ pub enum SessionState {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn type_name_matches_the_wire_type() {
+        let samples = vec![
+            AgentEvent::SessionStarted {
+                backend: "b".into(),
+                model: None,
+                backend_session_id: None,
+            },
+            AgentEvent::UserMessage {
+                text: "t".into(),
+                turn: None,
+            },
+            AgentEvent::AssistantText {
+                text: "t".into(),
+                partial: false,
+            },
+            AgentEvent::ToolCall {
+                id: "1".into(),
+                name: "n".into(),
+                kind: ToolKind::Read,
+                input: json!({}),
+            },
+            AgentEvent::ToolResult {
+                id: "1".into(),
+                output: json!("o"),
+                is_error: false,
+            },
+            AgentEvent::ApprovalRequested {
+                id: "1".into(),
+                tool: "n".into(),
+                kind: ToolKind::Read,
+                input: json!({}),
+            },
+            AgentEvent::ApprovalResolved {
+                id: "1".into(),
+                approved: true,
+            },
+            AgentEvent::Usage {
+                input_tokens: 1,
+                output_tokens: 1,
+                cost_usd: None,
+            },
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: None,
+                turn: None,
+            },
+            AgentEvent::BackendError {
+                message: "m".into(),
+            },
+            AgentEvent::SessionExited { code: None },
+            AgentEvent::Raw {
+                backend: "b".into(),
+                data: json!(1),
+            },
+            AgentEvent::Notice {
+                level: NoticeLevel::Info,
+                text: "n".into(),
+            },
+        ];
+        let names: Vec<&str> = samples.iter().map(AgentEvent::type_name).collect();
+        assert_eq!(names, EVENT_TYPES);
+        for event in &samples {
+            assert_eq!(
+                serde_json::to_value(event).unwrap()["type"],
+                event.type_name()
+            );
+        }
+        assert_eq!(AgentEvent::Unknown.type_name(), "unknown");
+    }
 
     #[test]
     fn every_variant_round_trips() {

@@ -2738,6 +2738,7 @@ mod backend_tests {
         SessionConfig {
             cwd: std::env::temp_dir(),
             permission_mode: None,
+            tools: None,
         }
     }
 

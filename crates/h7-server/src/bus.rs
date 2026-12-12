@@ -1,13 +1,33 @@
-//! The event bus: every backend event passes through its interceptors, in the
-//! order they were added, before it is logged and broadcast.
+//! The event bus: every event passes through its interceptors, in the order
+//! they were added, before it is recorded. Interceptors are awaited; the
+//! caller holds no session lock meanwhile.
 
 use std::sync::Arc;
 
 use h7_protocol::event::AgentEvent;
 
+/// What hooks asked for that can only happen once the event they saw is recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AfterRecord {
+    /// `ctx.approve(id, allowed)` calls, in the order made.
+    pub approvals: Vec<(String, bool)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Processed {
+    pub events: Vec<AgentEvent>,
+    pub after: AfterRecord,
+}
+
+#[async_trait::async_trait]
 pub trait Interceptor: Send + Sync {
-    /// Return the events to forward: the same one, a changed one, none, or several.
-    fn intercept(&self, session_id: &str, event: AgentEvent) -> Vec<AgentEvent>;
+    /// The events to pass on: the same one, a changed one, none, or several.
+    async fn intercept(
+        &self,
+        session_id: &str,
+        event: AgentEvent,
+        after: &mut AfterRecord,
+    ) -> Vec<AgentEvent>;
 }
 
 #[derive(Default)]
@@ -24,16 +44,23 @@ impl EventBus {
         self.interceptors.push(interceptor);
     }
 
-    /// Runs `event` through every interceptor; each one sees what the previous produced.
-    pub fn process(&self, session_id: &str, event: AgentEvent) -> Vec<AgentEvent> {
+    pub fn is_empty(&self) -> bool {
+        self.interceptors.is_empty()
+    }
+
+    /// Runs `event` through every interceptor; each one sees, one event at a
+    /// time, what the previous one produced.
+    pub async fn process(&self, session_id: &str, event: AgentEvent) -> Processed {
+        let mut after = AfterRecord::default();
         let mut events = vec![event];
         for interceptor in &self.interceptors {
-            events = events
-                .into_iter()
-                .flat_map(|e| interceptor.intercept(session_id, e))
-                .collect();
+            let mut next = Vec::with_capacity(events.len());
+            for event in events {
+                next.extend(interceptor.intercept(session_id, event, &mut after).await);
+            }
+            events = next;
         }
-        events
+        Processed { events, after }
     }
 }
 
@@ -57,8 +84,14 @@ mod tests {
     }
 
     struct DropRaw;
+    #[async_trait::async_trait]
     impl Interceptor for DropRaw {
-        fn intercept(&self, _: &str, event: AgentEvent) -> Vec<AgentEvent> {
+        async fn intercept(
+            &self,
+            _: &str,
+            event: AgentEvent,
+            _: &mut AfterRecord,
+        ) -> Vec<AgentEvent> {
             match event {
                 AgentEvent::Raw { .. } => vec![],
                 other => vec![other],
@@ -67,8 +100,14 @@ mod tests {
     }
 
     struct DoubleText;
+    #[async_trait::async_trait]
     impl Interceptor for DoubleText {
-        fn intercept(&self, _: &str, event: AgentEvent) -> Vec<AgentEvent> {
+        async fn intercept(
+            &self,
+            _: &str,
+            event: AgentEvent,
+            _: &mut AfterRecord,
+        ) -> Vec<AgentEvent> {
             match event {
                 AgentEvent::AssistantText { .. } => vec![event.clone(), event],
                 other => vec![other],
@@ -78,8 +117,14 @@ mod tests {
 
     /// Appends its tag to every `AssistantText`, to show the order interceptors run in.
     struct Tag(&'static str);
+    #[async_trait::async_trait]
     impl Interceptor for Tag {
-        fn intercept(&self, _: &str, event: AgentEvent) -> Vec<AgentEvent> {
+        async fn intercept(
+            &self,
+            _: &str,
+            event: AgentEvent,
+            _: &mut AfterRecord,
+        ) -> Vec<AgentEvent> {
             match event {
                 AgentEvent::AssistantText { text, partial } => vec![AgentEvent::AssistantText {
                     text: text + self.0,
@@ -90,32 +135,72 @@ mod tests {
         }
     }
 
-    #[test]
-    fn empty_bus_returns_the_event_unchanged() {
-        assert_eq!(EventBus::new().process("s", text("a")), vec![text("a")]);
+    /// Approves "a1" whenever it sees a text, after a yield.
+    struct Approver;
+    #[async_trait::async_trait]
+    impl Interceptor for Approver {
+        async fn intercept(
+            &self,
+            _: &str,
+            event: AgentEvent,
+            after: &mut AfterRecord,
+        ) -> Vec<AgentEvent> {
+            tokio::task::yield_now().await;
+            after.approvals.push(("a1".into(), true));
+            vec![event]
+        }
     }
 
-    #[test]
-    fn interceptor_can_drop_events() {
+    #[tokio::test]
+    async fn empty_bus_returns_the_event_unchanged() {
+        let bus = EventBus::new();
+        assert!(bus.is_empty());
+        assert_eq!(
+            bus.process("s", text("a")).await,
+            Processed {
+                events: vec![text("a")],
+                after: AfterRecord::default()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn interceptor_can_drop_events() {
         let mut bus = EventBus::new();
         bus.add(Arc::new(DropRaw));
-        assert_eq!(bus.process("s", raw()), vec![]);
-        assert_eq!(bus.process("s", text("a")), vec![text("a")]);
+        assert_eq!(bus.process("s", raw()).await.events, vec![]);
+        assert_eq!(bus.process("s", text("a")).await.events, vec![text("a")]);
     }
 
-    #[test]
-    fn interceptor_can_multiply_events() {
+    #[tokio::test]
+    async fn interceptor_can_multiply_events() {
         let mut bus = EventBus::new();
         bus.add(Arc::new(DoubleText));
-        assert_eq!(bus.process("s", text("a")), vec![text("a"), text("a")]);
-        assert_eq!(bus.process("s", raw()), vec![raw()]);
+        assert_eq!(
+            bus.process("s", text("a")).await.events,
+            vec![text("a"), text("a")]
+        );
+        assert_eq!(bus.process("s", raw()).await.events, vec![raw()]);
     }
 
-    #[test]
-    fn interceptors_run_in_the_order_added() {
+    #[tokio::test]
+    async fn interceptors_run_in_the_order_added() {
         let mut bus = EventBus::new();
         bus.add(Arc::new(Tag("1")));
         bus.add(Arc::new(Tag("2")));
-        assert_eq!(bus.process("s", text("a")), vec![text("a12")]);
+        assert!(!bus.is_empty());
+        assert_eq!(bus.process("s", text("a")).await.events, vec![text("a12")]);
+    }
+
+    #[tokio::test]
+    async fn approvals_are_collected_across_interceptors() {
+        let mut bus = EventBus::new();
+        bus.add(Arc::new(Approver));
+        bus.add(Arc::new(DoubleText));
+        bus.add(Arc::new(Approver));
+        let out = bus.process("s", text("a")).await;
+        assert_eq!(out.events, vec![text("a"), text("a")]);
+        // The second Approver saw two events.
+        assert_eq!(out.after.approvals, vec![("a1".to_string(), true); 3]);
     }
 }

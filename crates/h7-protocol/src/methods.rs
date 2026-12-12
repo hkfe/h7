@@ -25,6 +25,25 @@ pub mod method {
     // server -> client notifications
     pub const SESSION_EVENT: &str = "session.event";
     pub const SESSION_STATE: &str = "session.state";
+
+    /// `Empty` -> `CommandListResult`.
+    pub const COMMAND_LIST: &str = "command.list";
+    /// `CommandRunParams` -> `Empty` (long-running).
+    pub const COMMAND_RUN: &str = "command.run";
+    /// Server -> client notification, `StatusUpdatedParams`.
+    pub const STATUS_UPDATED: &str = "status.updated";
+    /// `Empty` -> `PluginListResult`.
+    pub const PLUGIN_LIST: &str = "plugin.list";
+    /// `PluginReloadParams` -> `PluginListResult` (long-running).
+    pub const PLUGIN_RELOAD: &str = "plugin.reload";
+    /// `PluginNameParams` -> `PluginInfo` (long-running).
+    pub const PLUGIN_ENABLE: &str = "plugin.enable";
+    /// `PluginNameParams` -> `PluginInfo` (long-running).
+    pub const PLUGIN_DISABLE: &str = "plugin.disable";
+    /// `Empty` -> `ToolListResult`.
+    pub const TOOL_LIST: &str = "tool.list";
+    /// `ToolCallParams` -> `ToolCallResult` (long-running).
+    pub const TOOL_CALL: &str = "tool.call";
 }
 
 /// Optional features a server advertises in `HelloResult.capabilities`.
@@ -36,6 +55,10 @@ pub mod capability {
     /// `session.unsubscribe`, and `session.subscribe` replacing rather than
     /// duplicating an existing subscription.
     pub const UNSUBSCRIBE: &str = "unsubscribe";
+    /// `command.list`, `command.run`; a client that lists it in its hello gets `status.updated`.
+    pub const COMMANDS: &str = "commands";
+    /// `plugin.*` and `tool.*` (the CLI and `h7 mcp-bridge`).
+    pub const PLUGINS: &str = "plugins";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +239,21 @@ mod tests {
         assert_eq!(capability::APPROVALS, "approvals");
         assert_eq!(method::SESSION_APPROVE, "session.approve");
         assert_eq!(crate::rpc::code::APPROVAL_NOT_PENDING, -32005);
+    }
+
+    #[test]
+    fn plugin_method_and_capability_names() {
+        assert_eq!(method::COMMAND_LIST, "command.list");
+        assert_eq!(method::COMMAND_RUN, "command.run");
+        assert_eq!(method::STATUS_UPDATED, "status.updated");
+        assert_eq!(method::PLUGIN_LIST, "plugin.list");
+        assert_eq!(method::PLUGIN_RELOAD, "plugin.reload");
+        assert_eq!(method::PLUGIN_ENABLE, "plugin.enable");
+        assert_eq!(method::PLUGIN_DISABLE, "plugin.disable");
+        assert_eq!(method::TOOL_LIST, "tool.list");
+        assert_eq!(method::TOOL_CALL, "tool.call");
+        assert_eq!(capability::COMMANDS, "commands");
+        assert_eq!(capability::PLUGINS, "plugins");
     }
 
     #[test]

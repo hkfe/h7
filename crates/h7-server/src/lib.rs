@@ -4,23 +4,29 @@ pub mod backend;
 pub mod bus;
 pub mod connection;
 pub mod handlers;
+pub mod plugins;
 pub mod session;
 pub mod state;
+pub mod status;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
 use h7_protocol::{paths, transport};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::instrument::WithSubscriber;
 
 use crate::backend::BackendRegistry;
+use crate::backend::McpLaunch;
 use crate::backend::claude::ClaudeBackend;
 use crate::backend::codex::CodexBackend;
 use crate::backend::fake::FakeBackend;
 use crate::bus::EventBus;
-use crate::session::SessionManager;
+use crate::plugins::{PluginHost, ServerActions, SessionActions};
+use crate::session::{SessionManager, SessionOptions};
 use crate::state::ServerState;
 
 /// How long `run` waits for connections to flush after shutdown. Longer than
@@ -29,6 +35,7 @@ use crate::state::ServerState;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const _: () = assert!(DRAIN_TIMEOUT.as_millis() > connection::LONG_REQUEST_GRACE.as_millis());
 
+#[derive(Default)]
 pub struct ServerConfig {
     /// Registers the scripted test backend `fake`.
     pub enable_fake_backend: bool,
@@ -42,6 +49,10 @@ pub struct ServerConfig {
     /// stale one. Off only for the server a client auto-starts: that client
     /// holds the lock for it until the server accepts connections.
     pub take_start_lock: bool,
+    /// The plugin host, if the server runs with plugins.
+    pub plugins: Option<Arc<dyn PluginHost>>,
+    /// The executable agent CLIs start as `h7 mcp-bridge` to reach plugin tools.
+    pub bridge_exe: Option<PathBuf>,
 }
 
 /// Runs the server until a client sends `server.shutdown` (or, with
@@ -80,7 +91,31 @@ async fn serve(config: ServerConfig) -> anyhow::Result<()> {
             Err(error) => return Err(anyhow::Error::new(error).context("bind the server socket")),
         }
     };
-    let state = ServerState::new(SessionManager::new(backends(&config), EventBus::new()));
+    let plugins = config.plugins.clone();
+    let mut bus = EventBus::new();
+    if let Some(plugins) = &plugins {
+        bus.add(plugins.interceptor());
+    }
+    let (ready_tx, ready_rx) = watch::channel(plugins.is_none());
+    let options = SessionOptions {
+        ready: Some(ready_rx),
+        plugins: plugins.clone(),
+        bridge: config.bridge_exe.clone().map(McpLaunch::bridge),
+    };
+    let state = ServerState::with_plugins(
+        SessionManager::with_options(backends(&config), bus, options),
+        plugins.clone(),
+    );
+    if let Some(plugins) = plugins {
+        let actions: Arc<dyn SessionActions> = Arc::new(ServerActions(state.downgrade()));
+        tokio::spawn(
+            async move {
+                plugins.start(actions).await;
+                ready_tx.send_replace(true);
+            }
+            .with_current_subscriber(),
+        );
+    }
     tracing::info!(pid = std::process::id(), "server started");
 
     let mut connections = JoinSet::new();
@@ -246,6 +281,7 @@ mod tests {
             enable_fake_backend: false,
             handle_signals: false,
             take_start_lock,
+            ..Default::default()
         }
     }
 
@@ -362,12 +398,14 @@ mod tests {
             enable_fake_backend: true,
             handle_signals: false,
             take_start_lock: true,
+            ..Default::default()
         });
         assert!(on.get("fake").is_some());
         let off = backends(&ServerConfig {
             enable_fake_backend: false,
             handle_signals: false,
             take_start_lock: true,
+            ..Default::default()
         });
         assert!(off.get("fake").is_none());
     }
@@ -379,6 +417,7 @@ mod tests {
                 enable_fake_backend,
                 handle_signals: false,
                 take_start_lock: true,
+                ..Default::default()
             });
             assert!(registry.get("claude").is_some());
         }
@@ -391,6 +430,7 @@ mod tests {
                 enable_fake_backend,
                 handle_signals: false,
                 take_start_lock: true,
+                ..Default::default()
             });
             assert!(registry.get("codex").is_some());
         }

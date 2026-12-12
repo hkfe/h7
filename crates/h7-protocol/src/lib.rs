@@ -5,6 +5,7 @@ pub mod command;
 pub mod event;
 pub mod methods;
 pub mod paths;
+pub mod plugin;
 pub mod rpc;
 #[doc(hidden)]
 pub mod test_support;

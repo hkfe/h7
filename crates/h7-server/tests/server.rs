@@ -27,6 +27,7 @@ fn start() -> ServerTask {
         enable_fake_backend: false,
         handle_signals: false,
         take_start_lock: true,
+        ..Default::default()
     }))
 }
 
@@ -35,6 +36,7 @@ fn start_fake() -> ServerTask {
         enable_fake_backend: true,
         handle_signals: false,
         take_start_lock: true,
+        ..Default::default()
     }))
 }
 
@@ -407,6 +409,7 @@ async fn second_server_refuses_to_start() {
         enable_fake_backend: false,
         handle_signals: false,
         take_start_lock: true,
+        ..Default::default()
     })
     .await
     .expect_err("second server must not start");

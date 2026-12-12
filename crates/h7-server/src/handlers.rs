@@ -8,13 +8,19 @@ use h7_protocol::methods::{
     SessionSendResult, SessionStateParams, SessionSubscribeParams, SessionSubscribeResult,
     capability, method,
 };
+use h7_protocol::plugin::{
+    CommandListResult, CommandRunParams, PluginListResult, PluginNameParams, PluginReloadParams,
+    StatusSegment, StatusUpdatedParams, ToolCallParams, ToolListResult,
+};
 use h7_protocol::rpc::{Message, Notification, Request, Response, RpcError, code};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::sync::Arc;
 use tokio::sync::{broadcast, oneshot};
 use tracing::instrument::WithSubscriber;
 
+use crate::plugins::{PluginError, PluginHost};
 use crate::session::{SessionError, SessionUpdate, Subscription};
 use crate::state::{ClientHandle, ServerState};
 
@@ -43,7 +49,14 @@ impl Dispatched {
 pub fn is_long_running(method: &str) -> bool {
     matches!(
         method,
-        method::SESSION_CREATE | method::SESSION_CLOSE | method::SERVER_SHUTDOWN
+        method::SESSION_CREATE
+            | method::SESSION_CLOSE
+            | method::SERVER_SHUTDOWN
+            | method::COMMAND_RUN
+            | method::PLUGIN_RELOAD
+            | method::PLUGIN_ENABLE
+            | method::PLUGIN_DISABLE
+            | method::TOOL_CALL
     )
 }
 
@@ -71,6 +84,11 @@ async fn long_running(
         }
         method::SESSION_CREATE => session_create(state, params).await,
         method::SESSION_CLOSE => session_close(state, params).await,
+        method::COMMAND_RUN => command_run(state, params).await,
+        method::PLUGIN_RELOAD => plugin_reload(state, params).await,
+        method::PLUGIN_ENABLE => plugin_set_enabled(state, params, true).await,
+        method::PLUGIN_DISABLE => plugin_set_enabled(state, params, false).await,
+        method::TOOL_CALL => tool_call(state, params).await,
         other => Err(RpcError::new(
             code::INTERNAL_ERROR,
             format!("{other} is not a long-running request"),
@@ -86,6 +104,9 @@ async fn long_running(
 pub async fn shut_down(state: &ServerState) {
     state.begin_shutdown();
     state.sessions().close_all().await;
+    if let Some(plugins) = state.plugins() {
+        plugins.stop().await;
+    }
     state.request_shutdown();
 }
 
@@ -94,7 +115,7 @@ pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Reque
     let mut after_response = None;
     let result = match request.method.as_str() {
         long if is_long_running(long) => long_running(state, client.id, long, request.params).await,
-        method::HELLO => hello(client, request.params),
+        method::HELLO => hello(state, client, request.params),
         method::SERVER_STATUS => to_value(ServerStatusResult {
             server_version: SERVER_VERSION.to_string(),
             protocol_version: PROTOCOL_VERSION,
@@ -117,6 +138,9 @@ pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Reque
         method::SESSION_SEND => session_send(state, request.params).await,
         method::SESSION_INTERRUPT => session_interrupt(state, request.params).await,
         method::SESSION_APPROVE => session_approve(state, request.params).await,
+        method::COMMAND_LIST => command_list(state),
+        method::PLUGIN_LIST => plugin_list(state),
+        method::TOOL_LIST => tool_list(state),
         other => Err(RpcError::new(
             code::METHOD_NOT_FOUND,
             format!("unknown method: {other}"),
@@ -135,6 +159,90 @@ pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Reque
 fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
     serde_json::from_value(params)
         .map_err(|e| RpcError::new(code::INVALID_PARAMS, format!("invalid params: {e}")))
+}
+
+fn plugins(state: &ServerState) -> Result<&Arc<dyn PluginHost>, RpcError> {
+    state.plugins().ok_or_else(|| {
+        RpcError::new(
+            code::METHOD_NOT_FOUND,
+            "unknown method: this server runs without plugins",
+        )
+    })
+}
+
+fn plugin_error(error: PluginError) -> RpcError {
+    let code = match &error {
+        PluginError::UnknownCommand(_) => code::UNKNOWN_COMMAND,
+        PluginError::NotFound(_) => code::PLUGIN_NOT_FOUND,
+        PluginError::Failed(_) => code::PLUGIN_FAILED,
+    };
+    RpcError::new(code, error.to_string())
+}
+
+fn command_list(state: &ServerState) -> Result<Value, RpcError> {
+    to_value(CommandListResult {
+        commands: plugins(state)?.commands(),
+    })
+}
+
+fn plugin_list(state: &ServerState) -> Result<Value, RpcError> {
+    to_value(PluginListResult {
+        plugins: plugins(state)?.list(),
+    })
+}
+
+fn tool_list(state: &ServerState) -> Result<Value, RpcError> {
+    to_value(ToolListResult {
+        tools: plugins(state)?.tools(),
+    })
+}
+
+async fn command_run(state: &ServerState, params: Value) -> Result<Value, RpcError> {
+    let params: CommandRunParams = parse(params)?;
+    let host = plugins(state)?;
+    // An unknown session is the caller's mistake, whatever the command.
+    if !state
+        .sessions()
+        .list()
+        .iter()
+        .any(|s| s.id == params.session_id)
+    {
+        return Err(session_error(SessionError::NotFound(params.session_id)));
+    }
+    host.run_command(&params.session_id, &params.name, &params.args)
+        .await
+        .map_err(plugin_error)?;
+    to_value(Empty {})
+}
+
+async fn plugin_reload(state: &ServerState, params: Value) -> Result<Value, RpcError> {
+    let params: PluginReloadParams = parse(params)?;
+    let host = plugins(state)?;
+    let plugins = host
+        .reload(params.name.as_deref())
+        .await
+        .map_err(plugin_error)?;
+    to_value(PluginListResult { plugins })
+}
+
+async fn plugin_set_enabled(
+    state: &ServerState,
+    params: Value,
+    enabled: bool,
+) -> Result<Value, RpcError> {
+    let params: PluginNameParams = parse(params)?;
+    let host = plugins(state)?;
+    let info = host
+        .set_enabled(&params.name, enabled)
+        .await
+        .map_err(plugin_error)?;
+    to_value(info)
+}
+
+async fn tool_call(state: &ServerState, params: Value) -> Result<Value, RpcError> {
+    let params: ToolCallParams = parse(params)?;
+    let host = plugins(state)?;
+    to_value(host.call_tool(&params.name, params.input).await)
 }
 
 fn session_error(error: SessionError) -> RpcError {
@@ -304,6 +412,22 @@ async fn push_state(
     push(client, method::SESSION_STATE, params).await
 }
 
+async fn push_status(
+    client: &ClientHandle,
+    session_id: &str,
+    segments: Vec<StatusSegment>,
+) -> bool {
+    // Only clients that listed `commands` know `status.updated`.
+    if !client.has_capability(capability::COMMANDS) {
+        return true;
+    }
+    let params = StatusUpdatedParams {
+        session_id: session_id.to_string(),
+        segments,
+    };
+    push(client, method::STATUS_UPDATED, params).await
+}
+
 /// Delivers the replay, the state at subscription time and then every live
 /// update to the client. If the broadcast receiver lags, subscribes again from
 /// the last seq delivered, so the stream has no gap and no duplicate.
@@ -333,6 +457,11 @@ async fn forward(
         if !push_state(&client, &session_id, subscription.state).await {
             return;
         }
+        if !subscription.status.is_empty()
+            && !push_status(&client, &session_id, subscription.status.clone()).await
+        {
+            return;
+        }
         loop {
             match subscription.live.recv().await {
                 Ok(SessionUpdate::Event { seq, event }) => {
@@ -343,6 +472,11 @@ async fn forward(
                 }
                 Ok(SessionUpdate::State(session_state)) => {
                     if !push_state(&client, &session_id, session_state).await {
+                        return;
+                    }
+                }
+                Ok(SessionUpdate::Status(segments)) => {
+                    if !push_status(&client, &session_id, segments).await {
                         return;
                     }
                 }
@@ -370,7 +504,7 @@ fn to_value<T: serde::Serialize>(value: T) -> Result<Value, RpcError> {
     serde_json::to_value(value).map_err(|e| RpcError::new(code::INTERNAL_ERROR, e.to_string()))
 }
 
-fn hello(client: &ClientHandle, params: Value) -> Result<Value, RpcError> {
+fn hello(state: &ServerState, client: &ClientHandle, params: Value) -> Result<Value, RpcError> {
     let params: HelloParams = serde_json::from_value(params)
         .map_err(|e| RpcError::new(code::INVALID_PARAMS, format!("invalid hello params: {e}")))?;
     if params.protocol_version != PROTOCOL_VERSION {
@@ -383,6 +517,7 @@ fn hello(client: &ClientHandle, params: Value) -> Result<Value, RpcError> {
             ),
         ));
     }
+    client.set_capabilities(params.capabilities.clone());
     tracing::info!(
         client_id = client.id,
         name = %params.client.name,
@@ -390,15 +525,20 @@ fn hello(client: &ClientHandle, params: Value) -> Result<Value, RpcError> {
         pid = params.client.pid,
         "hello"
     );
+    let mut capabilities = vec![
+        capability::TURNS.to_string(),
+        capability::APPROVALS.to_string(),
+        capability::UNSUBSCRIBE.to_string(),
+    ];
+    if state.plugins().is_some() {
+        capabilities.push(capability::COMMANDS.to_string());
+        capabilities.push(capability::PLUGINS.to_string());
+    }
     to_value(HelloResult {
         protocol_version: PROTOCOL_VERSION,
         server_version: SERVER_VERSION.to_string(),
         client_id: client.id,
-        capabilities: vec![
-            capability::TURNS.to_string(),
-            capability::APPROVALS.to_string(),
-            capability::UNSUBSCRIBE.to_string(),
-        ],
+        capabilities,
     })
 }
 

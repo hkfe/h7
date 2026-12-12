@@ -1393,3 +1393,287 @@ fn help_lists_the_backend_flag() {
         describe(&output)
     );
 }
+
+#[test]
+fn mcp_bridge_is_hidden_from_help() {
+    let home = tempfile::tempdir().unwrap();
+    let out = h7(home.path()).arg("--help").output().unwrap();
+    assert!(out.status.success());
+    assert!(!stdout(&out).contains("mcp-bridge"));
+}
+
+#[test]
+fn mcp_bridge_without_a_server_fails_quietly_on_stdout() {
+    let home = tempfile::tempdir().unwrap();
+    let out = h7(home.path()).arg("mcp-bridge").output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("cannot reach the H7 server"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+// ---- plugins --------------------------------------------------------------
+
+/// Writes `<home>/plugins/<name>/init.luau`.
+fn plugin(home: &Path, name: &str, source: &str) {
+    let dir = home.join("plugins").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("init.luau"), source).unwrap();
+}
+
+const SHOUT: &str =
+    r#"h7.on("assistant_text", function(e) e.text = string.upper(e.text) return e end)"#;
+
+#[test]
+fn a_plugin_changes_what_run_prints() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    plugin(home.path(), "shout", SHOUT);
+
+    let (output, _) = run_fake(home.path(), "hello");
+    assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
+    assert_eq!(stdout(&output), "> hello\nECHO: HELLO\n");
+}
+
+#[test]
+fn h7_disable_plugins_runs_the_server_without_them() {
+    let home = tempfile::tempdir().unwrap();
+    // Set on every command, the autostarted server included.
+    let off = |args: &[&str]| {
+        h7(home.path())
+            .env("H7_DISABLE_PLUGINS", "1")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let _guard = ServerGuard::new(home.path());
+    plugin(home.path(), "shout", SHOUT);
+
+    let output = off(&["run", "--backend", "fake", "hello"]);
+    assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
+    assert_eq!(stdout(&output), "> hello\necho: hello\n");
+    let stop = off(&["server", "stop"]);
+    assert!(stop.status.success(), "{}", describe(&stop));
+}
+
+#[test]
+fn server_stop_with_a_loaded_plugin_is_prompt() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    plugin(home.path(), "shout", SHOUT);
+
+    let start = h7(home.path()).args(["server", "start"]).output().unwrap();
+    assert!(start.status.success(), "{}", describe(&start));
+    let began = Instant::now();
+    let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
+    assert!(stop.status.success(), "{}", describe(&stop));
+    assert!(
+        began.elapsed() < Duration::from_secs(3),
+        "stop took {:?}",
+        began.elapsed()
+    );
+    let status = h7(home.path()).args(["server", "status"]).output().unwrap();
+    assert_eq!(status.status.code(), Some(1), "{}", describe(&status));
+}
+
+const NOTES: &str = r#"h7.command({ name = "notes", description = "Notes" }, function(ctx) end)"#;
+
+#[test]
+fn plugin_list_enable_disable_reload() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    plugin(home.path(), "notes", NOTES);
+
+    let list = h7(home.path()).args(["plugin", "list"]).output().unwrap();
+    assert_eq!(list.status.code(), Some(0), "{}", describe(&list));
+    let text = stdout(&list);
+    let row = text.lines().find(|l| l.starts_with("notes")).unwrap();
+    assert!(row.contains("loaded") && row.contains("/notes"), "{text}");
+
+    let json = h7(home.path())
+        .args(["plugin", "list", "--json"])
+        .output()
+        .unwrap();
+    let parsed: h7_protocol::plugin::PluginListResult =
+        serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(parsed.plugins.len(), 1);
+    assert_eq!(parsed.plugins[0].name, "notes");
+
+    let off = h7(home.path())
+        .args(["plugin", "disable", "notes"])
+        .output()
+        .unwrap();
+    assert_eq!(off.status.code(), Some(0), "{}", describe(&off));
+    assert_eq!(stdout(&off), "disabled notes\n");
+    let list = h7(home.path()).args(["plugin", "list"]).output().unwrap();
+    assert!(stdout(&list).contains("disabled"), "{}", describe(&list));
+    let saved = std::fs::read_to_string(home.path().join("plugins.json")).unwrap();
+    assert!(saved.contains("notes"), "{saved}");
+
+    let on = h7(home.path())
+        .args(["plugin", "enable", "notes"])
+        .output()
+        .unwrap();
+    assert_eq!(stdout(&on), "enabled notes (loaded)\n", "{}", describe(&on));
+
+    plugin(home.path(), "notes", "this is not luau (");
+    let reload = h7(home.path())
+        .args(["plugin", "reload", "notes"])
+        .output()
+        .unwrap();
+    assert_eq!(reload.status.code(), Some(1), "{}", describe(&reload));
+    // A single plugin that fails to load is refused by the server (PLUGIN_FAILED).
+    assert!(
+        stderr(&reload).contains("init.luau:1"),
+        "{}",
+        describe(&reload)
+    );
+}
+
+#[test]
+fn plugin_enable_of_an_unknown_name_fails() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    let out = h7(home.path())
+        .args(["plugin", "enable", "nope"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", describe(&out));
+    assert!(
+        stderr(&out).contains("no plugin named nope"),
+        "{}",
+        describe(&out)
+    );
+}
+
+#[test]
+fn plugin_help_lists_the_subcommands() {
+    let home = tempfile::tempdir().unwrap();
+    let out = h7(home.path()).args(["plugin", "--help"]).output().unwrap();
+    let text = stdout(&out);
+    for sub in ["list", "reload", "enable", "disable"] {
+        assert!(text.contains(sub), "{text}");
+    }
+}
+
+// ---- the test-only example plugins, with the real binary -----------------
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../h7-plugin/tests/plugins/");
+
+/// Copies the named fixture plugins into `<home>/plugins/`, by hand: H7
+/// ships and installs none.
+fn copy_fixtures(home: &Path, names: &[&str]) {
+    for name in names {
+        let dir = home.join("plugins").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(format!("{FIXTURES}{name}/init.luau"), dir.join("init.luau")).unwrap();
+    }
+}
+
+#[test]
+fn the_three_example_plugins_end_to_end() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    copy_fixtures(home.path(), &["redact", "notes", "auto-read"]);
+
+    let list = h7(home.path()).args(["plugin", "list"]).output().unwrap();
+    assert_eq!(list.status.code(), Some(0), "{}", describe(&list));
+    let text = stdout(&list);
+    for name in ["auto-read", "notes", "redact"] {
+        let row = text
+            .lines()
+            .find(|l| l.starts_with(name))
+            .unwrap_or_else(|| panic!("no row for {name}: {text}"));
+        assert!(row.contains("loaded"), "{text}");
+    }
+    let notes = text.lines().find(|l| l.starts_with("notes")).unwrap();
+    assert!(
+        notes.contains("/notes") && notes.contains("note_add"),
+        "{text}"
+    );
+
+    let (output, _) = run_fake(home.path(), "my key is sk-test-1234567890abcdef");
+    assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
+    assert!(
+        stdout(&output).contains("echo: my key is sk-***"),
+        "{}",
+        describe(&output)
+    );
+    // The prompt line is the user's own words; only the agent's lines are masked.
+    assert!(
+        stdout(&output)
+            .lines()
+            .filter(|l| !l.starts_with("> "))
+            .all(|l| !l.contains("sk-test-")),
+        "{}",
+        describe(&output)
+    );
+
+    let (output, _) = run_fake(home.path(), "ask read");
+    assert_eq!(output.status.code(), Some(0), "{}", describe(&output));
+    assert!(
+        stdout(&output).lines().any(|l| l == "approved"),
+        "{}",
+        describe(&output)
+    );
+}
+
+/// What the bridge printed, one JSON value per line, and its exit status.
+fn bridge(home: &Path, lines: &[&str]) -> (Vec<serde_json::Value>, Option<i32>, String) {
+    use std::io::Write;
+    let mut child = h7(home)
+        .arg("mcp-bridge")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        // A server that is not there closes the pipe early: ignore that.
+        let mut stdin = child.stdin.take().unwrap();
+        for line in lines {
+            let _ = writeln!(stdin, "{line}");
+        }
+    }
+    let output = child.wait_with_output().unwrap();
+    let replies = stdout(&output)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+        .collect();
+    (replies, output.status.code(), stderr(&output))
+}
+
+#[test]
+fn the_bridge_serves_a_plugin_tool() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    copy_fixtures(home.path(), &["notes"]);
+    let start = h7(home.path()).args(["server", "start"]).output().unwrap();
+    assert!(start.status.success(), "{}", describe(&start));
+
+    let (replies, code, err) = bridge(
+        home.path(),
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"note_add","arguments":{"text":"x"}}}"#,
+        ],
+    );
+    assert_eq!(code, Some(0), "stderr: {err}");
+    let by_id = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap();
+    let tools = by_id(2)["result"]["tools"].as_array().unwrap().clone();
+    assert!(tools.iter().any(|t| t["name"] == "note_add"), "{tools:?}");
+    let call = &by_id(3)["result"];
+    assert_eq!(call["content"][0]["text"], "saved note 1", "{call}");
+    assert_eq!(call["isError"], false);
+
+    let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
+    assert!(stop.status.success(), "{}", describe(&stop));
+    let (replies, code, err) = bridge(home.path(), &[]);
+    assert_eq!(code, Some(1), "stderr: {err}");
+    assert!(replies.is_empty());
+}

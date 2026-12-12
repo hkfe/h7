@@ -123,15 +123,34 @@
 //! PowerShell path replaced with `REDACTED_PATH`, and thinking signatures
 //! replaced with `REDACTED`.
 
-use std::collections::VecDeque;
+//!
+//! # Plugin tools
+//!
+//! When the session has plugin tools with a launch, `--mcp-config` follows
+//! `-p` with the config inline (no file to write or clean up). It comes right
+//! after `-p` because `--mcp-config` takes several values: the next flag
+//! (`--output-format`) closes it. Nothing is pre-allowed, so each call
+//! arrives as a `can_use_tool` request for `mcp__h7__<name>` (kind `plugin`,
+//! mapped by [`tool_kind`]).
+//!
+//! Checked by hand against the real CLI (a manual run on 2026-12-12, never
+//! in tests): it accepts the inline JSON, starts `h7 mcp-bridge` from it and
+//! lists the tool (the agent used `mcp__h7__note_add`, after a `ToolSearch`
+//! step); the call arrived as a `can_use_tool` request of kind `plugin`, ran
+//! only once approved, and the agent saw the tool's text. The
+//! `protocolVersion` it asked for in `initialize` was not captured (a known
+//! gap): the bridge echoes any known version and answers the newest to any
+//! other or to none, so the handshake does not depend on it.
+
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use h7_protocol::event::{AgentEvent, ToolKind};
 use serde_json::{Value, json};
 
 use super::process::{
-    DEFAULT_SHUTDOWN_GRACE, ProcessSpec, StatelessCodec, spawn_json_lines, unparseable_line,
+    CodecOutput, DEFAULT_SHUTDOWN_GRACE, LineCodec, ProcessSpec, spawn_json_lines, unparseable_line,
 };
 use super::{Backend, BackendHandle, BackendInfo, SessionConfig};
 
@@ -160,32 +179,50 @@ pub fn tool_kind(name: &str) -> ToolKind {
     }
 }
 
-/// The most permission-request inputs kept at once (across sessions). The
-/// oldest goes first; allowing a request whose input is no longer kept sends
-/// no `updatedInput`, which the recorded CLI accepts.
-const KEPT_INPUTS_LIMIT: usize = 256;
-
-/// The inputs of permission requests not answered or cancelled yet, oldest
-/// first, by request id. `parse_line` and `approval_line` are plain functions
-/// shared by every session, so this is too; the CLI's request ids are UUIDs.
-static KEPT_INPUTS: Mutex<VecDeque<(String, Value)>> = Mutex::new(VecDeque::new());
-
-/// Keeps the input of permission request `id` for its answer.
-fn keep_input(id: &str, input: &Value) {
-    // A panic elsewhere while holding the lock leaves the queue usable.
-    let mut kept = KEPT_INPUTS.lock().unwrap_or_else(PoisonError::into_inner);
-    kept.retain(|(kept_id, _)| kept_id != id);
-    if kept.len() >= KEPT_INPUTS_LIMIT {
-        kept.pop_front();
-    }
-    kept.push_back((id.to_owned(), input.clone()));
+/// One session's translation state: the permission requests asked about and
+/// not answered or cancelled yet, with their inputs, by request id (the CLI's
+/// ids are UUIDs). Owned by the session's stdout reader and driver, so it ends
+/// with the session and a busy server cannot push a live request out: a
+/// cancel is recognised for exactly as long as its request is open.
+#[derive(Clone, Default)]
+pub struct ClaudeCodec {
+    open: Arc<Mutex<HashMap<String, Value>>>,
 }
 
-/// Takes back the input kept for permission request `id`, if any.
-fn take_input(id: &str) -> Option<Value> {
-    let mut kept = KEPT_INPUTS.lock().unwrap_or_else(PoisonError::into_inner);
-    let index = kept.iter().position(|(kept_id, _)| kept_id == id)?;
-    kept.remove(index).map(|(_, input)| input)
+impl ClaudeCodec {
+    /// Keeps the input of permission request `id` for its answer.
+    fn keep_input(&self, id: &str, input: &Value) {
+        // A panic elsewhere while holding the lock leaves the map usable.
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        open.insert(id.to_owned(), input.clone());
+    }
+
+    /// Takes back the input kept for open permission request `id`, if any.
+    fn take_input(&self, id: &str) -> Option<Value> {
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        open.remove(id)
+    }
+}
+
+impl LineCodec for ClaudeCodec {
+    fn on_stdout(&mut self, line: &str) -> CodecOutput {
+        CodecOutput {
+            events: self.parse_line(line),
+            ..CodecOutput::default()
+        }
+    }
+
+    fn user_message(&mut self, text: &str) -> CodecOutput {
+        CodecOutput::line(user_message_line(text))
+    }
+
+    fn interrupt(&mut self) -> Option<CodecOutput> {
+        Some(CodecOutput::line(interrupt_line()))
+    }
+
+    fn approval(&mut self, id: &str, approved: bool) -> CodecOutput {
+        CodecOutput::line(self.approval_line(id, approved))
+    }
 }
 
 pub struct ClaudeBackend;
@@ -209,17 +246,13 @@ impl Backend for ClaudeBackend {
     async fn spawn(&self, config: SessionConfig) -> anyhow::Result<BackendHandle> {
         let program =
             which::which("claude").map_err(|_| anyhow::anyhow!("claude CLI not found on PATH"))?;
+        let codec = ClaudeCodec::default();
         spawn_json_lines(ProcessSpec {
             backend: BACKEND,
             program,
             args: claude_args(&config),
             cwd: config.cwd,
-            codec: Box::new(StatelessCodec {
-                parse: parse_line,
-                encode_user_message: user_message_line,
-                encode_interrupt: Some(interrupt_line),
-                encode_approval: Some(approval_line),
-            }),
+            codec: Box::new(codec),
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
         })
     }
@@ -237,6 +270,9 @@ pub fn claude_args(config: &SessionConfig) -> Vec<String> {
     ]
     .map(String::from)
     .to_vec();
+    if let Some(launch) = config.tools.as_ref().and_then(|t| t.launch.as_ref()) {
+        args.splice(1..1, ["--mcp-config".to_string(), launch.config_json()]);
+    }
     let never_prompts = config
         .permission_mode
         .as_deref()
@@ -250,94 +286,96 @@ pub fn claude_args(config: &SessionConfig) -> Vec<String> {
     args
 }
 
-/// Maps one line of `claude` stdout to events.
-pub fn parse_line(line: &str) -> Vec<AgentEvent> {
-    let value: Value = match serde_json::from_str(line.trim()) {
-        Ok(value) => value,
-        Err(error) => return vec![unparseable_line(BACKEND, &error, line)],
-    };
-    // `complete`: every part of the line is represented by `events`.
-    let (mut events, complete) = match value.get("type").and_then(Value::as_str) {
-        Some("system") if value["subtype"] == "init" => (
-            vec![AgentEvent::SessionStarted {
+impl ClaudeCodec {
+    /// Maps one line of `claude` stdout to events.
+    pub fn parse_line(&self, line: &str) -> Vec<AgentEvent> {
+        let value: Value = match serde_json::from_str(line.trim()) {
+            Ok(value) => value,
+            Err(error) => return vec![unparseable_line(BACKEND, &error, line)],
+        };
+        // `complete`: every part of the line is represented by `events`.
+        let (mut events, complete) = match value.get("type").and_then(Value::as_str) {
+            Some("system") if value["subtype"] == "init" => (
+                vec![AgentEvent::SessionStarted {
+                    backend: BACKEND.into(),
+                    model: string(&value["model"]),
+                    backend_session_id: string(&value["session_id"]),
+                }],
+                true,
+            ),
+            Some("assistant") => map_blocks(&value, |block| match block["type"].as_str() {
+                Some("text") => Some(AgentEvent::AssistantText {
+                    text: string(&block["text"])?,
+                    partial: false,
+                }),
+                Some("tool_use") => {
+                    let name = string(&block["name"])?;
+                    Some(AgentEvent::ToolCall {
+                        id: string(&block["id"])?,
+                        kind: tool_kind(&name),
+                        name,
+                        input: block["input"].clone(),
+                    })
+                }
+                _ => None,
+            }),
+            Some("user") => map_blocks(&value, |block| match block["type"].as_str() {
+                Some("tool_result") => Some(AgentEvent::ToolResult {
+                    id: string(&block["tool_use_id"])?,
+                    output: block["content"].clone(),
+                    is_error: block["is_error"].as_bool().unwrap_or(false),
+                }),
+                _ => None,
+            }),
+            Some("result") => (result_events(&value), true),
+            Some("control_request") => match self.permission_request(&value) {
+                Some(event) => (vec![event], true),
+                None => (Vec::new(), false),
+            },
+            // Only a permission request this adapter asked about and that is
+            // still unanswered is resolved. The line is kept either way: the id
+            // may name a control request other than a permission prompt.
+            Some("control_cancel_request") => (
+                string(&value["request_id"])
+                    .filter(|id| self.take_input(id).is_some())
+                    .map(|id| AgentEvent::ApprovalResolved {
+                        id,
+                        approved: false,
+                    })
+                    .into_iter()
+                    .collect(),
+                false,
+            ),
+            _ => (Vec::new(), false),
+        };
+        if events.is_empty() || !complete {
+            events.push(AgentEvent::Raw {
                 backend: BACKEND.into(),
-                model: string(&value["model"]),
-                backend_session_id: string(&value["session_id"]),
-            }],
-            true,
-        ),
-        Some("assistant") => map_blocks(&value, |block| match block["type"].as_str() {
-            Some("text") => Some(AgentEvent::AssistantText {
-                text: string(&block["text"])?,
-                partial: false,
-            }),
-            Some("tool_use") => {
-                let name = string(&block["name"])?;
-                Some(AgentEvent::ToolCall {
-                    id: string(&block["id"])?,
-                    kind: tool_kind(&name),
-                    name,
-                    input: block["input"].clone(),
-                })
-            }
-            _ => None,
-        }),
-        Some("user") => map_blocks(&value, |block| match block["type"].as_str() {
-            Some("tool_result") => Some(AgentEvent::ToolResult {
-                id: string(&block["tool_use_id"])?,
-                output: block["content"].clone(),
-                is_error: block["is_error"].as_bool().unwrap_or(false),
-            }),
-            _ => None,
-        }),
-        Some("result") => (result_events(&value), true),
-        Some("control_request") => match permission_request(&value) {
-            Some(event) => (vec![event], true),
-            None => (Vec::new(), false),
-        },
-        // Only a permission request this adapter asked about and that is
-        // still unanswered is resolved. The line is kept either way: the id
-        // may name a control request other than a permission prompt.
-        Some("control_cancel_request") => (
-            string(&value["request_id"])
-                .filter(|id| take_input(id).is_some())
-                .map(|id| AgentEvent::ApprovalResolved {
-                    id,
-                    approved: false,
-                })
-                .into_iter()
-                .collect(),
-            false,
-        ),
-        _ => (Vec::new(), false),
-    };
-    if events.is_empty() || !complete {
-        events.push(AgentEvent::Raw {
-            backend: BACKEND.into(),
-            data: value,
-        });
+                data: value,
+            });
+        }
+        events
     }
-    events
-}
 
-/// `ApprovalRequested` for a `can_use_tool` control request, whose input is
-/// kept for the answer; `None` for any other control request, or one missing
-/// its id or tool name.
-fn permission_request(value: &Value) -> Option<AgentEvent> {
-    let request = &value["request"];
-    if request["subtype"] != "can_use_tool" {
-        return None;
+    /// `ApprovalRequested` for a `can_use_tool` control request, whose input is
+    /// kept for the answer; `None` for any other control request, or one missing
+    /// its id or tool name.
+    fn permission_request(&self, value: &Value) -> Option<AgentEvent> {
+        let request = &value["request"];
+        if request["subtype"] != "can_use_tool" {
+            return None;
+        }
+        let id = string(&value["request_id"])?;
+        let tool = string(&request["tool_name"])?;
+        let input = request["input"].clone();
+        self.keep_input(&id, &input);
+        Some(AgentEvent::ApprovalRequested {
+            kind: tool_kind(&tool),
+            id,
+            tool,
+            input,
+        })
     }
-    let id = string(&value["request_id"])?;
-    let tool = string(&request["tool_name"])?;
-    let input = request["input"].clone();
-    keep_input(&id, &input);
-    Some(AgentEvent::ApprovalRequested {
-        kind: tool_kind(&tool),
-        id,
-        tool,
-        input,
-    })
 }
 
 /// Maps each block of `message.content` with `map`; the flag is false if
@@ -392,21 +430,23 @@ pub fn user_message_line(text: &str) -> String {
     json!({"type": "user", "message": {"role": "user", "content": text}}).to_string()
 }
 
-/// One stdin line (no trailing newline) that answers permission request `id`.
-/// An allow echoes the request's input as `updatedInput` when it is still
-/// kept (see the module docs); either answer forgets it.
-pub fn approval_line(id: &str, approved: bool) -> String {
-    let input = take_input(id);
-    let decision = match (approved, input) {
-        (true, Some(input)) => json!({"behavior": "allow", "updatedInput": input}),
-        (true, None) => json!({"behavior": "allow"}),
-        (false, _) => json!({"behavior": "deny", "message": DENIED}),
-    };
-    json!({
-        "type": "control_response",
-        "response": {"subtype": "success", "request_id": id, "response": decision},
-    })
-    .to_string()
+impl ClaudeCodec {
+    /// One stdin line (no trailing newline) that answers permission request `id`.
+    /// An allow echoes the request's input as `updatedInput` when it is still
+    /// kept (see the module docs); either answer forgets it.
+    pub fn approval_line(&self, id: &str, approved: bool) -> String {
+        let input = self.take_input(id);
+        let decision = match (approved, input) {
+            (true, Some(input)) => json!({"behavior": "allow", "updatedInput": input}),
+            (true, None) => json!({"behavior": "allow"}),
+            (false, _) => json!({"behavior": "deny", "message": DENIED}),
+        };
+        json!({
+            "type": "control_response",
+            "response": {"subtype": "success", "request_id": id, "response": decision},
+        })
+        .to_string()
+    }
 }
 
 /// One stdin line (no trailing newline) that interrupts the running turn.
@@ -426,11 +466,25 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::backend::H7_MCP_SERVER;
 
     #[test]
     fn the_plugin_prefix_names_h7_s_server() {
         assert_eq!(PLUGIN_TOOL_PREFIX, format!("mcp__{H7_MCP_SERVER}__"));
+    }
+    use crate::backend::{H7_MCP_SERVER, McpLaunch, PluginTools, stub_host};
+
+    thread_local! {
+        /// The codec of the running test (each test runs on its own thread,
+        /// so tests never share open requests).
+        static CODEC: ClaudeCodec = ClaudeCodec::default();
+    }
+
+    fn parse_line(line: &str) -> Vec<AgentEvent> {
+        CODEC.with(|codec| codec.parse_line(line))
+    }
+
+    fn approval_line(id: &str, approved: bool) -> String {
+        CODEC.with(|codec| codec.approval_line(id, approved))
     }
 
     const TEXT: &str = include_str!("../../tests/fixtures/claude/text.jsonl");
@@ -700,7 +754,47 @@ mod tests {
         SessionConfig {
             cwd: std::env::temp_dir(),
             permission_mode: permission_mode.map(str::to_string),
+            tools: None,
         }
+    }
+
+    #[test]
+    fn args_with_plugin_tools_pass_the_mcp_config_right_after_p() {
+        let launch = McpLaunch {
+            command: "/bin/h7".into(),
+            args: vec!["mcp-bridge".into()],
+            env: vec![],
+        };
+        let mut cfg = config(None);
+        cfg.tools = Some(PluginTools {
+            launch: Some(launch.clone()),
+            host: stub_host(),
+        });
+        let args = claude_args(&cfg);
+        assert_eq!(
+            &args[..3],
+            [
+                "-p".to_string(),
+                "--mcp-config".into(),
+                launch.config_json()
+            ]
+        );
+        assert_eq!(args[3], "--output-format"); // the variadic flag is closed by the next flag
+        assert!(
+            !args
+                .iter()
+                .any(|a| a == "--strict-mcp-config" || a == "--allowedTools")
+        );
+    }
+
+    #[test]
+    fn args_without_a_launch_are_unchanged() {
+        let mut cfg = config(None);
+        cfg.tools = Some(PluginTools {
+            launch: None,
+            host: stub_host(),
+        });
+        assert_eq!(claude_args(&cfg), claude_args(&config(None)));
     }
 
     const BASE_ARGS: [&str; 6] = [
@@ -900,6 +994,58 @@ mod tests {
         assert_eq!(parse_line(&answered), vec![raw(&answered)]);
     }
 
+    fn cancel_line(id: &str) -> String {
+        format!(r#"{{"type":"control_cancel_request","request_id":"{id}"}}"#)
+    }
+
+    fn resolves(events: &[AgentEvent], id: &str) -> bool {
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ApprovalResolved { id: got, .. } if got == id))
+    }
+
+    /// Many requests open at once, in this session and in others, must not
+    /// push a live request out: its cancel still resolves it.
+    #[test]
+    fn a_live_request_is_cancellable_however_many_others_are_open() {
+        let codec = ClaudeCodec::default();
+        codec.parse_line(&permission_request_line("live-first"));
+        for n in 0..1000 {
+            codec.parse_line(&permission_request_line(&format!("other-{n}")));
+            let other = ClaudeCodec::default();
+            other.parse_line(&permission_request_line(&format!("elsewhere-{n}")));
+        }
+        assert!(resolves(
+            &codec.parse_line(&cancel_line("live-first")),
+            "live-first"
+        ));
+        assert!(resolves(
+            &codec.parse_line(&cancel_line("other-999")),
+            "other-999"
+        ));
+        // Resolved once only.
+        assert!(!resolves(
+            &codec.parse_line(&cancel_line("live-first")),
+            "live-first"
+        ));
+    }
+
+    /// A session that ends with a request pending takes it along: nothing is
+    /// left behind, and no other session can resolve it.
+    #[test]
+    fn a_session_ending_with_a_pending_request_leaves_nothing_behind() {
+        let ended = ClaudeCodec::default();
+        ended.parse_line(&permission_request_line("pending-at-exit"));
+        let open = Arc::downgrade(&ended.open);
+        let next = ClaudeCodec::default();
+        assert!(!resolves(
+            &next.parse_line(&cancel_line("pending-at-exit")),
+            "pending-at-exit"
+        ));
+        drop(ended);
+        assert!(open.upgrade().is_none(), "the pending request was leaked");
+    }
+
     #[test]
     fn tool_names_map_to_kinds() {
         use ToolKind::*;
@@ -958,8 +1104,7 @@ mod tests {
     }
 
     /// The allow fixture's permission request, with its id replaced by `id`
-    /// (each test its own: tests run in parallel and the kept inputs are
-    /// shared).
+    /// (each test has its own codec).
     fn permission_request_line(id: &str) -> String {
         APPROVAL_ALLOW
             .lines()

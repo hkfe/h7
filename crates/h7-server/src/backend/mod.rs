@@ -18,22 +18,88 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use h7_protocol::event::AgentEvent;
+use h7_protocol::paths;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 /// The name H7's own MCP server (the plugin bridge) goes by in an agent's
 /// configuration; tool names and kinds derive from it.
 pub const H7_MCP_SERVER: &str = "h7";
 
+use crate::plugins::PluginHost;
+#[cfg(test)]
+use crate::{
+    bus::{AfterRecord, Interceptor},
+    plugins::{PluginError, SessionActions, StatusCx},
+};
+#[cfg(test)]
+use h7_protocol::plugin::{CommandInfo, PluginInfo, StatusSegment, ToolCallResult, ToolInfo};
+
 /// What a backend needs to start a session.
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
     pub cwd: PathBuf,
     pub permission_mode: Option<String>,
+    /// The plugin tools the session's agent is given; `None`: none.
+    pub tools: Option<PluginTools>,
+}
+
+/// The plugin tools of a session: how its agent reaches them (`launch`, for
+/// a backend that starts `h7 mcp-bridge` itself) and the host that runs them
+/// (for a backend that is not a separate process, like the fake).
+#[derive(Clone)]
+pub struct PluginTools {
+    pub launch: Option<McpLaunch>,
+    pub host: Arc<dyn PluginHost>,
+}
+
+impl std::fmt::Debug for PluginTools {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PluginTools")
+            .field("launch", &self.launch)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a session asks of its backend; defined in `h7-protocol` so that the
 /// plugin host can name it too.
 pub use h7_protocol::command::AgentCommand;
+
+/// How the agent CLI starts `h7 mcp-bridge`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpLaunch {
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+impl McpLaunch {
+    /// `<exe> mcp-bridge`, told which H7 home to connect to.
+    pub fn bridge(exe: PathBuf) -> Self {
+        McpLaunch {
+            command: exe,
+            args: vec!["mcp-bridge".into()],
+            env: vec![("H7_HOME".into(), paths::home_dir().display().to_string())],
+        }
+    }
+
+    /// The JSON Claude Code takes for `--mcp-config` (inline: no file to
+    /// write or clean up).
+    pub fn config_json(&self) -> String {
+        let env: serde_json::Map<String, Value> = self
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+            .collect();
+        json!({"mcpServers": {"h7": {
+            "type": "stdio",
+            "command": self.command.display().to_string(),
+            "args": self.args,
+            "env": env,
+        }}})
+        .to_string()
+    }
+}
 
 /// What a backend can do, beyond running a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,9 +160,121 @@ impl BackendRegistry {
     }
 }
 
+/// A plugin host for backend and session tests: it offers the tools given
+/// (`stub_host`: one, `echo`) and answers calls to `echo` (the input's
+/// `text`) and `fail` (an error result); nothing else.
+#[cfg(test)]
+pub(crate) fn stub_host_with(tools: Vec<ToolInfo>) -> Arc<dyn PluginHost> {
+    Arc::new(StubHost {
+        tools,
+        changes: tokio::sync::watch::channel(0).0,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn stub_host() -> Arc<dyn PluginHost> {
+    stub_host_with(vec![ToolInfo {
+        name: "echo".into(),
+        description: "Echoes its text".into(),
+        input_schema: serde_json::json!({"type": "object"}),
+    }])
+}
+
+#[cfg(test)]
+struct StubHost {
+    tools: Vec<ToolInfo>,
+    changes: tokio::sync::watch::Sender<u64>,
+}
+
+#[cfg(test)]
+struct PassThrough;
+
+#[cfg(test)]
+#[async_trait::async_trait]
+impl Interceptor for PassThrough {
+    async fn intercept(&self, _: &str, event: AgentEvent, _: &mut AfterRecord) -> Vec<AgentEvent> {
+        vec![event]
+    }
+}
+
+#[cfg(test)]
+#[async_trait::async_trait]
+impl PluginHost for StubHost {
+    async fn start(&self, _: Arc<dyn SessionActions>) {}
+    async fn stop(&self) {}
+    fn interceptor(&self) -> Arc<dyn Interceptor> {
+        Arc::new(PassThrough)
+    }
+    fn commands(&self) -> Vec<CommandInfo> {
+        Vec::new()
+    }
+    async fn run_command(&self, _: &str, name: &str, _: &str) -> Result<(), PluginError> {
+        Err(PluginError::UnknownCommand(name.into()))
+    }
+    fn tools(&self) -> Vec<ToolInfo> {
+        self.tools.clone()
+    }
+    async fn call_tool(&self, name: &str, input: serde_json::Value) -> ToolCallResult {
+        match name {
+            "echo" => ToolCallResult {
+                text: input["text"].as_str().unwrap_or("").into(),
+                is_error: false,
+            },
+            "fail" => ToolCallResult {
+                text: "nope".into(),
+                is_error: true,
+            },
+            other => ToolCallResult {
+                text: format!("unknown tool: {other}"),
+                is_error: true,
+            },
+        }
+    }
+    async fn status(&self, _: &StatusCx) -> Vec<StatusSegment> {
+        Vec::new()
+    }
+    fn list(&self) -> Vec<PluginInfo> {
+        Vec::new()
+    }
+    async fn reload(&self, name: Option<&str>) -> Result<Vec<PluginInfo>, PluginError> {
+        match name {
+            Some(name) => Err(PluginError::NotFound(name.into())),
+            None => Ok(Vec::new()),
+        }
+    }
+    async fn set_enabled(&self, name: &str, _: bool) -> Result<PluginInfo, PluginError> {
+        Err(PluginError::NotFound(name.into()))
+    }
+    fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use h7_protocol::test_support::TempHome;
+
+    #[test]
+    fn the_bridge_launch_names_the_exe_and_the_home() {
+        let _home = TempHome::new();
+        let launch = McpLaunch::bridge(PathBuf::from("/bin/h7"));
+        assert_eq!(launch.args, ["mcp-bridge"]);
+        assert_eq!(
+            launch.env,
+            [(
+                "H7_HOME".to_string(),
+                paths::home_dir().display().to_string()
+            )]
+        );
+        let config: Value = serde_json::from_str(&launch.config_json()).unwrap();
+        assert_eq!(
+            config,
+            json!({"mcpServers": {"h7": {
+                "type": "stdio", "command": "/bin/h7", "args": ["mcp-bridge"],
+                "env": {"H7_HOME": paths::home_dir().display().to_string()}}}})
+        );
+    }
 
     /// A backend that keeps the default description.
     struct Plain;

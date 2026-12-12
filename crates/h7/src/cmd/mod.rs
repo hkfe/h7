@@ -4,6 +4,8 @@ pub mod approve;
 pub mod attach;
 pub mod close;
 pub mod ls;
+pub mod mcp_bridge;
+pub mod plugin;
 pub mod run;
 pub mod send;
 pub mod server;
@@ -34,9 +36,16 @@ pub fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
 
 /// Connects as a CLI client; starts the server first when `autostart` is set.
 pub async fn connect(autostart: bool) -> anyhow::Result<Client> {
+    connect_with(autostart, vec![]).await
+}
+
+/// Like [`connect`], telling the server which optional capabilities the
+/// client uses (`h7_protocol::methods::capability`).
+pub async fn connect_with(autostart: bool, capabilities: Vec<String>) -> anyhow::Result<Client> {
     Ok(Client::connect(ConnectOptions {
         autostart,
         kind: ClientKind::Cli,
+        capabilities,
     })
     .await?)
 }
@@ -627,6 +636,7 @@ mod tests {
             enable_fake_backend: true,
             handle_signals: false,
             take_start_lock: true,
+            ..Default::default()
         }));
         let mut me = connect_retry().await;
         let mut other = connect_retry().await;

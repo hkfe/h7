@@ -1,0 +1,25 @@
+[package]
+name = "h7-plugin"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+futures-util.workspace = true
+h7-protocol = { path = "../h7-protocol" }
+h7-server = { path = "../h7-server" }
+# Luau only. Never `send` (it would force Send on all plugin state and add a lock to every call),
+# never `luau-jit`, never `vendored`.
+mlua = { version = "~0.12.3", features = ["luau", "async", "serde"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+h7-client = { path = "../h7-client" }
+tempfile.workspace = true
+
+[lints]
+workspace = true

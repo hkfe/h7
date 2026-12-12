@@ -1,0 +1,519 @@
+//! The plugin manager: finds the plugin directories, starts one instance for
+//! each, chains their hooks, answers command, tool, status and list requests,
+//! and reloads, enables and disables plugins while the server runs.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
+
+use futures_util::future::join_all;
+use h7_protocol::event::AgentEvent;
+use h7_protocol::paths;
+use h7_protocol::plugin::{
+    CommandInfo, PluginInfo, PluginState, StatusSegment, ToolCallResult, ToolInfo,
+};
+use h7_server::bus::{AfterRecord, Interceptor};
+use h7_server::plugins::{PluginError, PluginHost, SessionActions, StatusCx};
+use tokio::sync::watch;
+use tracing::instrument::WithSubscriber;
+
+use crate::config::{PluginsFile, discover};
+use crate::instance::{Budgets, Health, HookResult, InstanceConfig, PluginHandle};
+use crate::limits::DEFAULT_MEMORY_BYTES;
+use crate::link::SessionLink;
+
+pub struct ManagerOptions {
+    pub plugins_dir: PathBuf,
+    pub plugins_file: PathBuf,
+    pub budgets: Budgets,
+    pub memory_bytes: usize,
+}
+
+impl ManagerOptions {
+    /// The directories of the current `H7_HOME` and the default limits.
+    pub fn from_home() -> Self {
+        ManagerOptions {
+            plugins_dir: paths::plugins_dir(),
+            plugins_file: paths::plugins_file(),
+            budgets: Budgets::default(),
+            memory_bytes: DEFAULT_MEMORY_BYTES,
+        }
+    }
+}
+
+/// The running plugins and who holds each command and tool name. Replaced
+/// whole, never edited in place.
+struct Chain {
+    /// Running plugins in name order.
+    plugins: Vec<Arc<PluginHandle>>,
+    /// Who holds each command and tool name: the first plugin in name order.
+    commands: Vec<(CommandInfo, Arc<PluginHandle>)>,
+    tools: Vec<(ToolInfo, Arc<PluginHandle>)>,
+}
+
+impl Chain {
+    /// Also the `PluginInfo` of every plugin in it.
+    fn build(mut plugins: Vec<Arc<PluginHandle>>) -> (Chain, Vec<PluginInfo>) {
+        plugins.sort_by(|a, b| a.name().cmp(b.name()));
+        let mut commands: Vec<(CommandInfo, Arc<PluginHandle>)> = Vec::new();
+        let mut tools: Vec<(ToolInfo, Arc<PluginHandle>)> = Vec::new();
+        let mut infos = Vec::new();
+        for plugin in &plugins {
+            let loaded = plugin.loaded();
+            let mut held_commands = Vec::new();
+            let mut held_tools = Vec::new();
+            let mut notes = Vec::new();
+            for (name, description) in &loaded.commands {
+                if let Some((_, first)) = commands.iter().find(|(c, _)| &c.name == name) {
+                    notes.push(format!("command /{name} is held by {}", first.name()));
+                    continue;
+                }
+                held_commands.push(name.clone());
+                commands.push((
+                    CommandInfo {
+                        name: name.clone(),
+                        description: description.clone(),
+                        plugin: plugin.name().to_owned(),
+                    },
+                    Arc::clone(plugin),
+                ));
+            }
+            for tool in &loaded.tools {
+                if let Some((_, first)) = tools.iter().find(|(t, _)| t.name == tool.name) {
+                    notes.push(format!("tool {} is held by {}", tool.name, first.name()));
+                    continue;
+                }
+                held_tools.push(tool.name.clone());
+                tools.push((tool.clone(), Arc::clone(plugin)));
+            }
+            infos.push(PluginInfo {
+                name: plugin.name().to_owned(),
+                state: PluginState::Loaded,
+                detail: (!notes.is_empty()).then(|| notes.join("; ")),
+                commands: held_commands,
+                tools: held_tools,
+                status: loaded.status,
+            });
+        }
+        (
+            Chain {
+                plugins,
+                commands,
+                tools,
+            },
+            infos,
+        )
+    }
+}
+
+fn failed(name: &str, detail: String) -> PluginInfo {
+    PluginInfo {
+        name: name.to_owned(),
+        state: PluginState::Failed,
+        detail: Some(detail),
+        commands: Vec::new(),
+        tools: Vec::new(),
+        status: false,
+    }
+}
+
+fn disabled(name: &str) -> PluginInfo {
+    PluginInfo {
+        name: name.to_owned(),
+        state: PluginState::Disabled,
+        detail: None,
+        commands: Vec::new(),
+        tools: Vec::new(),
+        status: false,
+    }
+}
+
+pub struct PluginManager {
+    options: ManagerOptions,
+    me: Weak<PluginManager>,
+    /// Set by `start`.
+    link: OnceLock<SessionLink>,
+    infos: Mutex<BTreeMap<String, PluginInfo>>,
+    chain: RwLock<Arc<Chain>>,
+    /// Serialises start, reload, enable, disable and stop. The interceptor never takes it.
+    control: tokio::sync::Mutex<()>,
+    changes: watch::Sender<u64>,
+}
+
+impl PluginManager {
+    pub fn new(options: ManagerOptions) -> Arc<Self> {
+        Arc::new_cyclic(|me| PluginManager {
+            options,
+            me: me.clone(),
+            link: OnceLock::new(),
+            infos: Mutex::new(BTreeMap::new()),
+            chain: RwLock::new(Arc::new(Chain {
+                plugins: Vec::new(),
+                commands: Vec::new(),
+                tools: Vec::new(),
+            })),
+            control: tokio::sync::Mutex::new(()),
+            changes: watch::channel(0).0,
+        })
+    }
+
+    /// For each running plugin, how many jobs were ever queued for its thread
+    /// (tests use it to see that a plugin nobody needs is never woken).
+    #[doc(hidden)]
+    pub fn queued_jobs(&self) -> Vec<(String, usize)> {
+        self.chain()
+            .plugins
+            .iter()
+            .map(|p| (p.name().to_owned(), p.queued_jobs()))
+            .collect()
+    }
+
+    fn chain(&self) -> Arc<Chain> {
+        Arc::clone(&self.chain.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn infos(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, PluginInfo>> {
+        self.infos.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn bump(&self) {
+        self.changes.send_modify(|n| *n += 1);
+    }
+
+    /// Makes `plugins` the running set (and their infos).
+    fn publish(&self, plugins: Vec<Arc<PluginHandle>>) {
+        let (chain, infos) = Chain::build(plugins);
+        {
+            let mut table = self.infos();
+            for info in infos {
+                table.insert(info.name.clone(), info);
+            }
+        }
+        *self.chain.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(chain);
+    }
+
+    fn disabled_names(&self) -> BTreeSet<String> {
+        PluginsFile::load(&self.options.plugins_file).disabled
+    }
+
+    async fn start_one(&self, name: &str, dir: PathBuf) -> Result<Arc<PluginHandle>, String> {
+        let mut config = InstanceConfig::new(name, dir, self.link.get().cloned());
+        config.memory_bytes = self.options.memory_bytes;
+        config.budgets = self.options.budgets.clone();
+        PluginHandle::start(config).await.map(Arc::new)
+    }
+
+    /// Stops `handle`'s plugin when it stops itself (faults, unresponsive, panic): out of the chain, `Failed`.
+    fn watch_health(&self, handle: &Arc<PluginHandle>) {
+        let Some(link) = self.link.get() else {
+            return;
+        };
+        let me = self.me.clone();
+        let handle = Arc::clone(handle);
+        let mut health = handle.health();
+        link.runtime.spawn(
+            async move {
+                let detail = match health.wait_for(|h| matches!(h, Health::Stopped(_))).await {
+                    Ok(health) => match &*health {
+                        Health::Stopped(detail) => detail.clone(),
+                        Health::Running => return,
+                    },
+                    Err(_) => return,
+                };
+                let Some(manager) = me.upgrade() else {
+                    return;
+                };
+                let _control = manager.control.lock().await;
+                let chain = manager.chain();
+                if !chain.plugins.iter().any(|p| Arc::ptr_eq(p, &handle)) {
+                    return; // replaced or stopped on purpose
+                }
+                tracing::warn!(plugin = handle.name(), %detail, "plugin stopped");
+                let rest = chain
+                    .plugins
+                    .iter()
+                    .filter(|p| !Arc::ptr_eq(p, &handle))
+                    .cloned()
+                    .collect();
+                manager.publish(rest);
+                manager
+                    .infos()
+                    .insert(handle.name().to_owned(), failed(handle.name(), detail));
+                manager.bump();
+                handle.stop().await;
+            }
+            .with_current_subscriber(),
+        );
+    }
+
+    /// Starts `wanted` (those not disabled) and swaps them in for every running plugin named in `affected`.
+    /// Returns what each started plugin's load said. Call under `control`.
+    async fn reload_set(
+        &self,
+        affected: &BTreeSet<String>,
+        wanted: Vec<(String, PathBuf)>,
+        disabled_names: &BTreeSet<String>,
+    ) -> BTreeMap<String, Result<(), String>> {
+        let (off, on): (Vec<_>, Vec<_>) = wanted
+            .into_iter()
+            .partition(|(name, _)| disabled_names.contains(name));
+        let started = join_all(on.into_iter().map(|(name, dir)| async move {
+            let result = self.start_one(&name, dir).await;
+            (name, result)
+        }))
+        .await;
+        let mut outcome = BTreeMap::new();
+        let mut fresh = Vec::new();
+        {
+            let mut infos = self.infos();
+            for name in affected {
+                infos.remove(name);
+            }
+            for (name, _) in &off {
+                infos.insert(name.clone(), disabled(name));
+            }
+            for (name, result) in started {
+                match result {
+                    Ok(handle) => {
+                        outcome.insert(name, Ok(()));
+                        fresh.push(handle);
+                    }
+                    Err(error) => {
+                        tracing::warn!(plugin = %name, %error, "plugin failed to load");
+                        infos.insert(name.clone(), failed(&name, error.clone()));
+                        outcome.insert(name, Err(error));
+                    }
+                }
+            }
+        }
+        let old = self.chain();
+        let mut next: Vec<Arc<PluginHandle>> = old
+            .plugins
+            .iter()
+            .filter(|p| !affected.contains(p.name()))
+            .cloned()
+            .collect();
+        next.extend(fresh.iter().cloned());
+        self.publish(next);
+        for handle in &fresh {
+            self.watch_health(handle);
+        }
+        let retired: Vec<_> = old
+            .plugins
+            .iter()
+            .filter(|p| affected.contains(p.name()))
+            .cloned()
+            .collect();
+        join_all(retired.iter().map(|p| p.stop())).await;
+        self.bump();
+        outcome
+    }
+
+    fn info(&self, name: &str) -> Option<PluginInfo> {
+        self.infos().get(name).cloned()
+    }
+}
+
+#[async_trait::async_trait]
+impl PluginHost for PluginManager {
+    async fn start(&self, actions: Arc<dyn SessionActions>) {
+        let _control = self.control.lock().await;
+        let _ = self.link.set(SessionLink {
+            runtime: tokio::runtime::Handle::current(),
+            actions,
+        });
+        let wanted = discover(&self.options.plugins_dir);
+        let disabled_names = self.disabled_names();
+        let affected = BTreeSet::new();
+        self.reload_set(&affected, wanted, &disabled_names).await;
+    }
+
+    async fn stop(&self) {
+        let _control = self.control.lock().await;
+        let chain = self.chain();
+        join_all(chain.plugins.iter().map(|p| p.stop())).await;
+        self.publish(Vec::new());
+    }
+
+    fn interceptor(&self) -> Arc<dyn Interceptor> {
+        match self.me.upgrade() {
+            Some(manager) => manager,
+            // Unreachable while `self` is borrowed from an `Arc`; an empty chain passes everything.
+            None => Arc::new(PassThrough),
+        }
+    }
+
+    fn commands(&self) -> Vec<CommandInfo> {
+        self.chain()
+            .commands
+            .iter()
+            .map(|(info, _)| info.clone())
+            .collect()
+    }
+
+    async fn run_command(
+        &self,
+        session_id: &str,
+        name: &str,
+        args: &str,
+    ) -> Result<(), PluginError> {
+        let chain = self.chain();
+        let Some((_, plugin)) = chain.commands.iter().find(|(c, _)| c.name == name) else {
+            return Err(PluginError::UnknownCommand(name.to_owned()));
+        };
+        plugin
+            .command(session_id, name, args)
+            .await
+            .map_err(PluginError::Failed)
+    }
+
+    fn tools(&self) -> Vec<ToolInfo> {
+        self.chain()
+            .tools
+            .iter()
+            .map(|(info, _)| info.clone())
+            .collect()
+    }
+
+    async fn call_tool(&self, name: &str, input: serde_json::Value) -> ToolCallResult {
+        let chain = self.chain();
+        match chain.tools.iter().find(|(t, _)| t.name == name) {
+            Some((_, plugin)) => plugin.tool(name, input).await,
+            None => ToolCallResult {
+                text: format!("unknown tool: {name}"),
+                is_error: true,
+            },
+        }
+    }
+
+    async fn status(&self, cx: &StatusCx) -> Vec<StatusSegment> {
+        let chain = self.chain();
+        let mut segments = Vec::new();
+        for plugin in &chain.plugins {
+            if !plugin.loaded().status {
+                continue;
+            }
+            if let Some(text) = plugin.status(cx).await {
+                segments.push(StatusSegment {
+                    plugin: plugin.name().to_owned(),
+                    text,
+                });
+            }
+        }
+        segments
+    }
+
+    fn list(&self) -> Vec<PluginInfo> {
+        self.infos().values().cloned().collect()
+    }
+
+    async fn reload(&self, name: Option<&str>) -> Result<Vec<PluginInfo>, PluginError> {
+        let _control = self.control.lock().await;
+        let found = discover(&self.options.plugins_dir);
+        let disabled_names = self.disabled_names();
+        match name {
+            Some(name) => {
+                let Some(dir) = found.into_iter().find(|(n, _)| n == name) else {
+                    if self.info(name).is_none() {
+                        return Err(PluginError::NotFound(name.to_owned()));
+                    }
+                    // The directory is gone: the plugin goes with it.
+                    let affected = BTreeSet::from([name.to_owned()]);
+                    self.reload_set(&affected, Vec::new(), &disabled_names)
+                        .await;
+                    return Err(PluginError::NotFound(name.to_owned()));
+                };
+                let affected = BTreeSet::from([name.to_owned()]);
+                let outcome = self.reload_set(&affected, vec![dir], &disabled_names).await;
+                if let Some(Err(error)) = outcome.get(name) {
+                    return Err(PluginError::Failed(error.clone()));
+                }
+                Ok(self.info(name).into_iter().collect())
+            }
+            None => {
+                let mut affected: BTreeSet<String> = self.infos().keys().cloned().collect();
+                affected.extend(found.iter().map(|(n, _)| n.clone()));
+                self.reload_set(&affected, found, &disabled_names).await;
+                Ok(self.list())
+            }
+        }
+    }
+
+    async fn set_enabled(&self, name: &str, enabled: bool) -> Result<PluginInfo, PluginError> {
+        let _control = self.control.lock().await;
+        let dir = discover(&self.options.plugins_dir)
+            .into_iter()
+            .find(|(n, _)| n == name);
+        if dir.is_none() && self.info(name).is_none() {
+            return Err(PluginError::NotFound(name.to_owned()));
+        }
+        let mut file = PluginsFile::load(&self.options.plugins_file);
+        if enabled {
+            file.disabled.remove(name);
+        } else {
+            file.disabled.insert(name.to_owned());
+        }
+        file.save(&self.options.plugins_file)
+            .map_err(|error| PluginError::Failed(format!("cannot save plugins.json: {error}")))?;
+        let affected = BTreeSet::from([name.to_owned()]);
+        let wanted: Vec<_> = dir.into_iter().collect();
+        if !enabled {
+            // Disabled by the file just written, whatever the directory says.
+            let wanted = if wanted.is_empty() {
+                vec![(name.to_owned(), PathBuf::new())]
+            } else {
+                wanted
+            };
+            self.reload_set(&affected, wanted, &file.disabled).await;
+        } else {
+            let outcome = self.reload_set(&affected, wanted, &file.disabled).await;
+            if let Some(Err(error)) = outcome.get(name) {
+                return Err(PluginError::Failed(error.clone()));
+            }
+        }
+        self.info(name)
+            .ok_or_else(|| PluginError::NotFound(name.to_owned()))
+    }
+
+    fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+}
+
+#[async_trait::async_trait]
+impl Interceptor for PluginManager {
+    async fn intercept(
+        &self,
+        session_id: &str,
+        event: AgentEvent,
+        after: &mut AfterRecord,
+    ) -> Vec<AgentEvent> {
+        // Clone the Arc and let go of the lock: a reload swaps the chain without waiting for events in flight.
+        let chain = self.chain();
+        let mut event = event;
+        for plugin in &chain.plugins {
+            if !plugin.hooks(event.type_name()) {
+                continue; // not interested: no thread hop
+            }
+            let HookResult {
+                event: next,
+                after: asked,
+            } = plugin.hook(session_id, event).await;
+            after.approvals.extend(asked.approvals);
+            match next {
+                Some(next) => event = next,
+                None => return Vec::new(), // dropped: later plugins never see it
+            }
+        }
+        vec![event]
+    }
+}
+
+struct PassThrough;
+
+#[async_trait::async_trait]
+impl Interceptor for PassThrough {
+    async fn intercept(&self, _: &str, event: AgentEvent, _: &mut AfterRecord) -> Vec<AgentEvent> {
+        vec![event]
+    }
+}

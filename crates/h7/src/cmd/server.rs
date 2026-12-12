@@ -3,14 +3,17 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
 use clap::Subcommand;
 use h7_client::{Client, ClientError, ConnectOptions};
+use h7_plugin::manager::{ManagerOptions, PluginManager};
 use h7_protocol::methods::{ClientKind, Empty, ServerStatusResult, method};
 use h7_protocol::{paths, transport};
 use h7_server::ServerConfig;
+use h7_server::plugins::PluginHost;
 
 /// How long `stop` waits for the server to stop accepting connections.
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
@@ -187,10 +190,19 @@ fn copy_new<F: Read + Seek>(
 
 async fn run_foreground(lock_held: bool) -> anyhow::Result<ExitCode> {
     let enable_fake_backend = std::env::var("H7_ENABLE_FAKE_BACKEND").is_ok_and(|v| v == "1");
+    // The way out when a plugin makes the server unusable.
+    let plugins_off = std::env::var("H7_DISABLE_PLUGINS").is_ok_and(|v| v == "1");
+    let plugins: Option<Arc<dyn PluginHost>> = if plugins_off {
+        None
+    } else {
+        Some(PluginManager::new(ManagerOptions::from_home()))
+    };
     h7_server::run(ServerConfig {
         enable_fake_backend,
         handle_signals: true,
         take_start_lock: !lock_held,
+        plugins,
+        bridge_exe: std::env::current_exe().ok(),
     })
     .await?;
     Ok(ExitCode::SUCCESS)
@@ -200,6 +212,7 @@ fn options(autostart: bool) -> ConnectOptions {
     ConnectOptions {
         autostart,
         kind: ClientKind::Cli,
+        capabilities: vec![],
     }
 }
 

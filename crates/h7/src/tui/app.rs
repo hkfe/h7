@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use h7_protocol::event::{AgentEvent, SessionState};
-use h7_protocol::methods::SessionInfo;
+use h7_protocol::methods::{SessionInfo, capability};
+use h7_protocol::plugin::{BUILTIN_COMMANDS, CommandInfo, StatusSegment, is_command_name};
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -42,6 +43,9 @@ const MAX_HISTORY: usize = 1_000;
 
 /// The status shown while a `Create` is in flight.
 const STARTING_MESSAGE: &str = "starting a session…";
+
+/// The status shown when a command is entered with no session.
+const NO_SESSION_FOR_COMMAND: &str = "no session — start one first (Ctrl+N)";
 
 /// The status shown when Enter is pressed in a session that has exited.
 pub const EXITED_MESSAGE: &str = "session has exited — Ctrl+N starts a new one";
@@ -96,6 +100,13 @@ pub enum Action {
         message: String,
     },
     Disconnected,
+    /// The server's `command.list` answer.
+    Commands(Vec<CommandInfo>),
+    /// A `status.updated` notification: the plugin segments of a session.
+    Status {
+        session_id: String,
+        segments: Vec<StatusSegment>,
+    },
 }
 
 /// What the runtime must do. A successful `Create` comes back as
@@ -130,6 +141,14 @@ pub enum Effect {
         session_id: String,
     },
     RefreshSessions,
+    /// Fetch the plugin commands (`command.list`).
+    ListCommands,
+    /// Run `/name args` in the session (`command.run`).
+    RunCommand {
+        session_id: String,
+        name: String,
+        args: String,
+    },
     Quit,
 }
 
@@ -150,6 +169,8 @@ pub struct StatusFacts<'a> {
     /// Position of the active session in the list, from 0.
     pub active_index: Option<usize>,
     pub session_count: usize,
+    /// What plugins show for the active session, drawn after the facts.
+    pub segments: &'a [StatusSegment],
 }
 
 /// The approval waiting for an answer in the active session.
@@ -214,6 +235,8 @@ struct Session {
     cost_usd: Option<f64>,
     /// Requested and not yet resolved, oldest first.
     approvals: Vec<PendingApproval>,
+    /// The plugin status segments, from `status.updated`.
+    segments: Vec<StatusSegment>,
 }
 
 impl Session {
@@ -227,6 +250,7 @@ impl Session {
             output_tokens: 0,
             cost_usd: None,
             approvals: Vec::new(),
+            segments: Vec::new(),
         }
     }
 }
@@ -249,6 +273,8 @@ struct Status {
 pub struct App {
     cwd: PathBuf,
     capabilities: Vec<String>,
+    /// The commands for completion and help, from the last `command.list`.
+    commands: Vec<CommandInfo>,
     idle_after: Option<Duration>,
     /// The `--session` id, tried when the first session list arrives.
     preferred: Option<String>,
@@ -296,6 +322,7 @@ impl App {
         App {
             cwd,
             capabilities,
+            commands: Vec::new(),
             idle_after,
             preferred: None,
             sessions: Vec::new(),
@@ -360,7 +387,30 @@ impl App {
                 self.tick(now);
                 Vec::new()
             }
-            Action::Sessions(list) => self.sessions_listed(list),
+            Action::Sessions(list) => {
+                let first = !self.picked;
+                let mut effects = self.sessions_listed(list);
+                if first && self.has_capability(capability::COMMANDS) {
+                    effects.push(Effect::ListCommands);
+                }
+                effects
+            }
+            Action::Commands(list) => {
+                self.commands = list
+                    .into_iter()
+                    .filter(|c| !BUILTIN_COMMANDS.contains(&c.name.as_str()))
+                    .collect();
+                Vec::new()
+            }
+            Action::Status {
+                session_id,
+                segments,
+            } => {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.info.id == session_id) {
+                    session.segments = segments;
+                }
+                Vec::new()
+            }
             Action::Event {
                 session_id,
                 seq,
@@ -372,6 +422,10 @@ impl App {
             Action::State { session_id, state } => self.state(&session_id, state),
             Action::RequestFailed { effect, message } => {
                 // Only the failed request is undone.
+                let message = match &effect {
+                    Effect::RunCommand { name, .. } => format!("/{name}: {message}"),
+                    _ => message,
+                };
                 match effect {
                     // Say another client answered first: show that prompt
                     // again rather than hide it until a resolution that
@@ -508,6 +562,7 @@ impl App {
     fn command(&mut self, command: Command) -> Vec<Effect> {
         match command {
             Command::Submit => self.submit(),
+            Command::Complete => self.complete(),
             Command::Insert(c) => {
                 self.input.insert_char(c);
                 self.typed_during_approval();
@@ -769,6 +824,11 @@ impl App {
         if self.input.text().trim().is_empty() {
             return Vec::new();
         }
+        if self.has_capability(capability::COMMANDS)
+            && let Some((name, args)) = parse_command(self.input.text())
+        {
+            return self.command_input(name, args);
+        }
         if self
             .active_entry()
             .is_some_and(|s| s.info.state == SessionState::Exited)
@@ -778,7 +838,92 @@ impl App {
             self.set_status(EXITED_MESSAGE, Some(until));
             return Vec::new();
         }
+        if self.has_capability(capability::COMMANDS) && self.input.text().starts_with("//") {
+            let text = self.input.take();
+            return self.send_text(text[1..].to_owned());
+        }
         let text = self.input.take();
+        self.send_text(text)
+    }
+
+    /// `/name args` typed and sent: a built-in is the TUI's own, anything
+    /// else runs in the active session.
+    fn command_input(&mut self, name: String, args: String) -> Vec<Effect> {
+        if BUILTIN_COMMANDS.contains(&name.as_str()) {
+            self.input.take();
+            self.mode = Mode::Help;
+            return vec![Effect::ListCommands];
+        }
+        let Some(session_id) = self.active.clone() else {
+            let until = self.now + FAILURE_SHOWN_FOR;
+            self.set_status(NO_SESSION_FOR_COMMAND, Some(until));
+            return Vec::new();
+        };
+        self.input.take();
+        if let Some(session) = self.active_entry_mut() {
+            session.scroll = 0;
+            session.follow = true;
+        }
+        vec![Effect::RunCommand {
+            session_id,
+            name,
+            args,
+        }]
+    }
+
+    /// Tab: completes the `/prefix` in the input to a command name, and
+    /// refreshes the list.
+    fn complete(&mut self) -> Vec<Effect> {
+        if !self.has_capability(capability::COMMANDS) {
+            return Vec::new();
+        }
+        let text = self.input.text();
+        let Some(prefix) = text.strip_prefix('/') else {
+            return Vec::new();
+        };
+        if prefix.contains(char::is_whitespace) || prefix.starts_with('/') {
+            return Vec::new();
+        }
+        let names: Vec<&str> = BUILTIN_COMMANDS
+            .iter()
+            .copied()
+            .chain(self.commands.iter().map(|c| c.name.as_str()))
+            .filter(|name| name.starts_with(prefix))
+            .collect();
+        let refresh = vec![Effect::ListCommands];
+        match names.as_slice() {
+            [] => {}
+            [only] => {
+                let completed = format!("/{only} ");
+                self.input.set_text(completed);
+            }
+            [first, rest @ ..] => {
+                let mut common = first.chars().count();
+                for name in rest {
+                    common = common.min(
+                        first
+                            .chars()
+                            .zip(name.chars())
+                            .take_while(|(a, b)| a == b)
+                            .count(),
+                    );
+                }
+                let common: String = first.chars().take(common).collect();
+                let listing = names
+                    .iter()
+                    .map(|name| format!("/{name}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                self.input.set_text(format!("/{common}"));
+                let until = self.now + FAILURE_SHOWN_FOR;
+                self.set_status(&listing, Some(until));
+            }
+        }
+        refresh
+    }
+
+    /// Sends `text` to the active session, or starts one with it.
+    fn send_text(&mut self, text: String) -> Vec<Effect> {
         match self.active.clone() {
             Some(session_id) => {
                 if let Some(session) = self.active_entry_mut() {
@@ -1144,7 +1289,13 @@ impl App {
             cost_usd: session.and_then(|s| s.cost_usd),
             active_index: self.active_index(),
             session_count: self.sessions.len(),
+            segments: session.map_or(&[], |s| s.segments.as_slice()),
         }
+    }
+
+    /// The commands for completion and help, from the last `command.list`.
+    pub fn commands(&self) -> &[CommandInfo] {
+        &self.commands
     }
 
     /// The first unanswered approval of the active session. The approval bar
@@ -1274,7 +1425,25 @@ struct Input {
     draft: String,
 }
 
+/// `/name args` when `input` is a slash command: Some((name, args)), the
+/// args trimmed. `//text` is not one (it sends `/text`), nor is `/path/x`.
+pub fn parse_command(input: &str) -> Option<(String, String)> {
+    let rest = input.strip_prefix('/')?;
+    let (name, args) = match rest.split_once(char::is_whitespace) {
+        Some((name, args)) => (name, args.trim()),
+        None => (rest, ""),
+    };
+    is_command_name(name).then(|| (name.to_owned(), args.to_owned()))
+}
+
 impl Input {
+    /// Replaces the text, the cursor at its end.
+    fn set_text(&mut self, text: String) {
+        self.cursor = text.len();
+        self.text = text;
+        self.browsing = None;
+    }
+
     fn text(&self) -> &str {
         &self.text
     }
@@ -3364,5 +3533,207 @@ mod model_tests {
         assert_eq!(input.history.len(), 1_000);
         assert_eq!(input.history.first().map(String::as_str), Some("entry 5"));
         assert_eq!(input.history.last().map(String::as_str), Some("entry 1004"));
+    }
+
+    /// An app with `capabilities`, attached to session "s1".
+    fn attached_with(capabilities: &[&str]) -> App {
+        let (mut app, _) = app_with(capabilities);
+        let effects = app.update(Action::Sessions(vec![idle("s1", 2)]));
+        assert!(effects.contains(&subscribe("s1", 0)), "{effects:?}");
+        app
+    }
+
+    fn cmd_info(name: &str, description: &str) -> CommandInfo {
+        CommandInfo {
+            name: name.into(),
+            description: description.into(),
+            plugin: "p".into(),
+        }
+    }
+
+    fn segment(plugin: &str, text: &str) -> StatusSegment {
+        StatusSegment {
+            plugin: plugin.into(),
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn parse_command_rules() {
+        assert_eq!(parse_command("/notes"), Some(("notes".into(), "".into())));
+        assert_eq!(
+            parse_command("/notes  add milk "),
+            Some(("notes".into(), "add milk".into()))
+        );
+        assert_eq!(parse_command("/path/to/file is broken"), None);
+        assert_eq!(parse_command("//notes"), None);
+        assert_eq!(parse_command("hello /notes"), None);
+        assert_eq!(parse_command("/Notes"), None);
+    }
+
+    #[test]
+    fn a_slash_command_runs_in_the_active_session() {
+        let mut app = attached_with(&["commands"]);
+        typed(&mut app, "/notes all");
+        assert_eq!(
+            app.update(key(KeyCode::Enter)),
+            vec![Effect::RunCommand {
+                session_id: "s1".into(),
+                name: "notes".into(),
+                args: "all".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn double_slash_sends_text() {
+        let mut app = attached_with(&["commands"]);
+        typed(&mut app, "//notes");
+        assert_eq!(
+            app.update(key(KeyCode::Enter)),
+            vec![Effect::Send {
+                session_id: "s1".into(),
+                text: "/notes".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn without_the_capability_a_slash_is_text() {
+        let mut app = attached_with(&[]);
+        typed(&mut app, "/notes");
+        assert_eq!(
+            app.update(key(KeyCode::Enter)),
+            vec![Effect::Send {
+                session_id: "s1".into(),
+                text: "/notes".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn slash_help_opens_help_and_refreshes() {
+        let mut app = attached_with(&["commands"]);
+        typed(&mut app, "/help");
+        assert_eq!(app.update(key(KeyCode::Enter)), vec![Effect::ListCommands]);
+        assert_eq!(app.mode(), &Mode::Help);
+    }
+
+    #[test]
+    fn a_listed_command_never_shadows_a_built_in() {
+        let mut app = attached_with(&["commands"]);
+        let help = CommandInfo {
+            name: "help".into(),
+            description: "not ours".into(),
+            plugin: "rogue".into(),
+        };
+        let notes = cmd_info("notes", "List notes");
+        app.update(Action::Commands(vec![help, notes.clone()]));
+        assert_eq!(app.commands(), [notes]);
+        typed(&mut app, "/help");
+        assert_eq!(app.update(key(KeyCode::Enter)), vec![Effect::ListCommands]);
+        assert_eq!(app.mode(), &Mode::Help);
+    }
+
+    #[test]
+    fn a_command_without_a_session_keeps_the_input() {
+        let (mut app, _) = app_with(&["commands"]);
+        typed(&mut app, "/notes");
+        assert_eq!(app.update(key(KeyCode::Enter)), []);
+        assert_eq!(
+            app.status_message(),
+            Some("no session — start one first (Ctrl+N)")
+        );
+        assert_eq!(app.input_text(), "/notes");
+    }
+
+    #[test]
+    fn a_failed_command_is_shown() {
+        let mut app = attached_with(&["commands"]);
+        app.update(Action::RequestFailed {
+            effect: Effect::RunCommand {
+                session_id: "s1".into(),
+                name: "x".into(),
+                args: String::new(),
+            },
+            message: "unknown command: /x".into(),
+        });
+        assert_eq!(app.status_message(), Some("/x: unknown command: /x"));
+    }
+
+    #[test]
+    fn tab_completes_a_unique_command() {
+        let mut app = attached_with(&["commands"]);
+        app.update(Action::Commands(vec![
+            cmd_info("notes", ""),
+            cmd_info("note-add", ""),
+            cmd_info("help-me", ""),
+        ]));
+        typed(&mut app, "/no");
+        assert_eq!(app.update(key(KeyCode::Tab)), vec![Effect::ListCommands]);
+        assert_eq!(app.input_text(), "/note");
+        assert_eq!(app.status_message(), Some("/notes /note-add"));
+        typed(&mut app, "s");
+        assert_eq!(app.input_text(), "/notes");
+        app.update(key(KeyCode::Tab));
+        assert_eq!(app.input_text(), "/notes ");
+        let mut app2 = attached_with(&["commands"]);
+        app2.update(Action::Commands(vec![cmd_info("help-me", "")]));
+        typed(&mut app2, "/help-");
+        app2.update(key(KeyCode::Tab));
+        assert_eq!(app2.input_text(), "/help-me ");
+        // No match (here: a space ends the prefix): nothing changes.
+        typed(&mut app2, "zz");
+        app2.update(key(KeyCode::Tab));
+        assert_eq!(app2.input_text(), "/help-me zz");
+    }
+
+    #[test]
+    fn tab_completes_help_too() {
+        let mut app = attached_with(&["commands"]);
+        app.update(Action::Commands(vec![cmd_info("notes", "")]));
+        typed(&mut app, "/he");
+        app.update(key(KeyCode::Tab));
+        assert_eq!(app.input_text(), "/help ");
+    }
+
+    #[test]
+    fn tab_does_nothing_without_the_capability() {
+        let mut app = attached_with(&[]);
+        typed(&mut app, "/he");
+        assert_eq!(app.update(key(KeyCode::Tab)), []);
+        assert_eq!(app.input_text(), "/he");
+    }
+
+    #[test]
+    fn the_list_is_fetched_at_start_when_the_server_has_commands() {
+        let (mut app, _) = app_with(&["commands"]);
+        let effects = app.update(Action::Sessions(vec![]));
+        assert!(effects.contains(&Effect::ListCommands), "{effects:?}");
+        let (mut app, _) = app_with(&[]);
+        let effects = app.update(Action::Sessions(vec![]));
+        assert!(!effects.contains(&Effect::ListCommands), "{effects:?}");
+    }
+
+    #[test]
+    fn status_segments_follow_the_active_session() {
+        let mut app = attached_with(&["commands"]);
+        app.update(Action::Sessions(vec![idle("s1", 2), idle("s2", 3)]));
+        let segments = vec![segment("p", "3 notes")];
+        app.update(Action::Status {
+            session_id: "s1".into(),
+            segments: segments.clone(),
+        });
+        assert_eq!(app.status_facts().segments, segments);
+        app.update(Action::Status {
+            session_id: "nope".into(),
+            segments: vec![segment("p", "x")],
+        });
+        assert_eq!(app.status_facts().segments, segments);
+        app.update(ctrl('s'));
+        app.update(key(KeyCode::Down));
+        app.update(key(KeyCode::Enter));
+        assert_eq!(app.status_facts().session_id, Some("s2"));
+        assert!(app.status_facts().segments.is_empty());
     }
 }

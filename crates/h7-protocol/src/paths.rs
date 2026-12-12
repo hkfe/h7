@@ -41,6 +41,14 @@ pub fn lock_file() -> PathBuf {
     home_dir().join("server.lock")
 }
 
+pub fn plugins_dir() -> PathBuf {
+    home_dir().join("plugins")
+}
+
+pub fn plugins_file() -> PathBuf {
+    home_dir().join("plugins.json")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,6 +61,8 @@ mod tests {
         assert_eq!(logs_dir(), home.path().join("logs"));
         assert_eq!(sessions_dir(), home.path().join("sessions"));
         assert_eq!(lock_file(), home.path().join("server.lock"));
+        assert_eq!(plugins_dir(), home.path().join("plugins"));
+        assert_eq!(plugins_file(), home.path().join("plugins.json"));
     }
 
     #[test]
