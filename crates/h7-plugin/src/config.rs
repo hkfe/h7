@@ -1,15 +1,18 @@
-//! `plugins.json` (which plugins the user turned off) and plugin discovery.
+//! `plugins.json` (which plugins the user turned off, and which permissions they approved) and plugin discovery.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use h7_protocol::plugin::is_plugin_name;
+use h7_protocol::plugin::{PermissionSet, is_plugin_name};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginsFile {
     #[serde(default)]
     pub disabled: BTreeSet<String>,
+    /// What the user approved for each plugin, normalized.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub approved: BTreeMap<String, PermissionSet>,
 }
 
 impl PluginsFile {
@@ -112,6 +115,7 @@ mod tests {
         let path = dir.path().join("plugins.json");
         let file = PluginsFile {
             disabled: ["b", "a"].into_iter().map(String::from).collect(),
+            ..Default::default()
         };
         file.save(&path).unwrap();
         assert_eq!(PluginsFile::load(&path), file);
@@ -123,6 +127,29 @@ mod tests {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         assert_eq!(names, ["plugins.json"], "no temp file is left");
+    }
+
+    #[test]
+    fn approvals_round_trip_and_an_m4_file_has_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plugins.json");
+        std::fs::write(
+            &path,
+            r#"{"disabled":["a"],"approved":{"g":{"exec":["git"],"sessions":"none"}}}"#,
+        )
+        .unwrap();
+        let file = PluginsFile::load(&path);
+        assert_eq!(file.approved["g"].exec, ["git"]);
+        file.save(&path).unwrap();
+        assert_eq!(PluginsFile::load(&path), file);
+
+        std::fs::write(&path, r#"{"disabled":["a"]}"#).unwrap();
+        let old = PluginsFile::load(&path);
+        assert!(old.approved.is_empty());
+        old.save(&path).unwrap();
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value, serde_json::json!({"disabled": ["a"]}));
     }
 
     #[test]

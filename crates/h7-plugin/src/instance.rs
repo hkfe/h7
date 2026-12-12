@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::FutureExt;
 use h7_protocol::event::AgentEvent;
-use h7_protocol::plugin::{ToolCallResult, ToolInfo};
+use h7_protocol::plugin::{PermissionSet, ToolCallResult, ToolInfo};
 use h7_server::bus::AfterRecord;
 use h7_server::plugins::StatusCx;
 use mlua::{Function, IntoLuaMulti, Lua, MultiValue, Value};
@@ -35,6 +35,7 @@ use crate::limits::{
     TOOL_IO_BYTES, UNRESPONSIVE_AFTER,
 };
 use crate::link::SessionLink;
+use crate::permissions::Grants;
 use crate::prelude::{self, Prelude};
 use crate::registry::{Registry, mask_of};
 use crate::sandbox::{self, MemoryLimit};
@@ -74,6 +75,8 @@ pub struct InstanceConfig {
     pub memory_bytes: usize,
     pub budgets: Budgets,
     pub link: Option<SessionLink>,
+    /// What the plugin may use; the manager sets what the user approved.
+    pub grants: Grants,
     /// Tests only: runs after the API is installed, before the sandbox closes.
     #[doc(hidden)]
     pub test_globals: Option<fn(&Lua) -> mlua::Result<()>>,
@@ -81,8 +84,10 @@ pub struct InstanceConfig {
 
 impl InstanceConfig {
     pub fn new(name: impl Into<String>, dir: PathBuf, link: Option<SessionLink>) -> Self {
+        let name = name.into();
         InstanceConfig {
-            name: name.into(),
+            grants: Grants::none(&name, &dir),
+            name,
             dir,
             memory_bytes: DEFAULT_MEMORY_BYTES,
             budgets: Budgets::default(),
@@ -231,6 +236,8 @@ impl HealthTx {
 pub struct PluginHandle {
     name: String,
     loaded: Loaded,
+    /// What the user approved for it, when that is anything.
+    permissions: Option<PermissionSet>,
     /// The event types some hook takes.
     mask: u32,
     jobs: mpsc::Sender<Job>,
@@ -255,6 +262,7 @@ impl PluginHandle {
         let (running_tx, running_rx) = watch::channel(true);
         let name = config.name.clone();
         let budgets = config.budgets.clone();
+        let permissions = (!config.grants.set().is_empty()).then(|| config.grants.set().clone());
         let args = ThreadArgs {
             config,
             // So that `h7.log` lines of the plugin thread reach the server's log.
@@ -275,6 +283,7 @@ impl PluginHandle {
         Ok(PluginHandle {
             name,
             loaded,
+            permissions,
             mask,
             jobs: jobs_tx,
             health,
@@ -287,6 +296,11 @@ impl PluginHandle {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The permissions it holds; `None` for a plugin with none.
+    pub fn permissions(&self) -> Option<&PermissionSet> {
+        self.permissions.as_ref()
     }
 
     pub fn loaded(&self) -> &Loaded {
@@ -577,6 +591,7 @@ async fn load(config: InstanceConfig, health: &Arc<HealthTx>) -> Result<Ready, S
         memory_bytes,
         budgets,
         link,
+        grants,
         test_globals,
     } = config;
     let registry = Rc::new(RefCell::new(Registry {
@@ -590,6 +605,7 @@ async fn load(config: InstanceConfig, health: &Arc<HealthTx>) -> Result<Ready, S
         dir: dir.clone(),
         registry: Rc::clone(&registry),
         link: link.clone(),
+        grants: Rc::new(grants),
         log: Box::new(move |level, line| log_line(&plugin, level, line)),
     });
     let mut prelude = None;

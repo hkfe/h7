@@ -14,6 +14,7 @@ mlua = { version = "~0.12.3", features = ["luau", "async", "serde"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+toml.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 

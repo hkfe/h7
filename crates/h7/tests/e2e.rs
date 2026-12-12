@@ -1601,11 +1601,78 @@ fn plugin_enable_of_an_unknown_name_fails() {
 }
 
 #[test]
+fn a_plugin_asks_for_approval_and_the_user_answers() {
+    use std::io::Write;
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+    plugin(home.path(), "g", NOTES);
+    std::fs::write(
+        home.path().join("plugins").join("g").join("plugin.toml"),
+        "[permissions]\nexec = [\"git\"]\n",
+    )
+    .unwrap();
+
+    let list = h7(home.path()).args(["plugin", "list"]).output().unwrap();
+    let text = stdout(&list);
+    let row = text.lines().find(|l| l.starts_with('g')).unwrap();
+    assert!(row.contains("needs_approval"), "{text}");
+    assert!(text.contains("\n  asks to: run git\n"), "{text}");
+
+    // `n` refuses.
+    let mut child = h7(home.path())
+        .args(["plugin", "approve", "g"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"n\n").unwrap();
+    let refused = child.wait_with_output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{}", describe(&refused));
+    let text = stdout(&refused);
+    assert!(text.contains("  - run git"), "{text}");
+    assert!(text.contains("not approved"), "{text}");
+
+    let yes = h7(home.path())
+        .args(["plugin", "approve", "g", "--yes"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        stdout(&yes),
+        "plugin g asks to:\n  - run git\napproved g (loaded)\n",
+        "{}",
+        describe(&yes)
+    );
+
+    let deny = h7(home.path())
+        .args(["plugin", "deny", "g"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        stdout(&deny),
+        "denied g (disabled)\n",
+        "{}",
+        describe(&deny)
+    );
+
+    let nope = h7(home.path())
+        .args(["plugin", "approve", "nope", "--yes"])
+        .output()
+        .unwrap();
+    assert_eq!(nope.status.code(), Some(1), "{}", describe(&nope));
+    assert!(
+        stderr(&nope).contains("no plugin named nope"),
+        "{}",
+        describe(&nope)
+    );
+}
+
+#[test]
 fn plugin_help_lists_the_subcommands() {
     let home = tempfile::tempdir().unwrap();
     let out = h7(home.path()).args(["plugin", "--help"]).output().unwrap();
     let text = stdout(&out);
-    for sub in ["list", "reload", "enable", "disable"] {
+    for sub in ["list", "reload", "enable", "disable", "approve", "deny"] {
         assert!(text.contains(sub), "{text}");
     }
 }

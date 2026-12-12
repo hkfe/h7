@@ -465,6 +465,7 @@ async fn hello_advertises_commands_and_plugins_only_with_a_host() {
     let hello = c.hello(&[]).await;
     assert!(hello.capabilities.contains(&"commands".to_string()));
     assert!(hello.capabilities.contains(&"plugins".to_string()));
+    assert!(hello.capabilities.contains(&"plugin_approvals".to_string()));
     shutdown(c, server).await;
     // Dropped before the second home is made: `TempHome` holds a process-wide lock.
     drop(_home);
