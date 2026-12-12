@@ -9,6 +9,7 @@
 //! `run` gives it the real terminal.
 
 pub mod app;
+pub mod glyphs;
 pub mod keys;
 pub mod layout;
 pub mod theme;
@@ -81,6 +82,10 @@ pub struct TuiArgs {
     #[arg(long)]
     no_color: bool,
 
+    /// ASCII glyphs only (also H7_ASCII=1).
+    #[arg(long)]
+    ascii: bool,
+
     /// Attach to this session instead of the most recent one for this
     /// working directory.
     #[arg(long, value_name = "ID")]
@@ -102,6 +107,9 @@ pub struct Options {
     /// Time without input before the screensaver shows; never, if `None`.
     pub idle_after: Option<Duration>,
     pub no_color: bool,
+    /// What the terminal can show: glyph set, colour depth, motion.
+    #[allow(dead_code)] // read by the view once it draws rows
+    pub caps: glyphs::Caps,
     /// The session to attach to at start (`--session`).
     pub session: Option<String>,
     /// Height of a terminal cell over its width, for the screensaver.
@@ -168,6 +176,7 @@ pub fn run(args: TuiArgs) -> anyhow::Result<()> {
             backend: args.backend,
             idle_after,
             no_color: args.no_color || std::env::var_os("NO_COLOR").is_some(),
+            caps: glyphs::Caps::detect(|k| std::env::var(k).ok(), args.ascii, cfg!(windows)),
             session: args.session,
             aspect,
             #[cfg(test)]

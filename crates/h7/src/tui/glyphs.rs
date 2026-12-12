@@ -1,0 +1,273 @@
+//! Every glyph the TUI draws, in a Unicode and an ASCII set, and the terminal
+//! capabilities that choose between them (spec §10).
+
+// The view starts drawing with these when the transcript moves to rows; until
+// then only the tests use them.
+#![allow(dead_code)]
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Caps {
+    pub ascii: bool,
+    pub truecolor: bool,
+    pub reduced_motion: bool,
+}
+
+impl Caps {
+    /// `var` reads an environment variable; `windows` is cfg!(windows).
+    pub fn detect(var: impl Fn(&str) -> Option<String>, ascii_flag: bool, windows: bool) -> Caps {
+        let set = |k: &str| var(k).is_some_and(|v| !v.is_empty() && v != "0");
+        let legacy_windows =
+            windows && var("WT_SESSION").is_none() && var("TERM_PROGRAM").is_none();
+        Caps {
+            ascii: ascii_flag
+                || set("H7_ASCII")
+                || var("TERM").as_deref() == Some("linux")
+                || legacy_windows,
+            truecolor: matches!(var("COLORTERM").as_deref(), Some("truecolor" | "24bit")),
+            reduced_motion: set("H7_REDUCED_MOTION"),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Glyphs {
+    pub prompt: &'static str,
+    pub assistant: &'static str,
+    pub thinking: &'static str,
+    pub elbow: &'static str,
+    pub done: &'static str,
+    pub failed: &'static str,
+    pub interrupted: &'static str,
+    pub pending: &'static str,
+    pub warn: &'static str,
+    pub info: &'static str,
+    pub context: &'static str,
+    pub relay: &'static str,
+    pub custom: &'static str,
+    pub dot_on: &'static str,
+    pub dot_start: &'static str,
+    pub dot_off: &'static str,
+    pub queued: &'static str,
+    pub minus: &'static str,
+    pub gap: &'static str,
+    pub fold: &'static str,
+    pub up: &'static str,
+    pub down: &'static str,
+    pub sep: &'static str,
+    pub bar: &'static str,
+    pub thin_bar: &'static str,
+    pub guard_on: &'static str,
+    pub guard_off: &'static str,
+    pub cursor: &'static str,
+    pub h: &'static str,
+    pub v: &'static str,
+    pub tl: &'static str,
+    pub tr: &'static str,
+    pub bl: &'static str,
+    pub br: &'static str,
+    pub spinner: &'static [&'static str],
+    pub still: &'static str,
+    /// One-cell level gauge, empty to full (8 steps).
+    pub level: &'static [&'static str],
+}
+
+pub static UNICODE: Glyphs = Glyphs {
+    prompt: "›",
+    assistant: "◆",
+    thinking: "∴",
+    elbow: "╰",
+    done: "✓",
+    failed: "✗",
+    interrupted: "■",
+    pending: "?",
+    warn: "!",
+    info: "·",
+    context: "+",
+    relay: "↪",
+    custom: "◇",
+    dot_on: "●",
+    dot_start: "◌",
+    dot_off: "○",
+    queued: "↳",
+    minus: "−",
+    gap: "⋮",
+    fold: "⋯",
+    up: "↑",
+    down: "↓",
+    sep: "·",
+    bar: "▎",
+    thin_bar: "▏",
+    guard_on: "▰",
+    guard_off: "▱",
+    cursor: "▍",
+    h: "─",
+    v: "│",
+    tl: "╭",
+    tr: "╮",
+    bl: "╰",
+    br: "╯",
+    spinner: &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
+    still: "◌",
+    level: &["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"],
+};
+
+pub static ASCII: Glyphs = Glyphs {
+    prompt: ">",
+    assistant: "*",
+    thinking: "~",
+    elbow: "`",
+    done: "+",
+    failed: "x",
+    interrupted: "#",
+    pending: "?",
+    warn: "!",
+    info: "-",
+    context: "+",
+    relay: ">",
+    custom: "o",
+    dot_on: "*",
+    dot_start: ".",
+    dot_off: "o",
+    queued: ">",
+    minus: "-",
+    gap: ":",
+    fold: "...",
+    up: "^",
+    down: "v",
+    sep: "|",
+    bar: "|",
+    thin_bar: "|",
+    guard_on: "#",
+    guard_off: ".",
+    cursor: "_",
+    h: "-",
+    v: "|",
+    tl: "+",
+    tr: "+",
+    bl: "+",
+    br: "+",
+    spinner: &["|", "/", "-", "\\"],
+    still: "o",
+    level: &[".", ":", "-", "=", "+", "*", "#", "@"],
+};
+
+impl Glyphs {
+    /// The set for these capabilities.
+    pub fn for_caps(caps: Caps) -> &'static Glyphs {
+        if caps.ascii { &ASCII } else { &UNICODE }
+    }
+    /// Frame `tick` of the spinner, or `still` under reduced motion.
+    pub fn spin(&self, tick: u64, reduced: bool) -> &'static str {
+        if reduced {
+            return self.still;
+        }
+        // The length is a non-zero constant in both sets, so the index is in range.
+        self.spinner[(tick % self.spinner.len() as u64) as usize]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unicode_width::UnicodeWidthStr;
+
+    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    }
+
+    #[test]
+    fn ascii_is_chosen_by_flag_env_linux_console_or_legacy_windows() {
+        assert!(Caps::detect(env(&[]), true, false).ascii);
+        assert!(Caps::detect(env(&[("H7_ASCII", "1")]), false, false).ascii);
+        assert!(Caps::detect(env(&[("TERM", "linux")]), false, false).ascii);
+        assert!(
+            Caps::detect(env(&[]), false, true).ascii,
+            "conhost: no WT_SESSION, no TERM_PROGRAM"
+        );
+        assert!(!Caps::detect(env(&[("WT_SESSION", "x")]), false, true).ascii);
+        assert!(!Caps::detect(env(&[("TERM", "xterm-256color")]), false, false).ascii);
+    }
+
+    #[test]
+    fn truecolor_and_reduced_motion_come_from_the_environment() {
+        assert!(Caps::detect(env(&[("COLORTERM", "truecolor")]), false, false).truecolor);
+        assert!(Caps::detect(env(&[("COLORTERM", "24bit")]), false, false).truecolor);
+        assert!(!Caps::detect(env(&[]), false, false).truecolor);
+        assert!(Caps::detect(env(&[("H7_REDUCED_MOTION", "1")]), false, false).reduced_motion);
+    }
+
+    fn all(g: &Glyphs) -> Vec<&'static str> {
+        let mut v = vec![
+            g.prompt,
+            g.assistant,
+            g.thinking,
+            g.elbow,
+            g.done,
+            g.failed,
+            g.interrupted,
+            g.pending,
+            g.warn,
+            g.info,
+            g.context,
+            g.relay,
+            g.custom,
+            g.dot_on,
+            g.dot_start,
+            g.dot_off,
+            g.queued,
+            g.minus,
+            g.gap,
+            g.up,
+            g.down,
+            g.sep,
+            g.bar,
+            g.thin_bar,
+            g.guard_on,
+            g.guard_off,
+            g.cursor,
+            g.h,
+            g.v,
+            g.tl,
+            g.tr,
+            g.bl,
+            g.br,
+            g.still,
+        ];
+        v.extend_from_slice(g.spinner);
+        v.extend_from_slice(g.level);
+        v
+    }
+
+    #[test]
+    fn every_glyph_is_one_cell_and_ascii_is_printable_ascii() {
+        for g in all(&UNICODE) {
+            assert_eq!(g.width(), 1, "{g:?}");
+        }
+        for g in all(&ASCII).into_iter().chain([ASCII.fold]) {
+            assert!(g.bytes().all(|b| (0x20..=0x7e).contains(&b)), "{g:?}");
+        }
+    }
+
+    #[test]
+    fn the_spinner_cycles_and_stands_still_under_reduced_motion() {
+        assert_eq!(UNICODE.spin(0, false), "⠋");
+        assert_eq!(UNICODE.spin(10, false), "⠋");
+        assert_eq!(UNICODE.spin(3, true), "◌");
+        assert_eq!(ASCII.spin(1, false), "/");
+    }
+
+    #[test]
+    fn the_level_gauge_has_eight_steps_and_no_record_symbols_are_used() {
+        assert_eq!(UNICODE.level.len(), 8);
+        assert_eq!(ASCII.level.len(), 8);
+        assert!(
+            all(&UNICODE).iter().all(|g| !g.contains('\u{23FA}')),
+            "no record symbol"
+        );
+    }
+}
