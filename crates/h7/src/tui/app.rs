@@ -299,6 +299,10 @@ pub fn input_width(columns: u16) -> u16 {
 #[derive(Debug, Clone)]
 struct Session {
     info: SessionInfo,
+    /// Events up to this seq were already in the log when this client first
+    /// saw the session: they are replayed, not live (and not timed). Fixed
+    /// at the first listing, so a refresh never turns live events into replay.
+    replay_until: u64,
     transcript: Transcript,
     /// Wrapped lines between the bottom of the transcript and the bottom of
     /// the view.
@@ -317,6 +321,7 @@ struct Session {
 impl Session {
     fn new(info: SessionInfo) -> Self {
         Session {
+            replay_until: info.last_seq,
             info,
             transcript: Transcript::default(),
             scroll: 0,
@@ -1417,7 +1422,7 @@ impl App {
         let dropped = session.transcript.dropped();
         // What the session listing already counted is a replay: it has no
         // duration to time.
-        let applied = if seq > session.info.last_seq {
+        let applied = if seq > session.replay_until {
             session.transcript.apply_live(seq, event, self.now)
         } else {
             session.transcript.apply(seq, event)
@@ -2519,6 +2524,79 @@ mod model_tests {
         (app, t0)
     }
 
+    fn turn_events(first: u64, id: &str) -> Vec<Action> {
+        vec![
+            event(id, first, user("go")),
+            event(
+                id,
+                first + 1,
+                AgentEvent::Usage {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                    cost_usd: Some(0.01),
+                },
+            ),
+            event(
+                id,
+                first + 2,
+                AgentEvent::TurnCompleted {
+                    is_error: false,
+                    result: None,
+                    turn: None,
+                },
+            ),
+        ]
+    }
+
+    fn last_took(app: &App) -> Option<Option<Duration>> {
+        match app.transcript().last() {
+            Some(Item::TurnEnd { took, .. }) => Some(*took),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn events_above_the_listed_seq_are_live_and_timed_the_rest_are_replayed() {
+        let (mut app, t0) = app();
+        let mut listed = idle("s1", 2);
+        listed.last_seq = 3;
+        app.update(Action::Sessions(vec![listed.clone()]));
+        // Replay: seqs 1..=3 were in the log already.
+        for action in turn_events(1, "s1") {
+            app.update(action);
+        }
+        assert_eq!(
+            last_took(&app),
+            Some(None),
+            "a replayed turn has no duration"
+        );
+        // Live: a refresh in between does not turn the next events to replay.
+        listed.last_seq = 50;
+        app.update(Action::Sessions(vec![listed]));
+        let mut actions = turn_events(4, "s1").into_iter();
+        app.update(actions.next().unwrap());
+        tick(&mut app, t0, 5_000);
+        for action in actions {
+            app.update(action);
+        }
+        let took = last_took(&app).flatten().expect("a live turn is timed");
+        assert!(took >= Duration::from_secs(4), "{took:?}");
+    }
+
+    #[test]
+    fn a_session_created_here_is_all_live() {
+        let (mut app, t0) = app();
+        app.update(Action::Created {
+            session_id: "n1".into(),
+        });
+        let mut actions = turn_events(1, "n1").into_iter();
+        app.update(actions.next().unwrap());
+        tick(&mut app, t0, 2_000);
+        for action in actions {
+            app.update(action);
+        }
+        assert!(last_took(&app).flatten().is_some());
+    }
     // ----- Step 4: sessions -----
 
     #[test]

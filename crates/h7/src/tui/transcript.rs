@@ -60,9 +60,9 @@ pub enum Item {
     Exited(Option<i32>),
     /// Something worth a line that is not part of the conversation.
     Notice(NoticeLevel, String),
-    /// Context a plugin attached to a message: `⊕ context from <from>: <first line>`.
+    /// Context a plugin attached to a message: `context from <from>: <first line>` behind the context glyph.
     Context(String),
-    /// A message relayed between sessions: `⇄ <from> → <to> (hop <n>): <first line>`.
+    /// A message relayed between sessions: `<from> to <to> (hop <n>): <first line>` behind the relay glyph.
     Relay(String),
     /// A plugin's own event: the lines its formatter made (empty: the fallback line).
     Custom {
@@ -344,7 +344,7 @@ impl Transcript {
             }
             AgentEvent::Context { text, from } => {
                 self.close_partial();
-                let line = format!("⊕ context from {from}: {}", head_line(text));
+                let line = format!("context from {from}: {}", head_line(text));
                 self.push(Item::Context(sanitize(&line)));
             }
             AgentEvent::Relay {
@@ -355,7 +355,7 @@ impl Transcript {
             } => {
                 self.close_partial();
                 let line = format!(
-                    "⇄ {} → {} (hop {hop}): {}",
+                    "relay from {} to {} (hop {hop}): {}",
                     crate::render::short_id(from),
                     crate::render::short_id(to),
                     head_line(text)
@@ -543,9 +543,7 @@ impl Transcript {
     pub fn scroll_rows(&mut self, width: u16) -> usize {
         self.line_count(width) + self.card_rows(width)
     }
-}
 
-impl Transcript {
     /// Rows the session card takes at the top, counted in the scroll range:
     /// the card and, once there are items, the blank row under it.
     pub fn card_rows(&self, _width: u16) -> usize {
@@ -787,9 +785,14 @@ fn wrap_item(index: usize, item: &Item, width: usize, rows: &mut Vec<Row>, g: &G
         }
         // One dim row each; the rest of the text is in the session's log.
         Item::Context(text) | Item::Relay(text) => {
+            let glyph = if matches!(item, Item::Context(_)) {
+                g.context
+            } else {
+                g.relay
+            };
             rows.push(Row::new(
                 index,
-                None,
+                Some(Seg::new(glyph, Tone::Dim)),
                 vec![Seg::new(truncate(text, width), Tone::Dim)],
             ));
         }
@@ -814,7 +817,7 @@ fn wrap_item(index: usize, item: &Item, width: usize, rows: &mut Vec<Row>, g: &G
                     }
                     rows.push(Row::new(
                         index,
-                        Some(Seg::new(CUSTOM_GUTTER, Tone::Dim)),
+                        Some(Seg::new(g.custom, Tone::Dim)),
                         vec![seg],
                     ));
                 }
@@ -827,9 +830,6 @@ fn wrap_item(index: usize, item: &Item, width: usize, rows: &mut Vec<Row>, g: &G
         }
     }
 }
-
-/// What every line of a plugin's custom block starts with.
-const CUSTOM_GUTTER: &str = "│";
 
 /// The first line of `text`.
 fn head_line(text: &str) -> &str {
@@ -1250,10 +1250,10 @@ mod tests {
             texts(&wrap(t.items(), 14)),
             [
                 "  [build/result]",
-                "│ build passed",
-                "│ 2 warnings in",
-                "│ a long line",
-                "│ here",
+                "◇ build passed",
+                "◇ 2 warnings in",
+                "◇ a long line",
+                "◇ here",
             ]
         );
     }
@@ -1270,7 +1270,7 @@ mod tests {
         assert_eq!(lines[0].text(), "  [build/result]");
         assert_eq!(lines[0].gutter, None);
         for line in &lines[1..] {
-            assert!(line.text().starts_with("│ "), "{line:?}");
+            assert!(line.text().starts_with("◇ "), "{line:?}");
         }
         assert_eq!(lines.len(), 3);
     }
@@ -1979,9 +1979,9 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "  ⊕ context from notes: first",
+                "+ context from notes: first",
                 "",
-                "  ⇄ abcdefgh → s2 (hop 1): hi",
+                "↪ relay from abcdefgh to s2 (hop 1): hi",
             ]
         );
     }
@@ -2115,12 +2115,35 @@ mod tests {
                 text: "yo".into(),
                 partial: false,
             },
+            AgentEvent::Context {
+                text: "notes".into(),
+                from: "n".into(),
+            },
+            AgentEvent::Relay {
+                from: "a".into(),
+                to: "b".into(),
+                hop: 1,
+                text: "x".into(),
+            },
+            custom(Some(vec![Span::plain("built")])),
             AgentEvent::SessionExited { code: None },
         ]);
-        let texts = glyph_texts(&wrap_tail(t.items(), 40, 20, &crate::tui::glyphs::ASCII));
+        let texts = glyph_texts(&wrap_tail(t.items(), 40, 30, &crate::tui::glyphs::ASCII));
+        assert!(
+            texts.iter().any(|t| t.starts_with("+ context from n")),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.starts_with("> relay from a to b")),
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|t| t == "o built"), "{texts:?}");
         assert_eq!(texts[0], "| hi");
         assert_eq!(texts[2], "* yo");
-        assert!(texts[4].starts_with("  -- session exited -"), "{texts:?}");
+        assert!(
+            texts.iter().any(|t| t.starts_with("  -- session exited -")),
+            "{texts:?}"
+        );
         assert!(texts.iter().all(|t| t.is_ascii()), "{texts:?}");
     }
 
