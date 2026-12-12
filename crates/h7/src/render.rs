@@ -106,8 +106,8 @@ pub fn render(
         | AgentEvent::Usage { .. }
         | AgentEvent::TurnCompleted { .. }
         | AgentEvent::Raw { .. }
-        // An event type from a newer server.
         | AgentEvent::Notice { .. }
+        // An event type from a newer server.
         | AgentEvent::Unknown => Ok(()),
     }
 }
