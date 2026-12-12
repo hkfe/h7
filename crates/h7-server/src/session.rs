@@ -292,6 +292,38 @@ pub enum SessionError {
     TooLarge(String),
     #[error("relay from {from} to {to} refused: hop {hop} is more than {MAX_HOPS}")]
     HopLimit { from: String, to: String, hop: u32 },
+    #[error("timed out")]
+    Timeout,
+}
+
+/// The most events one `history` call returns.
+pub const HISTORY_LIMIT: usize = 500;
+
+/// What `wait` waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitFor {
+    /// The session is idle with nothing queued (or has exited).
+    Idle,
+    /// The session has exited.
+    Exited,
+    /// The given turn has ended (or the session has exited).
+    Turn(u64),
+}
+
+/// How a turn ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnEnd {
+    pub turn: u64,
+    pub is_error: bool,
+    pub result: Option<String>,
+}
+
+/// What `wait` saw when it returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitOutcome {
+    pub state: SessionState,
+    /// The end of the awaited turn; `None` unless waiting for a turn that ended.
+    pub turn: Option<TurnEnd>,
 }
 
 /// What the session list mutex guards.
@@ -494,6 +526,7 @@ impl SessionManager {
             _ => None,
         };
         let config = SessionConfig {
+            session_id: id.clone(),
             cwd: params.cwd.clone(),
             permission_mode: params.permission_mode.clone(),
             tools,
@@ -574,6 +607,43 @@ impl SessionManager {
     pub fn list(&self) -> Vec<SessionInfo> {
         let sessions = self.sessions().all.clone();
         sessions.iter().map(|s| s.info()).collect()
+    }
+
+    /// Up to `limit` (at most [`HISTORY_LIMIT`]) stored events with seq > `from_seq`.
+    pub fn history(
+        &self,
+        id: &str,
+        from_seq: u64,
+        limit: usize,
+    ) -> Result<Vec<(u64, AgentEvent)>, SessionError> {
+        let session = self.get(id)?;
+        let log = session.lock();
+        let start = log.events.partition_point(|(seq, _)| *seq <= from_seq);
+        Ok(log.events[start..]
+            .iter()
+            .take(limit.min(HISTORY_LIMIT))
+            .cloned()
+            .collect())
+    }
+
+    /// The project the session's cwd belongs to; see [`crate::project`].
+    pub fn project_root(&self, id: &str) -> Result<PathBuf, SessionError> {
+        Ok(crate::project::project_root(&self.get(id)?.cwd))
+    }
+
+    /// Returns once `until` holds: the session is idle with nothing queued, it
+    /// has exited, or turn `n` has ended (an exit also answers a turn wait,
+    /// with `turn: None`).
+    pub async fn wait(
+        &self,
+        id: &str,
+        until: WaitFor,
+        timeout: Duration,
+    ) -> Result<WaitOutcome, SessionError> {
+        let session = self.get(id)?;
+        tokio::time::timeout(timeout, session.wait(until))
+            .await
+            .map_err(|_| SessionError::Timeout)
     }
 
     /// Stored events with seq > from_seq, plus a receiver for everything after them.
@@ -1085,6 +1155,72 @@ impl Session {
             pending_approvals: u32::try_from(log.pending.len()).unwrap_or(u32::MAX),
             model: log.model.clone(),
             mode: log.mode.clone(),
+        }
+    }
+
+    async fn wait(&self, until: WaitFor) -> WaitOutcome {
+        let mut from_seq = 0;
+        loop {
+            let Subscription {
+                state,
+                replay,
+                mut live,
+                ..
+            } = self.subscribe(from_seq);
+            // Facts true at the moment of subscribing.
+            if let WaitFor::Turn(n) = until
+                && let Some(end) = replay.iter().find_map(|(_, e)| turn_end(e, n))
+            {
+                return WaitOutcome {
+                    state,
+                    turn: Some(end),
+                };
+            }
+            if let Some(last) = replay.last() {
+                from_seq = last.0;
+            }
+            if self.satisfied(until, state) {
+                return WaitOutcome { state, turn: None };
+            }
+            loop {
+                match live.recv().await {
+                    Ok(SessionUpdate::Event { seq, event }) => {
+                        from_seq = seq;
+                        if let WaitFor::Turn(n) = until
+                            && let Some(end) = turn_end(&event, n)
+                        {
+                            return WaitOutcome {
+                                state: self.lock().state,
+                                turn: Some(end),
+                            };
+                        }
+                    }
+                    Ok(SessionUpdate::State(state)) => {
+                        if self.satisfied(until, state) {
+                            return WaitOutcome { state, turn: None };
+                        }
+                    }
+                    Ok(SessionUpdate::Status(_)) => {}
+                    // Fell behind: subscribe again from the last seen seq.
+                    Err(broadcast::error::RecvError::Lagged(_)) => break,
+                    Err(broadcast::error::RecvError::Closed) => {
+                        return WaitOutcome {
+                            state: SessionState::Exited,
+                            turn: None,
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    fn satisfied(&self, until: WaitFor, state: SessionState) -> bool {
+        match until {
+            WaitFor::Exited | WaitFor::Turn(_) => state == SessionState::Exited,
+            WaitFor::Idle => {
+                state == SessionState::Exited
+                    || (state == SessionState::Idle && self.lock().queue.is_empty())
+            }
         }
     }
 
@@ -1961,6 +2097,21 @@ fn unique_id(
     }
 }
 
+fn turn_end(event: &AgentEvent, n: u64) -> Option<TurnEnd> {
+    match event {
+        AgentEvent::TurnCompleted {
+            is_error,
+            result,
+            turn: Some(t),
+        } if *t == n => Some(TurnEnd {
+            turn: n,
+            is_error: *is_error,
+            result: result.clone(),
+        }),
+        _ => None,
+    }
+}
+
 fn log_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.jsonl"))
 }
@@ -1999,6 +2150,29 @@ mod tests {
     use h7_protocol::event::{NoticeLevel, ToolKind};
 
     const WAIT: Duration = Duration::from_secs(5);
+
+    /// A manager with `extra` registered beside the fake backend.
+    fn manager_with_backend(extra: Arc<dyn crate::backend::Backend>) -> SessionManager {
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(FakeBackend));
+        registry.register(extra);
+        SessionManager::new(registry, EventBus::new())
+    }
+
+    /// Records the `session_id` it is spawned with, then runs as the fake.
+    struct RecordConfig(Arc<Mutex<Option<String>>>);
+
+    #[async_trait::async_trait]
+    impl crate::backend::Backend for RecordConfig {
+        fn name(&self) -> &'static str {
+            "record"
+        }
+
+        async fn spawn(&self, config: SessionConfig) -> anyhow::Result<BackendHandle> {
+            *self.0.lock().unwrap() = Some(config.session_id.clone());
+            FakeBackend.spawn(config).await
+        }
+    }
 
     fn manager_with(bus: EventBus) -> SessionManager {
         let mut registry = BackendRegistry::new();
@@ -2284,6 +2458,142 @@ mod tests {
 
     fn seqs(events: &[(u64, AgentEvent)]) -> Vec<u64> {
         events.iter().map(|(seq, _)| *seq).collect()
+    }
+
+    #[tokio::test]
+    async fn history_pages_through_the_log() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(Some("burst 30"))).await;
+        sessions
+            .wait(&id, WaitFor::Idle, Duration::from_secs(5))
+            .await
+            .unwrap();
+        let all = sessions.history(&id, 0, HISTORY_LIMIT).unwrap();
+        assert_eq!(seqs(&all), (1..=all.len() as u64).collect::<Vec<_>>());
+        let page = sessions.history(&id, 5, 10).unwrap();
+        assert_eq!(seqs(&page), (6..=15).collect::<Vec<_>>());
+        // The limit is capped.
+        assert!(sessions.history(&id, 0, usize::MAX).unwrap().len() <= HISTORY_LIMIT);
+        assert!(matches!(
+            sessions.history("nope", 0, 1),
+            Err(SessionError::NotFound(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn wait_for_a_turn_returns_its_end() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(None)).await;
+        let turn = sessions.send(&id, "hi".into()).await.unwrap();
+        let outcome = sessions
+            .wait(&id, WaitFor::Turn(turn), Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome.turn,
+            Some(TurnEnd {
+                turn,
+                is_error: false,
+                result: Some("echo: hi".into())
+            })
+        );
+        // Waiting for a turn that already ended answers from the log at once.
+        let again = sessions
+            .wait(&id, WaitFor::Turn(turn), Duration::from_millis(50))
+            .await
+            .unwrap();
+        assert_eq!(again.turn, outcome.turn);
+    }
+
+    #[tokio::test]
+    async fn wait_idle_covers_queued_turns() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(None)).await;
+        sessions.send(&id, "slow".into()).await.unwrap();
+        sessions.send(&id, "after".into()).await.unwrap();
+        let outcome = sessions
+            .wait(&id, WaitFor::Idle, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(outcome.state, SessionState::Idle);
+        let info = sessions.list().into_iter().find(|s| s.id == id).unwrap();
+        assert_eq!(info.queued, 0);
+        // Already idle: at once.
+        let started = tokio::time::Instant::now();
+        sessions
+            .wait(&id, WaitFor::Idle, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_millis(50));
+    }
+
+    #[tokio::test]
+    async fn wait_times_out_and_sees_exits() {
+        let _home = TempHome::new();
+        let sessions = Arc::new(manager());
+        let id = create(&sessions, params(None)).await;
+        sessions.send(&id, "slow".into()).await.unwrap();
+        assert!(matches!(
+            sessions
+                .wait(&id, WaitFor::Turn(99), Duration::from_millis(100))
+                .await,
+            Err(SessionError::Timeout)
+        ));
+        let waiter = {
+            let (sessions, id) = (sessions.clone(), id.clone());
+            tokio::spawn(async move {
+                sessions
+                    .wait(&id, WaitFor::Exited, Duration::from_secs(5))
+                    .await
+            })
+        };
+        sessions.close(&id).await.unwrap();
+        assert_eq!(waiter.await.unwrap().unwrap().state, SessionState::Exited);
+        // A turn that can no longer end: the exit answers the wait.
+        let outcome = sessions
+            .wait(&id, WaitFor::Turn(99), Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!((outcome.state, outcome.turn), (SessionState::Exited, None));
+    }
+
+    #[tokio::test]
+    async fn the_backend_is_spawned_with_the_session_id() {
+        let _home = TempHome::new();
+        let seen = Arc::new(Mutex::new(None));
+        let sessions = manager_with_backend(Arc::new(RecordConfig(seen.clone())));
+        let id = create(
+            &sessions,
+            SessionCreateParams {
+                backend: "record".into(),
+                ..params(None)
+            },
+        )
+        .await;
+        assert_eq!(seen.lock().unwrap().as_deref(), Some(id.as_str()));
+    }
+
+    #[tokio::test]
+    async fn the_project_root_follows_the_cwd() {
+        let _home = TempHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let sessions = manager();
+        let id = create(
+            &sessions,
+            SessionCreateParams {
+                cwd: dir.path().join("."),
+                ..params(None)
+            },
+        )
+        .await;
+        assert_eq!(
+            sessions.project_root(&id).unwrap(),
+            std::fs::canonicalize(dir.path()).unwrap()
+        );
     }
 
     fn text(text: &str, partial: bool) -> AgentEvent {
@@ -2719,6 +3029,16 @@ mod tests {
         let events = events_until(&sessions, &fresh, is_turn_end).await;
         let events: Vec<_> = events.into_iter().map(|(_, e)| e).collect();
         assert_eq!(events, hi_turn());
+    }
+
+    #[test]
+    fn reserved_ids_are_skipped() {
+        let home = TempHome::new();
+        let dir = home.path().join("sessions");
+        let mut candidates = ["aaaaaaaa", "bbbbbbbb"].into_iter().map(str::to_string);
+        let reserved = ["aaaaaaaa".to_string()];
+        let id = unique_id(&[], &reserved, &dir, || candidates.next().unwrap());
+        assert_eq!(id, "bbbbbbbb");
     }
 
     #[test]

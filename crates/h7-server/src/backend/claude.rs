@@ -781,6 +781,7 @@ mod tests {
 
     fn config(permission_mode: Option<&str>) -> SessionConfig {
         SessionConfig {
+            session_id: "test".into(),
             cwd: std::env::temp_dir(),
             permission_mode: permission_mode.map(str::to_string),
             tools: None,

@@ -567,6 +567,7 @@ mod tests {
 
     async fn spawn_with(tools: Option<PluginTools>) -> BackendHandle {
         let config = SessionConfig {
+            session_id: "test".into(),
             cwd: std::env::temp_dir(),
             permission_mode: None,
             tools,

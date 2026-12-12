@@ -2956,6 +2956,7 @@ mod backend_tests {
 
     fn config() -> SessionConfig {
         SessionConfig {
+            session_id: "test".into(),
             cwd: std::env::temp_dir(),
             permission_mode: None,
             tools: None,

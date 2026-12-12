@@ -278,6 +278,7 @@ fn session_error(error: SessionError) -> RpcError {
         SessionError::NotFound(_) => code::SESSION_NOT_FOUND,
         SessionError::UnknownBackend(_) => code::UNKNOWN_BACKEND,
         SessionError::Backend(_) | SessionError::Exited(_) => code::BACKEND_FAILED,
+        SessionError::Timeout => code::PLUGIN_FAILED,
         SessionError::ShuttingDown => code::SHUTTING_DOWN,
         SessionError::ApprovalNotPending(_) => code::APPROVAL_NOT_PENDING,
         SessionError::Unsupported(_)
