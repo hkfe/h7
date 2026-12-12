@@ -101,7 +101,9 @@
 //! Only a session that names `full-access` (as its permission mode, or with
 //! `/mode full-access`) runs without a sandbox or approvals; nothing else
 //! ever widens it, and the Claude mode names are accepted at session creation
-//! only (see [`policy_for`]), not as switch targets.
+//! only (see [`policy_for`]), not as switch targets. Only the user can name
+//! it: plugins are refused `full-access` by the core actions
+//! (`plugins::refuse_unprompted_mode`), for a switch and for a new session.
 //!
 //! Models come from Codex's `model/list` (visible models, by `id`), asked
 //! after a thread opens while the backend has no list yet, and cached for the
