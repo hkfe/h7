@@ -93,6 +93,12 @@ pub struct ToolCallParams {
     pub name: String,
     #[serde(default)]
     pub input: Value,
+    /// The session whose agent made the call, if any (the bridge reads it
+    /// from `H7_SESSION`). For a backend whose agent may run a plugin tool
+    /// without asking first, the server asks for approval in this session
+    /// before it runs the tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -184,6 +190,14 @@ mod tests {
         assert_eq!(run.args, "");
         let call: ToolCallParams = serde_json::from_value(json!({"name":"t"})).unwrap();
         assert_eq!(call.input, serde_json::Value::Null);
+        assert_eq!(call.session_id, None);
+        assert_eq!(
+            serde_json::to_value(&call).unwrap(),
+            json!({"name":"t","input":null})
+        );
+        let call: ToolCallParams =
+            serde_json::from_value(json!({"name":"t","session_id":"s1"})).unwrap();
+        assert_eq!(call.session_id.as_deref(), Some("s1"));
     }
 
     #[test]

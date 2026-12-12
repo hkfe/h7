@@ -512,6 +512,46 @@ async fn plugin_and_tool_methods_reach_the_host() {
     shutdown(c, server).await;
 }
 
+/// A call that names its session runs at once when the session's backend
+/// does not gate tools (the fake, like Claude Code, asks itself); a call for
+/// a session that does not exist does not run.
+#[tokio::test]
+async fn a_tool_call_naming_its_session() {
+    let _home = TempHome::new();
+    let server = start(Some(Arc::new(StubHost::default())));
+    let mut c = Conn::open().await;
+    c.hello(&[]).await;
+    let id = c.create(None).await;
+
+    let result: ToolCallResult = ok(c
+        .request(
+            method::TOOL_CALL,
+            json!({"name": "echo", "input": {"text": "hi"}, "session_id": id}),
+        )
+        .await);
+    assert_eq!(result.text, "hi");
+    assert!(!result.is_error);
+
+    let (code_, _) = err(c
+        .request(
+            method::TOOL_CALL,
+            json!({"name": "echo", "input": {"text": "hi"}, "session_id": "nope"}),
+        )
+        .await);
+    assert_eq!(code_, code::SESSION_NOT_FOUND);
+
+    // An unknown tool is the host's answer: there is nothing to approve.
+    let result: ToolCallResult = ok(c
+        .request(
+            method::TOOL_CALL,
+            json!({"name": "ghost", "input": {}, "session_id": "nope"}),
+        )
+        .await);
+    assert!(result.is_error);
+    assert_eq!(result.text, "unknown tool: ghost");
+    shutdown(c, server).await;
+}
+
 #[tokio::test]
 async fn a_slow_command_does_not_block_the_connection() {
     let _home = TempHome::new();

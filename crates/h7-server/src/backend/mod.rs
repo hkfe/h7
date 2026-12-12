@@ -26,6 +26,9 @@ use tokio::sync::mpsc;
 /// configuration; tool names and kinds derive from it.
 pub const H7_MCP_SERVER: &str = "h7";
 
+/// The environment variable that names a bridge's session.
+pub const SESSION_ENV: &str = "H7_SESSION";
+
 use crate::plugins::PluginHost;
 #[cfg(test)]
 use crate::{
@@ -83,6 +86,14 @@ impl McpLaunch {
         }
     }
 
+    /// The launch for one session: `H7_SESSION` tells the bridge which
+    /// session its calls come from, so the server can gate them there.
+    pub fn for_session(&self, session_id: &str) -> McpLaunch {
+        let mut launch = self.clone();
+        launch.env.push((SESSION_ENV.into(), session_id.into()));
+        launch
+    }
+
     /// The JSON Claude Code takes for `--mcp-config` (inline: no file to
     /// write or clean up).
     pub fn config_json(&self) -> String {
@@ -108,6 +119,13 @@ pub struct BackendInfo {
     /// Whether the backend's agent can be given extra tools over MCP (used
     /// for plugin tools from Milestone 4).
     pub tool_injection: bool,
+    /// Whether H7 itself asks for approval (an `ApprovalRequested` of kind
+    /// `plugin` in the session) before it runs each plugin tool call the
+    /// agent makes, instead of relying on the agent to ask first. True for
+    /// an agent that may call an MCP tool without asking (Codex); false for
+    /// one whose own permission prompt already reaches H7 as an approval
+    /// (Claude Code's `can_use_tool`), where a second prompt would ask twice.
+    pub gate_tools: bool,
 }
 
 /// A running backend session. Its `events` stream ends with `SessionExited`,
@@ -126,6 +144,7 @@ pub trait Backend: Send + Sync {
         BackendInfo {
             name: self.name(),
             tool_injection: false,
+            gate_tools: false,
         }
     }
 
@@ -276,6 +295,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_session_launch_names_its_session() {
+        let _home = TempHome::new();
+        let base = McpLaunch::bridge(PathBuf::from("/bin/h7"));
+        let launch = base.for_session("s1");
+        assert_eq!(launch.command, base.command);
+        assert_eq!(launch.args, base.args);
+        assert_eq!(launch.env[..1], base.env[..]);
+        assert_eq!(launch.env[1], ("H7_SESSION".to_string(), "s1".to_string()));
+    }
+
     /// A backend that keeps the default description.
     struct Plain;
 
@@ -297,15 +327,18 @@ mod tests {
             BackendInfo {
                 name: "claude",
                 tool_injection: true,
+                // Claude Code asks itself (`can_use_tool`); H7 asking too
+                // would prompt twice.
+                gate_tools: false,
             }
         );
         assert_eq!(
             codex::CodexBackend::new().describe(),
             BackendInfo {
                 name: "codex",
-                // Not until an h7 tool call through Codex is proven to raise an
-                // H7 approval of kind plugin before it runs.
-                tool_injection: false,
+                tool_injection: true,
+                // Codex may call an MCP tool without asking: H7 asks itself.
+                gate_tools: true,
             }
         );
         assert_eq!(
@@ -317,6 +350,7 @@ mod tests {
             BackendInfo {
                 name: "fake",
                 tool_injection: true,
+                gate_tools: false,
             }
         );
         assert_eq!(
@@ -324,6 +358,7 @@ mod tests {
             BackendInfo {
                 name: "plain",
                 tool_injection: false,
+                gate_tools: false,
             }
         );
         for grace in [

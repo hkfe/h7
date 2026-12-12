@@ -70,6 +70,26 @@
 //! `BackendError` comes first). An answer still waiting for a channel slot
 //! when the session exits loses to the exit's cancellation.
 //!
+//! # Plugin tool gate
+//!
+//! A backend whose agent may run an MCP tool without asking first (Codex:
+//! [`crate::backend::BackendInfo::gate_tools`]) does not decide whether a
+//! plugin tool runs. The bridge its agent starts names the session
+//! (`H7_SESSION`, set when the session is created; its id is chosen before the
+//! backend is spawned), and every `tool.call` from it first goes through
+//! [`SessionManager::authorize_tool`]: the session asks for approval itself,
+//! as `ApprovalRequested { id: "h7-tool-<n>", tool: "h7.<tool>", kind: Plugin,
+//! input }`, passed through the bus and recorded like a backend's request, so
+//! clients answer it and plugin hooks may approve it. The call waits for the
+//! resolution, whatever records it: an answer (the first wins, hooks may turn
+//! an allow into a deny), an interrupt or an exit (denied), or the timeout
+//! ([`TOOL_APPROVAL_TIMEOUT`], denied with a notice). Only an approval lets
+//! the tool run. An answer to such an approval is recorded and handed to the
+//! waiting call; the backend is not told, since it never asked. A request the
+//! bus drops, or one made while the session exits or is interrupted, is
+//! denied. If the call's caller goes away, a still pending approval is
+//! resolved as denied.
+//!
 //! # Locking
 //!
 //! Each session has one `std::sync::Mutex<Log>`. It guards the session state,
@@ -127,8 +147,8 @@
 //! session carries on; the in-memory log stays complete. When the session exits
 //! the queue closes; the writer drains it and finishes, and `close` waits for it.
 
-use std::collections::VecDeque;
 use std::collections::hash_map::RandomState;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -136,18 +156,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::FutureExt;
-use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState};
+use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState, ToolKind};
 use h7_protocol::methods::{SessionCreateParams, SessionCreateResult, SessionInfo};
 use h7_protocol::paths;
 use serde::Serialize;
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tracing::instrument::WithSubscriber;
 
 use crate::backend::conform::{Conform, Violation};
 use crate::backend::{
-    AgentCommand, BackendHandle, BackendRegistry, McpLaunch, PluginTools, SessionConfig,
+    AgentCommand, BackendHandle, BackendRegistry, H7_MCP_SERVER, McpLaunch, PluginTools,
+    SessionConfig,
 };
 use crate::bus::{AfterRecord, EventBus, Processed};
 use crate::plugins::{PluginHost, StatusCx};
@@ -167,6 +188,12 @@ const CLOSE_MARGIN: Duration = Duration::from_secs(3);
 /// Each plugin is bounded by its own budget; this is the backstop for the whole chain.
 /// How long `create` waits for the plugin host to finish loading.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a plugin tool call H7 gates (see "Plugin tool gate") waits for
+/// its approval before it is denied: the plugin host's budget for one tool
+/// call (`h7_plugin::limits::TOOL_BUDGET`).
+pub const TOOL_APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
+/// The prefix of the ids of approvals H7 asks for itself; never a backend's.
+const GATE_ID_PREFIX: &str = "h7-tool-";
 
 /// What a [`SessionManager`] takes besides its backends and its bus.
 #[derive(Default)]
@@ -232,6 +259,8 @@ struct Registry {
     exited: VecDeque<String>,
     /// Set by `close_all`; no session is added from then on.
     closing: bool,
+    /// Ids chosen for sessions whose backend is still starting.
+    reserved: Vec<String>,
 }
 
 impl Registry {
@@ -270,6 +299,8 @@ pub struct SessionManager {
     options: SessionOptions,
     /// How long `create` waits for `options.ready`.
     ready_timeout: Duration,
+    /// How long a gated plugin tool call waits for its approval.
+    tool_approval_timeout: Duration,
 }
 
 impl SessionManager {
@@ -305,7 +336,16 @@ impl SessionManager {
             backstop: BUS_BACKSTOP,
             options,
             ready_timeout: READY_TIMEOUT,
+            tool_approval_timeout: TOOL_APPROVAL_TIMEOUT,
         }
+    }
+
+    /// [`Self::new`], with gated plugin tool calls waiting at most `timeout`
+    /// for their approval.
+    #[cfg(test)]
+    pub(crate) fn with_tool_approval_timeout(mut self, timeout: Duration) -> Self {
+        self.tool_approval_timeout = timeout;
+        self
     }
 
     /// [`Self::new`], with the wait for the plugin host limited to `timeout`.
@@ -384,13 +424,29 @@ impl SessionManager {
             .get(&params.backend)
             .ok_or_else(|| SessionError::UnknownBackend(params.backend.clone()))?;
         let close_timeout = backend.shutdown_grace() + CLOSE_MARGIN;
-        let tools = match &self.options.plugins {
-            Some(host) if backend.describe().tool_injection && !host.tools().is_empty() => {
-                Some(PluginTools {
-                    launch: self.options.bridge.clone(),
-                    host: Arc::clone(host),
-                })
+        let info = backend.describe();
+        let dir = paths::sessions_dir();
+        // The id is chosen before the spawn, so that the bridge the agent
+        // starts can name its session (see "Plugin tool gate").
+        let id = {
+            let mut sessions = self.sessions();
+            if sessions.closing {
+                return Err(SessionError::ShuttingDown);
             }
+            let id = unique_id(&sessions.all, &sessions.reserved, &dir, random_id);
+            sessions.reserved.push(id.clone());
+            id
+        };
+        // Released however `create` ends, even if its future is dropped.
+        let mut reservation = Reservation {
+            registry: &self.sessions,
+            id: Some(id.clone()),
+        };
+        let tools = match &self.options.plugins {
+            Some(host) if info.tool_injection && !host.tools().is_empty() => Some(PluginTools {
+                launch: self.options.bridge.as_ref().map(|b| b.for_session(&id)),
+                host: Arc::clone(host),
+            }),
             _ => None,
         };
         let config = SessionConfig {
@@ -406,9 +462,10 @@ impl SessionManager {
             .await
             .map_err(|e| SessionError::Backend(format!("{e:#}")))?;
 
-        let dir = paths::sessions_dir();
         let session = {
             let mut sessions = self.sessions();
+            sessions.reserved.retain(|r| *r != id);
+            reservation.id = None;
             // Checked again under the lock `close_all` sets it under, so a
             // session either is refused or is among those it closes.
             if sessions.closing {
@@ -416,11 +473,11 @@ impl SessionManager {
                 abandon(commands, events, close_timeout);
                 return Err(SessionError::ShuttingDown);
             }
-            let id = unique_id(&sessions.all, &dir, random_id);
             let session = Arc::new(Session::start(
                 id,
                 params.backend,
                 params.cwd,
+                info.gate_tools,
                 commands,
                 self.bus.clone(),
                 close_timeout,
@@ -510,6 +567,25 @@ impl SessionManager {
         self.get(id)?.approve(approval_id, approved).await
     }
 
+    /// Whether a plugin tool call made by the agent of session `id` may run.
+    /// For a backend that gates tools, the session asks for approval and this
+    /// waits for the answer (see "Plugin tool gate" in the module docs);
+    /// otherwise the agent has asked already, and the answer is yes.
+    pub async fn authorize_tool(
+        &self,
+        id: &str,
+        name: &str,
+        input: serde_json::Value,
+    ) -> Result<bool, SessionError> {
+        let session = self.get(id)?;
+        if !session.gate_tools {
+            return Ok(true);
+        }
+        Ok(session
+            .gate_tool(name, input, self.tool_approval_timeout)
+            .await)
+    }
+
     /// Records a `Notice` from H7 or a plugin in the session's log. It bypasses
     /// the bus: plugins never see notices, so one cannot loop on another's.
     pub fn notice(&self, id: &str, level: NoticeLevel, text: String) -> Result<(), SessionError> {
@@ -558,6 +634,8 @@ pub(crate) struct Session {
     id: String,
     backend: String,
     cwd: PathBuf,
+    /// H7 asks for approval of the agent's plugin tool calls itself.
+    gate_tools: bool,
     created_at_ms: u64,
     bus: Arc<EventBus>,
     /// The longest the bus may take for one event.
@@ -614,6 +692,13 @@ struct Log {
     pending: Vec<String>,
     /// Pending approvals whose answer is in the bus: other answers refuse them.
     claimed: Vec<String>,
+    /// Plugin tool calls waiting for their approval (H7's own requests), by
+    /// approval id: the recorded resolution is sent to the call.
+    gates: HashMap<String, oneshot::Sender<bool>>,
+    /// The number of the last approval H7 asked for itself.
+    next_gate: u64,
+    /// How many interrupts were accepted.
+    interrupts: u64,
     /// Summed from the recorded `Usage` events.
     input_tokens: u64,
     output_tokens: u64,
@@ -657,6 +742,12 @@ impl Log {
                 };
                 self.pending.remove(index);
                 self.claimed.retain(|c| c != id);
+                if let Some(gate) = self.gates.remove(id)
+                    && let AgentEvent::ApprovalResolved { approved, .. } = &event
+                {
+                    // The call may have given up waiting.
+                    let _ = gate.send(*approved);
+                }
             }
             _ => {}
         }
@@ -687,6 +778,7 @@ impl Log {
             // Already cancelled on every exit path; nothing can answer them now.
             self.pending.clear();
             self.claimed.clear();
+            self.gates.clear();
         }
     }
 
@@ -757,10 +849,12 @@ impl Log {
 }
 
 impl Session {
+    #[allow(clippy::too_many_arguments)]
     fn start(
         id: String,
         backend: String,
         cwd: PathBuf,
+        gate_tools: bool,
         commands: mpsc::Sender<AgentCommand>,
         bus: Arc<EventBus>,
         close_timeout: Duration,
@@ -776,6 +870,7 @@ impl Session {
             id,
             backend,
             cwd,
+            gate_tools,
             created_at_ms: now_ms(),
             bus,
             backstop,
@@ -794,6 +889,9 @@ impl Session {
                 model: None,
                 pending: Vec::new(),
                 claimed: Vec::new(),
+                gates: HashMap::new(),
+                next_gate: 0,
+                interrupts: 0,
                 input_tokens: 0,
                 output_tokens: 0,
                 cost_usd: None,
@@ -1244,9 +1342,89 @@ impl Session {
         if log.state == SessionState::Exited {
             return Err(exited());
         }
+        log.interrupts += 1;
         log.cancel_approvals();
         permit.send(AgentCommand::Interrupt);
         Ok(())
+    }
+
+    /// Asks for approval of a plugin tool call the agent made and waits for
+    /// the resolution; true only if it was approved. See "Plugin tool gate"
+    /// in the module docs.
+    async fn gate_tool(
+        self: &Arc<Self>,
+        name: &str,
+        input: serde_json::Value,
+        timeout: Duration,
+    ) -> bool {
+        let (id, interrupts, answer) = {
+            let mut log = self.lock();
+            if log.state == SessionState::Exited {
+                return false;
+            }
+            log.next_gate += 1;
+            let id = format!("{GATE_ID_PREFIX}{}", log.next_gate);
+            let (tx, rx) = oneshot::channel();
+            log.gates.insert(id.clone(), tx);
+            (id, log.interrupts, rx)
+        };
+        let _gate = Gate {
+            session: self,
+            id: id.clone(),
+        };
+        let tool = format!("{H7_MCP_SERVER}.{name}");
+        let request = AgentEvent::ApprovalRequested {
+            id: id.clone(),
+            tool: tool.clone(),
+            kind: ToolKind::Plugin,
+            input,
+        };
+        let Processed { events, after } = match AssertUnwindSafe(self.through_bus(request))
+            .catch_unwind()
+            .await
+        {
+            Ok(processed) => processed,
+            Err(panic) => {
+                self.exit_after_failure(format!(
+                    "session pump panicked: {}",
+                    panic_reason(panic.as_ref())
+                ));
+                return false;
+            }
+        };
+        {
+            let mut log = self.lock();
+            if log.state == SessionState::Exited || log.interrupts != interrupts {
+                return false;
+            }
+            for event in events {
+                log.append(event);
+            }
+            if !log.pending.contains(&id) {
+                return false; // the bus dropped the request
+            }
+        }
+        self.apply_after(after);
+        match tokio::time::timeout(timeout, answer).await {
+            Ok(answer) => answer.unwrap_or(false),
+            Err(_) => {
+                let mut log = self.lock();
+                if log.state != SessionState::Exited && log.pending.contains(&id) {
+                    log.append(AgentEvent::Notice {
+                        level: NoticeLevel::Warn,
+                        text: format!(
+                            "no answer to approval {id} ({tool}) within {} s: denied, the tool did not run",
+                            timeout.as_secs()
+                        ),
+                    });
+                    log.append(AgentEvent::ApprovalResolved {
+                        id,
+                        approved: false,
+                    });
+                }
+                false
+            }
+        }
     }
 
     /// Answers approval `approval_id` if it is pending and not claimed.
@@ -1267,13 +1445,14 @@ impl Session {
         approved: bool,
     ) -> Result<(), SessionError> {
         let not_pending = || SessionError::ApprovalNotPending(approval_id.clone());
-        {
+        let gated = {
             let mut log = self.lock();
             if !log.is_pending(&approval_id) {
                 return Err(not_pending());
             }
             log.claimed.push(approval_id.clone());
-        }
+            log.gates.contains_key(&approval_id)
+        };
         let _claim = Claim {
             session: self,
             id: approval_id.clone(),
@@ -1307,6 +1486,22 @@ impl Session {
                     _ => None,
                 })
                 .unwrap_or(approved);
+        if gated {
+            // H7's own request: recording the answer hands it to the waiting
+            // tool call; the backend never asked, so it is not told.
+            {
+                let mut log = self.lock();
+                if log.state == SessionState::Exited || !log.pending.contains(&approval_id) {
+                    return Err(not_pending());
+                }
+                log.append(AgentEvent::ApprovalResolved {
+                    id: approval_id,
+                    approved,
+                });
+            }
+            self.apply_after(after);
+            return Ok(());
+        }
         let Some(permit) = self.reserve().await else {
             return Err(not_pending());
         };
@@ -1379,6 +1574,41 @@ fn abandon(
         }
         .with_current_subscriber(),
     );
+}
+
+/// Releases a session id reserved by `create` if the session is never
+/// registered under it.
+struct Reservation<'a> {
+    registry: &'a Mutex<Registry>,
+    id: Option<String>,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            lock_registry(self.registry).reserved.retain(|r| *r != id);
+        }
+    }
+}
+
+/// Withdraws a gated tool call's approval request when the call stops
+/// waiting: a request still pending is resolved as denied.
+struct Gate<'a> {
+    session: &'a Session,
+    id: String,
+}
+
+impl Drop for Gate<'_> {
+    fn drop(&mut self) {
+        let mut log = self.session.lock();
+        log.gates.remove(&self.id);
+        if log.state != SessionState::Exited && log.pending.contains(&self.id) {
+            log.append(AgentEvent::ApprovalResolved {
+                id: self.id.clone(),
+                approved: false,
+            });
+        }
+    }
 }
 
 /// Releases an approval's claim when its answer is done or abandoned.
@@ -1480,16 +1710,21 @@ async fn append_line(
     file.flush().await
 }
 
-/// The first id from `candidates` that no session in `sessions` uses and that
-/// has no log file in `dir` (left by this or an earlier server run).
+/// The first id from `candidates` that no session in `sessions` uses, that is
+/// not `reserved` and that has no log file in `dir` (left by this or an
+/// earlier server run).
 fn unique_id(
     sessions: &[Arc<Session>],
+    reserved: &[String],
     dir: &Path,
     mut candidates: impl FnMut() -> String,
 ) -> String {
     loop {
         let id = candidates();
-        if !sessions.iter().any(|s| s.id == id) && !log_path(dir, &id).exists() {
+        if !sessions.iter().any(|s| s.id == id)
+            && !reserved.contains(&id)
+            && !log_path(dir, &id).exists()
+        {
             return id;
         }
     }
@@ -1594,11 +1829,13 @@ mod tests {
         }
     }
 
-    /// Records whether each session it starts was given plugin tools.
+    /// Records whether each session it starts was given plugin tools, and
+    /// the bridge launch it was given.
     struct ToolSpy {
         name: &'static str,
         injects: bool,
         given: Mutex<Vec<bool>>,
+        launches: Mutex<Vec<Option<McpLaunch>>>,
     }
 
     #[async_trait::async_trait]
@@ -1611,11 +1848,16 @@ mod tests {
             crate::backend::BackendInfo {
                 name: self.name,
                 tool_injection: self.injects,
+                gate_tools: false,
             }
         }
 
         async fn spawn(&self, config: SessionConfig) -> anyhow::Result<BackendHandle> {
             self.given.lock().unwrap().push(config.tools.is_some());
+            self.launches
+                .lock()
+                .unwrap()
+                .push(config.tools.and_then(|t| t.launch));
             let (commands, _command_rx) = mpsc::channel(1);
             let (_event_tx, events) = mpsc::channel(1);
             Ok(BackendHandle { commands, events })
@@ -1627,6 +1869,7 @@ mod tests {
             name: "spy",
             injects,
             given: Mutex::new(Vec::new()),
+            launches: Mutex::new(Vec::new()),
         });
         let mut registry = BackendRegistry::new();
         registry.register(spy.clone());
@@ -1647,6 +1890,40 @@ mod tests {
         assert!(given_tools(true, crate::backend::stub_host()).await);
         assert!(!given_tools(true, crate::backend::stub_host_with(Vec::new())).await);
         assert!(!given_tools(false, crate::backend::stub_host()).await);
+    }
+
+    /// The bridge an agent is told to start names the session it belongs
+    /// to: the id is chosen before the backend is spawned.
+    #[tokio::test]
+    async fn the_bridge_launch_names_the_session_it_was_started_for() {
+        let _home = TempHome::new();
+        let spy = Arc::new(ToolSpy {
+            name: "spy",
+            injects: true,
+            given: Mutex::new(Vec::new()),
+            launches: Mutex::new(Vec::new()),
+        });
+        let mut registry = BackendRegistry::new();
+        registry.register(spy.clone());
+        let options = SessionOptions {
+            plugins: Some(crate::backend::stub_host()),
+            bridge: Some(McpLaunch::bridge(PathBuf::from("/bin/h7"))),
+            ..SessionOptions::default()
+        };
+        let sessions = SessionManager::with_options(registry, EventBus::new(), options);
+        let mut p = params(None);
+        p.backend = "spy".into();
+        let a = create(&sessions, p.clone()).await;
+        let b = create(&sessions, p).await;
+        let launches = spy.launches.lock().unwrap().clone();
+        for (launch, id) in launches.iter().zip([&a, &b]) {
+            let env = &launch.as_ref().expect("a launch").env;
+            assert!(
+                env.contains(&("H7_SESSION".to_string(), id.clone())),
+                "{env:?}"
+            );
+        }
+        assert!(sessions.sessions().reserved.is_empty());
     }
 
     /// Replay from seq 1, then live events, up to and including the first one matching `stop`.
@@ -2125,8 +2402,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("aaaaaaaa.jsonl"), b"").unwrap();
         let mut candidates = ["aaaaaaaa", "bbbbbbbb"].into_iter().map(str::to_string);
-        let id = unique_id(&[], &dir, || candidates.next().unwrap());
+        let id = unique_id(&[], &[], &dir, || candidates.next().unwrap());
         assert_eq!(id, "bbbbbbbb");
+        let mut candidates = ["bbbbbbbb", "cccccccc"].into_iter().map(str::to_string);
+        let reserved = ["bbbbbbbb".to_string()];
+        let id = unique_id(&[], &reserved, &dir, || candidates.next().unwrap());
+        assert_eq!(id, "cccccccc");
     }
 
     /// Spawns sessions whose command channel is already closed. It keeps the
@@ -4366,6 +4647,274 @@ mod tests {
         assert!(matches!(
             sessions.notice(&id, NoticeLevel::Info, "late".into()),
             Err(SessionError::Exited(_))
+        ));
+    }
+
+    // ---- the plugin tool gate --------------------------------------------
+
+    /// The asker, described as a backend whose agent's plugin tool calls H7
+    /// gates (as Codex is).
+    struct Gating(Arc<Asker>);
+
+    #[async_trait::async_trait]
+    impl crate::backend::Backend for Gating {
+        fn name(&self) -> &'static str {
+            "gating"
+        }
+
+        fn describe(&self) -> crate::backend::BackendInfo {
+            crate::backend::BackendInfo {
+                name: "gating",
+                tool_injection: true,
+                gate_tools: true,
+            }
+        }
+
+        async fn spawn(&self, config: SessionConfig) -> anyhow::Result<BackendHandle> {
+            self.0.spawn(config).await
+        }
+    }
+
+    /// A session of a gating backend, with `interceptors` on the bus and
+    /// gated calls waiting at most `timeout`.
+    async fn gating_with(
+        interceptors: Vec<Arc<dyn Interceptor>>,
+        timeout: Duration,
+    ) -> (Arc<SessionManager>, Arc<Asker>, String) {
+        let mut bus = EventBus::new();
+        for interceptor in interceptors {
+            bus.add(interceptor);
+        }
+        let backend = Arc::new(Asker::default());
+        let mut registry = BackendRegistry::new();
+        registry.register(Arc::new(Gating(backend.clone())));
+        let sessions =
+            Arc::new(SessionManager::new(registry, bus).with_tool_approval_timeout(timeout));
+        let mut p = params(None);
+        p.backend = "gating".into();
+        let id = create(&sessions, p).await;
+        (sessions, backend, id)
+    }
+
+    async fn gating() -> (Arc<SessionManager>, Arc<Asker>, String) {
+        gating_with(Vec::new(), WAIT).await
+    }
+
+    /// Starts a gated call of `echo` in a task of its own.
+    fn call(sessions: &Arc<SessionManager>, id: &str) -> JoinHandle<Result<bool, SessionError>> {
+        let (sessions, id) = (sessions.clone(), id.to_owned());
+        tokio::spawn(async move {
+            sessions
+                .authorize_tool(&id, "echo", serde_json::json!({"text": "hi"}))
+                .await
+        })
+    }
+
+    fn gate_requested(n: u64) -> AgentEvent {
+        AgentEvent::ApprovalRequested {
+            id: format!("h7-tool-{n}"),
+            tool: "h7.echo".into(),
+            kind: ToolKind::Plugin,
+            input: serde_json::json!({"text": "hi"}),
+        }
+    }
+
+    async fn answer(call: JoinHandle<Result<bool, SessionError>>) -> bool {
+        tokio::time::timeout(WAIT, call)
+            .await
+            .expect("the gated call did not finish")
+            .unwrap()
+            .unwrap()
+    }
+
+    fn approvals_of(events: &[(u64, AgentEvent)]) -> Vec<AgentEvent> {
+        events
+            .iter()
+            .filter(|(_, e)| {
+                matches!(
+                    e,
+                    AgentEvent::ApprovalRequested { .. } | AgentEvent::ApprovalResolved { .. }
+                )
+            })
+            .map(|(_, e)| e.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_gated_call_runs_only_once_approved_and_the_backend_is_not_told() {
+        for approved in [true, false] {
+            let _home = TempHome::new();
+            let (sessions, backend, id) = gating().await;
+            let pending = call(&sessions, &id);
+            wait_pending(&sessions, 1).await;
+            assert!(!pending.is_finished(), "the call did not wait");
+            sessions
+                .approve(&id, "h7-tool-1".into(), approved)
+                .await
+                .unwrap();
+            assert_eq!(answer(pending).await, approved);
+            let events = sessions.subscribe(&id, 0).unwrap().replay;
+            assert_eq!(
+                approvals_of(&events),
+                vec![gate_requested(1), resolved("h7-tool-1", approved)]
+            );
+            // A second answer loses, as for any approval.
+            assert_not_pending(
+                sessions.approve(&id, "h7-tool-1".into(), true).await,
+                "h7-tool-1",
+            );
+            assert!(backend.approvals().is_empty(), "{:?}", backend.approvals());
+        }
+    }
+
+    #[tokio::test]
+    async fn each_gated_call_gets_its_own_approval() {
+        let _home = TempHome::new();
+        let (sessions, _backend, id) = gating().await;
+        let first = call(&sessions, &id);
+        wait_pending(&sessions, 1).await;
+        let second = call(&sessions, &id);
+        wait_pending(&sessions, 2).await;
+        sessions
+            .approve(&id, "h7-tool-2".into(), true)
+            .await
+            .unwrap();
+        assert!(answer(second).await);
+        assert!(!first.is_finished());
+        sessions
+            .approve(&id, "h7-tool-1".into(), false)
+            .await
+            .unwrap();
+        assert!(!answer(first).await);
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_denies_a_pending_gated_call() {
+        let _home = TempHome::new();
+        let (sessions, _backend, id) = gating().await;
+        let pending = call(&sessions, &id);
+        wait_pending(&sessions, 1).await;
+        sessions.interrupt(&id).await.unwrap();
+        assert!(!answer(pending).await);
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(
+            approvals_of(&events),
+            vec![gate_requested(1), resolved("h7-tool-1", false)]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_exit_denies_a_pending_gated_call() {
+        let _home = TempHome::new();
+        let (sessions, _backend, id) = gating().await;
+        let pending = call(&sessions, &id);
+        wait_pending(&sessions, 1).await;
+        sessions.close(&id).await.unwrap();
+        assert!(!answer(pending).await);
+        // An exited session runs nothing more.
+        assert!(!answer(call(&sessions, &id)).await);
+    }
+
+    #[tokio::test]
+    async fn a_hook_may_approve_a_gated_call() {
+        let _home = TempHome::new();
+        let (sessions, backend, id) = gating_with(vec![Arc::new(AutoApprove)], WAIT).await;
+        assert!(answer(call(&sessions, &id)).await);
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(
+            approvals_of(&events),
+            vec![gate_requested(1), resolved("h7-tool-1", true)]
+        );
+        assert!(backend.approvals().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_hook_may_turn_the_approval_of_a_gated_call_into_a_deny() {
+        let _home = TempHome::new();
+        let (sessions, _backend, id) = gating_with(vec![Arc::new(Flip)], WAIT).await;
+        let pending = call(&sessions, &id);
+        wait_pending(&sessions, 1).await;
+        sessions
+            .approve(&id, "h7-tool-1".into(), true)
+            .await
+            .unwrap();
+        assert!(!answer(pending).await);
+    }
+
+    /// Drops every approval_requested.
+    struct DropApprovalRequests;
+
+    #[async_trait::async_trait]
+    impl Interceptor for DropApprovalRequests {
+        async fn intercept(
+            &self,
+            _: &str,
+            event: AgentEvent,
+            _: &mut AfterRecord,
+        ) -> Vec<AgentEvent> {
+            match event {
+                AgentEvent::ApprovalRequested { .. } => vec![],
+                other => vec![other],
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_gated_call_whose_request_the_bus_drops_is_denied() {
+        let _home = TempHome::new();
+        let (sessions, _backend, id) =
+            gating_with(vec![Arc::new(DropApprovalRequests)], WAIT).await;
+        assert!(!answer(call(&sessions, &id)).await);
+        assert_eq!(sessions.list()[0].pending_approvals, 0);
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_gated_call_is_denied_after_the_timeout_with_a_notice() {
+        let _home = TempHome::new();
+        let (sessions, _backend, id) = gating_with(Vec::new(), Duration::from_millis(200)).await;
+        let started = tokio::time::Instant::now();
+        assert!(!answer(call(&sessions, &id)).await);
+        assert!(started.elapsed() >= Duration::from_millis(200));
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(
+            approvals_of(&events),
+            vec![gate_requested(1), resolved("h7-tool-1", false)]
+        );
+        assert!(
+            events.iter().any(|(_, e)| matches!(e,
+                AgentEvent::Notice { level: NoticeLevel::Warn, text }
+                    if text.contains("h7-tool-1") && text.contains("did not run"))),
+            "{events:?}"
+        );
+        assert_eq!(sessions.list()[0].pending_approvals, 0);
+    }
+
+    #[tokio::test]
+    async fn a_gated_call_given_up_by_its_caller_is_resolved_as_denied() {
+        let _home = TempHome::new();
+        let (sessions, _backend, id) = gating().await;
+        let pending = call(&sessions, &id);
+        wait_pending(&sessions, 1).await;
+        pending.abort();
+        let _ = pending.await;
+        wait_pending(&sessions, 0).await;
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(resolutions(&events), vec![resolved("h7-tool-1", false)]);
+    }
+
+    #[tokio::test]
+    async fn a_backend_that_does_not_gate_runs_tool_calls_without_asking() {
+        let _home = TempHome::new();
+        let sessions = Arc::new(manager());
+        let id = create(&sessions, params(None)).await;
+        assert!(answer(call(&sessions, &id)).await);
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert!(approvals_of(&events).is_empty(), "{events:?}");
+        assert!(matches!(
+            sessions
+                .authorize_tool("nope", "echo", serde_json::json!({}))
+                .await,
+            Err(SessionError::NotFound(_))
         ));
     }
 }
