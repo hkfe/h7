@@ -51,7 +51,7 @@ use tokio::time::Instant;
 use tracing::instrument::WithSubscriber;
 
 use super::tree::ProcessTree;
-use super::{BackendCommand, BackendHandle};
+use super::{AgentCommand, BackendHandle};
 
 const CHANNEL_CAPACITY: usize = 256;
 /// How long the child may take to exit after its stdin is closed.
@@ -188,7 +188,7 @@ struct Driver {
 }
 
 impl Driver {
-    async fn run(mut self, mut commands: mpsc::Receiver<BackendCommand>, tasks: Tasks) {
+    async fn run(mut self, mut commands: mpsc::Receiver<AgentCommand>, tasks: Tasks) {
         let Tasks {
             stdout: mut stdout_task,
             stderr: mut stderr_task,
@@ -205,21 +205,21 @@ impl Driver {
             tokio::select! {
                 status = self.child.wait() => break status,
                 command = commands.recv(), if commands_open => match command {
-                    Some(BackendCommand::UserMessage(text)) => {
+                    Some(AgentCommand::UserMessage(text)) => {
                         let line = (self.encode_user_message)(&text);
                         self.write_line(line, "user message");
                     }
-                    Some(BackendCommand::Interrupt) => match self.encode_interrupt {
+                    Some(AgentCommand::Interrupt) => match self.encode_interrupt {
                         Some(encode) => self.write_line(encode(), "interrupt"),
                         None => self.kill(),
                     },
-                    Some(BackendCommand::Approval { id, approved }) => match self.encode_approval {
+                    Some(AgentCommand::Approval { id, approved }) => match self.encode_approval {
                         Some(encode) => self.write_line(encode(&id, approved), "approval answer"),
                         None => {
                             tracing::debug!(backend = self.backend, approval_id = %id, approved, "this backend takes no approval answers; ignored");
                         }
                     },
-                    Some(BackendCommand::Shutdown) | None => {
+                    Some(AgentCommand::Shutdown) | None => {
                         if command.is_none() {
                             commands_open = false;
                         }
@@ -602,7 +602,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::backend::BackendCommand;
+    use crate::backend::AgentCommand;
 
     const WAIT: Duration = Duration::from_secs(10);
 
@@ -739,12 +739,12 @@ mod tests {
         events
     }
 
-    async fn send(handle: &BackendHandle, command: BackendCommand) {
+    async fn send(handle: &BackendHandle, command: AgentCommand) {
         handle.commands.send(command).await.unwrap();
     }
 
-    fn message(text: &str) -> BackendCommand {
-        BackendCommand::UserMessage(text.into())
+    fn message(text: &str) -> AgentCommand {
+        AgentCommand::UserMessage(text.into())
     }
 
     #[tokio::test]
@@ -1016,7 +1016,7 @@ mod tests {
         let beat = dir.path().join("beat");
         let mut h = spawn_deaf(&beat).await;
         let start = Instant::now();
-        send(&h, BackendCommand::Shutdown).await;
+        send(&h, AgentCommand::Shutdown).await;
         let exit = tokio::time::timeout(SHUTDOWN_GRACE + Duration::from_secs(3), async {
             loop {
                 match h.events.recv().await {
@@ -1036,7 +1036,7 @@ mod tests {
     #[tokio::test]
     async fn shutdown_closes_stdin() {
         let mut h = spawn_echo().await;
-        send(&h, BackendCommand::Shutdown).await;
+        send(&h, AgentCommand::Shutdown).await;
         assert_eq!(
             rest(&mut h).await,
             vec![AgentEvent::SessionExited { code: Some(0) }]
@@ -1051,7 +1051,7 @@ mod tests {
         });
         send(&h, message("linger")).await;
         let start = Instant::now();
-        send(&h, BackendCommand::Shutdown).await;
+        send(&h, AgentCommand::Shutdown).await;
         let events = rest(&mut h).await;
         let elapsed = start.elapsed();
         assert!(elapsed >= Duration::from_millis(1900), "{elapsed:?}");
@@ -1088,7 +1088,7 @@ mod tests {
             ..spec(echo_lines(), &[])
         });
         send(&h, message("stderr quiet")).await;
-        send(&h, BackendCommand::Shutdown).await;
+        send(&h, AgentCommand::Shutdown).await;
         assert_eq!(
             rest(&mut h).await,
             vec![
@@ -1102,7 +1102,7 @@ mod tests {
     #[tokio::test]
     async fn interrupt_writes_the_encoded_line() {
         let mut h = spawn_echo().await;
-        send(&h, BackendCommand::Interrupt).await;
+        send(&h, AgentCommand::Interrupt).await;
         assert_eq!(next(&mut h).await, Some(text("interrupt")));
     }
 
@@ -1111,7 +1111,7 @@ mod tests {
         let mut h = spawn_echo().await;
         send(
             &h,
-            BackendCommand::Approval {
+            AgentCommand::Approval {
                 id: "a1".into(),
                 approved: true,
             },
@@ -1120,7 +1120,7 @@ mod tests {
         assert_eq!(next(&mut h).await, Some(text("approval a1 true")));
         send(
             &h,
-            BackendCommand::Approval {
+            AgentCommand::Approval {
                 id: "a2".into(),
                 approved: false,
             },
@@ -1138,7 +1138,7 @@ mod tests {
         assert_eq!(next(&mut h).await, Some(started()));
         send(
             &h,
-            BackendCommand::Approval {
+            AgentCommand::Approval {
                 id: "a1".into(),
                 approved: true,
             },
@@ -1156,7 +1156,7 @@ mod tests {
         });
         assert_eq!(next(&mut h).await, Some(started()));
         let start = Instant::now();
-        send(&h, BackendCommand::Interrupt).await;
+        send(&h, AgentCommand::Interrupt).await;
         let events = rest(&mut h).await;
         assert!(
             start.elapsed() < Duration::from_secs(2),
@@ -1403,7 +1403,7 @@ mod tests {
     #[tokio::test]
     async fn shutdown_kills_the_grandchild_after_the_grace_period() {
         let (mut h, grandchild) = spawn_with_grandchild().await;
-        send(&h, BackendCommand::Shutdown).await;
+        send(&h, AgentCommand::Shutdown).await;
         let events = rest(&mut h).await;
         assert!(
             matches!(events.last(), Some(AgentEvent::SessionExited { code }) if *code != Some(0)),
@@ -1415,7 +1415,7 @@ mod tests {
     #[tokio::test]
     async fn interrupt_without_an_encoding_kills_the_grandchild() {
         let (mut h, grandchild) = spawn_with_grandchild_using(None).await;
-        send(&h, BackendCommand::Interrupt).await;
+        send(&h, AgentCommand::Interrupt).await;
         let events = rest(&mut h).await;
         assert!(
             matches!(events.as_slice(), [AgentEvent::SessionExited { code }] if *code != Some(0)),
@@ -1469,7 +1469,7 @@ mod tests {
         send(&h, message("through the shim")).await;
         assert_eq!(next(&mut h).await, Some(text("msg through the shim")));
         assert!(heartbeat(&beat) > 0, "the argument was not passed through");
-        send(&h, BackendCommand::Shutdown).await;
+        send(&h, AgentCommand::Shutdown).await;
         assert_eq!(
             rest(&mut h).await,
             vec![AgentEvent::SessionExited { code: Some(0) }]

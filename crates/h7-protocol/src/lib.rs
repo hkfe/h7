@@ -1,6 +1,7 @@
 //! Wire types and framing for the H7 client/server protocol.
 
 pub mod codec;
+pub mod command;
 pub mod event;
 pub mod methods;
 pub mod paths;

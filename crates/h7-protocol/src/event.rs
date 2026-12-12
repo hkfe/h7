@@ -23,7 +23,12 @@ pub enum AgentEvent {
     },
     ToolCall {
         id: String,
+        /// The agent's own name for the tool.
         name: String,
+        /// What the tool does, in H7's terms; `Other` in events written
+        /// before kinds existed.
+        #[serde(default)]
+        kind: ToolKind,
         input: Value,
     },
     ToolResult {
@@ -33,7 +38,12 @@ pub enum AgentEvent {
     },
     ApprovalRequested {
         id: String,
+        /// The agent's own name for the tool.
         tool: String,
+        /// What the tool does, in H7's terms; `Other` in events written
+        /// before kinds existed.
+        #[serde(default)]
+        kind: ToolKind,
         input: Value,
     },
     ApprovalResolved {
@@ -63,12 +73,64 @@ pub enum AgentEvent {
         backend: String,
         data: Value,
     },
+    /// A message from H7 or a plugin rather than from the agent.
+    Notice {
+        level: NoticeLevel,
+        text: String,
+    },
     /// What a client reads for an event type it does not know, sent by a
     /// newer server; its fields are dropped. Clients show nothing for it and
     /// keep going. Only ever produced by deserialisation: a server must never
     /// emit it.
     #[serde(other)]
     Unknown,
+}
+
+/// What a tool does, whatever the agent calls it. Each backend maps its own
+/// tool names to a kind, so that a rule such as "always allow reads" means
+/// the same for every agent. A kind this build does not know (sent by a newer
+/// server) reads as `Other`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolKind {
+    Read,
+    Edit,
+    Shell,
+    Search,
+    Web,
+    /// A tool a plugin added (spec §6.2, Milestone 4).
+    Plugin,
+    // `#[serde(other)]` must be on the last variant.
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+impl ToolKind {
+    /// The kind's name, as on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Edit => "edit",
+            Self::Shell => "shell",
+            Self::Search => "search",
+            Self::Web => "web",
+            Self::Plugin => "plugin",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// How much a `Notice` matters. A level this build does not know (sent by a
+/// newer server) reads as `Info`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeLevel {
+    Error,
+    Warn,
+    // `#[serde(other)]` must be on the last variant.
+    #[serde(other)]
+    Info,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +166,7 @@ mod tests {
             AgentEvent::ToolCall {
                 id: "1".into(),
                 name: "Bash".into(),
+                kind: ToolKind::Shell,
                 input: json!({"c": "ls"}),
             },
             AgentEvent::ToolResult {
@@ -114,6 +177,7 @@ mod tests {
             AgentEvent::ApprovalRequested {
                 id: "2".into(),
                 tool: "Bash".into(),
+                kind: ToolKind::Shell,
                 input: json!({}),
             },
             AgentEvent::ApprovalResolved {
@@ -137,6 +201,10 @@ mod tests {
             AgentEvent::Raw {
                 backend: "claude".into(),
                 data: json!({"x": [1]}),
+            },
+            AgentEvent::Notice {
+                level: NoticeLevel::Warn,
+                text: "plugin slow".into(),
             },
         ];
         for event in events {
@@ -291,6 +359,124 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&SessionState::Idle).unwrap(),
             r#""idle""#
+        );
+    }
+
+    #[test]
+    fn tool_events_carry_their_kind_on_the_wire() {
+        let call = AgentEvent::ToolCall {
+            id: "1".into(),
+            name: "Bash".into(),
+            kind: ToolKind::Shell,
+            input: json!({"command": "ls"}),
+        };
+        assert_eq!(
+            serde_json::to_value(&call).unwrap(),
+            json!({"type": "tool_call", "id": "1", "name": "Bash", "kind": "shell", "input": {"command": "ls"}})
+        );
+        let asked = AgentEvent::ApprovalRequested {
+            id: "a1".into(),
+            tool: "Write".into(),
+            kind: ToolKind::Edit,
+            input: json!({}),
+        };
+        assert_eq!(
+            serde_json::to_value(&asked).unwrap(),
+            json!({"type": "approval_requested", "id": "a1", "tool": "Write", "kind": "edit", "input": {}})
+        );
+    }
+
+    #[test]
+    fn every_kind_is_named_as_on_the_wire() {
+        use ToolKind::*;
+        for kind in [Read, Edit, Shell, Search, Web, Plugin, Other] {
+            assert_eq!(serde_json::to_value(kind).unwrap(), json!(kind.as_str()));
+        }
+        assert_eq!(ToolKind::default(), ToolKind::Other);
+    }
+
+    /// A kind added by a newer server must not make the whole event unreadable.
+    #[test]
+    fn a_kind_from_a_newer_server_reads_as_other() {
+        let newer = json!({"type": "tool_call", "id": "1", "name": "Task", "kind": "delegate", "input": null});
+        let event: AgentEvent = serde_json::from_value(newer).unwrap();
+        assert!(
+            matches!(
+                event,
+                AgentEvent::ToolCall {
+                    kind: ToolKind::Other,
+                    ..
+                }
+            ),
+            "{event:?}"
+        );
+    }
+
+    /// Session log lines (and events from a milestone 2 server) written
+    /// before kinds existed still read, with every kind `Other`.
+    #[test]
+    fn pre_m3_log_lines_still_read() {
+        #[derive(Deserialize)]
+        struct LogLine {
+            seq: u64,
+            event: AgentEvent,
+        }
+        let lines = [
+            r#"{"seq":4,"event":{"type":"tool_call","id":"toolu_1","name":"Read","input":{"file_path":"note.txt"}}}"#,
+            r#"{"seq":5,"event":{"type":"approval_requested","id":"a1","tool":"shell","input":{"command":"echo hi"}}}"#,
+        ];
+        let read: Vec<LogLine> = lines
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(read[0].seq, 4);
+        assert_eq!(
+            read[0].event,
+            AgentEvent::ToolCall {
+                id: "toolu_1".into(),
+                name: "Read".into(),
+                kind: ToolKind::Other,
+                input: json!({"file_path": "note.txt"}),
+            }
+        );
+        assert_eq!(read[1].seq, 5);
+        assert_eq!(
+            read[1].event,
+            AgentEvent::ApprovalRequested {
+                id: "a1".into(),
+                tool: "shell".into(),
+                kind: ToolKind::Other,
+                input: json!({"command": "echo hi"}),
+            }
+        );
+    }
+
+    #[test]
+    fn a_notice_has_a_level_and_a_text() {
+        let notice = AgentEvent::Notice {
+            level: NoticeLevel::Warn,
+            text: "plugin slow".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&notice).unwrap(),
+            r#"{"type":"notice","level":"warn","text":"plugin slow"}"#
+        );
+        for (level, name) in [
+            (NoticeLevel::Info, "info"),
+            (NoticeLevel::Warn, "warn"),
+            (NoticeLevel::Error, "error"),
+        ] {
+            assert_eq!(serde_json::to_value(level).unwrap(), json!(name));
+        }
+        // A level added by a newer server reads as info.
+        let newer: AgentEvent =
+            serde_json::from_str(r#"{"type":"notice","level":"debug","text":"t"}"#).unwrap();
+        assert_eq!(
+            newer,
+            AgentEvent::Notice {
+                level: NoticeLevel::Info,
+                text: "t".into(),
+            }
         );
     }
 }

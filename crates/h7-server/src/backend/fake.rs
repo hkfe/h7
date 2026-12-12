@@ -1,9 +1,12 @@
 //! An in-process scripted backend for tests. It echoes every message back;
 //! the messages `slow` and `crash` trigger the interrupt and crash scripts.
-//! The message `approve` asks for approval [`APPROVAL_ID`] (tool `shell`,
-//! input `{"command":"echo hi"}`), waits for the answer, then replies
+//! The message `approve` asks for approval [`APPROVAL_ID`] (tool `shell`, kind
+//! `shell`, input `{"command":"echo hi"}`), waits for the answer, then replies
 //! `approved` or `denied` and ends the turn; an interrupt ends the turn in
 //! error instead.
+//! The message `tool` reads `note.txt`: a `ToolCall` (name `read`, kind
+//! `read`, ids `t1`, `t2`, ... in the session), its `ToolResult` `hi`, a
+//! final text and the end of the turn.
 //! The message `burst N` is answered with N whole texts, `line 1` to
 //! `line N`, as fast as they are taken, then the end of the turn; commands
 //! that arrive meanwhile wait until it is over. `drip N` is the same turn
@@ -14,11 +17,11 @@
 
 use std::time::Duration;
 
-use h7_protocol::event::AgentEvent;
+use h7_protocol::event::{AgentEvent, ToolKind};
 use tokio::sync::mpsc;
 use tracing::instrument::WithSubscriber;
 
-use super::{Backend, BackendCommand, BackendHandle, SessionConfig};
+use super::{AgentCommand, Backend, BackendHandle, BackendInfo, SessionConfig};
 
 const CHANNEL_CAPACITY: usize = 64;
 /// How long a `slow` turn waits between its partial and final text.
@@ -40,6 +43,14 @@ impl Backend for FakeBackend {
         "fake"
     }
 
+    /// Scripted, so it can stand in for a backend that takes extra tools.
+    fn describe(&self) -> BackendInfo {
+        BackendInfo {
+            name: "fake",
+            tool_injection: true,
+        }
+    }
+
     async fn spawn(&self, _config: SessionConfig) -> anyhow::Result<BackendHandle> {
         let (commands, command_rx) = mpsc::channel(CHANNEL_CAPACITY);
         let (event_tx, events) = mpsc::channel(CHANNEL_CAPACITY);
@@ -56,16 +67,17 @@ impl Backend for FakeBackend {
 
 /// Runs until `Shutdown`, `crash`, or the command channel closes, then emits
 /// `SessionExited` and drops `events`, which closes the stream.
-async fn script(mut commands: mpsc::Receiver<BackendCommand>, events: mpsc::Sender<AgentEvent>) {
+async fn script(mut commands: mpsc::Receiver<AgentCommand>, events: mpsc::Sender<AgentEvent>) {
     let mut stubborn = false;
+    let mut tool_calls = 0u32;
     let code = loop {
         let text = match commands.recv().await {
-            Some(BackendCommand::UserMessage(text)) => text,
+            Some(AgentCommand::UserMessage(text)) => text,
             // Nothing to interrupt between turns.
-            Some(BackendCommand::Interrupt) => continue,
+            Some(AgentCommand::Interrupt) => continue,
             // Nothing pending between turns.
-            Some(BackendCommand::Approval { .. }) => continue,
-            Some(BackendCommand::Shutdown) => {
+            Some(AgentCommand::Approval { .. }) => continue,
+            Some(AgentCommand::Shutdown) => {
                 if stubborn {
                     tokio::time::sleep(STUBBORN_DELAY).await;
                 }
@@ -82,11 +94,19 @@ async fn script(mut commands: mpsc::Receiver<BackendCommand>, events: mpsc::Send
                 .await;
             break Some(1);
         }
+        if text == "tool" {
+            tool_calls += 1;
+            for event in tool_turn(format!("t{tool_calls}")) {
+                let _ = events.send(event).await;
+            }
+            continue;
+        }
         if text == "approve" {
             let _ = events
                 .send(AgentEvent::ApprovalRequested {
                     id: APPROVAL_ID.into(),
                     tool: "shell".into(),
+                    kind: ToolKind::Shell,
                     input: serde_json::json!({"command": "echo hi"}),
                 })
                 .await;
@@ -198,6 +218,33 @@ fn burst_count(text: &str) -> Option<(u32, bool)> {
     Some((count.parse().ok()?, paced))
 }
 
+/// The events of a `tool` turn, with tool call `id`.
+fn tool_turn(id: String) -> [AgentEvent; 4] {
+    let reply = "note.txt says hi";
+    [
+        AgentEvent::ToolCall {
+            id: id.clone(),
+            name: "read".into(),
+            kind: ToolKind::Read,
+            input: serde_json::json!({"file_path": "note.txt"}),
+        },
+        AgentEvent::ToolResult {
+            id,
+            output: serde_json::json!("hi"),
+            is_error: false,
+        },
+        AgentEvent::AssistantText {
+            text: reply.into(),
+            partial: false,
+        },
+        AgentEvent::TurnCompleted {
+            is_error: false,
+            result: Some(reply.into()),
+            turn: None,
+        },
+    ]
+}
+
 enum SlowOutcome {
     Finished,
     Interrupted,
@@ -206,16 +253,16 @@ enum SlowOutcome {
 
 /// Waits `SLOW_DELAY`, watching for commands. Messages that arrive meanwhile
 /// are dropped: the fake handles one turn at a time.
-async fn wait_slow(commands: &mut mpsc::Receiver<BackendCommand>) -> SlowOutcome {
+async fn wait_slow(commands: &mut mpsc::Receiver<AgentCommand>) -> SlowOutcome {
     let delay = tokio::time::sleep(SLOW_DELAY);
     tokio::pin!(delay);
     loop {
         tokio::select! {
             () = &mut delay => return SlowOutcome::Finished,
             command = commands.recv() => match command {
-                Some(BackendCommand::Interrupt) => return SlowOutcome::Interrupted,
-                Some(BackendCommand::Shutdown) => return SlowOutcome::Exit(Some(0)),
-                Some(BackendCommand::UserMessage(_) | BackendCommand::Approval { .. }) => {}
+                Some(AgentCommand::Interrupt) => return SlowOutcome::Interrupted,
+                Some(AgentCommand::Shutdown) => return SlowOutcome::Exit(Some(0)),
+                Some(AgentCommand::UserMessage(_) | AgentCommand::Approval { .. }) => {}
                 None => return SlowOutcome::Exit(None),
             },
         }
@@ -230,15 +277,15 @@ enum ApprovalOutcome {
 
 /// Waits for the answer to approval [`APPROVAL_ID`]. Answers to other ids
 /// and messages that arrive meanwhile are dropped.
-async fn wait_approval(commands: &mut mpsc::Receiver<BackendCommand>) -> ApprovalOutcome {
+async fn wait_approval(commands: &mut mpsc::Receiver<AgentCommand>) -> ApprovalOutcome {
     loop {
         match commands.recv().await {
-            Some(BackendCommand::Approval { id, approved }) if id == APPROVAL_ID => {
+            Some(AgentCommand::Approval { id, approved }) if id == APPROVAL_ID => {
                 return ApprovalOutcome::Answered(approved);
             }
-            Some(BackendCommand::Approval { .. } | BackendCommand::UserMessage(_)) => {}
-            Some(BackendCommand::Interrupt) => return ApprovalOutcome::Interrupted,
-            Some(BackendCommand::Shutdown) => return ApprovalOutcome::Exit(Some(0)),
+            Some(AgentCommand::Approval { .. } | AgentCommand::UserMessage(_)) => {}
+            Some(AgentCommand::Interrupt) => return ApprovalOutcome::Interrupted,
+            Some(AgentCommand::Shutdown) => return ApprovalOutcome::Exit(Some(0)),
             None => return ApprovalOutcome::Exit(None),
         }
     }
@@ -279,7 +326,7 @@ mod tests {
         out
     }
 
-    async fn send(handle: &BackendHandle, command: BackendCommand) {
+    async fn send(handle: &BackendHandle, command: AgentCommand) {
         handle.commands.send(command).await.unwrap();
     }
 
@@ -293,7 +340,7 @@ mod tests {
     #[tokio::test]
     async fn echoes_a_message() {
         let mut h = spawn().await;
-        send(&h, BackendCommand::UserMessage("hi".into())).await;
+        send(&h, AgentCommand::UserMessage("hi".into())).await;
         assert_eq!(
             next_n(&mut h, 5).await,
             vec![
@@ -320,7 +367,7 @@ mod tests {
     #[tokio::test]
     async fn burst_emits_that_many_texts_and_ends_the_turn() {
         let mut h = spawn().await;
-        send(&h, BackendCommand::UserMessage("burst 300".into())).await;
+        send(&h, AgentCommand::UserMessage("burst 300".into())).await;
         let events = next_n(&mut h, 301).await;
         for (i, event) in events[..300].iter().enumerate() {
             let expected = AgentEvent::AssistantText {
@@ -338,7 +385,7 @@ mod tests {
             }
         );
         // `drip` is the same turn, with pauses.
-        send(&h, BackendCommand::UserMessage("drip 120".into())).await;
+        send(&h, AgentCommand::UserMessage("drip 120".into())).await;
         let events = next_n(&mut h, 121).await;
         assert_eq!(
             events[119],
@@ -356,19 +403,19 @@ mod tests {
             }
         );
         // Not a number: an ordinary message.
-        send(&h, BackendCommand::UserMessage("burst x".into())).await;
+        send(&h, AgentCommand::UserMessage("burst x".into())).await;
         assert_eq!(next(&mut h).await, Some(partial("echo: ")));
     }
 
     #[tokio::test]
     async fn slow_turn_can_be_interrupted() {
         let mut h = spawn().await;
-        send(&h, BackendCommand::UserMessage("slow".into())).await;
+        send(&h, AgentCommand::UserMessage("slow".into())).await;
         assert_eq!(
             next_n(&mut h, 2).await,
             vec![partial("echo: "), partial("slow")]
         );
-        send(&h, BackendCommand::Interrupt).await;
+        send(&h, AgentCommand::Interrupt).await;
         assert_eq!(
             next(&mut h).await,
             Some(AgentEvent::TurnCompleted {
@@ -378,14 +425,14 @@ mod tests {
             })
         );
         // The session survives the interrupt.
-        send(&h, BackendCommand::UserMessage("again".into())).await;
+        send(&h, AgentCommand::UserMessage("again".into())).await;
         assert_eq!(next(&mut h).await, Some(partial("echo: ")));
     }
 
     #[tokio::test]
     async fn slow_turn_completes_without_interrupt() {
         let mut h = spawn().await;
-        send(&h, BackendCommand::UserMessage("slow".into())).await;
+        send(&h, AgentCommand::UserMessage("slow".into())).await;
         assert_eq!(
             next_n(&mut h, 5).await,
             vec![
@@ -412,7 +459,7 @@ mod tests {
     #[tokio::test]
     async fn crash_exits_with_code_1() {
         let mut h = spawn().await;
-        send(&h, BackendCommand::UserMessage("crash".into())).await;
+        send(&h, AgentCommand::UserMessage("crash".into())).await;
         assert_eq!(
             next_n(&mut h, 2).await,
             vec![
@@ -428,11 +475,11 @@ mod tests {
     #[tokio::test]
     async fn stubborn_takes_its_time_to_shut_down() {
         let mut h = spawn().await;
-        send(&h, BackendCommand::UserMessage("stubborn".into())).await;
+        send(&h, AgentCommand::UserMessage("stubborn".into())).await;
         let turn = next_n(&mut h, 5).await;
         assert!(matches!(turn[4], AgentEvent::TurnCompleted { .. }));
         let asked = tokio::time::Instant::now();
-        send(&h, BackendCommand::Shutdown).await;
+        send(&h, AgentCommand::Shutdown).await;
         assert_eq!(
             next(&mut h).await,
             Some(AgentEvent::SessionExited { code: Some(0) })
@@ -444,6 +491,7 @@ mod tests {
         AgentEvent::ApprovalRequested {
             id: "a1".into(),
             tool: "shell".into(),
+            kind: ToolKind::Shell,
             input: serde_json::json!({"command": "echo hi"}),
         }
     }
@@ -462,10 +510,45 @@ mod tests {
         ]
     }
 
-    fn approval(id: &str, approved: bool) -> BackendCommand {
-        BackendCommand::Approval {
+    fn approval(id: &str, approved: bool) -> AgentCommand {
+        AgentCommand::Approval {
             id: id.into(),
             approved,
+        }
+    }
+
+    /// What a `tool` turn with tool call `id` must emit, spelled out.
+    fn expected_tool_turn(id: &str) -> Vec<AgentEvent> {
+        vec![
+            AgentEvent::ToolCall {
+                id: id.into(),
+                name: "read".into(),
+                kind: ToolKind::Read,
+                input: serde_json::json!({"file_path": "note.txt"}),
+            },
+            AgentEvent::ToolResult {
+                id: id.into(),
+                output: serde_json::json!("hi"),
+                is_error: false,
+            },
+            AgentEvent::AssistantText {
+                text: "note.txt says hi".into(),
+                partial: false,
+            },
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: Some("note.txt says hi".into()),
+                turn: None,
+            },
+        ]
+    }
+
+    #[tokio::test]
+    async fn tool_reads_a_file_with_a_fresh_call_id_each_time() {
+        let mut h = spawn().await;
+        for id in ["t1", "t2"] {
+            send(&h, AgentCommand::UserMessage("tool".into())).await;
+            assert_eq!(next_n(&mut h, 4).await, expected_tool_turn(id));
         }
     }
 
@@ -473,7 +556,7 @@ mod tests {
     async fn approve_waits_for_the_answer() {
         for (approved, reply) in [(true, "approved"), (false, "denied")] {
             let mut h = spawn().await;
-            send(&h, BackendCommand::UserMessage("approve".into())).await;
+            send(&h, AgentCommand::UserMessage("approve".into())).await;
             assert_eq!(next(&mut h).await, Some(approval_requested()));
             // Nothing more until the answer; another id is not the answer.
             send(&h, approval("other", true)).await;
@@ -487,9 +570,9 @@ mod tests {
     #[tokio::test]
     async fn a_pending_approval_can_be_interrupted() {
         let mut h = spawn().await;
-        send(&h, BackendCommand::UserMessage("approve".into())).await;
+        send(&h, AgentCommand::UserMessage("approve".into())).await;
         assert_eq!(next(&mut h).await, Some(approval_requested()));
-        send(&h, BackendCommand::Interrupt).await;
+        send(&h, AgentCommand::Interrupt).await;
         assert_eq!(
             next(&mut h).await,
             Some(AgentEvent::TurnCompleted {
@@ -500,16 +583,16 @@ mod tests {
         );
         // A late answer is ignored; the session goes on.
         send(&h, approval("a1", true)).await;
-        send(&h, BackendCommand::UserMessage("again".into())).await;
+        send(&h, AgentCommand::UserMessage("again".into())).await;
         assert_eq!(next(&mut h).await, Some(partial("echo: ")));
     }
 
     #[tokio::test]
     async fn a_pending_approval_ends_at_shutdown() {
         let mut h = spawn().await;
-        send(&h, BackendCommand::UserMessage("approve".into())).await;
+        send(&h, AgentCommand::UserMessage("approve".into())).await;
         assert_eq!(next(&mut h).await, Some(approval_requested()));
-        send(&h, BackendCommand::Shutdown).await;
+        send(&h, AgentCommand::Shutdown).await;
         assert_eq!(
             next(&mut h).await,
             Some(AgentEvent::SessionExited { code: Some(0) })
@@ -519,7 +602,7 @@ mod tests {
     #[tokio::test]
     async fn shutdown_exits_with_code_0() {
         let mut h = spawn().await;
-        send(&h, BackendCommand::Shutdown).await;
+        send(&h, AgentCommand::Shutdown).await;
         assert_eq!(
             next(&mut h).await,
             Some(AgentEvent::SessionExited { code: Some(0) })

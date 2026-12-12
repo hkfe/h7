@@ -602,7 +602,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use h7_protocol::event::{AgentEvent, SessionState};
+    use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState, ToolKind};
     use h7_protocol::methods::SessionInfo;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -750,6 +750,7 @@ mod tests {
         AgentEvent::ApprovalRequested {
             id: "a1".into(),
             tool: "shell".into(),
+            kind: ToolKind::Other,
             input: json!({"command": "echo hi", "timeout": 5}),
         }
     }
@@ -772,6 +773,41 @@ mod tests {
     // ----- transcript -----
 
     #[test]
+    fn a_tool_call_shows_its_kind_and_a_notice_its_level() {
+        let mut app = attached();
+        events(
+            &mut app,
+            vec![
+                AgentEvent::ToolCall {
+                    id: "t1".into(),
+                    name: "Read".into(),
+                    kind: ToolKind::Read,
+                    input: json!({"file_path": "src/main.rs"}),
+                },
+                AgentEvent::ToolCall {
+                    id: "t2".into(),
+                    name: "Frobnicate".into(),
+                    kind: ToolKind::Other,
+                    input: json!({"path": "x"}),
+                },
+                AgentEvent::Notice {
+                    level: NoticeLevel::Warn,
+                    text: "plugin slow".into(),
+                },
+            ],
+        );
+        let screen = resized(&mut app, 80, 24);
+        assert_eq!(
+            screen.rows[..3],
+            [
+                "⏵ Read (read)  src/main.rs",
+                "⏵ Frobnicate  x",
+                "· warning: plugin slow",
+            ]
+        );
+    }
+
+    #[test]
     fn the_transcript_shows_items_with_their_markers() {
         let mut app = attached();
         events(
@@ -782,11 +818,13 @@ mod tests {
                 AgentEvent::ToolCall {
                     id: "t1".into(),
                     name: "shell".into(),
+                    kind: ToolKind::Other,
                     input: json!({"command": "ls -la"}),
                 },
                 AgentEvent::ToolCall {
                     id: "t2".into(),
                     name: "read".into(),
+                    kind: ToolKind::Other,
                     input: json!({"file_path": "missing.txt"}),
                 },
                 AgentEvent::ToolResult {
@@ -1134,6 +1172,7 @@ mod tests {
             vec![AgentEvent::ApprovalRequested {
                 id: "a1".into(),
                 tool: "shell".into(),
+                kind: ToolKind::Other,
                 input: json!({"command": "cargo ".repeat(40)}),
             }],
         );
@@ -1184,6 +1223,7 @@ mod tests {
             vec![AgentEvent::ApprovalRequested {
                 id: "a1".into(),
                 tool: "shell".into(),
+                kind: ToolKind::Other,
                 input: input.into(),
             }],
         );
@@ -1486,6 +1526,7 @@ mod tests {
                 AgentEvent::ToolCall {
                     id: "t1".into(),
                     name: "shell".into(),
+                    kind: ToolKind::Other,
                     input: json!({"command": "cargo test ".repeat(30)}),
                 },
                 AgentEvent::ToolResult {

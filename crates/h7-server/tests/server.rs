@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use h7_protocol::PROTOCOL_VERSION;
 use h7_protocol::codec::{MessageReader, write_message};
-use h7_protocol::event::{AgentEvent, SessionState};
+use h7_protocol::event::{AgentEvent, SessionState, ToolKind};
 use h7_protocol::methods::{
     ClientInfo, ClientKind, Empty, HelloParams, HelloResult, ServerStatusResult,
     SessionCreateResult, SessionEventParams, SessionInfo, SessionListResult, SessionSendResult,
@@ -1181,6 +1181,7 @@ fn approval_requested() -> AgentEvent {
     AgentEvent::ApprovalRequested {
         id: "a1".into(),
         tool: "shell".into(),
+        kind: ToolKind::Shell,
         input: json!({"command": "echo hi"}),
     }
 }

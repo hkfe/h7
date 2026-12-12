@@ -1,6 +1,6 @@
 //! Agent events -> transcript items -> wrapped lines.
 
-use h7_protocol::event::AgentEvent;
+use h7_protocol::event::{AgentEvent, NoticeLevel, ToolKind};
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -34,7 +34,9 @@ pub enum Item {
     /// A tool call with a one-line summary of its input.
     Tool {
         id: String,
+        /// The agent's own name for the tool.
         name: String,
+        kind: ToolKind,
         summary: String,
         status: ToolStatus,
     },
@@ -186,11 +188,17 @@ impl Transcript {
                 self.push(Item::User(sanitize(text)));
             }
             AgentEvent::AssistantText { text, partial } => self.assistant_text(text, *partial),
-            AgentEvent::ToolCall { id, name, input } => {
+            AgentEvent::ToolCall {
+                id,
+                name,
+                kind,
+                input,
+            } => {
                 self.close_partial();
                 self.push(Item::Tool {
                     id: id.clone(),
                     name: sanitize(name),
+                    kind: *kind,
                     summary: summarize(input),
                     status: ToolStatus::Running,
                 });
@@ -215,7 +223,9 @@ impl Transcript {
                     self.touch(index);
                 }
             }
-            AgentEvent::ApprovalRequested { id, tool, input } => {
+            AgentEvent::ApprovalRequested {
+                id, tool, input, ..
+            } => {
                 self.close_partial();
                 self.push(Item::Approval {
                     id: id.clone(),
@@ -256,6 +266,14 @@ impl Transcript {
             AgentEvent::SessionExited { code } => {
                 self.close_partial();
                 self.push(Item::Exited(*code));
+            }
+            AgentEvent::Notice { level, text } => {
+                self.close_partial();
+                self.push(match level {
+                    NoticeLevel::Info => Item::Notice(sanitize(text)),
+                    NoticeLevel::Warn => Item::Notice(sanitize(&format!("warning: {text}"))),
+                    NoticeLevel::Error => Item::Error(sanitize(text)),
+                });
             }
             AgentEvent::Usage { .. } | AgentEvent::Raw { .. } | AgentEvent::Unknown => {}
         }
@@ -462,16 +480,22 @@ fn wrap_item(first: bool, item: &Item, width: usize, lines: &mut Vec<Line>) {
         }
         Item::Tool {
             name,
+            kind,
             summary,
             status,
             ..
         } => {
-            let kind = match status {
+            let line_kind = match status {
                 ToolStatus::Running => LineKind::ToolRunning,
                 ToolStatus::Done => LineKind::ToolDone,
                 ToolStatus::Failed(_) => LineKind::ToolFailed,
             };
-            push(kind, truncate(&format!("⏵ {name}  {summary}"), width));
+            // `other` says nothing the name does not.
+            let label = match kind {
+                ToolKind::Other => name.clone(),
+                kind => format!("{name} ({})", kind.as_str()),
+            };
+            push(line_kind, truncate(&format!("⏵ {label}  {summary}"), width));
             if let ToolStatus::Failed(error) = status {
                 push(LineKind::ToolError, truncate(&format!("✗ {error}"), width));
             }
@@ -788,6 +812,7 @@ mod tests {
             Item::Tool {
                 id: "t".into(),
                 name: "Bash".into(),
+                kind: ToolKind::Other,
                 summary: "ls -la /a/very/long/path/that/does/not/fit".into(),
                 status: ToolStatus::Failed("permission denied for everything".into()),
             },
@@ -817,12 +842,14 @@ mod tests {
             Item::Tool {
                 id: "t".into(),
                 name: "Read".into(),
+                kind: ToolKind::Other,
                 summary: "src/main.rs".into(),
                 status: ToolStatus::Running,
             },
             Item::Tool {
                 id: "u".into(),
                 name: "Read".into(),
+                kind: ToolKind::Other,
                 summary: "b".into(),
                 status: ToolStatus::Done,
             },
@@ -876,6 +903,7 @@ mod tests {
             Item::Tool {
                 id: "t".into(),
                 name: "Bash".into(),
+                kind: ToolKind::Other,
                 summary: "ls".into(),
                 status: ToolStatus::Running,
             },
@@ -956,6 +984,7 @@ mod tests {
             AgentEvent::ToolCall {
                 id: "t1".into(),
                 name: "Bash".into(),
+                kind: ToolKind::Other,
                 input: json!({"command": "ls"}),
             },
             text("b", true),
@@ -969,6 +998,7 @@ mod tests {
         let call = |id: &str| AgentEvent::ToolCall {
             id: id.into(),
             name: "Bash".into(),
+            kind: ToolKind::Other,
             input: json!({"command": "ls -la"}),
         };
         let t = applied(&[
@@ -991,12 +1021,14 @@ mod tests {
                 Item::Tool {
                     id: "t1".into(),
                     name: "Bash".into(),
+                    kind: ToolKind::Other,
                     summary: "ls -la".into(),
                     status: ToolStatus::Done,
                 },
                 Item::Tool {
                     id: "t2".into(),
                     name: "Bash".into(),
+                    kind: ToolKind::Other,
                     summary: "ls -la".into(),
                     status: ToolStatus::Failed("no such file".into()),
                 },
@@ -1020,6 +1052,7 @@ mod tests {
         let request = |id: &str| AgentEvent::ApprovalRequested {
             id: id.into(),
             tool: "shell".into(),
+            kind: ToolKind::Other,
             input: json!({"command": "echo hi"}),
         };
         let t = applied(&[
@@ -1175,6 +1208,7 @@ mod tests {
             AgentEvent::ToolCall {
                 id: "t1".into(),
                 name: "Ba\u{1b}sh".into(),
+                kind: ToolKind::Other,
                 input: json!({"command": "ls\t-la\u{0}"}),
             },
             AgentEvent::ToolResult {
@@ -1194,6 +1228,7 @@ mod tests {
                 Item::Tool {
                     id: "t1".into(),
                     name: "Ba\u{FFFD}sh".into(),
+                    kind: ToolKind::Other,
                     summary: "ls    -la\u{FFFD}".into(),
                     status: ToolStatus::Failed("bad\u{FFFD}[0m".into()),
                 },
@@ -1249,6 +1284,7 @@ mod tests {
             AgentEvent::ToolCall {
                 id: "t1".into(),
                 name: "Bash".into(),
+                kind: ToolKind::Other,
                 input: json!({"command": "ls"}),
             },
             AgentEvent::ToolResult {
@@ -1330,6 +1366,7 @@ mod tests {
             &AgentEvent::ToolCall {
                 id: "t1".into(),
                 name: "Bash".into(),
+                kind: ToolKind::Other,
                 input: json!({"command": "ls"}),
             },
         );
@@ -1361,6 +1398,7 @@ mod tests {
             items.push(Item::Tool {
                 id: format!("t{n}"),
                 name: "Bash".into(),
+                kind: ToolKind::Other,
                 summary: "ls".into(),
                 status: ToolStatus::Failed("no such file".into()),
             });
@@ -1435,5 +1473,74 @@ mod tests {
         assert_eq!(summarize(&json!([1, 2])), "[1,2]");
         assert_eq!(summarize(&json!({"a": "x\ny"})), r#"{"a":"x\ny"}"#);
         assert_eq!(summarize(&json!("a\tb\u{1b}")), "a    b\u{FFFD}");
+    }
+
+    #[test]
+    fn a_tool_call_keeps_its_kind() {
+        let t = applied(&[AgentEvent::ToolCall {
+            id: "t1".into(),
+            name: "Bash".into(),
+            kind: ToolKind::Shell,
+            input: json!({"command": "ls"}),
+        }]);
+        assert_eq!(
+            t.items(),
+            [Item::Tool {
+                id: "t1".into(),
+                name: "Bash".into(),
+                kind: ToolKind::Shell,
+                summary: "ls".into(),
+                status: ToolStatus::Running,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_tool_line_shows_the_kind_unless_it_is_other() {
+        let tool = |name: &str, kind| Item::Tool {
+            id: "t".into(),
+            name: name.into(),
+            kind,
+            summary: "x".into(),
+            status: ToolStatus::Done,
+        };
+        let items = [
+            tool("Read", ToolKind::Read),
+            tool("Write", ToolKind::Edit),
+            tool("mcp__h7__note_add", ToolKind::Plugin),
+            tool("Task", ToolKind::Other),
+        ];
+        assert_eq!(
+            texts(&wrap(&items, 60)),
+            [
+                (LineKind::ToolDone, "⏵ Read (read)  x"),
+                (LineKind::ToolDone, "⏵ Write (edit)  x"),
+                (LineKind::ToolDone, "⏵ mcp__h7__note_add (plugin)  x"),
+                (LineKind::ToolDone, "⏵ Task  x"),
+            ]
+        );
+    }
+
+    #[test]
+    fn notices_show_by_level() {
+        let notice = |level, text: &str| AgentEvent::Notice {
+            level,
+            text: text.into(),
+        };
+        let t = applied(&[
+            text("cut sh", true),
+            notice(NoticeLevel::Info, "plugin loaded"),
+            notice(NoticeLevel::Warn, "plugin slow\u{1b}"),
+            notice(NoticeLevel::Error, "plugin failed"),
+        ]);
+        assert_eq!(
+            t.items(),
+            [
+                assistant("cut sh", false),
+                Item::Notice("plugin loaded".into()),
+                Item::Notice("warning: plugin slow\u{FFFD}".into()),
+                Item::Error("plugin failed".into()),
+            ]
+        );
     }
 }

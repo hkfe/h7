@@ -94,7 +94,8 @@ server if none is running.
 ```
  > user text
  assistant text, wrapped to the width
- ⏵ tool name  one-line summary of its input
+ ⏵ tool name (kind)  one-line summary of its input
+ · notice (from H7 or, from milestone 4, plugins; none are emitted yet)
  ✗ tool error, first line
  Allow shell: echo hi ?  [y] allow  [n] deny  [v] ...      (only while one is pending)
  › the input, 1 to 8 rows
@@ -107,6 +108,10 @@ reported so far, and which of how many sessions this is. A message (a failed
 request, a question such as the `y/n` of Ctrl+W) takes the status line's
 place while it is shown. A terminal smaller than 40 columns by 8 rows shows
 only `terminal too small`.
+
+A tool call shows the agent's name for the tool and, in parentheses, its kind
+(`read`, `edit`, `shell`, `search`, `web`, `plugin`); a tool of kind `other`
+shows its name only.
 
 Flags:
 
@@ -292,6 +297,29 @@ an answer, and a milestone 1 client neither shows the request nor can answer
 it. A milestone 1 `h7 run` or `h7 send` then waits until the request is
 answered from a milestone 2 client (`h7 approve`, or the UI) or the turn is
 interrupted.
+
+## What changed in milestone 3
+
+Every backend now speaks the same vocabulary inside H7:
+
+- Tool calls and approval requests carry a `kind` saying what the tool does,
+  whatever the agent calls it: `read`, `edit`, `shell`, `search`, `web`,
+  `plugin` or `other`. The agent's own tool name stays beside it.
+- A new event, `notice` (`level` `info`, `warn` or `error`, and a `text`),
+  carries messages from H7 itself or, later, from plugins.
+- The UI shows the kind next to each tool call (`⏵ Write (edit)  probe.txt`),
+  and shows notices: `info` and `warn` as `·` lines, `error` as a `✗` line.
+  `run`, `attach` and `send` print `[notice] ...` on stdout and
+  `[warning] ...` or `[error] ...` on stderr; their `[tool]` and
+  `[approval]` lines are unchanged.
+- The server checks what each backend sends before recording it: a tool
+  result for a tool call the agent never made, or the answer to a permission
+  request it never asked (or one it resolves twice), is replaced in the session by
+  an error saying what was dropped, and the session goes on.
+
+The protocol version is still 1. Both changes are additive: an event without
+`kind` (a session log or a milestone 2 server) reads as kind `other`, and a
+milestone 2 client ignores `kind` and skips `notice` events.
 
 ## Current limits
 

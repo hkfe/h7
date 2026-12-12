@@ -1,0 +1,143 @@
+//! The shared test kit: every backend's recorded fixtures and scripted
+//! sessions must pass the `conform` checks. A new backend adds its fixtures
+//! or scripts here.
+
+use std::time::Duration;
+
+use h7_protocol::event::AgentEvent;
+
+use super::conform::Conform;
+use super::fake::FakeBackend;
+use super::{AgentCommand, Backend, BackendHandle, SessionConfig};
+
+/// Fails, naming the stream and the event, if `events` breaks an invariant.
+fn assert_conforms(name: &str, events: &[AgentEvent]) {
+    let mut conform = Conform::default();
+    for (index, event) in events.iter().enumerate() {
+        if let Err(violation) = conform.check(event) {
+            panic!("{name}: event {index} ({event:?}) breaks the contract: {violation}");
+        }
+    }
+}
+
+const CLAUDE_FIXTURES: [(&str, &str); 5] = [
+    (
+        "claude text",
+        include_str!("../../tests/fixtures/claude/text.jsonl"),
+    ),
+    (
+        "claude tool",
+        include_str!("../../tests/fixtures/claude/tool.jsonl"),
+    ),
+    (
+        "claude approval_allow",
+        include_str!("../../tests/fixtures/claude/approval_allow.jsonl"),
+    ),
+    (
+        "claude approval_deny",
+        include_str!("../../tests/fixtures/claude/approval_deny.jsonl"),
+    ),
+    (
+        "claude approval_interrupt",
+        include_str!("../../tests/fixtures/claude/approval_interrupt.jsonl"),
+    ),
+];
+
+#[test]
+fn every_claude_fixture_conforms() {
+    for (name, fixture) in CLAUDE_FIXTURES {
+        let events: Vec<AgentEvent> = fixture
+            .lines()
+            .flat_map(super::claude::parse_line)
+            .collect();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::TurnCompleted { .. })),
+            "{name}: no turn"
+        );
+        assert_conforms(name, &events);
+    }
+}
+
+const WAIT: Duration = Duration::from_secs(5);
+
+async fn next(handle: &mut BackendHandle) -> Option<AgentEvent> {
+    tokio::time::timeout(WAIT, handle.events.recv())
+        .await
+        .expect("timed out waiting for a fake event")
+}
+
+/// Runs a fake session: each message is one turn, every approval request
+/// is answered with `approved`, and the session is shut down at the end.
+/// Returns every event, up to the closed stream.
+async fn fake_session(messages: &[&str], approved: bool) -> Vec<AgentEvent> {
+    let config = SessionConfig {
+        cwd: std::env::temp_dir(),
+        permission_mode: None,
+    };
+    let mut handle = FakeBackend.spawn(config).await.unwrap();
+    let mut events = Vec::new();
+    for message in messages {
+        handle
+            .commands
+            .send(AgentCommand::UserMessage((*message).into()))
+            .await
+            .unwrap();
+        loop {
+            let event = next(&mut handle).await.expect("the fake ended mid-turn");
+            if let AgentEvent::ApprovalRequested { id, .. } = &event {
+                let answer = AgentCommand::Approval {
+                    id: id.clone(),
+                    approved,
+                };
+                handle.commands.send(answer).await.unwrap();
+            }
+            let ends = matches!(
+                event,
+                AgentEvent::TurnCompleted { .. } | AgentEvent::SessionExited { .. }
+            );
+            events.push(event);
+            if ends {
+                break;
+            }
+        }
+    }
+    // After a crash the fake no longer takes commands.
+    let _ = handle.commands.send(AgentCommand::Shutdown).await;
+    while let Some(event) = next(&mut handle).await {
+        events.push(event);
+    }
+    events
+}
+
+#[tokio::test]
+async fn every_fake_script_conforms() {
+    let sessions = [
+        (
+            "fake allowed",
+            fake_session(
+                &["hi", "tool", "approve", "tool", "approve", "burst 3"],
+                true,
+            )
+            .await,
+        ),
+        (
+            "fake denied",
+            fake_session(&["approve", "tool"], false).await,
+        ),
+        ("fake crash", fake_session(&["tool", "crash"], true).await),
+    ];
+    for (name, events) in sessions {
+        assert_conforms(name, &events);
+        let exits = events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::SessionExited { .. }))
+            .count();
+        assert_eq!(exits, 1, "{name}: {events:#?}");
+        assert!(
+            matches!(events.last(), Some(AgentEvent::SessionExited { .. })),
+            "{name}: SessionExited is not last: {events:#?}"
+        );
+    }
+}
