@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const CASES: usize = 12;
+const CASES: usize = 14;
 /// The probe gives its case 30 s; a child that outlives this is stuck.
 const CHILD_TIMEOUT: Duration = Duration::from_secs(120);
 

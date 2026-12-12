@@ -1,38 +1,4 @@
-local raw, null, array_mt, rethrow = ...
-
--- The `pcall` and `xpcall` plugins get. A host function that panics raises a special error object, which
--- must never be caught by a plugin. The host's own `pcall` refuses to catch it, but nothing can yield
--- inside that one: no async host function, no time slice. The `pcall(...)` written here is compiled to
--- Luau's fast protected call, which can yield but catches everything; `rethrow` (a Rust function) then
--- raises the panic again if that is what was caught. Where Luau cannot yield anyway, the fast call falls
--- back to the global named `pcall`, which in this chunk's environment is the host's own.
-local function checked(ok, ...)
-    if not ok then
-        rethrow((...))
-    end
-    return ok, ...
-end
-local function safe_pcall(f, ...)
-    return checked(pcall(f, ...))
-end
-local function safe_xpcall(f, handler, ...)
-    if type(handler) ~= "function" then
-        error("xpcall: the error handler must be a function", 2)
-    end
-    -- The plugin's handler replaces the error value, so remember what was really raised.
-    local caught
-    local function on_caught(e)
-        caught = e
-        return handler(e)
-    end
-    local function check(ok, ...)
-        if not ok then
-            rethrow(caught)
-        end
-        return ok, ...
-    end
-    return check(xpcall(f, on_caught, ...))
-end
+local raw, null, array_mt = ...
 
 -- A Rust function cannot raise a table: returning Err reaches Luau as an opaque userdata. So every host
 -- function returns (true, ...) or (false, { code = ..., message = ... }) and the raise happens here.
@@ -51,15 +17,8 @@ end
 local function on_error(e)
     return { error = e, traceback = debug.traceback(nil, 2) }
 end
--- A plugin can get hold of `invoke` (debug.info) and call it: it must not be a way to catch a host panic.
-local function caught(ok, result, ...)
-    if not ok and type(result) == "table" then
-        rethrow(result.error)
-    end
-    return ok, result, ...
-end
 local function invoke(fn, ...)
-    return caught(xpcall(fn, on_error, ...))
+    return xpcall(fn, on_error, ...)
 end
 
 -- sub:off(), timer:cancel(), tool:remove(): a frozen table with one method; calling it twice is harmless.
@@ -98,4 +57,4 @@ local h7 = {
     sleep = wrap(raw.sleep),
 }
 
-return h7, invoke, safe_pcall, safe_xpcall
+return h7, invoke

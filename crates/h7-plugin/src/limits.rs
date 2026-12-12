@@ -47,6 +47,19 @@ pub const FAULT_WINDOW: Duration = Duration::from_secs(60);
 /// An event passed to or returned by a plugin, as JSON.
 pub const MAX_EVENT_BYTES: usize = 1024 * 1024;
 
+/// A value converted from Luau to JSON (`h7.json.encode`, events, tool
+/// results, the store), the text `h7.json.encode` makes and the text
+/// `h7.json.decode` accepts. A value is measured as it would be expanded,
+/// shared tables and strings counted once per reference: `JSON_VALUE_BYTES`
+/// per value and key, plus the bytes of its strings.
+pub const MAX_JSON_BYTES: usize = 4 * 1024 * 1024;
+/// What one value or key counts towards `MAX_JSON_BYTES`, on top of its
+/// string bytes: about what it costs as a `serde_json::Value`.
+pub const JSON_VALUE_BYTES: usize = 16;
+
+/// A module file `require` reads.
+pub const MAX_MODULE_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Events returned for one event by one plugin.
 pub const MAX_EVENTS_RETURNED: usize = 16;
 

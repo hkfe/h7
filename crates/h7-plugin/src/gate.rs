@@ -1,18 +1,26 @@
-//! The interrupt gate: time limits for plugin code.
+//! The interrupt gate: time limits for plugin code, and where a host
+//! function's panic waits for the host.
 //!
 //! Luau has no instruction-count hook, only an interrupt called at loop
-//! back-edges and around calls. The gate is a one-shot interrupt that costs
-//! nothing while disarmed; the watchdog thread arms it for states that are
-//! running plugin code. Armed and within budget it yields, which under
-//! `call_async` hands the plugin thread back to the executor (so a timeout
-//! around the call can fire and other tasks run). Past the budget, or where
-//! Luau cannot yield for long enough, it raises, and keeps raising until the
-//! host ends the job.
+//! back-edges and around calls and returns. The gate is a one-shot interrupt
+//! that costs nothing while disarmed; the watchdog thread arms it for states
+//! that are running plugin code. Armed and within budget it yields, which
+//! under `call_async` hands the plugin thread back to the executor (so a
+//! timeout around the call can fire and other tasks run). Past the budget, or
+//! where Luau cannot yield for long enough, it raises, and keeps raising until
+//! the host ends the job.
+//!
+//! A host function that panics (see `api::host_fn`) leaves the panic here
+//! and poisons the gate: from then on every interrupt raises, between polls
+//! too, until `prelude::invoke` takes the panic and resumes it in Rust. The
+//! plugin can catch the error the host function raised, but not the panic.
 
+use std::any::Any;
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -21,8 +29,16 @@ use mlua::{Lua, VmState};
 use crate::limits::{GATE_GRACE, UNRESPONSIVE_AFTER, WATCHDOG_TICK};
 
 /// The message of the error the gate raises. It carries no position, and a
-/// plugin can raise the same string: `Gate::take_fired` is how the host knows.
+/// plugin can raise the same string: the job's `fired` flag is how the host
+/// knows.
 pub const BUDGET_MESSAGE: &str = "h7: time budget exceeded";
+
+/// The message of the error a host function that panicked raises in Luau,
+/// and of every error the poisoned gate raises.
+pub const PANIC_MESSAGE: &str = "h7: a host function failed";
+
+/// What a panic carries.
+pub type PanicPayload = Box<dyn Any + Send + 'static>;
 
 pub struct Gate {
     epoch: Instant,
@@ -36,11 +52,19 @@ pub struct Gate {
     raise_after: AtomicU64,
     /// Set by the interrupt once `raise_after` has passed. While set, every interrupt raises.
     expired: AtomicBool,
-    /// "The gate raised during this job." The raised error is a plain string with no position, so this flag
-    /// is the only reliable way to tell a budget error from a plugin's own error.
+    /// "The gate raised during the current poll." When the poll ends it moves to the job's own flag
+    /// (`Guarded::fired`): the raised error is a plain string with no position, so that flag is the only
+    /// reliable way to tell a budget error from a plugin's own error.
     fired: AtomicBool,
+    /// Set while a host function's panic is latched. While set, every interrupt raises, and the end of a
+    /// poll does not clear it: only `take_panic` does.
+    poisoned: AtomicBool,
+    /// The first latched panic not yet taken by `take_panic`.
+    panic: Mutex<Option<PanicPayload>>,
     /// Send + Sync even without mlua's `send` feature.
     handle: OnceLock<mlua::InterruptHandle>,
+    /// The gate's registration with the watchdog, which holds the gate weakly: it ends with the gate.
+    watch: OnceLock<WatchGuard>,
 }
 
 impl Gate {
@@ -52,7 +76,10 @@ impl Gate {
             raise_after: AtomicU64::new(0),
             expired: AtomicBool::new(false),
             fired: AtomicBool::new(false),
+            poisoned: AtomicBool::new(false),
+            panic: Mutex::new(None),
             handle: OnceLock::new(),
+            watch: OnceLock::new(),
         }
     }
 
@@ -66,64 +93,114 @@ impl Gate {
         self.nanos_at(Instant::now())
     }
 
-    /// Installs the gate as the state's one-shot interrupt. Call it once per
-    /// state: a second call would replace the first gate's interrupt.
-    pub fn install(lua: &Lua) -> Arc<Gate> {
+    /// Installs the gate as the state's one-shot interrupt, registers it with
+    /// the watchdog (starting the watchdog thread if need be: its failure is
+    /// this function's error), and stores it as the state's app data, where
+    /// `api::host_fn` finds it.
+    ///
+    /// Call it once per state, before any host function is registered: a
+    /// second call would replace the first gate's interrupt.
+    pub fn install(lua: &Lua) -> mlua::Result<Arc<Gate>> {
         let gate = Arc::new(Gate::idle());
         // Captures the gate only, never a `Lua`.
         let g = Arc::clone(&gate);
         let handle = lua.set_interrupt_oneshot(move |_| {
-            let raise_after = g.raise_after.load(Ordering::Relaxed);
-            if g.expired.load(Ordering::Relaxed) || (raise_after != 0 && g.now() >= raise_after) {
-                g.expired.store(true, Ordering::Relaxed);
-                g.fired.store(true, Ordering::Relaxed);
-                // Sticky: re-arm (it takes effect once this callback has returned), so the next loop
-                // back-edge or call raises again and a `pcall` around the loop cannot swallow the budget.
-                if let Some(handle) = g.handle.get() {
-                    handle.arm();
+            // Nothing in `interrupt` panics. Were it to, mlua would hand the
+            // panic to Luau, where a plugin's `pcall` could catch it.
+            match std::panic::catch_unwind(AssertUnwindSafe(|| g.interrupt())) {
+                Ok(outcome) => outcome,
+                Err(payload) => {
+                    g.latch_panic(payload);
+                    Err(mlua::Error::runtime(PANIC_MESSAGE))
                 }
-                return Err(mlua::Error::runtime(BUDGET_MESSAGE));
             }
-            // Within budget: give the thread back to the executor. Under `call_async` this is `Pending`
-            // plus an immediate wake. Ignored where Luau cannot yield; the watchdog then arms again.
-            Ok(VmState::Yield)
         });
         // Set exactly once, here: the `OnceLock` is still empty.
         let _ = gate.handle.set(handle);
-        gate
+        let watch = Watchdog::global().register(&gate).map_err(|error| {
+            mlua::Error::runtime(format!("cannot start the plugin watchdog: {error}"))
+        })?;
+        let _ = gate.watch.set(watch);
+        lua.set_app_data(Arc::clone(&gate));
+        Ok(gate)
     }
 
-    /// Wraps a future that runs plugin code: per poll it marks the gate busy, sets the raise-after instant
-    /// (`deadline + GATE_GRACE`), and on the way out clears the expiry and disarms the interrupt.
+    /// The gate `install` stored in the state, if any.
+    pub(crate) fn of(lua: &Lua) -> Option<Arc<Gate>> {
+        lua.try_app_data_ref::<Arc<Gate>>()
+            .ok()
+            .flatten()
+            .map(|gate| Arc::clone(&gate))
+    }
+
+    /// What the interrupt does.
+    fn interrupt(&self) -> mlua::Result<VmState> {
+        if self.poisoned.load(Ordering::Relaxed) {
+            // Sticky, as below.
+            self.arm();
+            return Err(mlua::Error::runtime(PANIC_MESSAGE));
+        }
+        let raise_after = self.raise_after.load(Ordering::Relaxed);
+        if self.expired.load(Ordering::Relaxed) || (raise_after != 0 && self.now() >= raise_after) {
+            self.expired.store(true, Ordering::Relaxed);
+            self.fired.store(true, Ordering::Relaxed);
+            // Sticky: re-arm (it takes effect once this callback has returned), so the next loop
+            // back-edge or call raises again and a `pcall` around the loop cannot swallow the budget.
+            self.arm();
+            return Err(mlua::Error::runtime(BUDGET_MESSAGE));
+        }
+        // Within budget: give the thread back to the executor. Under `call_async` this is `Pending`
+        // plus an immediate wake. Ignored where Luau cannot yield; the watchdog then arms again.
+        Ok(VmState::Yield)
+    }
+
+    /// Keeps the panic of a host function for `take_panic` (the first one,
+    /// if several), and poisons the gate.
+    pub(crate) fn latch_panic(&self, payload: PanicPayload) {
+        let mut slot = self.panic.lock().unwrap_or_else(PoisonError::into_inner);
+        let later = match *slot {
+            None => {
+                *slot = Some(payload);
+                None
+            }
+            Some(_) => Some(payload),
+        };
+        drop(slot);
+        self.poisoned.store(true, Ordering::Relaxed);
+        self.arm();
+        // A later panic is dropped outside the lock. (Its drop could panic
+        // in turn; the gate is already poisoned by then.)
+        drop(later);
+    }
+
+    /// The latched panic, if any; unpoisons the gate. `prelude::invoke`
+    /// resumes what this returns.
+    pub fn take_panic(&self) -> Option<PanicPayload> {
+        let payload = self
+            .panic
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        self.poisoned.store(false, Ordering::Relaxed);
+        payload
+    }
+
+    /// Wraps a future that runs plugin code: per poll it marks the gate busy, sets the deadline and the
+    /// raise-after instant (`deadline + GATE_GRACE`), and on the way out puts back what it found (nothing,
+    /// unless this poll runs inside another one) and disarms the interrupt.
     pub fn guard<F: Future>(self: &Arc<Self>, deadline: Instant, future: F) -> Guarded<F> {
         Guarded {
             gate: Arc::clone(self),
             deadline: self.nanos_at(deadline),
             raise_after: self.nanos_at(deadline + GATE_GRACE),
+            fired: Arc::new(AtomicBool::new(false)),
             inner: Box::pin(future),
         }
-    }
-
-    /// True if the gate raised since the last call; clears the flag.
-    pub fn take_fired(&self) -> bool {
-        self.fired.swap(false, Ordering::Relaxed)
     }
 
     fn arm(&self) {
         if let Some(handle) = self.handle.get() {
             handle.arm();
-        }
-    }
-
-    /// The end of one poll of plugin code, also when that poll panicked.
-    fn end_poll(&self) {
-        self.poll_started.store(0, Ordering::Relaxed);
-        self.deadline.store(0, Ordering::Relaxed);
-        self.raise_after.store(0, Ordering::Relaxed);
-        self.expired.store(false, Ordering::Relaxed);
-        // ALWAYS disarm between polls: an arm left over from this job would hit the next one.
-        if let Some(handle) = self.handle.get() {
-            handle.disarm();
         }
     }
 }
@@ -133,34 +210,111 @@ pub struct Guarded<F> {
     gate: Arc<Gate>,
     deadline: u64,
     raise_after: u64,
+    fired: Arc<AtomicBool>,
     inner: Pin<Box<F>>,
+}
+
+impl<F> Guarded<F> {
+    /// This job's "the gate raised" flag: set once the gate raised during one
+    /// of its polls. Another job on the same state does not set it.
+    pub fn fired(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.fired)
+    }
+}
+
+/// The gate as a poll found it: put back when the poll ends.
+struct Saved {
+    poll_started: u64,
+    deadline: u64,
+    raise_after: u64,
+    expired: bool,
+    fired: bool,
+}
+
+/// The earlier of two instants in gate nanoseconds, 0 meaning "none".
+fn earlier(a: u64, b: u64) -> u64 {
+    match (a, b) {
+        (0, other) | (other, 0) => other,
+        (a, b) => a.min(b),
+    }
 }
 
 impl<F: Future> Future for Guarded<F> {
     type Output = F::Output;
 
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
-        /// Ends the poll on every way out, a panic from a host function
-        /// included: a gate left busy would be armed forever.
-        struct EndPoll<'a>(&'a Gate);
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        /// Ends the poll on every way out, a panic included: a gate left busy
+        /// would be armed forever.
+        struct EndPoll<'a> {
+            gate: &'a Gate,
+            outer: Saved,
+            fired: &'a AtomicBool,
+        }
         impl Drop for EndPoll<'_> {
             fn drop(&mut self) {
-                self.0.end_poll();
+                let gate = self.gate;
+                let outer = &self.outer;
+                if gate.fired.swap(outer.fired, Ordering::Relaxed) {
+                    self.fired.store(true, Ordering::Relaxed);
+                }
+                gate.poll_started
+                    .store(outer.poll_started, Ordering::Relaxed);
+                gate.deadline.store(outer.deadline, Ordering::Relaxed);
+                gate.raise_after.store(outer.raise_after, Ordering::Relaxed);
+                gate.expired.store(outer.expired, Ordering::Relaxed);
+                // ALWAYS disarm between polls: an arm left over from this job would hit the next one.
+                // Not inside an outer poll (it goes on, and may want its slice), and not while a panic
+                // is latched (the gate must keep raising).
+                if outer.poll_started == 0
+                    && !gate.poisoned.load(Ordering::Relaxed)
+                    && let Some(handle) = gate.handle.get()
+                {
+                    handle.disarm();
+                }
             }
         }
 
-        let gate = Arc::clone(&self.gate);
-        gate.deadline.store(self.deadline, Ordering::Relaxed);
-        gate.raise_after.store(self.raise_after, Ordering::Relaxed);
+        // `Guarded` is `Unpin`: its future is boxed.
+        let this = self.get_mut();
+        let gate: &Gate = &this.gate;
+        let outer = Saved {
+            poll_started: gate.poll_started.load(Ordering::Relaxed),
+            deadline: gate.deadline.load(Ordering::Relaxed),
+            raise_after: gate.raise_after.load(Ordering::Relaxed),
+            expired: gate.expired.load(Ordering::Relaxed),
+            fired: gate.fired.swap(false, Ordering::Relaxed),
+        };
+        // A poll inside another one (a host function calling back into the plugin) runs on the outer
+        // job's time too: it gets no later deadline than the outer one.
+        let (deadline, raise_after) = if outer.poll_started == 0 {
+            (this.deadline, this.raise_after)
+        } else {
+            (
+                earlier(outer.deadline, this.deadline),
+                earlier(outer.raise_after, this.raise_after),
+            )
+        };
+        gate.deadline.store(deadline, Ordering::Relaxed);
+        gate.raise_after.store(raise_after, Ordering::Relaxed);
+        gate.expired.store(false, Ordering::Relaxed);
         gate.poll_started.store(gate.now(), Ordering::Relaxed);
-        let _end = EndPoll(&gate);
-        self.inner.as_mut().poll(cx)
+        if gate.poisoned.load(Ordering::Relaxed) {
+            gate.arm();
+        }
+        let _end = EndPoll {
+            gate,
+            outer,
+            fired: &this.fired,
+        };
+        this.inner.as_mut().poll(cx)
     }
 }
 
 struct Watched {
     id: u64,
-    gate: Arc<Gate>,
+    /// Weak: a gate unregisters itself when it is dropped (its `WatchGuard`
+    /// goes with it).
+    gate: Weak<Gate>,
     unresponsive_after: Duration,
     /// Taken when it is called, so it is called at most once.
     on_unresponsive: Option<Box<dyn Fn() + Send>>,
@@ -177,15 +331,16 @@ struct WatchdogState {
 #[derive(Default)]
 struct WatchdogShared {
     state: Mutex<WatchdogState>,
-    /// Signalled when the first gate is registered: the thread sleeps while
-    /// there is nothing to watch.
+    /// Signalled when a gate is registered: the thread sleeps while there is
+    /// nothing to watch.
     wake: Condvar,
 }
 
 impl WatchdogShared {
     fn lock(&self) -> MutexGuard<'_, WatchdogState> {
-        // Nothing panics while holding this lock (callbacks run outside it),
-        // and the state is consistent between any two statements anyway.
+        // Nothing panics while holding this lock (callbacks run outside it,
+        // and so do the drops of gates), and the state is consistent between
+        // any two statements anyway.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -197,7 +352,7 @@ pub struct Watchdog {
 }
 
 impl Watchdog {
-    /// One thread per process, started on first use.
+    /// One thread per process, started by the first `Gate::install`.
     pub fn global() -> &'static Watchdog {
         static GLOBAL: OnceLock<Watchdog> = OnceLock::new();
         GLOBAL.get_or_init(|| Watchdog {
@@ -206,7 +361,22 @@ impl Watchdog {
         })
     }
 
-    /// Arms `gate` while it is busy; calls `on_unresponsive` once if one poll lasts UNRESPONSIVE_AFTER.
+    /// The registration every gate gets from `Gate::install`: arming only.
+    fn register(&self, gate: &Arc<Gate>) -> std::io::Result<WatchGuard> {
+        let mut state = self.shared.lock();
+        if !state.running {
+            let shared = Arc::clone(&self.shared);
+            let tick = self.tick;
+            std::thread::Builder::new()
+                .name("h7-plugin-watchdog".into())
+                .spawn(move || run_watchdog(&shared, tick))?;
+            state.running = true;
+        }
+        Ok(self.push(state, gate, Duration::MAX, None))
+    }
+
+    /// Calls `on_unresponsive` once if one poll of `gate` lasts UNRESPONSIVE_AFTER. (The gate is watched
+    /// for its time limits anyway, from `Gate::install` on.)
     pub fn watch(&self, gate: &Arc<Gate>, on_unresponsive: Box<dyn Fn() + Send>) -> WatchGuard {
         self.watch_with(gate, UNRESPONSIVE_AFTER, on_unresponsive)
     }
@@ -220,28 +390,27 @@ impl Watchdog {
         unresponsive_after: Duration,
         on_unresponsive: Box<dyn Fn() + Send>,
     ) -> WatchGuard {
-        let mut state = self.shared.lock();
+        // The thread exists: `Gate::install`, the only way to make a gate,
+        // started it or failed.
+        let state = self.shared.lock();
+        self.push(state, gate, unresponsive_after, Some(on_unresponsive))
+    }
+
+    fn push(
+        &self,
+        mut state: MutexGuard<'_, WatchdogState>,
+        gate: &Arc<Gate>,
+        unresponsive_after: Duration,
+        on_unresponsive: Option<Box<dyn Fn() + Send>>,
+    ) -> WatchGuard {
         state.next_id += 1;
         let id = state.next_id;
         state.watched.push(Watched {
             id,
-            gate: Arc::clone(gate),
+            gate: Arc::downgrade(gate),
             unresponsive_after,
-            on_unresponsive: Some(on_unresponsive),
+            on_unresponsive,
         });
-        if !state.running {
-            let shared = Arc::clone(&self.shared);
-            let tick = self.tick;
-            let spawned = std::thread::Builder::new()
-                .name("h7-plugin-watchdog".into())
-                .spawn(move || run_watchdog(&shared, tick));
-            match spawned {
-                Ok(_) => state.running = true,
-                // Without the thread no gate is armed and no plugin is ever
-                // interrupted. The next registration tries again.
-                Err(error) => tracing::error!(%error, "cannot start the plugin watchdog thread"),
-            }
-        }
         drop(state);
         self.shared.wake.notify_all();
         WatchGuard {
@@ -261,6 +430,9 @@ fn run_watchdog(shared: &WatchdogShared, tick: Duration) {
         std::thread::sleep(pause);
         pause = tick;
         let mut unresponsive = Vec::new();
+        // The gates looked at, dropped after the lock: the last reference
+        // to a gate may be this one, and dropping a gate takes the lock.
+        let mut looked_at = Vec::new();
         {
             let mut state = shared.lock();
             while state.watched.is_empty() {
@@ -270,31 +442,35 @@ fn run_watchdog(shared: &WatchdogShared, tick: Duration) {
                     .unwrap_or_else(PoisonError::into_inner);
             }
             for watched in &mut state.watched {
-                let started = watched.gate.poll_started.load(Ordering::Relaxed);
-                if started == 0 {
+                let Some(gate) = watched.gate.upgrade() else {
                     continue;
+                };
+                let started = gate.poll_started.load(Ordering::Relaxed);
+                if started != 0 {
+                    let now = gate.now();
+                    let age = now.saturating_sub(started);
+                    // A poll at least one tick old has had its slice. A poll
+                    // of a job past its deadline has none left: the read of
+                    // the deadline may race with the end of that poll, which
+                    // costs the next job one harmless extra yield at worst.
+                    let deadline = gate.deadline.load(Ordering::Relaxed);
+                    if age >= tick_nanos || (deadline != 0 && now >= deadline) {
+                        gate.arm();
+                    }
+                    // Be back when the deadline passes, not up to a tick later.
+                    if deadline > now {
+                        pause = pause.min(Duration::from_nanos(deadline - now).max(SHORTEST_PAUSE));
+                    }
+                    if Duration::from_nanos(age) >= watched.unresponsive_after
+                        && let Some(callback) = watched.on_unresponsive.take()
+                    {
+                        unresponsive.push(callback);
+                    }
                 }
-                let now = watched.gate.now();
-                let age = now.saturating_sub(started);
-                // A poll at least one tick old has had its slice. A poll of
-                // a job past its deadline has none left: the read of the
-                // deadline may race with the end of that poll, which costs
-                // the next job one harmless extra yield at worst.
-                let deadline = watched.gate.deadline.load(Ordering::Relaxed);
-                if age >= tick_nanos || (deadline != 0 && now >= deadline) {
-                    watched.gate.arm();
-                }
-                // Be back when the deadline passes, not up to a tick later.
-                if deadline > now {
-                    pause = pause.min(Duration::from_nanos(deadline - now).max(SHORTEST_PAUSE));
-                }
-                if Duration::from_nanos(age) >= watched.unresponsive_after
-                    && let Some(callback) = watched.on_unresponsive.take()
-                {
-                    unresponsive.push(callback);
-                }
+                looked_at.push(gate);
             }
         }
+        drop(looked_at);
         // Outside the lock: a callback may drop a `WatchGuard`.
         for callback in unresponsive {
             callback();
@@ -302,7 +478,7 @@ fn run_watchdog(shared: &WatchdogShared, tick: Duration) {
     }
 }
 
-/// Unregisters the gate from the watchdog when dropped.
+/// Unregisters from the watchdog when dropped.
 pub struct WatchGuard {
     shared: Arc<WatchdogShared>,
     id: u64,
@@ -378,8 +554,9 @@ mod tests {
             let started = Instant::now();
             let deadline = started + 100 * MS;
             let call = state.shim.call_async::<mlua::MultiValue>(f);
-            let result =
-                tokio::time::timeout_at(deadline.into(), state.gate.guard(deadline, call)).await;
+            let guarded = state.gate.guard(deadline, call);
+            let fired = guarded.fired();
+            let result = tokio::time::timeout_at(deadline.into(), guarded).await;
             // (As a caught error or as an uncaught one: the sticky gate
             // usually raises again in the shim, after its `xpcall`.)
             let _ = result.expect("no timeout: the handler never yielded");
@@ -388,8 +565,9 @@ mod tests {
                 "{:?}",
                 started.elapsed()
             );
-            assert!(state.gate.take_fired(), "the gate raised");
-            assert!(!state.gate.take_fired(), "taking the flag clears it");
+            assert!(fired.load(Ordering::Relaxed), "the gate raised");
+            // The flag is the job's: the gate's own is clear again.
+            assert!(!state.gate.fired.load(Ordering::Relaxed));
 
             stopped(&state, SPIN_IN_SORT).await;
         });
@@ -446,16 +624,30 @@ mod tests {
     }
 
     #[test]
-    fn a_deadline_is_met_without_help_from_the_gate() {
+    fn a_state_nobody_registered_with_the_watchdog_is_stopped_too() {
         on_plugin_thread(|| async {
-            let state = TestState::new();
+            let dir = tempfile::tempdir().unwrap();
+            let cx = std::rc::Rc::new(crate::api::ApiContext {
+                name: "unwatched".into(),
+                version: "0.0.0".into(),
+                dir: dir.path().to_path_buf(),
+                data_dir: dir.path().to_path_buf(),
+                log: Box::new(|_, _| {}),
+            });
+            let mut shim = None;
+            let (lua, gate) = sandbox::build(dir.path(), 64 * 1024 * 1024, |lua| {
+                let prelude = crate::api::install(lua, cx)?;
+                shim = Some(prelude.invoke);
+                Ok(prelude.h7)
+            })
+            .unwrap();
+            let shim = shim.unwrap();
+            let f = sandbox::load_text(&lua, SPIN.as_bytes(), "=main").unwrap();
             let started = Instant::now();
-            let result = state.run(SPIN, 100 * MS).await;
-            let took = started.elapsed();
+            let deadline = started + 100 * MS;
+            let result = crate::prelude::invoke(&lua, &gate, &shim, &f, (), deadline).await;
             assert!(matches!(result, Err(HandlerError::Budget)), "{result:?}");
-            // The timeout fired at a slice, not at `deadline + GATE_GRACE`.
-            assert!(took >= 100 * MS, "{took:?}");
-            assert!(took <= 100 * MS + 2 * WATCHDOG_TICK, "{took:?}");
+            assert!(started.elapsed() < Duration::from_secs(2));
         });
     }
 
@@ -473,7 +665,7 @@ mod tests {
 
         on_plugin_thread(|| async {
             let lua = sandbox::new_state().unwrap();
-            let gate = Gate::install(&lua);
+            let gate = Gate::install(&lua).unwrap();
             let calls = Arc::new(AtomicUsize::new(0));
             let counter = Arc::clone(&calls);
             let _watch = Watchdog::global().watch_with(
@@ -508,15 +700,20 @@ mod tests {
     fn dropping_the_state_releases_the_gate_closure() {
         on_plugin_thread(|| async {
             let lua = sandbox::new_state().unwrap();
-            let gate = Gate::install(&lua);
+            let gate = Gate::install(&lua).unwrap();
             // The gate is what the interrupt closure captures: its count is
-            // the sentinel. A cycle through `InterruptHandle` would keep the
-            // closure, and so the second reference, alive.
-            assert_eq!(Arc::strong_count(&gate), 2);
+            // the sentinel. (The state's app data is the third reference; the
+            // watchdog holds it weakly.) A cycle through `InterruptHandle`
+            // would keep the closure, and so a reference, alive.
+            assert_eq!(Arc::strong_count(&gate), 3);
             drop(lua);
             assert_eq!(Arc::strong_count(&gate), 1);
             // Arming a gate whose state is gone is harmless.
             gate.arm();
+            // And the watchdog lets go of a dropped gate.
+            let weak = Arc::downgrade(&gate);
+            drop(gate);
+            assert!(weak.upgrade().is_none());
         });
     }
 }

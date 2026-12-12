@@ -5,10 +5,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mlua::{Lua, MultiValue, Table, Value, Variadic};
 
-use super::{ApiContext, LogLevel};
-use crate::convert::{from_lua, to_lua};
-use crate::error::HostError;
-use crate::limits::LOG_LINE_BYTES;
+use super::{ApiContext, LogLevel, host_async_fn, host_fn};
+use crate::convert::{TOO_LARGE, from_lua, to_lua};
+use crate::error::{ErrorCode, HostError};
+use crate::limits::{LOG_LINE_BYTES, MAX_JSON_BYTES};
 use crate::prelude::reply;
 
 pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Result<()> {
@@ -22,7 +22,7 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
     let context = Rc::clone(cx);
     raw.set(
         "log",
-        lua.create_function(move |_, (level, values): (String, Variadic<Value>)| {
+        host_fn(lua, move |_, (level, values): (String, Variadic<Value>)| {
             let level = match level.as_str() {
                 "debug" => LogLevel::Debug,
                 "info" => LogLevel::Info,
@@ -37,15 +37,32 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
 
     raw.set(
         "json_encode",
-        lua.create_function(|lua, value: Value| {
+        host_fn(lua, |lua, value: Value| {
             let text = from_lua::<serde_json::Value>(lua, value)
-                .map_err(|error| HostError::invalid_argument(format!("json.encode: {error}")))
+                .map_err(|error| {
+                    let code = if error.starts_with(TOO_LARGE) {
+                        ErrorCode::Limit
+                    } else {
+                        ErrorCode::InvalidArgument
+                    };
+                    HostError::new(code, format!("json.encode: {error}"))
+                })
                 // Serializing a `serde_json::Value` cannot fail; if it ever
                 // does, the plugin gets an error like any other.
                 .and_then(|json| {
                     serde_json::to_string(&json).map_err(|error| {
                         HostError::invalid_argument(format!("json.encode: {error}"))
                     })
+                })
+                // Escapes can make the text longer than the value measured.
+                .and_then(|text| {
+                    if text.len() > MAX_JSON_BYTES {
+                        let error = format!(
+                            "json.encode: the text is too large (more than {MAX_JSON_BYTES} bytes)"
+                        );
+                        return Err(HostError::new(ErrorCode::Limit, error));
+                    }
+                    Ok(text)
                 });
             reply(lua, text)
         })?,
@@ -53,11 +70,19 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
 
     raw.set(
         "json_decode",
-        lua.create_function(|lua, text: Value| {
+        host_fn(lua, |lua, text: Value| {
             let Value::String(text) = text else {
                 let error = format!("json.decode: expected a string, got {}", text.type_name());
                 return reply::<Value>(lua, Err(HostError::invalid_argument(error)));
             };
+            // The text is in the plugin's heap; what it decodes to is built
+            // in Rust first, outside the plugin's memory limit.
+            if text.as_bytes().len() > MAX_JSON_BYTES {
+                let error = format!(
+                    "json.decode: the text is too large (more than {MAX_JSON_BYTES} bytes)"
+                );
+                return reply::<Value>(lua, Err(HostError::new(ErrorCode::Limit, error)));
+            }
             let json = match serde_json::from_slice::<serde_json::Value>(&text.as_bytes()) {
                 Ok(json) => json,
                 Err(error) => {
@@ -73,7 +98,7 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
 
     raw.set(
         "now",
-        lua.create_function(|_, ()| {
+        host_fn(lua, |_, ()| {
             // A clock before 1970 reads as 0.
             let since_epoch = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -84,7 +109,7 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
 
     raw.set(
         "sleep",
-        lua.create_async_function(|lua, ms: Value| async move {
+        host_async_fn(lua, |lua, ms: Value| async move {
             let ms = match ms {
                 Value::Integer(ms) => Some(ms as f64),
                 Value::Number(ms) => Some(ms),
@@ -117,8 +142,15 @@ fn log_line(values: &[Value]) -> mlua::Result<String> {
             line.push('\t');
         }
         match value {
-            // `Value::to_string` refuses a string that is not UTF-8.
-            Value::String(text) => line.push_str(&text.to_string_lossy()),
+            // `Value::to_string` refuses a string that is not UTF-8. Only
+            // what can still fit is copied (plus a few bytes, so a character
+            // cut by the slice does not turn into a replacement character
+            // inside the line).
+            Value::String(text) => {
+                let bytes = text.as_bytes();
+                let room = LOG_LINE_BYTES.saturating_sub(line.len()) + 4;
+                line.push_str(&String::from_utf8_lossy(&bytes[..bytes.len().min(room)]));
+            }
             // This may run a `__tostring` of the plugin: we are inside its
             // call, under the gate.
             other => line.push_str(&other.to_string()?),
@@ -212,6 +244,30 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(first_i64(&values), Some(1));
+        });
+    }
+
+    #[test]
+    fn json_decode_refuses_a_text_over_the_limit() {
+        on_plugin_thread(|| async {
+            let state = TestState::new();
+            let size = crate::limits::MAX_JSON_BYTES;
+            let values = state
+                .run(
+                    &format!(
+                        r#"local text = '"' .. string.rep("x", {size} - 1) .. '"'
+                           local ok, e = pcall(h7.json.decode, text)
+                           assert(not ok, "a text over the limit decodes")
+                           assert(e.code == "limit", e.code)
+                           assert(string.find(e.message, "too large"), e.message)
+                           -- At the limit it is fine.
+                           return #h7.json.decode('"' .. string.rep("x", {size} - 2) .. '"')"#
+                    ),
+                    BUDGET,
+                )
+                .await
+                .unwrap();
+            assert_eq!(first_i64(&values), Some(size as i64 - 2));
         });
     }
 

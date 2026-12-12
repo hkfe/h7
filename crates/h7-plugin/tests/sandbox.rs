@@ -78,7 +78,7 @@ fn fixture() -> Fixture {
 fn tiny_api(lua: &Lua) -> mlua::Result<Table> {
     let h7 = lua.create_table()?;
     let log = lua.create_table()?;
-    log.set("info", lua.create_function(|_, ()| Ok(()))?)?;
+    log.set("info", api::host_fn(lua, |_, ()| Ok(()))?)?;
     h7.set("log", log)?;
     Ok(h7)
 }
@@ -125,7 +125,43 @@ fn plugins_cannot_make_coroutines() {
             &lua,
             "return coroutine.create == nil and coroutine.wrap == nil",
         );
+        // Nor reach a thread the host made: a handler could resume another
+        // handler's thread, running its code (and catching its errors) inside
+        // itself.
+        is_true(
+            &lua,
+            "return coroutine.running == nil and coroutine.resume == nil \
+             and coroutine.close == nil and coroutine.status == nil",
+        );
         is_true(&lua, r#"return type(coroutine.yield) == "function""#);
+    });
+}
+
+#[test]
+fn plugins_cannot_read_or_change_environments() {
+    on_plugin_thread(|| async {
+        let fx = fixture();
+        let lua = build(&fx.plugin);
+        // `getfenv` turns off Luau's safe-environment optimisations for the
+        // state; `setfenv` rebinds the globals of the host's own Luau code.
+        is_true(&lua, "return getfenv == nil and setfenv == nil");
+    });
+}
+
+#[test]
+fn require_reads_only_regular_files_of_a_bounded_size() {
+    on_plugin_thread(|| async {
+        let fx = fixture();
+        std::fs::create_dir(fx.plugin.join("folder.luau")).unwrap();
+        let big = format!(
+            "-- {}\nreturn 1",
+            "x".repeat(h7_plugin::limits::MAX_MODULE_BYTES as usize)
+        );
+        std::fs::write(fx.plugin.join("big.luau"), big).unwrap();
+        let lua = build(&fx.plugin);
+        raises(&lua, r#"return require("folder")"#);
+        let error = run::<Value>(&lua, r#"return require("big")"#).unwrap_err();
+        assert!(error.to_string().contains("too large"), "{error}");
     });
 }
 
@@ -231,12 +267,15 @@ fn bytecode_is_never_loaded() {
         let bytecode = mlua::chunk::Compiler::new()
             .compile("return 1")
             .expect("compile");
-        assert!(sandbox::load_text(&lua, &bytecode, "=bytecode").is_err());
+        // Refused as bytecode, not merely unparsable as text.
+        let error = sandbox::load_text(&lua, &bytecode, "=bytecode").unwrap_err();
+        assert!(error.to_string().contains("binary chunk"), "{error}");
         let text = sandbox::load_text(&lua, b"return 1", "=text").expect("text loads");
         assert_eq!(text.call::<i64>(()).unwrap(), 1);
         // The same through `require`.
         std::fs::write(fx.plugin.join("binary.luau"), &bytecode).unwrap();
-        raises(&lua, r#"return require("binary")"#);
+        let error = run::<Value>(&lua, r#"return require("binary")"#).unwrap_err();
+        assert!(error.to_string().contains("binary chunk"), "{error}");
     });
 }
 
@@ -323,7 +362,8 @@ fn two_states_share_nothing() {
     });
 }
 
-/// A state with the whole API, as an instance will hold it.
+/// A state with the whole API, as an instance will hold it (with a watch for
+/// unresponsive polls; the time limits need none).
 struct Plugin {
     lua: Lua,
     gate: Arc<Gate>,

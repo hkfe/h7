@@ -14,7 +14,7 @@ use mlua::{Function, IntoLuaMulti, Lua, MultiValue};
 
 use crate::api::{self, ApiContext, LogLevel};
 use crate::error::HandlerError;
-use crate::gate::{Gate, WatchGuard, Watchdog};
+use crate::gate::Gate;
 use crate::thread::spawn_plugin_thread;
 use crate::{prelude, sandbox};
 
@@ -46,17 +46,68 @@ where
     }
 }
 
+/// For a test that could take the whole process down if the code under test
+/// regressed (a runaway allocation, say): runs the test again in a child
+/// process, alone, and checks that it passed there.
+///
+/// `name` is the test's full path (`convert::tests::x`). Returns `true` in
+/// the child, which then runs the body; `false` in the parent once the child
+/// has passed.
+pub fn in_child_process(name: &str) -> bool {
+    const VAR: &str = "H7_PLUGIN_CHILD_TEST";
+    const CHILD_TIMEOUT: Duration = Duration::from_secs(60);
+    if std::env::var(VAR).as_deref() == Ok(name) {
+        return true;
+    }
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--nocapture", "--test-threads=1"])
+        .env(VAR, name)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("start the child test");
+    let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_string(&mut text);
+            }
+            text
+        })
+    };
+    let stdout = read(child.stdout.take().map(|p| Box::new(p) as _));
+    let stderr = read(child.stderr.take().map(|p| Box::new(p) as _));
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > CHILD_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the child test {name} ran for more than {CHILD_TIMEOUT:?}");
+        }
+        std::thread::sleep(10 * MS);
+    };
+    let (stdout, stderr) = (stdout.join().unwrap(), stderr.join().unwrap());
+    assert!(
+        status.success() && stdout.contains("1 passed"),
+        "the child test {name} failed ({status}):\n{stdout}\n{stderr}"
+    );
+    false
+}
+
 /// What the plugin logged, oldest first.
 pub type Logged = Rc<RefCell<Vec<(LogLevel, String)>>>;
 
-/// A sandboxed state as an instance will hold it: the whole API, watched by
-/// the watchdog, called only through `invoke`.
+/// A sandboxed state as an instance will hold it: the whole API, called only
+/// through `invoke`.
 pub struct TestState {
     pub lua: Lua,
     pub gate: Arc<Gate>,
     pub shim: Function,
     pub logged: Logged,
-    _watch: WatchGuard,
     dir: tempfile::TempDir,
 }
 
@@ -86,13 +137,11 @@ impl TestState {
             Ok(prelude.h7)
         })
         .expect("build the state");
-        let watch = Watchdog::global().watch(&gate, Box::new(|| {}));
         TestState {
             lua,
             gate,
             shim: shim.expect("the API was installed"),
             logged,
-            _watch: watch,
             dir,
         }
     }

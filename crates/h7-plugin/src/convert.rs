@@ -4,21 +4,25 @@
 //! hidden array metatable (so an empty one stays an array, also after
 //! `table.insert`), an object is a plain table.
 //!
-//! Luau to Rust: a table is an array if it carries that metatable
-//! (`h7.json.array`) or if its keys are exactly `1..n` with `n > 0`; it is an
-//! object if all its keys are strings, which includes `{}`; anything between
-//! (mixed keys, holes) is an error instead of a guess. Functions, cycles,
-//! strings that are not UTF-8 and more than 128 levels of nesting are errors.
-//! NaN and the infinities become `null`.
+//! Luau to Rust: a table is an array if its keys are exactly `1..n` and it
+//! carries that metatable (`h7.json.array`) or `n > 0`; it is an object if all
+//! its keys are strings, which includes `{}`; anything between (mixed keys,
+//! holes, a tagged table with other keys) is an error instead of a guess.
+//! Functions, cycles, strings that are not UTF-8 and more than 128 levels of
+//! nesting are errors, and so is a value larger than `MAX_JSON_BYTES` once
+//! expanded (a table or string referenced twice counts twice: mlua copies
+//! it twice). NaN and the infinities become `null`.
 //!
 //! A trip through Luau is not value-identical for free-form JSON: `1.0`
 //! comes back as `1`, and integers beyond 2^53 lose precision.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 
 use mlua::serde::de::Options;
 use mlua::{Lua, LuaSerdeExt, Table, Value};
+
+use crate::limits::{JSON_VALUE_BYTES, MAX_JSON_BYTES};
 
 /// mlua's own limit for (de)serialization; deeper values are errors.
 const MAX_DEPTH: usize = 128;
@@ -40,31 +44,60 @@ pub fn from_lua<T: serde::de::DeserializeOwned>(
     let mut walk = Walk {
         array_metatable: &array_metatable,
         open: HashSet::new(),
-        closed: HashSet::new(),
+        closed: HashMap::new(),
     };
-    walk.check(&value, 0)?;
+    walk.size(&value, 0)?;
     lua.from_value_with(value, Options::new())
         .map_err(|error| error.to_string())
 }
 
-/// Finds the tables that are neither an array nor an object. Raw access
-/// only: no metamethod of the plugin runs.
+/// Finds the tables that are neither an array nor an object, and measures
+/// the value as mlua would expand it, before mlua builds any of it. Raw
+/// access only: no metamethod of the plugin runs.
 struct Walk<'a> {
     array_metatable: &'a Table,
     /// The tables being walked, from the root down: meeting one again is a cycle.
     open: HashSet<*const c_void>,
-    /// The tables already walked: a table reachable twice is walked once.
-    closed: HashSet<*const c_void>,
+    /// The tables already walked, with their expanded size: a table reachable
+    /// twice is walked once, and counted twice.
+    closed: HashMap<*const c_void, u64>,
+}
+
+/// What a value counts towards `MAX_JSON_BYTES`, without its tables.
+fn flat_size(value: &Value) -> u64 {
+    let strings = match value {
+        Value::String(text) => text.as_bytes().len() as u64,
+        _ => 0,
+    };
+    JSON_VALUE_BYTES as u64 + strings
+}
+
+/// How the error of a value over `MAX_JSON_BYTES` begins.
+pub const TOO_LARGE: &str = "the value is too large";
+
+fn too_large() -> String {
+    format!("{TOO_LARGE} (more than {MAX_JSON_BYTES} bytes once expanded)")
+}
+
+/// `total + more`, or the error once it passes the limit.
+fn add(total: u64, more: u64) -> Result<u64, String> {
+    let sum = total.saturating_add(more);
+    if sum > MAX_JSON_BYTES as u64 {
+        return Err(too_large());
+    }
+    Ok(sum)
 }
 
 impl Walk<'_> {
-    fn check(&mut self, value: &Value, depth: usize) -> Result<(), String> {
+    /// The expanded size of `value`; an error for a table that is not plain
+    /// JSON, or once the size passes `MAX_JSON_BYTES`.
+    fn size(&mut self, value: &Value, depth: usize) -> Result<u64, String> {
         let Value::Table(table) = value else {
-            return Ok(());
+            return add(0, flat_size(value));
         };
         let id = table.to_pointer();
-        if self.closed.contains(&id) {
-            return Ok(());
+        if let Some(size) = self.closed.get(&id) {
+            return Ok(*size);
         }
         if depth >= MAX_DEPTH {
             return Err(format!(
@@ -76,6 +109,7 @@ impl Walk<'_> {
         }
         // (count of keys, count of keys that are integers >= 1, the largest of those)
         let (mut keys, mut indexes, mut largest) = (0u64, 0u64, 0u64);
+        let mut size = JSON_VALUE_BYTES as u64;
         let mut nested = Vec::new();
         table
             .for_each(|key: Value, value: Value| {
@@ -90,15 +124,24 @@ impl Walk<'_> {
                     indexes += 1;
                     largest = largest.max(index);
                 }
+                size = add(size, flat_size(&key)).map_err(mlua::Error::runtime)?;
                 if matches!(value, Value::Table(_)) {
                     nested.push(value);
+                } else {
+                    size = add(size, flat_size(&value)).map_err(mlua::Error::runtime)?;
                 }
                 Ok(())
             })
-            .map_err(|error| error.to_string())?;
-        // A table with the array metatable is an array of its sequence part,
-        // whatever else it holds: that is mlua's rule for values from Rust.
-        if table.metatable().as_ref() != Some(self.array_metatable) && indexes > 0 {
+            .map_err(|error| match error {
+                mlua::Error::RuntimeError(message) => message,
+                other => other.to_string(),
+            })?;
+        // An array is exactly its keys 1..n: tagged with the array metatable
+        // (`h7.json.array`, or an array from Rust; then n may be 0), or not
+        // tagged and n > 0. mlua would keep the sequence part of a tagged
+        // table and drop the rest.
+        let tagged = table.metatable().as_ref() == Some(self.array_metatable);
+        if tagged || indexes > 0 {
             if indexes != keys {
                 return Err("a table has both array and object keys".to_owned());
             }
@@ -107,11 +150,12 @@ impl Walk<'_> {
             }
         }
         for value in &nested {
-            self.check(value, depth + 1)?;
+            let nested_size = self.size(value, depth + 1)?;
+            size = add(size, nested_size)?;
         }
         self.open.remove(&id);
-        self.closed.insert(id);
-        Ok(())
+        self.closed.insert(id, size);
+        Ok(size)
     }
 }
 
@@ -255,6 +299,74 @@ mod tests {
                 json_of(
                     &state,
                     "local t = {} local c = t for i = 1, 100 do c.x = {} c = c.x end return t"
+                )
+                .await
+                .is_ok()
+            );
+        });
+    }
+
+    #[test]
+    fn a_tagged_array_with_holes_is_an_error() {
+        on_plugin_thread(|| async {
+            let state = TestState::new();
+            for source in [
+                "return h7.json.array({ 1, nil, 3 })",
+                "local a = h7.json.array({ 1, 2 }) a[4] = 4 return a",
+                "local a = h7.json.array({ 1 }) a.x = 1 return a",
+            ] {
+                let result = json_of(&state, source).await;
+                assert!(result.is_err(), "{source} -> {result:?}");
+            }
+        });
+    }
+
+    /// Shared subtrees are expanded by the conversion: a few kilobytes of
+    /// Luau can stand for exabytes of JSON. Refused quickly, before any of it
+    /// is built. In a child process: were it built, it would take the
+    /// process down.
+    #[test]
+    fn a_value_that_expands_too_far_is_refused_quickly() {
+        if !crate::test_util::in_child_process(
+            "convert::tests::a_value_that_expands_too_far_is_refused_quickly",
+        ) {
+            return;
+        }
+        on_plugin_thread(|| async {
+            let state = TestState::new();
+            for source in [
+                // A doubling tree: 2^21 leaves, then 2^60.
+                "local t = { 1 } for i = 1, 21 do t = { t, t } end return t",
+                "local t = { 1 } for i = 1, 60 do t = { t, t } end return t",
+                // Many references to one big string: 200 MB, then 2 GB.
+                "local s = string.rep('x', 1e6) local t = {} for i = 1, 200 do t[i] = s end return t",
+                "local s = string.rep('x', 1e6) local t = {} for i = 1, 2000 do t[i] = s end return t",
+                "local s = string.rep('x', 1e6) local t = {} for i = 1, 2000 do t['k' .. i] = s end return t",
+            ] {
+                let value = eval(&state, source, ()).await;
+                let started = std::time::Instant::now();
+                let result = from_lua::<Json>(&state.lua, value);
+                let took = started.elapsed();
+                let error = result.expect_err(source);
+                assert!(error.contains("too large"), "{source}: {error}");
+                assert!(took < Duration::from_secs(1), "{source}: {took:?}");
+            }
+            // The same through h7.json.encode.
+            let values = state
+                .run(
+                    "local t = { 1 } for i = 1, 60 do t = { t, t } end \
+                     local ok, e = pcall(h7.json.encode, t) \
+                     return not ok and e.code == 'limit' and string.find(e.message, 'too large') ~= nil",
+                    BUDGET,
+                )
+                .await
+                .unwrap();
+            assert_eq!(values.front(), Some(&Value::Boolean(true)));
+            // Big but within the limit is fine.
+            assert!(
+                json_of(
+                    &state,
+                    "local s = string.rep('x', 1e6) local t = {} for i = 1, 4 do t[i] = s end return t"
                 )
                 .await
                 .is_ok()
