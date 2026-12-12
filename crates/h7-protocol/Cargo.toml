@@ -16,5 +16,12 @@ tokio.workspace = true
 # the dependency tree through tokio and interprocess.
 libc.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# The security descriptor of the named pipe: `widestring` for the string
+# `interprocess` builds it from, `windows-sys` for the user's SID and the
+# pipe's owner. Both are already in the dependency tree through interprocess.
+widestring.workspace = true
+windows-sys.workspace = true
+
 [lints]
 workspace = true

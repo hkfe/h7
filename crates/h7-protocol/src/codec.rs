@@ -137,6 +137,126 @@ mod tests {
         assert!(reader.next().await.unwrap().is_none());
     }
 
+    /// A last line that the stream ends without terminating is still a message.
+    #[tokio::test]
+    async fn a_last_line_without_a_newline_is_read() {
+        let (mut w, r) = duplex(4096);
+        let mut reader = MessageReader::new(r);
+        w.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"first\"}\n{\"jsonrpc\":\"2.0\",\"method\":\"last\"}")
+            .await
+            .unwrap();
+        drop(w);
+        for method in ["first", "last"] {
+            let expected = Message::Notification(Notification::new(method, json!(null)));
+            assert_eq!(reader.next().await.unwrap(), Some(expected));
+        }
+        assert!(reader.next().await.unwrap().is_none());
+        // And stays at end of stream.
+        assert!(reader.next().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_crlf_line_is_read() {
+        let (mut w, r) = duplex(4096);
+        let mut reader = MessageReader::new(r);
+        w.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"a\",\"params\":{\"x\":1}}\r\n")
+            .await
+            .unwrap();
+        w.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"n\"}\r\n")
+            .await
+            .unwrap();
+        drop(w);
+        assert_eq!(
+            reader.next().await.unwrap(),
+            Some(Message::Request(Request::new(1, "a", json!({"x": 1}))))
+        );
+        assert_eq!(
+            reader.next().await.unwrap(),
+            Some(Message::Notification(Notification::new("n", json!(null))))
+        );
+        assert!(reader.next().await.unwrap().is_none());
+    }
+
+    /// Hands out its bytes a few at a time, so that every message arrives
+    /// over several reads.
+    struct Trickle {
+        bytes: Vec<u8>,
+        at: usize,
+        step: usize,
+    }
+
+    impl AsyncRead for Trickle {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            let end = (self.at + self.step)
+                .min(self.bytes.len())
+                .min(self.at + buf.remaining());
+            buf.put_slice(&self.bytes[self.at..end]);
+            self.at = end;
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_split_across_reads_is_read_whole() {
+        let mut bytes = Vec::new();
+        for m in sample() {
+            write_message(&mut bytes, &m).await.unwrap();
+        }
+        // Every read size from one byte up to the whole stream, so that reads
+        // end inside a line, right before its newline and right after it.
+        for step in 1..=bytes.len() {
+            let source = Trickle {
+                bytes: bytes.clone(),
+                at: 0,
+                step,
+            };
+            let mut reader = MessageReader::new(source);
+            for m in sample() {
+                assert_eq!(reader.next().await.unwrap(), Some(m), "step {step}");
+            }
+            assert!(reader.next().await.unwrap().is_none(), "step {step}");
+        }
+    }
+
+    #[tokio::test]
+    async fn write_message_appends_exactly_one_newline() {
+        let mut out = Vec::new();
+        let request = Message::Request(Request::new(7, "m", json!({"text": "a\nb\r\n"})));
+        write_message(&mut out, &request).await.unwrap();
+        assert_eq!(
+            out,
+            b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"m\",\"params\":{\"text\":\"a\\nb\\r\\n\"}}\n"
+        );
+        assert_eq!(out.iter().filter(|&&b| b == b'\n').count(), 1);
+        assert!(!out.contains(&b'\r'));
+
+        // Two messages are two lines, with nothing between or after them.
+        write_message(&mut out, &request).await.unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = text.split('\n').collect();
+        assert_eq!(lines.len(), 3, "{text:?}");
+        assert_eq!(lines[0], lines[1]);
+        assert_eq!(lines[2], "");
+    }
+
+    /// `"result": null` is a successful response whose result is null, not a
+    /// message without a result.
+    #[tokio::test]
+    async fn a_null_result_is_a_response() {
+        let line = b"{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":null}\n";
+        let mut reader = MessageReader::new(&line[..]);
+        let expected = Message::Response(Response::ok(3, json!(null)));
+        assert_eq!(reader.next().await.unwrap(), Some(expected.clone()));
+
+        let mut out = Vec::new();
+        write_message(&mut out, &expected).await.unwrap();
+        assert_eq!(out, line);
+    }
+
     #[tokio::test]
     async fn overlong_line_is_rejected() {
         let (mut w, r) = duplex(4096);
