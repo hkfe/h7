@@ -257,6 +257,13 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn initialize_without_a_version_gets_the_newest() {
+        let out =
+            exchange(&[r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#]).await;
+        assert_eq!(out[0]["result"]["protocolVersion"], "2025-06-18");
+    }
+
+    #[tokio::test]
     async fn tools_are_listed_sorted() {
         let out = exchange(&[r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#]).await;
         let names: Vec<&str> = out[0]["result"]["tools"]

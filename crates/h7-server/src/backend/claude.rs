@@ -138,7 +138,9 @@
 //! lists the tool (the agent used `mcp__h7__note_add`, after a `ToolSearch`
 //! step); the call arrived as a `can_use_tool` request of kind `plugin`, ran
 //! only once approved, and the agent saw the tool's text. The
-//! `protocolVersion` it asked for in `initialize` was not captured.
+//! `protocolVersion` it asked for in `initialize` was not captured (a known
+//! gap): the bridge echoes any known version and answers the newest to any
+//! other or to none, so the handshake does not depend on it.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
