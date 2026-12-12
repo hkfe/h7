@@ -205,8 +205,9 @@ Read-only facts about the running plugin.
 |---|---|
 | `h7.plugin.name` | The plugin's directory name. |
 | `h7.plugin.dir` | Its directory. |
-| `h7.plugin.version` | Its version. |
-| `h7.api` | The API version, `1`. |
+| `h7.plugin.version` | Its version, from `[plugin] version` in `plugin.toml`; empty when not given. |
+| `h7.api`, `h7.api_version` | The plugin API version this H7 provides, `2`. |
+| `h7.has(feature)` | Whether this H7 has an optional feature. Every feature answers `false` for now. |
 
 ## Cooperating sessions
 
