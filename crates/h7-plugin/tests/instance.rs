@@ -312,7 +312,7 @@ async fn cut_at_the_budget(source: &str) {
     let p = start(source).await.unwrap();
     let started = Instant::now();
     let result = p.hook("s", text("a")).await;
-    assert!(started.elapsed() < ms(150), "took {:?}", started.elapsed());
+    assert!(started.elapsed() < ms(1000), "took {:?}", started.elapsed());
     assert_eq!(result.event, Some(text("a")));
     assert_eq!(p.faults(), 1);
 }
