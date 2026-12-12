@@ -3478,20 +3478,12 @@ mod tests {
         // running; the two context lines; the turn end with tokens (it also
         // has a duration or tool count only because the tool ran).
         assert_eq!(found[..6], [false, true, false, false, false, true]);
-        assert_eq!(
-            t.newest_collapsible(),
-            t.items()
-                .len()
-                .checked_sub(1)
-                .filter(|&i| found[i])
-                .or(Some(5))
-        );
+        // The turn end with tokens is the newest, and the last item.
+        assert_eq!(t.newest_collapsible(), Some(t.items().len() - 1));
+        assert!(found[t.items().len() - 1]);
         assert_eq!(t.collapsible_before(5), Some(1));
         assert_eq!(t.collapsible_after(1), Some(5));
-        assert_eq!(
-            t.collapsible_after(5),
-            found[6..].iter().position(|&f| f).map(|i| i + 6)
-        );
+        assert_eq!(t.collapsible_after(5), Some(t.items().len() - 1));
     }
 
     #[test]
@@ -3583,9 +3575,8 @@ mod tests {
         t.toggle(5);
         t.line_count(40);
         t.push(Item::Notice(NoticeLevel::Info, "one more".into()));
-        // 1000 went, one notice was added at the top: the item that was last
-        // is now at MAX_ITEMS - 1 - 1000 + 1 - ... whatever it was, it stays
-        // open and the dropped one is forgotten.
+        // 1000 went and a notice took the top: the open item that was last
+        // is still open, wherever it is now, and the dropped one is forgotten.
         let open: Vec<usize> = (0..t.items().len())
             .filter(|&i| t.expansion(None).is_open(i))
             .collect();

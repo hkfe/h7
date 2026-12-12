@@ -1518,6 +1518,10 @@ impl App {
             return Vec::new();
         }
         let mut effects = Vec::new();
+        // The cursor is an index into the transcript being left.
+        if matches!(self.mode, Mode::Browse { .. }) {
+            self.mode = Mode::Normal;
+        }
         if let Some(old) = self.active.take()
             && self.has_capability(UNSUBSCRIBE)
         {
@@ -1560,6 +1564,22 @@ impl App {
         };
         if !applied {
             return;
+        }
+        let moved = session.transcript.dropped() - dropped;
+        if moved > 0
+            && self.active.as_deref() == Some(session_id)
+            && let Mode::Browse { item } = &mut self.mode
+        {
+            // The oldest items went and a notice took the top when there
+            // was none: the cursor moves with its item, or leaves if the
+            // item is gone.
+            let first = usize::from(dropped > 0);
+            if *item < first {
+            } else if *item < first + moved {
+                self.mode = Mode::Normal;
+            } else {
+                *item = *item - moved + usize::from(dropped == 0);
+            }
         }
         if let Some(before) = before {
             let after = session.transcript.scroll_rows(width);
@@ -3484,6 +3504,83 @@ mod model_tests {
         // Collapsed again it fits the view: nothing to scroll.
         assert_eq!(app.scroll_offset(), 0);
         assert!(app.following());
+    }
+
+    #[test]
+    fn browse_follows_its_item_through_eviction_and_leaves_on_a_switch() {
+        let (mut app, _) = with_output(5);
+        let seq = std::cell::Cell::new(10u64);
+        let next = || {
+            seq.set(seq.get() + 1);
+            seq.get()
+        };
+        let note = |app: &mut App, n: usize| {
+            for _ in 0..n {
+                app.update(event(
+                    "s1",
+                    next(),
+                    AgentEvent::Notice {
+                        level: h7_protocol::event::NoticeLevel::Info,
+                        text: "n".into(),
+                    },
+                ));
+            }
+        };
+        // Fill the transcript: the tool is item 0, collapsible.
+        note(&mut app, transcript::MAX_ITEMS - 1);
+        app.update(Action::Key(KeyEvent::new(
+            KeyCode::Up,
+            KeyModifiers::CONTROL,
+        )));
+        assert_eq!(app.mode(), &Mode::Browse { item: 0 });
+        // One more: the oldest 1000 go, including the tool.
+        note(&mut app, 1);
+        assert_eq!(app.mode(), &Mode::Normal, "its item was dropped");
+        // A collapsible item that survives moves with its number.
+        let call = |id: &str| AgentEvent::ToolCall {
+            id: id.into(),
+            name: "Bash".into(),
+            kind: h7_protocol::event::ToolKind::Shell,
+            input: serde_json::json!({"command": "x"}),
+        };
+        let done = |id: &str| AgentEvent::ToolResult {
+            id: id.into(),
+            output: serde_json::json!("a\nb\nc"),
+            is_error: false,
+        };
+        let room = transcript::MAX_ITEMS - app.transcript().len() - 1;
+        note(&mut app, room);
+        app.update(event("s1", next(), call("late")));
+        app.update(event("s1", next(), done("late")));
+        assert_eq!(app.transcript().len(), transcript::MAX_ITEMS);
+        app.update(Action::Key(KeyEvent::new(
+            KeyCode::Up,
+            KeyModifiers::CONTROL,
+        )));
+        let Mode::Browse { item } = *app.mode() else {
+            panic!("{:?}", app.mode());
+        };
+        assert_eq!(item, transcript::MAX_ITEMS - 1);
+        note(&mut app, 1);
+        assert_eq!(
+            app.mode(),
+            &Mode::Browse {
+                item: transcript::MAX_ITEMS - 1 - 1000
+            }
+        );
+        assert!(matches!(
+            app.transcript()[transcript::MAX_ITEMS - 1 - 1000],
+            Item::Tool { .. }
+        ));
+        // Switching session leaves browse.
+        app.update(Action::Sessions(vec![
+            info("s1", "/work", 1, SessionState::Idle),
+            info("s2", "/work", 2, SessionState::Idle),
+        ]));
+        app.update(Action::Created {
+            session_id: "s2".into(),
+        });
+        assert_eq!(app.mode(), &Mode::Normal);
     }
 
     #[test]

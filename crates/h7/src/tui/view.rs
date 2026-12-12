@@ -227,12 +227,14 @@ fn draw_transcript(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
         && let Some((turn, text)) = sticky_prompt(app.transcript(), &lines, start)
     {
         let bar = Seg::new(g.bar, Tone::Accent);
-        let first = wrap_text(text, usize::from(width)).swap_remove(0);
-        let mut row = Row::new(usize::MAX, Some(bar), vec![Seg::new(first, Tone::Text)]);
         let label = match turn {
             Some(turn) => format!("turn {turn} {} pinned", g.sep),
             None => "pinned".to_owned(),
         };
+        // The text gives way so the label always fits.
+        let room = usize::from(width).saturating_sub(display_width(&label) + 2);
+        let first = truncate(&wrap_text(text, usize::from(width)).swap_remove(0), room);
+        let mut row = Row::new(usize::MAX, Some(bar), vec![Seg::new(first, Tone::Text)]);
         row.meta = Some(Seg::new(label, Tone::Dim));
         rows::draw_row(buf, area, area.y, &row, theme);
         rows::draw_row(buf, area, area.y + 1, &Row::blank(usize::MAX), theme);
@@ -1374,6 +1376,25 @@ mod tests {
         app.update(key(KeyCode::End));
         let s = render(&app, 100, 30);
         assert!(!s.has("pinned"), "not scrolled: nothing pinned");
+    }
+
+    #[test]
+    fn a_long_pinned_prompt_gives_way_to_its_label() {
+        let mut app = attached();
+        events(
+            &mut app,
+            vec![AgentEvent::UserMessage {
+                text: "word ".repeat(60),
+                turn: Some(12),
+            }],
+        );
+        events(&mut app, vec![assistant(&numbered(80))]);
+        app.update(Action::Resize(60, 20));
+        app.update(key(KeyCode::PageUp));
+        let s = render(&app, 60, 20);
+        assert!(s.rows[0].starts_with(" ▎ word"), "{:?}", s.rows[0]);
+        assert!(s.rows[0].ends_with("turn 12 · pinned"), "{:?}", s.rows[0]);
+        assert!(s.rows[0].contains('…'));
     }
 
     #[test]
