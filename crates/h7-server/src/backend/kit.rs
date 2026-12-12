@@ -47,9 +47,10 @@ const CLAUDE_FIXTURES: [(&str, &str); 5] = [
 #[test]
 fn every_claude_fixture_conforms() {
     for (name, fixture) in CLAUDE_FIXTURES {
+        let codec = super::claude::ClaudeCodec::default();
         let events: Vec<AgentEvent> = fixture
             .lines()
-            .flat_map(super::claude::parse_line)
+            .flat_map(|line| codec.parse_line(line))
             .collect();
         assert!(
             events
@@ -259,6 +260,7 @@ async fn codex_session(messages: &[&str], approved: bool) -> Vec<AgentEvent> {
     let config = SessionConfig {
         cwd: std::env::temp_dir(),
         permission_mode: None,
+        tools: None,
     };
     let backend = CodexBackend::with_program(testing::example("fake_codex"), vec![]);
     let mut handle = backend.spawn(config).await.unwrap();
@@ -314,6 +316,7 @@ async fn every_codex_script_conforms() {
     let config = SessionConfig {
         cwd: std::env::temp_dir(),
         permission_mode: None,
+        tools: None,
     };
     let backend = CodexBackend::with_program(testing::example("fake_codex"), vec![]);
     let mut handle = backend.spawn(config).await.unwrap();

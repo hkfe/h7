@@ -430,6 +430,7 @@ mod tests {
                 enable_fake_backend,
                 handle_signals: false,
                 take_start_lock: true,
+                ..Default::default()
             });
             assert!(registry.get("codex").is_some());
         }
