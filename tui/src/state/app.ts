@@ -79,8 +79,9 @@ export class App {
   quit = false
   private turnStarted: number | undefined
   private history: Line[] = []
-  /** Events for a session whose open reply has not come yet. */
+  /** Events and UI pieces for a session whose open reply has not been taken in yet. */
   private early = new Map<string, Event[]>()
+  private earlyUi = new Map<string, UiMessage[]>()
   private listeners: (() => void)[] = []
   readonly now: () => number
 
@@ -143,6 +144,7 @@ export class App {
     this.session = session
     this.cards = []
     this.editing = undefined
+    // The server replays the session's status and panel pieces after the reply.
     this.segments.clear()
     this.panels.clear()
     this.transcript = new Transcript(session.cwd || this.cwd)
@@ -153,7 +155,9 @@ export class App {
     }
     this.setBusy(session.busy)
     for (const event of this.early.get(session.session_id) ?? []) this.follow(event)
+    for (const message of this.earlyUi.get(session.session_id) ?? []) this.piece(message)
     this.early.clear()
+    this.earlyUi.clear()
     this.refreshCommands()
     this.changed()
   }
@@ -238,7 +242,19 @@ export class App {
   }
 
   private ui(message: UiMessage) {
-    if (message.session_id && this.session && message.session_id !== this.session.session_id) return
+    const id = message.session_id
+    if (id && id !== this.session?.session_id) {
+      // Pieces of a session being opened come before its reply is taken in.
+      const early = this.earlyUi.get(id) ?? []
+      early.push(message)
+      this.earlyUi.set(id, early)
+      return
+    }
+    this.piece(message)
+    this.changed()
+  }
+
+  private piece(message: UiMessage) {
     const piece = message.piece
     switch (piece.kind) {
       case "status":
@@ -266,7 +282,6 @@ export class App {
         this.action(piece.name)
         break
     }
-    this.changed()
   }
 
   private action(name: Extract<UiPiece, { kind: "action" }>["name"]) {

@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 
 import { ctrl, key } from "../src/input/key"
+import { App } from "../src/state/app"
 import type { ClientMessage } from "../src/protocol"
 import { hasText, press, type, waitFor, type World, world } from "./helpers"
 
@@ -249,4 +250,22 @@ test("a session opened with a transcript shows it, and --resume of a missing cha
   expect(w.app.transcript.items.map((i) => i.kind)).toEqual(["user", "tool", "assistant"])
   expect(w.app.session?.chat_id).toBe("chat-1")
   expect(String(await w.app.open("nope").catch((e) => e))).toContain("no chat nope")
+})
+
+test("a second window on the same chat gets its status and panel pieces after the open reply", async () => {
+  w = await world()
+  type(w.app, "pong")
+  press(w.app, "enter")
+  await waitFor(idle(w), "the turn")
+  const run = async (text: string, done: () => boolean) => {
+    type(w.app, text)
+    press(w.app, "enter")
+    await waitFor(done, text)
+  }
+  await run("/status", () => w.app.segments.has("demo"))
+  await run("/panel", () => w.app.panels.has("demo"))
+  const other = new App(w.client, { cwd: "/work/demo", version: "0.1.0" })
+  await other.open(w.app.session!.chat_id)
+  expect(other.session?.session_id).toBe(w.app.session!.session_id)
+  await waitFor(() => other.segments.has("demo") && other.panels.has("demo"), "the replayed pieces")
 })
