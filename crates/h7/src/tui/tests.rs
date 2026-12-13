@@ -280,6 +280,7 @@ impl Ui {
         let client = connect_with(vec![
             capability::COMMANDS.into(),
             capability::COMPLETION.into(),
+            capability::INPUT_HOOKS.into(),
             capability::PLUGIN_APPROVALS.into(),
         ])
         .await;
@@ -1089,6 +1090,7 @@ async fn a_failed_request_comes_back_with_the_effect_that_failed() {
         Effect::Send {
             session_id: nowhere(),
             text: "hello".into(),
+            mentions: Vec::new(),
         },
         Effect::Subscribe {
             session_id: nowhere(),
@@ -2215,6 +2217,154 @@ async fn a_theme_change_is_drawn_at_once_and_a_bad_file_says_why() {
     timeout(WAIT, waiting)
         .await
         .expect("the accent of the new theme is drawn");
+    ui.quit().await;
+    server.stop().await;
+}
+
+/// A plugin host with input hooks: one `@` provider, `notes`, and a pre-send
+/// hook that refuses any message with "secret" in it.
+struct HookHost {
+    changes: watch::Sender<u64>,
+}
+
+struct Hooks;
+
+#[async_trait::async_trait]
+impl h7_server::input::InputHooks for Hooks {
+    fn mentions(&self) -> Vec<h7_protocol::input::MentionInfo> {
+        vec![h7_protocol::input::MentionInfo {
+            name: "notes".into(),
+            description: "Notes".into(),
+            plugin: "stub".into(),
+        }]
+    }
+
+    async fn mention_complete(&self, _: &str, query: &str) -> Vec<h7_protocol::input::MentionItem> {
+        ["alpha", "beta"]
+            .iter()
+            .filter(|v| v.starts_with(query))
+            .map(|v| h7_protocol::input::MentionItem {
+                provider: "notes".into(),
+                value: (*v).into(),
+                label: format!("{v} note"),
+                detail: "a test note".into(),
+            })
+            .collect()
+    }
+
+    async fn complete_items(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> Vec<h7_protocol::input::CompletionItem> {
+        Vec::new()
+    }
+
+    async fn on_submit(&self, _: Option<&str>, text: String) -> h7_server::input::SubmitOutcome {
+        if text.contains("secret") {
+            h7_server::input::SubmitOutcome::Refused {
+                plugin: "stub".into(),
+                reason: "no secrets".into(),
+            }
+        } else {
+            h7_server::input::SubmitOutcome::Keep(text)
+        }
+    }
+
+    async fn expand(
+        &self,
+        _: &str,
+        mentions: &[h7_protocol::input::MentionRef],
+    ) -> Vec<(String, String)> {
+        mentions
+            .iter()
+            .map(|m| ("stub".to_owned(), format!("about {}", m.value)))
+            .collect()
+    }
+}
+
+#[async_trait::async_trait]
+impl PluginHost for HookHost {
+    async fn start(&self, _: Arc<dyn SessionActions>) {}
+    async fn stop(&self) {}
+    fn interceptor(&self) -> Arc<dyn Interceptor> {
+        Arc::new(PassThrough)
+    }
+    fn commands(&self) -> Vec<CommandInfo> {
+        Vec::new()
+    }
+    async fn run_command(
+        &self,
+        _: &str,
+        name: &str,
+        _: CommandArgs,
+        _: Option<u64>,
+    ) -> Result<(), PluginError> {
+        Err(PluginError::UnknownCommand(name.into()))
+    }
+    fn tools(&self) -> Vec<ToolInfo> {
+        Vec::new()
+    }
+    async fn call_tool(&self, _: Option<&str>, name: &str, _: serde_json::Value) -> ToolCallResult {
+        ToolCallResult {
+            text: format!("unknown tool: {name}"),
+            is_error: true,
+        }
+    }
+    fn list(&self) -> Vec<PluginInfo> {
+        Vec::new()
+    }
+    async fn reload(&self, _: Option<&str>) -> Result<Vec<PluginInfo>, PluginError> {
+        Ok(Vec::new())
+    }
+    async fn set_enabled(&self, name: &str, _: bool) -> Result<PluginInfo, PluginError> {
+        Err(PluginError::NotFound(name.into()))
+    }
+    fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+    async fn status(&self, _: &StatusCx) -> Vec<StatusSegment> {
+        Vec::new()
+    }
+    fn input_hooks(&self) -> Option<Arc<dyn h7_server::input::InputHooks>> {
+        Some(Arc::new(Hooks))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mentions_pop_up_and_a_refused_message_comes_back() {
+    let host: Arc<dyn PluginHost> = Arc::new(HookHost {
+        changes: watch::channel(0).0,
+    });
+    let server = Server::start_with(Some(host)).await;
+    let mut ui = Ui::open_with(server.cwd(), |options| {
+        options.keymap = crate::tui::keys::Keymap::from_toml("[keys]\n\"ctrl+d\" = \"quit\"\n").0;
+    })
+    .await;
+    ui.say("hi");
+    ui.wait_for(&["echo: hi", IDLE]).await;
+
+    // The provider's items share the popup card, their provider at the right.
+    ui.type_text("look at @al");
+    ui.wait_for(&["Mentions", "› alpha note", "a test note", "notes"])
+        .await;
+    ui.key(KeyCode::Tab);
+    ui.say("please");
+    // The mention's context goes before the message.
+    ui.wait_for(&["echo: about alpha", IDLE]).await;
+
+    // Refused: nothing reaches the agent, the text is back and says why.
+    ui.say("my secret");
+    let rows = ui
+        .wait_for(&["refused by stub: no secrets", "my secret"])
+        .await;
+    assert!(!has(&rows, "echo: my secret"), "{rows:#?}");
+    for _ in 0.."my secret".len() {
+        ui.key(KeyCode::Backspace);
+    }
+
     ui.quit().await;
     server.stop().await;
 }

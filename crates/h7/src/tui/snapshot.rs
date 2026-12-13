@@ -32,7 +32,7 @@ use ratatui::style::{Color, Modifier};
 use serde_json::json;
 use unicode_width::UnicodeWidthStr;
 
-use super::app::{Action, App};
+use super::app::{Action, App, Effect};
 use super::theme::Theme;
 use super::view;
 
@@ -99,6 +99,21 @@ pub fn scenes() -> Vec<Scene> {
             name: "completion",
             caption: "Slash-command completion (Tab) listing the matches",
             app: completion(),
+        },
+        Scene {
+            name: "mentions",
+            caption: "@ mentions: a plugin's items (its provider at the right) above the matching files",
+            app: mentions(),
+        },
+        Scene {
+            name: "completion-items",
+            caption: "A plugin argument's rich completion items, with labels and details",
+            app: completion_items(),
+        },
+        Scene {
+            name: "refused",
+            caption: "A message a plugin refused: back in the input, the reason in the status line",
+            app: refused(),
         },
     ]
 }
@@ -340,6 +355,7 @@ fn help() -> App {
     app.update(Action::Commands {
         commands: commands(),
         keys: Vec::new(),
+        mentions: Vec::new(),
     });
     app.update(key(KeyCode::F(1)));
     app
@@ -358,11 +374,121 @@ fn completion() -> App {
     app.update(Action::Commands {
         commands: commands(),
         keys: Vec::new(),
+        mentions: Vec::new(),
     });
     for c in "/no".chars() {
         app.update(key(KeyCode::Char(c)));
     }
     app.update(key(KeyCode::Tab));
+    app
+}
+
+const INPUT_HOOKS: &[&str] = &[
+    capability::COMMANDS,
+    capability::COMPLETION,
+    capability::INPUT_HOOKS,
+];
+
+fn mentions() -> App {
+    let mut app = attached(INPUT_HOOKS);
+    feed(&mut app, conversation());
+    app.update(Action::Commands {
+        commands: commands(),
+        keys: Vec::new(),
+        mentions: vec![h7_protocol::input::MentionInfo {
+            name: "notes".into(),
+            description: "Saved notes".into(),
+            plugin: "notes".into(),
+        }],
+    });
+    let mut generation = 0;
+    for c in "look at @re".chars() {
+        for effect in app.update(key(KeyCode::Char(c))) {
+            match effect {
+                Effect::Walk { root } => {
+                    let paths = ["README.md", "src/", "src/render.rs", "src/reader.rs"]
+                        .map(String::from)
+                        .to_vec();
+                    app.update(Action::Walked { root, paths });
+                }
+                Effect::MentionComplete { generation: g, .. } => generation = g,
+                _ => {}
+            }
+        }
+    }
+    let note = |value: &str, label: &str, detail: &str| h7_protocol::input::MentionItem {
+        provider: "notes".into(),
+        value: value.into(),
+        label: label.into(),
+        detail: detail.into(),
+    };
+    app.update(Action::Mentions {
+        generation,
+        items: vec![
+            note("release", "release checklist", "saved 2 days ago"),
+            note("refactor", "refactor plan", "saved today"),
+        ],
+    });
+    app
+}
+
+fn completion_items() -> App {
+    let mut app = attached(INPUT_HOOKS);
+    feed(&mut app, conversation());
+    let mut list = commands();
+    list.push(CommandInfo {
+        name: "note".into(),
+        description: "Show a note".into(),
+        plugin: "notes".into(),
+        args: vec![h7_protocol::plugin::ArgSpec {
+            name: "title".into(),
+            kind: h7_protocol::plugin::ArgKind::String,
+            description: "the note to show".into(),
+            values: Vec::new(),
+            optional: false,
+        }],
+    });
+    app.update(Action::Commands {
+        commands: list,
+        keys: Vec::new(),
+        mentions: Vec::new(),
+    });
+    for c in "/note r".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    let item = |value: &str, label: &str, detail: &str| h7_protocol::input::CompletionItem {
+        value: value.into(),
+        label: label.into(),
+        detail: detail.into(),
+    };
+    app.update(Action::Completions {
+        session_id: SESSION.into(),
+        input: "/note r".into(),
+        candidates: vec!["release".into(), "refactor".into(), "reading".into()],
+        items: vec![
+            item("release", "release checklist", "saved 2 days ago"),
+            item("refactor", "refactor plan", "saved today"),
+            item("reading", "", ""),
+        ],
+    });
+    app
+}
+
+fn refused() -> App {
+    let mut app = attached(INPUT_HOOKS);
+    feed(&mut app, conversation());
+    for c in "deploy with token=abc123".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    let sent = app.update(key(KeyCode::Enter));
+    let effect = sent
+        .into_iter()
+        .find(|e| matches!(e, Effect::Send { .. }))
+        .expect("a send");
+    app.update(Action::Refused {
+        effect: Box::new(effect),
+        reason: "refused by redact: that looks like a token".into(),
+    });
     app
 }
 
