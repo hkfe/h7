@@ -595,7 +595,8 @@ them.
 
 ## Resume
 
-Sessions survive a server restart.
+Sessions survive a server restart. Details: [Resume](docs/book/src/resume.md)
+in the book.
 
 - `h7 server stop` and `h7 server restart` **suspend** every session instead
   of closing it: the server writes `sessions/<id>.snapshot.json` (the agent's
@@ -606,7 +607,7 @@ Sessions survive a server restart.
   message, a model or mode switch): Claude with `--resume <id>`, Codex with
   `thread/resume`.
 - `[sessions] resume` in `config.toml` decides what happens at start:
-  `"lazy"` (default) respawns only sessions with work waiting, `"eager"`
+  `"lazy"` (default) respawns only sessions with a message of yours queued, `"eager"`
   respawns all, `"off"` respawns none until a message arrives.
 - A turn the stop cut short is never run again on its own (it may have half
   applied an edit): it ends in error with `interrupted: the H7 server
@@ -631,7 +632,8 @@ carries on where it was.
 ## AgentTunnel
 
 AgentTunnel moves messages between sessions, plugins and you. It is part of
-the core and works with no plugin loaded.
+the core and works with no plugin loaded. Details:
+[AgentTunnel](docs/book/src/tunnel.md) in the book.
 
 **Addresses.** `session:<id>` (agents may give a bare id), `@<role>` (the one
 live session of your project whose `role` label is that), `plugin:<name>`,
@@ -700,13 +702,15 @@ switcher shows unread messages (`✉2`) and who a session waits on.
 | `/tunnel accept open\|ask\|closed` | this session's policy: `open` (default), `ask` (every incoming turn message needs your approval), `closed` (only replies to its own asks) |
 
 Plugins use the tunnel through `h7.tunnel` (send, ask, reply, on, recv,
-inbox, watch, policy); windows through the `tunnel.*` methods. See the book.
+inbox, watch, policy; see [AgentTunnel for plugins](docs/book/src/plugins/tunnel.md));
+windows through the `tunnel.*` methods.
 
 ## Live output and reasoning
 
 A running tool shows the last lines of its output under its row, and the
 agent's reasoning shows as a dim `∴ thinking…` row with its newest line,
-folding to `∴ thought for 12s ▸` when it ends.
+folding to `∴ thought for 12s ▸` when it ends. Details:
+[Live tool output and reasoning](docs/book/src/live.md) in the book.
 
 - Live output and partial text travel on a live channel to windows that ask
   for it (`live_events`). They are never written to the session's log and
@@ -752,8 +756,14 @@ The full guide and reference are in the book:
 [Plugins](docs/book/src/plugins/index.md),
 [Writing a plugin](docs/book/src/plugins/writing.md),
 [plugin.toml and permissions](docs/book/src/plugins/manifest.md),
-[API reference](docs/book/src/plugins/api.md) and
-[Plugin UI](docs/book/src/plugins/ui.md).
+[API reference](docs/book/src/plugins/api.md),
+[Plugin UI](docs/book/src/plugins/ui.md),
+[Programs, files, network and desktop](docs/book/src/plugins/system.md),
+[Input hooks](docs/book/src/plugins/input.md),
+[Libraries, calls and events](docs/book/src/plugins/peers.md),
+[Long work: tasks, reloads and jobs](docs/book/src/plugins/jobs.md),
+[AgentTunnel for plugins](docs/book/src/plugins/tunnel.md) and
+[Developing and testing](docs/book/src/plugins/dev.md).
 
 ### The API at a glance
 
