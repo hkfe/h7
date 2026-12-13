@@ -79,6 +79,9 @@ local function send(title: string, body: string)
     if h7.now() < muted_until then
         return
     end
+    if h7.os == nil or h7.os.notify == nil then
+        return
+    end
     h7.after(0, function()
         local ok, result = pcall(h7.os.notify, { title = first_line(title, TITLE_MAX), body = body })
         if not ok then
@@ -214,6 +217,10 @@ h7.command("notify", {
                 .. USAGE
         )
     elseif word == "test" then
+        if h7.os == nil or h7.os.notify == nil then
+            ctx.notice("notify: this h7 has no notification bridge (h7.os); update h7", "error")
+            return
+        end
         local ok, result = pcall(h7.os.notify, { title = "h7", body = "Notifications work." })
         if not ok then
             ctx.notice("notify: " .. tostring(if type(result) == "table" then result.message else result), "error")
