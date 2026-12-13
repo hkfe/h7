@@ -1,19 +1,24 @@
-//! The two themes: dark (default) and light.
+//! The two themes: dark (default) and light. Colour is used sparingly:
+//! "dim" is the terminal's own faint text, so it reads well on any
+//! background, and the colours are the terminal's named ones, which its
+//! own palette adapts.
 
 use ratatui::style::{Color, Modifier, Style};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Theme {
-    pub text: Color,
-    pub dim: Color,
     pub accent: Color,
     pub ok: Color,
     pub warn: Color,
     pub error: Color,
+    /// Inline `code`.
     pub code: Color,
+    /// Strings in code blocks.
+    pub string: Color,
+    /// Keywords in code blocks.
+    pub keyword: Color,
     pub added: Color,
     pub removed: Color,
-    pub panel: Color,
 }
 
 impl Theme {
@@ -25,33 +30,31 @@ impl Theme {
     }
 
     pub const DARK: Theme = Theme {
-        text: Color::Reset,
-        dim: Color::DarkGray,
         accent: Color::Cyan,
         ok: Color::Green,
         warn: Color::Yellow,
         error: Color::Red,
-        code: Color::LightYellow,
+        code: Color::Cyan,
+        string: Color::Green,
+        keyword: Color::Magenta,
         added: Color::Green,
         removed: Color::Red,
-        panel: Color::Rgb(40, 44, 52),
     };
 
     pub const LIGHT: Theme = Theme {
-        text: Color::Reset,
-        dim: Color::Gray,
         accent: Color::Blue,
         ok: Color::Green,
         warn: Color::Rgb(160, 110, 0),
         error: Color::Red,
-        code: Color::Magenta,
+        code: Color::Blue,
+        string: Color::Green,
+        keyword: Color::Magenta,
         added: Color::Green,
         removed: Color::Red,
-        panel: Color::Rgb(232, 234, 238),
     };
 
     pub fn dim(&self) -> Style {
-        Style::new().fg(self.dim)
+        Style::new().add_modifier(Modifier::DIM)
     }
 
     pub fn accent(&self) -> Style {
