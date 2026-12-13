@@ -13,3 +13,14 @@ min_h7 = "0.1.0"
 fs_read = ["{plugin}/plugin.toml"]
 sessions = "none"
 net = ["developer.mozilla.org", "doc.rust-lang.org", "docs.python.org", "docs.rs", "en.wikipedia.org", "learn.microsoft.com", "nodejs.org", "pkg.go.dev", "www.typescriptlang.org"]
+
+[[versions]]
+version = "0.1.1"
+commit = "860d14b193201cb7a96c6f21b62bd828b12ab54e"
+sha256 = "56a42c65f063a96eaab0be8dbcb4f0ebc0934275e7ee9e1a4a2f673663e07a5e"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+fs_read = ["{plugin}/plugin.toml"]
+sessions = "none"
+net = ["developer.mozilla.org", "doc.rust-lang.org", "docs.python.org", "docs.rs", "en.wikipedia.org", "learn.microsoft.com", "nodejs.org", "pkg.go.dev", "www.typescriptlang.org"]
