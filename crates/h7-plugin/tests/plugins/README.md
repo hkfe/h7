@@ -14,3 +14,6 @@ review in another, hand the findings back once).
 
 `logger` logs when it loads and when `/say` runs, for the plugin log tests in
 `tests/devtools.rs`.
+
+`process-echo` exercises `h7.process.spawn` (output callbacks, `wait`, faults)
+in `tests/process.rs`; its `/gitver` and `/gitfault` commands exist only here.

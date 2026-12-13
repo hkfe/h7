@@ -21,7 +21,7 @@ use h7_server::exec::{
     self, EXEC_DEFAULT_TIMEOUT, EXEC_MAX_TIMEOUT, EXEC_OUTPUT_BYTES, EXEC_STDIN_BYTES, ExecOutput,
     ExecRequest,
 };
-use mlua::{Function, IntoLua, Lua, Table, Value, WeakLua};
+use mlua::{Function, IntoLua, Lua, MultiValue, Table, Value, WeakLua};
 use tokio::task::AbortHandle;
 use tokio::time::MissedTickBehavior;
 
@@ -150,6 +150,19 @@ pub(crate) fn shim(cx: &ApiContext) -> Option<Function> {
 
 /// Calls one timer callback; `false` when the state is gone or unusable.
 async fn fire(cx: &Rc<ApiContext>, weak: &WeakLua, handler: &Function) -> bool {
+    fire_with(cx, weak, handler, TIMER_BUDGET, |_| Ok(MultiValue::new())).await
+}
+
+/// Calls a plugin function from a local task the host spawned (timers, processes, watches), with
+/// the arguments `args` makes. A raise, an overrun or arguments that cannot be made count a fault;
+/// a panic stops the plugin. `false` when the state is gone or unusable (stop calling).
+pub(crate) async fn fire_with(
+    cx: &Rc<ApiContext>,
+    weak: &WeakLua,
+    handler: &Function,
+    budget: Duration,
+    args: impl FnOnce(&Lua) -> mlua::Result<MultiValue>,
+) -> bool {
     let Some(lua) = weak.try_upgrade() else {
         return false;
     };
@@ -159,13 +172,24 @@ async fn fire(cx: &Rc<ApiContext>, weak: &WeakLua, handler: &Function) -> bool {
     let Some(shim) = cx.system.timers.borrow().shim.clone() else {
         return false;
     };
-    let deadline = Instant::now() + TIMER_BUDGET;
-    let call = prelude::invoke(&lua, &gate, &shim, handler, (), deadline);
+    let count = |fault: Fault| match &cx.system.faults {
+        Some(faults) => faults.fault(&cx.name, &fault),
+        None => tracing::warn!(plugin = %cx.name, %fault, "callback fault"),
+    };
+    let args = match args(&lua) {
+        Ok(args) => args,
+        Err(error) => {
+            count(Fault::Invalid(error.to_string()));
+            return true;
+        }
+    };
+    let deadline = Instant::now() + budget;
+    let call = prelude::invoke(&lua, &gate, &shim, handler, args, deadline);
     let result = match AssertUnwindSafe(call).catch_unwind().await {
         Ok(result) => result,
         Err(payload) => {
             let reason = panic_reason(&*payload);
-            tracing::error!(plugin = %cx.name, %reason, "a timer panicked; stopping the plugin");
+            tracing::error!(plugin = %cx.name, %reason, "a callback panicked; stopping the plugin");
             if let Some(faults) = &cx.system.faults {
                 faults.stop(format!("panicked: {reason}"));
             }
@@ -183,11 +207,7 @@ async fn fire(cx: &Rc<ApiContext>, weak: &WeakLua, handler: &Function) -> bool {
             false
         }
         Err(error) => {
-            let fault = Fault::from(error);
-            match &cx.system.faults {
-                Some(faults) => faults.fault(&cx.name, &fault),
-                None => tracing::warn!(plugin = %cx.name, %fault, "timer fault"),
-            }
+            count(Fault::from(error));
             true
         }
     }
@@ -284,7 +304,35 @@ impl IntoLua for Listing {
     }
 }
 
-fn io_error(path: &Path, error: std::io::Error) -> HostError {
+/// A working directory for a program the plugin runs: its data directory (made on demand) when
+/// `value` is nil, else an existing directory.
+pub(crate) fn plugin_cwd(cx: &ApiContext, value: &Value, call: &str) -> Result<PathBuf, HostError> {
+    match value {
+        Value::Nil => {
+            let data = paths::plugin_data_dir(&cx.name);
+            std::fs::create_dir_all(&data).map_err(|e| io_error(&data, e))?;
+            Ok(data)
+        }
+        value => {
+            let cwd = PathBuf::from(text_arg(value, &format!("{call}: opts.cwd"))?);
+            if !cwd.exists() {
+                return Err(HostError::new(
+                    ErrorCode::NotFound,
+                    format!("opts.cwd {} does not exist", cwd.display()),
+                ));
+            }
+            if !cwd.is_dir() {
+                return Err(HostError::invalid_argument(format!(
+                    "opts.cwd {} is not a directory",
+                    cwd.display()
+                )));
+            }
+            Ok(cwd)
+        }
+    }
+}
+
+pub(crate) fn io_error(path: &Path, error: std::io::Error) -> HostError {
     let code = match error.kind() {
         std::io::ErrorKind::NotFound => ErrorCode::NotFound,
         _ => ErrorCode::Internal,
@@ -292,7 +340,7 @@ fn io_error(path: &Path, error: std::io::Error) -> HostError {
     HostError::new(code, format!("{}: {error}", path.display()))
 }
 
-fn internal(error: impl std::fmt::Display) -> HostError {
+pub(crate) fn internal(error: impl std::fmt::Display) -> HostError {
     HostError::new(ErrorCode::Internal, error.to_string())
 }
 
@@ -308,7 +356,7 @@ fn project_roots(cx: &ApiContext) -> Vec<PathBuf> {
         .collect()
 }
 
-fn checked(
+pub(crate) fn checked(
     cx: &ApiContext,
     path: &Value,
     call: &str,
@@ -467,29 +515,7 @@ fn exec_plan(
         }
     };
     let opts = options(opts, "h7.exec")?;
-    let cwd = match field(&opts, "cwd") {
-        Value::Nil => {
-            let data = paths::plugin_data_dir(&cx.name);
-            std::fs::create_dir_all(&data).map_err(|e| io_error(&data, e))?;
-            data
-        }
-        value => {
-            let cwd = PathBuf::from(text_arg(&value, "h7.exec: opts.cwd")?);
-            if !cwd.exists() {
-                return Err(HostError::new(
-                    ErrorCode::NotFound,
-                    format!("opts.cwd {} does not exist", cwd.display()),
-                ));
-            }
-            if !cwd.is_dir() {
-                return Err(HostError::invalid_argument(format!(
-                    "opts.cwd {} is not a directory",
-                    cwd.display()
-                )));
-            }
-            cwd
-        }
-    };
+    let cwd = plugin_cwd(cx, &field(&opts, "cwd"), "h7.exec")?;
     let timeout = match field(&opts, "timeout") {
         Value::Nil => EXEC_DEFAULT_TIMEOUT,
         value => whole_number(&value)

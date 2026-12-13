@@ -1,0 +1,6 @@
+[plugin]
+description = "Test-only: h7.process end to end"
+api = 2
+
+[permissions]
+exec = ["git"]
