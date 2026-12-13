@@ -1,4 +1,5 @@
-//! Watching files for hot reload: the OS's change events (through `notify`:
+//! Watching files for hot reload: the OS's change events, from the server's
+//! one file watcher ([`crate::watch::Watcher`], over `notify`:
 //! ReadDirectoryChangesW, inotify, FSEvents), gathered into batches.
 //!
 //! An editor's save is several events (a temp file, a rename, a write), and
@@ -15,13 +16,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use h7_protocol::event::NoticeLevel;
-use notify::event::{AccessKind, AccessMode};
-use notify::{EventKind, RecursiveMode, Watcher as _};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::plugins::{PluginError, PluginHost};
+use crate::plugins::{PluginError, PluginHost, ReloadMode};
 use crate::ui::UiHub;
+use crate::watch::{WatchHandle, WatchKind, WatchRequest, Watcher};
 
 /// How long the files must be quiet before a batch goes out.
 pub const DEBOUNCE: Duration = Duration::from_millis(100);
@@ -123,50 +123,70 @@ async fn sleep_until(deadline: Option<Instant>) {
 
 /// Watches files while it lives.
 pub struct FileWatcher {
-    _inner: notify::RecommendedWatcher,
+    _handles: Vec<WatchHandle>,
+    _forwards: Vec<AbortOnDrop>,
 }
 
+/// Aborts a forwarding task when dropped.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The watcher's own window; `debounced` gathers its batches further.
+const WATCH_WINDOW: Duration = Duration::from_millis(20);
+
+/// Paths per watcher batch; more in one window is reported as the target itself.
+const WATCH_BATCH: usize = 4096;
+
 /// Starts watching each `(path, recursive)` target and sends every path a
-/// change event names to `tx`. A missing directory target is created first
-/// (a file target's parent must exist). Reads are not changes.
+/// change names to `tx` (both names of a rename; the target itself when the
+/// watcher dropped events). A missing directory target is created first; a
+/// file target must exist. Reads are not changes. Call it inside a tokio
+/// runtime.
 pub fn watch(
     targets: &[(PathBuf, bool)],
     tx: mpsc::UnboundedSender<PathBuf>,
 ) -> Result<FileWatcher, String> {
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        let Ok(event) = event else {
-            return;
-        };
-        if is_read(&event.kind) {
-            return;
-        }
-        for path in event.paths {
-            let _ = tx.send(path);
-        }
-    })
-    .map_err(|error| error.to_string())?;
+    let mut handles = Vec::new();
+    let mut forwards = Vec::new();
     for (path, recursive) in targets {
         if path.extension().is_none() && !path.exists() {
             let _ = std::fs::create_dir_all(path);
         }
-        let mode = if *recursive {
-            RecursiveMode::Recursive
-        } else {
-            RecursiveMode::NonRecursive
-        };
-        watcher
-            .watch(path, mode)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let (handle, mut batches) = Watcher::start(WatchRequest {
+            root: path.clone(),
+            recursive: *recursive,
+            ignore: Vec::new(),
+            debounce: WATCH_WINDOW,
+            max_batch: WATCH_BATCH,
+        })
+        .map_err(|error| error.to_string())?;
+        let tx = tx.clone();
+        let root = path.clone();
+        let forward = tokio::spawn(async move {
+            while let Some(batch) = batches.recv().await {
+                if batch.overflow {
+                    let _ = tx.send(root.clone());
+                }
+                for event in batch.events {
+                    if let WatchKind::Renamed { from } = event.kind {
+                        let _ = tx.send(from);
+                    }
+                    let _ = tx.send(event.path);
+                }
+            }
+        });
+        handles.push(handle);
+        forwards.push(AbortOnDrop(forward.abort_handle()));
     }
-    Ok(FileWatcher { _inner: watcher })
-}
-
-fn is_read(kind: &EventKind) -> bool {
-    match kind {
-        EventKind::Access(AccessKind::Close(AccessMode::Write)) => false,
-        EventKind::Access(_) => true,
-        _ => false,
-    }
+    Ok(FileWatcher {
+        _handles: handles,
+        _forwards: forwards,
+    })
 }
 
 /// `path` relative to `root`, also when one of them is spelled through a
@@ -223,9 +243,14 @@ pub async fn reload_touched(
 ) -> Vec<(String, Result<(), PluginError>)> {
     let mut outcome = Vec::new();
     for name in plugins_touched(plugins_dir, batch) {
-        let result = host.reload(Some(&name)).await.map(drop);
+        // A busy plugin's reload waits for its tasks (the reload guard); the host says so.
+        let result = host
+            .reload_with(Some(&name), ReloadMode::WhenIdle)
+            .await
+            .map(|infos| infos.iter().any(|i| i.name == name && i.reload_pending));
         match &result {
-            Ok(()) => {
+            Ok(true) => tracing::info!(plugin = %name, "plugin reload waits for its tasks"),
+            Ok(false) => {
                 tracing::info!(plugin = %name, "plugin reloaded after a change");
                 if let Some(hub) = hub {
                     hub.system_toast(format!("plugin {name} reloaded"), NoticeLevel::Info);
@@ -235,7 +260,7 @@ pub async fn reload_touched(
             Err(PluginError::NotFound(_)) => {}
             Err(error) => tracing::warn!(plugin = %name, %error, "plugin reload failed"),
         }
-        outcome.push((name, result));
+        outcome.push((name, result.map(drop)));
     }
     outcome
 }
@@ -368,19 +393,5 @@ mod tests {
         .collect();
         let names: Vec<_> = plugins_touched(root, &batch).into_iter().collect();
         assert_eq!(names, ["fresh", "git", "notes", "perm"]);
-    }
-
-    #[test]
-    fn reads_are_not_changes() {
-        use notify::event::{CreateKind, ModifyKind};
-        assert!(is_read(&EventKind::Access(AccessKind::Read)));
-        assert!(is_read(&EventKind::Access(AccessKind::Open(
-            AccessMode::Any
-        ))));
-        assert!(!is_read(&EventKind::Access(AccessKind::Close(
-            AccessMode::Write
-        ))));
-        assert!(!is_read(&EventKind::Modify(ModifyKind::Any)));
-        assert!(!is_read(&EventKind::Create(CreateKind::File)));
     }
 }

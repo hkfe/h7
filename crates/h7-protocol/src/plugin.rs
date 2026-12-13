@@ -39,6 +39,30 @@ pub struct PluginInfo {
     /// What the plugin asks for, if it declares any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<PermissionSet>,
+    /// Its running tasks (`h7.task.spawn`), oldest first. A reload waits for them (from the
+    /// file watcher) or refuses (`plugin.reload` without `force`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<PluginTask>,
+    /// Commands and tool calls of the plugin running now; they hold a reload like tasks.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub in_flight: u32,
+    /// A file change asked for a reload that waits for the tasks to end (at most 10 minutes).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reload_pending: bool,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// A running plugin task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginTask {
+    pub id: u64,
+    /// `opts.name` of `h7.task.spawn`, or `task <id>`.
+    pub name: String,
+    /// Unix time in milliseconds.
+    pub started_at_ms: u64,
 }
 
 /// How far a plugin may reach into other sessions.
@@ -267,6 +291,10 @@ pub struct PluginNameParams {
 pub struct PluginReloadParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Reload even while the plugin has running tasks, cancelling them. Without it a busy
+    /// plugin's reload is refused with `PLUGIN_BUSY`, naming the tasks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -544,7 +572,10 @@ mod tests {
                 commands: vec![],
                 tools: vec![],
                 status: false,
-                permissions: None
+                permissions: None,
+                tasks: Vec::new(),
+                in_flight: 0,
+                reload_pending: false,
             }
         );
         let info: PluginInfo =
@@ -559,7 +590,11 @@ mod tests {
     #[test]
     fn optional_fields_are_left_out() {
         assert_eq!(
-            serde_json::to_value(PluginReloadParams { name: None }).unwrap(),
+            serde_json::to_value(PluginReloadParams {
+                name: None,
+                force: false
+            })
+            .unwrap(),
             json!({})
         );
         let run: CommandRunParams =

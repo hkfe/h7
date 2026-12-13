@@ -176,6 +176,7 @@ pub fn activate(placed: &[Placed], how: Activate) -> anyhow::Result<()> {
                         method::PLUGIN_RELOAD,
                         PluginReloadParams {
                             name: Some(name.clone()),
+                            force: true,
                         },
                         Some(&name),
                     )
@@ -226,6 +227,7 @@ pub fn forget_in_server(names: &[String]) -> anyhow::Result<()> {
         for name in names {
             let params = PluginReloadParams {
                 name: Some(name.clone()),
+                force: true,
             };
             match client
                 .request::<_, PluginListResult>(method::PLUGIN_RELOAD, params)

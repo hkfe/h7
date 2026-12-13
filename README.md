@@ -578,7 +578,11 @@ end)
 [name]` starts a plugin again from its files (all plugins without a name),
 `h7 plugin enable <name>` and `h7 plugin disable <name>` turn one on or off;
 the disabled ones are kept in `plugins.json`, so they stay off across
-restarts.
+restarts. A plugin with running tasks (or a command or tool call in flight)
+is not reloaded: `h7 plugin reload` lists them and exits 1 unless `--force`,
+which cancels them, and a changed file waits for them (at most 10 minutes;
+the list shows `reload pending`). Each cancelled task is named in a warning
+in the sessions it sent to.
 
 **Budgets and faults.** A hook has 100 ms per event, a command 10 s and a tool
 60 s. A hook that raises or overruns passes the event on unchanged and counts
@@ -1216,7 +1220,7 @@ under `crates/h7-plugin/tests/plugins/`, which H7 never installs or embeds.
   (`SessionInfo.labels`, absent when empty), and mean nothing to the core
   besides `role` being shown.
 - `h7.task`: background work beyond a command's 10 s.
-  `h7.task.spawn(fn, { timeout, parent, finally })` returns a task with
+  `h7.task.spawn(fn, { timeout, parent, finally, name })` returns a task with
   `join`, `cancel` and `status`; `h7.task.any` waits for the first of several.
   A task's budget is 30 minutes by default and 4 hours at most, never later
   than its parent's; `finally` gets 10 s; at most 64 tasks run at once.

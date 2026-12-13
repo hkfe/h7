@@ -20,6 +20,19 @@
 //!   removes its approval.
 //! - A changed `plugin.toml` asks again at the next load (`reload` or server
 //!   start), even for a narrower set.
+//!
+//! # The reload guard
+//!
+//! A reload replaces the plugin's Luau state, so its running tasks and
+//! in-flight commands and tool calls (its `TaskBoard`) would be lost. What a
+//! reload does about them is its `ReloadMode`: `Force` cancels them, `Refuse`
+//! (`h7 plugin reload` without `--force`) fails with `PluginError::Busy`
+//! naming them, and `WhenIdle` (the file watcher) waits for them to end, at
+//! most [`RELOAD_WAIT`], with the plugin's info saying `reload_pending`. The
+//! plugin and every plugin that depends on it count, since they reload
+//! together. Whenever tasks are cancelled (a forced reload, disable, a failed
+//! health check, server stop), each is named in a warning notice in every
+//! session it sent to.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -29,13 +42,15 @@ use futures_util::future::join_all;
 use h7_protocol::event::{AgentEvent, NoticeLevel};
 use h7_protocol::paths;
 use h7_protocol::plugin::{
-    CommandInfo, KeyBinding, PermissionSet, PluginInfo, PluginState, SettingInfo, StatusSegment,
-    ToolCallResult, ToolInfo,
+    CommandInfo, KeyBinding, PermissionSet, PluginInfo, PluginState, PluginTask, SettingInfo,
+    StatusSegment, ToolCallResult, ToolInfo,
 };
 use h7_protocol::ui::{Block, PanelSpec, Toast, UiEvent, limits as ui_limits, split_panel_id};
 use h7_protocol::version::Version;
 use h7_server::bus::{AfterRecord, Interceptor};
-use h7_server::plugins::{CommandArgs, Origin, PluginError, PluginHost, SessionActions, StatusCx};
+use h7_server::plugins::{
+    CommandArgs, Origin, PluginError, PluginHost, ReloadMode, SessionActions, StatusCx,
+};
 use h7_server::ui::UiHub;
 use tokio::sync::{broadcast, watch};
 use tracing::instrument::WithSubscriber;
@@ -153,6 +168,9 @@ impl Chain {
                 tools: held_tools,
                 status: loaded.status,
                 permissions: plugin.permissions().cloned(),
+                tasks: Vec::new(),
+                in_flight: 0,
+                reload_pending: false,
             });
         }
         (
@@ -176,6 +194,9 @@ fn failed(name: &str, detail: String) -> PluginInfo {
         tools: Vec::new(),
         status: false,
         permissions: None,
+        tasks: Vec::new(),
+        in_flight: 0,
+        reload_pending: false,
     }
 }
 
@@ -188,6 +209,9 @@ fn needs_approval(name: &str, asked: PermissionSet) -> PluginInfo {
         tools: Vec::new(),
         status: false,
         permissions: Some(asked),
+        tasks: Vec::new(),
+        in_flight: 0,
+        reload_pending: false,
     }
 }
 
@@ -222,6 +246,9 @@ fn blocked(name: &str, detail: String) -> PluginInfo {
         tools: Vec::new(),
         status: false,
         permissions: None,
+        tasks: Vec::new(),
+        in_flight: 0,
+        reload_pending: false,
     }
 }
 
@@ -284,6 +311,9 @@ fn disabled(name: &str) -> PluginInfo {
         tools: Vec::new(),
         status: false,
         permissions: None,
+        tasks: Vec::new(),
+        in_flight: 0,
+        reload_pending: false,
     }
 }
 
@@ -305,7 +335,15 @@ pub struct PluginManager {
     pub(crate) dev_dirs: Mutex<BTreeMap<String, PathBuf>>,
     /// Every plugin's recent log lines, for `h7 plugin logs` (Task 4).
     pub(crate) logbook: Arc<LogBook>,
+    /// Plugins whose reload waits for their tasks to end (the reload guard).
+    pending: Mutex<BTreeSet<String>>,
 }
+
+/// The longest a file watcher's reload waits for a busy plugin's tasks.
+pub const RELOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// How often a pending reload looks again whether the plugin is still busy.
+const RELOAD_POLL: std::time::Duration = std::time::Duration::from_millis(200);
 
 impl PluginManager {
     pub fn new(options: ManagerOptions) -> Arc<Self> {
@@ -326,6 +364,7 @@ impl PluginManager {
             forwarder: Mutex::new(None),
             dev_dirs: Mutex::new(BTreeMap::new()),
             logbook: LogBook::new(),
+            pending: Mutex::new(BTreeSet::new()),
         })
     }
 
@@ -480,6 +519,7 @@ impl PluginManager {
                     .collect();
                 manager.publish(rest);
                 manager.forget_ui(handle.name(), Some(&detail));
+                manager.announce_cancelled(&handle, &format!("the plugin stopped: {detail}"));
                 manager
                     .infos()
                     .insert(handle.name().to_owned(), failed(handle.name(), detail));
@@ -714,6 +754,14 @@ impl PluginManager {
             .filter(|p| affected.contains(p.name()) && !kept.contains_key(p.name()))
             .cloned()
             .collect();
+        for handle in &retired {
+            let why = if fresh.iter().any(|h| h.name() == handle.name()) {
+                "the plugin reloaded"
+            } else {
+                "the plugin stopped"
+            };
+            self.announce_cancelled(handle, why);
+        }
         join_all(retired.iter().map(|p| p.stop())).await;
         if let Some(hub) = &hub {
             // The new version has drawn: the old version's panels it did not draw again go.
@@ -739,8 +787,163 @@ impl PluginManager {
         outcome
     }
 
+    /// Reloads `name` (or everything) now, cancelling running tasks.
+    async fn reload_now(&self, name: Option<&str>) -> Result<Vec<PluginInfo>, PluginError> {
+        let _control = self.control.lock().await;
+        let found = self.wanted_dirs();
+        let file = PluginsFile::load(&self.options.plugins_file);
+        match name {
+            Some(name) => {
+                // The plugin and everything that depends on it reload together.
+                let family = self.dependents_of(name, &found);
+                let mut affected: BTreeSet<String> =
+                    family.iter().map(|(n, _)| n.clone()).collect();
+                affected.insert(name.to_owned());
+                if !found.iter().any(|(n, _)| n == name) {
+                    if self.info(name).is_none() {
+                        return Err(PluginError::NotFound(name.to_owned()));
+                    }
+                    // The directory is gone: the plugin goes with it.
+                    self.reload_set(&affected, family, &file).await;
+                    return Err(PluginError::NotFound(name.to_owned()));
+                }
+                let outcome = self.reload_set(&affected, family, &file).await;
+                if let Some(Err(error)) = outcome.get(name) {
+                    return Err(PluginError::Failed(error.clone()));
+                }
+                Ok(self.info(name).into_iter().collect())
+            }
+            None => {
+                let mut affected: BTreeSet<String> = self.infos().keys().cloned().collect();
+                affected.extend(found.iter().map(|(n, _)| n.clone()));
+                self.reload_set(&affected, found, &file).await;
+                Ok(self.list())
+            }
+        }
+    }
+
     pub(crate) fn info(&self, name: &str) -> Option<PluginInfo> {
-        self.infos().get(name).cloned()
+        let mut info = self.infos().get(name).cloned()?;
+        self.decorate(&mut info);
+        Some(info)
+    }
+
+    fn pending(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Fills in what changes while a plugin runs: its tasks, in-flight calls, pending reload.
+    fn decorate(&self, info: &mut PluginInfo) {
+        if let Some(handle) = self.chain().plugins.iter().find(|p| p.name() == info.name) {
+            let board = handle.board();
+            info.tasks = board
+                .tasks()
+                .into_iter()
+                .map(|t| PluginTask {
+                    id: t.id,
+                    name: t.name,
+                    started_at_ms: t.started_at_ms,
+                })
+                .collect();
+            info.in_flight = u32::try_from(board.in_flight_count()).unwrap_or(u32::MAX);
+        }
+        info.reload_pending = self.pending().contains(&info.name);
+    }
+
+    /// What the running plugins of `names` are busy with, for messages; empty when idle.
+    /// Another plugin's items are prefixed with its name.
+    fn busy_with(&self, main: &str, names: &BTreeSet<String>) -> Vec<String> {
+        let mut items = Vec::new();
+        for handle in self.chain().plugins.iter() {
+            if !names.contains(handle.name()) {
+                continue;
+            }
+            for item in handle.board().describe() {
+                if handle.name() == main {
+                    items.push(item);
+                } else {
+                    items.push(format!("{}: {item}", handle.name()));
+                }
+            }
+        }
+        items
+    }
+
+    /// The plugin and every plugin that depends on it: what reloads together.
+    fn family(&self, name: &str) -> BTreeSet<String> {
+        let found = self.wanted_dirs();
+        let mut names: BTreeSet<String> = self
+            .dependents_of(name, &found)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        names.insert(name.to_owned());
+        names
+    }
+
+    /// Names each running task of `handle` in a warning notice in every session it sent to:
+    /// the tasks are about to be cancelled because `why`.
+    fn announce_cancelled(&self, handle: &PluginHandle, why: &str) {
+        let tasks = handle.board().tasks();
+        if tasks.is_empty() {
+            return;
+        }
+        let link = self.link.get();
+        for task in tasks {
+            tracing::warn!(plugin = handle.name(), task = %task.name, why, "a running task is cancelled");
+            let Some(link) = link else { continue };
+            for session in &task.sessions {
+                let text = format!(
+                    "plugin {}: task \"{}\" was cancelled ({why})",
+                    handle.name(),
+                    task.name
+                );
+                // A session that is gone needs no notice.
+                let _ = link.actions.notice(session, NoticeLevel::Warn, text);
+            }
+        }
+    }
+
+    /// Waits until the family of `name` is idle, or [`RELOAD_WAIT`], then reloads it, unless
+    /// another reload took the pending one meanwhile.
+    fn reload_later(&self, name: String, names: BTreeSet<String>) {
+        let Some(link) = self.link.get() else {
+            return;
+        };
+        let me = self.me.clone();
+        link.runtime.spawn(
+            async move {
+                let deadline = tokio::time::Instant::now() + RELOAD_WAIT;
+                loop {
+                    let Some(manager) = me.upgrade() else { return };
+                    if !manager.pending().contains(&name) {
+                        return;
+                    }
+                    let busy = !manager.busy_with(&name, &names).is_empty();
+                    if !busy || tokio::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    drop(manager);
+                    tokio::time::sleep(RELOAD_POLL).await;
+                }
+                let Some(manager) = me.upgrade() else { return };
+                if !manager.pending().contains(&name) {
+                    return;
+                }
+                // The reload takes the pending one once it is done.
+                match manager.reload(Some(&name)).await {
+                    Ok(_) => {
+                        tracing::info!(plugin = %name, "plugin reloaded after its tasks");
+                        if let Some(hub) = manager.hub() {
+                            hub.system_toast(format!("plugin {name} reloaded"), NoticeLevel::Info);
+                        }
+                    }
+                    Err(PluginError::NotFound(_)) => {}
+                    Err(error) => tracing::warn!(plugin = %name, %error, "plugin reload failed"),
+                }
+            }
+            .with_current_subscriber(),
+        );
     }
 
     /// The version of each library `dir`'s plugin.toml depends on, as installed now.
@@ -871,6 +1074,7 @@ impl PluginHost for PluginManager {
         let chain = self.chain();
         for plugin in &chain.plugins {
             self.forget_ui(plugin.name(), None);
+            self.announce_cancelled(plugin, "the server stopped");
         }
         join_all(chain.plugins.iter().map(|p| p.stop())).await;
         self.publish(Vec::new());
@@ -1013,41 +1217,85 @@ impl PluginHost for PluginManager {
     }
 
     fn list(&self) -> Vec<PluginInfo> {
-        self.infos().values().cloned().collect()
+        let mut list: Vec<PluginInfo> = self.infos().values().cloned().collect();
+        for info in &mut list {
+            self.decorate(info);
+        }
+        list
+    }
+
+    async fn reload_with(
+        &self,
+        name: Option<&str>,
+        mode: ReloadMode,
+    ) -> Result<Vec<PluginInfo>, PluginError> {
+        let Some(name) = name else {
+            if mode == ReloadMode::Refuse {
+                for handle in self.chain().plugins.iter() {
+                    let running = handle.board().describe();
+                    if !running.is_empty() {
+                        return Err(PluginError::Busy {
+                            plugin: handle.name().to_owned(),
+                            running,
+                        });
+                    }
+                }
+            }
+            return self.reload(None).await;
+        };
+        if mode == ReloadMode::Force {
+            return self.reload(Some(name)).await;
+        }
+        let names = self.family(name);
+        let running = self.busy_with(name, &names);
+        if running.is_empty() {
+            return self.reload(Some(name)).await;
+        }
+        if mode == ReloadMode::Refuse {
+            return Err(PluginError::Busy {
+                plugin: name.to_owned(),
+                running,
+            });
+        }
+        // From the file watcher: wait. A second change while pending keeps it pending.
+        if self.pending().insert(name.to_owned()) {
+            tracing::info!(plugin = %name, running = %running.join(", "), "plugin reload waits for its tasks");
+            if let Some(hub) = self.hub() {
+                let count = running.len();
+                let plural = if count == 1 { "" } else { "s" };
+                hub.system_toast(
+                    format!(
+                        "plugin {name} changed; reload waits for {count} running task{plural}: {} (h7 plugin reload {name} --force to reload now)",
+                        running.join(", ")
+                    ),
+                    NoticeLevel::Info,
+                );
+            }
+            self.reload_later(name.to_owned(), names);
+            self.bump();
+        }
+        Ok(self.info(name).into_iter().collect())
     }
 
     async fn reload(&self, name: Option<&str>) -> Result<Vec<PluginInfo>, PluginError> {
-        let _control = self.control.lock().await;
-        let found = self.wanted_dirs();
-        let file = PluginsFile::load(&self.options.plugins_file);
+        let result = self.reload_now(name).await;
+        // This reload takes any reload that waited.
         match name {
             Some(name) => {
-                // The plugin and everything that depends on it reload together.
-                let family = self.dependents_of(name, &found);
-                let mut affected: BTreeSet<String> =
-                    family.iter().map(|(n, _)| n.clone()).collect();
-                affected.insert(name.to_owned());
-                if !found.iter().any(|(n, _)| n == name) {
-                    if self.info(name).is_none() {
-                        return Err(PluginError::NotFound(name.to_owned()));
-                    }
-                    // The directory is gone: the plugin goes with it.
-                    self.reload_set(&affected, family, &file).await;
-                    return Err(PluginError::NotFound(name.to_owned()));
-                }
-                let outcome = self.reload_set(&affected, family, &file).await;
-                if let Some(Err(error)) = outcome.get(name) {
-                    return Err(PluginError::Failed(error.clone()));
-                }
-                Ok(self.info(name).into_iter().collect())
+                self.pending().remove(name);
             }
-            None => {
-                let mut affected: BTreeSet<String> = self.infos().keys().cloned().collect();
-                affected.extend(found.iter().map(|(n, _)| n.clone()));
-                self.reload_set(&affected, found, &file).await;
-                Ok(self.list())
-            }
+            None => self.pending().clear(),
         }
+        self.bump();
+        result.map(|infos| {
+            infos
+                .into_iter()
+                .map(|mut info| {
+                    self.decorate(&mut info);
+                    info
+                })
+                .collect()
+        })
     }
 
     async fn set_enabled(&self, name: &str, enabled: bool) -> Result<PluginInfo, PluginError> {

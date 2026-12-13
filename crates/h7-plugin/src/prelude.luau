@@ -236,7 +236,7 @@ h7.task = {
             if parent ~= nil and (type(parent) ~= "table" or type(parent.id) ~= "number") then
                 error({ code = "invalid_argument", message = "h7.task.spawn: parent must be a task" }, 2)
             end
-            raw_opts = { timeout = opts.timeout, finally = opts.finally, parent = parent and parent.id }
+            raw_opts = { timeout = opts.timeout, finally = opts.finally, parent = parent and parent.id, name = opts.name }
         end
         local handle
         -- The task starts only once this caller yields, so `handle` is set before `fn` runs.

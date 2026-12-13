@@ -81,6 +81,9 @@ pub mod code {
     pub const INVALID_SETTING: i32 = -32010;
     /// `plugin.approve` whose permissions differ from the plugin's `plugin.toml` now.
     pub const APPROVAL_STALE: i32 = -32011;
+    /// `plugin.reload` without `force` of a plugin with running tasks or in-flight calls;
+    /// `data.tasks` names them.
+    pub const PLUGIN_BUSY: i32 = -32012;
     /// `ui.event` for a panel that does not exist or is another window's overlay.
     pub const UI_PANEL_NOT_FOUND: i32 = -32020;
     /// `session.send`: a plugin's pre-send hook refused the message; `data` is `MessageRefused`.

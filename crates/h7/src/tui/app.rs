@@ -7544,6 +7544,9 @@ mod model_tests {
                 exec: vec!["git".into()],
                 ..PermissionSet::default()
             }),
+            tasks: Vec::new(),
+            in_flight: 0,
+            reload_pending: false,
         }
     }
 

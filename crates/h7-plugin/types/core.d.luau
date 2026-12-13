@@ -96,7 +96,7 @@ export type WaitOptions = { ["until"]: ("idle" | "turn" | "exited")?, turn: numb
 
 export type TaskStatus = "running" | "done" | "failed" | "cancelled" | "timeout"
 export type Task = { id: number, join: () -> Json, cancel: () -> (), status: () -> TaskStatus }
-export type TaskOptions = { timeout: number?, parent: Task?, finally: ((outcome: Json) -> ())? }
+export type TaskOptions = { timeout: number?, parent: Task?, finally: ((outcome: Json) -> ())?, name: string? }
 
 export type Mailbox = {
     post: (self: Mailbox, to: string, body: Json, opts: { from: string? }?) -> number,

@@ -27,7 +27,7 @@ use tracing::instrument::WithSubscriber;
 use crate::args::{ArgCx, Completion, complete, parse_args};
 use crate::commands::{builtin_commands, complete_builtin, is_builtin, run_builtin};
 use crate::config;
-use crate::plugins::{CommandArgs, Origin, PluginError, PluginHost};
+use crate::plugins::{CommandArgs, Origin, PluginError, PluginHost, ReloadMode};
 use crate::session::{SessionError, SessionUpdate, Subscription};
 use crate::state::{ClientHandle, ServerState};
 use crate::ui;
@@ -236,6 +236,12 @@ fn plugin_error(error: PluginError) -> RpcError {
         PluginError::NotFound(_) => code::PLUGIN_NOT_FOUND,
         PluginError::Failed(_) => code::PLUGIN_FAILED,
         PluginError::Stale(_) => code::APPROVAL_STALE,
+        PluginError::Busy { running, .. } => {
+            let data = serde_json::json!({ "tasks": running });
+            let mut rpc = RpcError::new(code::PLUGIN_BUSY, error.to_string());
+            rpc.data = Some(data);
+            return rpc;
+        }
     };
     RpcError::new(code, error.to_string())
 }
@@ -473,8 +479,13 @@ async fn command_complete(state: &ServerState, params: Value) -> Result<Value, R
 async fn plugin_reload(state: &ServerState, params: Value) -> Result<Value, RpcError> {
     let params: PluginReloadParams = parse(params)?;
     let host = plugins(state)?;
+    let mode = if params.force {
+        ReloadMode::Force
+    } else {
+        ReloadMode::Refuse
+    };
     let plugins = host
-        .reload(params.name.as_deref())
+        .reload_with(params.name.as_deref(), mode)
         .await
         .map_err(plugin_error)?;
     to_value(PluginListResult { plugins })
