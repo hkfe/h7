@@ -242,7 +242,11 @@ Command     {name, description, source, detail?, runs: bool}
 
 `h7-protocol` is the source of truth. It generates `tui/src/protocol.ts`
 (a small generator in the crate's tests or a `bin`; a test fails if the
-checked-in file is stale).
+checked-in file is stale). Regenerate with
+`H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts`. Besides the
+seven main types it exports `PROTOCOL`, the shapes they use, and a type per
+request `result` (`ChatsListResult`, `SessionResult`,
+`SessionsListResult`, `CommandsListResult`, `CommandRunResult`).
 
 ## The TUI
 

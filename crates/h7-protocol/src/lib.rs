@@ -9,6 +9,8 @@ pub mod framing;
 mod message;
 mod shapes;
 pub mod transport;
+#[cfg(test)]
+mod ts;
 mod ui;
 
 pub use event::{Event, Level, Question, QuestionOption};
