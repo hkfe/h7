@@ -550,7 +550,7 @@ local MESSAGE_DIFF = 48 * 1024      -- bytes of diff the agent is shown
 local MESSAGE_TIMEOUT = 600 * 1000  -- how long the agent may take, a turn in flight included
 local MESSAGE_BYTES = 4096          -- the longest message kept
 
-local WRITER_PROMPT = [[From the git plugin: write a git commit message for the change below. You made this change, so say why it was made, not only what it does. Reply with the message and nothing else: no preamble, no code fences, no tool calls other than h7_reply. You may answer with h7_reply and data = { "message": "<the message>" }.
+local WRITER_PROMPT = [[From the git plugin: write a git commit message for the change below. You made this change, so say why it was made, not only what it does. Your final answer is your reply to this message (no need to call h7_reply): write the message and nothing else, with no preamble, no code fences and no tool calls.
 
 - First line: a summary of at most 72 characters, in the style of the recent subjects below.
 - Then, only if the change needs it, a blank line and a short body saying why.
