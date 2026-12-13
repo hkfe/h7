@@ -38,9 +38,10 @@ h7 plugin install git
   Without a message, the plugin asks your session's own agent, which knows
   why the change was made, over AgentTunnel (`h7.tunnel.ask`). The agent gets
   the diff and the last ten subjects in a message that the transcript shows
-  as coming from the plugin, and answers with `h7_reply` (or just writes the
-  message: when its turn ends without `h7_reply`, H7 answers with the turn's
-  final text). If a turn is in flight, the question waits for it to end. The
+  as coming from the plugin. Its final answer is the reply: H7 sends the
+  turn's final text back (no `h7_reply` call, so no extra approval; an agent
+  that does call it may pass `data.message`). If a turn is in flight, the
+  question waits for it to end. The
   question and its answer stay in your session's conversation. An inline
   picker shows the message: **Commit**, **Edit…** (the message in an input
   line, to change before committing) or **Cancel**.
