@@ -11,6 +11,8 @@ pub(crate) fn notify_args(n: &Notification) -> Vec<String> {
         "display notification (item 2 of argv) with title (item 1 of argv)",
         "-e",
         "end run",
+        // Ends osascript's options: a title starting with `-` is an argument, not a flag.
+        "--",
     ]
     .iter()
     .map(|s| (*s).to_owned())
@@ -27,8 +29,9 @@ mod imp {
     use crate::native::command::run;
     use crate::{OsBackend, OsError};
 
-    /// pbcopy and pbpaste take bytes in the locale's encoding: UTF-8 here.
-    const UTF8: [(&str, &str); 1] = [("LANG", "en_US.UTF-8")];
+    /// pbcopy and pbpaste take bytes in the locale's encoding: UTF-8 here. `LC_ALL` wins over
+    /// any `LC_CTYPE` or `LANG` the server inherited.
+    const UTF8: [(&str, &str); 1] = [("LC_ALL", "en_US.UTF-8")];
 
     impl OsBackend for MacOs {
         fn notify(&self, n: &Notification) -> Result<(), OsError> {
@@ -57,17 +60,18 @@ mod tests {
         };
         let args = notify_args(&n);
         assert_eq!(
-            args[..6],
+            args[..7],
             [
                 "-e",
                 "on run argv",
                 "-e",
                 "display notification (item 2 of argv) with title (item 1 of argv)",
                 "-e",
-                "end run"
+                "end run",
+                "--"
             ]
         );
-        assert_eq!(args[6], "a\" & do shell script \"x"); // a plain argv item, not source
-        assert_eq!(args[7], "b");
+        assert_eq!(args[7], "a\" & do shell script \"x"); // a plain argv item, not source
+        assert_eq!(args[8], "b");
     }
 }

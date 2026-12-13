@@ -95,13 +95,18 @@ pub(crate) struct LinuxOs;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod imp {
     use super::*;
-    use crate::native::command::run;
+    use crate::native::command::{run, run_quiet};
     use crate::{OsBackend, OsError};
 
     fn has_program(name: &str) -> bool {
-        // `which` without the crate: every directory of PATH.
-        std::env::var_os("PATH")
-            .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
+        use std::os::unix::fs::PermissionsExt;
+        // `which` without the crate: an executable file in a directory of PATH.
+        std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| {
+                std::fs::metadata(dir.join(name))
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
+        })
     }
 
     fn has_env(key: &str) -> bool {
@@ -146,16 +151,15 @@ mod imp {
 
         fn clipboard_set(&self, text: &str) -> Result<(), OsError> {
             match clipboard_plan(&has_env, &has_program) {
-                ClipboardPlan::Wayland => run("wl-copy", &[], Some(text), &[]).map(drop),
-                ClipboardPlan::Xclip => run(
+                ClipboardPlan::Wayland => run_quiet("wl-copy", &[], Some(text), &[]),
+                ClipboardPlan::Xclip => run_quiet(
                     "xclip",
                     &["-selection", "clipboard", "-in"],
                     Some(text),
                     &[],
-                )
-                .map(drop),
+                ),
                 ClipboardPlan::Xsel => {
-                    run("xsel", &["--clipboard", "--input"], Some(text), &[]).map(drop)
+                    run_quiet("xsel", &["--clipboard", "--input"], Some(text), &[])
                 }
                 ClipboardPlan::None => Err(no_clipboard()),
             }

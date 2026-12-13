@@ -3,12 +3,13 @@
 
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::OsError;
 
 pub(crate) const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long the output is still read after the tool exits (a forked daemon may hold the pipes).
+/// How long the output is still read after the tool exits.
 const DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 
 pub(crate) fn run(
@@ -20,6 +21,22 @@ pub(crate) fn run(
     run_within(program, args, stdin, env, TOOL_TIMEOUT)
 }
 
+/// For a tool that forks an owner process and leaves it running (`xclip -in`, `xsel --input`,
+/// `wl-copy`): its stdout and stderr go nowhere, so the owner holds no pipe of ours and no
+/// reader thread is left waiting for it. A failure is reported by its exit code only.
+#[cfg_attr(
+    target_os = "macos",
+    allow(dead_code, reason = "used by the Linux backend")
+)]
+pub(crate) fn run_quiet(
+    program: &str,
+    args: &[&str],
+    stdin: Option<&str>,
+    env: &[(&str, &str)],
+) -> Result<(), OsError> {
+    spawn_and_wait(program, args, stdin, env, TOOL_TIMEOUT, false).map(drop)
+}
+
 pub(crate) fn run_within(
     program: &str,
     args: &[&str],
@@ -27,16 +44,42 @@ pub(crate) fn run_within(
     env: &[(&str, &str)],
     timeout: Duration,
 ) -> Result<String, OsError> {
+    spawn_and_wait(program, args, stdin, env, timeout, true)
+}
+
+fn piped_if(yes: bool) -> Stdio {
+    if yes { Stdio::piped() } else { Stdio::null() }
+}
+
+/// Keeps the first `limit` bytes of `pipe` and reads (and drops) the rest to its end, on a
+/// thread of its own, so the tool never blocks on a full pipe.
+fn drain<R: Read + Send + 'static>(pipe: Option<R>, limit: u64) -> mpsc::Receiver<Vec<u8>> {
+    let (done, bytes) = mpsc::channel();
+    if let Some(mut pipe) = pipe {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = (&mut pipe).take(limit).read_to_end(&mut out);
+            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+            let _ = done.send(out);
+        });
+    }
+    bytes
+}
+
+fn spawn_and_wait(
+    program: &str,
+    args: &[&str],
+    stdin: Option<&str>,
+    env: &[(&str, &str)],
+    timeout: Duration,
+    output: bool,
+) -> Result<String, OsError> {
     let mut child = Command::new(program)
         .args(args)
         .envs(env.iter().copied())
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdin(piped_if(stdin.is_some()))
+        .stdout(piped_if(output))
+        .stderr(piped_if(output))
         .spawn()
         .map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => {
@@ -52,42 +95,33 @@ pub(crate) fn run_within(
             let _ = pipe.write_all(text.as_bytes());
         });
     }
-    // A tool may fork a daemon that keeps our pipes open (xclip does): the output is read on a
-    // thread, and once the tool itself has exited it is waited for only briefly.
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
-    let (done, output) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        if let Some(pipe) = stdout.as_mut() {
-            let _ = pipe
-                .take(crate::CLIPBOARD_MAX_BYTES as u64 + 1)
-                .read_to_end(&mut out);
-        }
-        if let Some(pipe) = stderr.as_mut() {
-            let _ = pipe.take(4096).read_to_end(&mut err);
-        }
-        let _ = done.send((out, err));
-    });
+    // Each stream is read on its own thread, so a full stderr cannot stall stdout.
+    let stdout = drain(child.stdout.take(), crate::CLIPBOARD_MAX_BYTES as u64 + 1);
+    let stderr = drain(child.stderr.take(), 4096);
     let deadline = Instant::now() + timeout;
     let status = loop {
-        match child.try_wait() {
+        let failure = match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                // The reader thread ends by itself once the killed child's pipes close.
-                return Err(OsError::Failed(format!(
-                    "{program} did not finish within {} ms",
-                    timeout.as_millis()
-                )));
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
             }
-            Err(e) => return Err(OsError::Failed(format!("{program}: {e}"))),
-        }
+            Ok(None) => format!("{program} did not finish within {} ms", timeout.as_millis()),
+            Err(e) => format!("{program}: {e}"),
+        };
+        // The reader threads end by themselves once the killed child's pipes close.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(OsError::Failed(failure));
     };
-    let (out, err) = output.recv_timeout(DRAIN_TIMEOUT).unwrap_or_default();
+    // Once the tool has exited, its output is waited for only briefly.
+    let drained = Instant::now() + DRAIN_TIMEOUT;
+    let rest = |bytes: mpsc::Receiver<Vec<u8>>| {
+        bytes
+            .recv_timeout(drained.saturating_duration_since(Instant::now()))
+            .unwrap_or_default()
+    };
+    let (out, err) = (rest(stdout), rest(stderr));
     if !status.success() {
         let code = status
             .code()
@@ -126,6 +160,21 @@ mod tests {
         assert_eq!(error, OsError::Failed("sh exited with 3: nope".into()));
         let missing = run("h7-no-such-tool", &[], None, &[]).unwrap_err();
         assert!(matches!(missing, OsError::Unsupported(_)), "{missing:?}");
+    }
+
+    #[test]
+    fn a_full_stderr_does_not_stall_stdout() {
+        let script = "head -c 100000 /dev/zero >&2; printf ok";
+        let started = Instant::now();
+        assert_eq!(run("sh", &["-c", script], None, &[]).unwrap(), "ok");
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn a_quiet_tool_reports_its_exit_code() {
+        assert!(run_quiet("cat", &[], Some("x"), &[]).is_ok());
+        let error = run_quiet("sh", &["-c", "exit 4"], None, &[]).unwrap_err();
+        assert_eq!(error, OsError::Failed("sh exited with 4: ".into()));
     }
 
     #[test]
