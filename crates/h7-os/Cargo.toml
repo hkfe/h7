@@ -1,0 +1,13 @@
+[package]
+name = "h7-os"
+version.workspace = true
+edition.workspace = true
+
+# Desktop notifications and the clipboard, one API per OS. No third-party crate: the native
+# backends use windows-sys (already in the tree) on Windows and the system's own tools on macOS
+# and Linux.
+[dependencies]
+thiserror.workspace = true
+
+[lints]
+workspace = true
