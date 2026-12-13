@@ -566,3 +566,124 @@ Tests:       2 passed, 2 total";
         drop(lua);
     }
 }
+
+mod git_plugin {
+    use super::*;
+
+    /// Waits up to 20 s (file events are slow on some CI machines) for the plugin's segment.
+    async fn segment(h: &Harness, session: &str, want: &str) {
+        let statuses = std::sync::Arc::clone(&h.statuses);
+        eventually(
+            || {
+                format!(
+                    "the git segment {want:?}; have {:?}",
+                    statuses.lock().unwrap().get(session)
+                )
+            },
+            Duration::from_secs(20),
+            || {
+                h.statuses
+                    .lock()
+                    .unwrap()
+                    .get(session)
+                    .and_then(|segs| segs.iter().find(|s| s.plugin == "git" && s.text == want))
+                    .map(|_| ())
+            },
+        )
+        .await;
+    }
+
+    fn identity(h: &Harness, repo: &Path) {
+        h.git(repo, &["config", "user.name", "test"]);
+        h.git(repo, &["config", "user.email", "test@example.invalid"]);
+    }
+
+    #[tokio::test]
+    async fn the_status_follows_the_files_and_commit_records_them() {
+        let h = Harness::start_first_party(&["git"]).await;
+        let repo = h.git_repo("main");
+        identity(&h, &repo);
+        let s = h.session_in(&repo).await;
+        segment(&h, &s, "⎇ main").await;
+
+        std::fs::write(repo.join("new.txt"), "new\n").unwrap();
+        segment(&h, &s, "⎇ main ?1").await;
+        std::fs::write(repo.join("f.txt"), "changed\n").unwrap();
+        segment(&h, &s, "⎇ main ●1 ?1").await;
+        h.git(&repo, &["add", "f.txt"]);
+        segment(&h, &s, "⎇ main +1 ?1").await;
+
+        h.run_command(&s, "diff", "staged").await.unwrap();
+        let diff = h.last_notice(&s).await;
+        assert_eq!(diff, "1 staged files:\n+1 −1  f.txt");
+
+        h.run_command(&s, "commit", "-m Change f").await.unwrap();
+        let done = eventually(
+            || format!("the commit; the notices: {:?}", all_notices(&h, &s)),
+            Duration::from_secs(30),
+            || notice_matching(&h, &s, "committed "),
+        )
+        .await;
+        assert!(done.contains(" Change f (1 file changed"), "{done}");
+        segment(&h, &s, "⎇ main ?1").await;
+        let log = std::process::Command::new("git")
+            .args(["log", "-1", "--format=%s"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&log.stdout).trim(), "Change f");
+
+        h.run_command(&s, "diff", "").await.unwrap();
+        assert_eq!(h.last_notice(&s).await, "1 unstaged files:\nnew  new.txt");
+
+        // Nothing staged: git's own message comes back as a warning.
+        h.run_command(&s, "commit", "--all again").await.unwrap();
+        let failed = eventually(
+            || format!("the failed commit; the notices: {:?}", all_notices(&h, &s)),
+            Duration::from_secs(30),
+            || notice_matching(&h, &s, "commit failed"),
+        )
+        .await;
+        assert!(failed.contains("nothing"), "{failed}");
+        let error = h.run_command(&s, "commit", "--all").await.unwrap_err();
+        assert!(error.message.contains("usage: /commit"), "{error:?}");
+        h.finish().await;
+    }
+
+    #[tokio::test]
+    async fn the_tool_reports_the_repository_as_data() {
+        let h = Harness::start_first_party(&["git"]).await;
+        let repo = h.git_repo("trunk");
+        std::fs::write(repo.join("f.txt"), "changed\n").unwrap();
+        std::fs::write(repo.join("b c.txt"), "spaced\n").unwrap();
+        let s = h.session_in(&repo).await;
+        let result = PluginHost::call_tool(&*h.manager, Some(&s), "git_status", json!({})).await;
+        assert!(!result.is_error, "{}", result.text);
+        let value: serde_json::Value = serde_json::from_str(&result.text).unwrap();
+        assert_eq!(value["branch"], "trunk", "{value}");
+        assert_eq!(value["detached"], false);
+        assert_eq!(value["upstream"], serde_json::Value::Null);
+        assert_eq!(value["ahead"], 0);
+        assert_eq!(
+            value["files"],
+            json!([{ "path": "f.txt", "staged": ".", "unstaged": "M" }])
+        );
+        assert_eq!(value["untracked"], json!(["b c.txt"]));
+        h.finish().await;
+    }
+
+    #[tokio::test]
+    async fn outside_a_repository_it_says_so() {
+        let h = Harness::start_first_party(&["git"]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let s = h.session_in(dir.path()).await;
+        let error = h.run_command(&s, "diff", "").await.unwrap_err();
+        assert!(
+            error.message.contains("is not in a git repository"),
+            "{error:?}"
+        );
+        let result = PluginHost::call_tool(&*h.manager, Some(&s), "git_status", json!({})).await;
+        assert!(result.is_error, "{}", result.text);
+        h.finish().await;
+    }
+}
