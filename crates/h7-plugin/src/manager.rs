@@ -72,7 +72,7 @@ impl ManagerOptions {
 /// whole, never edited in place.
 pub(crate) struct Chain {
     /// Running plugins in load order: libraries before their dependents, names breaking ties.
-    plugins: Vec<Arc<PluginHandle>>,
+    pub(crate) plugins: Vec<Arc<PluginHandle>>,
     /// Who holds each command and tool name: the first plugin in load order.
     commands: Vec<(CommandInfo, Arc<PluginHandle>)>,
     tools: Vec<(ToolInfo, Arc<PluginHandle>)>,
@@ -340,6 +340,16 @@ impl PluginManager {
             .collect()
     }
 
+    /// How many faults the running plugin `name` has counted (0 when it is not running).
+    #[doc(hidden)]
+    pub fn faults_of(&self, name: &str) -> u32 {
+        self.chain()
+            .plugins
+            .iter()
+            .find(|p| p.name() == name)
+            .map_or(0, |p| p.faults())
+    }
+
     pub(crate) fn chain(&self) -> Arc<Chain> {
         Arc::clone(&self.chain.read().unwrap_or_else(PoisonError::into_inner))
     }
@@ -390,6 +400,7 @@ impl PluginManager {
         config.grants = grants;
         config.manifest = manifest.map(|m| *m);
         config.log_sink = Some(self.logbook.sink(name));
+        config.peers = Some(Arc::new(crate::peers_host::ManagerPeers(self.me.clone())));
         // The directories of its libraries, for `require("@lib")`. The load plan started it only
         // once every library was there.
         let found = self.wanted_dirs();

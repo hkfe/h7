@@ -1,0 +1,25 @@
+h7.export("pong", function(args)
+    return h7.plugins.call("calc", "ping", { n = args.n + 1 })
+end)
+local function run(f)
+    local ok, e = pcall(f)
+    if ok then
+        return h7.json.encode(e)
+    end
+    return e.code .. ": " .. e.message
+end
+h7.tool({ name = "add", description = "calc.add", input_schema = { type = "object" } }, function()
+    return run(function() return h7.plugins.call("calc", "add", { a = 2, b = 3 }) end)
+end)
+h7.tool({ name = "div0", description = "calc.div by 0", input_schema = { type = "object" } }, function()
+    return run(function() return h7.plugins.call("calc", "div", { a = 1, b = 0 }) end)
+end)
+h7.tool({ name = "nope", description = "a missing export", input_schema = { type = "object" } }, function()
+    return run(function() return h7.plugins.call("calc", "nope") end)
+end)
+h7.tool({ name = "spin", description = "a stuck export", input_schema = { type = "object" } }, function()
+    return run(function() return h7.plugins.call("calc", "spin", nil, { timeout = 300 }) end)
+end)
+h7.tool({ name = "ping", description = "ping-pong", input_schema = { type = "object" } }, function()
+    return run(function() return h7.plugins.call("calc", "ping", { n = 0 }) end)
+end)

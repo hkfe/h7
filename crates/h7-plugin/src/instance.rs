@@ -28,6 +28,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::api::ctx::{command_ctx, hook_ctx, status_ctx, tool_ctx, ui_ctx};
+use crate::api::peers::PeerError;
 use crate::api::system::SystemState;
 use crate::api::ui::UiCx;
 use crate::api::{self, ApiContext, LogLevel};
@@ -36,10 +37,10 @@ use crate::convert::{from_lua, to_lua};
 use crate::error::HandlerError;
 use crate::gate::{Gate, WatchGuard, Watchdog};
 use crate::limits::{
-    COMMAND_BUDGET, COMPLETION_BUDGET, DEFAULT_MEMORY_BYTES, FAULT_LIMIT, FORMAT_BUDGET,
-    HOOK_BUDGET, JOB_QUEUE, LOAD_BUDGET, MAX_COMPLETIONS, MAX_EVENT_BYTES, MAX_MODULE_BYTES,
-    STATUS_BUDGET, STATUS_CHARS, STOP_GRACE, TOOL_BUDGET, TOOL_IO_BYTES, UI_BUDGET,
-    UNRESPONSIVE_AFTER,
+    CALL_IO_BYTES, COMMAND_BUDGET, COMPLETION_BUDGET, DEFAULT_MEMORY_BYTES, FAULT_LIMIT,
+    FORMAT_BUDGET, HOOK_BUDGET, JOB_QUEUE, LOAD_BUDGET, MAX_COMPLETIONS, MAX_EVENT_BYTES,
+    MAX_MODULE_BYTES, STATUS_BUDGET, STATUS_CHARS, STOP_GRACE, TOOL_BUDGET, TOOL_IO_BYTES,
+    UI_BUDGET, UNRESPONSIVE_AFTER,
 };
 use crate::link::SessionLink;
 use crate::permissions::Grants;
@@ -265,6 +266,22 @@ impl From<HandlerError> for Fault {
             HandlerError::Poisoned => Fault::Stopped,
         }
     }
+}
+
+/// `init.luau:7: boom` is `boom`: a caller of another plugin's export sees what it raised, not
+/// where (the callee's log has the traceback).
+fn without_position(message: &str) -> &str {
+    let Some((chunk, rest)) = message.split_once(':') else {
+        return message;
+    };
+    let Some((line, text)) = rest.split_once(": ") else {
+        return message;
+    };
+    let positioned = !chunk.is_empty()
+        && !chunk.contains(char::is_whitespace)
+        && !line.is_empty()
+        && line.bytes().all(|b| b.is_ascii_digit());
+    if positioned { text } else { message }
 }
 
 fn lua_fault(error: mlua::Error) -> Fault {
@@ -554,10 +571,6 @@ impl PluginHandle {
     }
 
     /// Queues a job built outside this file and waits for its answer until `deadline`.
-    #[allow(
-        dead_code,
-        reason = "used by input hooks and plugin calls (Tasks 14, 18)"
-    )]
     pub(crate) async fn submit_ext<T>(
         &self,
         deadline: Instant,
@@ -582,6 +595,48 @@ impl PluginHandle {
             }
             Err(TrySendError::Full(_)) => Err(Fault::QueueFull),
             Err(TrySendError::Closed(_)) => Err(Fault::Stopped),
+        }
+    }
+
+    /// Runs this plugin's export `export` for plugin `from`, as a job with the callee's grants.
+    /// A raise is the caller's `Failed` (message only; the traceback is logged here); an overrun
+    /// counts a fault on this plugin, which held its thread.
+    pub(crate) async fn call_export(
+        &self,
+        from: &str,
+        export: &str,
+        args: serde_json::Value,
+        depth: u32,
+        deadline: Instant,
+    ) -> Result<serde_json::Value, PeerError> {
+        if !self.loaded.exports.iter().any(|e| e == export) {
+            return Err(PeerError::NotFound(format!(
+                "plugin {} exports no function {export}",
+                self.name
+            )));
+        }
+        let (from, export_name) = (from.to_owned(), export.to_owned());
+        let answer = self
+            .submit_ext(deadline, move |reply| -> ExtRun {
+                Box::new(move |shared: Rc<Shared>| {
+                    Box::pin(async move {
+                        let result = shared
+                            .export(&from, &export_name, args, depth, deadline)
+                            .await;
+                        let _ = reply.send(result);
+                    })
+                })
+            })
+            .await;
+        match answer {
+            // The handler ran past its budget: it held this plugin's thread.
+            Ok(Err(PeerError::Timeout)) | Err(Fault::Timeout) => {
+                self.note_fault(&Fault::Timeout);
+                Err(PeerError::Timeout)
+            }
+            Ok(result) => result,
+            Err(Fault::QueueFull) => Err(PeerError::Busy),
+            Err(_) => Err(PeerError::Stopped),
         }
     }
 
@@ -967,7 +1022,7 @@ async fn load(
         test_globals,
         manifest,
         libraries,
-        peers: _peers,
+        peers,
         log_sink,
     } = config;
     let registry = Rc::new(RefCell::new(Registry {
@@ -987,6 +1042,7 @@ async fn load(
         sends: Default::default(),
         tasks: Default::default(),
         ext: Default::default(),
+        peers,
         grants: Rc::new(grants),
         log: Box::new(move |level, line| {
             if let Some(sink) = &log_sink {
@@ -1261,6 +1317,61 @@ impl Shared {
             _ => {}
         }
         result
+    }
+
+    /// Runs export `name` with `(args, { caller, depth })` and returns its first result as JSON.
+    async fn export(
+        &self,
+        from: &str,
+        name: &str,
+        args: serde_json::Value,
+        depth: u32,
+        deadline: Instant,
+    ) -> Result<serde_json::Value, PeerError> {
+        // No borrow of the registry is held across Luau.
+        let handler = self
+            .registry
+            .borrow()
+            .exports
+            .iter()
+            .find(|e| e.name == name)
+            .map(|e| e.handler.clone())
+            .ok_or_else(|| {
+                PeerError::NotFound(format!("plugin {} exports no function {name}", self.name))
+            })?;
+        let invalid = |e: String| PeerError::Invalid(format!("{}.{name}: {e}", self.name));
+        let args = to_lua(&self.lua, &args).map_err(|e| invalid(e.to_string()))?;
+        let ctx = self
+            .lua
+            .create_table()
+            .map_err(|e| invalid(e.to_string()))?;
+        ctx.raw_set("caller", from)
+            .map_err(|e| invalid(e.to_string()))?;
+        ctx.raw_set("depth", depth)
+            .map_err(|e| invalid(e.to_string()))?;
+        ctx.set_readonly(true);
+        match self.call(&handler, (args, ctx), deadline).await {
+            Ok(values) => {
+                let first = values.into_iter().next().unwrap_or(Value::Nil);
+                let value: serde_json::Value = from_lua(&self.lua, first).map_err(invalid)?;
+                if serde_json::to_vec(&value).map_or(true, |b| b.len() > CALL_IO_BYTES) {
+                    return Err(invalid(format!(
+                        "the result is larger than {CALL_IO_BYTES} bytes"
+                    )));
+                }
+                Ok(value)
+            }
+            Err(HandlerError::Raised {
+                message, traceback, ..
+            }) => {
+                tracing::warn!(plugin = %self.name, export = name, caller = from, %traceback,
+                    "export raised: {message}");
+                Err(PeerError::Failed(without_position(&message).to_owned()))
+            }
+            Err(HandlerError::Budget) => Err(PeerError::Timeout),
+            Err(HandlerError::Memory) => Err(PeerError::Failed("out of memory".into())),
+            Err(HandlerError::Poisoned) => Err(PeerError::Stopped),
+        }
     }
 
     fn heap_over_ninety_percent(&self) -> bool {

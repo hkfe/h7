@@ -1,4 +1,7 @@
--- Luau definitions of h7.export, h7.plugins and h7.emit (Tasks 17-19). Format: type declarations above the next line, members of
--- the global h7 table below it, one per line as `dotted.path: Type`. See the M10 plan, "Shared contracts".
+-- Luau definitions of plugin to plugin calls and events (Tasks 17-19). Format: see the M10 plan.
 -- require("@lib") and require("@lib/module") load a declared library's lib/ modules (feature "libraries").
+export type CallContext = { caller: string, depth: number }
+export type CallOptions = { timeout: number? }
 --- members
+export: (name: string, fn: (args: any, ctx: CallContext) -> any) -> ()
+plugins.call: (plugin: string, name: string, args: any?, opts: CallOptions?) -> any

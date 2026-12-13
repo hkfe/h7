@@ -16,6 +16,7 @@ pub mod limits;
 pub mod link;
 pub mod logbook;
 pub mod manager;
+mod peers_host;
 pub mod permissions;
 pub mod prelude;
 pub mod registry;
