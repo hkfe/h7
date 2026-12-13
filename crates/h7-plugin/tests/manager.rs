@@ -714,7 +714,10 @@ fn longest_gap(h: &Harness, from: usize) -> Duration {
         .unwrap_or_default()
 }
 
-async fn wait_failed(h: &Harness, name: &str) -> PluginInfo {
+/// Runs turns until plugin `name` is disabled by its faults. Each of its hooks that starts and
+/// overruns is a fault; one still queued behind the stuck one at its deadline is skipped without
+/// a fault, so how many turns that takes depends on timing.
+async fn turns_until_failed(h: &mut Harness, name: &str) -> PluginInfo {
     let deadline = Instant::now() + WAIT;
     loop {
         let info = h.info(name).await.unwrap();
@@ -722,7 +725,7 @@ async fn wait_failed(h: &Harness, name: &str) -> PluginInfo {
             return info;
         }
         assert!(Instant::now() < deadline, "{name} never failed: {info:?}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        h.turn("more").await;
     }
 }
 
@@ -739,9 +742,7 @@ async fn a_faulty_plugin_is_stopped_without_disturbing_the_session() {
     let gap = longest_gap(&h, start);
     assert!(gap < Duration::from_millis(150), "{gap:?} between texts");
 
-    // Two more faults in the next turn: five in all.
-    h.turn("y").await;
-    let info = wait_failed(&h, "bad").await;
+    let info = turns_until_failed(&mut h, "bad").await;
     assert!(
         info.detail
             .as_deref()
@@ -910,9 +911,7 @@ async fn reload_revives_a_failed_plugin() {
     let home = TempHome::new();
     place(&home, "p", BAD_HOOK);
     let mut h = serve().await;
-    h.turn("x").await;
-    h.turn("y").await;
-    let info = wait_failed(&h, "p").await;
+    let info = turns_until_failed(&mut h, "p").await;
     assert!(info.detail.unwrap().contains("disabled after 5 faults"));
 
     place(&home, "p", BANG);
