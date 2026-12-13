@@ -116,14 +116,12 @@ impl IntoLua for ExitResult {
     }
 }
 
-/// `PATH` and the dynamic loader's variables would change what the granted program loads or
+/// `PATH` and the dynamic loaders' variables (every `LD_*` on Linux and the BSDs, every `DYLD_*`
+/// on macOS) would change what the granted program loads or
 /// runs; nobody approved that. Compared without case (Windows names have none).
 fn env_refused(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    upper == "PATH"
-        || upper == "LD_PRELOAD"
-        || upper == "LD_LIBRARY_PATH"
-        || upper.starts_with("DYLD_")
+    upper == "PATH" || upper.starts_with("LD_") || upper.starts_with("DYLD_")
 }
 
 fn callback(spec: &Option<Table>, name: &str) -> Result<Option<Function>, HostError> {
@@ -154,6 +152,12 @@ fn plan(cx: &ApiContext, spec: &Value) -> Result<(ChildRequest, Callbacks), Host
     let args = match field(&spec, "args") {
         Value::Nil => Vec::new(),
         Value::Table(list) => {
+            // A hole would silently drop what follows it.
+            if list.pairs::<Value, Value>().count() != list.raw_len() {
+                return Err(HostError::invalid_argument(
+                    "h7.process.spawn: spec.args is an array of strings, without holes",
+                ));
+            }
             let mut args = Vec::new();
             for value in list.sequence_values::<Value>() {
                 args.push(text_arg(
@@ -185,7 +189,7 @@ fn plan(cx: &ApiContext, spec: &Value) -> Result<(ChildRequest, Callbacks), Host
                 }
                 if env_refused(&name) {
                     return Err(HostError::invalid_argument(format!(
-                        "h7.process.spawn: env.{name} cannot be set (PATH, LD_PRELOAD, LD_LIBRARY_PATH and DYLD_* change what the granted program runs)"
+                        "h7.process.spawn: env.{name} cannot be set (PATH, LD_* and DYLD_* change what the granted program runs)"
                     )));
                 }
                 env.push((name, value));
@@ -587,10 +591,12 @@ mod tests {
             table.insert(out, code({{ cmd = [[{0}]], env = {{ PATH = "/tmp" }} }}))
             table.insert(out, code({{ cmd = [[{0}]], env = {{ ld_preload = "x.so" }} }}))
             table.insert(out, code({{ cmd = [[{0}]], env = {{ DYLD_INSERT_LIBRARIES = "x" }} }}))
+            table.insert(out, code({{ cmd = [[{0}]], env = {{ LD_AUDIT = "x.so" }} }}))
             table.insert(out, code({{ cmd = [[{0}]], env = {{ A = 1 }} }}))
             table.insert(out, code({{ cmd = [[{0}]], mode = "words" }}))
             table.insert(out, code({{ cmd = [[{0}]], stdout = "print" }}))
             table.insert(out, code({{ cmd = [[{0}]], args = {{ 1 }} }}))
+            table.insert(out, code({{ cmd = [[{0}]], args = {{ "a", nil, "c" }} }}))
             local p = h7.process.spawn({{ cmd = [[{0}]] }})
             local ok, e = pcall(p.write, p, string.rep("x", 1024 * 1024 + 1))
             table.insert(out, e.code)
@@ -600,7 +606,7 @@ mod tests {
         ));
         assert_eq!(
             out,
-            "permission_denied,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,limit"
+            "permission_denied,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,limit"
         );
     }
 
