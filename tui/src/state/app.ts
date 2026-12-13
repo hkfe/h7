@@ -6,15 +6,29 @@ import { Burst, type Input } from "../input/burst"
 import { Composer } from "../input/composer"
 import type { Key } from "../input/key"
 import type { Chat, Command, Event, SessionInfo, UiPiece } from "../protocol"
+import { Scroll } from "../ui/scroll"
 import { type Line, type Style, pluginStyle, span } from "../view/text"
-import { Transcript } from "../view/transcript"
+import { folds, Transcript } from "../view/transcript"
+import { gitBranch } from "./git"
 import { GROUPS, filter, origin, parseCommand, query } from "./menu"
 import { Picker, chatPicker } from "./picker"
 import { Questions } from "./questions"
 
-const HELP =
-  "⏎ send · ⇧⏎ or ctrl+j new line · ↑↓ recall sent messages · " +
-  "esc stop the turn · ctrl+c stop/clear/quit · ctrl+r chats · / commands"
+const HELP: [string, string][] = [
+  ["enter", "send"],
+  ["shift+enter, ctrl+j", "new line"],
+  ["up, down", "recall sent messages"],
+  ["esc", "stop the turn"],
+  ["ctrl+c", "stop the turn, clear the input, or quit"],
+  ["ctrl+r", "open another chat"],
+  ["/", "commands"],
+  ["pgup, pgdn, ctrl+up, ctrl+down, wheel", "scroll the chat (ctrl+end: back to the bottom)"],
+  ["ctrl+o, click", "unfold tools and thoughts"],
+  ["drag", "select chat text and copy it (shift+drag: the terminal's own selection)"],
+]
+
+/** How long a toast shows. */
+export const TOAST_MS = 2500
 
 /** What the app needs of the server connection. */
 export interface Server {
@@ -76,9 +90,17 @@ export class App {
   /** Panels from plugins, by key. */
   panels = new Map<string, Panel>()
   context = { used: 0, window: 0 }
+  /** The chat's cost so far, in US dollars, as the CLI counts it. */
+  cost = 0
+  /** The chat area's scroll position. */
+  scroll = new Scroll()
+  /** Unfolded tools and thinking, by item index. */
+  expanded = new Set<number>()
+  /** A brief message in the hint line, until `until`. */
+  toast: { text: string; until: number } | undefined
   quit = false
   private turnStarted: number | undefined
-  private history: Line[] = []
+  private branchCache: { at: number; cwd: string; branch: string | undefined } | undefined
   /** Events and UI pieces for a session whose open reply has not been taken in yet. */
   private early = new Map<string, Event[]>()
   private earlyUi = new Map<string, UiMessage[]>()
@@ -94,7 +116,6 @@ export class App {
     this.home = options.home ?? ""
     this.now = options.now ?? Date.now
     this.transcript = new Transcript(this.cwd)
-    this.history.push(this.header())
     server.onEvent((message) => this.event(message))
     server.onUi((message) => this.ui(message))
   }
@@ -108,18 +129,57 @@ export class App {
     this.listeners.forEach((listener) => listener())
   }
 
-  /** The first line H7 writes: its name, version and folder. */
-  header(): Line {
-    let folder = this.cwd
-    if (this.home && folder.toLowerCase().startsWith(this.home.toLowerCase())) folder = `~${folder.slice(this.home.length)}`
-    return [span(">_ ", { dim: true }), span("h7", { bold: true }), span(` v${this.version} · ${folder}`, { dim: true })]
+  /** The chat's folder, with the home folder as `~`. */
+  folder(): string {
+    const folder = this.session?.cwd || this.cwd
+    if (this.home && folder.toLowerCase().startsWith(this.home.toLowerCase())) return `~${folder.slice(this.home.length)}`
+    return folder
   }
 
-  /** Lines ready for the terminal's scrollback since the last call. */
-  takeHistory(): Line[] {
-    const lines = [...this.history, ...this.transcript.takeHistory()]
-    this.history = []
-    return lines
+  /** The folder's git branch, read again every few seconds. */
+  branch(): string | undefined {
+    const cwd = this.session?.cwd || this.cwd
+    const now = this.now()
+    const cached = this.branchCache
+    if (cached && cached.cwd === cwd && now - cached.at < 3000) return cached.branch
+    const branch = gitBranch(cwd)
+    this.branchCache = { at: now, cwd, branch }
+    return branch
+  }
+
+  /** The toast's text while it shows. */
+  toastText(): string | undefined {
+    return this.toast && this.now() < this.toast.until ? this.toast.text : undefined
+  }
+
+  showToast(text: string) {
+    this.toast = { text, until: this.now() + TOAST_MS }
+    this.changed()
+  }
+
+  /** True if item `index` is unfolded. */
+  isExpanded(index: number): boolean {
+    return this.expanded.has(index)
+  }
+
+  /** Folds or unfolds one tool or thought. */
+  toggle(index: number) {
+    if (!folds(this.transcript.items[index])) return
+    if (!this.expanded.delete(index)) this.expanded.add(index)
+    this.changed()
+  }
+
+  /** Ctrl+O: unfolds every tool and thought, or folds them all if all are open. */
+  toggleAll() {
+    const foldable = this.transcript.items.flatMap((item, i) => (folds(item) ? [i] : []))
+    const allOpen = foldable.length > 0 && foldable.every((i) => this.expanded.has(i))
+    this.expanded = allOpen ? new Set() : new Set(foldable)
+  }
+
+  /** The mouse wheel over the chat. */
+  wheel(direction: "up" | "down") {
+    this.scroll.by(direction === "up" ? -3 : 3)
+    this.changed()
   }
 
   /** How long the running turn has taken, while one runs. */
@@ -147,6 +207,10 @@ export class App {
     // The server replays the session's status and panel pieces after the reply.
     this.segments.clear()
     this.panels.clear()
+    this.expanded.clear()
+    this.scroll.toBottom()
+    this.cost = 0
+    this.context = { used: 0, window: 0 }
     this.transcript = new Transcript(session.cwd || this.cwd)
     for (const event of transcript) this.follow(event, false)
     if (!session.busy) {
@@ -209,6 +273,7 @@ export class App {
         this.cards = []
         this.editing = undefined
         this.context = { used: event.context_used, window: event.context_window }
+        this.cost = event.cost_usd
         break
       case "ended":
         this.cards = []
@@ -294,7 +359,6 @@ export class App {
         this.quit = true
         return this.changed()
       case "clear_screen":
-        this.history.push([], this.header())
         return void this.open().catch((error) => this.fail("could not start a new chat", error))
     }
   }
@@ -311,17 +375,19 @@ export class App {
 
   /** `/help`: the keys, then the commands grouped by where they come from. */
   help() {
-    const lines: Line[] = [[span("• ", { dim: true }), span(HELP, { dim: true })]]
+    const lines: Line[] = [[span("Keys", { fg: "accent", bold: true })]]
+    const keyWidth = Math.max(...HELP.map(([k]) => k.length))
+    for (const [keys, what] of HELP) lines.push([span("  "), span(keys.padEnd(keyWidth + 2)), span(what, { dim: true })])
     for (const group of GROUPS) {
       const entries = this.commands.filter((c) => c.source === group)
       if (entries.length === 0) continue
-      lines.push([], [span("  "), span(group, group === "h7" ? { fg: "accent", bold: true } : { bold: true })])
+      lines.push([], [span(group, group === "h7" ? { fg: "accent", bold: true } : { bold: true })])
       const pad = Math.max(...entries.map((e) => e.name.length + 1))
       for (const entry of entries) {
         let note = entry.description
         if (entry.detail && origin(entry) !== entry.source) note = `${note} (${entry.detail})`
         if (!entry.runs) note = `${note} (shadowed)`.trimStart()
-        lines.push([span("    "), span(`${`/${entry.name}`.padEnd(pad)}  `), span(note, { dim: true })])
+        lines.push([span("  "), span(`${`/${entry.name}`.padEnd(pad)}  `), span(note, { dim: true })])
       }
     }
     this.transcript.info(lines)
@@ -383,6 +449,7 @@ export class App {
 
   key(key: Key) {
     if (key.ctrl && key.name === "char" && key.char === "c") return this.cancel()
+    if (this.scrollKey(key)) return
     if (this.picker) return this.pickerKey(key)
     const card = this.cards[0]
     if (this.editing === undefined && card) {
@@ -391,6 +458,20 @@ export class App {
     const entries = this.menu()
     if (entries && this.menuKey(key, entries)) return
     this.inputKey(key)
+  }
+
+  /** Keys that scroll the chat or unfold tools, whatever has the focus. False if not one. */
+  private scrollKey(key: Key): boolean {
+    const pickerOpen = this.picker !== undefined
+    if (key.name === "pageup" && !pickerOpen) this.scroll.page(-1)
+    else if (key.name === "pagedown" && !pickerOpen) this.scroll.page(1)
+    else if (key.ctrl && key.name === "up") this.scroll.by(-3)
+    else if (key.ctrl && key.name === "down") this.scroll.by(3)
+    else if (key.ctrl && key.name === "home") this.scroll.by(-Number.MAX_SAFE_INTEGER)
+    else if (key.ctrl && key.name === "end") this.scroll.toBottom()
+    else if (key.ctrl && key.name === "char" && key.char === "o") this.toggleAll()
+    else return false
+    return true
   }
 
   private inputKey(key: Key) {
@@ -544,6 +625,7 @@ export class App {
     if (this.composer.text().trim().length === 0) return
     const text = this.composer.take().trimEnd()
     this.menuSelected = 0
+    this.scroll.toBottom()
     const session = this.session
     if (this.editing !== undefined) {
       const requestId = this.editing

@@ -56,7 +56,10 @@ H7 continues any Claude Code chat.
 
 Keys: Enter sends, Shift+Enter (or Ctrl+J) makes a new line, Up and Down
 recall what you sent, Esc stops the turn, Ctrl+C stops / clears / quits,
-Ctrl+R opens the chat list. When Claude asks to run a tool: `y` allow, `n`
+Ctrl+R opens the chat list. PageUp/PageDown, Ctrl+Up/Down and the mouse
+wheel scroll the chat (Ctrl+End goes back down); Ctrl+O or a click unfolds
+tools. Dragging selects chat text and copies it (Shift+drag uses the
+terminal's own selection). When Claude asks to run a tool: `y` allow, `n`
 deny, `e` edit the input (Enter allows with it). Questions show as a
 picker.
 
@@ -73,7 +76,10 @@ H7 keeps its own data in `%USERPROFILE%\.h7` (or `H7_HOME`): `config.toml`,
 claude = 'C:\path\to\claude.exe'   # default: claude on the PATH
 model = "sonnet"                    # model for new chats
 permission_mode = "default"         # or acceptEdits, plan
+theme = "dark"                      # or light; default: the terminal's
 ```
+
+`H7_THEME=light` (or `dark`) picks the theme for one run.
 
 ## Scripts
 
@@ -99,7 +105,7 @@ end)
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
   `:set_mode(m)`, `:status()`, `:history()`; `ctx.notify(text, level?)`
   shows a line in the chat; `ctx.status(text, style?)` sets this script's
-  footer segment; `ctx.panel(key, title, lines)` shows a block above the
+  segment in the header bar; `ctx.panel(key, title, lines)` shows a block above the
   input; `ctx.pick(title, options, fn(index, ctx))` asks the user to pick;
   `ctx.action(name)` runs `resume`, `help`, `quit` or `clear_screen`.
 

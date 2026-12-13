@@ -1,12 +1,13 @@
-// How a tool call reads: one line saying what it did, and a short
-// preview under it (a diff, the plan, or the first lines of output).
+// How a tool call reads: one line with an icon saying what it did, and a
+// short summary under a `└` (a diff, the plan, or the first output line).
+// Expanded, it shows the whole output.
 
 import { type Line, type Style, cut, span } from "./text"
 
-/** Output lines a command shows under it. */
-const OUTPUT_LINES = 4
-/** Diff lines an edit shows under it. */
+/** Diff lines an edit shows under it while folded. */
 const DIFF_LINES = 6
+/** The most lines an expanded tool shows. */
+const EXPANDED_LINES = 200
 /** Characters of one preview line. */
 const PREVIEW_WIDTH = 160
 
@@ -27,17 +28,17 @@ const field = (input: unknown, key: string): string => {
   return typeof value === "string" ? value : ""
 }
 
-/** The tool's line and its preview, under a `└`. */
-export function toolLines(tool: Tool, cwd: string): Line[] {
+/** The tool's line and its summary under a `└`; `expanded` shows all of its output. */
+export function toolLines(tool: Tool, cwd: string, expanded = false): Line[] {
   const head = header(tool, cwd)
   const failed = tool.result?.isError === true
-  const bullet: Style = !tool.result ? { dim: true } : failed ? { fg: "red" } : { fg: "green" }
-  const verb = !tool.result && !tool.ended ? head.running : head.done
-  const line: Line = [span("• ", bullet), span(verb, { bold: true })]
+  const running = !tool.result && !tool.ended
+  const icon = failed ? span("✗ ", { fg: "red" }) : span("⚙ ", running ? { dim: true } : { fg: "accent" })
+  const line: Line = [icon, span(running ? head.running : head.done, { bold: true })]
   if (head.detail) line.push(span(` ${head.detail}`))
   line.push(...counts(tool))
   const lines = [line]
-  preview(tool, failed).forEach((row, i) => lines.push([span(i === 0 ? "  └ " : "    ", { dim: true }), ...row]))
+  preview(tool, failed, expanded).forEach((row, i) => lines.push([span(i === 0 ? "  └ " : "    ", { dim: true }), ...row]))
   return lines
 }
 
@@ -125,7 +126,7 @@ function counts(tool: Tool): Line {
 const lines = (text: unknown): string[] =>
   typeof text === "string" && text.length > 0 ? text.replace(/\n$/, "").split("\n") : []
 
-function preview(tool: Tool, failed: boolean): Line[] {
+function preview(tool: Tool, failed: boolean, expanded: boolean): Line[] {
   const input = (tool.input ?? {}) as Input
   const rows: Line[] = []
   const diff = (oldText: unknown, newText: unknown) => {
@@ -139,28 +140,34 @@ function preview(tool: Tool, failed: boolean): Line[] {
   else if (tool.name === "TodoWrite" && !failed) {
     for (const todo of Array.isArray(input.todos) ? (input.todos as Input[]) : []) {
       const text = typeof todo.content === "string" ? todo.content : ""
-      if (todo.status === "completed") rows.push([span(`✔ ${text}`, { dim: true, strike: true })])
-      else if (todo.status === "in_progress") rows.push([span(`◐ ${text}`, { bold: true })])
-      else rows.push([span(`□ ${text}`)])
+      if (todo.status === "completed") rows.push([span(`✓ ${text}`, { dim: true, strike: true })])
+      else if (todo.status === "in_progress") rows.push([span(`› ${text}`, { bold: true })])
+      else rows.push([span(`• ${text}`)])
     }
     return rows
   } else {
-    const showsOutput = tool.name === "Bash" || tool.name === "PowerShell"
-    if (!tool.result || (!showsOutput && !failed)) return rows
-    const output = stripAnsi(tool.result.output).trimEnd()
+    if (!tool.result) return rows
+    const output = stripAnsi(tool.result.output).replace(/\r/g, "").trimEnd()
     const outLines = output ? output.split("\n") : []
-    if (outLines.length === 0) return [[span("(no output)", { dim: true })]]
+    const shell = tool.name === "Bash" || tool.name === "PowerShell"
+    if (outLines.length === 0) return shell ? [[span("(no output)", { dim: true })]] : []
     const style: Style = failed ? { fg: "red" } : { dim: true }
-    for (const row of outLines.slice(0, OUTPUT_LINES)) rows.push([span(cut(row.replace(/\r$/, ""), PREVIEW_WIDTH), style)])
-    if (outLines.length > OUTPUT_LINES) rows.push([span(`… +${outLines.length - OUTPUT_LINES} lines`, { dim: true })])
-    return rows
+    if (expanded) return limit(outLines.map((row) => [span(row, style)]), EXPANDED_LINES)
+    const more = (n: number) => (n > 0 ? [span(` … +${n} lines`, { dim: true })] : [])
+    if (failed || shell) return [[span(cut(outLines[0]!, PREVIEW_WIDTH), style), ...more(outLines.length - 1)]]
+    const n = outLines.length
+    if (tool.name === "Read") return [[span(`${n} line${n === 1 ? "" : "s"}`, style)]]
+    if (tool.name === "Grep" || tool.name === "Glob") return [[span(`${n} result${n === 1 ? "" : "s"}`, style)]]
+    return [[span(cut(outLines[0]!, PREVIEW_WIDTH), style), ...more(n - 1)]]
   }
-  if (rows.length > DIFF_LINES) {
-    const more = rows.length - DIFF_LINES
-    rows.length = DIFF_LINES
-    rows.push([span(`… +${more} lines`, { dim: true })])
-  }
-  return rows
+  return limit(rows, expanded ? EXPANDED_LINES : DIFF_LINES)
+}
+
+/** At most `max` rows, then how many more there were. */
+function limit(rows: Line[], max: number): Line[] {
+  if (rows.length <= max) return rows
+  const more = rows.length - max
+  return [...rows.slice(0, max), [span(`… +${more} lines`, { dim: true })]]
 }
 
 /** One line saying what a tool call works on (for approval cards). */

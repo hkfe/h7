@@ -10,23 +10,14 @@ import { CLIENT_VERSION, Client } from "./connection/client"
 import { connectOrStart } from "./connection/start"
 import { fromTerminal } from "./input/terminal"
 import { App } from "./state/app"
-import type { ThemeName } from "./ui/theme"
-import { view } from "./ui/view"
-import { Viewport } from "./ui/viewport"
+import { pickTheme } from "./ui/theme"
+import { Window } from "./ui/window"
 
-/**
- * Leaves split-footer mode cleanly, as OpenCode's mini does, then clears
- * the viewport, which OpenTUI leaves on screen. `cursorRow` is the
- * viewport row the terminal's cursor is on. OpenTUI's own clearing on
- * shutdown would clear the whole screen, history included.
- */
-async function shutdown(renderer: CliRenderer, cursorRow: number) {
+/** Leaves the alternate screen: the terminal shows what it showed before `h7`. */
+async function shutdown(renderer: CliRenderer) {
   if (renderer.isDestroyed) return
-  if (renderer.externalOutputMode === "capture-stdout") renderer.externalOutputMode = "passthrough"
-  if (renderer.screenMode === "split-footer") renderer.screenMode = "main-screen"
   renderer.destroy()
   await renderer.closed.catch(() => {})
-  process.stdout.write(`${cursorRow > 0 ? `\x1b[${cursorRow}A` : ""}\r\x1b[J`)
 }
 
 async function newestChatHere(client: Client, cwd: string): Promise<string | undefined> {
@@ -44,24 +35,21 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   if (args.pick) await app.openChatPicker()
 
   const renderer = await createCliRenderer({
-    screenMode: "split-footer",
-    footerHeight: 3,
-    externalOutputMode: "capture-stdout",
+    screenMode: "alternate-screen",
     consoleMode: "disabled",
     exitOnCtrlC: false,
-    useMouse: false,
+    useMouse: true,
     autoFocus: false,
-    clearOnShutdown: false,
     targetFps: 60,
     useKittyKeyboard: { events: process.platform === "win32" },
   })
-  const theme: ThemeName = renderer.themeMode === "light" ? "light" : "dark"
+  const theme = pickTheme({ env: process.env.H7_THEME, home: h7Home(), detected: renderer.themeMode })
   let leaving = false
   const leave = async (code: number, message?: string) => {
     if (leaving) return
     leaving = true
     await app.detach()
-    await shutdown(renderer, view(app, renderer.terminalWidth, renderer.terminalHeight).cursor?.[1] ?? 0)
+    await shutdown(renderer)
     client.close()
     if (message) process.stderr.write(`${message}\n`)
     const id = app.session?.chat_id
@@ -77,7 +65,7 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   app.onChange(() => {
     if (app.quit) void leave(0)
   })
-  await render(() => <Viewport app={app} theme={theme} />, renderer)
+  await render(() => <Window app={app} theme={theme} />, renderer)
 }
 
 async function stop() {
