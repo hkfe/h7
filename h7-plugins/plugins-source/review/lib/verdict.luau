@@ -19,11 +19,12 @@ M.FORMAT = table.concat({
     "`VERDICT: CHANGES` (something must change).",
 }, "\n")
 
--- How to answer over AgentTunnel. Without h7_reply the final text of the turn is the answer.
+-- How to answer over AgentTunnel. The final text of the turn is the answer (H7's auto-reply), so
+-- the agent need not call h7_reply, which would ask the user for an approval in a session they
+-- are not looking at.
 M.REPLY = table.concat({
-    "Answer this message with the h7_reply tool, the reply above as its body; you may add",
-    "data = { verdict = \"approve\" or \"changes\", findings = { \"path:line: text\", ... } }.",
-    "If you do not, your final answer is taken as the reply.",
+    "Your final answer is your reply to this message: no need to call h7_reply. If you do call it,",
+    "you may add data = { verdict = \"approve\" or \"changes\", findings = { \"path:line: text\", ... } }.",
 }, "\n")
 
 -- The text sent to the reviewer. `opts`: `range` (what the diff covers, for the reviewer's own
@@ -125,7 +126,7 @@ function M.handback(result, reply: string, round: number, last: boolean): string
             round,
             if last
                 then ""
-                else " When you have finished (not before), answer with h7_reply: what you fixed and what you skipped. The change is then reviewed again."
+                else " End with a short note of what you fixed and what you skipped; your final answer is the reply to this message (no need to call h7_reply), and the change is then reviewed again."
         ),
         "",
     }

@@ -30,10 +30,11 @@ findings. It gets the diff, the review instructions and a fixed reply shape:
 one `path:line: finding` per line and a last line `VERDICT: APPROVE` or
 `VERDICT: CHANGES`.
 
-Everything moves over AgentTunnel. The review is an ask to the reviewer:
-it answers with `h7_reply` (and may add `data = { verdict, findings }`), and
-if it forgets, H7 answers with the final text of its turn. Either way the
-answer comes back, so a verdict can't get lost.
+Everything moves over AgentTunnel. The review is an ask to the reviewer,
+answered by H7 with the final text of its turn (the reviewer may also answer
+with `h7_reply`, adding `data = { verdict, findings }`). Either way the
+answer comes back, so a verdict can't get lost. The prompt says `h7_reply`
+is not needed, so the reviewer doesn't stop for a tool approval.
 
 The verdict and findings show:
 
@@ -49,9 +50,9 @@ The verdict and findings show:
   (no verdict).
 
 With `--loop [N]`, findings go to your session as an ask from the plugin.
-The agent fixes them and answers with what it fixed and skipped (or its turn
-ends, which answers for it); then the change is reviewed again, and the
-reviewer reads the agent's answer. This repeats up to `N` rounds (the
+The agent fixes them and ends its turn with what it fixed and skipped; that
+answers the ask, the change is reviewed again, and the reviewer reads the
+agent's answer. This repeats up to `N` rounds (the
 `rounds` setting without a number). The loop stops when the
 reviewer approves, when it gives no verdict, after `N` rounds, or when the
 agent changed nothing since the last round.
