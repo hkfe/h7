@@ -13,3 +13,15 @@ min_h7 = "0.1.0"
 fs_read = ["{plugin}/themes"]
 fs_write = ["{data}", "{home}/config.toml", "{home}/profile/config.toml", "{home}/themes"]
 sessions = "none"
+
+[[versions]]
+version = "0.2.0"
+commit = "34c6dbf00ddd42e05452559e727cf9a5f6923fde"
+sha256 = "84c031a6985e8d08f53de407219efa43a06a8d8e1ef57a24dce4a25c5cfb0492"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+fs_read = ["{plugin}/themes"]
+fs_write = ["{data}", "{home}/themes"]
+sessions = "none"
+themes = true
