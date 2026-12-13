@@ -35,6 +35,7 @@ use h7_protocol::plugin::{
 use h7_protocol::ui::{
     Block, PanelSpec, Region, Toast, UiEvent, limits as ui_limits, split_panel_id,
 };
+use h7_protocol::version::Version;
 use h7_server::bus::{AfterRecord, Interceptor};
 use h7_server::plugins::{CommandArgs, Origin, PluginError, PluginHost, SessionActions, StatusCx};
 use h7_server::ui::UiHub;
@@ -42,6 +43,7 @@ use tokio::sync::{broadcast, watch};
 use tracing::instrument::WithSubscriber;
 
 use crate::config::{PluginsFile, discover};
+use crate::graph;
 use crate::instance::{Budgets, Health, HookResult, InstanceConfig, PluginHandle};
 use crate::limits::DEFAULT_MEMORY_BYTES;
 use crate::link::AbortOnDrop;
@@ -71,19 +73,38 @@ impl ManagerOptions {
 /// The running plugins and who holds each command and tool name. Replaced
 /// whole, never edited in place.
 pub(crate) struct Chain {
-    /// Running plugins in name order.
+    /// Running plugins in load order: libraries before their dependents, names breaking ties.
     plugins: Vec<Arc<PluginHandle>>,
-    /// Who holds each command and tool name: the first plugin in name order.
+    /// Who holds each command and tool name: the first plugin in load order.
     commands: Vec<(CommandInfo, Arc<PluginHandle>)>,
     tools: Vec<(ToolInfo, Arc<PluginHandle>)>,
-    /// `h7.key` bindings; the first plugin in name order holds a key.
+    /// `h7.key` bindings; the first plugin in load order holds a key.
     keys: Vec<KeyBinding>,
 }
 
 impl Chain {
     /// Also the `PluginInfo` of every plugin in it.
-    fn build(mut plugins: Vec<Arc<PluginHandle>>) -> (Chain, Vec<PluginInfo>) {
-        plugins.sort_by(|a, b| a.name().cmp(b.name()));
+    fn build(plugins: Vec<Arc<PluginHandle>>) -> (Chain, Vec<PluginInfo>) {
+        let nodes: Vec<graph::Node> = plugins
+            .iter()
+            .map(|p| graph::Node {
+                name: p.name().to_owned(),
+                version: p.version(),
+                dependencies: p
+                    .dependencies()
+                    .into_iter()
+                    .map(|d| (d, String::new()))
+                    .collect(),
+            })
+            .collect();
+        let order = graph::order(&nodes);
+        let mut plugins = plugins;
+        plugins.sort_by_key(|p| {
+            order
+                .iter()
+                .position(|n| n == p.name())
+                .unwrap_or(usize::MAX)
+        });
         let mut commands: Vec<(CommandInfo, Arc<PluginHandle>)> = Vec::new();
         let mut tools: Vec<(ToolInfo, Arc<PluginHandle>)> = Vec::new();
         let mut keys: Vec<KeyBinding> = Vec::new();
@@ -191,6 +212,68 @@ fn admit(name: &str, dir: &Path, file: &PluginsFile) -> Admit {
             Some(Box::new(m)),
         ),
         Ok(Some(m)) => Admit::Ask(m.permissions),
+    }
+}
+
+fn blocked(name: &str, detail: String) -> PluginInfo {
+    PluginInfo {
+        name: name.to_owned(),
+        state: PluginState::Blocked,
+        detail: Some(detail),
+        commands: Vec::new(),
+        tools: Vec::new(),
+        status: false,
+        permissions: None,
+    }
+}
+
+/// How a plugin that is not running reads in a dependent's "needs x: it is ..." detail.
+fn state_phrase(state: PluginState) -> String {
+    match state {
+        PluginState::Disabled => "disabled",
+        PluginState::NeedsApproval => "waiting for approval",
+        PluginState::Blocked => "blocked",
+        PluginState::Failed | PluginState::Loaded | PluginState::Unknown => "failed",
+    }
+    .to_owned()
+}
+
+/// `Some(detail)` when `name` holds grants beyond its `[dependencies]` and a library it loads is
+/// not at the version the user approved it with.
+fn library_change(
+    name: &str,
+    grants: &Grants,
+    manifest: &Manifest,
+    file: &PluginsFile,
+    version_of: &dyn Fn(&str) -> Option<Version>,
+) -> Option<String> {
+    let mut beyond = grants.set().clone();
+    beyond.dependencies.clear();
+    if beyond.is_empty() || manifest.permissions.dependencies.is_empty() {
+        return None;
+    }
+    let approved = file.approved_libraries.get(name);
+    for lib in manifest.permissions.dependencies.keys() {
+        let now = version_of(lib)?.to_string();
+        let then = approved.and_then(|a| a.get(lib));
+        if then != Some(&now) {
+            return Some(match then {
+                Some(then) => format!("library {lib} changed from {then} to {now}; approve again"),
+                None => format!("library {lib} {now} was not approved yet; approve again"),
+            });
+        }
+    }
+    None
+}
+
+/// The node `graph::plan` sees for a plugin about to load.
+fn node_of(name: &str, manifest: Option<&Manifest>) -> graph::Node {
+    graph::Node {
+        name: name.to_owned(),
+        version: manifest.and_then(|m| m.version).unwrap_or(Version::ZERO),
+        dependencies: manifest
+            .map(|m| m.permissions.dependencies.clone())
+            .unwrap_or_default(),
     }
 }
 
@@ -380,7 +463,9 @@ impl PluginManager {
     }
 
     /// Starts `wanted` (those not disabled) and swaps them in for every running plugin named in `affected`.
-    /// Returns what each started plugin's load said. Call under `control`.
+    /// They start in dependency waves (`graph::plan`): a plugin whose dependency is missing, has the
+    /// wrong version or does not run is `blocked`, and a dependency cycle fails its members.
+    /// Returns what each plugin's load said. Call under `control`.
     async fn reload_set(
         &self,
         affected: &BTreeSet<String>,
@@ -393,25 +478,127 @@ impl PluginManager {
         let (off, on): (Vec<_>, Vec<_>) = wanted
             .into_iter()
             .partition(|(name, _)| file.disabled.contains(name));
-        let mut asking = Vec::new();
+        let mut asking: Vec<(String, PermissionSet, Option<String>)> = Vec::new();
         let mut broken = Vec::new();
-        let mut to_start = Vec::new();
+        let mut candidates: BTreeMap<String, (PathBuf, Grants, Option<Box<Manifest>>)> =
+            BTreeMap::new();
         for (name, dir) in on {
             match admit(&name, &dir, file) {
-                Admit::Load(grants, manifest) => to_start.push((name, dir, grants, manifest)),
-                Admit::Ask(asked) => asking.push((name, asked)),
+                Admit::Load(grants, manifest) => {
+                    candidates.insert(name, (dir, grants, manifest));
+                }
+                Admit::Ask(asked) => asking.push((name, asked, None)),
                 Admit::Fail(error) => broken.push((name, error)),
             }
         }
+        // Plugins kept running (not affected) satisfy dependencies as they are.
+        let old = self.chain();
+        let running: BTreeMap<String, Version> = old
+            .plugins
+            .iter()
+            .filter(|p| !affected.contains(p.name()))
+            .map(|p| (p.name().to_owned(), p.version()))
+            .collect();
+        // A dependent whose libraries changed since it was approved asks again, which may block
+        // others: plan again until nothing moves.
+        let plan = loop {
+            let mut others: BTreeMap<String, String> = BTreeMap::new();
+            for (name, _) in &off {
+                others.insert(name.clone(), "disabled".into());
+            }
+            for (name, _, _) in &asking {
+                others.insert(name.clone(), "waiting for approval".into());
+            }
+            for (name, _) in &broken {
+                others.insert(name.clone(), "failed".into());
+            }
+            for (name, info) in self.infos().iter() {
+                if !affected.contains(name) && !running.contains_key(name) {
+                    others
+                        .entry(name.clone())
+                        .or_insert_with(|| state_phrase(info.state));
+                }
+            }
+            let nodes: Vec<graph::Node> = candidates
+                .iter()
+                .map(|(name, (_, _, manifest))| node_of(name, manifest.as_deref()))
+                .collect();
+            let plan = graph::plan(&nodes, &running, &others);
+            let version_of = |lib: &str| -> Option<Version> {
+                nodes
+                    .iter()
+                    .find(|n| n.name == lib)
+                    .map(|n| n.version)
+                    .or_else(|| running.get(lib).copied())
+            };
+            let mut moved = None;
+            for name in plan.waves.iter().flatten() {
+                let Some((_, grants, Some(manifest))) = candidates.get(name) else {
+                    continue;
+                };
+                if let Some(detail) = library_change(name, grants, manifest, file, &version_of) {
+                    moved = Some((name.clone(), manifest.permissions.clone(), detail));
+                    break;
+                }
+            }
+            match moved {
+                Some((name, asked, detail)) => {
+                    candidates.remove(&name);
+                    asking.push((name, asked, Some(detail)));
+                }
+                None => break plan,
+            }
+        };
         let mut outcome = BTreeMap::new();
-        let started = join_all(to_start.into_iter().map(
-            |(name, dir, grants, manifest)| async move {
-                let result = self.start_one(&name, dir, grants, manifest).await;
-                (name, result)
-            },
-        ))
-        .await;
-        let mut fresh = Vec::new();
+        let mut fresh: Vec<Arc<PluginHandle>> = Vec::new();
+        let mut late_blocked: BTreeMap<String, String> = BTreeMap::new();
+        let mut failed_now: BTreeSet<String> = BTreeSet::new();
+        let mut load_errors: Vec<(String, String)> = Vec::new();
+        for wave in &plan.waves {
+            // A plugin of an earlier wave failed to load: what needs it waits.
+            let mut starting = Vec::new();
+            for name in wave {
+                let Some((dir, grants, manifest)) = candidates.remove(name) else {
+                    continue;
+                };
+                let needs_gone = manifest.as_ref().and_then(|m| {
+                    m.permissions
+                        .dependencies
+                        .keys()
+                        .find(|d| failed_now.contains(*d) || late_blocked.contains_key(*d))
+                        .cloned()
+                });
+                if let Some(dep) = needs_gone {
+                    let word = if failed_now.contains(&dep) {
+                        "failed"
+                    } else {
+                        "blocked"
+                    };
+                    late_blocked.insert(name.clone(), format!("needs {dep}: {dep} is {word}"));
+                    continue;
+                }
+                starting.push((name.clone(), dir, grants, manifest));
+            }
+            let started = join_all(starting.into_iter().map(
+                |(name, dir, grants, manifest)| async move {
+                    let result = self.start_one(&name, dir, grants, manifest).await;
+                    (name, result)
+                },
+            ))
+            .await;
+            for (name, result) in started {
+                match result {
+                    Ok(handle) => {
+                        outcome.insert(name, Ok(()));
+                        fresh.push(handle);
+                    }
+                    Err(error) => {
+                        failed_now.insert(name.clone());
+                        load_errors.push((name, error));
+                    }
+                }
+            }
+        }
         {
             let mut infos = self.infos();
             for name in affected {
@@ -420,31 +607,27 @@ impl PluginManager {
             for (name, _) in &off {
                 infos.insert(name.clone(), disabled(name));
             }
-            for (name, asked) in asking {
-                infos.insert(name.clone(), needs_approval(&name, asked));
+            for (name, asked, detail) in asking {
+                let mut info = needs_approval(&name, asked);
+                info.detail = detail;
+                infos.insert(name, info);
             }
-            for (name, error) in broken {
+            for (name, error) in broken.into_iter().chain(load_errors) {
                 tracing::warn!(plugin = %name, %error, "plugin failed to load");
                 infos.insert(name.clone(), failed(&name, error.clone()));
                 self.forget_ui(&name, Some(&error));
                 outcome.insert(name, Err(error));
             }
-            for (name, result) in started {
-                match result {
-                    Ok(handle) => {
-                        outcome.insert(name, Ok(()));
-                        fresh.push(handle);
-                    }
-                    Err(error) => {
-                        tracing::warn!(plugin = %name, %error, "plugin failed to load");
-                        infos.insert(name.clone(), failed(&name, error.clone()));
-                        self.forget_ui(&name, Some(&error));
-                        outcome.insert(name, Err(error));
-                    }
-                }
+            for (name, cycle) in &plan.cycles {
+                tracing::warn!(plugin = %name, %cycle, "plugin failed to load");
+                infos.insert(name.clone(), failed(name, cycle.clone()));
+                outcome.insert(name.clone(), Err(cycle.clone()));
+            }
+            for (name, detail) in plan.blocked.iter().chain(&late_blocked) {
+                infos.insert(name.clone(), blocked(name, detail.clone()));
+                outcome.insert(name.clone(), Err(detail.clone()));
             }
         }
-        let old = self.chain();
         let mut next: Vec<Arc<PluginHandle>> = old
             .plugins
             .iter()
@@ -469,6 +652,60 @@ impl PluginManager {
 
     pub(crate) fn info(&self, name: &str) -> Option<PluginInfo> {
         self.infos().get(name).cloned()
+    }
+
+    /// The version of each library `dir`'s plugin.toml depends on, as installed now.
+    fn resolved_libraries(&self, dir: &Path) -> BTreeMap<String, String> {
+        let Ok(Some(manifest)) = read_manifest(dir) else {
+            return BTreeMap::new();
+        };
+        let found = self.wanted_dirs();
+        manifest
+            .permissions
+            .dependencies
+            .keys()
+            .filter_map(|lib| {
+                let (_, lib_dir) = found.iter().find(|(n, _)| n == lib)?;
+                let version = read_manifest(lib_dir)
+                    .ok()
+                    .flatten()
+                    .and_then(|m| m.version)
+                    .unwrap_or(Version::ZERO);
+                Some((lib.clone(), version.to_string()))
+            })
+            .collect()
+    }
+
+    /// The plugins of `found` that depend on `name`, directly or not, and `name` itself if found.
+    fn dependents_of(name: &str, found: &[(String, PathBuf)]) -> Vec<(String, PathBuf)> {
+        let deps: BTreeMap<&str, Vec<String>> = found
+            .iter()
+            .map(|(n, dir)| {
+                let list = read_manifest(dir)
+                    .ok()
+                    .flatten()
+                    .map(|m| m.permissions.dependencies.keys().cloned().collect())
+                    .unwrap_or_default();
+                (n.as_str(), list)
+            })
+            .collect();
+        let mut out: BTreeSet<String> = BTreeSet::from([name.to_owned()]);
+        loop {
+            let before = out.len();
+            for (n, list) in &deps {
+                if list.iter().any(|d| out.contains(d)) {
+                    out.insert((*n).to_owned());
+                }
+            }
+            if out.len() == before {
+                break;
+            }
+        }
+        found
+            .iter()
+            .filter(|(n, _)| out.contains(n))
+            .cloned()
+            .collect()
     }
 
     /// Sends every server topic to the plugins that hooked it. It takes the current chain for
@@ -686,17 +923,20 @@ impl PluginHost for PluginManager {
         let file = PluginsFile::load(&self.options.plugins_file);
         match name {
             Some(name) => {
-                let Some(dir) = found.into_iter().find(|(n, _)| n == name) else {
+                // The plugin and everything that depends on it reload together.
+                let family = Self::dependents_of(name, &found);
+                let mut affected: BTreeSet<String> =
+                    family.iter().map(|(n, _)| n.clone()).collect();
+                affected.insert(name.to_owned());
+                if !found.iter().any(|(n, _)| n == name) {
                     if self.info(name).is_none() {
                         return Err(PluginError::NotFound(name.to_owned()));
                     }
                     // The directory is gone: the plugin goes with it.
-                    let affected = BTreeSet::from([name.to_owned()]);
-                    self.reload_set(&affected, Vec::new(), &file).await;
+                    self.reload_set(&affected, family, &file).await;
                     return Err(PluginError::NotFound(name.to_owned()));
-                };
-                let affected = BTreeSet::from([name.to_owned()]);
-                let outcome = self.reload_set(&affected, vec![dir], &file).await;
+                }
+                let outcome = self.reload_set(&affected, family, &file).await;
                 if let Some(Err(error)) = outcome.get(name) {
                     return Err(PluginError::Failed(error.clone()));
                 }
@@ -713,8 +953,9 @@ impl PluginHost for PluginManager {
 
     async fn set_enabled(&self, name: &str, enabled: bool) -> Result<PluginInfo, PluginError> {
         let _control = self.control.lock().await;
-        let dir = self.wanted_dirs().into_iter().find(|(n, _)| n == name);
-        if dir.is_none() && self.info(name).is_none() {
+        let found = self.wanted_dirs();
+        let present = found.iter().any(|(n, _)| n == name);
+        if !present && self.info(name).is_none() {
             return Err(PluginError::NotFound(name.to_owned()));
         }
         let mut file = PluginsFile::load(&self.options.plugins_file);
@@ -725,15 +966,15 @@ impl PluginHost for PluginManager {
         }
         file.save(&self.options.plugins_file)
             .map_err(|error| PluginError::Failed(format!("cannot save plugins.json: {error}")))?;
-        let affected = BTreeSet::from([name.to_owned()]);
-        let wanted: Vec<_> = dir.into_iter().collect();
+        // Its dependents follow it: blocked while it is off, back when it is on.
+        let mut wanted = Self::dependents_of(name, &found);
+        let mut affected: BTreeSet<String> = wanted.iter().map(|(n, _)| n.clone()).collect();
+        affected.insert(name.to_owned());
         if !enabled {
             // Disabled by the file just written, whatever the directory says.
-            let wanted = if wanted.is_empty() {
-                vec![(name.to_owned(), PathBuf::new())]
-            } else {
-                wanted
-            };
+            if !present {
+                wanted.push((name.to_owned(), PathBuf::new()));
+            }
             self.reload_set(&affected, wanted, &file).await;
         } else {
             let outcome = self.reload_set(&affected, wanted, &file).await;
@@ -752,21 +993,28 @@ impl PluginHost for PluginManager {
         approved: bool,
     ) -> Result<PluginInfo, PluginError> {
         let _control = self.control.lock().await;
-        let dir = self.wanted_dirs().into_iter().find(|(n, _)| n == name);
+        let found = self.wanted_dirs();
+        let dir = found.iter().find(|(n, _)| n == name).cloned();
         if dir.is_none() && self.info(name).is_none() {
             return Err(PluginError::NotFound(name.to_owned()));
         }
         let mut file = PluginsFile::load(&self.options.plugins_file);
-        let affected = BTreeSet::from([name.to_owned()]);
+        // Its dependents reload with it (they may wait for it, or stop waiting).
+        let mut wanted = Self::dependents_of(name, &found);
+        let mut affected: BTreeSet<String> = wanted.iter().map(|(n, _)| n.clone()).collect();
+        affected.insert(name.to_owned());
         let save = |file: &PluginsFile| {
             file.save(&self.options.plugins_file)
                 .map_err(|error| PluginError::Failed(format!("cannot save plugins.json: {error}")))
         };
         if !approved {
             file.approved.remove(name);
+            file.approved_libraries.remove(name);
             file.disabled.insert(name.to_owned());
             save(&file)?;
-            let wanted = vec![dir.unwrap_or_else(|| (name.to_owned(), PathBuf::new()))];
+            if dir.is_none() {
+                wanted.push((name.to_owned(), PathBuf::new()));
+            }
             self.reload_set(&affected, wanted, &file).await;
             return self
                 .info(name)
@@ -788,9 +1036,16 @@ impl PluginHost for PluginManager {
         if !asked.is_empty() {
             file.approved.insert(name.to_owned(), asked);
         }
+        // The library versions it loads now are part of what the user approved.
+        let resolved = self.resolved_libraries(&dir.1);
+        if resolved.is_empty() {
+            file.approved_libraries.remove(name);
+        } else {
+            file.approved_libraries.insert(name.to_owned(), resolved);
+        }
         file.disabled.remove(name);
         save(&file)?;
-        let outcome = self.reload_set(&affected, vec![dir], &file).await;
+        let outcome = self.reload_set(&affected, wanted, &file).await;
         if let Some(Err(error)) = outcome.get(name) {
             return Err(PluginError::Failed(error.clone()));
         }

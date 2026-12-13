@@ -413,6 +413,8 @@ pub struct PluginHandle {
     /// False once the thread has ended.
     running: watch::Receiver<bool>,
     queued: AtomicUsize,
+    /// Its `plugin.toml`, when it has one: the version and `[dependencies]`.
+    manifest: Option<crate::permissions::Manifest>,
 }
 
 impl PluginHandle {
@@ -430,6 +432,7 @@ impl PluginHandle {
         let name = config.name.clone();
         let budgets = config.budgets.clone();
         let permissions = (!config.grants.set().is_empty()).then(|| config.grants.set().clone());
+        let manifest = config.manifest.clone();
         let args = ThreadArgs {
             config,
             // So that `h7.log` lines of the plugin thread reach the server's log.
@@ -459,11 +462,28 @@ impl PluginHandle {
             budgets,
             running: running_rx,
             queued: AtomicUsize::new(0),
+            manifest,
         })
     }
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// `[plugin] version`, `0.0.0` when absent.
+    pub fn version(&self) -> h7_protocol::version::Version {
+        self.manifest
+            .as_ref()
+            .and_then(|m| m.version)
+            .unwrap_or(h7_protocol::version::Version::ZERO)
+    }
+
+    /// The names under `[dependencies]`.
+    pub fn dependencies(&self) -> Vec<String> {
+        self.manifest
+            .as_ref()
+            .map(|m| m.permissions.dependencies.keys().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// The permissions it holds; `None` for a plugin with none.

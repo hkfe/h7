@@ -13,6 +13,10 @@ pub struct PluginsFile {
     /// What the user approved for each plugin, normalized.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub approved: BTreeMap<String, PermissionSet>,
+    /// For each plugin with grants and `[dependencies]`: the exact library versions in use when the
+    /// user approved it. Another version asks again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub approved_libraries: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl PluginsFile {
@@ -150,6 +154,23 @@ mod tests {
         let value: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(value, serde_json::json!({"disabled": ["a"]}));
+    }
+
+    #[test]
+    fn approved_libraries_round_trip_and_are_optional() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plugins.json");
+        std::fs::write(&path, r#"{"disabled": []}"#).unwrap();
+        assert!(PluginsFile::load(&path).approved_libraries.is_empty());
+        let mut file = PluginsFile::default();
+        file.approved_libraries.insert(
+            "app".into(),
+            [("mylib".to_string(), "1.4.0".to_string())].into(),
+        );
+        file.save(&path).unwrap();
+        assert_eq!(PluginsFile::load(&path), file);
+        let empty = serde_json::to_value(PluginsFile::default()).unwrap();
+        assert!(empty.get("approved_libraries").is_none());
     }
 
     #[test]
