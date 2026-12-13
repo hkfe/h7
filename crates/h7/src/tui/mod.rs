@@ -1,4 +1,5 @@
-//! The terminal UI.
+//! The terminal UI. It draws inline: the chat goes into the terminal's own
+//! scrollback and only a small viewport at the bottom is live.
 
 mod app;
 mod cards;
@@ -7,25 +8,37 @@ mod markdown;
 mod menu;
 mod picker;
 mod render;
+mod term;
 mod theme;
 mod transcript;
 mod wrap;
 
-use std::io;
-use std::time::Duration;
+use std::io::{self, BufWriter, Stdout, Write};
+use std::time::{Duration, Instant};
 
+use crossterm::cursor::{self, Show};
 use crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event as TermEvent, KeyEventKind,
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
-use crossterm::terminal::supports_keyboard_enhancement;
+use crossterm::terminal::{self, supports_keyboard_enhancement};
+use ratatui::layout::{Position, Size};
+use ratatui::text::{Line, Span};
 
 pub use app::App;
+use term::Term;
+
+/// The shortest time between two frames (about 60 a second).
+const FRAME: Duration = Duration::from_millis(16);
+/// How often the working line moves.
+const ANIMATION: Duration = Duration::from_millis(80);
+/// How long to wait for input when nothing runs.
+const IDLE: Duration = Duration::from_millis(250);
 
 /// Runs the TUI until the user quits.
 pub fn run(app: &mut App) -> io::Result<()> {
-    let mut terminal = ratatui::init();
+    terminal::enable_raw_mode()?;
     let enhanced = supports_keyboard_enhancement().unwrap_or(false);
     if enhanced {
         // Lets terminals that support it report Shift+Enter.
@@ -35,28 +48,109 @@ pub fn run(app: &mut App) -> io::Result<()> {
         )?;
     }
     execute!(io::stdout(), EnableBracketedPaste)?;
-    let result = (|| -> io::Result<()> {
-        let mut dirty = true;
-        while !app.quit {
-            if dirty {
-                terminal.draw(|frame| render::draw(frame, app))?;
-            }
-            dirty = app.tick();
-            if event::poll(Duration::from_millis(50))? {
-                match event::read()? {
-                    TermEvent::Key(key) if key.kind != KeyEventKind::Release => app.key(key),
-                    TermEvent::Paste(text) => app.paste(&text),
-                    _ => {}
-                }
-                dirty = true;
-            }
-        }
-        Ok(())
-    })();
-    let _ = execute!(io::stdout(), DisableBracketedPaste);
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore(enhanced);
+        hook(info);
+    }));
+    let (width, height) = terminal::size()?;
+    let screen = Size::new(width, height);
+    let at = cursor::position().map_or(Position::new(0, height.saturating_sub(1)), |(x, y)| {
+        Position::new(x, y)
+    });
+    let out = BufWriter::with_capacity(1 << 16, io::stdout());
+    let mut term = Term::new(out, screen, at);
+    let result = event_loop(app, &mut term);
+    let _ = term.finish();
+    restore(enhanced);
+    if let Some(id) = app.session.status().session_id {
+        println!("To continue this chat: h7 --resume {id}");
+    }
+    result
+}
+
+fn restore(enhanced: bool) {
+    let _ = execute!(io::stdout(), DisableBracketedPaste, Show);
     if enhanced {
         let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
     }
-    ratatui::restore();
-    result
+    let _ = terminal::disable_raw_mode();
+    let _ = io::stdout().flush();
+}
+
+/// Reads every pending terminal event before drawing, and draws at most
+/// once a frame, only when something changed or the working line moves.
+fn event_loop(app: &mut App, term: &mut Term<BufWriter<Stdout>>) -> io::Result<()> {
+    let mut history = vec![header(app)];
+    let mut dirty = true;
+    let mut resized = false;
+    let mut last_draw = Instant::now() - FRAME;
+    let mut last_step = None;
+    while !app.quit {
+        let wait = if dirty {
+            FRAME.saturating_sub(last_draw.elapsed())
+        } else if app.working_for().is_some() {
+            FRAME
+        } else {
+            IDLE
+        };
+        if event::poll(wait)? {
+            loop {
+                match event::read()? {
+                    TermEvent::Key(key) if key.kind != KeyEventKind::Release => app.key(key),
+                    TermEvent::Paste(text) => app.paste(&text),
+                    TermEvent::Resize(..) => resized = true,
+                    _ => {}
+                }
+                dirty = true;
+                if app.quit || !event::poll(Duration::ZERO)? {
+                    break;
+                }
+            }
+        }
+        if app.tick() {
+            dirty = true;
+        }
+        let step = app
+            .working_for()
+            .map(|t| t.as_millis() / ANIMATION.as_millis());
+        if step != last_step {
+            last_step = step;
+            dirty = true;
+        }
+        if app.quit || !dirty || last_draw.elapsed() < FRAME {
+            continue;
+        }
+        if resized {
+            resized = false;
+            let (width, height) = terminal::size()?;
+            let at = cursor::position().ok().map(|(x, y)| Position::new(x, y));
+            term.resize(Size::new(width, height), at);
+        }
+        history.extend(app.transcript.take_history(&app.theme));
+        let view = render::view(app, term.width(), term.max_height());
+        term.draw(&history, &view.lines, view.cursor)?;
+        history.clear();
+        last_draw = Instant::now();
+        dirty = false;
+    }
+    // What finished in the last moment still goes to history.
+    let history = app.transcript.take_history(&app.theme);
+    if !history.is_empty() {
+        term.draw(&history, &[Line::default()], None)?;
+    }
+    Ok(())
+}
+
+/// The first line H7 writes: its name, version and folder.
+fn header(app: &App) -> Line<'static> {
+    let theme = &app.theme;
+    Line::from(vec![
+        Span::styled(">_ ", theme.dim()),
+        Span::styled("h7", theme.bold()),
+        Span::styled(
+            format!(" v{} · {}", env!("CARGO_PKG_VERSION"), app.cwd.display()),
+            theme.dim(),
+        ),
+    ])
 }

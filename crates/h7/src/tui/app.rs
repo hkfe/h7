@@ -18,9 +18,8 @@ use super::picker::Picker;
 use super::theme::Theme;
 use super::transcript::{Item, Transcript};
 
-const HELP: &str = "Enter send · Shift+Enter or Ctrl+J new line · Esc stop the turn · \
-Ctrl+C stop/clear/quit · Ctrl+R chats · Ctrl+O show tool output · PageUp/PageDown scroll · \
-/ commands";
+const HELP: &str = "⏎ send · ⇧⏎ or ctrl+j new line · ↑↓ recall sent messages · \
+esc stop the turn · ctrl+c stop/clear/quit · ctrl+r chats · / commands";
 
 /// How often script files are checked for changes.
 const SCRIPT_CHECK: Duration = Duration::from_millis(500);
@@ -32,8 +31,6 @@ pub struct App {
     pub transcript: Transcript,
     pub composer: Composer,
     pub theme: Theme,
-    /// Lines scrolled up from the bottom of the transcript.
-    pub scroll: usize,
     pub quit: bool,
     /// The folder H7 was started in.
     pub cwd: PathBuf,
@@ -41,6 +38,10 @@ pub struct App {
     pub cards: VecDeque<Card>,
     /// The input holds an approval's input being edited.
     pub editing: Option<String>,
+    /// The highlighted option of an approval card.
+    pub card_choice: usize,
+    /// When the running turn started.
+    turn_started: Option<Instant>,
     pub picker: Option<Picker>,
     /// The highlighted `/` menu entry.
     pub menu_selected: usize,
@@ -65,11 +66,12 @@ impl App {
             transcript: Transcript::default(),
             composer: Composer::default(),
             theme,
-            scroll: 0,
             quit: false,
             cwd,
             cards: VecDeque::new(),
             editing: None,
+            card_choice: 0,
+            turn_started: None,
             picker: None,
             menu_selected: 0,
             commands: Vec::new(),
@@ -86,22 +88,27 @@ impl App {
         let session = self.core.open(open)?;
         self.events = session.subscribe();
         self.session = session;
-        self.transcript = Transcript {
-            tools_open: self.transcript.tools_open,
-            ..Transcript::default()
-        };
         self.after_open();
         Ok(())
     }
 
+    /// Shows the opened chat: its stored transcript goes to history once.
     fn after_open(&mut self) {
-        self.scroll = 0;
+        let cwd = self.session.status().cwd;
         self.cards.clear();
         self.editing = None;
-        self.commands = self.core.commands(&self.session.status().cwd);
+        self.turn_started = None;
+        self.commands = self.core.commands(&cwd);
+        self.transcript = Transcript::new(cwd);
         for event in self.session.history() {
             self.transcript.apply(&event);
         }
+        self.transcript.close();
+    }
+
+    /// How long the running turn has taken, while one runs.
+    pub fn working_for(&self) -> Option<Duration> {
+        self.turn_started.map(|t| t.elapsed())
     }
 
     pub fn open_picker(&mut self) {
@@ -117,6 +124,11 @@ impl App {
             self.follow(&event);
             self.transcript.apply(&event);
             self.scripts.dispatch(&event, &self.session);
+            changed = true;
+        }
+        let busy = self.session.status().busy;
+        if busy != self.turn_started.is_some() {
+            self.turn_started = busy.then(Instant::now);
             changed = true;
         }
         if self.scripts_checked.elapsed() >= SCRIPT_CHECK {
@@ -148,11 +160,16 @@ impl App {
                 request_id,
                 tool,
                 input,
-            } => self.cards.push_back(Card::Approval {
-                request_id: request_id.clone(),
-                tool: tool.clone(),
-                input: input.clone(),
-            }),
+            } => {
+                if self.cards.is_empty() {
+                    self.card_choice = 0;
+                }
+                self.cards.push_back(Card::Approval {
+                    request_id: request_id.clone(),
+                    tool: tool.clone(),
+                    input: input.clone(),
+                })
+            }
             Event::Question {
                 request_id,
                 questions,
@@ -182,7 +199,10 @@ impl App {
                 .chars()
                 .filter(|c| !c.is_control())
                 .for_each(|c| picker.type_char(c)),
-            None => self.composer.insert(text),
+            None => {
+                self.composer.insert(text);
+                self.menu_selected = 0;
+            }
         }
     }
 
@@ -233,9 +253,9 @@ impl App {
             .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT);
         match key.code {
             KeyCode::Char('d') if ctrl && self.composer.is_empty() => self.quit = true,
-            KeyCode::Char('o') if ctrl => self.transcript.tools_open = !self.transcript.tools_open,
             KeyCode::Char('r') if ctrl => self.open_picker(),
             KeyCode::Char('j') if ctrl => self.composer.insert("\n"),
+            KeyCode::Char('\n') => self.composer.insert("\n"),
             KeyCode::Enter if newline => self.composer.insert("\n"),
             KeyCode::Enter => self.submit(),
             KeyCode::Esc if self.editing.is_some() => {
@@ -258,8 +278,6 @@ impl App {
             KeyCode::Down => self.composer.down(),
             KeyCode::Home => self.composer.home(),
             KeyCode::End => self.composer.end(),
-            KeyCode::PageUp => self.scroll += 10,
-            KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(10),
             _ => {}
         }
     }
@@ -288,18 +306,25 @@ impl App {
         else {
             return;
         };
-        match key.code {
-            KeyCode::Char('y') => self.answer_approval(&request_id, Approval::Allow),
-            KeyCode::Char('n') => {
+        let choice = match key.code {
+            KeyCode::Up => return self.card_choice = self.card_choice.saturating_sub(1),
+            KeyCode::Down => return self.card_choice = (self.card_choice + 1).min(2),
+            KeyCode::Enter => ['y', 'e', 'n'][self.card_choice.min(2)],
+            KeyCode::Char(c @ ('y' | 'n' | 'e')) => c,
+            KeyCode::Esc if self.session.status().busy => return self.interrupt(),
+            _ => return,
+        };
+        self.card_choice = 0;
+        match choice {
+            'y' => self.answer_approval(&request_id, Approval::Allow),
+            'n' => {
                 self.answer_approval(&request_id, Approval::Deny("The user denied this.".into()))
             }
-            KeyCode::Char('e') => {
+            _ => {
                 self.composer
                     .set(&serde_json::to_string_pretty(&input).unwrap_or_default());
                 self.editing = Some(request_id);
             }
-            KeyCode::Esc if self.session.status().busy => self.interrupt(),
-            _ => {}
         }
     }
 
@@ -396,7 +421,6 @@ impl App {
         }
         let text = self.composer.take();
         let text = text.trim_end();
-        self.scroll = 0;
         self.menu_selected = 0;
         if let Some(request_id) = self.editing.take() {
             match serde_json::from_str(text) {

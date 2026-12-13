@@ -134,18 +134,37 @@ session shows `ended` with the reason, and the next message restarts it with
 
 ## `h7`: the TUI
 
-- **Transcript:** user messages, streamed text in Markdown, a thinking line
-  (folded), tool calls in a compact tree (folded when done; failures stay
-  open), and diffs for edits.
-- **Input:** a multi-line composer at the bottom. Enter sends,
-  Shift+Enter makes a new line. `/` opens a menu of built-ins, the user's
-  Claude commands and skills, and Luau commands.
-- **Approvals:** a card above the input (y allow, n deny, e edit input).
-  Questions show as an inline picker.
-- **Status line:** folder, model, permission mode, context and cost, and
+Modelled on OpenAI's Codex CLI: inline, minimal and dense.
+
+- **Inline, not full screen.** Finished transcript cells are written into
+  the terminal's own scrollback, so mouse-wheel scrolling, selection and
+  copy are the terminal's, and long chats cost nothing to draw. Only a
+  small viewport at the bottom is live: the streaming cell, the working
+  line, an approval or question card, the composer and the footer.
+  Opening a chat prints its transcript into scrollback once. A resize
+  finds the viewport again from the cursor and repaints it.
+- **Transcript look:** user messages after a dim `›`; answers after a `•`,
+  in Markdown (bold, code spans, lists, fenced code lightly highlighted),
+  written to history line by line as they stream; tool calls as one line
+  (`• Ran cargo test`, `• Edited src/foo.rs (+12 -3)`) with a short dim
+  `└` preview (first output lines, or the diff in green and red);
+  thinking as a dim italic line. Colour is used sparingly.
+- **Working line:** `• Working (12s • esc to interrupt)` with a shimmer
+  while a turn runs. Esc interrupts.
+- **Composer:** `›` prompt, multi-line, grows up to a cap. Enter sends,
+  Shift+Enter (or Ctrl+J) makes a new line, Up/Down recall sent messages.
+  `/` opens a filtered menu of built-ins, the user's Claude commands and
+  skills, and Luau commands.
+- **Footer:** key hints, then model, permission mode, context left and
   script segments.
-- **Chats:** `Ctrl+R` (and `/resume`) opens a picker of chats, Claude Code's
-  and H7's alike.
+- **Approvals:** an inline card in place of the composer ("Allow
+  command?", options; `y` allow, `n` deny, `e` edit input). Questions
+  show as an inline picker.
+- **Chats:** `Ctrl+R` (and `/resume`) opens an inline, filterable list of
+  chats, Claude Code's and H7's alike.
+- **Smoothness:** all pending input is read before a frame; frames are
+  drawn at most about 60 times a second and only when something changed
+  or the working line moves; stream deltas are coalesced per frame.
 - **CLI:** `h7` (new chat in this folder), `h7 --resume [id]`,
   `h7 --continue` (the newest chat here).
 
