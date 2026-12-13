@@ -99,7 +99,6 @@ pub fn context(
             let text = text.unwrap_or_default();
             let style = ui::style(lua, style)?;
             let mut registry = r.borrow_mut();
-            registry.segments.insert(key.clone(), text.clone());
             registry.show(UiPiece::Status {
                 key: key.clone(),
                 text,

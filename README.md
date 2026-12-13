@@ -2,65 +2,84 @@
 
 A terminal app for working with Claude Code. It drives the real `claude`
 CLI, so Claude Code's config, sessions, slash commands and skills just
-apply. See `docs/superpowers/specs/2026-12-13-h7-iteration-02-design.md`.
+apply.
 
-Iteration 02 is being built on the `preview-iteration02` branch.
+H7 is two programs:
 
-## Use
+- `h7` (`h7.exe`), the terminal UI, written in TypeScript with OpenTUI and
+  compiled with Bun. It draws and reads keys; everything it shows comes
+  from the server.
+- `h7-server` (`h7-server.exe`), in Rust. One runs per H7 home and owns
+  every chat: it runs `claude`, reads Claude Code's files and runs Luau
+  scripts. The first `h7` starts it; it keeps running when windows close,
+  so a chat goes on and another window can open it live. A chat nobody has
+  open, with no turn running, is put to sleep after 30 minutes and wakes
+  up (with `claude --resume`) when opened again.
+
+See `docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`.
+
+## Build
+
+Needs Rust 1.95 or newer, and Node.js with npm (the TUI's Bun comes from
+npm). From cmd.exe:
 
 ```
-h7                  new chat in this folder
-h7 --continue       the newest chat in this folder
-h7 --resume         pick a chat (Claude Code's and H7's alike)
-h7 --resume <id>    continue that chat
+scripts\build.cmd
+```
+
+or from bash, `scripts/build`. Both put `h7.exe` and `h7-server.exe` (`h7`
+and `h7-server` on Linux and macOS) into `dist\`. `h7` finds `h7-server`
+next to itself, or at `H7_SERVER`.
+
+## Run
+
+Needs Claude Code (`claude`) on the `PATH`, or set in `config.toml`. From
+cmd.exe, in the folder you want to work in:
+
+```
+dist\h7.exe                 new chat in this folder
+dist\h7.exe --continue      the newest chat in this folder
+dist\h7.exe --resume        pick a chat (Claude Code's and H7's alike)
+dist\h7.exe --resume <id>   continue that chat
+dist\h7.exe stop            stop the server
+```
+
+To keep a separate H7 home (its own server, config and scripts):
+
+```
+set H7_HOME=%USERPROFILE%\.h7-v2
+dist\h7.exe
 ```
 
 H7 chats are Claude Code sessions: Claude Code's `/resume` sees them, and
 H7 continues any Claude Code chat.
 
-Keys: Enter sends, Shift+Enter (or Ctrl+J) makes a new line, Esc stops the
-turn, Ctrl+C stops / clears / quits, Ctrl+R opens the chat list, Ctrl+O
-shows every tool's output, PageUp/PageDown scroll, Up on an empty input
-recalls what you sent. When Claude asks to run a tool: `y` allow, `n`
+Keys: Enter sends, Shift+Enter (or Ctrl+J) makes a new line, Up and Down
+recall what you sent, Esc stops the turn, Ctrl+C stops / clears / quits,
+Ctrl+R opens the chat list. When Claude asks to run a tool: `y` allow, `n`
 deny, `e` edit the input (Enter allows with it). Questions show as a
 picker.
 
 `/` opens the command menu: H7's own (`/clear`, `/model <name>`,
 `/mode <mode>`, `/resume`, `/rename <name>`, `/pin`, `/unpin`, `/help`,
-`/quit`), your Claude commands and skills, and the CLI's own (such as
-`/compact`). Anything H7 does not know goes to Claude as typed.
+`/quit`), your scripts', your Claude commands and skills, and the CLI's own
+(such as `/compact`). Anything H7 does not know goes to Claude as typed.
 
-H7 keeps its own data in `%USERPROFILE%\.h7` (or `H7_HOME`):
-`config.toml` and `chats.json` (names and pins). For example:
+H7 keeps its own data in `%USERPROFILE%\.h7` (or `H7_HOME`): `config.toml`,
+`chats.json` (names and pins), `server.log` and `scripts\`. For example:
 
 ```toml
 # config.toml
 claude = 'C:\path\to\claude.exe'   # default: claude on the PATH
 model = "sonnet"                    # model for new chats
 permission_mode = "default"         # or acceptEdits, plan
-theme = "dark"                      # or light
 ```
-
-## Build and check
-
-Needs Rust 1.95 or newer and, to use it, Claude Code (`claude`) on the
-`PATH`.
-
-```
-cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-```
-
-Tests never run the real `claude`: they use `fake-claude`, which replays
-the recorded output in `crates/h7-claude/tests/fixtures`. Run the tests
-with `--workspace` so that binary is built.
 
 ## Scripts
 
-H7 loads Luau scripts from `%USERPROFILE%\.h7\scripts\*.luau` and from
-`.h7\scripts\*.luau` in the folder you start it in, and reloads them when
-you save. A script error shows in the chat; it never stops H7.
+The server loads Luau scripts from `%USERPROFILE%\.h7\scripts\*.luau` and
+from `.h7\scripts\*.luau` in a chat's folder, and reloads them when you
+save. A script error shows in the chat; it never stops H7.
 
 ```lua
 -- %USERPROFILE%\.h7\scripts\hello.luau
@@ -74,10 +93,55 @@ end)
 ```
 
 - `h7.command(name, description, fn(args, ctx))` adds a `/` command.
-- `h7.on(event, fn(event, ctx))` hears core events by their `type`
-  (`user_message`, `text`, `tool_call`, `tool_result`, `approval_needed`,
-  `question`, `turn_ended`, `ended`, ...; `*` for all).
+- `h7.on(kind, fn(event, ctx))` hears events by their `kind` (`user`,
+  `text`, `tool_call`, `tool_result`, `approval_needed`, `question`,
+  `turn_ended`, `status`, `ended`, ...; `*` for all).
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
-  `:set_mode(m)`, `:status()`, `:history()`; `ctx.notify(text)` shows a
-  line in the chat; `ctx.status(text)` sets this script's status-line
-  segment.
+  `:set_mode(m)`, `:status()`, `:history()`; `ctx.notify(text, level?)`
+  shows a line in the chat; `ctx.status(text, style?)` sets this script's
+  footer segment; `ctx.panel(key, title, lines)` shows a block above the
+  input; `ctx.pick(title, options, fn(index, ctx))` asks the user to pick;
+  `ctx.action(name)` runs `resume`, `help`, `quit` or `clear_screen`.
+
+## Layout
+
+```
+crates/
+  h7-protocol/   messages between the TUI and the server, framing, the pipe
+                 name; generates tui/src/protocol.ts
+  h7-server/     the server: listener, connections, sessions, scripts,
+                 builtin.luau (H7's own commands)
+  h7-core/       sessions and the core API
+  h7-claude/     drives the `claude` CLI in stream-json mode
+  h7-history/    reads Claude Code's files: chats, transcripts, commands
+  h7-lua/        the Luau runtime for scripts
+  fake-claude/   a stand-in for `claude` in tests
+tui/             the terminal UI (Bun, OpenTUI, Solid)
+scripts/build    builds both into dist/ (scripts\build.cmd from cmd.exe)
+docs/            design specs and plans
+```
+
+## Check
+
+```
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cd tui
+npm ci
+node_modules\.bin\tsc --noEmit -p .
+node_modules\.bin\bun test
+```
+
+Tests never run the real `claude`: they use `fake-claude`, which replays
+the recorded output in `crates/h7-claude/tests/fixtures`. Run the Rust
+tests with `--workspace` so that binary is built. The TUI's end-to-end
+test runs against the real server when `H7_SERVER` names a built
+`h7-server` with `fake-claude` next to it:
+
+```
+cargo build -p h7-server -p fake-claude
+set H7_SERVER=%CD%\target\debug\h7-server.exe
+cd tui
+node_modules\.bin\bun test
+```

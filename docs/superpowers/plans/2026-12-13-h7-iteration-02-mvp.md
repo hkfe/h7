@@ -1,5 +1,10 @@
 # H7 iteration 02 MVP Implementation Plan
 
+> **Superseded.** The `h7` binary this describes (a Rust TUI on ratatui)
+> was replaced by `h7-server` and the TypeScript TUI in `tui/`, and its
+> crate is gone; see `2026-12-13-h7-architecture-v2-design.md`. Kept as a
+> record.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build steps 1–6 of the iteration 02 design

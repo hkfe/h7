@@ -78,7 +78,6 @@ struct Registry {
     loading: String,
     commands: Vec<(ScriptCommand, Function)>,
     handlers: Vec<(String, String, Function)>,
-    segments: BTreeMap<String, String>,
     picks: BTreeMap<String, Pick>,
     output: Vec<Ui>,
 }
@@ -237,17 +236,6 @@ impl Scripts {
         let index = value.map(|i| i + 1);
         self.call(&pick.script, &pick.function, pick.session.as_ref(), index);
         true
-    }
-
-    /// Status-line segments, one per script that set one.
-    pub fn status_segments(&self) -> Vec<String> {
-        self.registry
-            .borrow()
-            .segments
-            .values()
-            .filter(|s| !s.is_empty())
-            .cloned()
-            .collect()
     }
 
     /// What scripts showed since the last call, errors as `error` notices.

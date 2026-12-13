@@ -126,7 +126,6 @@ fn handlers_hear_core_events_and_set_status_segments() {
     };
     scripts.dispatch(&turn, Some(&world.session));
     scripts.dispatch(&Event::Text { text: "hi".into() }, Some(&world.session));
-    assert_eq!(scripts.status_segments(), ["spent $0.50"]);
     assert_eq!(
         pieces(&mut scripts),
         [

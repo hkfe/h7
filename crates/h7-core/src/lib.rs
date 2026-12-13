@@ -61,10 +61,6 @@ impl Core {
         Core::new(h7_home, env_dir("CLAUDE_CONFIG_DIR", ".claude"))
     }
 
-    pub fn config(&self) -> &Config {
-        &self.config
-    }
-
     pub fn h7_home(&self) -> &Path {
         &self.h7_home
     }
@@ -89,13 +85,6 @@ impl Core {
         let pinned = |c: &ChatSummary| extras.get(&c.id).is_some_and(|e| e.pinned);
         chats.sort_by_key(|c| !pinned(c));
         chats
-    }
-
-    /// The newest chat of this folder (`h7 --continue`).
-    pub fn newest_chat_in(&self, dir: &Path) -> Option<ChatSummary> {
-        h7_history::list_chats(&self.claude_dir, dir)
-            .into_iter()
-            .find(|c| c.here)
     }
 
     /// Opens a session. Nothing runs until its first message.

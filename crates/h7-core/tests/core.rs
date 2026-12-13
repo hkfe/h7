@@ -279,7 +279,6 @@ fn chats_can_be_named_and_pinned_in_h7() {
     let chats = world.core.list_chats(Scope::All(here.clone()));
     assert_eq!(chats[0].id, "chat-other");
     assert_eq!(chats[0].title, "Pinned one");
-    assert_eq!(world.core.newest_chat_in(&here).unwrap().id, "chat-here");
 }
 
 #[test]
