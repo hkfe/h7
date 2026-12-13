@@ -52,6 +52,11 @@ scripts/build    builds h7-server and the TUI into dist/
 - Windows: named pipe `\\.\pipe\h7-<hash>`, where `<hash>` is the first 12
   hex characters of the SHA-256 of the H7 home's canonical path (lowercased
   on Windows). Unix: socket `<h7-home>/h7.sock`.
+- The canonical path: create the home folder if it is missing, resolve it
+  (`realpath`), and on Windows drop a `\\?\` prefix (`\\?\UNC\srv\x` is
+  `\\srv\x`). The hash is over the lowercased path's UTF-8 bytes, in
+  lowercase hex. Example: `C:\Users\me\.h7` gives `\\.\pipe\h7-c48c9deae24f`.
+  `h7_protocol::transport` implements it.
 - H7 home: `H7_HOME` if set, otherwise `~/.h7`. The pipe name is always
   derived from the resolved home, set or not (iteration 01's bug was hashing
   only when `H7_HOME` was set).
@@ -83,7 +88,9 @@ client-chosen integer); the reply has the same `id`.
 ```
 
 Error codes: `protocol_mismatch`, `bad_request`, `not_found`, `busy`,
-`claude_failed`, `internal`.
+`claude_failed`, `internal`. A line that is not a valid request gets a
+`bad_request` error, with the request's `id` if one could be read and no
+`id` otherwise; the connection stays open.
 
 ### Requests
 
@@ -115,7 +122,9 @@ attached, until it detaches or disconnects.
 ```
 
 `seq` increases per session; a transcript returned by open/attach ends at
-the seq the live stream continues from.
+the seq the live stream continues from. The server sends the open/attach
+reply before any live event of that session, so a client can apply the
+transcript and then every `event` in order.
 
 Event `kind`s, matching `h7-claude`'s events:
 `started {session_id, model, cwd, tools, mcp_servers, slash_commands}`,
@@ -124,8 +133,17 @@ Event `kind`s, matching `h7-claude`'s events:
 `tool_result {id, output, is_error}`,
 `approval_needed {request_id, tool, input}`,
 `question {request_id, questions}`,
+`approval_cancelled {request_id}`,
 `turn_ended {usage, cost_usd, duration_ms, context_used, context_window}`,
-`status {model, mode, busy}`, `ended {reason}`, `notice {text, level}`.
+`status {model?, mode, busy}`, `ended {reason}`, `notice {text, level}`.
+
+- `questions`: `[{question, header, multi_select, options: [{label,
+  description}]}]`.
+- `approval_cancelled`: Claude withdrew an approval or question (after an
+  interrupt, say); the client drops its card.
+- `turn_ended.usage`: the CLI's own `usage` object for the turn, as is.
+  `context_used` is the tokens in context after the turn.
+- `notice.level`: `info`, `warn` or `error`.
 
 ### Plugin UI pieces (server to client)
 
@@ -137,8 +155,8 @@ Event `kind`s, matching `h7-claude`'s events:
 - `status {key, text, style?}`: a footer segment; empty text removes it.
 - `notice {text, level: "info"|"warn"|"error"}`: a one-off line.
 - `pick {title, options: [{label, description?}]}`: the TUI shows a
-  pick-list and answers with `ui.reply` (`value` = the chosen index, or
-  `null` if dismissed).
+  pick-list and answers with `ui.reply` (`value` = the chosen index,
+  counted from 0, or `null` if dismissed).
 - `panel {key, title, lines: [[{text, style?}]]}`: a block of styled lines
   shown above the composer; empty `lines` removes it.
 - `action {name: "resume"|"help"|"quit"|"clear_screen"}`: built-in UI
@@ -155,6 +173,12 @@ SessionInfo {session_id, chat_id?, cwd, model?, mode, busy, attached_clients}
 Command     {name, description, source, detail?, runs: bool}
             source: "h7"|"claude"|"user"|"project"|"skill"|"plugin"|"script"
 ```
+
+- `Chat.updated_at`: Unix time in milliseconds. `cwd` is empty when
+  unknown. `title` is the H7 name if there is one.
+- `SessionInfo.session_id` is the server's id for the session;
+  `chat_id` is Claude's session id, known once `claude` started.
+- Optional fields (`?`) are left out when empty.
 
 `h7-protocol` is the source of truth. It generates `tui/src/protocol.ts`
 (a small generator in the crate's tests or a `bin`; a test fails if the
