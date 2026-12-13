@@ -1426,7 +1426,16 @@ async fn a_watcher_reload_waits_for_a_running_task_and_runs_when_it_ends() {
         assert!(Instant::now() < deadline, "the reload never ran: {info:?}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(Harness::last_text(&h.turn("x").await), "echo: x2");
+    // The pending mark goes when the reload starts; the new version answers once it is in.
+    loop {
+        let text = Harness::last_text(&h.turn("x").await);
+        if text == "echo: x2" {
+            break;
+        }
+        assert_eq!(text, "echo: x1");
+        assert!(Instant::now() < deadline, "the new version never answered");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     // No task was cancelled, so no notice.
     assert!(
         !h.events()
