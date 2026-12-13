@@ -463,43 +463,26 @@ mod tests {
     #[test]
     fn update_is_atomic_against_other_writers() {
         let fx = fixture();
-        let store = fx.actions.store.clone().unwrap();
-        let other = fx.rt.spawn_blocking(move || {
-            let scope = Scope::Global;
-            for _ in 0..200 {
-                // Not a tight loop: `update` gives up after `UPDATE_RETRIES` conflicts in a row.
-                std::thread::sleep(Duration::from_micros(300));
-                loop {
-                    let (value, version) = match store.get(&scope, "n").unwrap() {
-                        Some(e) => (e.value.as_u64().unwrap(), e.version),
-                        None => (0, 0),
-                    };
-                    match store.compare_and_set(
-                        &scope,
-                        "n",
-                        version,
-                        Some(serde_json::json!(value + 1)),
-                        None,
-                    ) {
-                        Ok(_) => break,
-                        Err(MemoryError::Conflict) => {}
-                        Err(e) => panic!("{e}"),
-                    }
-                }
-            }
-        });
+        // Another writer gets in between every update's read and its write, every time: no
+        // thread and no timing decides whether the compare-and-set sees a conflict.
         let out = run(
             &fx,
             &ALL,
             r#"
             local last
-            for _ = 1, 200 do
-                last = h7.memory.update("global", "n", function(n) return (n or 0) + 1 end)
+            for _ = 1, 100 do
+                local raced = false
+                last = h7.memory.update("global", "n", function(n)
+                    if not raced then
+                        raced = true
+                        h7.memory.set("global", "n", (n or 0) + 1)
+                    end
+                    return (n or 0) + 1
+                end)
             end
             return tostring(last)"#,
         );
-        fx.rt.block_on(other).unwrap();
-        assert!(out.parse::<u64>().unwrap() <= 400, "{out}");
+        assert_eq!(out, "200");
         let value = fx
             .actions
             .store
@@ -509,7 +492,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .value;
-        assert_eq!(value, serde_json::json!(400));
+        assert_eq!(value, serde_json::json!(200));
     }
 
     #[test]

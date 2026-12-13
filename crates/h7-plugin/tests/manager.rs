@@ -145,11 +145,12 @@ impl Harness {
         }
     }
 
-    /// Reads notifications until `done` holds (or fails after `WAIT`).
+    /// Reads notifications until `done` holds. Fails when nothing arrives for `WAIT`: a turn of
+    /// thousands of events on a loaded machine may take longer than that in all, but it never
+    /// stalls.
     async fn until(&mut self, what: &str, done: impl Fn(&Harness) -> bool) {
-        let deadline = tokio::time::Instant::now() + WAIT;
         while !done(self) {
-            match tokio::time::timeout_at(deadline, self.notifications.recv()).await {
+            match tokio::time::timeout(WAIT, self.notifications.recv()).await {
                 Ok(Some(notification)) => self.take(notification),
                 other => panic!("waiting for {what}: {other:?}; log: {:?}", self.events()),
             }
@@ -954,20 +955,22 @@ async fn events_flow_during_a_reload() {
     place(
         &home,
         "p",
-        r#"h7.sleep(300)
+        r#"h7.sleep(1000)
            h7.on("assistant_text", function(e) e.text = e.text .. "2" return e end)"#,
     );
-    let started = Instant::now();
     let reload = h.client.start_request::<_, PluginListResult>(
         method::PLUGIN_RELOAD,
         PluginReloadParams {
             name: Some("p".into()),
         },
     );
+    tokio::pin!(reload);
     let start = h.log.len();
     let events = h.turn("drip 200").await;
+    // The new version sleeps 1 s while it loads (half its load budget); the reload's answer still being on its way
+    // when the whole turn has arrived means the events did not wait for it. Asked, not timed.
     assert!(
-        started.elapsed() < Duration::from_millis(290),
+        futures_util::FutureExt::now_or_never(reload.as_mut()).is_none(),
         "the turn ended before the reload did"
     );
     reload.await.unwrap();

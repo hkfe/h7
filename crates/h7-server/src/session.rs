@@ -4465,7 +4465,9 @@ mod tests {
         (sessions, id)
     }
 
-    #[tokio::test]
+    // On tokio's paused clock: the backend's 5.5 s and the close's 9 s are timers that fire in
+    // their order, not a race against the machine's load (and the test takes no real time).
+    #[tokio::test(start_paused = true)]
     async fn close_waits_for_a_backend_with_a_long_grace() {
         let _home = TempHome::new();
         let (sessions, id) =
@@ -4473,7 +4475,7 @@ mod tests {
         sessions.close(&id).await.unwrap();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn close_still_gives_up_on_a_backend_that_never_exits() {
         let _home = TempHome::new();
         let (sessions, id) = create_slow_exit(Duration::from_secs(6), None).await;

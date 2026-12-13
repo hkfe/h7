@@ -2215,8 +2215,15 @@ mod tests {
             c.test_globals = Some(bump_globals)
         })
         .await;
-        tokio::time::sleep(ms(350)).await;
-        assert!(BUMPS.load(Ordering::SeqCst) >= 2);
+        // However slow the machine, the timer ticks at least twice before the plugin stops.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while BUMPS.load(Ordering::SeqCst) < 2 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the timer never ticked twice"
+            );
+            tokio::time::sleep(ms(20)).await;
+        }
         p.handle.stop().await;
         let at_stop = BUMPS.load(Ordering::SeqCst);
         tokio::time::sleep(ms(400)).await;
