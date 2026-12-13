@@ -206,46 +206,70 @@ impl OsBackend for WindowsOs {
         let units = bytes / 2;
         // SAFETY: `ptr` points to `units` u16s of the locked block.
         let slice = unsafe { std::slice::from_raw_parts(ptr, units) };
-        let end = slice.iter().position(|u| *u == 0).unwrap_or(units);
-        let text = String::from_utf16_lossy(&slice[..end]);
+        // Every UTF-16 unit is at least one byte of UTF-8: a text longer than the limit in units
+        // is refused before anything is decoded.
+        let window = &slice[..units.min(CLIPBOARD_MAX_BYTES + 1)];
+        let text = match window.iter().position(|u| *u == 0) {
+            Some(end) => Some(String::from_utf16_lossy(&window[..end])),
+            None if units <= CLIPBOARD_MAX_BYTES => Some(String::from_utf16_lossy(window)),
+            None => None,
+        };
         // SAFETY: locked above; `slice` is not used after this.
         unsafe { GlobalUnlock(handle) };
-        if text.len() > CLIPBOARD_MAX_BYTES {
-            return Err(OsError::Failed(format!(
+        match text {
+            Some(text) if text.len() <= CLIPBOARD_MAX_BYTES => Ok(text),
+            _ => Err(OsError::Failed(format!(
                 "more than {CLIPBOARD_MAX_BYTES} bytes"
-            )));
+            ))),
         }
-        Ok(text)
     }
 
     fn clipboard_set(&self, text: &str) -> Result<(), OsError> {
         let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        // The text is ready before the clipboard is emptied: a failure leaves it as it was.
+        let block = TextBlock::new(&units)?;
         let window = MessageWindow::new()?;
         let _open = OpenedClipboard::open(window.0)?;
         // SAFETY: the clipboard is open on this thread with a window as owner.
         unsafe { EmptyClipboard() };
+        // SAFETY: on success the clipboard owns the block; on failure it is still ours.
+        if unsafe { SetClipboardData(CF_UNICODETEXT, block.0) }.is_null() {
+            return Err(OsError::Failed("the clipboard refused the text".into()));
+        }
+        std::mem::forget(block); // the clipboard owns it now
+        Ok(())
+    }
+}
+
+/// A movable global block holding UTF-16 text; freed on drop unless given to the clipboard.
+struct TextBlock(windows_sys::Win32::Foundation::HGLOBAL);
+
+impl TextBlock {
+    fn new(units: &[u16]) -> Result<TextBlock, OsError> {
         // SAFETY: a fresh movable block of the right size.
-        let block = unsafe { GlobalAlloc(GMEM_MOVEABLE, units.len() * 2) };
+        let block = unsafe { GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of_val(units)) };
         if block.is_null() {
             return Err(OsError::Failed("out of memory".into()));
         }
-        // SAFETY: `block` is ours and large enough for `units`.
+        let block = TextBlock(block);
+        // SAFETY: the block is ours and large enough for `units`.
+        let ptr = unsafe { GlobalLock(block.0) }.cast::<u16>();
+        if ptr.is_null() {
+            return Err(OsError::Failed("cannot write the clipboard".into()));
+        }
+        // SAFETY: `ptr` is the locked block, `units.len()` u16s long; unlocked right after.
         unsafe {
-            let ptr = GlobalLock(block).cast::<u16>();
-            if ptr.is_null() {
-                GlobalFree(block);
-                return Err(OsError::Failed("cannot write the clipboard".into()));
-            }
             std::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
-            GlobalUnlock(block);
+            GlobalUnlock(block.0);
         }
-        // SAFETY: on success the clipboard owns `block`; on failure it is still ours.
-        if unsafe { SetClipboardData(CF_UNICODETEXT, block) }.is_null() {
-            // SAFETY: not taken by the clipboard.
-            unsafe { GlobalFree(block) };
-            return Err(OsError::Failed("the clipboard refused the text".into()));
-        }
-        Ok(())
+        Ok(block)
+    }
+}
+
+impl Drop for TextBlock {
+    fn drop(&mut self) {
+        // SAFETY: the block was allocated here and not given to the clipboard.
+        unsafe { GlobalFree(self.0) };
     }
 }
 
