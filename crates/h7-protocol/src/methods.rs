@@ -23,6 +23,10 @@ pub mod method {
     /// Answers a pending approval. Params `SessionApproveParams`, result
     /// `Empty`; the first answer wins, later ones get `APPROVAL_NOT_PENDING`.
     pub const SESSION_APPROVE: &str = "session.approve";
+    /// Allows a pending question (Claude's `AskUserQuestion`) with the user's
+    /// answers. Params `SessionAnswerParams`, result `Empty`; pending and
+    /// first-answer rules as `session.approve`. Capability `questions`.
+    pub const SESSION_ANSWER: &str = "session.answer";
     // server -> client notifications
     pub const SESSION_EVENT: &str = "session.event";
     pub const SESSION_STATE: &str = "session.state";
@@ -100,6 +104,13 @@ pub mod capability {
     pub const CONFIG: &str = "config";
     /// Plugin UI: `ui.attach`, `ui.event`, `ui.patch`. Advertised only with a plugin host.
     pub const UI: &str = "ui";
+    /// Plugin UI regions `header`, `statusline` and `inline`, and the `bar` widget. Advertised
+    /// with `ui`.
+    pub const UI_CHROME: &str = "ui_chrome";
+    /// `session.answer`: a client may answer an agent's questions (an
+    /// `ApprovalRequested` for `AskUserQuestion`) itself; without it a client
+    /// shows them as an ordinary approval.
+    pub const QUESTIONS: &str = "questions";
     /// `tool.call` takes the session from `ToolCallParams.bridge_token`, never
     /// from a claimed `session_id`. Advertised only with a plugin host.
     pub const BRIDGE_TOKEN: &str = "bridge_token";
@@ -189,7 +200,7 @@ pub struct SessionInfo {
     /// The model the backend reported in `SessionStarted`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// The mode the session runs in, once it was set with `/mode` or `session.create`.
+    /// The mode the session runs in, once it was set with `/permissions` or `session.create`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     /// Labels plugins gave the session (`role`, `workflow`, ...). Absent on the wire when empty.
@@ -250,6 +261,14 @@ pub struct SessionApproveParams {
     pub session_id: String,
     pub approval_id: String,
     pub approved: bool,
+}
+
+/// Params of `session.answer`: the answer to each question, by its text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionAnswerParams {
+    pub session_id: String,
+    pub approval_id: String,
+    pub answers: BTreeMap<String, String>,
 }
 
 /// Result of `session.send`: the turn the message was given. A Milestone 1
@@ -333,6 +352,21 @@ mod tests {
         assert_eq!(method::TOOL_CALL, "tool.call");
         assert_eq!(capability::COMMANDS, "commands");
         assert_eq!(capability::PLUGINS, "plugins");
+    }
+
+    #[test]
+    fn answer_params_shape() {
+        let params = SessionAnswerParams {
+            session_id: "s".into(),
+            approval_id: "a1".into(),
+            answers: BTreeMap::from([("Which?".to_owned(), "A, B".to_owned())]),
+        };
+        assert_eq!(
+            serde_json::to_string(&params).unwrap(),
+            r#"{"session_id":"s","approval_id":"a1","answers":{"Which?":"A, B"}}"#
+        );
+        assert_eq!(method::SESSION_ANSWER, "session.answer");
+        assert_eq!(capability::QUESTIONS, "questions");
     }
 
     #[test]

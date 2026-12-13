@@ -1404,6 +1404,34 @@ async fn subscribers_attaching_mid_turn_see_every_event_once_in_order() {
     stop(server).await;
 }
 
+/// The client decides what is a command; the server never reinterprets text.
+#[tokio::test]
+async fn text_starting_with_a_slash_reaches_the_backend_verbatim() {
+    let _home = TempHome::new();
+    let server = start_fake();
+    let mut c = Conn::open().await;
+    c.hello().await;
+    let id = c.create(None).await;
+    c.subscribe(&id, 0).await;
+    for text in ["/usr/bin is missing", "//notes", "/model"] {
+        c.send_text(&id, text).await;
+    }
+    let (events, _) = c.collect_until(turns_done(3)).await;
+    let ends: Vec<_> = events
+        .iter()
+        .filter_map(|(_, e)| match e {
+            AgentEvent::TurnCompleted { result, .. } => result.clone(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        ["echo: /usr/bin is missing", "echo: //notes", "echo: /model"]
+    );
+    c.shutdown().await;
+    stop(server).await;
+}
+
 #[tokio::test]
 async fn builtin_commands_work_without_plugins() {
     let _home = TempHome::new();
@@ -1425,7 +1453,7 @@ async fn builtin_commands_work_without_plugins() {
         .iter()
         .map(|c| (c.name.as_str(), c.plugin.as_str()))
         .collect();
-    assert_eq!(names, [("model", "h7"), ("mode", "h7")]);
+    assert_eq!(names, [("model", "h7"), ("permissions", "h7")]);
     assert!(list.keys.is_empty());
 
     let run = |name: &str, args: &str| json!({"session_id": id, "name": name, "args": args});
@@ -1433,8 +1461,9 @@ async fn builtin_commands_work_without_plugins() {
     let sessions: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
     assert_eq!(sessions.sessions[0].model.as_deref(), Some("fake-2"));
 
-    let done: h7_protocol::plugin::CommandCompleteResult =
-        ok(c.request(method::COMMAND_COMPLETE, run("mode", "p")).await);
+    let done: h7_protocol::plugin::CommandCompleteResult = ok(c
+        .request(method::COMMAND_COMPLETE, run("permissions", "p"))
+        .await);
     assert_eq!(done.candidates, ["plan"]);
 
     let resp = c.request(method::COMMAND_RUN, run("nope", "")).await;

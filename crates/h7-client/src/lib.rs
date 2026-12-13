@@ -153,12 +153,6 @@ impl Client {
         self.hello.capabilities.iter().any(|c| c == name)
     }
 
-    /// Whether the server is older than this client (a hint that
-    /// `h7 server restart` would pick up the new version).
-    pub fn server_is_older(&self) -> bool {
-        version_is_older(&self.hello.server_version, env!("CARGO_PKG_VERSION"))
-    }
-
     /// Makes a request and waits for its response.
     ///
     /// The request is queued for writing when this future is first polled,
@@ -463,18 +457,6 @@ async fn write_loop(
             lock(&pending).take();
             return;
         }
-    }
-}
-
-/// Compares dotted numeric versions (`0.9.0` < `0.10.0`); if either is not
-/// one, any difference counts as older.
-fn version_is_older(server: &str, client: &str) -> bool {
-    fn parse(v: &str) -> Option<Vec<u64>> {
-        v.split('.').map(|part| part.parse().ok()).collect()
-    }
-    match (parse(server), parse(client)) {
-        (Some(server), Some(client)) => server < client,
-        _ => server != client,
     }
 }
 
@@ -1020,7 +1002,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn capabilities_and_server_version_come_from_hello() {
+    async fn capabilities_come_from_hello() {
         let _home = TempHome::new();
         let listener = transport::bind().unwrap();
         let server = tokio::spawn(async move {
@@ -1033,21 +1015,8 @@ mod tests {
         assert!(client.has_capability("approvals"));
         assert!(!client.has_capability("unsubscribe"));
         assert!(!client.has_capability("turn"));
-        assert!(client.server_is_older());
         drop(client);
         server.abort();
-    }
-
-    #[test]
-    fn version_comparison() {
-        assert!(version_is_older("0.0.9", "0.1.0"));
-        assert!(version_is_older("0.9.0", "0.10.0"));
-        assert!(!version_is_older("0.1.0", "0.1.0"));
-        assert!(!version_is_older("0.2.0", "0.1.0"));
-        assert!(!version_is_older("0.10.0", "0.9.0"));
-        // Unparsable versions fall back to plain inequality.
-        assert!(version_is_older("dev", "0.1.0"));
-        assert!(!version_is_older("dev", "dev"));
     }
 
     #[tokio::test]
@@ -1064,7 +1033,6 @@ mod tests {
             while let Ok(Some(_)) = reader.next().await {}
         });
         let mut client = connect().await;
-        assert!(!client.server_is_older());
         let mut taken = client.take_notifications().unwrap();
         assert!(client.take_notifications().is_none());
         assert!(client.next_notification().await.is_none());

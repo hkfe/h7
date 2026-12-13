@@ -2,13 +2,14 @@
 //! selection and toasts. Pure state, like `App`: the clock arrives as an argument.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use h7_protocol::event::NoticeLevel;
 use h7_protocol::ui::{
-    PanelSpec, Region, UiEvent, UiEventKind, UiEventParams, UiOp, UiSnapshot, Widget, limits,
-    validate_panel,
+    LiveValue, PanelSpec, Region, Segment, UiEvent, UiEventKind, UiEventParams, UiOp, UiSnapshot,
+    Widget, limits, validate_panel,
 };
 
 use super::layout::{BOTTOM_DEFAULT_ROWS, Demand, SIDEBAR_DEFAULT};
@@ -32,6 +33,15 @@ pub enum UiKey {
     Passed(Vec<UiEventParams>),
 }
 
+/// A bar segment as drawn: its text with the live value filled in, and the
+/// priority that decides whether it stays when the row is too narrow.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShownSegment {
+    pub text: String,
+    pub segment: Segment,
+    pub priority: i32,
+}
+
 /// A toast on screen until `until`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShownToast {
@@ -44,7 +54,8 @@ pub struct ShownToast {
 #[derive(Debug, Clone, Default)]
 pub struct UiState {
     panels: BTreeMap<String, PanelSpec>,
-    /// Overlay ids in arrival order; the last shown one is on top.
+    /// Overlay and inline picker ids in arrival order; the last shown one is
+    /// on top, and takes the keys.
     overlays: Vec<String>,
     selected: HashMap<String, usize>,
     query: String,
@@ -52,6 +63,39 @@ pub struct UiState {
     toasts: Vec<ShownToast>,
     last_select: Option<Instant>,
     pending_select: Option<UiEventParams>,
+}
+
+/// The branch checked out in the repository `dir` is in (`.git` a directory,
+/// or a worktree's `gitdir:` file), or the short commit when detached; `None`
+/// outside a repository. Two small reads: cheap enough for a live value.
+pub fn git_branch(dir: &Path) -> Option<String> {
+    let root = dir.ancestors().find(|a| a.join(".git").exists())?;
+    let dot_git = root.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let link = std::fs::read_to_string(&dot_git).ok()?;
+        let target = PathBuf::from(link.strip_prefix("gitdir:")?.trim());
+        if target.is_absolute() {
+            target
+        } else {
+            root.join(target)
+        }
+    };
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    match head.strip_prefix("ref:") {
+        Some(reference) => {
+            let reference = reference.trim();
+            Some(
+                reference
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(reference)
+                    .to_owned(),
+            )
+        }
+        None => Some(head.chars().take(7).collect()).filter(|s: &String| !s.is_empty()),
+    }
 }
 
 fn shown(panel: &PanelSpec, session: Option<&str>) -> bool {
@@ -121,7 +165,7 @@ impl UiState {
             self.remove(&panel.id);
             return;
         }
-        if panel.region == Region::Overlay && !self.overlays.contains(&panel.id) {
+        if panel.region.closes_on_answer() && !self.overlays.contains(&panel.id) {
             self.overlays.push(panel.id.clone());
             self.query.clear();
         }
@@ -157,6 +201,42 @@ impl UiState {
         panels
     }
 
+    /// The segments of a bar region (header, status line), every plugin's
+    /// merged: higher priority (the panel's `order`) first, then by id, each
+    /// panel's segments in their order. `live` fills in live values; segments
+    /// whose value is empty are left out. Empty: the bar takes no rows.
+    pub fn bar(
+        &self,
+        region: Region,
+        session: Option<&str>,
+        live: impl Fn(LiveValue) -> Option<String>,
+    ) -> Vec<ShownSegment> {
+        let mut panels = self.visible(region, session);
+        panels.sort_by(|a, b| b.order.cmp(&a.order).then_with(|| a.id.cmp(&b.id)));
+        let mut shown = Vec::new();
+        for panel in panels {
+            let Widget::Bar { segments } = &panel.widget else {
+                continue;
+            };
+            for segment in segments {
+                let value = segment.value.and_then(&live);
+                let Some(text) = segment.render(value.as_deref()) else {
+                    continue;
+                };
+                if text.is_empty() {
+                    continue;
+                }
+                shown.push(ShownSegment {
+                    text,
+                    segment: segment.clone(),
+                    priority: segment.priority.unwrap_or(panel.order),
+                });
+            }
+        }
+        shown
+    }
+
+    /// The overlay or inline picker on top, which takes the keys.
     pub fn top_overlay(&self, session: Option<&str>) -> Option<&PanelSpec> {
         self.overlays
             .iter()
@@ -405,7 +485,8 @@ impl UiState {
                         natural_rows(&p.widget)
                             .max(1)
                             .min(p.height.unwrap_or(BOTTOM_DEFAULT_ROWS))
-                            + 2,
+                            // The rule that carries the title.
+                            + 1,
                     )
                 })
                 .collect(),
@@ -695,6 +776,56 @@ mod tests {
         let ui = with(vec![side, bottom, list("c", Region::Bottom, 2, vec![])]);
         let d = ui.demand(None);
         assert_eq!(d.sidebar, vec![("p/a".to_owned(), 28)]);
-        assert_eq!(d.bottom, vec![("p/b".to_owned(), 6), ("p/c".to_owned(), 4)]);
+        assert_eq!(d.bottom, vec![("p/b".to_owned(), 5), ("p/c".to_owned(), 3)]);
+    }
+
+    #[test]
+    fn the_git_branch_is_read_from_head_up_the_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(git_branch(dir.path()), None, "no repository");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src/deep")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/feature/x\n").unwrap();
+        assert_eq!(
+            git_branch(&repo.join("src/deep")).as_deref(),
+            Some("feature/x")
+        );
+        std::fs::write(repo.join(".git/HEAD"), "0123456789abcdef\n").unwrap();
+        assert_eq!(git_branch(&repo).as_deref(), Some("0123456"), "detached");
+        // A worktree: `.git` is a file naming the real git directory.
+        let tree = dir.path().join("tree");
+        let real = dir.path().join("real-git");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("HEAD"), "ref: refs/heads/look\n").unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", real.display())).unwrap();
+        assert_eq!(git_branch(&tree).as_deref(), Some("look"));
+    }
+
+    #[test]
+    fn an_inline_picker_is_on_the_stack_with_the_overlays() {
+        let mut ui = UiState::default();
+        let mut inline = list("pick", Region::Overlay, 2, vec![UiEventKind::Submit]);
+        inline.region = Region::Inline;
+        inline.client = None;
+        inline.id = "p/pick".into();
+        inline.widget = Widget::Picker {
+            placeholder: String::new(),
+            items: vec![],
+        };
+        ui.snapshot(UiSnapshot {
+            rev: 1,
+            panels: vec![inline],
+        });
+        assert_eq!(ui.top_overlay(None).map(|p| p.region), Some(Region::Inline));
+        let now = Instant::now();
+        let UiKey::Handled(events) = ui.key(&key(KeyCode::Esc), None, now) else {
+            panic!("not taken")
+        };
+        assert_eq!(events.len(), 1);
+        assert!(ui.top_overlay(None).is_none(), "closed at once");
+        // Bars are no panel to focus, and show nothing of their own.
+        assert!(ui.bar(Region::Header, None, |_| None).is_empty());
     }
 }

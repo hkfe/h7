@@ -575,6 +575,7 @@ async fn ui_needs_a_plugin_host() {
     let mut c = Conn::open().await;
     let hello = c.hello(&["commands"]).await;
     assert!(!hello.capabilities.contains(&"ui".to_string()));
+    assert!(!hello.capabilities.contains(&"ui_chrome".to_string()));
     let (code, _) = err(c.request(method::UI_ATTACH, json!({})).await);
     assert_eq!(code, code::METHOD_NOT_FOUND);
     shutdown(c, server).await;
@@ -585,6 +586,7 @@ async fn ui_needs_a_plugin_host() {
     let mut c = Conn::open().await;
     let hello = c.hello(&["commands"]).await;
     assert!(hello.capabilities.contains(&"ui".to_string()));
+    assert!(hello.capabilities.contains(&"ui_chrome".to_string()));
     shutdown(c, server).await;
 }
 

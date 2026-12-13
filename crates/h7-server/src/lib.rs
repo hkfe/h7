@@ -9,6 +9,7 @@ pub mod config;
 pub mod connection;
 pub mod devtools;
 pub mod exec;
+pub mod file_watch;
 mod glob;
 pub mod handlers;
 pub mod http;
@@ -68,6 +69,10 @@ pub struct ServerConfig {
     pub plugins: Option<Arc<dyn PluginHost>>,
     /// The executable agent CLIs start as `h7 mcp-bridge` to reach plugin tools.
     pub bridge_exe: Option<PathBuf>,
+    /// Reloads a plugin when its files change (`file_watch::watch_plugins`). On in
+    /// the server process; tests that place plugin files and reload them by
+    /// hand leave it off.
+    pub watch_plugins: bool,
 }
 
 /// Runs the server until a client sends `server.shutdown` (or, with
@@ -124,10 +129,19 @@ async fn serve(config: ServerConfig) -> anyhow::Result<()> {
     if let Some(plugins) = plugins {
         spawn_change_watcher(&state, Arc::clone(&plugins));
         let actions: Arc<dyn SessionActions> = Arc::new(ServerActions(state.downgrade()));
+        let watched = config.watch_plugins.then(paths::plugins_dir);
+        let state = state.clone();
         tokio::spawn(
             async move {
                 plugins.start(actions).await;
                 ready_tx.send_replace(true);
+                if let Some(dir) = watched {
+                    let hub = state.ui().clone();
+                    tokio::select! {
+                        () = file_watch::watch_plugins(plugins, Some(hub), dir) => {}
+                        () = state.wait_shutdown() => {}
+                    }
+                }
             }
             .with_current_subscriber(),
         );

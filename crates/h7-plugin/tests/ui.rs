@@ -565,6 +565,63 @@ async fn a_failed_plugin_takes_its_panels_with_it() {
 }
 
 #[tokio::test]
+async fn a_failed_reload_puts_the_old_panels_back_and_says_so() {
+    let v1 = format!(
+        "{PANEL_A}\nh7.ui.panel{{ id = \"b\", region = \"bottom\", title = \"B\", widget = {{ type = \"text\", lines = {{ \"b\" }} }} }}"
+    );
+    let server = Server::start(&[("p", &v1)]).await;
+    let (mut one, _) = server.window().await;
+    attach(&mut one).await;
+    // The new version draws `a` again, differently, then fails.
+    let broken = PANEL_A.replace("title = \"A\"", "title = \"half\"") + "\nerror(\"boom\")";
+    place(&server.home, "p", &broken);
+    let reply = one
+        .request(method::PLUGIN_RELOAD, json!({"name": "p"}))
+        .await;
+    assert!(
+        matches!(reply.outcome, h7_protocol::rpc::Outcome::Err(_)),
+        "{reply:?}"
+    );
+    let ops = ops_until(&mut one, |ops| {
+        toast_texts(ops)
+            .iter()
+            .any(|t| t.contains("running version stays"))
+    })
+    .await;
+    assert!(
+        toast_texts(&ops).iter().any(|t| t.contains("boom")),
+        "{ops:?}"
+    );
+    let snapshot = attach(&mut one).await;
+    let titles: Vec<_> = snapshot
+        .panels
+        .iter()
+        .map(|p| (p.id.as_str(), p.title.as_str()))
+        .collect();
+    assert_eq!(titles, [("p/a", "A"), ("p/b", "B")], "{snapshot:?}");
+
+    // A good version that draws only `a` replaces it, and `b` goes.
+    place(
+        &server.home,
+        "p",
+        &PANEL_A.replace("title = \"A\"", "title = \"two\""),
+    );
+    let _: Value = ok(one
+        .request(method::PLUGIN_RELOAD, json!({"name": "p"}))
+        .await);
+    let ops = ops_until(&mut one, |ops| has_remove(ops, "p/b")).await;
+    assert!(!has_remove(&ops, "p/a"), "{ops:?}");
+    let snapshot = attach(&mut one).await;
+    let titles: Vec<_> = snapshot
+        .panels
+        .iter()
+        .map(|p| (p.id.as_str(), p.title.as_str()))
+        .collect();
+    assert_eq!(titles, [("p/a", "two")], "{snapshot:?}");
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn reload_replaces_panels_and_disable_removes_them() {
     let v1 = PANEL_A.replace("title = \"A\"", "title = \"one\"");
     let server = Server::start(&[("p", &v1)]).await;

@@ -82,8 +82,19 @@
 //! 2.1.346 needs no `updatedInput` to allow (it runs the tool with the input
 //! it asked about), but the SDK's permission result carries one and other
 //! versions may insist on it, so an allow echoes the request's own input as
-//! `updatedInput`. The adapter keeps each request's input from the
+//! `updatedInput`. The adapter keeps each request's tool and input from the
 //! `can_use_tool` line until the request is answered or cancelled.
+//!
+//! # Questions
+//!
+//! `AskUserQuestion` ([`QUESTION_TOOL`]) arrives as a `can_use_tool` request
+//! like any tool, in every mode that asks at all, and maps to the same
+//! `ApprovalRequested`. A client answers it with `session.answer`
+//! (`AgentCommand::Answer`): the allow then carries the request's input plus
+//! `"answers": {"<question text>": "<label>"}` (several labels joined with
+//! ", ", or the user's own text) as `updatedInput`, which is how the Claude
+//! Agent SDK's `canUseTool` answers the tool. Not recorded against the real
+//! CLI. A deny says the user dismissed the questions.
 //!
 //! # Permission prompts
 //!
@@ -102,8 +113,23 @@
 //! `h7-set-mode-<n>`. The CLI's `control_response` is recorded as `Raw`
 //! (the unchanged parse path).
 //!
+//! The session records a mode switch when it sends it, but the CLI may
+//! refuse it: Claude Code answers `set_permission_mode` with
+//! `{"subtype":"error","request_id","error","code"}`, the codes being
+//! `invalid_mode`, `bypass_restricted`, `bypass_disabled`,
+//! `bypass_not_launched` (bypass needs the CLI started with
+//! `--dangerously-skip-permissions` or `--allow-dangerously-skip-permissions`,
+//! which H7 passes so `/permissions bypass` works) and, for `auto`, `auto_mode_*` (from the CLI's own
+//! description of its control protocol, 2.1.x; not recorded in a fixture).
+//! The agent may also change mode itself (approving `ExitPlanMode` leaves
+//! plan mode), and every turn's `init` line reports `permissionMode`. So the
+//! codec follows the CLI's mode (started in, accepted, reported) and, when
+//! the session holds another one and no switch is on its way, emits
+//! `ModeChanged` with the CLI's: after a refusal with a `Notice` (warn) that
+//! gives the CLI's reason, after a change the CLI made with one (info).
+//!
 //! Not yet observed against the real CLI: the manual check of milestone 5 (`/model haiku`,
-//! `/mode plan`, `--permission-mode dontAsk` then `/mode default`) needs a person at the
+//! `/permissions plan`, `--permission-mode dontAsk` then `/permissions default`) needs a person at the
 //! TUI and was not run by the automated work. Until an owner records the `control_response`
 //! lines here, the request shapes above are the assumed ones; if the CLI rejects either
 //! request, or prompts do not arrive after `dontAsk` then `default`, that is a bug to fix.
@@ -159,7 +185,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use h7_protocol::event::{AgentEvent, ToolKind};
+use std::collections::BTreeMap;
+
+use h7_protocol::event::{AgentEvent, NoticeLevel, QUESTION_TOOL, ToolKind};
 use serde_json::{Value, json};
 
 use super::process::{
@@ -171,13 +199,25 @@ const BACKEND: &str = "claude";
 /// The model aliases a session can switch to.
 pub const MODELS: &[&str] = &["sonnet", "opus", "haiku"];
 /// The permission modes a session can switch to.
-pub const MODES: &[&str] = &["default", "acceptEdits", "plan", "bypassPermissions"];
+///
+/// `auto` lets the CLI decide when to ask. It is not in [`ASKING_MODES`]:
+/// nothing here shows that it sends every unapproved action to H7 rather than
+/// deciding itself, so a plugin may not deliver into a session in it.
+pub const MODES: &[&str] = &[
+    "default",
+    "acceptEdits",
+    "plan",
+    "auto",
+    "bypassPermissions",
+];
 /// The modes in which Claude Code asks before an edit or a command:
 /// `acceptEdits` makes edits in its folder without asking, `bypassPermissions`
 /// and `dontAsk` never ask.
 pub const ASKING_MODES: &[&str] = &["default", "plan"];
 /// The reason given to the CLI (and so to the model) for a denied tool.
 const DENIED: &str = "denied by user";
+/// The reason given for questions the user closed without answering.
+const DISMISSED: &str = "The user dismissed the questions.";
 
 /// The prefix of the tools H7 serves to the CLI over MCP (plugin tools,
 /// Milestone 4): `mcp__<server>__<tool>`, with H7's server named `h7`.
@@ -202,21 +242,142 @@ pub fn tool_kind(name: &str) -> ToolKind {
 /// ids are UUIDs). Owned by the session's stdout reader and driver, so it ends
 /// with the session and a busy server cannot push a live request out: a
 /// cancel is recognised for exactly as long as its request is open.
+///
+/// It also follows the CLI's permission mode (see "Model and mode" in the
+/// module docs), to tell the session when it is not the one H7 recorded.
 #[derive(Clone, Default)]
 pub struct ClaudeCodec {
-    open: Arc<Mutex<HashMap<String, Value>>>,
+    open: Arc<Mutex<HashMap<String, Asked>>>,
+    modes: Arc<Mutex<Modes>>,
+}
+
+/// An open permission request: its tool and input.
+#[derive(Debug, Clone)]
+struct Asked {
+    tool: String,
+    input: Value,
+}
+
+/// The permission mode as the CLI has it and as the session has it.
+#[derive(Debug)]
+struct Modes {
+    /// The CLI's mode: what it started in, accepted or reported.
+    current: String,
+    /// The session's: what the session recorded on a switch, or what this
+    /// codec last told it with `ModeChanged`.
+    told: String,
+    /// `set_permission_mode` requests sent and not answered: mode by id.
+    asked: HashMap<String, String>,
+}
+
+impl Default for Modes {
+    fn default() -> Self {
+        Modes::new(None)
+    }
+}
+
+impl Modes {
+    /// The CLI starts in `mode`, or in `default` without one.
+    fn new(mode: Option<&str>) -> Self {
+        let mode = mode.unwrap_or("default").to_owned();
+        Modes {
+            current: mode.clone(),
+            told: mode,
+            asked: HashMap::new(),
+        }
+    }
+
+    /// `ModeChanged` for the CLI's mode if the session has another one and
+    /// no switch is still on its way (its answer settles it).
+    fn settle(&mut self) -> Option<AgentEvent> {
+        if !self.asked.is_empty() || self.told == self.current {
+            return None;
+        }
+        self.told.clone_from(&self.current);
+        Some(AgentEvent::ModeChanged {
+            mode: self.current.clone(),
+        })
+    }
 }
 
 impl ClaudeCodec {
-    /// Keeps the input of permission request `id` for its answer.
-    fn keep_input(&self, id: &str, input: &Value) {
-        // A panic elsewhere while holding the lock leaves the map usable.
-        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-        open.insert(id.to_owned(), input.clone());
+    /// The codec of a session started in permission mode `mode` (the CLI's
+    /// `default` without one).
+    pub fn with_mode(mode: Option<&str>) -> Self {
+        ClaudeCodec {
+            modes: Arc::new(Mutex::new(Modes::new(mode))),
+            ..ClaudeCodec::default()
+        }
     }
 
-    /// Takes back the input kept for open permission request `id`, if any.
-    fn take_input(&self, id: &str) -> Option<Value> {
+    fn modes(&self) -> std::sync::MutexGuard<'_, Modes> {
+        self.modes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The events for the mode an `init` line reports: the CLI changed mode
+    /// itself (or started in another than H7 asked for).
+    fn reported_mode(&self, mode: &str) -> Vec<AgentEvent> {
+        let mut modes = self.modes();
+        if !modes.asked.is_empty() || modes.current == mode {
+            return Vec::new();
+        }
+        mode.clone_into(&mut modes.current);
+        match modes.settle() {
+            Some(event) => vec![
+                AgentEvent::Notice {
+                    level: NoticeLevel::Info,
+                    text: format!("permissions: {mode} (Claude changed them)"),
+                },
+                event,
+            ],
+            None => Vec::new(),
+        }
+    }
+
+    /// The events for the CLI's answer to one of H7's
+    /// `set_permission_mode` requests; none for any other answer.
+    fn mode_answer(&self, response: &Value) -> Vec<AgentEvent> {
+        let Some(id) = response["request_id"].as_str() else {
+            return Vec::new();
+        };
+        let mut modes = self.modes();
+        let Some(mode) = modes.asked.remove(id) else {
+            return Vec::new();
+        };
+        if response["subtype"] == "success" {
+            modes.current = mode;
+            return modes.settle().into_iter().collect();
+        }
+        let why = match (response["code"].as_str(), response["error"].as_str()) {
+            (Some(code), Some(error)) => format!(" ({code}): {error}"),
+            (None, Some(error)) => format!(": {error}"),
+            (Some(code), None) => format!(" ({code})"),
+            (None, None) => String::new(),
+        };
+        let mut events = vec![AgentEvent::Notice {
+            level: NoticeLevel::Warn,
+            text: format!(
+                "Claude refused permissions {mode}{why}; still {}",
+                modes.current
+            ),
+        }];
+        events.extend(modes.settle());
+        events
+    }
+
+    /// Keeps the tool and input of permission request `id` for its answer.
+    fn keep_input(&self, id: &str, tool: &str, input: &Value) {
+        // A panic elsewhere while holding the lock leaves the map usable.
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let asked = Asked {
+            tool: tool.to_owned(),
+            input: input.clone(),
+        };
+        open.insert(id.to_owned(), asked);
+    }
+
+    /// Takes back what was kept for open permission request `id`, if any.
+    fn take_input(&self, id: &str) -> Option<Asked> {
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         open.remove(id)
     }
@@ -242,12 +403,21 @@ impl LineCodec for ClaudeCodec {
         CodecOutput::line(self.approval_line(id, approved))
     }
 
+    fn answer(&mut self, id: &str, answers: &BTreeMap<String, String>) -> CodecOutput {
+        CodecOutput::line(self.answer_line(id, answers))
+    }
+
     fn set_model(&mut self, model: &str) -> Option<CodecOutput> {
         Some(CodecOutput::line(set_model_line(model)))
     }
 
     fn set_mode(&mut self, mode: &str) -> Option<CodecOutput> {
-        Some(CodecOutput::line(set_mode_line(mode)))
+        let (id, line) = set_mode_request(mode);
+        let mut modes = self.modes();
+        // The session records the switch as it sends it.
+        mode.clone_into(&mut modes.told);
+        modes.asked.insert(id, mode.to_owned());
+        Some(CodecOutput::line(line))
     }
 }
 
@@ -278,7 +448,7 @@ impl Backend for ClaudeBackend {
     async fn spawn(&self, config: SessionConfig) -> anyhow::Result<BackendHandle> {
         let program =
             which::which("claude").map_err(|_| anyhow::anyhow!("claude CLI not found on PATH"))?;
-        let codec = ClaudeCodec::default();
+        let codec = ClaudeCodec::with_mode(config.permission_mode.as_deref());
         spawn_json_lines(ProcessSpec {
             backend: BACKEND,
             program,
@@ -306,6 +476,10 @@ pub fn claude_args(config: &SessionConfig) -> Vec<String> {
         args.splice(1..1, ["--mcp-config".to_string(), launch.config_json()]);
     }
     args.extend(["--permission-prompt-tool".to_string(), "stdio".to_string()]);
+    // Lets `/permissions bypass` switch a running session to bypass. It does
+    // not turn bypass on: the session starts in its configured mode, and only
+    // the user's own `/permissions` (never a plugin) can pick bypass.
+    args.push("--allow-dangerously-skip-permissions".to_string());
     if let Some(mode) = &config.permission_mode {
         args.extend(["--permission-mode".to_string(), mode.clone()]);
     }
@@ -321,14 +495,17 @@ impl ClaudeCodec {
         };
         // `complete`: every part of the line is represented by `events`.
         let (mut events, complete) = match value.get("type").and_then(Value::as_str) {
-            Some("system") if value["subtype"] == "init" => (
-                vec![AgentEvent::SessionStarted {
+            Some("system") if value["subtype"] == "init" => {
+                let mut events = vec![AgentEvent::SessionStarted {
                     backend: BACKEND.into(),
                     model: string(&value["model"]),
                     backend_session_id: string(&value["session_id"]),
-                }],
-                true,
-            ),
+                }];
+                if let Some(mode) = value["permissionMode"].as_str() {
+                    events.extend(self.reported_mode(mode));
+                }
+                (events, true)
+            }
             Some("assistant") => map_blocks(&value, |block| match block["type"].as_str() {
                 Some("text") => Some(AgentEvent::AssistantText {
                     text: string(&block["text"])?,
@@ -354,6 +531,8 @@ impl ClaudeCodec {
                 _ => None,
             }),
             Some("result") => (result_events(&value), true),
+            // Kept whole as `Raw`; an answer to a mode switch says more.
+            Some("control_response") => (self.mode_answer(&value["response"]), false),
             Some("control_request") => match self.permission_request(&value) {
                 Some(event) => (vec![event], true),
                 None => (Vec::new(), false),
@@ -394,7 +573,7 @@ impl ClaudeCodec {
         let id = string(&value["request_id"])?;
         let tool = string(&request["tool_name"])?;
         let input = request["input"].clone();
-        self.keep_input(&id, &input);
+        self.keep_input(&id, &tool, &input);
         Some(AgentEvent::ApprovalRequested {
             kind: tool_kind(&tool),
             id,
@@ -461,26 +640,56 @@ impl ClaudeCodec {
     /// An allow echoes the request's input as `updatedInput` when it is still
     /// kept (see the module docs); either answer forgets it.
     pub fn approval_line(&self, id: &str, approved: bool) -> String {
-        let input = self.take_input(id);
-        let decision = match (approved, input) {
-            (true, Some(input)) => json!({"behavior": "allow", "updatedInput": input}),
+        let asked = self.take_input(id);
+        let decision = match (approved, asked) {
+            (true, Some(asked)) => json!({"behavior": "allow", "updatedInput": asked.input}),
             (true, None) => json!({"behavior": "allow"}),
+            (false, Some(asked)) if asked.tool == QUESTION_TOOL => {
+                json!({"behavior": "deny", "message": DISMISSED})
+            }
             (false, _) => json!({"behavior": "deny", "message": DENIED}),
         };
-        json!({
-            "type": "control_response",
-            "response": {"subtype": "success", "request_id": id, "response": decision},
-        })
-        .to_string()
+        control_response(id, decision)
     }
+
+    /// One stdin line (no trailing newline) that allows question request
+    /// `id` with `answers` (by question text) added to its input as
+    /// `updatedInput` (see "Questions" in the module docs).
+    pub fn answer_line(&self, id: &str, answers: &BTreeMap<String, String>) -> String {
+        let mut input = self
+            .take_input(id)
+            .map_or_else(|| json!({}), |asked| asked.input);
+        if !input.is_object() {
+            input = json!({});
+        }
+        input["answers"] = json!(answers);
+        control_response(id, json!({"behavior": "allow", "updatedInput": input}))
+    }
+}
+
+/// A `control_response` line answering control request `id` with `decision`.
+fn control_response(id: &str, decision: Value) -> String {
+    json!({
+        "type": "control_response",
+        "response": {"subtype": "success", "request_id": id, "response": decision},
+    })
+    .to_string()
 }
 
 static NEXT_CONTROL: AtomicU64 = AtomicU64::new(1);
 
 fn control_request(prefix: &str, request: Value) -> String {
-    let id = NEXT_CONTROL.fetch_add(1, Ordering::Relaxed);
-    json!({"type": "control_request", "request_id": format!("h7-{prefix}-{id}"), "request": request})
-        .to_string()
+    control_request_with_id(prefix, request).1
+}
+
+/// A control request line and its id.
+fn control_request_with_id(prefix: &str, request: Value) -> (String, String) {
+    let id = format!(
+        "h7-{prefix}-{}",
+        NEXT_CONTROL.fetch_add(1, Ordering::Relaxed)
+    );
+    let line = json!({"type": "control_request", "request_id": id, "request": request}).to_string();
+    (id, line)
 }
 
 /// One stdin line (no trailing newline) that interrupts the running turn.
@@ -495,7 +704,12 @@ pub fn set_model_line(model: &str) -> String {
 
 /// One stdin line (no trailing newline) that switches the permission mode.
 pub fn set_mode_line(mode: &str) -> String {
-    control_request(
+    set_mode_request(mode).1
+}
+
+/// [`set_mode_line`] with its request id.
+fn set_mode_request(mode: &str) -> (String, String) {
+    control_request_with_id(
         "set-mode",
         json!({"subtype": "set_permission_mode", "mode": mode}),
     )
@@ -847,7 +1061,11 @@ mod tests {
         "--verbose",
     ];
 
-    const PROMPT_ARGS: [&str; 2] = ["--permission-prompt-tool", "stdio"];
+    const PROMPT_ARGS: [&str; 3] = [
+        "--permission-prompt-tool",
+        "stdio",
+        "--allow-dangerously-skip-permissions",
+    ];
 
     #[test]
     fn args_without_a_permission_mode_route_prompts_over_stdio() {
@@ -881,6 +1099,29 @@ mod tests {
                 .unwrap();
             assert_eq!(args[at + 1], "stdio", "{mode:?}");
         }
+    }
+
+    #[test]
+    fn auto_is_a_mode_but_not_one_that_asks() {
+        assert_eq!(
+            MODES,
+            [
+                "default",
+                "acceptEdits",
+                "plan",
+                "auto",
+                "bypassPermissions"
+            ]
+        );
+        assert!(
+            !ASKING_MODES.contains(&"auto"),
+            "auto decides for itself: plugins may not deliver into it"
+        );
+        assert!(MODES.iter().all(|m| !m.is_empty()));
+        // The mode reaches the CLI as given.
+        let mut expected: Vec<String> = claude_args(&config(None));
+        expected.extend(["--permission-mode".into(), "auto".into()]);
+        assert_eq!(claude_args(&config(Some("auto"))), expected);
     }
 
     #[test]
@@ -923,6 +1164,116 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(&line).unwrap()["request"]["mode"],
             "plan"
+        );
+    }
+
+    /// What the CLI answers a `set_permission_mode` it refuses; Claude Code
+    /// documents the codes `invalid_mode`, `bypass_restricted`,
+    /// `bypass_disabled`, `bypass_not_launched` and, for `auto`,
+    /// `auto_mode_*` (the request shape is the SDK's).
+    fn refused(id: &str, error: &str, code: &str) -> String {
+        json!({
+            "type": "control_response",
+            "response": {"subtype": "error", "request_id": id, "error": error, "code": code},
+        })
+        .to_string()
+    }
+
+    fn init(mode: &str) -> String {
+        json!({"type": "system", "subtype": "init", "session_id": "s", "model": "m", "permissionMode": mode})
+            .to_string()
+    }
+
+    fn request_id(output: &CodecOutput) -> String {
+        let line: Value = serde_json::from_str(&output.lines[0]).unwrap();
+        line["request_id"].as_str().unwrap().to_owned()
+    }
+
+    fn mode_events(events: Vec<AgentEvent>) -> Vec<AgentEvent> {
+        events
+            .into_iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    AgentEvent::ModeChanged { .. } | AgentEvent::Notice { .. }
+                )
+            })
+            .collect()
+    }
+
+    /// The owner's case: cycling default, acceptEdits, plan, auto, bypass.
+    /// The CLI took auto and refused bypass (not launched with
+    /// `--allow-dangerously-skip-permissions`): the mode goes back to auto,
+    /// with a warning that says why.
+    #[test]
+    fn a_refused_mode_switch_puts_the_mode_back_and_says_why() {
+        let mut codec = ClaudeCodec::with_mode(None);
+        assert!(mode_events(codec.parse_line(&init("default"))).is_empty());
+        let auto = codec.set_mode("auto").unwrap();
+        let success = json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id(&auto)}});
+        assert!(mode_events(codec.parse_line(&success.to_string())).is_empty());
+        let bypass = codec.set_mode("bypassPermissions").unwrap();
+        let events = codec.parse_line(&refused(
+            &request_id(&bypass),
+            "Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions",
+            "bypass_not_launched",
+        ));
+        assert_eq!(
+            mode_events(events.clone()),
+            [
+                AgentEvent::Notice {
+                    level: NoticeLevel::Warn,
+                    text: "Claude refused permissions bypassPermissions (bypass_not_launched): Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions; still auto".into(),
+                },
+                AgentEvent::ModeChanged {
+                    mode: "auto".into()
+                },
+            ]
+        );
+        // The CLI's line is kept, as every control response is.
+        assert!(matches!(events.last(), Some(AgentEvent::Raw { .. })));
+        // An answer to some other request changes nothing.
+        let other = refused("h7-interrupt-9", "no turn", "x");
+        assert!(mode_events(codec.parse_line(&other)).is_empty());
+    }
+
+    /// The CLI reports its mode at the start of every turn: a mode it
+    /// changed itself (plan mode left through `ExitPlanMode`) is taken, but
+    /// not while a switch is on its way (the report may predate it).
+    #[test]
+    fn the_mode_each_turn_reports_is_taken_when_it_changed() {
+        let mut codec = ClaudeCodec::with_mode(Some("plan"));
+        assert!(mode_events(codec.parse_line(&init("plan"))).is_empty());
+        assert_eq!(
+            mode_events(codec.parse_line(&init("default"))),
+            [
+                AgentEvent::Notice {
+                    level: NoticeLevel::Info,
+                    text: "permissions: default (Claude changed them)".into(),
+                },
+                AgentEvent::ModeChanged {
+                    mode: "default".into()
+                },
+            ]
+        );
+        let pending = codec.set_mode("acceptEdits").unwrap();
+        assert!(mode_events(codec.parse_line(&init("default"))).is_empty());
+        let done = json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id(&pending)}});
+        assert!(mode_events(codec.parse_line(&done.to_string())).is_empty());
+        assert!(mode_events(codec.parse_line(&init("acceptEdits"))).is_empty());
+        // Started without a mode: the first report is what the CLI chose.
+        let codec = ClaudeCodec::with_mode(None);
+        assert_eq!(
+            mode_events(codec.parse_line(&init("plan"))),
+            [
+                AgentEvent::Notice {
+                    level: NoticeLevel::Info,
+                    text: "permissions: plan (Claude changed them)".into(),
+                },
+                AgentEvent::ModeChanged {
+                    mode: "plan".into()
+                },
+            ]
         );
     }
 
@@ -1302,5 +1653,94 @@ mod tests {
         assert_eq!(first["request"]["subtype"], "interrupt");
         assert!(first["request_id"].is_string(), "{first}");
         assert_ne!(first["request_id"], second["request_id"]);
+    }
+
+    /// A hand-written turn (not recorded from the CLI): the `tool_use` of an
+    /// `AskUserQuestion` with two questions, then its `can_use_tool` request.
+    const ASK: &str = include_str!("../../tests/fixtures/claude/ask_user_question.jsonl");
+    const ASK_ID: &str = "0b7c4e8e-ask";
+
+    #[test]
+    fn a_question_request_is_an_approval_request_for_the_question_tool() {
+        let events = parse_fixture(ASK);
+        let [call, asked] = events.as_slice() else {
+            panic!("{events:#?}")
+        };
+        assert!(
+            matches!(call, AgentEvent::ToolCall { name, .. } if name == QUESTION_TOOL),
+            "{call:?}"
+        );
+        let AgentEvent::ApprovalRequested {
+            id, tool, input, ..
+        } = asked
+        else {
+            panic!("{asked:?}")
+        };
+        assert_eq!((id.as_str(), tool.as_str()), (ASK_ID, QUESTION_TOOL));
+        assert_eq!(input["questions"][1]["multiSelect"], true);
+        assert_eq!(
+            input["questions"][0]["options"][0]["label"],
+            "Generative art"
+        );
+    }
+
+    #[test]
+    fn answers_allow_with_the_input_and_the_answers_by_question() {
+        parse_fixture(ASK);
+        let answers = BTreeMap::from([
+            (
+                "What should the project be?".to_owned(),
+                "Generative art".to_owned(),
+            ),
+            ("Which tools?".to_owned(), "plain JS, TypeScript".to_owned()),
+        ]);
+        let line = CODEC.with(|codec| codec.answer_line(ASK_ID, &answers));
+        let value: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["type"], "control_response");
+        assert_eq!(value["response"]["subtype"], "success");
+        assert_eq!(value["response"]["request_id"], ASK_ID);
+        let decision = decision(&line);
+        assert_eq!(decision["behavior"], "allow");
+        let updated = &decision["updatedInput"];
+        assert_eq!(updated["questions"][0]["header"], "Project");
+        assert_eq!(
+            updated["answers"],
+            json!({
+                "What should the project be?": "Generative art",
+                "Which tools?": "plain JS, TypeScript",
+            })
+        );
+        // Answered: a cancel of it now is not a resolution.
+        let cancel = cancel_line(ASK_ID);
+        assert!(!resolves(&parse_line(&cancel), ASK_ID));
+    }
+
+    #[test]
+    fn dismissed_questions_are_denied_with_their_own_reason() {
+        parse_fixture(ASK);
+        let line = approval_line(ASK_ID, false);
+        assert_eq!(
+            decision(&line),
+            json!({"behavior": "deny", "message": "The user dismissed the questions."})
+        );
+        // Another tool's deny keeps the usual reason.
+        let id = "test-other-deny";
+        parse_line(&permission_request_line(id));
+        assert_eq!(decision(&approval_line(id, false))["message"], DENIED);
+    }
+
+    #[test]
+    fn the_answer_command_goes_through_the_codec() {
+        parse_fixture(ASK);
+        let mut codec = CODEC.with(Clone::clone);
+        let answers = BTreeMap::from([("Which tools?".to_owned(), "mine".to_owned())]);
+        let out = LineCodec::answer(&mut codec, ASK_ID, &answers);
+        let [line] = out.lines.as_slice() else {
+            panic!("{:?}", out.lines)
+        };
+        assert_eq!(
+            decision(line)["updatedInput"]["answers"]["Which tools?"],
+            "mine"
+        );
     }
 }

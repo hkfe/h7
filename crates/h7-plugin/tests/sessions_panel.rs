@@ -22,7 +22,7 @@ use h7_protocol::rpc::{Message, Notification, Outcome, Request, Response};
 use h7_protocol::test_support::TempHome;
 use h7_protocol::transport::{Stream, connect};
 use h7_protocol::ui::{ListItem, PanelSpec, Region, StyleToken, UiEventKind, UiOp, UiPatchParams};
-use h7_protocol::ui::{UiSnapshot, Widget};
+use h7_protocol::ui::{LiveValue, UiSnapshot, Widget};
 use h7_server::plugins::PluginHost;
 use h7_server::{ServerConfig, run};
 use serde_json::{Value, json};
@@ -425,5 +425,70 @@ async fn without_its_grant_the_panel_is_not_shown() {
     assert_eq!(info.state, PluginState::NeedsApproval);
     let snapshot = attach(&mut window).await;
     assert!(snapshot.panels.is_empty(), "{snapshot:?}");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn the_chrome_fixture_fills_the_bars_and_picks_inline() {
+    let home = TempHome::new();
+    install(&home, &["chrome"]);
+    let server = serve(home).await;
+    let mut window = Conn::open().await;
+    let hello = window.hello(&["commands", "ui"]).await;
+    assert!(hello.capabilities.contains(&"ui_chrome".to_owned()));
+    let snapshot = attach(&mut window).await;
+    let header = find(&snapshot, "chrome/header");
+    assert_eq!((header.region, header.order), (Region::Header, 10));
+    let Widget::Bar { segments } = &header.widget else {
+        panic!("{:?}", header.widget)
+    };
+    assert_eq!(segments[0].text, " h7.dev ");
+    assert_eq!(segments[2].value, Some(LiveValue::Model));
+    assert_eq!(
+        find(&snapshot, "chrome/statusline").region,
+        Region::Statusline
+    );
+
+    let session = window.create().await;
+    let _: Value = ok(window
+        .request(
+            method::COMMAND_RUN,
+            json!({"session_id": session, "name": "colour"}),
+        )
+        .await);
+    let pick = format!("chrome/pick@{}", hello.client_id);
+    let ops = window.ops_within(Duration::from_millis(500)).await;
+    let opened = ops.iter().find_map(|op| match op {
+        UiOp::Upsert { panel } if panel.id == pick => Some(panel.clone()),
+        _ => None,
+    });
+    let opened = opened.unwrap_or_else(|| panic!("no picker: {ops:?}"));
+    assert_eq!(opened.region, Region::Inline);
+    assert_eq!(opened.client, Some(hello.client_id));
+
+    let _: Value = ok(window
+        .request(
+            method::UI_EVENT,
+            json!({"panel": pick, "session_id": session, "event": {"kind": "submit", "item": "2"}}),
+        )
+        .await);
+    let ops = window.ops_within(Duration::from_millis(500)).await;
+    assert!(
+        ops.iter()
+            .any(|op| matches!(op, UiOp::Remove { id } if *id == pick)),
+        "the answer closes it: {ops:?}"
+    );
+    assert!(
+        ops.iter().any(|op| matches!(op, UiOp::Upsert { panel }
+            if panel.id == "chrome/header"
+                && matches!(&panel.widget, Widget::Bar { segments }
+                    if segments[0].fg.as_deref() == Some("#5f87ff")))),
+        "the value comes back to on_pick: {ops:?}"
+    );
+    assert!(
+        ops.iter()
+            .any(|op| matches!(op, UiOp::Toast { toast } if toast.text == "header is #5f87ff")),
+        "{ops:?}"
+    );
     server.stop().await;
 }

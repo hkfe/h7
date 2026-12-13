@@ -2,8 +2,8 @@
 //! strictly into the protocol's types.
 
 use h7_protocol::ui::{
-    Block, Column, Line, ListItem, Region, Span, StyleToken, TableRow, Widget, is_ui_name,
-    validate_block,
+    Align, Block, Column, Line, ListItem, LiveValue, Paint, Region, Segment, Span, StyleToken,
+    TableRow, Widget, is_ui_name, limits as ui_limits, validate_block,
 };
 use mlua::{Function, Lua, Table, Value as LuaValue};
 use serde_json::{Map, Value};
@@ -156,6 +156,9 @@ pub(crate) fn widget(value: &Value) -> Result<Widget, String> {
                 })
                 .collect::<Result<_, _>>()?,
         },
+        "bar" => Widget::Bar {
+            segments: segments(map.get("segments").unwrap_or(&Value::Null))?,
+        },
         "progress" => Widget::Progress {
             value: match map.get("value") {
                 None | Some(Value::Null) => None,
@@ -165,10 +168,98 @@ pub(crate) fn widget(value: &Value) -> Result<Widget, String> {
         },
         other => {
             return Err(format!(
-                "unknown widget '{other}': use text, list, picker, table or progress"
+                "unknown widget '{other}': use text, list, picker, table, progress or bar"
             ));
         }
     })
+}
+
+fn flag(map: &Map<String, Value>, key: &str) -> Result<bool, String> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(other) => Err(format!(
+            "a segment's {key} must be a boolean, not {}",
+            kind(other)
+        )),
+    }
+}
+
+/// One bar segment: a string, or `{ text?, value?, tone?, fg?, bg?, bold?, italic?,
+/// underline?, align?, priority? }`.
+pub(crate) fn segment(value: &Value) -> Result<Segment, String> {
+    let map = match value {
+        Value::String(text) => return Ok(Segment::text(text.clone())),
+        Value::Object(map) => map,
+        other => {
+            return Err(format!(
+                "a segment is a string or a table, not {}",
+                kind(other)
+            ));
+        }
+    };
+    let text = string(map, "text", "a segment")?.unwrap_or_default();
+    let live = match string(map, "value", "a segment")? {
+        None => None,
+        Some(name) => Some(LiveValue::parse(&name).ok_or_else(|| {
+            let names: Vec<&str> = LiveValue::ALL.iter().map(|v| v.name()).collect();
+            format!("unknown value '{name}': use {}", names.join(", "))
+        })?),
+    };
+    if text.is_empty() && live.is_none() {
+        return Err("a segment needs text or a value".into());
+    }
+    let tone = match string(map, "tone", "a segment")?.or(string(map, "style", "a segment")?) {
+        None => StyleToken::Text,
+        Some(name) => StyleToken::parse(&name).ok_or_else(|| {
+            format!("unknown tone '{name}': use text, dim, accent, title, code, ok, warn or error")
+        })?,
+    };
+    let colour = |key: &str| -> Result<Option<String>, String> {
+        let Some(c) = string(map, key, "a segment")? else {
+            return Ok(None);
+        };
+        Paint::parse(&c)
+            .map(|_| Some(c.clone()))
+            .ok_or_else(|| format!("a segment's {key} '{c}' is not a tone name or #rrggbb"))
+    };
+    let align = match string(map, "align", "a segment")? {
+        None => Align::Left,
+        Some(name) => Align::parse(&name)
+            .ok_or_else(|| format!("unknown align '{name}': use left, center or right"))?,
+    };
+    let priority = match map.get("priority") {
+        None | Some(Value::Null) => None,
+        Some(p) => Some(
+            p.as_i64()
+                .and_then(|p| i32::try_from(p).ok())
+                .ok_or("a segment's priority is a whole number")?,
+        ),
+    };
+    Ok(Segment {
+        text,
+        value: live,
+        tone,
+        fg: colour("fg")?,
+        bg: colour("bg")?,
+        bold: flag(map, "bold")?,
+        italic: flag(map, "italic")?,
+        underline: flag(map, "underline")?,
+        align,
+        priority,
+    })
+}
+
+/// A bar's segments: an array (an empty one clears the bar).
+pub(crate) fn segments(value: &Value) -> Result<Vec<Segment>, String> {
+    let list = match value {
+        Value::Null => &[][..],
+        other => array(Some(other), "the segments")?,
+    };
+    if list.len() > ui_limits::MAX_SEGMENTS {
+        return Err(format!("at most {} segments", ui_limits::MAX_SEGMENTS));
+    }
+    list.iter().map(segment).collect()
 }
 
 /// A formatter's result: a string (one line), or an array of lines, each a string or { text, style }.
@@ -362,6 +453,48 @@ mod tests {
         assert!(
             matches!(table, Widget::Table { ref columns, ref rows } if columns[0].width == Some(8) && rows[0].cells.len() == 2)
         );
+    }
+
+    #[test]
+    fn segments_are_read_strictly() {
+        let got = segments(&json!([
+            "plain",
+            { "text": "h7.dev", "tone": "accent", "bold": true },
+            { "value": "model", "align": "right", "fg": "#112233", "priority": 3 },
+        ]))
+        .unwrap();
+        assert_eq!(got[0], Segment::text("plain"));
+        assert_eq!(
+            (got[1].tone, got[1].bold, got[1].align),
+            (StyleToken::Accent, true, Align::Left)
+        );
+        assert_eq!(
+            (
+                got[2].value,
+                got[2].align,
+                got[2].fg.as_deref(),
+                got[2].priority
+            ),
+            (
+                Some(LiveValue::Model),
+                Align::Right,
+                Some("#112233"),
+                Some(3)
+            )
+        );
+        assert_eq!(segments(&json!({})).unwrap(), vec![]);
+        for (bad, why) in [
+            (json!([{ "value": "weather" }]), "weather"),
+            (json!([{ "text": "x", "align": "middle" }]), "middle"),
+            (json!([{ "text": "x", "fg": "orange" }]), "orange"),
+            (json!([{ "text": "x", "bold": "yes" }]), "bold"),
+            (json!([{ "tone": "ok" }]), "text or a value"),
+            (json!([42]), "a number"),
+        ] {
+            let error = segments(&bad).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        }
+        assert!(segments(&json!(vec!["x"; ui_limits::MAX_SEGMENTS + 1])).is_err());
     }
 
     #[test]

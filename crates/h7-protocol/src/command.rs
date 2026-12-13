@@ -2,7 +2,9 @@
 //! here, beside the events, so that every part of H7 (the server's backends,
 //! later the plugin host) uses one type. Not sent over the wire: clients ask
 //! with methods (`session.send`, `session.interrupt`, `session.approve`,
-//! `session.close`) and the server turns those into commands.
+//! `session.answer`, `session.close`) and the server turns those into commands.
+
+use std::collections::BTreeMap;
 
 /// One command to an agent backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +15,13 @@ pub enum AgentCommand {
     Interrupt,
     /// A client's answer to the backend's `ApprovalRequested { id, .. }`.
     Approval { id: String, approved: bool },
+    /// Allows the backend's `ApprovalRequested { id, .. }` for a question
+    /// tool (`AskUserQuestion`) with the user's answers, by question text.
+    /// A backend without question tools takes it as an allow.
+    Answer {
+        id: String,
+        answers: BTreeMap<String, String>,
+    },
     /// Stops the agent; its event stream then ends with `SessionExited`.
     Shutdown,
     /// Switches the agent's model; the name is one of the backend's `BackendInfo::models`.

@@ -418,7 +418,7 @@ fn key(
             "h7.key: '{key}' is not a key (ctrl+, alt+ and shift+ before a letter or digit, or f1 to f12)"
         )));
     };
-    // A key runs its command with the plugin's arguments: bound to `/mode` it
+    // A key runs its command with the plugin's arguments: bound to `/permissions` it
     // would switch the user's session to any mode, which plugins may not pick.
     if BUILTIN_COMMANDS.contains(&command.as_str()) {
         return Err(HostError::invalid_argument(format!(
@@ -631,7 +631,7 @@ mod tests {
                 r#"h7.command("help", f)"#,
                 r#"h7.command({ name = "help" }, f)"#,
                 r#"h7.command("model", f)"#,
-                r#"h7.command({ name = "mode" }, f)"#,
+                r#"h7.command({ name = "permissions" }, f)"#,
                 r#"h7.command({ name = "a", description = string.rep("x", 121) }, f)"#,
                 r#"h7.tool({ name = "a.b", description = "", input_schema = {} }, f)"#,
                 r#"h7.tool({ name = "t", description = "d", input_schema = "x" }, f)"#,
@@ -652,12 +652,13 @@ mod tests {
             }
             for body in [
                 r#"h7.command("model", f)"#,
-                r#"h7.command({ name = "mode" }, f)"#,
+                r#"h7.command({ name = "permissions" }, f)"#,
+                r#"h7.command("permissions", f)"#,
             ] {
-                let name = if body.contains("model") {
-                    "model"
+                let name = if body.contains("permissions") {
+                    "permissions"
                 } else {
-                    "mode"
+                    "model"
                 };
                 assert_eq!(
                     message_of(&st, body).await,
@@ -903,7 +904,7 @@ mod tests {
             st.open_registry();
             for body in [
                 r#"h7.command("model", { description = "x" }, f)"#,
-                r#"h7.command({ name = "mode", args = {} }, f)"#,
+                r#"h7.command({ name = "permissions", args = {} }, f)"#,
             ] {
                 assert_eq!(code_of(&st, body).await, "invalid_argument", "{body}");
                 assert!(
@@ -952,11 +953,11 @@ mod tests {
                 ]
             );
             // A key bound to a built-in would run it with the plugin's arguments,
-            // so `/mode bypassPermissions` with no approval of the plugin at all.
+            // so `/permissions bypassPermissions` with no approval of the plugin at all.
             for body in [
-                r#"h7.key("ctrl+b", "mode", "bypassPermissions")"#,
-                r#"h7.key("ctrl+b", "mode", "plan")"#,
-                r#"h7.key("ctrl+b", "mode")"#,
+                r#"h7.key("ctrl+b", "permissions", "bypassPermissions")"#,
+                r#"h7.key("ctrl+b", "permissions", "plan")"#,
+                r#"h7.key("ctrl+b", "permissions")"#,
                 r#"h7.key("ctrl+b", "model", "opus")"#,
                 r#"h7.key("ctrl+b", "help")"#,
             ] {

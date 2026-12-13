@@ -564,12 +564,13 @@ async fn hello_advertises_commands_and_plugins_only_with_a_host() {
             "approvals",
             "unsubscribe",
             "commands",
-            "completion"
+            "completion",
+            "questions"
         ]
     );
     let list: CommandListResult = ok(c.request(method::COMMAND_LIST, json!({})).await);
     let names: Vec<_> = list.commands.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["model", "mode"]);
+    assert_eq!(names, ["model", "permissions"]);
     for name in [method::PLUGIN_LIST, method::TOOL_LIST] {
         let (code, _) = err(c.request(name, json!({})).await);
         assert_eq!(code, code::METHOD_NOT_FOUND, "{name}");
@@ -592,7 +593,10 @@ async fn command_run_reaches_the_host_and_its_notice_the_session() {
         .iter()
         .map(|c| (c.name.as_str(), c.plugin.as_str()))
         .collect();
-    assert_eq!(names, [("model", "h7"), ("mode", "h7"), ("hello", "stub")]);
+    assert_eq!(
+        names,
+        [("model", "h7"), ("permissions", "h7"), ("hello", "stub")]
+    );
 
     // The stub also lists `model`; the built-in runs, not the stub's.
     let _: Empty = ok(c
@@ -864,7 +868,7 @@ async fn plugins_label_sessions_and_clients_see_the_labels() {
         prompt: None,
         permission_mode: None,
     };
-    let a = actions.create(params).await.unwrap();
+    let a = actions.create("stub", params).await.unwrap();
     let set: LabelChanges = [("role".to_string(), Some("reviewer".to_string()))].into();
     let now = actions.label(&a, set).unwrap();
     assert_eq!(now.get(ROLE_LABEL).map(String::as_str), Some("reviewer"));
@@ -898,15 +902,15 @@ async fn core_actions_reach_the_sessions() {
         prompt: None,
         permission_mode: None,
     };
-    let a = actions.create(new(&cwd)).await.unwrap();
-    let b = actions.create(new(&cwd)).await.unwrap();
+    let a = actions.create("stub", new(&cwd)).await.unwrap();
+    let b = actions.create("stub", new(&cwd)).await.unwrap();
     assert_eq!(actions.list().len(), 2);
     assert_eq!(
         actions.backend_info(&a).unwrap().models,
         ["fake-1", "fake-2"]
     );
     actions.attach(&b, "stub", "ctx".into()).unwrap();
-    let turn = actions.relay(&a, &b, "ping".into()).await.unwrap();
+    let turn = actions.relay("stub", &a, &b, "ping".into()).await.unwrap();
     let outcome = actions
         .wait(&b, WaitFor::Turn(turn), Duration::from_secs(5))
         .await
@@ -922,7 +926,6 @@ async fn core_actions_reach_the_sessions() {
             .iter()
             .any(|(_, e)| matches!(e, AgentEvent::Relay { hop: 1, .. }))
     );
-    actions.set_mode(&a, "plan".into()).await.unwrap();
     assert!(matches!(
         actions.set_model(&a, "nope".into()).await,
         Err(CoreError::Session(SessionError::Unsupported(_)))
@@ -969,7 +972,7 @@ async fn plugins_cannot_pick_a_mode_that_never_asks() {
         prompt: None,
         permission_mode: mode.map(str::to_string),
     };
-    let a = actions.create(new(None)).await.unwrap();
+    let a = actions.create("stub", new(None)).await.unwrap();
     // Only the modes the backend lists as asking are open to plugins: an
     // allow-list, so `acceptEdits` (edits without asking) and any mode a
     // backend adds later are refused too.
@@ -980,21 +983,15 @@ async fn plugins_cannot_pick_a_mode_that_never_asks() {
         "acceptEdits",
         "PLAN",
     ] {
-        let error = actions.set_mode(&a, mode.into()).await.unwrap_err();
-        assert!(
-            matches!(error, CoreError::Denied(_)) && error.to_string().contains("ask"),
-            "{mode}: {error}"
-        );
-        let error = actions.create(new(Some(mode))).await.unwrap_err();
+        let error = actions.create("stub", new(Some(mode))).await.unwrap_err();
         assert!(
             matches!(error, CoreError::Denied(_)) && error.to_string().contains("ask"),
             "{mode}: {error}"
         );
     }
     assert_eq!(actions.list().len(), 1);
-    // Modes that still ask stay open to plugins.
-    actions.set_mode(&a, "plan".into()).await.unwrap();
-    let b = actions.create(new(Some("plan"))).await.unwrap();
+    // Modes that still ask stay open to a session a plugin creates.
+    let b = actions.create("stub", new(Some("plan"))).await.unwrap();
     assert_eq!(
         actions.backend("fake").map(|info| info.asking_modes),
         Some(&["default", "plan"][..])
@@ -1007,17 +1004,20 @@ async fn plugins_cannot_pick_a_mode_that_never_asks() {
         json!({"backend": "fake", "cwd": std::env::temp_dir(), "permission_mode": "acceptEdits"});
     let wild: SessionCreateResult = ok(c.request(method::SESSION_CREATE, params).await);
     let wild = wild.session_id;
-    let error = actions.relay(&a, &wild, "hi".into()).await.unwrap_err();
+    let error = actions
+        .relay("stub", &a, &wild, "hi".into())
+        .await
+        .unwrap_err();
     assert!(
         matches!(error, CoreError::Denied(_)) && error.to_string().contains("acceptEdits"),
         "{error}"
     );
     assert!(matches!(
-        refuse_unasked_session(&*actions, &wild),
+        refuse_unasked_session(&*actions, &wild, &[]),
         Err(CoreError::Denied(_))
     ));
-    refuse_unasked_session(&*actions, &b).unwrap();
-    actions.relay(&wild, &b, "hi".into()).await.unwrap();
+    refuse_unasked_session(&*actions, &b, &[]).unwrap();
+    actions.relay("stub", &wild, &b, "hi".into()).await.unwrap();
     shutdown(c, server).await;
 }
 
@@ -1063,37 +1063,129 @@ async fn a_plugin_cannot_widen_a_codex_session() {
     c.hello(&[]).await;
     // The stub host holds no grant at all: what any plugin can reach.
     let actions = stub.actions().await;
-    let id = actions
-        .create(SessionCreateParams {
-            backend: "codex".into(),
-            cwd: std::env::temp_dir(),
-            prompt: None,
-            permission_mode: Some("read-only".into()),
-        })
-        .await
-        .unwrap();
-    // Neither the mode that never asks nor Codex's workspace-write default.
+    let codex = |mode: &str| SessionCreateParams {
+        backend: "codex".into(),
+        cwd: std::env::temp_dir(),
+        prompt: None,
+        permission_mode: Some(mode.into()),
+    };
+    // Neither the mode that never asks nor Codex's workspace-write default
+    // (and plugins have no way to switch a session's mode at all).
     for mode in ["full-access", "default"] {
-        let error = actions.set_mode(&id, mode.into()).await.unwrap_err();
+        let error = actions.create("stub", codex(mode)).await.unwrap_err();
         assert!(matches!(error, CoreError::Denied(_)), "{mode}: {error}");
     }
     // A mode in which Codex asks stays open to plugins.
-    actions.set_mode(&id, "read-only".into()).await.unwrap();
-    let turn = actions.send(&id, "settings".into()).await.unwrap();
-    let outcome = actions
-        .wait(&id, WaitFor::Turn(turn), Duration::from_secs(10))
-        .await
-        .unwrap();
-    // The turn Codex ran asked for approvals inside the read-only sandbox,
-    // never `never` with `dangerFullAccess`.
+    let id = actions.create("stub", codex("read-only")).await.unwrap();
     assert_eq!(
-        outcome.turn.unwrap().result.as_deref(),
-        Some("settings: model=- approval=untrusted sandbox=readOnly")
+        actions
+            .list()
+            .into_iter()
+            .find(|s| s.id == id)
+            .and_then(|s| s.mode)
+            .as_deref(),
+        Some("read-only")
     );
     actions.close(&id).await.unwrap();
     // SAFETY: as above.
     unsafe { std::env::remove_var("H7_CODEX_BIN") };
     shutdown(c, server).await;
+}
+
+#[tokio::test]
+async fn the_user_can_grant_one_plugin_a_mode_that_never_asks() {
+    let _home = TempHome::new();
+    std::fs::write(
+        h7_protocol::paths::config_file(),
+        "[plugins.dispatch]\nallow_modes = [\"bypassPermissions\"]\n",
+    )
+    .unwrap();
+    let stub = Arc::new(StubHost::default());
+    let server = start(Some(stub.clone()));
+    let mut c = Conn::open().await;
+    c.hello(&[]).await;
+    let actions = stub.actions().await;
+    let new = |mode: &str| SessionCreateParams {
+        backend: "fake".into(),
+        cwd: std::env::temp_dir(),
+        prompt: None,
+        permission_mode: Some(mode.to_string()),
+    };
+    assert_eq!(actions.allowed_modes("dispatch"), ["bypassPermissions"]);
+    assert!(actions.allowed_modes("other").is_empty());
+    // Granted: dispatch may start a session in bypass, and say so in it.
+    let a = actions
+        .create("dispatch", new("bypassPermissions"))
+        .await
+        .unwrap();
+    let said = actions
+        .history(&a, 0, 100)
+        .unwrap()
+        .into_iter()
+        .any(|(_, event)| {
+            matches!(event, AgentEvent::Notice { text, .. }
+            if text == "dispatch started a session in bypass (granted in config.toml)")
+        });
+    assert!(said, "{:?}", actions.history(&a, 0, 100));
+    // Codex's name for the same mode is granted with it.
+    actions
+        .create("dispatch", new("full-access"))
+        .await
+        .unwrap();
+    // Not granted: other modes, and every other plugin.
+    let error = actions
+        .create("dispatch", new("acceptEdits"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, CoreError::Denied(_)), "{error}");
+    let error = actions
+        .create("other", new("bypassPermissions"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, CoreError::Denied(_)), "{error}");
+    // Sending into such a session: dispatch may, another plugin may not.
+    let b = actions.create("dispatch", new("plan")).await.unwrap();
+    actions
+        .relay("dispatch", &b, &a, "go".into())
+        .await
+        .unwrap();
+    let error = actions
+        .relay("other", &b, &a, "go".into())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, CoreError::Denied(_)), "{error}");
+    shutdown(c, server).await;
+}
+
+#[test]
+fn no_plugin_can_write_the_grant() {
+    let _home = TempHome::new();
+    let path = h7_protocol::paths::config_file();
+    let config = h7_server::config::ConfigStore::new(path.clone());
+    let error = config
+        .set_plugin_value(
+            "dispatch",
+            "allow_modes",
+            Some(json!(["bypassPermissions"])),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("allow_modes"), "{error}");
+    std::fs::write(
+        &path,
+        "[plugins.dispatch]\nallow_modes = [\"bypassPermissions\"]\n",
+    )
+    .unwrap();
+    assert!(
+        config
+            .set_plugin_value("dispatch", "allow_modes", None)
+            .is_err()
+    );
+    assert_eq!(
+        config.plugin_value("dispatch", "allow_modes"),
+        Some(json!(["bypassPermissions"]))
+    );
+    // Nor declare it as a setting, which `config.set` could then write.
+    assert!(!h7_protocol::plugin::is_setting_key("allow_modes"));
 }
 
 #[tokio::test]

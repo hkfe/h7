@@ -5,6 +5,12 @@ use serde_json::Value;
 
 use crate::ui::Block;
 
+/// Claude Code's tool that asks the user questions. Its `ApprovalRequested`
+/// is a question, not a risky action: a client with the `questions`
+/// capability answers it with `session.answer`. Input:
+/// `{"questions":[{"question","header","multiSelect","options":[{"label","description"}]}]}`.
+pub const QUESTION_TOOL: &str = "AskUserQuestion";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
@@ -100,6 +106,13 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         view: Option<Block>,
     },
+    /// The backend's own word on the session's permission mode, when it
+    /// differs from what H7 last recorded: it refused a switch, or the
+    /// agent changed mode itself (Claude Code leaving plan mode). The server
+    /// takes it as the session's mode. Never passes through plugins.
+    ModeChanged {
+        mode: String,
+    },
     /// What a client reads for an event type it does not know, sent by a
     /// newer server; its fields are dropped. Clients show nothing for it and
     /// keep going. Only ever produced by deserialisation: a server must never
@@ -109,7 +122,7 @@ pub enum AgentEvent {
 }
 
 /// Every event type, in variant order; the ones in `NOT_HOOKABLE` never pass through plugins.
-pub const EVENT_TYPES: [&str; 16] = [
+pub const EVENT_TYPES: [&str; 17] = [
     "session_started",
     "user_message",
     "assistant_text",
@@ -126,10 +139,13 @@ pub const EVENT_TYPES: [&str; 16] = [
     "context",
     "relay",
     "custom",
+    "mode_changed",
 ];
 
-/// Event types recorded by the server itself: never passed through plugins, refused by h7.on.
-pub const NOT_HOOKABLE: [&str; 4] = ["notice", "context", "relay", "custom"];
+/// Event types recorded by the server itself, or (`mode_changed`) the
+/// backend's word on the permission mode: never passed through plugins,
+/// refused by h7.on.
+pub const NOT_HOOKABLE: [&str; 5] = ["notice", "context", "relay", "custom", "mode_changed"];
 
 impl AgentEvent {
     /// The value of the event's `type` field on the wire; "unknown" for `Unknown`.
@@ -151,6 +167,7 @@ impl AgentEvent {
             AgentEvent::Context { .. } => "context",
             AgentEvent::Relay { .. } => "relay",
             AgentEvent::Custom { .. } => "custom",
+            AgentEvent::ModeChanged { .. } => "mode_changed",
             AgentEvent::Unknown => "unknown",
         }
     }
@@ -293,6 +310,7 @@ mod tests {
                 data: json!({}),
                 view: None,
             },
+            AgentEvent::ModeChanged { mode: "m".into() },
         ];
         let names: Vec<&str> = samples.iter().map(AgentEvent::type_name).collect();
         assert_eq!(names, EVENT_TYPES);
@@ -679,6 +697,16 @@ mod tests {
     }
 
     #[test]
+    fn mode_changed_on_the_wire() {
+        let event = AgentEvent::ModeChanged {
+            mode: "auto".into(),
+        };
+        let wire = json!({"type": "mode_changed", "mode": "auto"});
+        assert_eq!(serde_json::to_value(&event).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<AgentEvent>(wire).unwrap(), event);
+    }
+
+    #[test]
     fn every_variant_has_its_type_name_in_event_types() {
         let names: Vec<&str> = [
             AgentEvent::Context {
@@ -697,12 +725,18 @@ mod tests {
                 data: Value::Null,
                 view: None,
             },
+            AgentEvent::ModeChanged {
+                mode: String::new(),
+            },
         ]
         .iter()
         .map(AgentEvent::type_name)
         .collect();
-        assert_eq!(names, ["context", "relay", "custom"]);
-        assert_eq!(&EVENT_TYPES[13..], ["context", "relay", "custom"]);
+        assert_eq!(names, ["context", "relay", "custom", "mode_changed"]);
+        assert_eq!(
+            &EVENT_TYPES[13..],
+            ["context", "relay", "custom", "mode_changed"]
+        );
         for name in NOT_HOOKABLE {
             assert!(EVENT_TYPES.contains(&name), "{name}");
         }

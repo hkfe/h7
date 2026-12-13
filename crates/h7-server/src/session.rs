@@ -141,7 +141,7 @@
 //! `set_model` and `set_mode` check the name against the backend's
 //! `BackendInfo::{models, modes}` (an empty list: the backend cannot switch),
 //! hand the command to the backend and record a `Notice { Info, "model: <name>" }`
-//! (or `"mode: ..."`), all in one critical section like an interrupt. The
+//! (or `"permissions: ..."`), all in one critical section like an interrupt. The
 //! switch is recorded when it is handed to the backend; a later
 //! `SessionStarted` (a backend that reports its model again) overrides
 //! `model`, which is the truth. The notice bypasses the bus.
@@ -787,6 +787,19 @@ impl SessionManager {
         self.get(id)?.approve(approval_id, approved).await
     }
 
+    /// Allows pending approval `approval_id`, a question tool's, with the
+    /// user's answers by question text; otherwise as [`Self::approve`].
+    pub async fn answer(
+        &self,
+        id: &str,
+        approval_id: String,
+        answers: BTreeMap<String, String>,
+    ) -> Result<(), SessionError> {
+        self.get(id)?
+            .approve_with(approval_id, true, Some(answers))
+            .await
+    }
+
     /// Whether a plugin tool call made by the agent of session `id` may run.
     /// For a backend that gates tools, the session asks for approval and this
     /// waits for the answer (see "Plugin tool gate" in the module docs);
@@ -1046,6 +1059,8 @@ impl Log {
     fn append(&mut self, event: AgentEvent) -> bool {
         match &event {
             AgentEvent::SessionStarted { model, .. } => self.model.clone_from(model),
+            // The backend refused a switch, or changed mode itself.
+            AgentEvent::ModeChanged { mode } => self.mode = Some(mode.clone()),
             AgentEvent::Usage {
                 input_tokens,
                 output_tokens,
@@ -1857,9 +1872,14 @@ impl Session {
             Switch::Model => (info.models, "model"),
             Switch::Mode => (info.modes, "mode"),
         };
+        // The mode is what users know as the session's permissions.
+        let (what_it_is, notice_name) = match what {
+            Switch::Model => ("models", "model"),
+            Switch::Mode => ("permissions", "permissions"),
+        };
         if allowed.is_empty() {
             return Err(SessionError::Unsupported(format!(
-                "{} cannot switch {noun}s",
+                "{} cannot switch {what_it_is}",
                 info.name
             )));
         }
@@ -1886,7 +1906,7 @@ impl Session {
         }
         log.append(AgentEvent::Notice {
             level: NoticeLevel::Info,
-            text: format!("{noun}: {name}"),
+            text: format!("{notice_name}: {name}"),
         });
         Ok(())
     }
@@ -2007,6 +2027,16 @@ impl Session {
         approval_id: String,
         approved: bool,
     ) -> Result<(), SessionError> {
+        self.approve_with(approval_id, approved, None).await
+    }
+
+    /// [`Self::approve`], an allow carrying `answers` when given.
+    async fn approve_with(
+        self: &Arc<Self>,
+        approval_id: String,
+        approved: bool,
+        answers: Option<BTreeMap<String, String>>,
+    ) -> Result<(), SessionError> {
         let not_pending = || SessionError::ApprovalNotPending(approval_id.clone());
         let gated = {
             let mut log = self.lock();
@@ -2079,9 +2109,15 @@ impl Session {
                 approved,
             });
             debug_assert!(recorded, "checked pending under this lock");
-            permit.send(AgentCommand::Approval {
-                id: approval_id,
-                approved,
+            permit.send(match answers {
+                Some(answers) if approved => AgentCommand::Answer {
+                    id: approval_id,
+                    answers,
+                },
+                _ => AgentCommand::Approval {
+                    id: approval_id,
+                    approved,
+                },
             });
         }
         self.apply_after(after);
@@ -2712,6 +2748,25 @@ mod tests {
         sessions.set_mode(&id, "plan".into()).await.unwrap();
         let info = sessions.list().into_iter().find(|s| s.id == id).unwrap();
         assert_eq!(info.mode.as_deref(), Some("plan"));
+    }
+
+    /// A switch is recorded when it is sent; the backend's own word on its
+    /// mode (a refused switch, a mode it changed itself) then wins.
+    #[tokio::test]
+    async fn the_mode_the_backend_reports_is_listed() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(None)).await;
+        let mut sub = sessions.subscribe(&id, 0).unwrap();
+        sessions.set_mode(&id, "plan".into()).await.unwrap();
+        sessions.send(&id, "become default".into()).await.unwrap();
+        let events = follow(&mut sub, is_turn_end).await;
+        assert!(events.iter().any(|(_, e)| *e
+            == AgentEvent::ModeChanged {
+                mode: "default".into()
+            }));
+        let info = sessions.list().into_iter().find(|s| s.id == id).unwrap();
+        assert_eq!(info.mode.as_deref(), Some("default"));
     }
 
     #[tokio::test]
@@ -3792,6 +3847,7 @@ mod tests {
                         }
                         AgentCommand::Interrupt
                         | AgentCommand::Approval { .. }
+                        | AgentCommand::Answer { .. }
                         | AgentCommand::SetModel(_)
                         | AgentCommand::SetMode(_) => {}
                         AgentCommand::Shutdown => break,
@@ -4563,7 +4619,12 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|c| matches!(c, AgentCommand::Approval { .. }))
+                .filter(|c| {
+                    matches!(
+                        c,
+                        AgentCommand::Approval { .. } | AgentCommand::Answer { .. }
+                    )
+                })
                 .cloned()
                 .collect()
         }
@@ -4595,6 +4656,7 @@ mod tests {
                             turn: None,
                         }],
                         AgentCommand::Approval { .. }
+                        | AgentCommand::Answer { .. }
                         | AgentCommand::SetModel(_)
                         | AgentCommand::SetMode(_) => vec![],
                         AgentCommand::Shutdown => break,
@@ -4690,6 +4752,52 @@ mod tests {
         assert_eq!(
             resolutions(&events),
             vec![resolved("x", true), resolved("y", false)]
+        );
+    }
+
+    #[tokio::test]
+    async fn answers_to_questions_reach_the_backend_as_an_allow_with_them() {
+        let _home = TempHome::new();
+        let (sessions, backend) = asker_manager(EventBus::new());
+        let id = create(&sessions, asker_params()).await;
+        sessions.send(&id, "q".into()).await.unwrap();
+        wait_pending(&sessions, 1).await;
+        let answers = BTreeMap::from([("Which?".to_owned(), "this one".to_owned())]);
+        sessions
+            .answer(&id, "q".into(), answers.clone())
+            .await
+            .unwrap();
+        assert_eq!(sessions.list()[0].pending_approvals, 0);
+        assert_not_pending(sessions.answer(&id, "q".into(), answers.clone()).await, "q");
+        wait_approvals_received(&backend, 1).await;
+        assert_eq!(
+            backend.approvals(),
+            vec![AgentCommand::Answer {
+                id: "q".into(),
+                answers
+            }]
+        );
+        let events = sessions.subscribe(&id, 0).unwrap().replay;
+        assert_eq!(resolutions(&events), vec![resolved("q", true)]);
+    }
+
+    #[tokio::test]
+    async fn the_fake_question_turn_takes_the_answers() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(Some("question"))).await;
+        events_until(&sessions, &id, |e| {
+            matches!(e, AgentEvent::ApprovalRequested { tool, .. } if tool == "AskUserQuestion")
+        })
+        .await;
+        let answers = BTreeMap::from([("Which tools?".to_owned(), "plain JS".to_owned())]);
+        sessions.answer(&id, "q1".into(), answers).await.unwrap();
+        let events = events_until(&sessions, &id, is_turn_end).await;
+        assert!(
+            events.iter().any(|(_, e)| matches!(e,
+                AgentEvent::ToolResult { output, is_error: false, .. }
+                    if output.as_str().is_some_and(|o| o.contains(r#""Which tools?"="plain JS""#)))),
+            "{events:?}"
         );
     }
 

@@ -13,6 +13,7 @@ pub mod registry;
 pub mod run;
 pub mod send;
 pub mod server;
+pub mod theme;
 
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;

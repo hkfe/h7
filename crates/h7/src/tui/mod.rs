@@ -9,9 +9,21 @@
 //! `run` gives it the real terminal.
 
 pub mod app;
+pub mod bottom;
+pub mod card;
+pub mod dev;
+pub mod diff;
+pub mod glyphs;
 pub mod keys;
 pub mod layout;
+pub mod markdown;
+pub mod modes;
+pub mod popup;
+pub mod question;
+pub mod rows;
 pub mod theme;
+pub mod theme_file;
+pub mod tools;
 pub mod transcript;
 pub mod ui;
 pub mod view;
@@ -32,15 +44,18 @@ use crossterm::cursor;
 use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
     EnableFocusChange, EnableMouseCapture, Event, EventStream, KeyEventKind,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::style::ResetColor;
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use futures_core::Stream;
 use h7_client::{Client, ClientError};
+use h7_protocol::event::AgentEvent;
 use h7_protocol::methods::{
-    Empty, SessionApproveParams, SessionCreateParams, SessionCreateResult, SessionEventParams,
-    SessionIdParams, SessionInfo, SessionListResult, SessionSendParams, SessionSendResult,
-    SessionStateParams, SessionSubscribeParams, SessionSubscribeResult, capability, method,
+    Empty, SessionAnswerParams, SessionApproveParams, SessionCreateParams, SessionCreateResult,
+    SessionEventParams, SessionIdParams, SessionInfo, SessionListResult, SessionSendParams,
+    SessionSendResult, SessionStateParams, SessionSubscribeParams, SessionSubscribeResult,
+    capability, method,
 };
 use h7_protocol::plugin::{
     CommandCompleteParams, CommandCompleteResult, CommandListResult, CommandRunParams,
@@ -51,20 +66,71 @@ use h7_protocol::rpc::Notification;
 use h7_protocol::ui::{UiOp, UiPatchParams, UiSnapshot};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
-use ratatui::style::Color;
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::MissedTickBehavior;
 
 use self::app::{Action, App, Effect, Mode};
 use self::theme::Theme;
-use crate::screensaver::{self, Animation};
+use crate::screensaver::{self, Animation, Grain};
 
 /// What the terminal reports: keys, pastes, the mouse, focus and size.
 pub type TermEvent = Event;
 
 /// How often the model is told the time when nothing else happens.
 const TICK: Duration = Duration::from_millis(250);
+
+/// How often it does while something works: the spinner moves at 10 frames
+/// a second.
+pub const TICK_FAST: Duration = Duration::from_millis(100);
+
+/// How often the model is told the time now: fast while the session on screen
+/// works (the spinner and the clocks move), unless the terminal asked for less
+/// motion, which only needs the seconds.
+fn tick_interval(app: &App) -> Duration {
+    if app.animating() { TICK_FAST } else { TICK }
+}
+
+/// The loop's timer, which `retune` sets to the pace the model asks for.
+struct Ticker {
+    every: Duration,
+    interval: tokio::time::Interval,
+}
+
+impl Ticker {
+    fn new(every: Duration) -> Ticker {
+        let mut interval = tokio::time::interval(every);
+        interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        Ticker { every, interval }
+    }
+
+    /// Changes the pace; true if it was not already that.
+    fn retune(&mut self, every: Duration) -> bool {
+        if every == self.every {
+            return false;
+        }
+        *self = Ticker::new(every);
+        true
+    }
+
+    async fn tick(&mut self) {
+        self.interval.tick().await;
+    }
+}
+
+/// Whether `action` is what the bell is for (a turn ended, an approval was
+/// asked) while the bell is on and the terminal is not in focus.
+fn rings(bell: bool, focused: bool, live: bool, action: &Action) -> bool {
+    bell && !focused
+        && live
+        && matches!(
+            action,
+            Action::Event {
+                event: AgentEvent::TurnCompleted { .. } | AgentEvent::ApprovalRequested { .. },
+                ..
+            }
+        )
+}
 
 /// The most notifications applied between two redraws, so that a long replay
 /// neither draws once per event nor keeps the screen from updating.
@@ -81,6 +147,14 @@ pub struct TuiArgs {
     #[arg(long)]
     no_color: bool,
 
+    /// ASCII glyphs only (also H7_ASCII=1).
+    #[arg(long)]
+    ascii: bool,
+
+    /// Colours for a dark or a light terminal background (also H7_THEME).
+    #[arg(long, value_parser = ["dark", "light"])]
+    theme: Option<String>,
+
     /// Attach to this session instead of the most recent one for this
     /// working directory.
     #[arg(long, value_name = "ID")]
@@ -89,6 +163,11 @@ pub struct TuiArgs {
     /// Backend new sessions run on (for example claude or codex).
     #[arg(long, default_value = "claude")]
     backend: String,
+
+    /// Restart the UI when its binary is rebuilt, attached to the same
+    /// session (also H7_DEV=1).
+    #[arg(long)]
+    dev: bool,
 }
 
 /// What `drive` needs to know besides its terminal, client and input.
@@ -102,14 +181,39 @@ pub struct Options {
     /// Time without input before the screensaver shows; never, if `None`.
     pub idle_after: Option<Duration>,
     pub no_color: bool,
+    /// What the terminal can show: glyph set, colour depth, motion.
+    pub caps: glyphs::Caps,
+    /// Ring the terminal bell when a turn ends or an approval is asked while
+    /// the terminal is not in focus (`H7_BELL=1`).
+    pub bell: bool,
+    /// Dark or light terminal background.
+    pub variant: theme::Variant,
+    /// The theme, the colours the terminal has, and theme file changes.
+    pub look: Look,
+    /// Under `h7 --dev`: the watch of the binary, to end for a restart.
+    pub dev: Option<dev::Dev>,
     /// The session to attach to at start (`--session`).
     pub session: Option<String>,
-    /// Height of a terminal cell over its width, for the screensaver.
-    pub aspect: f64,
+    /// How the tool tree folds itself (`[tools]` in `config.toml`).
+    pub tools: tools::ToolsConfig,
+    /// The keymap at start (`[keys]` in `config.toml`); the config watch
+    /// (`Look::updates`) brings its changes.
+    pub keymap: keys::Keymap,
     /// Called with each effect on the task that awaits its answer: lets a
     /// test make that task panic.
     #[cfg(test)]
     pub fault: Option<fn(&Effect)>,
+}
+
+/// The theme `drive` draws with.
+#[derive(Debug, Clone, Default)]
+pub struct Look {
+    /// The theme at start (`ember` by default).
+    pub palette: Arc<theme::Palette>,
+    pub depth: theme::ColorDepth,
+    /// Each change of the theme files (`theme_file::watch`); none in tests
+    /// that do not ask.
+    pub updates: Option<tokio::sync::watch::Receiver<theme_file::ThemeNews>>,
 }
 
 /// The time, as `drive` reads it. Tests substitute one they can move.
@@ -134,7 +238,10 @@ impl Clock for SystemClock {
 
 /// Opens the UI on the terminal and runs it until the user quits. The
 /// terminal is restored on every way out, a panic included.
-pub fn run(args: TuiArgs) -> anyhow::Result<()> {
+pub fn run(args: TuiArgs) -> anyhow::Result<std::process::ExitCode> {
+    if dev::is_launcher(args.dev, |k| std::env::var(k).ok()) {
+        return dev::launch();
+    }
     crate::cmd::runtime()?.block_on(async {
         let cwd = std::env::current_dir().context("cannot read the current directory")?;
         let cwd = std::path::absolute(&cwd)
@@ -158,18 +265,44 @@ pub fn run(args: TuiArgs) -> anyhow::Result<()> {
         )
         .await?;
 
+        // Read before the terminal is taken over; a mistake shows in the
+        // status line once the UI is up, and ember is used meanwhile.
+        let (live, theme_warning) = theme_file::Live::new(&h7_protocol::paths::home_dir());
+        let palette = Arc::clone(live.current());
+        let keymap = live.keymap().0.clone();
+        let (updates, _theme_watcher) = theme_file::watch(live, theme_warning);
+        let caps = glyphs::Caps::detect(|k| std::env::var(k).ok(), args.ascii, cfg!(windows));
+        let look = Look {
+            palette,
+            depth: theme::ColorDepth::detect(|k| std::env::var(k).ok(), caps.truecolor),
+            updates: Some(updates),
+        };
+
+        let dev = dev::Dev::from_env();
+        let (dev, _binary_watcher) = match dev {
+            Some((dev, watcher)) => (Some(dev), Some(watcher)),
+            None => (None, None),
+        };
+
         let guard = TerminalGuard::enter().context("cannot take over the terminal")?;
-        let mut out = io::stdout();
+        let out = io::stdout();
         let idle_after = (args.idle_secs > 0).then(|| Duration::from_secs(args.idle_secs));
-        // Asked before the event stream exists: the answer arrives as input.
-        let aspect = startup_aspect(idle_after, || screensaver::cell_aspect(&mut out));
         let options = Options {
             cwd,
             backend: args.backend,
             idle_after,
             no_color: args.no_color || std::env::var_os("NO_COLOR").is_some(),
+            caps,
+            bell: std::env::var("H7_BELL").is_ok_and(|v| !v.is_empty() && v != "0"),
+            variant: theme::Variant::detect(
+                |k| std::env::var(k).ok(),
+                args.theme.as_deref().and_then(theme::Variant::parse),
+            ),
+            look,
+            dev: dev.clone(),
             session: args.session,
-            aspect,
+            tools: tools::ToolsConfig::load(&h7_protocol::paths::config_file()),
+            keymap,
             #[cfg(test)]
             fault: None,
         };
@@ -185,22 +318,19 @@ pub fn run(args: TuiArgs) -> anyhow::Result<()> {
         .await;
         // Restored before the error (if any) is printed.
         drop(guard);
-        result
+        result?;
+        Ok(match &dev {
+            Some(dev) if dev.restarting() => std::process::ExitCode::from(dev::RESTART),
+            _ => std::process::ExitCode::SUCCESS,
+        })
     })
-}
-
-/// The cell aspect for the screensaver: measured (`measure`) only if the
-/// screensaver can show, since asking the terminal drops the keys typed
-/// while the answer is awaited.
-fn startup_aspect(idle_after: Option<Duration>, measure: impl FnOnce() -> f64) -> f64 {
-    match idle_after {
-        Some(_) => measure(),
-        None => screensaver::DEFAULT_ASPECT,
-    }
 }
 
 /// Whether the terminal is in the state `TerminalGuard::enter` puts it in.
 static TERMINAL_TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// Whether the keyboard enhancement flags were pushed, and so must be popped.
+static KEYBOARD_PUSHED: AtomicBool = AtomicBool::new(false);
 
 /// The terminal taken over for the UI: raw mode, the alternate screen,
 /// bracketed paste, mouse capture and focus reporting. Dropping it puts all
@@ -231,6 +361,7 @@ impl TerminalGuard {
             EnableMouseCapture,
             EnableFocusChange
         )?;
+        push_keyboard_enhancement();
         Ok(guard)
     }
 }
@@ -241,6 +372,24 @@ impl Drop for TerminalGuard {
     }
 }
 
+/// Asks a terminal that speaks the kitty keyboard protocol to tell Shift+Enter
+/// from Enter. Not on Windows, whose console reports modifiers already, and
+/// not where the terminal does not answer yes. `restore_terminal` pops it.
+fn push_keyboard_enhancement() {
+    if cfg!(windows) {
+        return;
+    }
+    if !matches!(terminal::supports_keyboard_enhancement(), Ok(true)) {
+        return;
+    }
+    // Set first: a push that half-failed is still popped.
+    KEYBOARD_PUSHED.store(true, Ordering::SeqCst);
+    let _ = crossterm::execute!(
+        io::stdout(),
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    );
+}
+
 /// Undoes `TerminalGuard::enter`, once: the guard and the panic hook may
 /// both get here. Errors are ignored: there is nothing left to do about a
 /// terminal that will not take the sequences.
@@ -249,6 +398,9 @@ fn restore_terminal() {
         return;
     }
     let mut out = io::stdout();
+    if KEYBOARD_PUSHED.swap(false, Ordering::SeqCst) {
+        let _ = crossterm::execute!(out, PopKeyboardEnhancementFlags);
+    }
     let _ = crossterm::execute!(
         out,
         DisableFocusChange,
@@ -390,6 +542,21 @@ impl Requests {
                     |_: Empty| None,
                 )
             }
+            Effect::Answer {
+                session_id,
+                approval_id,
+                answers,
+            } => {
+                let params = SessionAnswerParams {
+                    session_id: session_id.clone(),
+                    approval_id: approval_id.clone(),
+                    answers: answers.clone(),
+                };
+                answer(
+                    client.start_request(method::SESSION_ANSWER, params),
+                    |_: Empty| None,
+                )
+            }
             Effect::Subscribe {
                 session_id,
                 from_seq,
@@ -464,6 +631,7 @@ impl Requests {
                 // What the input was when asked: the answer applies only if
                 // it still is.
                 let input = format!("/{name} {args}");
+                let reply_session = session_id.clone();
                 let params = CommandCompleteParams {
                     session_id: session_id.clone(),
                     name: name.clone(),
@@ -473,11 +641,25 @@ impl Requests {
                     client.start_request(method::COMMAND_COMPLETE, params),
                     move |done: CommandCompleteResult| {
                         Some(Outcome::Action(Action::Completions {
+                            session_id: reply_session,
                             input,
                             candidates: done.candidates,
                         }))
                     },
                 )
+            }
+            Effect::Walk { root } => {
+                let root = root.clone();
+                Box::pin(async move {
+                    // Reads the disk: off the runtime's threads.
+                    let paths = tokio::task::spawn_blocking({
+                        let root = root.clone();
+                        move || popup::walk(&root, popup::WALK_LIMIT)
+                    })
+                    .await
+                    .unwrap_or_default();
+                    Ok(Some(Outcome::Action(Action::Walked { root, paths })))
+                })
             }
             Effect::ApprovePlugin {
                 name,
@@ -517,9 +699,10 @@ impl Requests {
                     name: name.clone(),
                     args: args.clone(),
                 };
+                let name = name.clone();
                 answer(
                     client.start_request(method::COMMAND_RUN, params),
-                    |_: Empty| None,
+                    move |_: Empty| Some(Outcome::Action(Action::CommandRan { name })),
                 )
             }
             Effect::AttachUi => answer(
@@ -554,6 +737,7 @@ fn failure(effect: &Effect, error: &ClientError) -> String {
         Effect::Create { .. } => "could not start a session",
         Effect::Interrupt { .. } => "could not interrupt the turn",
         Effect::Approve { .. } => "could not answer the approval",
+        Effect::Answer { .. } => "could not answer the questions",
         Effect::Subscribe { .. } => "could not follow the session",
         Effect::Unsubscribe { .. } => "could not leave the session",
         Effect::Close { .. } => "could not close the session",
@@ -563,6 +747,7 @@ fn failure(effect: &Effect, error: &ClientError) -> String {
         Effect::ApprovePlugin { name, .. } => {
             return format!("could not approve plugin {name}: {error}");
         }
+        Effect::Walk { .. } => "could not list files",
         Effect::ListPlugins => "could not list plugins",
         Effect::AttachUi => "could not show plugin panels",
         // The plugin's own toast already names what went wrong.
@@ -655,7 +840,7 @@ fn shows(action: &Action, before: &Glance, app: &App) -> bool {
 
 /// What a tick or a mouse event can change on screen: the mode, the status
 /// message and how far the transcript is scrolled.
-type Glance = (Mode, Option<String>, usize, usize);
+type Glance = (Mode, Option<String>, usize, usize, u64);
 
 fn glance(app: &App) -> Glance {
     (
@@ -663,6 +848,7 @@ fn glance(app: &App) -> Glance {
         app.status_message().map(str::to_owned),
         app.scroll_offset(),
         app.ui().toasts().len(),
+        app.working_step(),
     )
 }
 
@@ -684,6 +870,10 @@ enum Wake {
     Finished(Result<(), JoinError>),
     Tick,
     Frame,
+    /// The theme files changed; `None` once they can no longer be watched.
+    Theme(Option<theme_file::ThemeNews>),
+    /// Under `--dev`, the binary was rebuilt.
+    Rebuilt,
 }
 
 /// The UI's event loop: owns the model, feeds it terminal events, server
@@ -722,6 +912,9 @@ where
         clock.now(),
     )
     .with_session(options.session.clone());
+    app.set_caps(options.caps);
+    app.set_tools(options.tools);
+    app.set_keymap(options.keymap.clone());
     let size = terminal.size()?;
     app.update(Action::Resize(size.width, size.height));
 
@@ -732,10 +925,33 @@ where
     // The model picks its session from the first list.
     requests.start(Effect::RefreshSessions);
 
-    let mut tick = tokio::time::interval(TICK);
-    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut theme = Theme::for_hour(clock.hour(), options.no_color);
-    let mut animation = Animation::new(options.aspect);
+    let mut tick = Ticker::new(tick_interval(&app));
+    let mut focused = true;
+    let mut theme_updates = options.look.updates.clone();
+    let mut rebuilt = options.dev.as_ref().map(|dev| dev.rebuilt.clone());
+    let mut palette = Arc::clone(&options.look.palette);
+    if let Some(updates) = &mut theme_updates {
+        let news = updates.borrow_and_update().clone();
+        palette = news.palette;
+        app.set_keymap(news.keys);
+        if let Some(warning) = news.warning {
+            app.flash(&format!("theme: {warning}"));
+        }
+        if let Some(warning) = news.keys_warning {
+            app.flash(&format!("keys: {warning}"));
+        }
+    }
+    let paint = |palette: &theme::Palette, hour: f64| {
+        Theme::build(
+            palette,
+            hour,
+            options.variant,
+            options.no_color,
+            options.look.depth,
+        )
+    };
+    let mut theme = paint(&palette, clock.hour());
+    let mut animation = Animation::new(Grain::Braille);
     let mut showing: Option<Showing> = None;
     let mut dirty = true;
 
@@ -770,11 +986,14 @@ where
                     let exit = shown
                         .exiting
                         .map(|at| screensaver::exit_progress(now.saturating_duration_since(at)));
-                    let hour = clock.hour();
-                    let color = !options.no_color;
-                    terminal.draw(|frame| {
-                        draw_screensaver(frame, &mut animation, running, hour, exit, color);
-                    })?;
+                    let saver = SaverFrame {
+                        running,
+                        exit,
+                        caps: options.caps,
+                        theme: &theme,
+                        sessions: app.saver_sessions(),
+                    };
+                    terminal.draw(|frame| draw_screensaver(frame, &mut animation, &saver))?;
                     shown.next_frame = (shown.next_frame + screensaver::FRAME_TIME).max(due);
                 }
             }
@@ -785,14 +1004,19 @@ where
             None => {}
         }
 
+        // Fast ticks while something works, slow ones otherwise.
+        tick.retune(tick_interval(&app));
+
         let next_frame = showing.as_ref().map(|shown| shown.next_frame);
         let wake = tokio::select! {
             event = next(&mut input) => Wake::Input(event),
             notification = notification(&mut notifications) => Wake::Notification(notification),
             Some(outcome) = answered.recv() => Wake::Outcome(outcome),
             Some(finished) = requests.tasks.join_next() => Wake::Finished(finished),
-            _ = tick.tick() => Wake::Tick,
+            () = tick.tick() => Wake::Tick,
             () = frame_due(next_frame) => Wake::Frame,
+            news = theme_news(&mut theme_updates) => Wake::Theme(news),
+            () = rebuilt_binary(&mut rebuilt) => Wake::Rebuilt,
         };
 
         let mut actions = Vec::new();
@@ -803,6 +1027,11 @@ where
                 return Err(error).context("cannot read from the terminal");
             }
             Wake::Input(Some(Ok(event))) => {
+                match event {
+                    Event::FocusLost => focused = false,
+                    Event::FocusGained => focused = true,
+                    _ => {}
+                }
                 // The screensaver is still on screen, closing, but the model
                 // is back in the mode under it: keys, pastes and the mouse
                 // would act on a UI the user cannot see yet. They are
@@ -867,7 +1096,7 @@ where
             }
             Wake::Tick => {
                 actions.push(Action::Tick(clock.now()));
-                let current = Theme::for_hour(clock.hour(), options.no_color);
+                let current = paint(&palette, clock.hour());
                 if current != theme {
                     theme = current;
                     dirty = true;
@@ -879,6 +1108,25 @@ where
                 }
             }
             Wake::Frame => {}
+            Wake::Theme(None) => theme_updates = None,
+            Wake::Rebuilt => {
+                if let Some(dev) = &options.dev {
+                    dev.hand_over(app.active_session().map(|s| s.id.as_str()));
+                }
+                return Ok(());
+            }
+            Wake::Theme(Some(news)) => {
+                palette = news.palette;
+                theme = paint(&palette, clock.hour());
+                app.set_keymap(news.keys);
+                if let Some(warning) = news.warning {
+                    app.flash(&format!("theme: {warning}"));
+                }
+                if let Some(warning) = news.keys_warning {
+                    app.flash(&format!("keys: {warning}"));
+                }
+                dirty = true;
+            }
         }
 
         for action in actions {
@@ -886,6 +1134,16 @@ where
             let before = glance(&app);
             let effects = app.update(action);
             dirty |= shows(&kept, &before, &app);
+            let live = match &kept {
+                Action::Event {
+                    session_id, seq, ..
+                } => app.is_live(session_id, *seq),
+                _ => false,
+            };
+            if rings(options.bell, focused, live, &kept) {
+                let mut out = io::stdout();
+                let _ = out.write_all(b"\x07").and_then(|()| out.flush());
+            }
             for effect in effects {
                 if effect == Effect::Quit {
                     return Ok(());
@@ -924,6 +1182,33 @@ async fn notification(queue: &mut Option<mpsc::Receiver<Notification>>) -> Optio
     }
 }
 
+/// The next change of the theme files; `None` once the watcher has gone
+/// (and then never again, as `updates` is `None`).
+async fn theme_news(
+    updates: &mut Option<tokio::sync::watch::Receiver<theme_file::ThemeNews>>,
+) -> Option<theme_file::ThemeNews> {
+    match updates {
+        Some(rx) => match rx.changed().await {
+            Ok(()) => Some(rx.borrow_and_update().clone()),
+            Err(_) => None,
+        },
+        None => std::future::pending().await,
+    }
+}
+
+/// Resolves when the binary has been rebuilt (`--dev`); never otherwise.
+async fn rebuilt_binary(rebuilt: &mut Option<tokio::sync::watch::Receiver<u64>>) {
+    match rebuilt {
+        Some(rx) => {
+            if rx.changed().await.is_err() {
+                *rebuilt = None;
+                std::future::pending::<()>().await;
+            }
+        }
+        None => std::future::pending().await,
+    }
+}
+
 /// Resolves when the screensaver's next frame is due; never, while it is
 /// not showing.
 async fn frame_due(at: Option<tokio::time::Instant>) {
@@ -933,33 +1218,90 @@ async fn frame_due(at: Option<tokio::time::Instant>) {
     }
 }
 
-/// Draws one frame of the screensaver over the whole screen.
-fn draw_screensaver(
-    frame: &mut ratatui::Frame,
-    animation: &mut Animation,
+/// What `draw_screensaver` draws one frame from.
+struct SaverFrame<'a> {
+    /// Time since the screensaver began.
     running: Duration,
-    hour: f64,
+    /// Progress of the closing animation, once it has begun.
     exit: Option<f64>,
-    color: bool,
-) {
+    caps: glyphs::Caps,
+    /// The dots are drawn in its accent; without colour, in the terminal's
+    /// own foreground.
+    theme: &'a Theme,
+    /// Sessions the caption names as running (`App::saver_sessions`).
+    sessions: usize,
+}
+
+/// Draws one frame of the screensaver over the whole screen: the scene in
+/// braille dots (plain ASCII under `caps.ascii`) in the theme's accent at
+/// reduced intensity and, while it is not closing, one caption centred both
+/// ways. No cell gets a background.
+fn draw_screensaver(frame: &mut ratatui::Frame, animation: &mut Animation, saver: &SaverFrame) {
+    use ratatui::style::{Modifier, Style};
     let area = frame.area();
+    animation.set_grain(if saver.caps.ascii {
+        Grain::Ascii
+    } else {
+        Grain::Braille
+    });
     animation.resize(area.width, area.height);
     let width = animation.width();
     if width == 0 {
         return;
     }
-    let cells = animation.paint(running, hour, exit, color);
+    let accent = saver.theme.accent_rgb();
+    let depth = saver.theme.depth();
+    // Sixteen colours have no reduced intensity of the accent: the plain
+    // accent, dimmed by the terminal.
+    let sixteen = (depth == theme::ColorDepth::Ansi16).then(|| {
+        saver
+            .theme
+            .fg(theme::Tone::Accent)
+            .add_modifier(Modifier::DIM)
+    });
+    let cells = animation.paint_with(
+        saver.running,
+        accent.unwrap_or_default(),
+        saver.exit,
+        accent.is_some(),
+    );
     let buf = frame.buffer_mut();
     for (row, y) in cells.chunks(width).zip(area.y..area.bottom()) {
         for (&(glyph, rgb), x) in row.iter().zip(area.x..area.right()) {
-            if glyph == b' ' {
+            if glyph == ' ' {
                 continue;
             }
             let cell = &mut buf[(x, y)];
-            cell.set_char(char::from(glyph));
-            if color {
-                cell.set_fg(Color::Rgb(rgb[0], rgb[1], rgb[2]));
+            cell.set_char(glyph);
+            if accent.is_some() {
+                match sixteen {
+                    Some(style) => {
+                        cell.set_style(style);
+                    }
+                    None => {
+                        cell.set_style(Style::new().fg(depth.paint(rgb)));
+                    }
+                }
             }
+        }
+    }
+
+    if saver.exit.is_none() {
+        let text = screensaver::caption_text(Some(saver.sessions), saver.caps.ascii);
+        let text_width = transcript::display_width(&text);
+        if let Some(at) =
+            screensaver::CaptionBox::centred(width, usize::from(area.height), text_width)
+        {
+            let y = area.y + view::cells(at.row);
+            let x = area.x + view::cells(at.x);
+            // The padded box is cleared, then the text drawn in the
+            // terminal's own foreground.
+            for dx in 0..view::cells(at.len) {
+                if let Some(cell) = buf.cell_mut((x + dx, y)) {
+                    cell.reset();
+                }
+            }
+            view::put(buf, area, x + 1, y, &text, Style::new());
         }
     }
 }

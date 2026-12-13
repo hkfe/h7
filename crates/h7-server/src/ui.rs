@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use h7_protocol::event::NoticeLevel;
 use h7_protocol::methods::method;
 use h7_protocol::ui::{
-    PanelSpec, Toast, UiOp, UiPatchParams, UiSnapshot, Widget, limits, validate_panel,
+    PanelSpec, Toast, UiOp, UiPatchParams, UiSnapshot, Widget, limits, split_panel_id,
+    validate_panel,
 };
 use tokio::sync::{broadcast, oneshot, watch};
 
@@ -152,8 +153,75 @@ impl UiHub {
         removed
     }
 
+    /// Removes `<plugin>/<local>` and its copies on every window (`<plugin>/<local>@<client>`);
+    /// true if any went.
+    pub fn remove_everywhere(&self, plugin: &str, local: &str) -> bool {
+        let id = format!("{plugin}/{local}");
+        let on_window = format!("{id}@");
+        let mut state = self.lock();
+        let before = state.panels.len();
+        state
+            .panels
+            .retain(|key, _| *key != id && !key.starts_with(&on_window));
+        let changed = state.panels.len() != before;
+        drop(state);
+        if changed {
+            self.changed();
+        }
+        changed
+    }
+
     pub fn remove_plugin(&self, plugin: &str) {
         self.remove_where(|p| p.plugin == plugin);
+    }
+
+    /// Every panel and overlay `plugin` shows now, by id.
+    pub fn panels_of(&self, plugin: &str) -> Vec<PanelSpec> {
+        self.lock()
+            .panels
+            .values()
+            .filter(|p| p.plugin == plugin)
+            .cloned()
+            .collect()
+    }
+
+    /// Puts `plugin`'s panels back as `saved` had them: what is not in it
+    /// goes, what differs from it is replaced. For a reload that failed
+    /// after the new version had already drawn.
+    pub fn restore_plugin(&self, plugin: &str, saved: &[PanelSpec]) {
+        self.remove_where(|p| p.plugin == plugin && !saved.iter().any(|s| s.id == p.id));
+        for panel in saved {
+            if self.get(&panel.id).as_ref() != Some(panel) {
+                // It was accepted once; a client that left since is the only refusal.
+                let _ = self.upsert(panel.clone());
+            }
+        }
+    }
+
+    /// Removes those of `saved` (what `plugin`'s previous version showed)
+    /// that are still exactly as saved and whose local id is not in `keep`:
+    /// what the version now running did not draw again.
+    pub fn drop_stale(&self, plugin: &str, saved: &[PanelSpec], keep: &[String]) {
+        let stale: Vec<&str> = saved
+            .iter()
+            .filter(|p| p.plugin == plugin)
+            .filter(|p| {
+                p.client.is_some()
+                    || split_panel_id(&p.id)
+                        .is_none_or(|(_, local)| !keep.iter().any(|k| k == local))
+            })
+            .map(|p| p.id.as_str())
+            .collect();
+        let state = self.lock();
+        let gone: Vec<String> = stale
+            .into_iter()
+            .filter(|id| state.panels.get(*id) == saved.iter().find(|p| p.id == *id))
+            .map(str::to_owned)
+            .collect();
+        drop(state);
+        for id in gone {
+            self.remove(&id);
+        }
     }
 
     /// Marks `client` as showing plugin UI (it called `ui.attach`).
@@ -463,6 +531,20 @@ mod tests {
         hub.upsert(text("q", "b", "x")).unwrap();
         hub.remove_plugin("p");
         assert_eq!(hub.visible(3).keys().collect::<Vec<_>>(), ["q/b"]);
+    }
+
+    #[test]
+    fn remove_everywhere_takes_every_window_s_copy_only() {
+        let hub = UiHub::new();
+        hub.attach(1);
+        hub.attach(2);
+        hub.upsert(overlay("p", "pick", 1)).unwrap();
+        hub.upsert(overlay("p", "pick", 2)).unwrap();
+        hub.upsert(overlay("p", "pick2", 2)).unwrap();
+        hub.upsert(text("p", "pick", "x")).unwrap();
+        assert!(hub.remove_everywhere("p", "pick"));
+        assert_eq!(hub.visible(2).keys().collect::<Vec<_>>(), ["p/pick2@2"]);
+        assert!(!hub.remove_everywhere("p", "pick"));
     }
 
     #[test]

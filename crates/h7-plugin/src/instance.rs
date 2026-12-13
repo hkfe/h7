@@ -147,6 +147,9 @@ pub struct Loaded {
     pub topics: Vec<String>,
     /// The settings the plugin declared.
     pub settings: Vec<SettingInfo>,
+    /// The local ids of the panels `init.luau` made, sorted: what a reload
+    /// keeps of the panels the version before showed.
+    pub panels: Vec<String>,
     /// `h7.export` names (Task 18).
     pub exports: Vec<String>,
     /// `h7.mention` providers: name and description (Task 14).
@@ -176,6 +179,11 @@ impl From<&Registry> for Loaded {
             status: registry.status.is_some(),
             settings: registry.settings.clone(),
             keys: registry.keys.clone(),
+            panels: {
+                let mut ids: Vec<String> = registry.ui.keys().cloned().collect();
+                ids.sort();
+                ids
+            },
             exports: registry.exports.iter().map(|e| e.name.clone()).collect(),
             mentions: registry
                 .mentions

@@ -22,6 +22,8 @@ pub enum ConfigError {
     Corrupt(String),
     #[error("config.toml cannot be written: {0}")]
     Io(String),
+    #[error("plugins.{0}.allow_modes is the user's grant: edit config.toml by hand to change it")]
+    Reserved(String),
 }
 
 /// What identifies one version of the file.
@@ -106,6 +108,11 @@ impl ConfigStore {
         key: &str,
         value: Option<Value>,
     ) -> Result<(), ConfigError> {
+        // Whatever asks (a plugin's declared setting through `config.set`,
+        // anything else), the grant of modes that never ask is not written.
+        if key == h7_protocol::plugin::ALLOW_MODES {
+            return Err(ConfigError::Reserved(plugin.to_owned()));
+        }
         let mut cache = self.lock();
         self.refresh(&mut cache);
         if let Some(error) = &cache.corrupt {

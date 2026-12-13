@@ -23,12 +23,21 @@
 //! The message `ask <kind>` makes a `ToolCall` and an approval with id
 //! [`ASK_ID`] for `Read`, `Grep`, `Edit`, `Bash`, `WebFetch` or `Other`, then
 //! replies `approved` or `denied` as `approve` does.
+//! The message `question` asks [`QUESTION_TOOL`]'s two questions under id
+//! [`QUESTION_ID`] (a `ToolCall` and its approval): answered, the result is
+//! the answers as Claude Code words them and the reply `answered`; denied,
+//! an error result `The user dismissed the questions.` and `dismissed`.
+//! The message `become <mode>` changes the fake's permission mode as an
+//! agent may do by itself (Claude Code leaving plan mode): a `ModeChanged`
+//! then the end of the turn.
 //! After the message `stubborn` it takes [`STUBBORN_DELAY`] to obey
 //! `Shutdown`, ignoring every command meanwhile, so closing it takes time.
 
 use std::time::Duration;
 
-use h7_protocol::event::{AgentEvent, ToolKind};
+use std::collections::BTreeMap;
+
+use h7_protocol::event::{AgentEvent, QUESTION_TOOL, ToolKind};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tracing::instrument::WithSubscriber;
@@ -55,6 +64,8 @@ pub const APPROVAL_ID: &str = "a1";
 pub const CALL_ID: &str = "c1";
 /// The id of the tool call (and its approval) an `ask` turn makes.
 pub const ASK_ID: &str = "k1";
+/// The id of the tool call (and its approval) a `question` turn makes.
+pub const QUESTION_ID: &str = "q1";
 
 pub struct FakeBackend;
 
@@ -108,7 +119,7 @@ async fn script(
             // Nothing to interrupt between turns.
             Some(AgentCommand::Interrupt) => continue,
             // Nothing pending between turns.
-            Some(AgentCommand::Approval { .. }) => continue,
+            Some(AgentCommand::Approval { .. } | AgentCommand::Answer { .. }) => continue,
             Some(AgentCommand::SetModel(name)) => {
                 echo_switch(&events, "set_model", name).await;
                 continue;
@@ -156,6 +167,12 @@ async fn script(
                 Flow::Exit(code) => break code,
             }
         }
+        if text == "question" {
+            match question(&events, &mut commands).await {
+                Flow::Next => continue,
+                Flow::Exit(code) => break code,
+            }
+        }
         if text == "approve" {
             let _ = events
                 .send(AgentEvent::ApprovalRequested {
@@ -188,6 +205,19 @@ async fn script(
                 AgentEvent::TurnCompleted {
                     is_error: false,
                     result: Some(reply.into()),
+                    turn: None,
+                },
+            ] {
+                let _ = events.send(event).await;
+            }
+            continue;
+        }
+        if let Some(mode) = text.strip_prefix("become ") {
+            for event in [
+                AgentEvent::ModeChanged { mode: mode.into() },
+                AgentEvent::TurnCompleted {
+                    is_error: false,
+                    result: None,
                     turn: None,
                 },
             ] {
@@ -361,7 +391,11 @@ async fn wait_slow(
                 Some(AgentCommand::Shutdown) => return SlowOutcome::Exit(Some(0)),
                 Some(AgentCommand::SetModel(name)) => echo_switch(events, "set_model", name).await,
                 Some(AgentCommand::SetMode(name)) => echo_switch(events, "set_mode", name).await,
-                Some(AgentCommand::UserMessage(_) | AgentCommand::Approval { .. }) => {}
+                Some(
+                    AgentCommand::UserMessage(_)
+                    | AgentCommand::Approval { .. }
+                    | AgentCommand::Answer { .. },
+                ) => {}
                 None => return SlowOutcome::Exit(None),
             },
         }
@@ -389,9 +423,16 @@ async fn wait_answer(
             }) if answered == id => {
                 return ApprovalOutcome::Answered(approved);
             }
+            Some(AgentCommand::Answer { id: answered, .. }) if answered == id => {
+                return ApprovalOutcome::Answered(true);
+            }
             Some(AgentCommand::SetModel(name)) => echo_switch(events, "set_model", name).await,
             Some(AgentCommand::SetMode(name)) => echo_switch(events, "set_mode", name).await,
-            Some(AgentCommand::Approval { .. } | AgentCommand::UserMessage(_)) => {}
+            Some(
+                AgentCommand::Approval { .. }
+                | AgentCommand::Answer { .. }
+                | AgentCommand::UserMessage(_),
+            ) => {}
             Some(AgentCommand::Interrupt) => return ApprovalOutcome::Interrupted,
             Some(AgentCommand::Shutdown) => return ApprovalOutcome::Exit(Some(0)),
             None => return ApprovalOutcome::Exit(None),
@@ -526,6 +567,106 @@ async fn ask(
         ApprovalOutcome::Exit(code) => return Flow::Exit(code),
     };
     send_all(events, [say(reply), turn_end(false, reply)]).await;
+    Flow::Next
+}
+
+/// The input of the `question` turn: one single-choice and one
+/// multiple-choice question.
+pub fn question_input() -> Value {
+    json!({"questions": [
+        {
+            "question": "What should the project be?",
+            "header": "Project",
+            "multiSelect": false,
+            "options": [
+                {"label": "Generative art", "description": "Patterns drawn in a canvas"},
+                {"label": "A game", "description": "Something small to play"},
+            ],
+        },
+        {
+            "question": "Which tools?",
+            "header": "Stack",
+            "multiSelect": true,
+            "options": [
+                {"label": "plain JS", "description": "No build step"},
+                {"label": "TypeScript", "description": "Types and a compiler"},
+            ],
+        },
+    ]})
+}
+
+/// The `question` turn (see the module docs).
+async fn question(
+    events: &mpsc::Sender<AgentEvent>,
+    commands: &mut mpsc::Receiver<AgentCommand>,
+) -> Flow {
+    let input = question_input();
+    send_all(
+        events,
+        [
+            AgentEvent::ToolCall {
+                id: QUESTION_ID.into(),
+                name: QUESTION_TOOL.into(),
+                kind: ToolKind::Other,
+                input: input.clone(),
+            },
+            AgentEvent::ApprovalRequested {
+                id: QUESTION_ID.into(),
+                tool: QUESTION_TOOL.into(),
+                kind: ToolKind::Other,
+                input,
+            },
+        ],
+    )
+    .await;
+    let answers: Option<BTreeMap<String, String>> = loop {
+        match commands.recv().await {
+            Some(AgentCommand::Answer { id, answers }) if id == QUESTION_ID => break Some(answers),
+            Some(AgentCommand::Approval { id, approved }) if id == QUESTION_ID => {
+                break approved.then(BTreeMap::new);
+            }
+            Some(AgentCommand::SetModel(name)) => echo_switch(events, "set_model", name).await,
+            Some(AgentCommand::SetMode(name)) => echo_switch(events, "set_mode", name).await,
+            Some(AgentCommand::Interrupt) => {
+                send_all(events, [turn_end_none(true)]).await;
+                return Flow::Next;
+            }
+            Some(AgentCommand::Shutdown) => return Flow::Exit(Some(0)),
+            None => return Flow::Exit(None),
+            Some(_) => {}
+        }
+    };
+    let (output, is_error, reply) = match answers {
+        Some(answers) => {
+            let pairs: Vec<String> = answers
+                .iter()
+                .map(|(q, a)| format!("\"{q}\"=\"{a}\""))
+                .collect();
+            let text = format!(
+                "User has answered your questions: {}. You can now continue with the user's answers in mind.",
+                pairs.join(", ")
+            );
+            (text, false, "answered")
+        }
+        None => (
+            "The user dismissed the questions.".to_owned(),
+            true,
+            "dismissed",
+        ),
+    };
+    send_all(
+        events,
+        [
+            AgentEvent::ToolResult {
+                id: QUESTION_ID.into(),
+                output: Value::from(output),
+                is_error,
+            },
+            say(reply),
+            turn_end(false, reply),
+        ],
+    )
+    .await;
     Flow::Next
 }
 
