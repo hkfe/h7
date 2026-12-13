@@ -355,6 +355,23 @@ impl Ui {
         self.key(KeyCode::Enter);
     }
 
+    /// Types `/name args` and presses Enter once the window knows the command. The command list
+    /// arrives some time after the window connects, and a name it does not know yet is sent to
+    /// the agent as text.
+    async fn command(&mut self, name: &str, args: &str) {
+        let typed = format!("/{name}");
+        self.type_text(&typed);
+        let prompt = format!("› {typed}");
+        self.wait(&format!("{typed} to be a known command"), |rows| {
+            has(rows, &prompt) && !has(rows, "no matching command")
+        })
+        .await;
+        if !args.is_empty() {
+            self.type_text(&format!(" {args}"));
+        }
+        self.key(KeyCode::Enter);
+    }
+
     /// The rows of the screen, without trailing blanks.
     fn rows(&self) -> Vec<String> {
         let screen = self.screen.lock().unwrap();
@@ -1417,7 +1434,7 @@ async fn a_plugin_command_runs_and_completes() {
     ui.say("hi");
     ui.wait_for(&["echo: hi", IDLE]).await;
 
-    ui.say("/hello you");
+    ui.command("hello", "you").await;
     // Its status segment is not drawn: H7 has no status line of its own (a
     // plugin shows segments with a `status` live value).
     let rows = ui.wait_for(&["hello you", IDLE]).await;
@@ -1845,7 +1862,7 @@ async fn an_overlay_from_a_command_is_modal_on_its_window() {
     ui.say("hi");
     ui.wait_for(&["echo: hi", IDLE]).await;
 
-    ui.say("/pick");
+    ui.command("pick", "").await;
     ui.wait_for(&["stub · Pick", "alpha", "beta"]).await;
     ui.type_text("be");
     ui.wait("the list filtered", |rows| {
