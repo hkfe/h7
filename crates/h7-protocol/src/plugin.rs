@@ -558,10 +558,10 @@ pub struct ConfigSetParams {
 /// `CommandInfo.plugin` of the built-in commands.
 pub const BUILTIN_PLUGIN: &str = "h7";
 
-/// Commands built into H7: `help` is each client's own, `model` and `permissions` run in the
-/// server (`command.run`). A plugin can never register one of these names, so a built-in
-/// command is never shadowed.
-pub const BUILTIN_COMMANDS: [&str; 3] = ["help", "model", "permissions"];
+/// Commands built into H7: `help` is each client's own, `model`, `permissions` and `retry`
+/// run in the server (`command.run`). A plugin can never register one of these names, so a
+/// built-in command is never shadowed.
+pub const BUILTIN_COMMANDS: [&str; 4] = ["help", "model", "permissions", "retry"];
 
 /// The key of a plugin's `config.toml` table that lists the permission
 /// modes that never ask which the user lets the plugin use. Only the user
@@ -892,7 +892,7 @@ mod tests {
 
     #[test]
     fn builtin_names_are_reserved() {
-        assert_eq!(BUILTIN_COMMANDS, ["help", "model", "permissions"]);
+        assert_eq!(BUILTIN_COMMANDS, ["help", "model", "permissions", "retry"]);
         assert!(!BUILTIN_COMMANDS.contains(&"mode"), "no /mode, no alias");
         assert_eq!(CLIENT_COMMANDS, ["help"]);
         assert!(CLIENT_COMMANDS.iter().all(|c| BUILTIN_COMMANDS.contains(c)));

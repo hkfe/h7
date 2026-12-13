@@ -259,7 +259,7 @@ use tracing::instrument::WithSubscriber;
 use crate::backend::conform::{Conform, Violation};
 use crate::backend::{
     AgentCommand, Backend, BackendHandle, BackendInfo, BackendRegistry, H7_MCP_SERVER, McpLaunch,
-    PluginTools, SessionConfig,
+    PluginTools, ResumeError, SessionConfig,
 };
 use crate::bus::{AfterRecord, EventBus, Processed, Topics};
 use crate::live::{self, LiveTail};
@@ -320,6 +320,37 @@ pub const ATTACH_BYTES: usize = 16 * 1024;
 /// The most attached text that may wait for one message.
 pub const ATTACHED_BYTES: usize = 64 * 1024;
 const DROPPED: &str = "message was dropped before reaching the backend";
+/// The result of a turn that was in flight when the server stopped.
+const INTERRUPTED: &str = "interrupted: the H7 server stopped";
+/// How many user and assistant texts a recap holds, at most.
+const RECAP_TEXTS: usize = 20;
+/// The longest recap, in bytes.
+const RECAP_BYTES: usize = 16 * 1024;
+
+/// What `[sessions] resume` in `config.toml` says to do with the sessions an
+/// earlier server left, once they are loaded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ResumePolicy {
+    /// Respawn only those with work waiting; the rest on first need.
+    #[default]
+    Lazy,
+    /// Respawn every one.
+    Eager,
+    /// Respawn none; each waits for `session.resume` or a new message.
+    Off,
+}
+
+impl ResumePolicy {
+    /// The policy a `config.toml` value names; `None` for anything else.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "lazy" => Some(Self::Lazy),
+            "eager" => Some(Self::Eager),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+}
 /// The result of a turn that was outstanding when the session exited.
 const EXITED: &str = "session exited";
 
@@ -374,6 +405,10 @@ pub enum SessionError {
     Timeout,
     #[error("{0}")]
     InvalidLabel(String),
+    #[error("session {0} cannot be resumed: its backend is not available in this server")]
+    NotResumable(String),
+    #[error("{0}")]
+    NothingToRetry(String),
 }
 
 /// The most events one `history` call returns.
@@ -723,29 +758,8 @@ impl SessionManager {
             registry: &self.sessions,
             id: Some(id.clone()),
         };
-        // Every session whose agent takes extra tools gets the bridge, for
-        // AgentTunnel's built-ins, whether or not a plugin is loaded.
-        let tools = if info.tool_injection {
-            let launch = match &self.options.bridge {
-                Some(bridge) => {
-                    // Revoked with the reservation if `create` fails.
-                    let token = bridge_token()?;
-                    let launch = bridge.for_session(&id, &token);
-                    self.sessions().tokens.push((token, id.clone()));
-                    Some(launch)
-                }
-                None => None,
-            };
-            Some(PluginTools {
-                launch,
-                host: self.options.plugins.clone(),
-                builtins: Some(Arc::new(crate::tunnel::BuiltinTools(Arc::downgrade(
-                    &self.tunnel,
-                )))),
-            })
-        } else {
-            None
-        };
+        // Its bridge token is revoked with the reservation if `create` fails.
+        let tools = self.plugin_tools(&id, &info)?;
         let config = SessionConfig {
             session_id: id.clone(),
             cwd: params.cwd.clone(),
@@ -808,10 +822,14 @@ impl SessionManager {
         // first message.
         let mut healthy = true;
         while healthy && let Ok(event) = events.try_recv() {
-            healthy = session.ingest_guarded(event).await;
+            healthy = matches!(
+                session.ingest_guarded(event, 0).await,
+                Ingested::Recorded | Ingested::Dispatch
+            );
         }
         if healthy {
-            tokio::spawn(pump(session.clone(), events).with_current_subscriber());
+            let pump = tokio::spawn(pump(session.clone(), events, 0).with_current_subscriber());
+            *lock_std(&session.pump) = Some(pump);
         }
 
         // The session is registered, so the caller gets its id whatever
@@ -829,6 +847,222 @@ impl SessionManager {
             session_id: session.id.clone(),
             turn,
         })
+    }
+
+    /// The plugin tools a session of a backend like `info` gets, if any; when
+    /// they come through the bridge, a new bridge token is registered for `id`.
+    fn plugin_tools(
+        &self,
+        id: &str,
+        info: &BackendInfo,
+    ) -> Result<Option<PluginTools>, SessionError> {
+        // Every session whose agent takes extra tools gets the bridge, for
+        // AgentTunnel's built-ins, whether or not a plugin is loaded.
+        if !info.tool_injection {
+            return Ok(None);
+        }
+        let launch = match &self.options.bridge {
+            Some(bridge) => {
+                let token = bridge_token()?;
+                let launch = bridge.for_session(id, &token);
+                self.sessions().tokens.push((token, id.to_owned()));
+                Some(launch)
+            }
+            None => None,
+        };
+        Ok(Some(PluginTools {
+            launch,
+            host: self.options.plugins.clone(),
+            builtins: Some(Arc::new(crate::tunnel::BuiltinTools(Arc::downgrade(
+                &self.tunnel,
+            )))),
+        }))
+    }
+
+    /// Lists the sessions an earlier server left suspended (or that it lost
+    /// in a crash) as suspended sessions of this one, without starting their
+    /// backends: every `<id>.snapshot.json` in the sessions folder whose
+    /// session was not closed, whose log does not end in `SessionExited` and
+    /// whose backend this server has. See "Suspend and resume" in the module
+    /// docs. Returns their ids, oldest first.
+    pub fn load_suspended(&self) -> Vec<String> {
+        let dir = paths::sessions_dir();
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut snapshots: Vec<SessionSnapshot> = entries
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.ends_with(".snapshot.json"))
+            })
+            .filter_map(|entry| match snapshot::read(&entry.path()) {
+                Ok(snapshot) => Some(snapshot),
+                Err(error) => {
+                    tracing::warn!(%error, "session snapshot not resumed");
+                    None
+                }
+            })
+            .filter(|snapshot| !snapshot.closed)
+            .collect();
+        snapshots.sort_by_key(|s| s.created_at_ms);
+        let mut loaded = Vec::new();
+        for snap in snapshots {
+            let Some(backend) = self.registry.get(&snap.backend) else {
+                tracing::info!(session_id = %snap.id, backend = %snap.backend, "not resumed: no such backend here");
+                continue;
+            };
+            if self.get(&snap.id).is_ok() {
+                continue;
+            }
+            let events = read_log(&log_path(&dir, &snap.id));
+            if matches!(events.last(), Some((_, AgentEvent::SessionExited { .. }))) {
+                continue;
+            }
+            let file_seq = events.last().map_or(0, |(seq, _)| *seq);
+            if snap.last_seq > file_seq {
+                tracing::warn!(
+                    session_id = %snap.id,
+                    snapshot = snap.last_seq,
+                    log = file_seq,
+                    "the session log lost its tail; the log wins"
+                );
+            }
+            let restored = reconcile(&snap, &events);
+            let info = backend.describe();
+            let session = Arc::new(Session::restore(
+                snap,
+                events,
+                restored,
+                info.gate_tools,
+                backend.clone(),
+                self.bus.clone(),
+                backend.shutdown_grace() + CLOSE_MARGIN,
+                self.backstop,
+                Arc::clone(&self.tunnel),
+            ));
+            {
+                let mut sessions = self.sessions();
+                if sessions.closing {
+                    break;
+                }
+                sessions.all.push(session.clone());
+            }
+            self.watch_exit(&session);
+            if let Some(plugins) = &self.options.plugins {
+                tokio::spawn(
+                    status::drive(session.clone(), plugins.clone()).with_current_subscriber(),
+                );
+            }
+            tracing::info!(session_id = %session.id, "suspended session loaded");
+            loaded.push(session.id.clone());
+        }
+        loaded
+    }
+
+    /// Respawns, after a load, the sessions `policy` says to: `Eager` all of
+    /// them, `Lazy` those with messages waiting, `Off` none.
+    pub async fn respawn_loaded(&self, ids: &[String], policy: ResumePolicy) {
+        for id in ids {
+            let Ok(session) = self.get(id) else {
+                continue;
+            };
+            let due = match policy {
+                ResumePolicy::Eager => true,
+                ResumePolicy::Lazy => !session.lock().queue.is_empty(),
+                ResumePolicy::Off => false,
+            };
+            if due && let Err(error) = self.wake(&session).await {
+                tracing::warn!(session_id = %id, %error, "cannot respawn the session");
+            }
+        }
+    }
+
+    /// Gives a suspended session a backend again (see "Suspend and resume"):
+    /// `Backend::resume` on its token, or a fresh start with a recap when
+    /// there is no token or the agent lost the conversation. Does nothing for
+    /// a session that is not suspended.
+    async fn wake(&self, session: &Arc<Session>) -> Result<(), SessionError> {
+        let _one_at_a_time = session.respawn.lock().await;
+        let (token, mode, model) = {
+            let log = session.lock();
+            if !log.suspended || log.state == SessionState::Exited {
+                return Ok(());
+            }
+            (
+                log.resume_token.clone(),
+                log.mode.clone(),
+                log.model.clone(),
+            )
+        };
+        if self.sessions().closing {
+            return Err(SessionError::ShuttingDown);
+        }
+        let backend = self
+            .registry
+            .get(&session.backend)
+            .ok_or_else(|| SessionError::NotResumable(session.id.clone()))?;
+        let info = backend.describe();
+        // A new token for the new process; the old one (if any) goes.
+        self.sessions().revoke_token(&session.id);
+        let tools = self.plugin_tools(&session.id, &info)?;
+        let config = SessionConfig {
+            session_id: session.id.clone(),
+            cwd: session.cwd.clone(),
+            permission_mode: mode,
+            model,
+            tools,
+        };
+        let spawn_error = |e: anyhow::Error| SessionError::Backend(format!("{e:#}"));
+        let started = match token.filter(|_| info.resumable) {
+            Some(token) => match backend.resume(config.clone(), &token).await {
+                Ok(handle) => Ok((handle, Some(token))),
+                Err(ResumeError::Lost(_) | ResumeError::Unsupported) => {
+                    tracing::info!(session_id = %session.id, "the agent lost the conversation; starting fresh");
+                    backend
+                        .spawn(config)
+                        .await
+                        .map(|h| (h, None))
+                        .map_err(spawn_error)
+                }
+                Err(ResumeError::Spawn(e)) => Err(spawn_error(e)),
+            },
+            None => backend
+                .spawn(config)
+                .await
+                .map(|h| (h, None))
+                .map_err(spawn_error),
+        };
+        match started {
+            Ok((handle, resumed)) => {
+                session.attach_backend(handle, resumed);
+                tracing::info!(session_id = %session.id, "session respawned");
+                Ok(())
+            }
+            Err(error) => {
+                self.sessions().revoke_token(&session.id);
+                Err(error)
+            }
+        }
+    }
+
+    /// Respawns session `id` now if it is suspended (`session.resume`).
+    pub async fn resume(&self, id: &str) -> Result<(), SessionError> {
+        let session = self.get(id)?;
+        self.wake(&session).await
+    }
+
+    /// Sends the text of the session's last turn that ended in error again,
+    /// as a new message (`/retry`). Returns its turn.
+    pub async fn retry(&self, id: &str) -> Result<u64, SessionError> {
+        let session = self.get(id)?;
+        let text = session.last_failed_text().ok_or_else(|| {
+            SessionError::NothingToRetry(format!("session {id} has no failed turn to retry"))
+        })?;
+        self.wake(&session).await?;
+        session.send(text).await
     }
 
     /// Every session still in memory (see "Exited sessions" in the module
@@ -884,7 +1118,9 @@ impl SessionManager {
     /// message is dispatched before this returns if no turn is in flight;
     /// otherwise it waits for the turns ahead of it.
     pub async fn send(&self, id: &str, text: String) -> Result<u64, SessionError> {
-        self.get(id)?.send(text).await
+        let session = self.get(id)?;
+        self.wake(&session).await?;
+        session.send(text).await
     }
 
     /// [`Self::send`] of `origin`'s message: into a session whose agent does
@@ -972,7 +1208,9 @@ impl SessionManager {
 
     /// Switches the session's model to `name`, one of its backend's models.
     pub async fn set_model(&self, id: &str, name: String) -> Result<(), SessionError> {
-        self.get(id)?.switch(Switch::Model, name).await
+        let session = self.get(id)?;
+        self.wake(&session).await?;
+        session.switch(Switch::Model, name).await
     }
 
     /// Switches the session's mode to `name`, one of its backend's modes.
@@ -987,7 +1225,9 @@ impl SessionManager {
         name: String,
         origin: Origin,
     ) -> Result<(), SessionError> {
-        self.get(id)?.switch(Switch::Mode(origin), name).await
+        let session = self.get(id)?;
+        self.wake(&session).await?;
+        session.switch(Switch::Mode(origin), name).await
     }
 
     /// Records a `Notice` from H7 or a plugin in the session's log. It bypasses
@@ -1053,6 +1293,7 @@ impl SessionManager {
         if target.is_exited() {
             return Err(SessionError::Exited(to.to_string()));
         }
+        self.wake(&target).await?;
         let hop = source.hop() + 1;
         if hop > MAX_HOPS {
             let _ = source.notice(
@@ -1089,6 +1330,29 @@ impl SessionManager {
         self.get(id)?.close().await?;
         self.sessions().note_exit(id, self.max_exited);
         Ok(())
+    }
+
+    /// Suspends every session concurrently (see "Suspend and resume"), and
+    /// refuses new ones from now on: the next server picks them up.
+    pub async fn suspend_all(&self, reason: &str) {
+        let sessions = {
+            let mut sessions = self.sessions();
+            sessions.closing = true;
+            sessions.all.clone()
+        };
+        let mut suspending = JoinSet::new();
+        for session in sessions {
+            let reason = reason.to_owned();
+            suspending.spawn(
+                async move {
+                    // Waits for a respawn under way to end first.
+                    let _one_at_a_time = session.respawn.lock().await;
+                    session.suspend(&reason).await;
+                }
+                .with_current_subscriber(),
+            );
+        }
+        while suspending.join_next().await.is_some() {}
     }
 
     /// Closes every session concurrently, and refuses new ones from now on.
@@ -1138,7 +1402,12 @@ pub(crate) struct Session {
     /// Checks the backend's events before anything else sees them; locked
     /// only on its own, never with `log`.
     conform: Mutex<Conform>,
-    commands: mpsc::Sender<AgentCommand>,
+    /// The backend's command channel; replaced when the session respawns.
+    commands: Mutex<mpsc::Sender<AgentCommand>>,
+    /// The task reading the current backend's events.
+    pump: Mutex<Option<JoinHandle<()>>>,
+    /// Held while the session respawns or suspends, so only one does at a time.
+    respawn: tokio::sync::Mutex<()>,
     /// How long `close` waits: the backend's shutdown grace plus a margin.
     close_timeout: Duration,
     log: Mutex<Log>,
@@ -1168,6 +1437,9 @@ enum Ingested {
     Dispatch,
     /// The session has exited: nothing more is recorded and the pump stops.
     Exited,
+    /// The event came from a backend process the session no longer has (it
+    /// was suspended): dropped. The pump drains that backend's stream.
+    Stale,
 }
 
 /// A message waiting for its turn.
@@ -1267,6 +1539,11 @@ struct Log {
     tunnel_pending: Vec<String>,
     /// Tunnel approvals the user's `auto_approve` answers, not yet answered.
     auto_approvals: Vec<String>,
+    /// The session has no backend process (see "Suspend and resume").
+    suspended: bool,
+    /// Counts the backend processes the session had: only the events of the
+    /// current one are taken.
+    generation: u64,
 }
 
 /// What snapshots say about a session that never changes.
@@ -1510,7 +1787,11 @@ impl Log {
 
     /// True if no dispatch is running and a message is waiting.
     fn ready_to_dispatch(&self) -> bool {
-        self.state != SessionState::Exited && self.current.is_none() && !self.queue.is_empty()
+        // A suspended session keeps its queue until its backend is back.
+        self.state != SessionState::Exited
+            && !self.suspended
+            && self.current.is_none()
+            && !self.queue.is_empty()
     }
 
     /// What the session would need to come back now.
@@ -1616,7 +1897,7 @@ impl Session {
         Ok(next)
     }
 
-    // One call site, in `create`; a parameter struct would only rename the arguments.
+    // Called from `create` and `restore`; a parameter struct would only rename the arguments.
     #[allow(clippy::too_many_arguments)]
     fn start(
         id: String,
@@ -1644,6 +1925,149 @@ impl Session {
                 .with_current_subscriber(),
         );
         let created_at_ms = now_ms();
+        Self::assemble(
+            id,
+            backend,
+            cwd,
+            gate_tools,
+            mode,
+            creator,
+            describer,
+            commands,
+            bus,
+            close_timeout,
+            backstop,
+            tunnel,
+            created_at_ms,
+            (live, state_watch, state, disk, disk_done),
+        )
+    }
+
+    /// A session an earlier server left: listed, `Idle`, suspended, with its
+    /// log in memory and the recovery events recorded (see "Suspend and
+    /// resume"). It has no backend until it respawns.
+    #[allow(clippy::too_many_arguments)]
+    fn restore(
+        snap: SessionSnapshot,
+        events: Vec<(u64, AgentEvent)>,
+        restored: Reconciled,
+        gate_tools: bool,
+        describer: Arc<dyn Backend>,
+        bus: Arc<EventBus>,
+        close_timeout: Duration,
+        backstop: Duration,
+        tunnel: Arc<Tunnel>,
+    ) -> Self {
+        let (live, _) = broadcast::channel(LIVE_CAPACITY);
+        let (state_watch, state) = watch::channel(SessionState::Idle);
+        let (disk, lines) = mpsc::unbounded_channel();
+        let (disk_done_tx, disk_done) = watch::channel(());
+        let dir = paths::sessions_dir();
+        tokio::spawn(
+            write_log(
+                log_path(&dir, &snap.id),
+                snapshot::path(&dir, &snap.id),
+                lines,
+                disk_done_tx,
+                SNAPSHOT_INTERVAL,
+            )
+            .with_current_subscriber(),
+        );
+        // No backend: every command finds the channel closed.
+        let (commands, _) = mpsc::channel(1);
+        let session = Self::assemble(
+            snap.id.clone(),
+            snap.backend.clone(),
+            snap.cwd.clone(),
+            gate_tools,
+            restored.mode.clone(),
+            snap.creator.clone(),
+            describer,
+            commands,
+            bus,
+            close_timeout,
+            backstop,
+            Arc::clone(&tunnel),
+            snap.created_at_ms,
+            (live, state_watch, state, disk, disk_done),
+        );
+        {
+            let mut log = session.lock();
+            log.state = SessionState::Idle;
+            log.events = events;
+            log.suspended = true;
+            log.mode_origin = snap.mode_origin;
+            log.model = restored.model;
+            log.resume_token = restored.token;
+            log.labels = snap.labels;
+            log.next_turn = restored.next_turn;
+            log.hop = snap.hop;
+            log.context_bytes = restored.attached.iter().map(|(_, t)| t.len()).sum();
+            log.context = restored.attached;
+            log.queue = restored.queue;
+            // Tunnel messages waiting for a turn wait again; open asks
+            // were failed by the stop (spec §2.9).
+            log.tunnel_waiting = snap
+                .tunnel
+                .waiting
+                .into_iter()
+                .map(|envelope| Incoming {
+                    text: crate::tunnel::render(&envelope, &tunnel.describe(&envelope.from)),
+                    envelope,
+                    on_done: crate::tunnel::OnDone::default(),
+                })
+                .collect();
+            log.inbox = snap.tunnel.inbox;
+            log.accept = snap.tunnel.accept;
+            log.pending = restored.pending;
+            if !restored.suspended {
+                log.append(AgentEvent::SessionSuspended {
+                    reason: "crash".into(),
+                });
+            }
+            // Nothing can answer them now.
+            log.cancel_approvals();
+            if let Some(turn) = restored.interrupted {
+                log.append(AgentEvent::TurnCompleted {
+                    is_error: true,
+                    result: Some(INTERRUPTED.into()),
+                    turn: Some(turn),
+                });
+                log.append(AgentEvent::Notice {
+                    level: NoticeLevel::Warn,
+                    text: format!(
+                        "turn {turn} was interrupted when the server stopped; /retry runs it again"
+                    ),
+                });
+            }
+            log.dirty = true;
+        }
+        session
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn assemble(
+        id: String,
+        backend: String,
+        cwd: PathBuf,
+        gate_tools: bool,
+        mode: Option<String>,
+        creator: Origin,
+        describer: Arc<dyn Backend>,
+        commands: mpsc::Sender<AgentCommand>,
+        bus: Arc<EventBus>,
+        close_timeout: Duration,
+        backstop: Duration,
+        tunnel: Arc<Tunnel>,
+        created_at_ms: u64,
+        (live, state_watch, state, disk, disk_done): (
+            broadcast::Sender<SessionUpdate>,
+            watch::Sender<SessionState>,
+            watch::Receiver<SessionState>,
+            mpsc::UnboundedSender<WriterItem>,
+            watch::Receiver<()>,
+        ),
+    ) -> Self {
         // A mode given at create is the creator's choice.
         let mode_origin = if mode.is_some() {
             creator.clone()
@@ -1666,7 +2090,9 @@ impl Session {
             bus,
             backstop,
             conform: Mutex::new(Conform::default()),
-            commands,
+            commands: Mutex::new(commands),
+            pump: Mutex::new(None),
+            respawn: tokio::sync::Mutex::new(()),
             close_timeout,
             log: Mutex::new(Log {
                 state: SessionState::Starting,
@@ -1712,6 +2138,8 @@ impl Session {
                 tunnel_sends: 0,
                 tunnel_pending: Vec::new(),
                 auto_approvals: Vec::new(),
+                suspended: false,
+                generation: 0,
             }),
             state,
             disk_done,
@@ -1725,6 +2153,115 @@ impl Session {
 
     fn lock(&self) -> LogGuard<'_> {
         LogGuard(self.log.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The current backend's command channel.
+    fn commands(&self) -> mpsc::Sender<AgentCommand> {
+        lock_std(&self.commands).clone()
+    }
+
+    /// Takes `handle` as the session's backend after it was suspended:
+    /// records `SessionResumed` (with, when the agent starts fresh, a warning
+    /// and a recap for the next message), then reads its events and
+    /// dispatches what is queued. `resumed`: the token the agent picked up.
+    fn attach_backend(self: &Arc<Self>, handle: BackendHandle, resumed: Option<String>) {
+        let BackendHandle { commands, events } = handle;
+        let (generation, dispatch) = {
+            let mut log = self.lock();
+            log.generation += 1;
+            *lock_std(&self.commands) = commands;
+            *self.conform.lock().unwrap_or_else(PoisonError::into_inner) = Conform::default();
+            let fresh = resumed.is_none();
+            let recap = if fresh { recap(&log.events) } else { None };
+            log.append(AgentEvent::SessionResumed {
+                backend_session_id: resumed,
+                fresh,
+            });
+            if fresh {
+                log.append(AgentEvent::Notice {
+                    level: NoticeLevel::Warn,
+                    text: "the agent's own history was lost; H7's transcript is kept".into(),
+                });
+                if let Some(recap) = recap {
+                    log.context_bytes += recap.len();
+                    log.context.insert(0, ("h7".into(), recap));
+                }
+            }
+            log.suspended = false;
+            log.dirty = true;
+            (log.generation, log.ready_to_dispatch())
+        };
+        let pump = tokio::spawn(pump(self.clone(), events, generation).with_current_subscriber());
+        *lock_std(&self.pump) = Some(pump);
+        if dispatch {
+            tokio::spawn(self.clone().dispatch_in_task().with_current_subscriber());
+        }
+    }
+
+    /// Suspends the session for `reason`: its pending approvals are
+    /// cancelled, `SessionSuspended` and a last snapshot are written, and its
+    /// backend is shut down, its events from now on dropped. The log is
+    /// flushed before this returns; nothing more is written to disk.
+    async fn suspend(&self, reason: &str) {
+        let (commands, pump) = {
+            let mut log = self.lock();
+            if log.state == SessionState::Exited || log.disk.is_none() {
+                return;
+            }
+            let commands = if log.suspended {
+                None
+            } else {
+                log.generation += 1;
+                log.cancel_approvals();
+                log.append(AgentEvent::SessionSuspended {
+                    reason: reason.to_owned(),
+                });
+                log.suspended = true;
+                Some(self.commands())
+            };
+            log.save();
+            log.dirty = false;
+            log.disk = None;
+            (commands, lock_std(&self.pump).take())
+        };
+        let mut disk_done = self.disk_done.clone();
+        let stop = async {
+            if let Some(commands) = commands {
+                // A closed channel means the backend is already going away.
+                let _ = commands.send(AgentCommand::Shutdown).await;
+            }
+            if let Some(pump) = pump {
+                let _ = pump.await;
+            }
+            let _ = disk_done.changed().await;
+        };
+        if tokio::time::timeout(self.close_timeout, stop)
+            .await
+            .is_err()
+        {
+            tracing::warn!(session_id = %self.id, "the session did not suspend in time");
+        }
+        tracing::info!(session_id = %self.id, reason, "session suspended");
+    }
+
+    /// The text of the last turn that ended in error, if any.
+    fn last_failed_text(&self) -> Option<String> {
+        let log = self.lock();
+        let failed = log.events.iter().rev().find_map(|(_, e)| match e {
+            AgentEvent::TurnCompleted {
+                is_error: true,
+                turn: Some(turn),
+                ..
+            } => Some(*turn),
+            _ => None,
+        })?;
+        log.events.iter().rev().find_map(|(_, e)| match e {
+            AgentEvent::UserMessage {
+                text,
+                turn: Some(turn),
+            } if *turn == failed => Some(text.clone()),
+            _ => None,
+        })
     }
 
     fn is_exited(&self) -> bool {
@@ -1788,8 +2325,8 @@ impl Session {
             model: log.model.clone(),
             mode: log.mode.clone(),
             labels: log.labels.clone(),
-            suspended: false,
-            resumable: false,
+            suspended: log.suspended,
+            resumable: log.resume_token.is_some() && self.describer.describe().resumable,
             creator: log.creator.clone(),
             mode_origin: log.mode_origin.clone(),
         }
@@ -1901,7 +2438,10 @@ impl Session {
     /// dropped it. An exited session records nothing more: its log ends at
     /// its one `SessionExited` (the backend's may follow one recorded after a
     /// panic).
-    async fn ingest(&self, event: AgentEvent) -> (Ingested, AfterRecord) {
+    async fn ingest(&self, event: AgentEvent, generation: u64) -> (Ingested, AfterRecord) {
+        if self.lock().generation != generation {
+            return (Ingested::Stale, AfterRecord::default());
+        }
         if live::is_live(&event, self.describer.live_text()) {
             self.ingest_live(event);
             return (Ingested::Recorded, AfterRecord::default());
@@ -1971,6 +2511,10 @@ impl Session {
         // It may have exited while the bus ran (a panic in a dispatch, say).
         if log.state == SessionState::Exited {
             return (Ingested::Exited, after);
+        }
+        // Or been suspended.
+        if log.generation != generation {
+            return (Ingested::Stale, after);
         }
         if exits {
             log.cancel_approvals();
@@ -2137,24 +2681,25 @@ impl Session {
     /// instead of unwinding, and a queued message that is now due is
     /// dispatched in a task of its own. Returns false once the session has
     /// exited (or the call panicked): there is nothing more to read.
-    async fn ingest_guarded(self: &Arc<Self>, event: AgentEvent) -> bool {
-        match AssertUnwindSafe(self.ingest(event)).catch_unwind().await {
+    async fn ingest_guarded(self: &Arc<Self>, event: AgentEvent, generation: u64) -> Ingested {
+        match AssertUnwindSafe(self.ingest(event, generation))
+            .catch_unwind()
+            .await
+        {
             Ok((ingested, after)) => {
-                self.apply_after(after);
-                self.apply_auto_approvals();
-                match ingested {
-                    Ingested::Recorded => true,
-                    Ingested::Dispatch => {
-                        tokio::spawn(self.clone().dispatch_in_task().with_current_subscriber());
-                        true
-                    }
-                    Ingested::Exited => false,
+                if ingested != Ingested::Stale {
+                    self.apply_after(after);
+                    self.apply_auto_approvals();
                 }
+                if ingested == Ingested::Dispatch {
+                    tokio::spawn(self.clone().dispatch_in_task().with_current_subscriber());
+                }
+                ingested
             }
             Err(panic) => {
                 let reason = panic_reason(panic.as_ref());
                 self.exit_after_failure(format!("session pump panicked: {reason}"));
-                false
+                Ingested::Exited
             }
         }
     }
@@ -2173,7 +2718,7 @@ impl Session {
             log.set_state(SessionState::Exited);
         }
         drop(log);
-        if let Err(error) = self.commands.try_send(AgentCommand::Shutdown) {
+        if let Err(error) = self.commands().try_send(AgentCommand::Shutdown) {
             tracing::warn!(
                 session_id = %self.id,
                 %error,
@@ -2328,13 +2873,14 @@ impl Session {
             let mut permit = None;
             let mut undeliverable = None;
             if recorded.is_some() {
+                let commands = self.commands();
                 let mut state = self.state.clone();
                 // Wait for channel capacity before taking the lock; sending on
                 // the permit is then synchronous. An exited backend may never
                 // free a slot, so stop waiting when the session exits (which
                 // also ends this turn).
                 tokio::select! {
-                    reserved = self.commands.reserve() => match reserved {
+                    reserved = commands.reserve_owned() => match reserved {
                         Ok(reserved) => permit = Some(reserved),
                         Err(_) => undeliverable = Some(self.deaf_error()),
                     },
@@ -2461,10 +3007,10 @@ impl Session {
     /// Waits for a slot in the backend's command channel, without the lock;
     /// `None` if the session exits first. An exited backend may never free a
     /// slot, so the exit ends the wait.
-    async fn reserve(&self) -> Option<Result<mpsc::Permit<'_, AgentCommand>, SessionError>> {
+    async fn reserve(&self) -> Option<Result<mpsc::OwnedPermit<AgentCommand>, SessionError>> {
         let mut state = self.state.clone();
         tokio::select! {
-            reserved = self.commands.reserve() => Some(reserved.map_err(|_| self.closed_error())),
+            reserved = self.commands().reserve_owned() => Some(reserved.map_err(|_| self.closed_error())),
             _ = state.wait_for(|s| *s == SessionState::Exited) => None,
         }
     }
@@ -2533,6 +3079,10 @@ impl Session {
         let exited = || SessionError::Exited(self.id.clone());
         if self.is_exited() {
             return Err(exited());
+        }
+        // No backend, so nothing is running.
+        if self.lock().suspended {
+            return Ok(());
         }
         let permit = self.reserve().await.ok_or_else(exited)??;
         let mut log = self.lock();
@@ -2955,11 +3505,18 @@ impl Session {
                 log.closed = true;
                 log.dirty = true;
             }
+            // No backend to tell: the session ends here.
+            if log.suspended && log.state != SessionState::Exited {
+                log.append(AgentEvent::SessionExited { code: None });
+                log.save();
+                log.dirty = false;
+                log.set_state(SessionState::Exited);
+            }
         }
         let shutdown = async {
             if !self.is_exited() {
                 // A closed channel means the backend is already going away.
-                let _ = self.commands.send(AgentCommand::Shutdown).await;
+                let _ = self.commands().send(AgentCommand::Shutdown).await;
             }
             // Neither sender is dropped before the state is `Exited`, so these
             // only return once the session has exited and its log is written.
@@ -3288,16 +3845,24 @@ fn panic_reason(panic: &(dyn std::any::Any + Send)) -> String {
 /// Feeds the backend's events into the session until the backend closes the
 /// stream. A stream that ends without `SessionExited` still exits the session.
 /// A panic while handling an event exits the session (see `ingest_guarded`).
-async fn pump(session: Arc<Session>, mut events: mpsc::Receiver<AgentEvent>) {
+///
+/// Once the session has moved on from this backend (it was suspended), the
+/// rest of the stream is read and dropped until the backend is gone.
+async fn pump(session: Arc<Session>, mut events: mpsc::Receiver<AgentEvent>, generation: u64) {
     while let Some(event) = events.recv().await {
-        if !session.ingest_guarded(event).await {
-            return;
+        match session.ingest_guarded(event, generation).await {
+            Ingested::Recorded | Ingested::Dispatch => {}
+            Ingested::Exited => return,
+            Ingested::Stale => {
+                while events.recv().await.is_some() {}
+                return;
+            }
         }
     }
-    if !session.is_exited() {
+    if !session.is_exited() && session.lock().generation == generation {
         tracing::warn!(session_id = %session.id, "backend ended without SessionExited");
         session
-            .ingest_guarded(AgentEvent::SessionExited { code: None })
+            .ingest_guarded(AgentEvent::SessionExited { code: None }, generation)
             .await;
     }
 }
@@ -3472,6 +4037,191 @@ fn bridge_token() -> Result<String, SessionError> {
 /// Whether `a` and `b` are equal, in a time that depends only on their lengths.
 fn same_secret(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn lock_std<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Reads a session log; lines that do not parse are skipped with a warning.
+fn read_log(path: &Path) -> Vec<(u64, AgentEvent)> {
+    #[derive(serde::Deserialize)]
+    struct Line {
+        seq: u64,
+        event: AgentEvent,
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut events: Vec<(u64, AgentEvent)> = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        match serde_json::from_str::<Line>(line) {
+            // Seqs only grow; a line that breaks the order is dropped.
+            Ok(Line { seq, event }) if events.last().is_none_or(|(last, _)| seq > *last) => {
+                events.push((seq, event));
+            }
+            Ok(_) => tracing::warn!(path = %path.display(), "out-of-order log line skipped"),
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "unreadable log line skipped")
+            }
+        }
+    }
+    events
+}
+
+/// What a session that comes back is, from its snapshot and its log. The
+/// log is the truth for turns and approvals; the snapshot fills in the rest,
+/// brought up to date with the events written after it.
+#[derive(Debug, Clone, PartialEq)]
+struct Reconciled {
+    queue: VecDeque<Queued>,
+    attached: Vec<(String, String)>,
+    mode: Option<String>,
+    model: Option<String>,
+    token: Option<String>,
+    next_turn: u64,
+    /// Approvals the log leaves open.
+    pending: Vec<String>,
+    /// The turn the log leaves in flight: its last `UserMessage` with no
+    /// `TurnCompleted` after it.
+    interrupted: Option<u64>,
+    /// The log ends in `SessionSuspended` (else the server crashed).
+    suspended: bool,
+}
+
+fn reconcile(snap: &SessionSnapshot, events: &[(u64, AgentEvent)]) -> Reconciled {
+    let mut queue: VecDeque<Queued> = snap
+        .queue
+        .iter()
+        .map(|q| Queued {
+            turn: q.turn,
+            text: q.text.clone(),
+            hop: q.hop,
+            // The text carries the messages; their senders were told at the stop.
+            incoming: Vec::new(),
+        })
+        .collect();
+    let mut attached = snap.attached.clone();
+    let mut mode = snap.mode.clone();
+    let mut model = snap.model.clone();
+    let mut token = snap.resume_token.clone();
+    for (_, event) in events.iter().filter(|(seq, _)| *seq > snap.last_seq) {
+        match event {
+            // Dispatched.
+            AgentEvent::UserMessage {
+                turn: Some(turn), ..
+            } => queue.retain(|q| q.turn != *turn),
+            // Delivered.
+            AgentEvent::Context { text, from } => {
+                if let Some(at) = attached.iter().position(|(f, t)| f == from && t == text) {
+                    attached.remove(at);
+                }
+            }
+            AgentEvent::ModeChanged { mode: m } => mode = Some(m.clone()),
+            AgentEvent::SessionStarted {
+                model: m,
+                backend_session_id,
+                ..
+            } => {
+                model.clone_from(m);
+                if backend_session_id.is_some() {
+                    token.clone_from(backend_session_id);
+                }
+            }
+            AgentEvent::Notice { text, .. } => {
+                if let Some(m) = text.strip_prefix("permissions: ") {
+                    mode = Some(m.to_owned());
+                } else if let Some(m) = text.strip_prefix("model: ") {
+                    model = Some(m.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut pending: Vec<String> = Vec::new();
+    let mut in_flight = None;
+    let mut max_turn = 0;
+    for (_, event) in events {
+        match event {
+            AgentEvent::ApprovalRequested { id, .. } if !pending.contains(id) => {
+                pending.push(id.clone());
+            }
+            AgentEvent::ApprovalResolved { id, .. } => pending.retain(|p| p != id),
+            AgentEvent::UserMessage {
+                turn: Some(turn), ..
+            } => {
+                in_flight = Some(*turn);
+                max_turn = max_turn.max(*turn);
+            }
+            AgentEvent::TurnCompleted {
+                turn: Some(turn), ..
+            } => {
+                if in_flight == Some(*turn) {
+                    in_flight = None;
+                }
+                max_turn = max_turn.max(*turn);
+            }
+            _ => {}
+        }
+    }
+    let queued_max = queue.iter().map(|q| q.turn).max().unwrap_or(0);
+    Reconciled {
+        next_turn: snap.next_turn.max(max_turn + 1).max(queued_max + 1),
+        queue,
+        attached,
+        mode,
+        model,
+        token,
+        pending,
+        interrupted: in_flight,
+        suspended: matches!(
+            events.last(),
+            Some((_, AgentEvent::SessionSuspended { .. }))
+        ),
+    }
+}
+
+/// What an agent that lost its own history is told of the session: the last
+/// [`RECAP_TEXTS`] user and assistant texts of the log, newest last, at most
+/// [`RECAP_BYTES`]. `None` if there are none.
+fn recap(events: &[(u64, AgentEvent)]) -> Option<String> {
+    const HEAD: &str = "H7 restarted this session and the agent's own history of it was lost. \
+                        The conversation so far, newest last:";
+    let texts: Vec<String> = events
+        .iter()
+        .filter_map(|(_, e)| match e {
+            AgentEvent::UserMessage { text, .. } => Some(format!("User: {text}")),
+            AgentEvent::AssistantText {
+                text,
+                partial: false,
+            } => Some(format!("Assistant: {text}")),
+            _ => None,
+        })
+        .collect();
+    let mut kept: Vec<String> = Vec::new();
+    let mut bytes = HEAD.len();
+    for text in texts.into_iter().rev().take(RECAP_TEXTS) {
+        let room = RECAP_BYTES.saturating_sub(bytes + 2);
+        if room == 0 {
+            break;
+        }
+        let text = if text.len() > room {
+            let mut cut = room.saturating_sub(3);
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            format!("{}...", &text[..cut])
+        } else {
+            text
+        };
+        bytes += text.len() + 2;
+        kept.push(text);
+    }
+    if kept.is_empty() {
+        return None;
+    }
+    kept.reverse();
+    Some(format!("{HEAD}\n\n{}", kept.join("\n\n")))
 }
 
 fn now_ms() -> u64 {
@@ -4489,6 +5239,313 @@ mod tests {
         assert!(finished.changed().await.is_err());
         assert_eq!(snapshot::read(&snap).unwrap().last_seq, 502);
         assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 501);
+    }
+
+    /// Polls the session's log until `ok` holds for some event.
+    async fn history_until(
+        sessions: &SessionManager,
+        id: &str,
+        ok: impl Fn(&AgentEvent) -> bool,
+    ) -> Vec<(u64, AgentEvent)> {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let events = sessions.history(id, 0, HISTORY_LIMIT).unwrap();
+            if events.iter().any(|(_, e)| ok(e)) {
+                return events;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out: {events:#?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn info_of(sessions: &SessionManager, id: &str) -> SessionInfo {
+        sessions.list().into_iter().find(|s| s.id == id).unwrap()
+    }
+
+    async fn turn(sessions: &SessionManager, id: &str, n: u64) -> TurnEnd {
+        sessions
+            .wait(id, WaitFor::Turn(n), WAIT)
+            .await
+            .unwrap()
+            .turn
+            .unwrap()
+    }
+
+    /// Two turns, a third in flight (`slow`) and a fourth queued, then the
+    /// server stops: what the next server makes of it.
+    async fn stopped_mid_turn(home: &TempHome) -> (String, Vec<(u64, AgentEvent)>) {
+        let _ = home;
+        let a = manager();
+        let id = create(&a, params(Some("hi"))).await;
+        turn(&a, &id, 1).await;
+        a.send(&id, "two".into()).await.unwrap();
+        turn(&a, &id, 2).await;
+        a.send(&id, "slow".into()).await.unwrap();
+        history_until(&a, &id, |e| *e == text("slow", true)).await;
+        assert_eq!(a.send(&id, "four".into()).await.unwrap(), 4);
+        a.suspend_all("server_stop").await;
+        let before = a.history(&id, 0, HISTORY_LIMIT).unwrap();
+        assert!(matches!(
+            before.last(),
+            Some((_, AgentEvent::SessionSuspended { reason })) if reason == "server_stop"
+        ));
+        drop(a);
+        (id, before)
+    }
+
+    #[tokio::test]
+    async fn a_stopped_session_comes_back_suspended_and_resumes() {
+        let home = TempHome::new();
+        let (id, before) = stopped_mid_turn(&home).await;
+
+        let b = manager();
+        assert_eq!(b.load_suspended(), std::slice::from_ref(&id));
+        let info = info_of(&b, &id);
+        assert!(info.suspended && info.resumable);
+        assert_eq!(info.state, SessionState::Idle);
+        assert_eq!(info.queued, 1);
+        let after = b.history(&id, 0, HISTORY_LIMIT).unwrap();
+        // The history is the same, then the interrupted turn ends in error.
+        assert_eq!(&after[..before.len()], &before[..]);
+        let last = before.last().unwrap().0;
+        assert_eq!(
+            after[before.len()..],
+            [
+                (
+                    last + 1,
+                    AgentEvent::TurnCompleted {
+                        is_error: true,
+                        result: Some(INTERRUPTED.into()),
+                        turn: Some(3),
+                    }
+                ),
+                (
+                    last + 2,
+                    AgentEvent::Notice {
+                        level: NoticeLevel::Warn,
+                        text:
+                            "turn 3 was interrupted when the server stopped; /retry runs it again"
+                                .into(),
+                    }
+                ),
+            ]
+        );
+
+        b.resume(&id).await.unwrap();
+        assert!(!info_of(&b, &id).suspended);
+        let end = turn(&b, &id, 4).await;
+        assert!(!end.is_error);
+        let events = b.history(&id, last, HISTORY_LIMIT).unwrap();
+        let seqs: Vec<u64> = events.iter().map(|(s, _)| *s).collect();
+        assert_eq!(
+            seqs,
+            (last + 1..=last + seqs.len() as u64).collect::<Vec<_>>()
+        );
+        let events: Vec<AgentEvent> = events.into_iter().map(|(_, e)| e).collect();
+        let resumed = events
+            .iter()
+            .position(|e| {
+                *e == AgentEvent::SessionResumed {
+                    backend_session_id: Some(id.clone()),
+                    fresh: false,
+                }
+            })
+            .expect("SessionResumed");
+        // The fake was resumed on the session's token.
+        assert!(events[resumed..].contains(&AgentEvent::Notice {
+            level: NoticeLevel::Info,
+            text: format!("resumed {id}"),
+        }));
+        assert!(events[resumed..].contains(&AgentEvent::UserMessage {
+            text: "four".into(),
+            turn: Some(4),
+        }));
+
+        // /retry sends the interrupted turn's text again.
+        assert_eq!(b.retry(&id).await.unwrap(), 5);
+        history_until(&b, &id, |e| {
+            *e == AgentEvent::UserMessage {
+                text: "slow".into(),
+                turn: Some(5),
+            }
+        })
+        .await;
+        b.close(&id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_crash_is_recorded_and_a_lost_conversation_starts_fresh_with_a_recap() {
+        let home = TempHome::new();
+        let a = manager();
+        let id = create(&a, params(Some("hi"))).await;
+        turn(&a, &id, 1).await;
+        let path = snapshot::path(&home.path().join("sessions"), &id);
+        snapshot_until(&home, &id, |s| s.in_flight.is_none() && s.next_turn == 2).await;
+        // A crash: nothing more is written. The agent lost the conversation.
+        std::mem::forget(a);
+        let mut snap = snapshot::read(&path).unwrap();
+        snap.resume_token = Some(crate::backend::fake::LOST_TOKEN.into());
+        let bytes = serde_json::to_vec(&snap).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+
+        let b = manager();
+        assert_eq!(b.load_suspended(), std::slice::from_ref(&id));
+        let events = b.history(&id, 0, HISTORY_LIMIT).unwrap();
+        assert_eq!(
+            events.last().unwrap().1,
+            AgentEvent::SessionSuspended {
+                reason: "crash".into()
+            }
+        );
+        b.send(&id, "still there?".into()).await.unwrap();
+        turn(&b, &id, 2).await;
+        let events: Vec<AgentEvent> = b
+            .history(&id, 0, HISTORY_LIMIT)
+            .unwrap()
+            .into_iter()
+            .map(|(_, e)| e)
+            .collect();
+        assert!(events.contains(&AgentEvent::SessionResumed {
+            backend_session_id: None,
+            fresh: true,
+        }));
+        let recap = events
+            .iter()
+            .find_map(|e| match e {
+                AgentEvent::Context { text, from } if from == "h7" => Some(text.clone()),
+                _ => None,
+            })
+            .expect("a recap");
+        assert!(recap.contains("User: hi"), "{recap}");
+        assert!(recap.contains("Assistant: echo: hi"), "{recap}");
+        b.close(&id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn closed_and_exited_sessions_are_not_loaded() {
+        let home = TempHome::new();
+        let a = manager();
+        let closed = create(&a, params(Some("hi"))).await;
+        let crashed = create(&a, params(Some("crash"))).await;
+        turn(&a, &closed, 1).await;
+        a.close(&closed).await.unwrap();
+        a.wait(&crashed, WaitFor::Exited, WAIT).await.unwrap();
+        snapshot_until(&home, &closed, |s| s.closed).await;
+        drop(a);
+        let b = manager();
+        assert!(b.load_suspended().is_empty());
+        assert!(b.list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_resume_policy_decides_what_respawns_at_load() {
+        let home = TempHome::new();
+        let (id, _) = stopped_mid_turn(&home).await;
+        // Off: nothing respawns, the queue stays.
+        let b = manager();
+        let loaded = b.load_suspended();
+        b.respawn_loaded(&loaded, ResumePolicy::Off).await;
+        assert!(info_of(&b, &id).suspended);
+        assert_eq!(info_of(&b, &id).queued, 1);
+        b.suspend_all("server_stop").await;
+        drop(b);
+        // Lazy: work is waiting, so it respawns and runs it.
+        let c = manager();
+        let loaded = c.load_suspended();
+        assert_eq!(info_of(&c, &id).queued, 1);
+        c.respawn_loaded(&loaded, ResumePolicy::Lazy).await;
+        assert!(!info_of(&c, &id).suspended);
+        assert!(!turn(&c, &id, 4).await.is_error);
+        c.close(&id).await.unwrap();
+    }
+
+    #[test]
+    fn reconcile_brings_the_snapshot_up_to_date_with_the_log() {
+        let mut snap = crate::snapshot::tests::sample();
+        snap.last_seq = 2;
+        snap.next_turn = 3;
+        snap.queue = vec![QueuedTurn {
+            turn: 3,
+            text: "three".into(),
+            hop: 0,
+            gate: None,
+            envelopes: Vec::new(),
+        }];
+        snap.attached = vec![("memory".into(), "tabs".into())];
+        let user = |t: u64| AgentEvent::UserMessage {
+            text: "x".into(),
+            turn: Some(t),
+        };
+        let done = |t: u64| AgentEvent::TurnCompleted {
+            is_error: false,
+            result: None,
+            turn: Some(t),
+        };
+        let events = vec![
+            (1, user(2)),
+            (2, done(2)),
+            // Written after the snapshot: turn 3 was dispatched with the context.
+            (
+                3,
+                AgentEvent::Context {
+                    text: "tabs".into(),
+                    from: "memory".into(),
+                },
+            ),
+            (4, user(3)),
+            (
+                5,
+                AgentEvent::ApprovalRequested {
+                    id: "a1".into(),
+                    tool: "t".into(),
+                    kind: ToolKind::Shell,
+                    input: json!({}),
+                },
+            ),
+            (
+                6,
+                AgentEvent::Notice {
+                    level: NoticeLevel::Info,
+                    text: "permissions: plan".into(),
+                },
+            ),
+        ];
+        let r = reconcile(&snap, &events);
+        assert!(r.queue.is_empty());
+        assert!(r.attached.is_empty());
+        assert_eq!(r.interrupted, Some(3));
+        assert_eq!(r.pending, ["a1"]);
+        assert_eq!(r.mode.as_deref(), Some("plan"));
+        assert_eq!(r.next_turn, 4);
+        assert!(!r.suspended);
+        // A turn that completed is never in flight.
+        let mut finished = events.clone();
+        finished.push((7, done(3)));
+        assert_eq!(reconcile(&snap, &finished).interrupted, None);
+    }
+
+    #[test]
+    fn a_recap_keeps_the_newest_texts_within_its_size() {
+        let mut events = Vec::new();
+        for n in 0..30u64 {
+            events.push((
+                n * 2 + 1,
+                AgentEvent::UserMessage {
+                    text: format!("q{n}"),
+                    turn: Some(n + 1),
+                },
+            ));
+            events.push((n * 2 + 2, text(&format!("a{n}"), false)));
+        }
+        let r = recap(&events).unwrap();
+        assert!(r.ends_with("Assistant: a29"), "{r}");
+        assert!(r.contains("User: q20") && !r.contains("q19"), "{r}");
+        let big = vec![(1, text(&"é".repeat(20_000), false))];
+        assert!(recap(&big).unwrap().len() <= RECAP_BYTES);
+        assert_eq!(recap(&[]), None);
     }
 
     #[tokio::test]

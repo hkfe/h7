@@ -1420,8 +1420,12 @@ reaches Claude as one user message.
   that jumps to its top: PageUp and the mouse wheel are the only way up.
 - `h7 ls` does not show queued messages or pending approvals.
 - Every session keeps its backend process running until it is closed (`/close`
-  in the UI, `h7 close <id>`) or `h7 server stop`; nothing reaps idle
+  in the UI, `h7 close <id>`) or the server stops; nothing reaps idle
   sessions yet.
-- Sessions are not restored after a server restart: the `.jsonl` logs are
-  only written, never read back, for now.
+- `h7 server stop` suspends the sessions: the next server lists them as
+  `suspended` and brings each back on its next message (Claude with
+  `--resume`; `[sessions] resume = "eager"` respawns them all at start,
+  `"off"` never). A turn the stop cut short ends in error; `/retry` sends it
+  again. `h7 server stop --close` closes them for good, and `h7 ls --all`
+  lists those too.
 - The server's log is one file that is never rotated.

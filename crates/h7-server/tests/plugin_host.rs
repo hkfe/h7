@@ -656,12 +656,13 @@ async fn hello_advertises_commands_and_plugins_only_with_a_host() {
             "questions",
             "live_events",
             "tunnel",
+            "resume",
             "os"
         ]
     );
     let list: CommandListResult = ok(c.request(method::COMMAND_LIST, json!({})).await);
     let names: Vec<_> = list.commands.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["model", "permissions"]);
+    assert_eq!(names, ["model", "permissions", "retry"]);
     let (code, _) = err(c.request(method::PLUGIN_LIST, json!({})).await);
     assert_eq!(code, code::METHOD_NOT_FOUND);
     // Without a host only AgentTunnel's built-ins are listed.
@@ -690,7 +691,12 @@ async fn command_run_reaches_the_host_and_its_notice_the_session() {
         .collect();
     assert_eq!(
         names,
-        [("model", "h7"), ("permissions", "h7"), ("hello", "stub")]
+        [
+            ("model", "h7"),
+            ("permissions", "h7"),
+            ("retry", "h7"),
+            ("hello", "stub")
+        ]
     );
 
     // The stub also lists `model`; the built-in runs, not the stub's.
@@ -882,8 +888,9 @@ async fn shutdown_stops_the_host_once_after_the_sessions() {
 
     let log =
         std::fs::read_to_string(home.path().join("sessions").join(format!("{id}.jsonl"))).unwrap();
+    // A plain shutdown suspends the session, to come back after a restart.
     let last = log.lines().last().unwrap();
-    assert!(last.contains("session_exited"), "{last}");
+    assert!(last.contains("session_suspended"), "{last}");
 }
 
 fn is_turn_end(event: &AgentEvent) -> bool {

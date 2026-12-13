@@ -48,7 +48,11 @@ enum Command {
     /// Send a follow-up message to a session and print the reply.
     Send(SendArgs),
     /// List sessions.
-    Ls,
+    Ls {
+        /// Also list the sessions closed for good, from their files on disk.
+        #[arg(long)]
+        all: bool,
+    },
     /// Close a session.
     Close(CloseArgs),
     /// Answer a session's pending approval (approve, or deny with --deny).
@@ -83,7 +87,7 @@ fn main() -> ExitCode {
         Some(Command::Run(args)) => cmd::run::run(args),
         Some(Command::Attach(args)) => cmd::attach::run(args),
         Some(Command::Send(args)) => cmd::send::run(args),
-        Some(Command::Ls) => cmd::ls::run(),
+        Some(Command::Ls { all }) => cmd::ls::run(all),
         Some(Command::Close(args)) => cmd::close::run(args),
         Some(Command::Approve(args)) => cmd::approve::run(args),
         Some(Command::Server(command)) => cmd::server::run(command),
