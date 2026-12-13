@@ -9,7 +9,7 @@ import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import type { App } from "../state/app"
 import type { Line } from "../view/text"
 import { chatWidth, screen, SIDE } from "./screen"
-import { styledText, type ThemeName } from "./theme"
+import { color, styledText, type ThemeName } from "./theme"
 import { SHIMMER_STEP_MS } from "./working"
 
 /** Lines as one text node. */
@@ -28,7 +28,9 @@ function Lines(props: {
   return (
     <text
       ref={node}
-      fg={RGBA.defaultForeground()}
+      fg={color("fg", props.theme)}
+      bg={color("bg", props.theme)}
+      selectionBg={color("selection", props.theme)}
       height={props.lines.length}
       flexShrink={0}
       wrapMode="none"
@@ -72,7 +74,13 @@ export function Window(props: { app: App; theme: ThemeName }) {
   const copy = (selection: Selection) => {
     const text = selection.getSelectedText()
     if (!text) return
-    app.showToast(renderer.copyToClipboardOSC52(text) ? "Copied to the clipboard" : "Shift+drag to copy with the terminal")
+    let copied = false
+    try {
+      copied = renderer.copyToClipboardOSC52(text)
+    } catch {
+      // No terminal to copy with (tests): say how to copy instead.
+    }
+    app.showToast(copied ? "Copied to the clipboard" : "Shift+drag to copy with the terminal")
   }
   renderer.on("selection", copy)
   onCleanup(() => {
@@ -82,7 +90,8 @@ export function Window(props: { app: App; theme: ThemeName }) {
     renderer.off("selection", copy)
   })
   onResize(bump)
-  renderer.setCursorColor(RGBA.defaultForeground())
+  renderer.setBackgroundColor(color("bg", props.theme))
+  renderer.setCursorColor(color("fg", props.theme))
   const current = createMemo(() => {
     rev()
     return screen(app, renderer.width, renderer.height)
@@ -104,6 +113,7 @@ export function Window(props: { app: App; theme: ThemeName }) {
       flexDirection="column"
       width="100%"
       height="100%"
+      backgroundColor={color("bg", props.theme)}
       onMouseScroll={(event: MouseEvent) => {
         const direction = event.scroll?.direction
         if (direction === "up" || direction === "down") app.wheel(direction)

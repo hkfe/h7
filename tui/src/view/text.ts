@@ -4,14 +4,25 @@
 /** Named colours plugins may use; the theme picks their shades. */
 export type PluginColor = "accent" | "green" | "red" | "yellow" | "blue" | "magenta" | "cyan"
 
-/** Every named colour: the plugin ones, and the theme's own surfaces. */
-export type Color = PluginColor | "muted" | "border" | "surface" | "code"
+/** Every named colour: the plugin ones, and the theme's own text and surfaces. */
+export type Color =
+  | PluginColor
+  | "fg"
+  | "bg"
+  | "panel"
+  | "surface"
+  | "code"
+  | "muted"
+  | "dim"
+  | "border"
+  | "selection"
+  | "orange"
 
 export interface Style {
   fg?: Color
   bg?: Color
   bold?: boolean
-  /** Muted text: the theme's muted colour unless `fg` is set. */
+  /** Dim text: the theme's dim colour unless `fg` is set. */
   dim?: boolean
   italic?: boolean
   strike?: boolean
