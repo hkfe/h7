@@ -613,6 +613,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-os"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "h7-plugin"
 version = "0.1.0"
 dependencies = [
