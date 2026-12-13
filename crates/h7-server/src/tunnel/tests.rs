@@ -1470,3 +1470,58 @@ async fn a_turn_message_wakes_a_suspended_session_and_an_inbox_message_does_not(
     assert!(reply.auto);
     assert!(reply.body.contains("verdict?"), "{}", reply.body);
 }
+
+#[tokio::test]
+async fn h7_sessions_lists_the_project_and_the_sessions_started_for_the_caller() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let project = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::create_dir(project.path().join(".git")).unwrap();
+    let in_dir = |dir: &std::path::Path| SessionCreateParams {
+        cwd: dir.to_path_buf(),
+        ..params(None)
+    };
+    let me = create(&sessions, in_dir(project.path())).await;
+    let neighbour = create(&sessions, in_dir(project.path())).await;
+    let fixer = create(&sessions, in_dir(elsewhere.path())).await;
+    let stranger = create(&sessions, in_dir(elsewhere.path())).await;
+    sessions
+        .label(
+            &fixer,
+            [(tools::ORIGIN_LABEL.to_owned(), Some(me.clone()))].into(),
+        )
+        .unwrap();
+    let list = |all: bool| {
+        let sessions = &sessions;
+        let me = me.clone();
+        async move {
+            let out = sessions
+                .tunnel()
+                .call_tool(&me, tools::SESSIONS, json!({ "all_projects": all }))
+                .await;
+            assert!(!out.is_error, "{}", out.text);
+            let rows: Vec<serde_json::Value> = serde_json::from_str(&out.text).unwrap();
+            rows.into_iter()
+                .map(|r| {
+                    (
+                        r["id"].as_str().unwrap().to_owned(),
+                        r["same_project"].as_bool().unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        }
+    };
+    let mine = list(false).await;
+    assert_eq!(
+        mine,
+        [
+            (me.clone(), true),
+            (neighbour.clone(), true),
+            (fixer.clone(), false)
+        ]
+    );
+    let every = list(true).await;
+    assert_eq!(every.len(), 4, "{every:?}");
+    assert!(every.contains(&(stranger, false)), "{every:?}");
+}

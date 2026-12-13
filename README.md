@@ -646,7 +646,7 @@ are reserved: no plugin tool may take one.
 
 | Tool | What it does |
 |---|---|
-| `h7_sessions` | lists the sessions of your project (`all_projects` for every one): id, role, backend, model, state, title |
+| `h7_sessions` | lists the sessions of your project and those a plugin started on your behalf (label `origin` = your id, e.g. dispatch's fixer), each marked `same_project`; `all_projects` for every one: id, role, backend, model, state, title |
 | `h7_send` | sends a message: `to`, `body`, `subject`, `reply_to`, `deliver` (`turn` or `inbox`), `on_done` (`inbox`, `wake` or `none`), `data` |
 | `h7_ask` | sends and waits for the answer, which comes back as the tool's result (`timeout_s` 10 to 1800, default 600) |
 | `h7_reply` | answers a message by `id` |
