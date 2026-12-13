@@ -65,9 +65,9 @@ async fn plugin_logs(
     client: &ClientHandle,
     params: Value,
 ) -> Result<Value, RpcError> {
+    let tools = devtools(state).ok_or_else(not_available)?;
     let params: PluginLogsParams = serde_json::from_value(params)
         .map_err(|e| RpcError::new(code::INVALID_PARAMS, format!("invalid params: {e}")))?;
-    let tools = devtools(state).ok_or_else(not_available)?;
     // Subscribed before the lines are read, so no line falls between the two.
     let mut rx = tools.follow();
     let lines = tools
