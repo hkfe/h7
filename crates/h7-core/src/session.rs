@@ -104,6 +104,11 @@ impl Session {
         self.state().status.clone()
     }
 
+    /// True while an approval or question waits for an answer.
+    pub fn has_pending(&self) -> bool {
+        !self.state().pending.is_empty()
+    }
+
     /// Slash commands the CLI reported when it started.
     pub fn slash_commands(&self) -> Vec<String> {
         self.state().slash_commands.clone()

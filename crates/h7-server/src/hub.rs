@@ -1,11 +1,13 @@
 //! The sessions the server holds, the clients attached to each, and the
-//! per-session event log that new clients get as a transcript.
+//! per-session event log that new clients get as a transcript. Sessions
+//! nobody uses are dropped after [`IDLE_TIMEOUT`].
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use h7_core::{Core, Session};
 use h7_lua::{Ui, UiPiece};
@@ -13,7 +15,16 @@ use h7_protocol::{Event, ServerMessage, SessionInfo, SessionResult};
 
 use crate::conn::Conn;
 use crate::events::{self, Status};
+use crate::log;
 use crate::plugins::{Plugins, Shown};
+
+/// How long a session stays with no client attached, no turn running and
+/// no approval or question open. Then it is dropped: its `claude` stops,
+/// and the chat, kept in Claude's files, reopens with `--resume`.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// Overrides [`IDLE_TIMEOUT`], in milliseconds; for tests.
+pub const IDLE_TIMEOUT_ENV: &str = "H7_IDLE_TIMEOUT_MS";
 
 pub struct Hub {
     pub core: Arc<Core>,
@@ -37,6 +48,8 @@ struct Live {
     /// deltas of blocks that have finished.
     log: Vec<Event>,
     clients: BTreeMap<u64, Conn>,
+    /// When a client last came or went, or the session last had an event.
+    active: Instant,
     /// The footer segments and panels scripts show for this session, by
     /// kind and key, so clients that attach later see them too.
     ui: BTreeMap<(&'static str, String), Ui>,
@@ -45,11 +58,15 @@ struct Live {
 impl Hub {
     pub fn new(core: Core) -> Arc<Hub> {
         let core = Arc::new(core);
-        Arc::new_cyclic(|hub| Hub {
-            plugins: Plugins::start(hub.clone(), Arc::clone(&core)),
-            core,
-            state: Mutex::default(),
-            opening: Mutex::default(),
+        Arc::new_cyclic(|hub| {
+            let sweeper = hub.clone();
+            thread::spawn(move || sweep(sweeper, idle_timeout()));
+            Hub {
+                plugins: Plugins::start(hub.clone(), Arc::clone(&core)),
+                core,
+                state: Mutex::default(),
+                opening: Mutex::default(),
+            }
         })
     }
 
@@ -75,6 +92,7 @@ impl Hub {
             seq: log.len() as u64,
             log,
             clients: BTreeMap::new(),
+            active: Instant::now(),
             ui: BTreeMap::new(),
         };
         state.sessions.insert(id.clone(), live);
@@ -110,6 +128,7 @@ impl Hub {
             return false;
         };
         live.clients.insert(conn.id, conn.clone());
+        live.active = Instant::now();
         let result = SessionResult {
             session: info(session_id, live),
             transcript: live.log.clone(),
@@ -128,13 +147,16 @@ impl Hub {
             return false;
         };
         live.clients.remove(&conn_id);
+        live.active = Instant::now();
         true
     }
 
     /// A client went away: it is attached nowhere any more.
     pub fn disconnect(&self, conn_id: u64) {
         for live in self.state().sessions.values_mut() {
-            live.clients.remove(&conn_id);
+            if live.clients.remove(&conn_id).is_some() {
+                live.active = Instant::now();
+            }
         }
     }
 
@@ -158,6 +180,7 @@ impl Hub {
         let Some(live) = state.sessions.get_mut(session_id) else {
             return;
         };
+        live.active = Instant::now();
         for event in events {
             live.seq += 1;
             if finishes_block(&event) {
@@ -226,6 +249,32 @@ impl Hub {
         drop(sessions);
     }
 
+    /// Drops the sessions idle for `timeout`; their `claude` processes stop
+    /// outside the lock.
+    fn drop_idle(&self, timeout: Duration) {
+        let mut state = self.state();
+        let idle: Vec<String> = state
+            .sessions
+            .iter()
+            .filter(|(_, live)| {
+                live.clients.is_empty()
+                    && live.active.elapsed() >= timeout
+                    && !live.session.status().busy
+                    && !live.session.has_pending()
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        let dropped: Vec<Live> = idle
+            .iter()
+            .filter_map(|id| state.sessions.remove(id))
+            .collect();
+        drop(state);
+        for id in &idle {
+            log::write(format!("session {id}: idle, dropped"));
+        }
+        drop(dropped);
+    }
+
     /// Passes one session's core events on until the session is gone.
     fn forward(&self, session_id: &str, events: Receiver<h7_core::Event>, mut status: Status) {
         for event in events {
@@ -248,6 +297,27 @@ impl Hub {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// [`IDLE_TIMEOUT`], or the test override.
+fn idle_timeout() -> Duration {
+    std::env::var(IDLE_TIMEOUT_ENV)
+        .ok()
+        .and_then(|ms| ms.trim().parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(IDLE_TIMEOUT)
+}
+
+/// Drops idle sessions now and then, until the hub is gone.
+fn sweep(hub: Weak<Hub>, timeout: Duration) {
+    let every = (timeout / 4).clamp(Duration::from_millis(10), Duration::from_secs(60));
+    loop {
+        thread::sleep(every);
+        match hub.upgrade() {
+            Some(hub) => hub.drop_idle(timeout),
+            None => return,
+        }
     }
 }
 

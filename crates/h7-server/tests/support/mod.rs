@@ -21,30 +21,41 @@ pub struct Server {
     pub temp: tempfile::TempDir,
     pub home: PathBuf,
     pub endpoint: PathBuf,
+    env: Vec<(String, String)>,
     child: Child,
 }
 
 impl Server {
     /// Starts a server on a fresh temp home whose `claude` is fake-claude.
     pub fn start() -> Server {
+        Server::start_with(&[])
+    }
+
+    /// [`Server::start`] with extra environment variables for the server.
+    pub fn start_with(env: &[(&str, &str)]) -> Server {
         let temp = tempfile::tempdir().unwrap();
         let home = transport::canonical_home(&temp.path().join("h7")).unwrap();
         fs::create_dir_all(temp.path().join("claude")).unwrap();
         let fake = fake_claude().to_string_lossy().replace('\\', "\\\\");
         fs::write(home.join("config.toml"), format!("claude = \"{fake}\"\n")).unwrap();
         let endpoint = transport::endpoint(&home);
-        let child = spawn(&home, &temp.path().join("claude"));
+        let env: Vec<(String, String)> = env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let child = spawn(&home, &temp.path().join("claude"), &env);
         Server {
             temp,
             home,
             endpoint,
+            env,
             child,
         }
     }
 
     /// Another server process for the same home.
     pub fn spawn_again(&self) -> Child {
-        spawn(&self.home, &self.temp.path().join("claude"))
+        spawn(&self.home, &self.temp.path().join("claude"), &self.env)
     }
 
     pub fn claude_dir(&self) -> PathBuf {
@@ -90,10 +101,11 @@ pub fn wait_exit(child: &mut Child) -> ExitStatus {
     }
 }
 
-fn spawn(home: &Path, claude_dir: &Path) -> Child {
+fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
     Command::new(env!("CARGO_BIN_EXE_h7-server"))
         .env("H7_HOME", home)
         .env("CLAUDE_CONFIG_DIR", claude_dir)
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .spawn()
         .unwrap()
 }

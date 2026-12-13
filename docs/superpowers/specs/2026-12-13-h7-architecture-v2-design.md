@@ -122,7 +122,12 @@ attached, until it detaches or disconnects.
 - A session's transcript is the stored chat, then every event since it was
   opened, except the `text_delta`/`thinking_delta` events of blocks that
   have finished (a `text`, `tool_call`, `turn_ended` or `ended` drops them).
-- Sessions stay until the server stops, attached or not.
+- A session stays while a client is attached, a turn runs, or an approval
+  or question waits for an answer. Once none of these has held for 30
+  minutes (`IDLE_TIMEOUT` in `hub.rs`; tests set `H7_IDLE_TIMEOUT_MS`), the
+  server drops it: its `claude` process stops. The chat stays in Claude's
+  files, and `session.open` with its `chat_id` starts a new session that
+  continues it with `--resume`. All sessions end when the server stops.
 - Besides `h7-claude`'s events, the server sends `status` whenever model,
   mode or busy change, a `notice` (`warn`) when a turn ends early, and a
   `notice` when the conversation was compacted.
