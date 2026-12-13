@@ -200,7 +200,7 @@ pub fn activate(placed: &[Placed], how: Activate) -> anyhow::Result<()> {
                     printable(&name),
                     printable(&name)
                 ),
-                PluginState::Failed => eprintln!(
+                PluginState::Failed | PluginState::Blocked => eprintln!(
                     "h7: {}: {}",
                     printable(&name),
                     printable(info.detail.as_deref().unwrap_or("failed to load"))
