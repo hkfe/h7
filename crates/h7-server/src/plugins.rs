@@ -413,7 +413,14 @@ impl SessionActions for ServerActions {
         if let Some(backend) = &backend {
             refuse_unasked_mode(backend, mode.as_deref(), &granted)?;
         }
-        let id = state.sessions().create(params).await?.session_id;
+        let id = state
+            .sessions()
+            .create_by(
+                params,
+                h7_protocol::methods::Origin::Plugin(plugin.to_owned()),
+            )
+            .await?
+            .session_id;
         if backend.is_some_and(|b| needs_grant(&b, mode.as_deref(), &granted)) {
             let text = granted_notice(plugin, mode.as_deref().unwrap_or("default"));
             tracing::warn!(plugin, session = %id, "{text}");

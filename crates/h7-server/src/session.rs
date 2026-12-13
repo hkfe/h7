@@ -187,10 +187,29 @@
 //! runs under the lock. A failed write is logged with `tracing::warn!` and the
 //! session carries on; the in-memory log stays complete. When the session exits
 //! the queue closes; the writer drains it and finishes, and `close` waits for it.
+//!
+//! # Snapshots
+//!
+//! Beside its log the session keeps `<id>.snapshot.json` ([`crate::snapshot`]):
+//! what it needs to come back after the server is gone. Whatever changes what a
+//! snapshot holds (the backend's resume token, a turn queued, dispatched or
+//! completed, the mode or model, labels, attached context, a close) marks the
+//! log dirty; when the guard of that critical section is dropped, a snapshot
+//! of the final state is built under the lock and queued to the same writer as
+//! the log lines, as `WriterItem::Snapshot`. So a snapshot is always written
+//! after the lines queued before it, and never describes an event that is not
+//! yet on disk. The writer keeps only the latest pending snapshot and writes it
+//! at most once per [`SNAPSHOT_INTERVAL`]; a pending one is written before the
+//! writer finishes. A failed write is a warning; the session goes on.
+//!
+//! The session also records who created it and who set its mode
+//! ([`Origin`]): `create_by` and `set_mode_by` take the origin; a mode given at
+//! create takes the creator's.
 
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
+use std::ops::{Deref, DerefMut};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -199,7 +218,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures_util::FutureExt;
 use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState, ToolKind};
 use h7_protocol::methods::{
-    LABEL_VALUE_CHARS, MAX_LABELS, SessionCreateParams, SessionCreateResult, SessionInfo,
+    LABEL_VALUE_CHARS, MAX_LABELS, Origin, SessionCreateParams, SessionCreateResult, SessionInfo,
     is_label_key, is_label_value,
 };
 use h7_protocol::paths;
@@ -218,9 +237,12 @@ use crate::backend::{
 use crate::bus::{AfterRecord, EventBus, Processed, Topics};
 use crate::memory::MemoryStore;
 use crate::plugins::{PluginHost, StatusCx};
+use crate::snapshot::{self, QueuedTurn, SessionSnapshot, TunnelSessionState};
 use crate::status;
 use h7_protocol::plugin::StatusSegment;
 
+/// The least time between two snapshot writes of one session.
+pub const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(50);
 /// Live updates a subscriber may fall behind by before it starts losing them.
 pub const LIVE_CAPACITY: usize = 1024;
 /// How many exited sessions stay in memory (and listed); older ones are
@@ -581,6 +603,16 @@ impl SessionManager {
         &self,
         params: SessionCreateParams,
     ) -> Result<SessionCreateResult, SessionError> {
+        self.create_by(params, Origin::User).await
+    }
+
+    /// [`Self::create`] for `creator`: a window or the CLI (`Origin::User`), or
+    /// a plugin. A mode given in `params` is taken to be the creator's choice.
+    pub async fn create_by(
+        &self,
+        params: SessionCreateParams,
+        creator: Origin,
+    ) -> Result<SessionCreateResult, SessionError> {
         if self.sessions().closing {
             return Err(SessionError::ShuttingDown);
         }
@@ -660,6 +692,7 @@ impl SessionManager {
                 params.cwd,
                 info.gate_tools,
                 params.permission_mode,
+                creator,
                 describer,
                 commands,
                 self.bus.clone(),
@@ -836,7 +869,17 @@ impl SessionManager {
 
     /// Switches the session's mode to `name`, one of its backend's modes.
     pub async fn set_mode(&self, id: &str, name: String) -> Result<(), SessionError> {
-        self.get(id)?.switch(Switch::Mode, name).await
+        self.set_mode_by(id, name, Origin::User).await
+    }
+
+    /// [`Self::set_mode`], recording `origin` as who picked the mode.
+    pub async fn set_mode_by(
+        &self,
+        id: &str,
+        name: String,
+        origin: Origin,
+    ) -> Result<(), SessionError> {
+        self.get(id)?.switch(Switch::Mode(origin), name).await
     }
 
     /// Records a `Notice` from H7 or a plugin in the session's log. It bypasses
@@ -941,10 +984,11 @@ impl SessionManager {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Switch {
     Model,
-    Mode,
+    /// With who picked the mode.
+    Mode(Origin),
 }
 
 pub(crate) struct Session {
@@ -1010,7 +1054,7 @@ struct Log {
     live: broadcast::Sender<SessionUpdate>,
     state_watch: watch::Sender<SessionState>,
     /// Queue to the disk writer; dropped when the session exits.
-    disk: Option<mpsc::UnboundedSender<(u64, AgentEvent)>>,
+    disk: Option<mpsc::UnboundedSender<WriterItem>>,
     /// The id the next `send` gets.
     next_turn: u64,
     current: Option<Current>,
@@ -1044,6 +1088,65 @@ struct Log {
     status: Vec<StatusSegment>,
     /// Labels plugins gave the session; metadata, not events.
     labels: BTreeMap<String, String>,
+    /// What snapshots say about the session that never changes.
+    about: About,
+    /// The agent's own id for the conversation, from the last
+    /// `SessionStarted` that carried one.
+    resume_token: Option<String>,
+    /// Who created the session.
+    creator: Origin,
+    /// Who set the current mode.
+    mode_origin: Origin,
+    /// The message of the current turn, once it was taken from the queue.
+    /// Only meaningful while `current` names its turn.
+    in_flight: Option<Queued>,
+    /// The session's AgentTunnel state; kept for snapshots.
+    tunnel: TunnelSessionState,
+    /// Set by `close`: the session is never resumed.
+    closed: bool,
+    /// Something a snapshot holds changed: one is queued when the lock is released.
+    dirty: bool,
+}
+
+/// What snapshots say about a session that never changes.
+struct About {
+    id: String,
+    backend: String,
+    cwd: PathBuf,
+    created_at_ms: u64,
+}
+
+/// What the disk writer is given, in order.
+enum WriterItem {
+    Line(u64, AgentEvent),
+    Snapshot(Box<SessionSnapshot>),
+}
+
+/// The session lock's guard: when it is dropped after a change a snapshot
+/// holds, it queues a snapshot of the state it leaves (see "Snapshots").
+struct LogGuard<'a>(MutexGuard<'a, Log>);
+
+impl Deref for LogGuard<'_> {
+    type Target = Log;
+
+    fn deref(&self) -> &Log {
+        &self.0
+    }
+}
+
+impl DerefMut for LogGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Log {
+        &mut self.0
+    }
+}
+
+impl Drop for LogGuard<'_> {
+    fn drop(&mut self) {
+        if self.0.dirty {
+            self.0.dirty = false;
+            self.0.save();
+        }
+    }
 }
 
 impl Log {
@@ -1058,9 +1161,25 @@ impl Log {
     /// Returns whether `event` was recorded.
     fn append(&mut self, event: AgentEvent) -> bool {
         match &event {
-            AgentEvent::SessionStarted { model, .. } => self.model.clone_from(model),
+            AgentEvent::SessionStarted {
+                model,
+                backend_session_id,
+                ..
+            } => {
+                self.model.clone_from(model);
+                if backend_session_id.is_some() {
+                    self.resume_token.clone_from(backend_session_id);
+                }
+                self.dirty = true;
+            }
             // The backend refused a switch, or changed mode itself.
-            AgentEvent::ModeChanged { mode } => self.mode = Some(mode.clone()),
+            AgentEvent::ModeChanged { mode } => {
+                self.mode = Some(mode.clone());
+                self.dirty = true;
+            }
+            AgentEvent::UserMessage { .. }
+            | AgentEvent::TurnCompleted { .. }
+            | AgentEvent::Context { .. } => self.dirty = true,
             AgentEvent::Usage {
                 input_tokens,
                 output_tokens,
@@ -1095,7 +1214,7 @@ impl Log {
         let seq = self.last_seq() + 1;
         if let Some(disk) = &self.disk {
             // The writer only stops after `disk` is dropped, so this cannot fail.
-            let _ = disk.send((seq, event.clone()));
+            let _ = disk.send(WriterItem::Line(seq, event.clone()));
         }
         // An error only means nobody is subscribed.
         let _ = self.live.send(SessionUpdate::Event {
@@ -1187,6 +1306,52 @@ impl Log {
     fn ready_to_dispatch(&self) -> bool {
         self.state != SessionState::Exited && self.current.is_none() && !self.queue.is_empty()
     }
+
+    /// What the session would need to come back now.
+    fn snapshot(&self) -> SessionSnapshot {
+        let queued = |q: &Queued| QueuedTurn {
+            turn: q.turn,
+            text: q.text.clone(),
+            hop: q.hop,
+            gate: None,
+            envelopes: Vec::new(),
+        };
+        let in_flight = self
+            .in_flight
+            .as_ref()
+            .filter(|q| self.current.is_some_and(|c| c.turn == q.turn))
+            .map(queued);
+        SessionSnapshot {
+            format: snapshot::FORMAT,
+            id: self.about.id.clone(),
+            backend: self.about.backend.clone(),
+            cwd: self.about.cwd.clone(),
+            created_at_ms: self.about.created_at_ms,
+            saved_at_ms: now_ms(),
+            resume_token: self.resume_token.clone(),
+            model: self.model.clone(),
+            mode: self.mode.clone(),
+            mode_origin: self.mode_origin.clone(),
+            creator: self.creator.clone(),
+            labels: self.labels.clone(),
+            last_seq: self.last_seq(),
+            next_turn: self.next_turn,
+            hop: self.hop,
+            in_flight,
+            queue: self.queue.iter().map(queued).collect(),
+            attached: self.context.clone(),
+            tunnel: self.tunnel.clone(),
+            closed: self.closed,
+        }
+    }
+
+    /// Queues a snapshot for the disk writer, after the lines queued so far.
+    /// Nothing once the session has exited (the writer is gone).
+    fn save(&self) {
+        if let Some(disk) = &self.disk {
+            let _ = disk.send(WriterItem::Snapshot(Box::new(self.snapshot())));
+        }
+    }
 }
 
 /// What `label` changes: `Some` sets a label, `None` removes it.
@@ -1230,6 +1395,7 @@ impl Session {
             )));
         }
         log.labels = next.clone();
+        log.dirty = true;
         Ok(next)
     }
 
@@ -1241,6 +1407,7 @@ impl Session {
         cwd: PathBuf,
         gate_tools: bool,
         mode: Option<String>,
+        creator: Origin,
         describer: Arc<dyn Backend>,
         commands: mpsc::Sender<AgentCommand>,
         bus: Arc<EventBus>,
@@ -1251,15 +1418,33 @@ impl Session {
         let (state_watch, state) = watch::channel(SessionState::Starting);
         let (disk, lines) = mpsc::unbounded_channel();
         let (disk_done_tx, disk_done) = watch::channel(());
-        let path = log_path(&paths::sessions_dir(), &id);
-        tokio::spawn(write_log(path, lines, disk_done_tx).with_current_subscriber());
+        let dir = paths::sessions_dir();
+        let path = log_path(&dir, &id);
+        let snapshot_path = snapshot::path(&dir, &id);
+        tokio::spawn(
+            write_log(path, snapshot_path, lines, disk_done_tx, SNAPSHOT_INTERVAL)
+                .with_current_subscriber(),
+        );
+        let created_at_ms = now_ms();
+        // A mode given at create is the creator's choice.
+        let mode_origin = if mode.is_some() {
+            creator.clone()
+        } else {
+            Origin::User
+        };
+        let about = About {
+            id: id.clone(),
+            backend: backend.clone(),
+            cwd: cwd.clone(),
+            created_at_ms,
+        };
         Self {
             id,
             backend,
             describer,
             cwd,
             gate_tools,
-            created_at_ms: now_ms(),
+            created_at_ms,
             bus,
             backstop,
             conform: Mutex::new(Conform::default()),
@@ -1289,14 +1474,23 @@ impl Session {
                 cost_usd: None,
                 status: Vec::new(),
                 labels: BTreeMap::new(),
+                about,
+                resume_token: None,
+                creator,
+                mode_origin,
+                in_flight: None,
+                tunnel: TunnelSessionState::default(),
+                closed: false,
+                // The first snapshot is written at once.
+                dirty: true,
             }),
             state,
             disk_done,
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Log> {
-        self.log.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> LogGuard<'_> {
+        LogGuard(self.log.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn is_exited(&self) -> bool {
@@ -1321,6 +1515,7 @@ impl Session {
         }
         log.context_bytes += text.len();
         log.context.push((from.to_string(), text));
+        log.dirty = true;
         Ok(())
     }
 
@@ -1361,8 +1556,8 @@ impl Session {
             labels: log.labels.clone(),
             suspended: false,
             resumable: false,
-            creator: Default::default(),
-            mode_origin: Default::default(),
+            creator: log.creator.clone(),
+            mode_origin: log.mode_origin.clone(),
         }
     }
 
@@ -1712,6 +1907,7 @@ impl Session {
             log.next_turn += 1;
             log.queue.push_back(Queued { turn, text, hop });
             log.settle();
+            log.dirty = true;
             turn
         };
         let dispatch = tokio::spawn(self.clone().dispatch_in_task().with_current_subscriber());
@@ -1749,9 +1945,11 @@ impl Session {
                 if !log.ready_to_dispatch() {
                     return;
                 }
-                let Some(Queued { turn, text, hop }) = log.queue.pop_front() else {
+                let Some(queued) = log.queue.pop_front() else {
                     return;
                 };
+                let Queued { turn, text, hop } = queued.clone();
+                log.in_flight = Some(queued);
                 log.current = Some(Current {
                     turn,
                     delivered: false,
@@ -1874,12 +2072,12 @@ impl Session {
         let info = self.backend_info();
         let (allowed, noun) = match what {
             Switch::Model => (info.models, "model"),
-            Switch::Mode => (info.modes, "mode"),
+            Switch::Mode(_) => (info.modes, "mode"),
         };
         // The mode is what users know as the session's permissions.
         let (what_it_is, notice_name) = match what {
             Switch::Model => ("models", "model"),
-            Switch::Mode => ("permissions", "permissions"),
+            Switch::Mode(_) => ("permissions", "permissions"),
         };
         if allowed.is_empty() {
             return Err(SessionError::Unsupported(format!(
@@ -1902,12 +2100,16 @@ impl Session {
         }
         permit.send(match what {
             Switch::Model => AgentCommand::SetModel(name.clone()),
-            Switch::Mode => AgentCommand::SetMode(name.clone()),
+            Switch::Mode(_) => AgentCommand::SetMode(name.clone()),
         });
         match what {
             Switch::Model => log.model = Some(name.clone()),
-            Switch::Mode => log.mode = Some(name.clone()),
+            Switch::Mode(origin) => {
+                log.mode = Some(name.clone());
+                log.mode_origin = origin;
+            }
         }
+        log.dirty = true;
         log.append(AgentEvent::Notice {
             level: NoticeLevel::Info,
             text: format!("{notice_name}: {name}"),
@@ -2131,6 +2333,13 @@ impl Session {
     async fn close(&self) -> Result<(), SessionError> {
         let mut state = self.state.clone();
         let mut disk_done = self.disk_done.clone();
+        {
+            let mut log = self.lock();
+            if log.state != SessionState::Exited && !log.closed {
+                log.closed = true;
+                log.dirty = true;
+            }
+        }
         let shutdown = async {
             if !self.is_exited() {
                 // A closed channel means the backend is already going away.
@@ -2260,16 +2469,48 @@ struct LogLine<'a> {
     event: &'a AgentEvent,
 }
 
-/// Appends each queued event to `path` as one JSON line until the queue closes.
+/// Appends each queued event to `path` as one JSON line until the queue
+/// closes, and writes the snapshots queued among them to `snapshot_path`:
+/// only the latest pending one, at most once per `interval`, always after the
+/// lines queued before it, and once more before finishing if one is pending.
 /// Errors are logged (once per run of failures) and the line is skipped.
 async fn write_log(
     path: PathBuf,
-    mut lines: mpsc::UnboundedReceiver<(u64, AgentEvent)>,
+    snapshot_path: PathBuf,
+    mut items: mpsc::UnboundedReceiver<WriterItem>,
     _done: watch::Sender<()>,
+    interval: Duration,
 ) {
     let mut file = None;
     let mut failing = false;
-    while let Some((seq, event)) = lines.recv().await {
+    let mut pending: Option<Box<SessionSnapshot>> = None;
+    let mut last_snapshot: Option<tokio::time::Instant> = None;
+    loop {
+        let due = last_snapshot.map(|at| at + interval);
+        if let Some(snapshot) =
+            pending.take_if(|_| due.is_none_or(|due| due <= tokio::time::Instant::now()))
+        {
+            write_snapshot(&snapshot_path, &snapshot).await;
+            last_snapshot = Some(tokio::time::Instant::now());
+            continue;
+        }
+        let item = match (due, pending.is_some()) {
+            (Some(due), true) => tokio::select! {
+                item = items.recv() => item,
+                () = tokio::time::sleep_until(due) => continue,
+            },
+            _ => items.recv().await,
+        };
+        let Some(item) = item else {
+            break;
+        };
+        let (seq, event) = match item {
+            WriterItem::Line(seq, event) => (seq, event),
+            WriterItem::Snapshot(snapshot) => {
+                pending = Some(snapshot);
+                continue;
+            }
+        };
         match append_line(&mut file, &path, seq, &event).await {
             Ok(()) => failing = false,
             Err(error) => {
@@ -2286,6 +2527,19 @@ async fn write_log(
                 failing = true;
             }
         }
+    }
+    if let Some(snapshot) = pending {
+        write_snapshot(&snapshot_path, &snapshot).await;
+    }
+}
+
+async fn write_snapshot(path: &Path, snapshot: &SessionSnapshot) {
+    if let Err(error) = snapshot::write(path, snapshot).await {
+        tracing::warn!(
+            path = %path.display(),
+            %error,
+            "cannot write the session snapshot; the session continues"
+        );
     }
 }
 
@@ -3226,6 +3480,168 @@ mod tests {
             assert_eq!(&on_disk, event);
         }
         assert_eq!(seqs(&logged), (1..=8).collect::<Vec<_>>());
+    }
+
+    /// Polls the session's snapshot file until `ok` holds for it.
+    async fn snapshot_until(
+        home: &TempHome,
+        id: &str,
+        ok: impl Fn(&SessionSnapshot) -> bool,
+    ) -> SessionSnapshot {
+        let path = snapshot::path(&home.path().join("sessions"), id);
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            if let Ok(read) = snapshot::read(&path)
+                && ok(&read)
+            {
+                return read;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for the snapshot of {id}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_follows_the_session() {
+        let home = TempHome::new();
+        let sessions = manager();
+        let mut create = params(Some("hi"));
+        create.permission_mode = Some("plan".into());
+        let id = sessions
+            .create_by(create, Origin::Plugin("review".into()))
+            .await
+            .unwrap()
+            .session_id;
+        events_until(&sessions, &id, is_turn_end).await;
+        sessions
+            .label(&id, BTreeMap::from([("role".into(), Some("fixer".into()))]))
+            .unwrap();
+        sessions.attach(&id, "memory", "use tabs".into()).unwrap();
+        let info = sessions.list().into_iter().find(|s| s.id == id).unwrap();
+        assert_eq!(info.creator, Origin::Plugin("review".into()));
+        assert_eq!(info.mode_origin, Origin::Plugin("review".into()));
+
+        let saved = snapshot_until(&home, &id, |s| !s.attached.is_empty()).await;
+        assert_eq!(saved.format, snapshot::FORMAT);
+        assert_eq!(saved.backend, "fake");
+        assert_eq!(saved.creator, Origin::Plugin("review".into()));
+        assert_eq!(saved.mode_origin, Origin::Plugin("review".into()));
+        assert_eq!(saved.mode.as_deref(), Some("plan"));
+        assert_eq!(saved.model.as_deref(), Some("fake-1"));
+        assert_eq!(saved.labels["role"], "fixer");
+        assert_eq!(saved.attached, [("memory".into(), "use tabs".into())]);
+        assert_eq!(saved.next_turn, 2);
+        assert_eq!(saved.in_flight, None);
+        assert!(saved.queue.is_empty());
+        assert!(!saved.closed);
+
+        // The user switching the mode makes it the user's choice.
+        sessions.set_mode(&id, "default".into()).await.unwrap();
+        let saved = snapshot_until(&home, &id, |s| s.mode.as_deref() == Some("default")).await;
+        assert_eq!(saved.mode_origin, Origin::User);
+
+        sessions.close(&id).await.unwrap();
+        let path = snapshot::path(&home.path().join("sessions"), &id);
+        let closed = snapshot::read(&path).unwrap();
+        assert!(closed.closed);
+        // Written after every line it describes.
+        let lines =
+            std::fs::read_to_string(home.path().join("sessions").join(format!("{id}.jsonl")))
+                .unwrap()
+                .lines()
+                .count() as u64;
+        assert!(closed.last_seq <= lines, "{} > {lines}", closed.last_seq);
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_holds_the_turn_in_flight_and_the_queue() {
+        let home = TempHome::new();
+        let sessions = manager();
+        let id = create(&sessions, params(Some("slow"))).await;
+        events_until(&sessions, &id, |e| *e == text("slow", true)).await;
+        sessions.send(&id, "next".into()).await.unwrap();
+        let saved = snapshot_until(&home, &id, |s| !s.queue.is_empty()).await;
+        assert_eq!(
+            saved.in_flight,
+            Some(QueuedTurn {
+                turn: 1,
+                text: "slow".into(),
+                hop: 0,
+                gate: None,
+                envelopes: Vec::new(),
+            })
+        );
+        assert_eq!(saved.queue.len(), 1);
+        assert_eq!(
+            (saved.queue[0].turn, saved.queue[0].text.as_str()),
+            (2, "next")
+        );
+        assert_eq!(saved.next_turn, 3);
+        assert_eq!(saved.creator, Origin::User);
+        // Once both turns are done, nothing is in flight or queued.
+        let saved =
+            snapshot_until(&home, &id, |s| s.in_flight.is_none() && s.queue.is_empty()).await;
+        assert_eq!(saved.next_turn, 3);
+    }
+
+    /// A snapshot is written after the lines queued before it, and only the
+    /// latest of the snapshots queued within the interval is written.
+    #[tokio::test]
+    async fn the_writer_orders_and_coalesces_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("s.jsonl");
+        let snap = snapshot::path(dir.path(), "s");
+        let (items, rx) = mpsc::unbounded_channel();
+        let (done, mut finished) = watch::channel(());
+        let writer = tokio::spawn(write_log(
+            log.clone(),
+            snap.clone(),
+            rx,
+            done,
+            Duration::from_secs(30),
+        ));
+        let line = |n: u64| {
+            WriterItem::Line(
+                n,
+                AgentEvent::Notice {
+                    level: NoticeLevel::Info,
+                    text: "x".repeat(200),
+                },
+            )
+        };
+        let at = |last_seq: u64| {
+            let mut s = crate::snapshot::tests::sample();
+            s.last_seq = last_seq;
+            WriterItem::Snapshot(Box::new(s))
+        };
+        for n in 1..=500 {
+            items.send(line(n)).unwrap();
+        }
+        items.send(at(500)).unwrap();
+        // The first snapshot is written at once; by then every line before it is.
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while !snap.exists() {
+            assert!(tokio::time::Instant::now() < deadline, "no snapshot");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let lines = std::fs::read_to_string(&log).unwrap().lines().count();
+        assert_eq!(lines, 500);
+        assert_eq!(snapshot::read(&snap).unwrap().last_seq, 500);
+        // Within the interval: held back, and only the latest is kept.
+        items.send(line(501)).unwrap();
+        items.send(at(501)).unwrap();
+        items.send(at(502)).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(snapshot::read(&snap).unwrap().last_seq, 500);
+        // Written before the writer finishes.
+        drop(items);
+        writer.await.unwrap();
+        assert!(finished.changed().await.is_err());
+        assert_eq!(snapshot::read(&snap).unwrap().last_seq, 502);
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 501);
     }
 
     #[tokio::test]

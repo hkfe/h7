@@ -19,6 +19,7 @@ pub mod os_bridge;
 pub mod plugins;
 pub mod project;
 pub mod session;
+pub mod snapshot;
 pub mod state;
 pub mod status;
 mod tree;
