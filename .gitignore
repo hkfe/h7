@@ -1,3 +1,4 @@
 /target
+/dist
 tui/node_modules
 tui/dist

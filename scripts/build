@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Builds h7-server (release) and the TUI, and puts both executables in
+# dist/: h7 and h7-server (h7.exe and h7-server.exe on Windows).
+#
+#   scripts/build
+#
+# Needs cargo, and node with npm (the TUI's Bun comes from npm). Honours
+# CARGO_TARGET_DIR. From cmd.exe, use scripts\build.cmd.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+exe=""
+case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN*) exe=".exe" ;;
+esac
+
+cargo build --release -p h7-server
+target="${CARGO_TARGET_DIR:-$root/target}"
+
+(cd tui && npm ci && node_modules/.bin/bun run build)
+
+mkdir -p dist
+cp "$target/release/h7-server$exe" "dist/h7-server$exe"
+cp "tui/dist/h7$exe" "dist/h7$exe"
+echo "built dist/h7$exe and dist/h7-server$exe"
