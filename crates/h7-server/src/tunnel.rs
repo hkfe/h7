@@ -415,6 +415,14 @@ impl Address {
 /// itself (`[tunnel] auto_approve` in `config.toml`).
 pub type AutoApprove = Arc<dyn Fn(tools::Class) -> bool + Send + Sync>;
 
+/// How H7 reads the user's grants for messages into sessions that do not
+/// ask: a plugin's `allow_modes` and `[tunnel] trust_unasked`, from
+/// `config.toml` at each use.
+pub trait ModeGrants: Send + Sync {
+    fn allowed_modes(&self, plugin: &str) -> Vec<String>;
+    fn trust_unasked(&self) -> bool;
+}
+
 /// The router. Shared by the session manager and every session.
 pub struct Tunnel {
     registry: Weak<Mutex<Registry>>,
@@ -422,6 +430,7 @@ pub struct Tunnel {
     activity: broadcast::Sender<TunnelActivity>,
     store: TunnelStore,
     auto_approve: Mutex<Option<AutoApprove>>,
+    mode_grants: Mutex<Option<Arc<dyn ModeGrants>>>,
 }
 
 /// Runs the built-in tools for the fake backend, in process.
@@ -453,6 +462,7 @@ impl Tunnel {
             activity: broadcast::channel(ACTIVITY_CAPACITY).0,
             store,
             auto_approve: Mutex::new(None),
+            mode_grants: Mutex::new(None),
         }
     }
 
@@ -462,6 +472,27 @@ impl Tunnel {
             .auto_approve
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(auto_approve);
+    }
+
+    /// Sets how H7 learns the user's grants for sessions that do not ask.
+    pub fn set_mode_grants(&self, grants: Arc<dyn ModeGrants>) {
+        *self
+            .mode_grants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(grants);
+    }
+
+    /// The user's grants (none without a configuration).
+    pub(crate) fn mode_grants(&self) -> Option<Arc<dyn ModeGrants>> {
+        self.mode_grants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The creator of live session `id`, if there is one.
+    pub(crate) fn creator_of(&self, id: &str) -> Option<h7_protocol::methods::Origin> {
+        self.session(id).map(|s| s.creator())
     }
 
     /// True if the user lets H7 approve calls of tunnel tool `tool` itself.
@@ -1344,6 +1375,29 @@ impl Tunnel {
                 String::new(),
             )
             .await;
+        }
+    }
+
+    /// A held message was denied (or never answered): each envelope is
+    /// refused and an ask waiting on one fails with `refused`.
+    pub(crate) fn held_refused(&self, incoming: &[Incoming], reason: &str) {
+        let waiters: Vec<oneshot::Sender<Result<Envelope, TunnelError>>> = {
+            let mut state = self.lock();
+            incoming
+                .iter()
+                .filter_map(|i| state.asks.remove(&i.envelope.id))
+                .filter_map(|ask| ask.waiter)
+                .collect()
+        };
+        for waiter in waiters {
+            let _ = waiter.send(Err(TunnelError::Refused(reason.to_owned())));
+        }
+        for message in incoming {
+            self.set_status(
+                &message.envelope.id,
+                TunnelStatusKind::Refused,
+                Some(reason.to_owned()),
+            );
         }
     }
 

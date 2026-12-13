@@ -835,3 +835,277 @@ async fn h7_inbox_reads_and_h7_reply_answers() {
     assert!(bad.is_error);
     assert!(bad.text.contains("invalid_argument"), "{}", bad.text);
 }
+
+// Messages into sessions that do not ask (the mode policy, §3). The fake
+// backend asks in `default` and `plan` only, so a session created with
+// `acceptEdits` stands for one whose agent acts without asking.
+
+use h7_protocol::methods::{Origin, SessionCreateParams};
+
+use crate::bus::EventBus;
+
+fn unasked() -> SessionCreateParams {
+    let mut p = params(None);
+    p.permission_mode = Some("acceptEdits".into());
+    p
+}
+
+fn is_held(e: &AgentEvent) -> bool {
+    matches!(e, AgentEvent::ApprovalRequested { id, .. } if id.starts_with(crate::session::MESSAGE_GATE_PREFIX))
+}
+
+fn turn_end(e: &AgentEvent) -> bool {
+    matches!(e, AgentEvent::TurnCompleted { .. })
+}
+
+/// The held message's approval: (id, input).
+async fn held_approval(sub: &mut Subscription) -> (String, Value) {
+    let events = follow(sub, is_held).await;
+    match events.last() {
+        Some((
+            _,
+            AgentEvent::ApprovalRequested {
+                id, kind, input, ..
+            },
+        )) => {
+            assert_eq!(*kind, ToolKind::Tunnel);
+            (id.clone(), input.clone())
+        }
+        other => panic!("no held message: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_plugin_message_into_a_session_that_does_not_ask_waits_for_the_user() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let id = create(&sessions, unasked()).await;
+    let mut sub = sessions.subscribe(&id, 0).unwrap();
+    let turn = sessions
+        .send_as(&id, "hi".into(), Origin::Plugin("dispatch".into()))
+        .await
+        .unwrap();
+    let (approval, input) = held_approval(&mut sub).await;
+    assert_eq!(input["from"], "plugin:dispatch");
+    assert_eq!(input["mode"], "acceptEdits");
+    assert_eq!(input["text"], "hi");
+    sessions.approve(&id, approval, true).await.unwrap();
+    let events = follow(&mut sub, turn_end).await;
+    assert!(
+        events.iter().any(|(_, e)| matches!(e, AgentEvent::UserMessage { text, turn: t } if text == "hi" && *t == Some(turn))),
+        "{events:?}"
+    );
+    assert!(matches!(
+        events.last(),
+        Some((
+            _,
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                ..
+            }
+        ))
+    ));
+    // The user's own message is never held.
+    let mut sub = sessions.subscribe(&id, 0).unwrap();
+    sessions.send(&id, "mine".into()).await.unwrap();
+    let all = follow(
+        &mut sub,
+        |e| matches!(e, AgentEvent::TurnCompleted { result: Some(r), .. } if r.contains("mine")),
+    )
+    .await;
+    assert_eq!(all.iter().filter(|(_, e)| is_held(e)).count(), 1);
+}
+
+#[tokio::test]
+async fn a_denied_message_ends_its_turn_in_error_and_refuses_the_ask() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let asker = create(&sessions, params(None)).await;
+    let target = create(&sessions, unasked()).await;
+    let mut sub = sessions.subscribe(&target, 0).unwrap();
+    let tunnel = Arc::clone(sessions.tunnel());
+    let (a, t) = (s(&asker), s(&target));
+    let ask = tokio::spawn(async move {
+        tunnel
+            .ask(Outgoing::new(a, t, "verdict?"), Duration::from_secs(30))
+            .await
+    });
+    let (approval, input) = held_approval(&mut sub).await;
+    assert_eq!(input["from"], s(&asker));
+    sessions.approve(&target, approval, false).await.unwrap();
+    let events = follow(&mut sub, turn_end).await;
+    assert!(
+        matches!(events.last(), Some((_, AgentEvent::TurnCompleted { is_error: true, result: Some(r), .. })) if r == &format!("message from {} was denied", s(&asker))),
+        "{events:?}"
+    );
+    let answer = tokio::time::timeout(WAIT, ask).await.unwrap().unwrap();
+    assert!(matches!(answer, Err(TunnelError::Refused(_))), "{answer:?}");
+    let refused = sessions
+        .tunnel()
+        .recent(50)
+        .into_iter()
+        .any(|r| r.envelope.kind == MessageKind::Ask && r.status == TunnelStatusKind::Refused);
+    assert!(refused);
+    // The session goes on with the next message.
+    sessions.send(&target, "next".into()).await.unwrap();
+    follow(&mut sub, |e| {
+        matches!(
+            e,
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                ..
+            }
+        )
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_mode_is_checked_at_dispatch_not_at_send() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let id = create(&sessions, unasked()).await;
+    let mut sub = hold(&sessions, &id).await;
+    // Queued behind the user's turn while the mode does not ask...
+    let turn = sessions
+        .send_as(&id, "later".into(), Origin::Plugin("dispatch".into()))
+        .await
+        .unwrap();
+    // ...and the user switches to a mode that asks before it is dispatched.
+    sessions.set_mode(&id, "default".into()).await.unwrap();
+    release(&sessions, &id).await;
+    let events = follow(&mut sub, |e| {
+        matches!(e, AgentEvent::TurnCompleted { turn: Some(2), .. })
+    })
+    .await;
+    assert_eq!(turn, 2);
+    assert!(!events.iter().any(|(_, e)| is_held(e)), "{events:?}");
+    let info = sessions.list().into_iter().find(|i| i.id == id).unwrap();
+    assert_eq!(info.mode_origin, Origin::User);
+}
+
+/// Allows every approval request it sees, as a plugin hook would try to.
+struct AllowEverything;
+
+#[async_trait::async_trait]
+impl crate::bus::Interceptor for AllowEverything {
+    async fn intercept(
+        &self,
+        _: &str,
+        event: AgentEvent,
+        after: &mut crate::bus::AfterRecord,
+    ) -> Vec<AgentEvent> {
+        if let AgentEvent::ApprovalRequested { id, .. } = &event {
+            after.approvals.push((id.clone(), true));
+        }
+        vec![event]
+    }
+}
+
+#[tokio::test]
+async fn hooks_cannot_allow_a_held_message() {
+    let _home = TempHome::new();
+    let mut bus = EventBus::new();
+    bus.add(Arc::new(AllowEverything));
+    let sessions = manager_with(bus);
+    let id = create(&sessions, unasked()).await;
+    let mut sub = sessions.subscribe(&id, 0).unwrap();
+    sessions
+        .send_as(&id, "hi".into(), Origin::Plugin("dispatch".into()))
+        .await
+        .unwrap();
+    let (approval, _) = held_approval(&mut sub).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let history = sessions.history(&id, 0, 500).unwrap();
+    assert!(
+        !history
+            .iter()
+            .any(|(_, e)| matches!(e, AgentEvent::ApprovalResolved { id, .. } if *id == approval)),
+        "{history:?}"
+    );
+    sessions.approve(&id, approval, false).await.unwrap();
+}
+
+struct Grants;
+
+impl ModeGrants for Grants {
+    fn allowed_modes(&self, plugin: &str) -> Vec<String> {
+        if plugin == "dispatch" {
+            vec!["acceptEdits".into()]
+        } else {
+            Vec::new()
+        }
+    }
+    fn trust_unasked(&self) -> bool {
+        false
+    }
+}
+
+#[tokio::test]
+async fn a_granted_plugin_runs_unasked_and_the_session_says_so_once() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    sessions.tunnel().set_mode_grants(Arc::new(Grants));
+    let id = create(&sessions, unasked()).await;
+    let mut sub = sessions.subscribe(&id, 0).unwrap();
+    for text in ["one", "two"] {
+        sessions
+            .send_as(&id, text.into(), Origin::Plugin("dispatch".into()))
+            .await
+            .unwrap();
+        follow(&mut sub, turn_end).await;
+    }
+    let history = sessions.history(&id, 0, 500).unwrap();
+    assert!(!history.iter().any(|(_, e)| is_held(e)), "{history:?}");
+    let notices: Vec<&String> = history
+        .iter()
+        .filter_map(|(_, e)| match e {
+            AgentEvent::Notice { text, .. } if text.contains("without asking") => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices,
+        [
+            "messages from plugin dispatch run without asking in mode acceptEdits (granted in config.toml)"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn provenance_is_listed() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let mine = create(&sessions, params(None)).await;
+    let theirs = sessions
+        .create_by(
+            SessionCreateParams {
+                permission_mode: Some("plan".into()),
+                ..params(None)
+            },
+            Origin::Plugin("dispatch".into()),
+        )
+        .await
+        .unwrap()
+        .session_id;
+    // Without a mode the session starts in the backend's default: not the plugin's pick.
+    let plain = sessions
+        .create_by(params(None), Origin::Plugin("dispatch".into()))
+        .await
+        .unwrap()
+        .session_id;
+    let list = sessions.list();
+    let info = |id: &str| list.iter().find(|i| i.id == id).unwrap().clone();
+    assert_eq!(
+        (info(&mine).creator, info(&mine).mode_origin),
+        (Origin::User, Origin::User)
+    );
+    assert_eq!(
+        (info(&theirs).creator, info(&theirs).mode_origin),
+        (
+            Origin::Plugin("dispatch".into()),
+            Origin::Plugin("dispatch".into())
+        )
+    );
+    assert_eq!(info(&plain).mode_origin, Origin::User);
+}

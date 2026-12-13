@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState};
-use h7_protocol::methods::{SessionCreateParams, SessionInfo};
+use h7_protocol::methods::{Origin as Actor, SessionCreateParams, SessionInfo};
 use h7_protocol::plugin::{
     ALLOW_MODES, CommandInfo, KeyBinding, PermissionSet, PluginInfo, SettingInfo, StatusSegment,
     ToolCallResult, ToolInfo,
@@ -127,30 +127,83 @@ pub fn refuse_unasked_mode(
     )))
 }
 
-/// Refuses to send a plugin's message into session `id` if it runs in a mode
-/// in which its agent does not ask (see [`refuse_unasked_mode`]): the user
-/// chose that mode for their own messages, not for a plugin's, unless they
-/// granted it to the plugin (`granted`).
-pub fn refuse_unasked_session(
-    actions: &dyn SessionActions,
-    id: &str,
-    granted: &[String],
-) -> Result<(), CoreError> {
-    let backend = actions.backend_info(id)?;
-    let mode = actions
-        .list()
-        .into_iter()
-        .find(|s| s.id == id)
-        .and_then(|s| s.mode);
-    let mode = mode.as_deref().unwrap_or("default");
-    if backend.asking_modes.contains(&mode) || granted_mode(granted, mode) {
-        return Ok(());
+/// Why a turn message into a session that does not ask waits for the user
+/// (see [`send_gate`]); snapshots keep it with the held turn.
+pub use crate::snapshot::SendGate;
+
+/// What [`send_gate`] decides for a turn message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Gate {
+    /// The target asks before it acts (or the user sent it): nothing to say.
+    Open,
+    /// Delivered without asking although the target does not ask; the
+    /// session says so once per sender and mode, with this reason.
+    Unasked(String),
+    /// Held for the user's approval.
+    Held(SendGate),
+}
+
+/// The provenance facts [`send_gate`] reads about a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Provenance {
+    pub creator: Actor,
+    pub mode_origin: Actor,
+}
+
+/// Rule P2 of the non-asking-mode policy: may a turn message from `sender`
+/// run in a session whose agent, in `mode` (`None`: `default`), may not ask
+/// first? Pure: the caller evaluates it at dispatch, with the mode of that
+/// moment. `target` is the session's provenance; `sender_creator` the
+/// creator of a sending session; `allowed` the user's `allow_modes` of a
+/// plugin; `trust_unasked` the user's `[tunnel] trust_unasked`.
+///
+/// A plugin's message runs without asking if the plugin created the session
+/// and the user set the mode, if the plugin set the mode under its grant, or
+/// if the user granted the plugin the mode. A session's message runs if both
+/// sessions were created by one plugin whose message would run, or if the
+/// user trusts sessions with each other. The user's own message always runs.
+pub fn send_gate(
+    backend: &BackendInfo,
+    mode: Option<&str>,
+    target: &Provenance,
+    sender: &Actor,
+    sender_creator: Option<&Actor>,
+    allowed: &dyn Fn(&str) -> Vec<String>,
+    trust_unasked: bool,
+) -> Gate {
+    let mode = mode.unwrap_or("default");
+    if backend.asking_modes.contains(&mode) {
+        return Gate::Open;
     }
-    Err(CoreError::Denied(format!(
-        "session {id} runs in permission mode `{mode}`, in which {} does not ask before \
-         it acts: plugins cannot send to it",
-        backend.name
-    )))
+    let plugin_row = |plugin: &str| -> Option<String> {
+        let own = matches!(&target.creator, Actor::Plugin(p) if p == plugin);
+        if own && target.mode_origin.is_user() {
+            return Some("you chose this mode".to_owned());
+        }
+        if granted_mode(&allowed(plugin), mode) {
+            return Some("granted in config.toml".to_owned());
+        }
+        None
+    };
+    let why = match sender {
+        Actor::User => return Gate::Open,
+        Actor::Plugin(plugin) => plugin_row(plugin),
+        Actor::Session(_) if trust_unasked => Some("[tunnel] trust_unasked is set".to_owned()),
+        Actor::Session(_) => match (sender_creator, &target.creator) {
+            (Some(Actor::Plugin(a)), Actor::Plugin(b)) if a == b => plugin_row(a),
+            _ => None,
+        },
+    };
+    match why {
+        Some(why) => Gate::Unasked(why),
+        None => Gate::Held(SendGate {
+            origin: sender.clone(),
+            reason: format!(
+                "{} does not ask before it acts in permission mode `{mode}`",
+                backend.name
+            ),
+        }),
+    }
 }
 
 fn list_or_none(modes: &[&str]) -> String {
@@ -187,6 +240,17 @@ pub trait SessionActions: Send + Sync {
 
     // The core actions below default to "not available", so a host that does
     // not need them (or a test double) implements only `send` and `notice`.
+
+    /// [`Self::send`] of `plugin`'s message: into a session whose agent does
+    /// not ask, it may be held for the user (see [`send_gate`]).
+    async fn send_from(
+        &self,
+        _plugin: &str,
+        session_id: &str,
+        text: String,
+    ) -> Result<u64, SessionError> {
+        self.send(session_id, text).await
+    }
 
     /// Starts a session for `plugin`; returns its id.
     async fn create(
@@ -425,6 +489,19 @@ impl SessionActions for ServerActions {
         state.sessions().send(session_id, text).await
     }
 
+    async fn send_from(
+        &self,
+        plugin: &str,
+        session_id: &str,
+        text: String,
+    ) -> Result<u64, SessionError> {
+        let state = self.0.upgrade().ok_or(SessionError::ShuttingDown)?;
+        state
+            .sessions()
+            .send_as(session_id, text, Actor::Plugin(plugin.to_owned()))
+            .await
+    }
+
     fn notice(
         &self,
         session_id: &str,
@@ -446,10 +523,7 @@ impl SessionActions for ServerActions {
         }
         let id = state
             .sessions()
-            .create_by(
-                params,
-                h7_protocol::methods::Origin::Plugin(plugin.to_owned()),
-            )
+            .create_by(params, Actor::Plugin(plugin.to_owned()))
             .await?
             .session_id;
         if backend.is_some_and(|b| needs_grant(&b, mode.as_deref(), &granted)) {
@@ -483,8 +557,11 @@ impl SessionActions for ServerActions {
         to: &str,
         text: String,
     ) -> Result<u64, CoreError> {
-        refuse_unasked_session(self, to, &self.allowed_modes(plugin))?;
-        Ok(self.state()?.sessions().relay(from, to, text).await?)
+        Ok(self
+            .state()?
+            .sessions()
+            .relay_as(from, to, text, Actor::Plugin(plugin.to_owned()))
+            .await?)
     }
 
     async fn interrupt(&self, id: &str) -> Result<(), CoreError> {
@@ -576,5 +653,220 @@ impl SessionActions for ServerActions {
 impl ServerActions {
     fn state(&self) -> Result<crate::state::ServerState, SessionError> {
         self.0.upgrade().ok_or(SessionError::ShuttingDown)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ASKS: &[&str] = &["default", "plan"];
+
+    fn backend() -> BackendInfo {
+        BackendInfo {
+            name: "claude",
+            tool_injection: true,
+            gate_tools: false,
+            models: &[],
+            modes: &[],
+            asking_modes: ASKS,
+            resumable: false,
+        }
+    }
+
+    fn plugin(name: &str) -> Actor {
+        Actor::Plugin(name.to_owned())
+    }
+
+    fn session(id: &str) -> Actor {
+        Actor::Session(id.to_owned())
+    }
+
+    fn made(creator: Actor, mode_origin: Actor) -> Provenance {
+        Provenance {
+            creator,
+            mode_origin,
+        }
+    }
+
+    fn gate(
+        mode: &str,
+        target: &Provenance,
+        sender: &Actor,
+        sender_creator: Option<&Actor>,
+        granted: &[&str],
+        trust: bool,
+    ) -> Gate {
+        let granted: Vec<String> = granted.iter().map(|g| (*g).to_owned()).collect();
+        let allowed = move |_: &str| granted.clone();
+        send_gate(
+            &backend(),
+            Some(mode),
+            target,
+            sender,
+            sender_creator,
+            &allowed,
+            trust,
+        )
+    }
+
+    fn held(gate: &Gate) -> bool {
+        matches!(gate, Gate::Held(_))
+    }
+
+    #[test]
+    fn a_mode_that_asks_never_holds() {
+        let user_made = made(Actor::User, Actor::User);
+        for sender in [plugin("p"), session("s")] {
+            assert_eq!(
+                gate("plan", &user_made, &sender, None, &[], false),
+                Gate::Open
+            );
+        }
+        assert_eq!(
+            send_gate(
+                &backend(),
+                None,
+                &user_made,
+                &plugin("p"),
+                None,
+                &|_| Vec::new(),
+                false
+            ),
+            Gate::Open,
+            "no mode is the default"
+        );
+    }
+
+    #[test]
+    fn the_users_own_message_always_runs() {
+        let user_made = made(Actor::User, Actor::User);
+        assert_eq!(
+            gate(
+                "bypassPermissions",
+                &user_made,
+                &Actor::User,
+                None,
+                &[],
+                false
+            ),
+            Gate::Open
+        );
+    }
+
+    #[test]
+    fn a_plugin_runs_unasked_in_its_own_session_whose_mode_the_user_set() {
+        let mode = "bypassPermissions";
+        let own = made(plugin("p"), Actor::User);
+        assert_eq!(
+            gate(mode, &own, &plugin("p"), None, &[], false),
+            Gate::Unasked("you chose this mode".into())
+        );
+        // Another plugin's session, or a session the user made: held.
+        assert!(held(&gate(mode, &own, &plugin("q"), None, &[], false)));
+        let user_made = made(Actor::User, Actor::User);
+        let Gate::Held(why) = gate(mode, &user_made, &plugin("p"), None, &[], false) else {
+            panic!("not held");
+        };
+        assert_eq!(why.origin, plugin("p"));
+        assert!(why.reason.contains("bypassPermissions"), "{}", why.reason);
+    }
+
+    #[test]
+    fn a_plugin_granted_the_mode_runs_unasked() {
+        let user_made = made(Actor::User, Actor::User);
+        assert_eq!(
+            gate(
+                "acceptEdits",
+                &user_made,
+                &plugin("p"),
+                None,
+                &["acceptEdits"],
+                false
+            ),
+            Gate::Unasked("granted in config.toml".into())
+        );
+        // A bypass grant counts for the other backend's bypass name.
+        assert!(!held(&gate(
+            "full-access",
+            &user_made,
+            &plugin("p"),
+            None,
+            &["bypassPermissions"],
+            false
+        )));
+        // The plugin set the mode itself under its grant.
+        let set_by_plugin = made(plugin("p"), plugin("p"));
+        assert!(!held(&gate(
+            "acceptEdits",
+            &set_by_plugin,
+            &plugin("p"),
+            None,
+            &["acceptEdits"],
+            false
+        )));
+        // The grant was taken back since: held.
+        assert!(held(&gate(
+            "acceptEdits",
+            &set_by_plugin,
+            &plugin("p"),
+            None,
+            &[],
+            false
+        )));
+    }
+
+    #[test]
+    fn sessions_of_one_plugin_talk_unasked_when_the_plugin_would() {
+        let mode = "bypassPermissions";
+        let target = made(plugin("p"), Actor::User);
+        let p = plugin("p");
+        assert!(!held(&gate(
+            mode,
+            &target,
+            &session("s"),
+            Some(&p),
+            &[],
+            false
+        )));
+        // A session another plugin made, or the user made, does not.
+        assert!(held(&gate(
+            mode,
+            &target,
+            &session("s"),
+            Some(&plugin("q")),
+            &[],
+            false
+        )));
+        assert!(held(&gate(
+            mode,
+            &target,
+            &session("s"),
+            Some(&Actor::User),
+            &[],
+            false
+        )));
+        // Two sessions the user made: the user did not pair them.
+        let user_made = made(Actor::User, Actor::User);
+        assert!(held(&gate(
+            mode,
+            &user_made,
+            &session("s"),
+            Some(&Actor::User),
+            &[],
+            false
+        )));
+        // Unless the user trusts sessions with each other.
+        assert_eq!(
+            gate(
+                mode,
+                &user_made,
+                &session("s"),
+                Some(&Actor::User),
+                &[],
+                true
+            ),
+            Gate::Unasked("[tunnel] trust_unasked is set".into())
+        );
     }
 }

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use h7_protocol::PROTOCOL_VERSION;
 use h7_protocol::codec::{MessageReader, write_message};
-use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState};
+use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState, ToolKind};
 use h7_protocol::input::{
     CompletionItem, MentionCompleteResult, MentionInfo, MentionItem, MentionRef, MessageRefused,
 };
@@ -34,7 +34,6 @@ use h7_server::memory::{MemoryChange, Scope};
 use h7_server::os_bridge::OsFallback;
 use h7_server::plugins::{
     CommandArgs, CoreError, PluginError, PluginHost, SessionActions, StatusCx,
-    refuse_unasked_session,
 };
 use h7_server::session::{LabelChanges, SessionError, WaitFor, WaitOutcome};
 use h7_server::{ServerConfig, run};
@@ -1095,25 +1094,51 @@ async fn plugins_cannot_pick_a_mode_that_never_asks() {
     );
     assert_eq!(actions.backend("nope"), None);
 
-    // A session the user started in a mode that does not ask: a plugin
-    // cannot relay into it, though it can relay out of it.
+    // A session the user started in a mode that does not ask: a plugin's
+    // relay into it is not refused but held for the user, who denies it
+    // here; relaying out of it is free.
     let params =
         json!({"backend": "fake", "cwd": std::env::temp_dir(), "permission_mode": "acceptEdits"});
     let wild: SessionCreateResult = ok(c.request(method::SESSION_CREATE, params).await);
     let wild = wild.session_id;
-    let error = actions
-        .relay("stub", &a, &wild, "hi".into())
+    let turn = actions.relay("stub", &a, &wild, "hi".into()).await.unwrap();
+    let held = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let found = actions
+                .history(&wild, 0, 200)
+                .unwrap()
+                .into_iter()
+                .find_map(|(_, e)| match e {
+                    AgentEvent::ApprovalRequested {
+                        id, kind, input, ..
+                    } if id.starts_with("h7-msg-") => Some((id, kind, input)),
+                    _ => None,
+                });
+            if let Some(found) = found {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the relay is held for the user");
+    assert_eq!(held.1, ToolKind::Tunnel);
+    assert_eq!(held.2["from"], "plugin:stub");
+    assert_eq!(held.2["mode"], "acceptEdits");
+    let _: Value = ok(c
+        .request(
+            method::SESSION_APPROVE,
+            json!({"session_id": wild, "approval_id": held.0, "approved": false}),
+        )
+        .await);
+    let outcome = actions
+        .wait(&wild, WaitFor::Turn(turn), Duration::from_secs(5))
         .await
-        .unwrap_err();
+        .unwrap();
     assert!(
-        matches!(error, CoreError::Denied(_)) && error.to_string().contains("acceptEdits"),
-        "{error}"
+        format!("{outcome:?}").contains("message from plugin:stub was denied"),
+        "{outcome:?}"
     );
-    assert!(matches!(
-        refuse_unasked_session(&*actions, &wild, &[]),
-        Err(CoreError::Denied(_))
-    ));
-    refuse_unasked_session(&*actions, &b, &[]).unwrap();
     actions.relay("stub", &wild, &b, "hi".into()).await.unwrap();
     shutdown(c, server).await;
 }
@@ -1240,17 +1265,38 @@ async fn the_user_can_grant_one_plugin_a_mode_that_never_asks() {
         .await
         .unwrap_err();
     assert!(matches!(error, CoreError::Denied(_)), "{error}");
-    // Sending into such a session: dispatch may, another plugin may not.
+    // Sending into such a session: dispatch's message runs unasked, another
+    // plugin's is held for the user.
     let b = actions.create("dispatch", new("plan")).await.unwrap();
     actions
         .relay("dispatch", &b, &a, "go".into())
         .await
         .unwrap();
-    let error = actions
-        .relay("other", &b, &a, "go".into())
-        .await
-        .unwrap_err();
-    assert!(matches!(error, CoreError::Denied(_)), "{error}");
+    actions.relay("other", &b, &a, "go".into()).await.unwrap();
+    let held = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let found =
+                actions
+                    .history(&a, 0, 200)
+                    .unwrap()
+                    .into_iter()
+                    .find_map(|(_, e)| match e {
+                        AgentEvent::ApprovalRequested { id, input, .. }
+                            if id.starts_with("h7-msg-") =>
+                        {
+                            Some(input)
+                        }
+                        _ => None,
+                    });
+            if let Some(found) = found {
+                break found;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the other plugin's message is held for the user");
+    assert_eq!(held["from"], "plugin:other");
     shutdown(c, server).await;
 }
 

@@ -205,6 +205,10 @@ impl ServerState {
                 })
             }));
         state
+            .sessions()
+            .tunnel()
+            .set_mode_grants(Arc::new(ConfigGrants(state.downgrade())));
+        state
     }
 
     fn clients(&self) -> MutexGuard<'_, HashMap<u64, (ClientHandle, watch::Sender<bool>)>> {
@@ -341,6 +345,33 @@ impl ServerState {
         let mut rx = self.inner.shutdown.subscribe();
         // The sender lives in `self`, so the channel cannot close underneath us.
         let _ = rx.wait_for(|requested| *requested).await;
+    }
+}
+
+/// The user's grants for sessions that do not ask, read from `config.toml`.
+struct ConfigGrants(WeakState);
+
+impl crate::tunnel::ModeGrants for ConfigGrants {
+    fn allowed_modes(&self, plugin: &str) -> Vec<String> {
+        let Some(state) = self.0.upgrade() else {
+            return Vec::new();
+        };
+        match state
+            .config()
+            .plugin_value(plugin, h7_protocol::plugin::ALLOW_MODES)
+        {
+            Some(Value::Array(modes)) => modes
+                .into_iter()
+                .filter_map(|mode| mode.as_str().map(str::to_owned))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn trust_unasked(&self) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|state| state.config().tunnel_trust_unasked())
     }
 }
 
