@@ -319,6 +319,7 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
                     cwd: PathBuf::from(cwd),
                     prompt: optional("prompt")?,
                     permission_mode: optional("permission_mode")?,
+                    model: optional("model")?,
                 };
                 let labels = match field(&opts, "labels") {
                     Value::Nil => None,
@@ -648,14 +649,18 @@ mod tests {
             local id = h7.sessions.create({ backend = "fake", cwd = "/tmp", labels = { role = "worker" } })
             -- `false` is not allowed at create, and a bad label creates nothing.
             local ok, e = pcall(h7.sessions.create, { backend = "fake", cwd = "/tmp", labels = { role = false } })
-            return id .. "," .. e.code"#,
+            -- The model goes to the core, which checks it against the backend's models.
+            h7.sessions.create({ backend = "fake", cwd = "/tmp", model = "fake-2" })
+            local ok2, e2 = pcall(h7.sessions.create, { backend = "fake", cwd = "/tmp", model = 2 })
+            return id .. "," .. e.code .. "," .. e2.code"#,
         );
-        assert_eq!(out, "c1,invalid_argument");
+        assert_eq!(out, "c1,invalid_argument,invalid_argument");
         assert_eq!(
             calls,
             [
                 "create fake prompt=None mode=None",
-                r#"label c1 {"role": Some("worker")}"#
+                r#"label c1 {"role": Some("worker")}"#,
+                "create fake prompt=None mode=None model=fake-2",
             ]
         );
     }

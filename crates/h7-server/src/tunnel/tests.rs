@@ -1166,6 +1166,7 @@ async fn provenance_is_listed() {
         .create_by(
             SessionCreateParams {
                 permission_mode: Some("plan".into()),
+                model: None,
                 ..params(None)
             },
             Origin::Plugin("dispatch".into()),

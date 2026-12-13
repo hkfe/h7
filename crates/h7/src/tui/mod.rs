@@ -585,6 +585,7 @@ impl Requests {
                     cwd: self.cwd.clone(),
                     prompt: text.clone(),
                     permission_mode: None,
+                    model: None,
                 };
                 answer(
                     client.start_request(method::SESSION_CREATE, params),

@@ -1126,6 +1126,7 @@ fn hello(state: &ServerState, client: &ClientHandle, params: Value) -> Result<Va
         capability::LIVE_EVENTS.to_string(),
         capability::TUNNEL.to_string(),
         capability::RESUME.to_string(),
+        capability::SESSION_MODEL.to_string(),
     ];
     if state.plugins().is_some() {
         capabilities.push(capability::PLUGINS.to_string());
@@ -1196,6 +1197,7 @@ mod tests {
                 cwd: std::env::temp_dir(),
                 prompt: None,
                 permission_mode: None,
+                model: None,
             })
             .await
             .unwrap()
@@ -1320,6 +1322,7 @@ mod tests {
                     cwd: std::env::temp_dir(),
                     prompt: None,
                     permission_mode: None,
+                    model: None,
                 })
                 .await
                 .unwrap();
@@ -1379,6 +1382,7 @@ mod tests {
                 cwd: std::env::temp_dir(),
                 prompt: None,
                 permission_mode: None,
+                model: None,
             })
             .await
             .unwrap()
@@ -1436,6 +1440,7 @@ mod tests {
                 cwd: std::env::temp_dir(),
                 prompt: None,
                 permission_mode: None,
+                model: None,
             })
             .await
             .unwrap()
@@ -1510,6 +1515,7 @@ mod tests {
                 cwd: std::env::temp_dir(),
                 prompt: None,
                 permission_mode: None,
+                model: None,
             })
             .await
             .unwrap()
@@ -1587,6 +1593,7 @@ mod tests {
                 cwd: std::env::temp_dir(),
                 prompt: None,
                 permission_mode: None,
+                model: None,
             })
             .await
             .unwrap()

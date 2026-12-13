@@ -99,6 +99,7 @@ async fn serve() -> Harness {
                 cwd: std::env::temp_dir(),
                 prompt: None,
                 permission_mode: None,
+                model: None,
             },
         )
         .await

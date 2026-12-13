@@ -155,7 +155,7 @@ keys with your plugin's name: `notes/...`.
 | `h7.sessions.get(id)` | `read` | One session: backend, model, mode, cwd, state. |
 | `h7.sessions.history(id, from_seq, limit)` | `read` | A session's events. |
 | `h7.sessions.wait(id, { until = "idle" \| "exited", turn?, timeout? })` | `read` | Wait for a state or for a turn to end (default timeout 10 minutes). |
-| `h7.sessions.create({ backend, cwd, prompt?, permission_mode?, model?, role?, labels? })` | `drive` | Start a session, in any folder (the `fs` grants do not limit `cwd`). Only in a mode in which the agent asks, unless you granted the plugin the mode; Codex sessions need `permission_mode = "read-only"`. |
+| `h7.sessions.create({ backend, cwd, prompt?, permission_mode?, model?, role?, labels? })` | `drive` | Start a session, in any folder (the `fs` grants do not limit `cwd`). Only in a mode in which the agent asks, unless you granted the plugin the mode; Codex sessions need `permission_mode = "read-only"`. `model` must be one of the backend's models (as in `/model`); Codex takes any name until a first session has told H7 its models. |
 | `h7.sessions.send(id, text, { from? })` | `drive` | Send a message; returns the turn number. With `from`, a message from that session, sent through AgentTunnel and recorded in both logs. Never refused because of the target's mode: it may be held for your approval instead (see [AgentTunnel](../tunnel.md#messages-into-sessions-that-do-not-ask)). |
 | `h7.sessions.interrupt(id)`, `h7.sessions.close(id)` | `drive` | Control a session. |
 

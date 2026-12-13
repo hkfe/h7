@@ -970,6 +970,7 @@ async fn plugins_label_sessions_and_clients_see_the_labels() {
         cwd: std::env::temp_dir(),
         prompt: None,
         permission_mode: None,
+        model: None,
     };
     let a = actions.create("stub", params).await.unwrap();
     let set: LabelChanges = [("role".to_string(), Some("reviewer".to_string()))].into();
@@ -1004,6 +1005,7 @@ async fn core_actions_reach_the_sessions() {
         cwd: cwd.to_path_buf(),
         prompt: None,
         permission_mode: None,
+        model: None,
     };
     let a = actions.create("stub", new(&cwd)).await.unwrap();
     let b = actions.create("stub", new(&cwd)).await.unwrap();
@@ -1074,6 +1076,7 @@ async fn plugins_cannot_pick_a_mode_that_never_asks() {
         cwd: std::env::temp_dir(),
         prompt: None,
         permission_mode: mode.map(str::to_string),
+        model: None,
     };
     let a = actions.create("stub", new(None)).await.unwrap();
     // Only the modes the backend lists as asking are open to plugins: an
@@ -1197,6 +1200,7 @@ async fn a_plugin_cannot_widen_a_codex_session() {
         cwd: std::env::temp_dir(),
         prompt: None,
         permission_mode: Some(mode.into()),
+        model: None,
     };
     // Neither the mode that never asks nor Codex's workspace-write default
     // (and plugins have no way to switch a session's mode at all).
@@ -1239,6 +1243,7 @@ async fn the_user_can_grant_one_plugin_a_mode_that_never_asks() {
         cwd: std::env::temp_dir(),
         prompt: None,
         permission_mode: Some(mode.to_string()),
+        model: None,
     };
     assert_eq!(actions.allowed_modes("dispatch"), ["bypassPermissions"]);
     assert!(actions.allowed_modes("other").is_empty());
