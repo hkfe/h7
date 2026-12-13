@@ -33,10 +33,10 @@ h7 [--idle-secs N] [--no-color] [--ascii] [--theme dark|light] [--session ID]
 h7 run [--backend claude|codex] [--cwd DIR] [--permission-mode MODE] [--reasoning] <PROMPT>
 h7 attach [SESSION_ID] [--no-follow] [--reasoning]
 h7 send <SESSION_ID> <TEXT> [--reasoning]
-h7 ls
+h7 ls [--all]
 h7 close <SESSION_ID>
 h7 approve <SESSION_ID> <APPROVAL_ID> [--deny]
-h7 server run|start|status|stop|restart
+h7 server run|start|status|stop [--close]|restart
 h7 server logs [-f]
 h7 plugin list|reload|enable|disable|approve|deny
 h7 plugin search <QUERY> | install [REGISTRY/]NAME[@VERSION]
@@ -69,14 +69,17 @@ h7 screensaver [--print] [--rows N] [--hour H] [--no-color] [--braille] [--sessi
   characters as escapes (`\u{1b}`, `\r`), keeping line breaks and tabs, so
   an agent cannot send the terminal escape sequences (a title change, a
   clipboard write).
-- `h7 ls` lists sessions: id, backend, state, working directory.
+- `h7 ls` lists sessions: id, backend, state (`suspended` for a session
+  that comes back on its next message), working directory. `--all` also
+  lists the sessions closed for good, from their files on disk.
 - `h7 close` shuts a session's backend down.
 - `h7 approve` answers a pending approval (see below): it approves, or denies
   with `--deny`. Exit 0 once the answer is recorded; 1 if the approval is not
   pending (unknown, or already answered) or the session does not exist.
 - `h7 server run` runs the server in the foreground (this is what auto-start
   spawns); `start` starts it in the background if needed, `status` reports on
-  it, `stop` shuts it down (closing every session), `restart` does both.
+  it, `stop` shuts it down (suspending every session; `--close` closes
+  them), `restart` does both.
 
   A server started automatically (by `run`, `start` or any command that
   needs one) inherits the environment of the client that started it,
