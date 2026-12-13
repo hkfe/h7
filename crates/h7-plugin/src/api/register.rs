@@ -172,7 +172,7 @@ fn on(
             "h7.on: the handler must be a function",
         ));
     };
-    if reg.hooks.len() + reg.plugin_events.len() >= MAX_HOOKS {
+    if reg.hooks.len() + reg.topics.len() + reg.plugin_events.len() >= MAX_HOOKS {
         return Err(HostError::new(
             ErrorCode::Limit,
             format!("h7.on: at most {MAX_HOOKS} hooks"),

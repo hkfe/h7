@@ -1412,7 +1412,8 @@ impl Shared {
         }
     }
 
-    /// Runs every handler of plugin event `name`, each with `(data, { plugin, name })`.
+    /// Runs every handler of plugin event `name`, each with `(data, { plugin, name })`. A failing
+    /// handler does not stop the ones after it; the first failure is the job's one fault.
     async fn plugin_event(
         &self,
         from: &str,
@@ -1429,20 +1430,25 @@ impl Shared {
             .map(|h| h.handler.clone())
             .collect();
         let short = name.split_once(':').map_or(name, |(_, e)| e);
+        let mut first_fault = None;
         for handler in handlers {
             if Instant::now() >= deadline {
-                return Err(Fault::Timeout);
+                return Err(first_fault.unwrap_or(Fault::Timeout));
             }
             let value = to_lua(&self.lua, data).map_err(lua_fault)?;
             let meta = self.lua.create_table().map_err(lua_fault)?;
             meta.raw_set("plugin", from).map_err(lua_fault)?;
             meta.raw_set("name", short).map_err(lua_fault)?;
             meta.set_readonly(true);
-            self.call(&handler, (value, meta), deadline)
-                .await
-                .map_err(Fault::from)?;
+            if let Err(e) = self.call(&handler, (value, meta), deadline).await {
+                let fault = Fault::from(e);
+                if matches!(fault, Fault::Stopped) {
+                    return Err(fault);
+                }
+                first_fault.get_or_insert(fault);
+            }
         }
-        Ok(())
+        first_fault.map_or(Ok(()), Err)
     }
 
     fn heap_over_ninety_percent(&self) -> bool {

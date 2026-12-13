@@ -211,7 +211,7 @@ log.warn: (...any) -> ()
 log.error: (...any) -> ()
 now: () -> number
 sleep: (ms: number) -> ()
-on: (event_type: string, fn: (event: any, ctx: HookCtx) -> HookResult) -> ()
+on: (event_type: string, fn: (event: any, ctx: HookCtx | PluginEventMeta) -> HookResult) -> ()
 command: (spec: string | CommandSpec, opts_or_fn: any, fn: ((args: any, ctx: CommandCtx) -> ())?) -> ()
 key: (key: string, command: string, args: string?) -> ()
 tool: (spec: ToolSpec, fn: (input: Json, ctx: ToolCtx) -> (string | Json)) -> ()
