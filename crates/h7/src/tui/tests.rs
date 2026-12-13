@@ -515,7 +515,13 @@ async fn a_second_ui_attached_to_the_session_shows_the_same_transcript() {
 
     // It attaches to the most recent session of its working directory.
     let mut second = Ui::open(server.cwd()).await;
-    let seen = second.wait_for(&["echo: hello", IDLE]).await;
+    // Idle can show (from the session list) before the replay has reached the
+    // end of the reply, which still has its streaming cursor until then.
+    let seen = second
+        .wait("the replay to its end", |rows| {
+            has(rows, "echo: hello") && has(rows, IDLE) && !has(rows, "echo: hello▍")
+        })
+        .await;
     // A replay has no duration: the first UI timed its turn live and shows
     // it (`0.3s`); the second cannot. Blank rows differ with it.
     let shown = |rows: &[String]| -> Vec<String> {
@@ -535,8 +541,10 @@ async fn a_second_ui_attached_to_the_session_shows_the_same_transcript() {
 
     // What one says, both show, once.
     second.say("again");
-    let theirs = first.wait_for(&["echo: again", IDLE]).await;
-    let ours = second.wait_for(&["echo: again", IDLE]).await;
+    let done =
+        |rows: &[String]| has(rows, "echo: again") && has(rows, IDLE) && !has(rows, "echo: again▍");
+    let theirs = first.wait("the reply in the first", done).await;
+    let ours = second.wait("the reply in the second", done).await;
     assert_eq!(shown(&ours), shown(&theirs), "{ours:#?}");
     assert_eq!(count(&ours, "▌ again"), 1, "{ours:#?}");
     assert_eq!(count(&ours, "echo: hello"), 1, "{ours:#?}");
