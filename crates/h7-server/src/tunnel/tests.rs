@@ -1026,6 +1026,91 @@ async fn hooks_cannot_allow_a_held_message() {
     sessions.approve(&id, approval, false).await.unwrap();
 }
 
+#[tokio::test]
+async fn accept_ask_holds_every_message_but_the_users_and_replies_to_its_own_asks() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    // A session whose mode asks: only its accept policy holds messages.
+    let id = create(&sessions, params(None)).await;
+    let other = create(&sessions, params(None)).await;
+    sessions
+        .tunnel()
+        .policy(&id, Some(AcceptPolicy::Ask))
+        .unwrap();
+    let mut sub = sessions.subscribe(&id, 0).unwrap();
+    // A plugin's message waits for the user; denied, it never runs.
+    sessions
+        .send_as(&id, "from a plugin".into(), Origin::Plugin("p".into()))
+        .await
+        .unwrap();
+    let (approval, input) = held_approval(&mut sub).await;
+    assert_eq!(input["from"], "plugin:p");
+    assert!(
+        input["reason"].as_str().unwrap().contains("accept: ask"),
+        "{input}"
+    );
+    sessions.approve(&id, approval, false).await.unwrap();
+    let events = follow(&mut sub, turn_end).await;
+    assert!(
+        matches!(
+            events.last(),
+            Some((_, AgentEvent::TurnCompleted { is_error: true, .. }))
+        ),
+        "{events:?}"
+    );
+    // Another session's message waits too; allowed, it runs.
+    let sent = sessions
+        .tunnel()
+        .send(tell(&s(&other), &id, "from a session"))
+        .await
+        .unwrap();
+    assert_eq!(sent.via, Via::Turn);
+    let (approval, input) = held_approval(&mut sub).await;
+    assert_eq!(input["from"], s(&other));
+    sessions.approve(&id, approval, true).await.unwrap();
+    let events = follow(&mut sub, turn_end).await;
+    assert!(
+        events.iter().any(|(_, e)| matches!(e, AgentEvent::UserMessage { text, .. } if text.contains("from a session"))),
+        "{events:?}"
+    );
+    // The user's own messages are not held: typed, or sent over the tunnel.
+    sessions.send(&id, "mine".into()).await.unwrap();
+    follow(&mut sub, turn_end).await;
+    sessions
+        .tunnel()
+        .send(tell("user", &id, "mine too"))
+        .await
+        .unwrap();
+    follow(&mut sub, turn_end).await;
+    // Nor is a reply to an ask the session made, delivered as a turn.
+    let tunnel = Arc::clone(sessions.tunnel());
+    let (asker, target) = (s(&id), s(&other));
+    let ask = tokio::spawn(async move {
+        tunnel
+            .ask(Outgoing::new(asker, target, "verdict?"), WAIT)
+            .await
+    });
+    let answer = tokio::time::timeout(WAIT, ask).await.unwrap().unwrap();
+    assert!(answer.is_ok(), "{answer:?}");
+    let ask_id = newest_ask(&sessions).await;
+    let mut late = tell(&s(&other), &id, "late verdict");
+    late.reply_to = Some(ask_id);
+    late.deliver = Deliver::Turn;
+    sessions.tunnel().send(late).await.unwrap();
+    let events = follow(&mut sub, turn_end).await;
+    assert!(
+        events.iter().any(|(_, e)| matches!(e, AgentEvent::UserMessage { text, .. } if text.contains("late verdict"))),
+        "{events:?}"
+    );
+    let held = sessions
+        .history(&id, 0, 10_000)
+        .unwrap()
+        .into_iter()
+        .filter(|(_, e)| is_held(e))
+        .count();
+    assert_eq!(held, 2);
+}
+
 struct Grants;
 
 impl ModeGrants for Grants {

@@ -1090,7 +1090,7 @@ impl Tunnel {
     }
 
     /// True if `envelope` is a reply to an ask session `id` made.
-    fn answers_own_ask(&self, envelope: &Envelope, id: &str) -> bool {
+    pub(crate) fn answers_own_ask(&self, envelope: &Envelope, id: &str) -> bool {
         envelope.kind == MessageKind::Reply
             && envelope.reply_to.as_ref().is_some_and(|r| {
                 let state = self.lock();
