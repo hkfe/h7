@@ -35,12 +35,15 @@ h7 plugin install git
   tracked file, like `git commit --all`). Hooks run as usual. When the commit
   fails, git's output comes back as a warning.
 
-  Without a message, an agent writes one. A short-lived helper session (same
-  backend, or `message_backend`) gets the diff and the last ten subjects. It
-  runs in `plan` (Claude) or `read-only` (Codex), so it changes nothing, and
-  it is closed as soon as it answers. Your session's conversation is not
-  touched. An inline picker shows the message: **Commit**, **Edit…** (the
-  message in an input line, to change before committing) or **Cancel**.
+  Without a message, the plugin asks your session's own agent, which knows
+  why the change was made, over AgentTunnel (`h7.tunnel.ask`). The agent gets
+  the diff and the last ten subjects in a message that the transcript shows
+  as coming from the plugin, and answers with `h7_reply` (or just writes the
+  message: when its turn ends without `h7_reply`, H7 answers with the turn's
+  final text). If a turn is in flight, the question waits for it to end. The
+  question and its answer stay in your session's conversation. An inline
+  picker shows the message: **Commit**, **Edit…** (the message in an input
+  line, to change before committing) or **Cancel**.
   Nothing is committed until you pick. In `h7 attach` or `h7 run` the
   message comes as a notice to use with `/commit -m`.
 - **`git_status` tool.** The agent gets the branch, upstream, ahead/behind
@@ -54,7 +57,7 @@ h7 plugin install git
 | `/diff` | Changed files (not staged) and untracked files. |
 | `/diff staged` | Staged files, compared with `HEAD`. |
 | `/diff [staged] <path>` | Only under `path`. |
-| `/commit` | An agent writes the message from the staged diff; you confirm or edit it. |
+| `/commit` | Your session's agent writes the message for the staged diff; you confirm or edit it. |
 | `/commit <message>` | `git commit -m <message>`. `-m` before the message is allowed too. |
 | `/commit --all [message]` | The same with `--all`. |
 
@@ -79,7 +82,6 @@ h7 plugin install git
 | Key | Default | Meaning |
 |---|---|---|
 | `status` | `true` | Show the branch and counts in the status line. |
-| `message_backend` | `""` | Backend that writes commit messages (`claude`, `codex`). Empty: the session's own. |
 
 ```
 h7 config set plugins.git.status false
@@ -91,13 +93,13 @@ h7 config set plugins.git.status false
 |---|---|
 | `exec = ["git"]` | Every git command it runs. |
 | `fs.read = ["{project}"]` | Watching the project's files and its `.git` folder. |
-| `sessions = "drive"` | The helper session that writes a commit message: started, asked, closed. |
+| `sessions = "drive"` | Asking the current session for a commit message over AgentTunnel. |
 
 It reads no file itself except `.gitignore` (to skip ignored folders when
 watching). File contents reach it only through git's diff output: `/diff`
-shows it, and `/commit` without a message sends the diff to the message
-writer's backend. It writes nothing itself and uses no network. The only
-sessions it drives are its own message writers.
+shows it, and `/commit` without a message sends the diff to your session's
+agent. It writes nothing itself and uses no network. The only session it
+messages is the one that ran `/commit`.
 
 ## Limits
 
@@ -107,14 +109,12 @@ sessions it drives are its own message writers.
 - The watch skips folders matched by `.gitignore`. An edit to a tracked file
   inside such a folder shows at the next refresh that something else
   triggers.
-- The message writer sees the first 48 KiB of the diff and has 3 minutes.
+- The agent sees the first 48 KiB of the diff and has 10 minutes to answer,
+  a turn already in flight included.
+- `/commit` without a message needs an h7 with AgentTunnel.
 
 ## Waiting for
 
-- **Agent tunnel messages**: asking the current session itself, which knows
-  why the change was made, with a hop-safe question the transcript records as
-  coming from the plugin. Today a fresh helper session writes the message from
-  the diff alone.
 - **A diff widget**: line numbers and word-level changes in `/diff`, instead
   of a coloured text overlay.
 - **Status line actions**: clicking the branch segment to open `/diff`.

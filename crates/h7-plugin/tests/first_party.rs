@@ -663,7 +663,7 @@ mod git_plugin {
     }
 
     #[tokio::test]
-    async fn without_a_message_a_helper_session_writes_one() {
+    async fn without_a_message_the_session_is_asked_over_the_tunnel() {
         let h = Harness::start_first_party(&["git"]).await;
         let repo = h.git_repo("main");
         identity(&h, &repo);
@@ -672,16 +672,13 @@ mod git_plugin {
         h.git(&repo, &["add", "f.txt"]);
 
         h.run_command(&s, "commit", "").await.unwrap();
-        assert_eq!(h.last_notice(&s).await, "writing a commit message…");
-        let helper = h
-            .wait_session(|i| i.labels.get("role").map(String::as_str) == Some("commit-message"))
-            .await;
         assert_eq!(
-            helper.mode.as_deref(),
-            Some("plan"),
-            "a mode that asks first"
+            h.last_notice(&s).await,
+            "asking the agent for a commit message…"
         );
-        // Without plugin UI the message comes as a suggestion; the fake agent's message is its echo.
+        // Without plugin UI the message comes as a suggestion. The fake agent never calls
+        // h7_reply, so H7 answers with its turn's final text, the echo of the ask; the tunnel's
+        // own lines are left out of the message.
         let suggested = eventually(
             || format!("the suggestion; the notices: {:?}", all_notices(&h, &s)),
             Duration::from_secs(30),
@@ -690,10 +687,12 @@ mod git_plugin {
         .await;
         assert!(
             suggested.starts_with(
-                "suggested commit message:\necho: From the git plugin: write a git commit message"
+                "suggested commit message:\nFrom the git plugin: write a git commit message"
             ),
             "{suggested}"
         );
+        assert!(!suggested.contains("[h7 message"), "{suggested}");
+        assert!(!suggested.contains("h7_reply id="), "{suggested}");
         assert!(suggested.contains("Recent subjects:\none"), "{suggested}");
         assert!(
             suggested.contains("+changed"),
@@ -703,10 +702,20 @@ mod git_plugin {
             suggested.ends_with("/commit -m <message> commits it"),
             "{suggested}"
         );
-        h.wait_session(|i| {
-            i.id == helper.id && i.state == h7_protocol::event::SessionState::Exited
-        })
-        .await;
+        // The question reached the session itself, from the plugin, over the tunnel; no helper
+        // session was started.
+        let events = h.all_events(&s).await;
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                AgentEvent::Tunnel { dir: h7_protocol::tunnel::Direction::In, envelope, .. }
+                    if envelope.from == "plugin:git"
+                        && envelope.kind == h7_protocol::tunnel::MessageKind::Ask
+                        && envelope.subject.as_deref() == Some("commit message")
+            )),
+            "{events:?}"
+        );
+        assert_eq!(h.sessions().await.len(), 1, "no helper session");
         // Nothing was committed.
         let log = std::process::Command::new("git")
             .args(["rev-list", "--count", "HEAD"])
