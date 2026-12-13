@@ -75,19 +75,30 @@ pub(crate) enum Raw {
     RenameFrom(PathBuf, Option<usize>),
     /// The new name of a rename, with its tracker.
     RenameTo(PathBuf, Option<usize>),
+    /// A rename half whose path is outside the root or ignored: whatever `RenameFrom` waits
+    /// for a partner, this was it, so it pairs with nothing.
+    RenameElsewhere,
     Renamed {
         from: PathBuf,
         to: PathBuf,
     },
 }
 
+/// A `RenameFrom` already recorded as a removal, until its `RenameTo` turns it into a rename.
+struct RenameSource {
+    path: PathBuf,
+    /// A `RenameTo` pairs with it only when the trackers agree.
+    tracker: Option<usize>,
+    /// What the tentative removal changed: each path with what it held before.
+    undo: Vec<(PathBuf, Option<WatchKind>)>,
+}
+
 /// The events of one window, merged per path.
 pub(crate) struct Pending {
     events: BTreeMap<PathBuf, WatchKind>,
     overflow: bool,
-    /// The last `RenameFrom`, with what its path held before it was marked removed, and its
-    /// tracker: a `RenameTo` pairs with it only when the trackers agree.
-    last_from: Option<(PathBuf, Option<WatchKind>, Option<usize>)>,
+    /// The last `RenameFrom`, waiting for its `RenameTo`.
+    last_from: Option<RenameSource>,
     max: usize,
     /// For logging only.
     root: PathBuf,
@@ -142,28 +153,46 @@ impl Pending {
                 _ => self.put(path, WatchKind::Removed),
             },
             Raw::RenameFrom(path, tracker) => {
-                let before = self.events.get(&path).cloned();
-                self.last_from = Some((path.clone(), before, tracker));
-                self.push(Raw::Removed(path));
+                // The tentative removal touches the path and, for a path renamed earlier in
+                // this window, its original name; both are put back if the `RenameTo` comes.
+                let mut undo = vec![(path.clone(), self.events.get(&path).cloned())];
+                if let Some(WatchKind::Renamed { from }) = self.events.get(&path) {
+                    undo.push((from.clone(), self.events.get(from).cloned()));
+                }
+                self.push(Raw::Removed(path.clone()));
+                self.last_from = Some(RenameSource {
+                    path,
+                    tracker,
+                    undo,
+                });
             }
             Raw::RenameTo(to, tracker) => match self.last_from.take() {
                 // A move out of the root followed by an unrelated move in has two trackers.
-                Some((from, before, from_tracker)) if from_tracker == tracker => {
-                    // Undo the tentative removal, then record the rename.
-                    match before {
-                        Some(kind) => {
-                            self.events.insert(from.clone(), kind);
-                        }
-                        None => {
-                            self.events.remove(&from);
+                Some(source) if source.tracker == tracker => {
+                    for (path, before) in source.undo.into_iter().rev() {
+                        match before {
+                            Some(kind) => {
+                                self.events.insert(path, kind);
+                            }
+                            None => {
+                                self.events.remove(&path);
+                            }
                         }
                     }
-                    self.push(Raw::Renamed { from, to });
+                    self.push(Raw::Renamed {
+                        from: source.path,
+                        to,
+                    });
                 }
                 _ => self.push(Raw::Created(to)),
             },
+            Raw::RenameElsewhere => self.last_from = None,
             Raw::Renamed { from, to } => {
-                if self.last_from.as_ref().is_some_and(|(f, _, _)| *f == from) {
+                if self
+                    .last_from
+                    .as_ref()
+                    .is_some_and(|source| source.path == from)
+                {
                     self.last_from = None;
                 }
                 let kind = match self.events.remove(&from) {
@@ -250,20 +279,24 @@ impl Scope {
             }
             EventKind::Modify(ModifyKind::Name(RenameMode::From)) => paths
                 .iter()
-                .filter_map(|p| self.rebase(p))
-                .map(|p| Raw::RenameFrom(p, tracker))
+                .map(|p| match self.rebase(p) {
+                    Some(path) => Raw::RenameFrom(path, tracker),
+                    None => Raw::RenameElsewhere,
+                })
                 .collect(),
             EventKind::Modify(ModifyKind::Name(RenameMode::To)) => paths
                 .iter()
-                .filter_map(|p| self.rebase(p))
-                .map(|p| Raw::RenameTo(p, tracker))
+                .map(|p| match self.rebase(p) {
+                    Some(path) => Raw::RenameTo(path, tracker),
+                    None => Raw::RenameElsewhere,
+                })
                 .collect(),
             // A name change without a side (macOS): what the disk says now.
             EventKind::Modify(ModifyKind::Name(_)) => paths
                 .iter()
                 .filter_map(|p| {
                     let rebased = self.rebase(p)?;
-                    Some(if p.exists() {
+                    Some(if p.symlink_metadata().is_ok() {
                         Raw::Created(rebased)
                     } else {
                         Raw::Removed(rebased)
@@ -370,7 +403,8 @@ async fn debounce(shared: Arc<Shared>, window: Duration, tx: mpsc::Sender<WatchB
             if pending.is_empty() {
                 continue;
             }
-            pending.take(|path| path.exists())
+            // A dangling symlink exists too: it is an entry, whatever it points to.
+            pending.take(|path| path.symlink_metadata().is_ok())
         };
         permit.send(batch);
     }
@@ -529,6 +563,37 @@ mod tests {
                     path: p("b")
                 },
             ]
+        );
+        // A half outside the root or ignored pairs with nothing (Windows has no trackers).
+        let mut w = pending();
+        w.push(Raw::RenameFrom(p("a"), None));
+        w.push(Raw::RenameElsewhere);
+        w.push(Raw::RenameTo(p("b"), None));
+        assert_eq!(
+            w.take(|path| path == p("b")).events,
+            [
+                WatchEvent {
+                    kind: WatchKind::Removed,
+                    path: p("a")
+                },
+                WatchEvent {
+                    kind: WatchKind::Created,
+                    path: p("b")
+                },
+            ]
+        );
+        // A chain a -> b -> c in one window is one rename.
+        let mut w = pending();
+        for (from, to) in [("a", "b"), ("b", "c")] {
+            w.push(Raw::RenameFrom(p(from), None));
+            w.push(Raw::RenameTo(p(to), None));
+        }
+        assert_eq!(
+            w.take(|path| path == p("c")).events,
+            [WatchEvent {
+                kind: WatchKind::Renamed { from: p("a") },
+                path: p("c")
+            }]
         );
         // The same cookie on both halves: one rename.
         let mut w = pending();
