@@ -207,6 +207,15 @@ async fn plugin_dev_refuses_what_is_not_a_plugin_installed_names_and_a_second_lo
         .unwrap_err();
     refused(error, "installed");
 
+    let badly_named = root.path().join("Bad Name");
+    std::fs::create_dir(&badly_named).unwrap();
+    std::fs::write(badly_named.join("init.luau"), "").unwrap();
+    let error = h
+        .request::<PluginInfo>(method::PLUGIN_DEV, dev_params(&badly_named))
+        .await
+        .unwrap_err();
+    refused(error, "not a plugin name");
+
     let (_root, dir) = dev_folder(V1);
     let _: PluginInfo = h
         .request(method::PLUGIN_DEV, dev_params(&dir))
