@@ -3,10 +3,18 @@
 
 import { connect, type Socket } from "node:net"
 
-import type { Chat, ClientMessage, Command, Event, ServerMessage, SessionInfo } from "../protocol"
+import {
+  type ChatsListResult,
+  type ClientMessage,
+  type CommandRunResult,
+  type CommandsListResult,
+  PROTOCOL,
+  type ServerMessage,
+  type SessionResult,
+  type SessionsListResult,
+} from "../protocol"
 import { encode, LineReader } from "./lines"
 
-export const PROTOCOL = 1
 export const CLIENT_VERSION = "0.1.0"
 
 type Omit_<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never
@@ -15,13 +23,13 @@ type Omit_<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never
 export type Request = Omit_<Exclude<ClientMessage, { type: "hello" }>, "id">
 export type EventMessage = Extract<ServerMessage, { type: "event" }>
 export type UiMessage = Extract<ServerMessage, { type: "ui" }>
-export type Opened = { session: SessionInfo; transcript: Event[] }
+export type Opened = SessionResult
 
 /** What each request's `ok` reply carries. */
 export interface Results {
-  "chats.list": { chats: Chat[] }
-  "session.open": Opened
-  "session.attach": Opened
+  "chats.list": ChatsListResult
+  "session.open": SessionResult
+  "session.attach": SessionResult
   "session.detach": Record<string, never>
   "session.send": Record<string, never>
   "session.approve": Record<string, never>
@@ -29,9 +37,9 @@ export interface Results {
   "session.interrupt": Record<string, never>
   "session.set_model": Record<string, never>
   "session.set_mode": Record<string, never>
-  "sessions.list": { sessions: SessionInfo[] }
-  "commands.list": { commands: Command[] }
-  "command.run": { handled: boolean }
+  "sessions.list": SessionsListResult
+  "commands.list": CommandsListResult
+  "command.run": CommandRunResult
   "ui.reply": Record<string, never>
   "server.stop": Record<string, never>
 }
