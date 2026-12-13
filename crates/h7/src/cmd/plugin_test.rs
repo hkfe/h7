@@ -215,7 +215,8 @@ fn find_libraries(dir: &Path, installed: &Path) -> Result<Vec<Library>, String> 
         let candidates = siblings.map(|s| s.join(&lib)).into_iter();
         let Some(lib_dir) = candidates
             .chain(std::iter::once(installed.join(&lib)))
-            .find(|d| d.join("init.luau").is_file())
+            // Not through a symlink: `copy_dir` copies real files only.
+            .find(|d| std::fs::symlink_metadata(d.join("init.luau")).is_ok_and(|m| m.is_file()))
         else {
             return Err(format!(
                 "library {lib} not found: put its folder next to the plugin's, or install it"
