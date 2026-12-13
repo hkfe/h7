@@ -170,7 +170,8 @@ Event `kind`s, matching `h7-claude`'s events:
 ```
 
 `piece.kind`:
-- `status {key, text, style?}`: a footer segment; empty text removes it.
+- `status {key, text, style?}`: a segment in the TUI's top bar, on the
+  right, in order of `key`; empty text removes it.
 - `notice {text, level: "info"|"warn"|"error"}`: a one-off line.
 - `pick {title, options: [{label, description?}]}`: the TUI shows a
   pick-list and answers with `ui.reply` (`value` = the chosen index,
@@ -228,6 +229,12 @@ ctx.action(name)               -- "resume"|"help"|"quit"|"clear_screen"
 ```
 
 A script error shows as an `error` notice.
+
+H7 ships no plugins of its own beyond `builtin.luau`. `examples/plugins`
+holds examples, tested by `h7-lua`'s tests: `model.luau` (the model
+viewer: the short model name, from `status`, `started` and `turn_ended`
+events), `context.luau` (context used) and `cost.luau` (the chat's cost).
+Users copy them to `<h7-home>/scripts`.
 
 ### Shapes
 
