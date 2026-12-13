@@ -677,15 +677,24 @@ impl PluginManager {
     }
 
     /// The plugins of `found` that depend on `name`, directly or not, and `name` itself if found.
-    fn dependents_of(name: &str, found: &[(String, PathBuf)]) -> Vec<(String, PathBuf)> {
+    /// A plugin.toml that no longer parses counts with the dependencies of the running instance,
+    /// so that the reload replaces that instance too.
+    fn dependents_of(&self, name: &str, found: &[(String, PathBuf)]) -> Vec<(String, PathBuf)> {
+        let chain = self.chain();
         let deps: BTreeMap<&str, Vec<String>> = found
             .iter()
             .map(|(n, dir)| {
-                let list = read_manifest(dir)
-                    .ok()
-                    .flatten()
-                    .map(|m| m.permissions.dependencies.keys().cloned().collect())
-                    .unwrap_or_default();
+                let list = match read_manifest(dir) {
+                    Ok(manifest) => manifest
+                        .map(|m| m.permissions.dependencies.keys().cloned().collect())
+                        .unwrap_or_default(),
+                    Err(_) => chain
+                        .plugins
+                        .iter()
+                        .find(|p| p.name() == n)
+                        .map(|p| p.dependencies())
+                        .unwrap_or_default(),
+                };
                 (n.as_str(), list)
             })
             .collect();
@@ -924,7 +933,7 @@ impl PluginHost for PluginManager {
         match name {
             Some(name) => {
                 // The plugin and everything that depends on it reload together.
-                let family = Self::dependents_of(name, &found);
+                let family = self.dependents_of(name, &found);
                 let mut affected: BTreeSet<String> =
                     family.iter().map(|(n, _)| n.clone()).collect();
                 affected.insert(name.to_owned());
@@ -967,7 +976,7 @@ impl PluginHost for PluginManager {
         file.save(&self.options.plugins_file)
             .map_err(|error| PluginError::Failed(format!("cannot save plugins.json: {error}")))?;
         // Its dependents follow it: blocked while it is off, back when it is on.
-        let mut wanted = Self::dependents_of(name, &found);
+        let mut wanted = self.dependents_of(name, &found);
         let mut affected: BTreeSet<String> = wanted.iter().map(|(n, _)| n.clone()).collect();
         affected.insert(name.to_owned());
         if !enabled {
@@ -1000,7 +1009,7 @@ impl PluginHost for PluginManager {
         }
         let mut file = PluginsFile::load(&self.options.plugins_file);
         // Its dependents reload with it (they may wait for it, or stop waiting).
-        let mut wanted = Self::dependents_of(name, &found);
+        let mut wanted = self.dependents_of(name, &found);
         let mut affected: BTreeSet<String> = wanted.iter().map(|(n, _)| n.clone()).collect();
         affected.insert(name.to_owned());
         let save = |file: &PluginsFile| {
