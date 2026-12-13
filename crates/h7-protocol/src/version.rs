@@ -118,53 +118,38 @@ impl VersionReq {
 
     pub fn matches(&self, version: &Version) -> bool {
         let base = self.base;
-        match self.op {
-            Op::Any => true,
-            Op::AtLeast => *version >= base,
-            Op::Exact => match self.parts {
-                1 => version.major == base.major,
-                2 => (version.major, version.minor) == (base.major, base.minor),
-                _ => *version == base,
-            },
-            Op::Tilde => {
-                let upper = if self.parts == 1 {
-                    Version {
-                        major: base.major + 1,
-                        minor: 0,
-                        patch: 0,
-                    }
-                } else {
-                    Version {
-                        major: base.major,
-                        minor: base.minor + 1,
-                        patch: 0,
-                    }
+        // The first version past the range; `None` when it would overflow (no upper bound).
+        let bump = |major: u64, minor: u64, patch: u64| Version {
+            major,
+            minor,
+            patch,
+        };
+        let upper = match self.op {
+            Op::Any => return true,
+            Op::AtLeast => return *version >= base,
+            Op::Exact => {
+                return match self.parts {
+                    1 => version.major == base.major,
+                    2 => (version.major, version.minor) == (base.major, base.minor),
+                    _ => *version == base,
                 };
-                *version >= base && *version < upper
             }
-            Op::Caret => {
-                let upper = if self.parts == 1 || base.major > 0 {
-                    Version {
-                        major: base.major + 1,
-                        minor: 0,
-                        patch: 0,
-                    }
-                } else if self.parts == 2 || base.minor > 0 {
-                    Version {
-                        major: 0,
-                        minor: base.minor + 1,
-                        patch: 0,
-                    }
-                } else {
-                    Version {
-                        major: 0,
-                        minor: 0,
-                        patch: base.patch + 1,
-                    }
-                };
-                *version >= base && *version < upper
+            Op::Tilde if self.parts == 1 => {
+                base.major.checked_add(1).map(|major| bump(major, 0, 0))
             }
-        }
+            Op::Tilde => base
+                .minor
+                .checked_add(1)
+                .map(|minor| bump(base.major, minor, 0)),
+            Op::Caret if self.parts == 1 || base.major > 0 => {
+                base.major.checked_add(1).map(|major| bump(major, 0, 0))
+            }
+            Op::Caret if self.parts == 2 || base.minor > 0 => {
+                base.minor.checked_add(1).map(|minor| bump(0, minor, 0))
+            }
+            Op::Caret => base.patch.checked_add(1).map(|patch| bump(0, 0, patch)),
+        };
+        *version >= base && upper.is_none_or(|upper| *version < upper)
     }
 }
 
@@ -234,5 +219,16 @@ mod tests {
         for bad in ["", "^", "^x", "1.2.3.4", ">1.0.0", "<2", "^1.2,<2", "1.*"] {
             assert!(VersionReq::parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_largest_numbers_match_without_overflow() {
+        let max = u64::MAX;
+        let ok =
+            |req: String, version: String| VersionReq::parse(&req).unwrap().matches(&v(&version));
+        assert!(ok(format!("^{max}"), format!("{max}.5.0")));
+        assert!(ok(format!("~1.{max}"), format!("1.{max}.3")));
+        assert!(ok(format!("^0.0.{max}"), format!("0.0.{max}")));
+        assert!(!ok(format!("^{max}"), "1.0.0".into()));
     }
 }

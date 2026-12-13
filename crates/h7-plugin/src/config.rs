@@ -13,8 +13,8 @@ pub struct PluginsFile {
     /// What the user approved for each plugin, normalized.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub approved: BTreeMap<String, PermissionSet>,
-    /// For each plugin with grants and `[dependencies]`: the exact library versions in use when the
-    /// user approved it. Another version asks again.
+    /// For each approved plugin with `[dependencies]`: the exact library versions in use when the
+    /// user approved it. For one that holds other grants too, another version asks again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub approved_libraries: BTreeMap<String, BTreeMap<String, String>>,
 }

@@ -138,8 +138,19 @@ fn cycles(by_name: &BTreeMap<&str, &Node>) -> BTreeMap<String, String> {
             // Reverse, so the smallest dependency is popped first.
             for dep in node.dependencies.keys().rev() {
                 if dep == start {
-                    let mut cycle = path.clone();
-                    cycle.push(start);
+                    // Written from its smallest member, whichever start found it.
+                    let first = path
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, n)| **n)
+                        .map_or(0, |(i, _)| i);
+                    let mut cycle: Vec<&str> = path
+                        .iter()
+                        .skip(first)
+                        .chain(path.iter().take(first))
+                        .copied()
+                        .collect();
+                    cycle.extend(cycle.first().copied());
                     let text = format!("dependency cycle: {}", cycle.join(" -> "));
                     for member in &path {
                         found
@@ -284,6 +295,20 @@ mod tests {
         assert_eq!(plan.cycles["self"], "dependency cycle: self -> self");
         assert_eq!(plan.blocked["user"], "needs b: b is failed");
         assert_eq!(plan.waves, vec![vec!["free".to_string()]]);
+    }
+
+    #[test]
+    fn overlapping_cycles_are_each_written_from_their_smallest_member() {
+        // a <-> b, and c <-> b: c's cycle is found from c but written from b.
+        let nodes = [
+            node("a", "0.0.0", &[("b", "*")]),
+            node("b", "0.0.0", &[("a", "*"), ("c", "*")]),
+            node("c", "0.0.0", &[("b", "*")]),
+        ];
+        let plan = plan(&nodes, &none(), &BTreeMap::new());
+        assert_eq!(plan.cycles["a"], "dependency cycle: a -> b -> a");
+        assert_eq!(plan.cycles["b"], "dependency cycle: a -> b -> a");
+        assert_eq!(plan.cycles["c"], "dependency cycle: b -> c -> b");
     }
 
     #[test]
