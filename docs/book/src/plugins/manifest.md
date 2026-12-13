@@ -36,6 +36,7 @@ Paths in `fs` may be absolute, start with `~/`, or start with a placeholder:
 | `{plugin}` | The plugin's own directory. |
 | `{data}` | The plugin's data directory, `<home>/plugin-data/<name>/`, created on first use. |
 | `{project}` | The session's project: the nearest ancestor of its directory that holds a `.git`, else the directory itself. |
+| `{home}` | The H7 home (`h7.home`), such as `~/.h7`. |
 
 Path grants are prefixes, not globs. Unknown keys fail the load, so a typo
 never grants something by accident.

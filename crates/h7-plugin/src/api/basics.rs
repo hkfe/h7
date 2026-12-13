@@ -11,12 +11,34 @@ use crate::error::{ErrorCode, HostError};
 use crate::limits::{LOG_LINE_BYTES, MAX_JSON_BYTES};
 use crate::prelude::reply;
 
+/// `h7.platform`: `{ os, arch, family }` from `std::env::consts`, frozen.
+fn platform(lua: &Lua) -> mlua::Result<Table> {
+    let os = match std::env::consts::OS {
+        os @ ("windows" | "macos" | "linux") => os,
+        _ => "other",
+    };
+    let arch = match std::env::consts::ARCH {
+        arch @ ("x86_64" | "aarch64") => arch,
+        _ => "other",
+    };
+    let family = if cfg!(windows) { "windows" } else { "unix" };
+    let table = lua.create_table()?;
+    table.set("os", os)?;
+    table.set("arch", arch)?;
+    table.set("family", family)?;
+    table.set_readonly(true);
+    Ok(table)
+}
+
 pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Result<()> {
     let plugin = lua.create_table()?;
     plugin.set("name", cx.name.as_str())?;
     plugin.set("version", cx.version.as_str())?;
     plugin.set("dir", cx.dir.to_string_lossy())?;
     raw.set("plugin", plugin)?;
+    raw.set("version", env!("CARGO_PKG_VERSION"))?;
+    raw.set("platform", platform(lua)?)?;
+    raw.set("home", h7_protocol::paths::home_dir().to_string_lossy())?;
 
     let context = Rc::clone(cx);
     raw.set(
@@ -206,6 +228,35 @@ mod tests {
     use std::time::Duration;
 
     const BUDGET: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn version_platform_and_home_are_facts() {
+        on_plugin_thread(|| async {
+            let st = TestState::new();
+            let out = st
+                .run(
+                    r#"local p = h7.platform
+                       return h7.version, p.os, p.arch, p.family, h7.home,
+                           pcall(function() p.os = "x" end)"#,
+                    BUDGET,
+                )
+                .await
+                .unwrap();
+            let values: Vec<String> = out
+                .iter()
+                .map(|v| match v {
+                    mlua::Value::String(s) => s.to_str().unwrap().to_string(),
+                    other => format!("{other:?}"),
+                })
+                .collect();
+            assert_eq!(values[0], env!("CARGO_PKG_VERSION"));
+            assert!(["windows", "macos", "linux", "other"].contains(&values[1].as_str()));
+            assert!(["x86_64", "aarch64", "other"].contains(&values[2].as_str()));
+            assert_eq!(values[3], if cfg!(windows) { "windows" } else { "unix" });
+            assert_eq!(values[4], h7_protocol::paths::home_dir().to_string_lossy());
+            assert_eq!(values[5], "Boolean(false)", "h7.platform is frozen");
+        });
+    }
 
     #[test]
     fn print_and_the_log_functions_reach_the_sink() {

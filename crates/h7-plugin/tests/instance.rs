@@ -700,6 +700,7 @@ async fn ui_handlers_run_with_item_and_ctx() {
             false,
             UiEvent::Submit {
                 item: Some("a".into()),
+                text: None,
             },
             origin(2, "s"),
         )
@@ -761,6 +762,7 @@ async fn a_raising_handler_is_an_error_not_a_fault() {
             false,
             UiEvent::Submit {
                 item: Some("a".into()),
+                text: None,
             },
             origin(2, "s"),
         )
@@ -789,6 +791,7 @@ async fn a_slow_handler_is_cut_at_the_ui_budget() {
             false,
             UiEvent::Submit {
                 item: Some("a".into()),
+                text: None,
             },
             origin(2, "s"),
         )
@@ -826,6 +829,7 @@ async fn an_overlay_closes_with_its_event() {
     assert!(hub.get("t/o@3").is_some());
     let event = UiEvent::Submit {
         item: Some("x".into()),
+        text: None,
     };
     assert_eq!(
         p.ui_event("t/o@3", true, event.clone(), origin(3, "s"))

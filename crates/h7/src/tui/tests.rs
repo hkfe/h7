@@ -1756,6 +1756,7 @@ impl PluginHost for PanelHost {
             Widget::Picker {
                 placeholder: "search".into(),
                 items: list_items(&[("a", "alpha"), ("b", "beta")]),
+                text: None,
             },
         ))
         .map_err(|e| PluginError::Failed(e.to_string()))
@@ -1795,7 +1796,10 @@ impl PluginHost for PanelHost {
             .unwrap()
             .push((origin.clone(), event.clone()));
         let item = match &event {
-            UiEvent::Submit { item: Some(item) } | UiEvent::Select { item } => item.clone(),
+            UiEvent::Submit {
+                item: Some(item), ..
+            }
+            | UiEvent::Select { item } => item.clone(),
             _ => String::new(),
         };
         self.hub().await.toast(
@@ -1846,7 +1850,8 @@ async fn plugin_panels_reach_the_screen_and_choices_reach_the_plugin() {
     assert!(
         host.seen().iter().any(|(_, e)| *e
             == UiEvent::Submit {
-                item: Some("b".into())
+                item: Some("b".into()),
+                text: None,
             }),
         "{:?}",
         host.seen()
@@ -1888,7 +1893,8 @@ async fn an_overlay_from_a_command_is_modal_on_its_window() {
     assert_eq!(
         seen[0].1,
         UiEvent::Submit {
-            item: Some("b".into())
+            item: Some("b".into()),
+            text: None,
         }
     );
     assert!(seen[0].0.client.is_some(), "{seen:?}");

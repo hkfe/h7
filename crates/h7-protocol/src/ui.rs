@@ -344,7 +344,14 @@ pub enum Widget {
     Picker {
         #[serde(default)]
         placeholder: String,
+        #[serde(default)]
         items: Vec<ListItem>,
+        /// Free text: the list ends with a `label` row that turns the picker
+        /// into an input line; without items it is a plain prompt. Shown only
+        /// on windows with the `ui_text` capability.
+        /// Boxed: most pickers have none, and every panel op would carry its size.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<Box<PickText>>,
     },
     Table {
         columns: Vec<Column>,
@@ -362,6 +369,31 @@ pub enum Widget {
     },
     #[serde(other)]
     Unknown,
+}
+
+/// A picker's free-text row (`Widget::Picker::text`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PickText {
+    /// Shown dim in the empty input line.
+    #[serde(default)]
+    pub placeholder: String,
+    /// What the input line starts with.
+    #[serde(default)]
+    pub initial: String,
+    /// The row that starts typing (empty: `Other…`).
+    #[serde(default)]
+    pub label: String,
+}
+
+impl PickText {
+    /// The row's label, `Other…` unless the plugin named it.
+    pub fn row_label(&self) -> &str {
+        if self.label.is_empty() {
+            "Other…"
+        } else {
+            &self.label
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -452,6 +484,9 @@ pub enum UiEvent {
     Submit {
         #[serde(default)]
         item: Option<String>,
+        /// What was typed in a picker's free-text line (then `item` is None).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
     },
     Cancel,
 }
@@ -601,7 +636,23 @@ pub fn validate_panel(panel: &PanelSpec) -> Result<(), String> {
             lines.iter().try_for_each(|l| check_line(l, "text"))?;
         }
         Widget::List { items, .. } => check_items(items, "list")?,
-        Widget::Picker { items, .. } => check_items(items, "picker")?,
+        Widget::Picker { items, text, .. } => {
+            check_items(items, "picker")?;
+            if let Some(text) = text {
+                for (field, value) in [
+                    ("placeholder", &text.placeholder),
+                    ("initial", &text.initial),
+                    ("label", &text.label),
+                ] {
+                    if value.len() > limits::MAX_SPAN_BYTES {
+                        return Err(format!(
+                            "picker: text.{field} is at most {} bytes",
+                            limits::MAX_SPAN_BYTES
+                        ));
+                    }
+                }
+            }
+        }
         Widget::Table { columns, rows } => {
             if columns.is_empty() || columns.len() > limits::MAX_COLUMNS {
                 return Err(format!("table: 1 to {} columns", limits::MAX_COLUMNS));
@@ -914,6 +965,45 @@ mod tests {
     }
 
     #[test]
+    fn a_picker_text_and_a_typed_submit_are_additive() {
+        let old = json!({"type": "picker", "placeholder": "p", "items": []});
+        let picker: Widget = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&picker).unwrap(), old);
+        let new = json!({"type": "picker", "items": [], "text": {"label": "Other colour…"}});
+        let Widget::Picker {
+            text: Some(text), ..
+        } = serde_json::from_value(new).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(text.row_label(), "Other colour…");
+        assert_eq!(PickText::default().row_label(), "Other…");
+        // Without items: a prompt.
+        let prompt: Widget = serde_json::from_value(json!({"type": "picker", "text": {}})).unwrap();
+        assert!(
+            matches!(prompt, Widget::Picker { ref items, text: Some(_), .. } if items.is_empty())
+        );
+        let typed = UiEvent::Submit {
+            item: None,
+            text: Some("teal".into()),
+        };
+        let wire = serde_json::to_value(&typed).unwrap();
+        assert_eq!(
+            wire,
+            json!({"kind": "submit", "item": null, "text": "teal"})
+        );
+        let plain: UiEvent =
+            serde_json::from_value(json!({"kind": "submit", "item": "a"})).unwrap();
+        assert_eq!(
+            plain,
+            UiEvent::Submit {
+                item: Some("a".into()),
+                text: None
+            }
+        );
+    }
+
+    #[test]
     fn bars_and_inline_pickers_are_checked() {
         assert!(validate_panel(&bar(Region::Statusline, vec![Segment::text("a")])).is_ok());
         assert!(validate_panel(&bar(Region::Sidebar, vec![])).is_err());
@@ -949,6 +1039,7 @@ mod tests {
         inline.widget = Widget::Picker {
             placeholder: String::new(),
             items: vec![],
+            text: None,
         };
         assert!(validate_panel(&inline).is_ok(), "on every window");
         inline.id = "sp/sessions@3".into();

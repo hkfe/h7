@@ -14,6 +14,9 @@ use super::sessions::{field, options, text_arg, whole_number};
 use super::{ApiContext, host_fn};
 use crate::convert::from_lua;
 use crate::error::{ErrorCode, HostError};
+
+/// `h7.has` names this module answers for: free text in `h7.ui.pick`.
+pub(crate) const FEATURES: &[&str] = &["pick_text"];
 use crate::limits::MAX_FORMATTERS;
 use crate::link::SessionLink;
 use crate::prelude::reply;
@@ -271,6 +274,29 @@ fn pick(lua: &Lua, cx: &UiCx, spec: Value) -> Result<(), HostError> {
         return Err(HostError::invalid_argument(format!(
             "h7.ui.pick: window {client} shows no plugin UI (it has not called ui.attach)"
         )));
+    }
+    // Typed input needs a window that takes it (`ui_text`); a prompt with
+    // nothing to pick needs every window it shows on to.
+    if let Widget::Picker {
+        items,
+        text: Some(_),
+        ..
+    } = &fields.widget
+    {
+        match client {
+            Some(client) if !hub.takes_text(client) => {
+                return Err(HostError::invalid_argument(format!(
+                    "h7.ui.pick: window {client} cannot take typed input"
+                )));
+            }
+            None if items.is_empty() && !hub.all_take_text() => {
+                return Err(HostError::invalid_argument(
+                    "h7.ui.pick: a window shows plugin UI but cannot take typed input; \
+                     pass items, or ctx.client of a window that can",
+                ));
+            }
+            _ => {}
+        }
     }
     let panel = PanelSpec {
         id: panel_id(&cx.name, &fields.local, client),
@@ -785,6 +811,98 @@ mod tests {
     }
 
     #[test]
+    fn pick_takes_typed_text_on_a_window_that_can_and_refuses_on_one_that_cannot() {
+        use h7_protocol::ui::PickText;
+        let hub = UiHub::new();
+        hub.attach(4);
+        hub.attach_text(4);
+        hub.attach(5);
+        let probe = hub.clone();
+        with_hub(hub, move |st| async move {
+            st.run(
+                r#"PICKED = "nothing"
+                   h7.ui.pick({
+                       client = 4,
+                       items = { "red" },
+                       text = { placeholder = "a colour", label = "Another…" },
+                       on_pick = function(v) PICKED = if type(v) == "table" then "typed " .. v.text else v end,
+                   })"#,
+                SECOND,
+            )
+            .await
+            .unwrap();
+            let panel = probe.get("test-plugin/pick@4").expect("on window 4");
+            let Widget::Picker { text: typed, .. } = &panel.widget else {
+                panic!("{:?}", panel.widget)
+            };
+            assert_eq!(
+                typed.as_deref(),
+                Some(&PickText {
+                    placeholder: "a colour".into(),
+                    initial: String::new(),
+                    label: "Another…".into(),
+                })
+            );
+            let on_submit = st.registry.borrow().overlays["test-plugin/pick@4"]
+                .on_submit
+                .clone()
+                .unwrap();
+            on_submit
+                .call::<()>((mlua::Value::Nil, mlua::Value::Nil, "teal"))
+                .unwrap();
+            assert_eq!(text(&st, "return PICKED").await, "typed teal");
+            on_submit.call::<()>(("1", mlua::Value::Nil)).unwrap();
+            assert_eq!(text(&st, "return PICKED").await, "red");
+
+            // Window 5 has no `ui_text`.
+            let refused = text(
+                &st,
+                r#"local ok, e = pcall(h7.ui.pick, { client = 5, items = { "a" }, text = true })
+                   return e.message"#,
+            )
+            .await;
+            assert!(
+                refused.contains("h7.ui.pick: window 5 cannot take typed input"),
+                "{refused}"
+            );
+            // A prompt for every window needs every window to take text.
+            assert_eq!(
+                text(&st, r#"return code(h7.ui.prompt, { title = "Name?" })"#).await,
+                "invalid_argument"
+            );
+            // On window 4, `h7.ui.prompt` is a picker with only the line.
+            st.run(
+                r#"TYPED = nil
+                   h7.ui.prompt({ client = 4, title = "Name?", initial = "a", on_submit = function(t) TYPED = t end })"#,
+                SECOND,
+            )
+            .await
+            .unwrap();
+            let panel = probe.get("test-plugin/prompt@4").expect("the prompt");
+            let Widget::Picker {
+                items, text: line, ..
+            } = &panel.widget
+            else {
+                panic!("{:?}", panel.widget)
+            };
+            assert!(items.is_empty());
+            assert_eq!(line.as_ref().map(|t| t.initial.as_str()), Some("a"));
+            let on_submit = st.registry.borrow().overlays["test-plugin/prompt@4"]
+                .on_submit
+                .clone()
+                .unwrap();
+            on_submit
+                .call::<()>((mlua::Value::Nil, mlua::Value::Nil, "ada"))
+                .unwrap();
+            assert_eq!(text(&st, "return TYPED").await, "ada");
+            assert_eq!(
+                text(&st, r#"return tostring(h7.has("pick_text"))"#).await,
+                "true"
+            );
+        });
+    }
+
+    #[test]
     fn a_picker_has_no_way_to_set_the_mode() {
         // The ctx an inline picker's handler gets is a ui_ctx: no mode setter (see
         // ctx::tests::a_plugin_has_no_way_to_set_the_mode); the picker API takes no mode.
@@ -800,7 +918,7 @@ mod tests {
             .await;
             assert_eq!(
                 got,
-                "clear,formatter,header,notify,panel,pick,remove,statusline,update"
+                "clear,formatter,header,notify,panel,pick,prompt,remove,statusline,update"
             );
             assert!(!got.contains("mode") && !got.contains("permission"));
         });

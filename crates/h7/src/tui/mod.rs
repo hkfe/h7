@@ -261,6 +261,7 @@ pub fn run(args: TuiArgs) -> anyhow::Result<std::process::ExitCode> {
                 capability::COMMANDS.into(),
                 capability::COMPLETION.into(),
                 capability::PLUGIN_APPROVALS.into(),
+                capability::UI_TEXT.into(),
             ],
         )
         .await?;

@@ -43,8 +43,11 @@ pub struct PanelView<'a> {
     pub spec: &'a PanelSpec,
     pub selected: usize,
     pub focused: bool,
-    /// A picker's query (empty for panels).
+    /// A picker's query (empty for panels), or what is typed in its
+    /// free-text line while `typing`.
     pub query: &'a str,
+    /// A picker's free-text line has the keys: `query` is the text.
+    pub typing: bool,
     /// The glyphs of the terminal: the selection marker.
     pub g: &'static Glyphs,
 }
@@ -283,9 +286,9 @@ pub fn draw_overlay(
     let (items, shown, picker, empty): (&[ListItem], Vec<usize>, Option<&str>, &str) =
         match &view.spec.widget {
             Widget::List { items, empty } => (items, (0..items.len()).collect(), None, empty),
-            Widget::Picker { placeholder, items } => {
-                (items, filter(items, view.query), Some(placeholder), "")
-            }
+            Widget::Picker {
+                placeholder, items, ..
+            } => (items, filter(items, view.query), Some(placeholder), ""),
             _ => {
                 let rows = natural_rows(&view.spec.widget).max(1);
                 let card = centered(area, width, rows.saturating_add(2));
@@ -762,16 +765,48 @@ pub fn draw_inline_picker(
     theme: &Theme,
 ) {
     let g = view.g;
-    let Widget::Picker { placeholder, items } = &view.spec.widget else {
+    let Widget::Picker {
+        placeholder,
+        items,
+        text,
+    } = &view.spec.widget
+    else {
         return;
     };
     let width = popup::inline_width(transcript);
     let room = usize::from(width).saturating_sub(8);
+    let blank = |label: String| Entry {
+        label,
+        detail: String::new(),
+        tag: String::new(),
+        current: false,
+        disabled: None,
+        danger: false,
+        lead: Vec::new(),
+        tag_tone: None,
+    };
     let mut entries: Vec<Entry> = items.iter().map(|i| entry(i, room, g)).collect();
     let mut ranked: Vec<(usize, Vec<usize>)> = filter(items, view.query)
         .into_iter()
         .map(|i| (i, Vec::new()))
         .collect();
+    if let Some(text) = text {
+        if view.typing {
+            // The input line in place of the list: what is typed, or the
+            // placeholder while nothing is.
+            let line = if view.query.is_empty() {
+                one_line(&text.placeholder)
+            } else {
+                one_line(view.query)
+            };
+            entries = vec![blank(format!("{} {line}{}", g.prompt, g.cursor))];
+            ranked = vec![(0, Vec::new())];
+        } else {
+            // The row that starts typing ends the list, whatever the query.
+            entries.push(blank(one_line(text.row_label())));
+            ranked.push((entries.len() - 1, Vec::new()));
+        }
+    }
     if ranked.is_empty() {
         // One row that says so: the picker stays on screen while the query
         // matches nothing.
@@ -792,7 +827,9 @@ pub fn draw_inline_picker(
         }];
         ranked = vec![(0, Vec::new())];
     }
-    let note = if view.query.is_empty() {
+    let note = if view.typing {
+        "enter to send · esc to cancel".to_owned()
+    } else if view.query.is_empty() {
         one_line(placeholder)
     } else {
         format!("{} {}", g.prompt, one_line(view.query))
@@ -897,6 +934,7 @@ mod tests {
                 selected,
                 focused,
                 query: "",
+                typing: false,
                 g: &crate::tui::glyphs::UNICODE,
             },
             &Theme::for_hour(12.0, true),
@@ -957,6 +995,7 @@ mod tests {
                 selected: 0,
                 focused: true,
                 query,
+                typing: false,
                 g: &crate::tui::glyphs::UNICODE,
             },
             &Theme::for_hour(12.0, false),
@@ -983,6 +1022,7 @@ mod tests {
         let w = Widget::Picker {
             placeholder: "pick".into(),
             items: items(3),
+            text: None,
         };
         let (buf, at) = overlay(w, 60, 20, "zzz");
         assert!(buf.content().iter().all(|c| c.bg == Color::Reset));
@@ -1016,6 +1056,7 @@ mod tests {
     fn a_title_token_stays_bold_in_an_overlay_list_and_a_picker_has_no_fill() {
         let w = Widget::Picker {
             placeholder: String::new(),
+            text: None,
             items: vec![ListItem {
                 id: "a".into(),
                 text: vec![Span::styled("Heading", StyleToken::Title)],
@@ -1050,6 +1091,7 @@ mod tests {
                     selected: 1,
                     focused,
                     query: "",
+                    typing: false,
                     g: &crate::tui::glyphs::UNICODE,
                 },
                 &Theme::for_hour(12.0, false),
@@ -1174,6 +1216,7 @@ mod tests {
                 selected: 0,
                 focused: false,
                 query: "",
+                typing: false,
                 g: &crate::tui::glyphs::UNICODE,
             },
             &Theme::for_hour(12.0, false),
@@ -1206,6 +1249,7 @@ mod tests {
         let mut s = spec(Widget::Picker {
             placeholder: "session…".into(),
             items: items(5),
+            text: None,
         });
         s.region = Region::Overlay;
         s.client = Some(1);
@@ -1217,6 +1261,7 @@ mod tests {
                 selected: 0,
                 focused: true,
                 query: "3",
+                typing: false,
                 g: &crate::tui::glyphs::UNICODE,
             },
             &Theme::for_hour(12.0, true),

@@ -768,6 +768,9 @@ async fn ui_attach(
     client.stop_forwarder(ui::FORWARDER_KEY).await;
     let hub = state.ui().clone();
     hub.attach(client.id);
+    if client.has_capability(capability::UI_TEXT) {
+        hub.attach_text(client.id);
+    }
     // Unregistered meanwhile: `unregister_client` may already have detached it.
     if client.is_disconnected() {
         hub.remove_client(client.id);

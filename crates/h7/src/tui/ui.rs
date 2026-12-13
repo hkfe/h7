@@ -59,6 +59,8 @@ pub struct UiState {
     overlays: Vec<String>,
     selected: HashMap<String, usize>,
     query: String,
+    /// The top picker's free-text line has the keys; `query` is its text.
+    typing: bool,
     focus: Option<String>,
     toasts: Vec<ShownToast>,
     last_select: Option<Instant>,
@@ -168,6 +170,18 @@ impl UiState {
         if panel.region.closes_on_answer() && !self.overlays.contains(&panel.id) {
             self.overlays.push(panel.id.clone());
             self.query.clear();
+            self.typing = false;
+            // A prompt with nothing to pick types from the start.
+            if let Widget::Picker {
+                items,
+                text: Some(text),
+                ..
+            } = &panel.widget
+                && items.is_empty()
+            {
+                self.typing = true;
+                self.query = text.initial.clone();
+            }
         }
         self.panels.insert(panel.id.clone(), panel);
     }
@@ -283,9 +297,24 @@ impl UiState {
         }
     }
 
+    /// True if picker `id`'s selection is on its free-text row (the one
+    /// after its filtered items).
+    fn on_text_row(&self, id: &str) -> bool {
+        match self.panels.get(id).map(|p| &p.widget) {
+            Some(Widget::Picker {
+                items,
+                text: Some(_),
+                ..
+            }) => self.selected(id) == filter(items, &self.query).len(),
+            _ => false,
+        }
+    }
+
     fn count(&self, id: &str) -> usize {
         match self.panels.get(id).map(|p| &p.widget) {
-            Some(Widget::Picker { items, .. }) => filter(items, &self.query).len(),
+            Some(Widget::Picker { items, text, .. }) => {
+                filter(items, &self.query).len() + usize::from(text.is_some())
+            }
             Some(widget) => items_of(widget),
             None => 0,
         }
@@ -358,10 +387,37 @@ impl UiState {
                 KeyCode::Char('c') if ctrl => {
                     return UiKey::Passed(self.close(&id, session, UiEvent::Cancel));
                 }
+                KeyCode::Enter if self.typing => {
+                    let text = Some(self.query.clone());
+                    self.close(&id, session, UiEvent::Submit { item: None, text })
+                }
+                KeyCode::Enter if picker && self.on_text_row(&id) => {
+                    // The free-text row: the picker becomes an input line,
+                    // starting from the query or the plugin's initial text.
+                    self.typing = true;
+                    if self.query.is_empty()
+                        && let Some(Widget::Picker {
+                            text: Some(text), ..
+                        }) = self.panels.get(&id).map(|p| &p.widget)
+                    {
+                        self.query = text.initial.clone();
+                    }
+                    Vec::new()
+                }
                 KeyCode::Enter => {
                     let item = self.current_item(&id);
-                    self.close(&id, session, UiEvent::Submit { item })
+                    self.close(&id, session, UiEvent::Submit { item, text: None })
                 }
+                KeyCode::Backspace if self.typing => {
+                    self.query.pop();
+                    Vec::new()
+                }
+                KeyCode::Char(c) if self.typing && !ctrl => {
+                    self.query.push(c);
+                    Vec::new()
+                }
+                // Typing: the list is gone, nothing to move through.
+                _ if self.typing => Vec::new(),
                 KeyCode::Up
                 | KeyCode::Down
                 | KeyCode::PageUp
@@ -417,7 +473,7 @@ impl UiState {
                     .is_some_and(|p| p.events.contains(&UiEventKind::Submit));
                 let item = self.current_item(&id);
                 UiKey::Handled(if wants && item.is_some() {
-                    vec![self.event(&id, session, UiEvent::Submit { item })]
+                    vec![self.event(&id, session, UiEvent::Submit { item, text: None })]
                 } else {
                     Vec::new()
                 })
@@ -442,6 +498,7 @@ impl UiState {
         let params = self.event(id, session, event);
         self.remove(id);
         self.query.clear();
+        self.typing = false;
         vec![params]
     }
 
@@ -454,7 +511,9 @@ impl UiState {
             return false;
         };
         self.query.push_str(&text.replace(['\n', '\r'], " "));
-        self.selected.insert(id, 0);
+        if !self.typing {
+            self.selected.insert(id, 0);
+        }
         true
     }
 
@@ -505,6 +564,10 @@ impl UiState {
     pub fn query(&self) -> &str {
         &self.query
     }
+    /// True while the top picker's free-text line has the keys.
+    pub fn typing(&self) -> bool {
+        self.typing
+    }
     pub fn toasts(&self) -> &[ShownToast] {
         &self.toasts
     }
@@ -550,6 +613,7 @@ mod tests {
             p.widget = Widget::Picker {
                 placeholder: String::new(),
                 items,
+                text: None,
             };
         }
         p
@@ -598,12 +662,90 @@ mod tests {
                 panel: "p/pick@1".into(),
                 session_id: Some("s".into()),
                 event: UiEvent::Submit {
-                    item: Some("i3".into())
+                    item: Some("i3".into()),
+                    text: None,
                 }
             }]
         );
         assert!(ui.top_overlay(Some("s")).is_none());
         assert_eq!(ui.query(), "");
+    }
+
+    fn with_text(mut p: PanelSpec, initial: &str) -> PanelSpec {
+        if let Widget::Picker { text, .. } = &mut p.widget {
+            *text = Some(Box::new(PickText {
+                initial: initial.into(),
+                ..PickText::default()
+            }));
+        }
+        p
+    }
+
+    fn typed(ui: &mut UiState, text: &str, now: Instant) {
+        for c in text.chars() {
+            ui.key(&key(KeyCode::Char(c)), None, now);
+        }
+    }
+
+    fn submitted(ui: &mut UiState, now: Instant) -> UiEvent {
+        let UiKey::Handled(mut events) = ui.key(&key(KeyCode::Enter), None, now) else {
+            panic!()
+        };
+        assert_eq!(events.len(), 1, "{events:?}");
+        events.remove(0).event
+    }
+
+    /// The row after the items turns the picker into an input line, which
+    /// starts from the query typed so far and sends what is typed.
+    #[test]
+    fn the_text_row_of_a_picker_takes_typed_input() {
+        let now = Instant::now();
+        let mut ui = with(vec![with_text(picker(2), "")]);
+        assert_eq!(ui.count("p/pick@1"), 3);
+        ui.key(&key(KeyCode::End), None, now);
+        assert!(!ui.typing());
+        typed(&mut ui, "x", now);
+        // Typing filters: nothing matches, the text row is all there is.
+        assert_eq!(ui.count("p/pick@1"), 1);
+        assert_eq!(
+            ui.key(&key(KeyCode::Enter), None, now),
+            UiKey::Handled(vec![])
+        );
+        assert!(ui.typing());
+        typed(&mut ui, "yz", now);
+        ui.key(&key(KeyCode::Down), None, now);
+        assert_eq!(
+            submitted(&mut ui, now),
+            UiEvent::Submit {
+                item: None,
+                text: Some("xyz".into())
+            }
+        );
+        assert!(!ui.typing());
+        assert!(ui.top_overlay(None).is_none());
+    }
+
+    #[test]
+    fn a_prompt_types_from_the_start_with_its_initial_text() {
+        let now = Instant::now();
+        let mut ui = with(vec![with_text(picker(0), "draft")]);
+        assert!(ui.typing());
+        assert_eq!(ui.query(), "draft");
+        ui.key(&key(KeyCode::Backspace), None, now);
+        typed(&mut ui, "t 2", now);
+        assert_eq!(
+            submitted(&mut ui, now),
+            UiEvent::Submit {
+                item: None,
+                text: Some("draft 2".into())
+            }
+        );
+        // Esc cancels a prompt as any picker.
+        let mut ui = with(vec![with_text(picker(0), "")]);
+        let UiKey::Handled(events) = ui.key(&key(KeyCode::Esc), None, now) else {
+            panic!()
+        };
+        assert_eq!(events[0].event, UiEvent::Cancel);
     }
 
     #[test]
@@ -653,7 +795,8 @@ mod tests {
         assert_eq!(
             events[0].event,
             UiEvent::Submit {
-                item: Some("i1".into())
+                item: Some("i1".into()),
+                text: None,
             }
         );
         assert_eq!(
@@ -813,6 +956,7 @@ mod tests {
         inline.widget = Widget::Picker {
             placeholder: String::new(),
             items: vec![],
+            text: None,
         };
         ui.snapshot(UiSnapshot {
             rev: 1,

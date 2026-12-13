@@ -7748,6 +7748,7 @@ mod model_tests {
                 p.widget = Widget::Picker {
                     placeholder: String::new(),
                     items,
+                    text: None,
                 };
             }
             p
@@ -7773,6 +7774,7 @@ mod model_tests {
                 session_id: Some("s1".into()),
                 event: UiEvent::Submit {
                     item: Some(item.into()),
+                    text: None,
                 },
             })
         }
@@ -7882,7 +7884,7 @@ mod model_tests {
                 let effects = app.update(key(KeyCode::Enter));
                 assert!(
                     matches!(effects.as_slice(), [Effect::UiEvent(UiEventParams {
-                        panel, event: UiEvent::Submit { item: Some(item) }, ..
+                        panel, event: UiEvent::Submit { item: Some(item), .. }, ..
                     })] if *panel == id && item == "i2"),
                     "{effects:?}"
                 );
