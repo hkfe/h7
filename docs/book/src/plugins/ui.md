@@ -1,7 +1,7 @@
 # Plugin UI
 
-A plugin can add panels, overlays, toasts and its own transcript items to the
-window. It needs no permission for this. H7 ships no plugins: this page
+A plugin can add panels, overlays, toasts, a top bar, a status line, inline
+pickers and its own transcript items to the window. It needs no permission for this. H7 ships no plugins: this page
 describes what a plugin you write or install can show.
 
 The server holds every panel's state, so every window shows the same panels,
@@ -16,10 +16,14 @@ only a custom item's first line.
 | `sidebar` | A column at the right edge, shown only when the terminal is at least 80 columns wide. Default width 32, at least 16 and at most 40% of the screen. | `h7.ui.panel` |
 | `bottom` | Rows between the transcript and the input (default 8). | `h7.ui.panel` |
 | `overlay` | A modal on one window. | `ctx.overlay` |
+| `header` | The top bar: one row of segments, no rows while no plugin fills it. | `h7.ui.header` |
+| `statusline` | The row under the input: one row of segments, no rows while empty. | `h7.ui.statusline` |
+| `inline` | A picker or an input line that takes over the area above the input, like `/permissions` does. | `h7.ui.pick`, `h7.ui.prompt` |
 
-The transcript, input, status line and approval bar are unchanged; panels
-only take space beside them. **Every panel's title carries the name of the
-plugin that owns it**, so a panel cannot pass for part of H7.
+The transcript, input and approval card are unchanged; panels only take
+space beside them. **Every panel's title, and every inline picker's, carries
+the name of the plugin that owns it** (a picker's starts with `[plugin]`), so
+neither can pass for part of H7.
 
 ## Widgets
 
@@ -46,6 +50,11 @@ nothing is styled and the selected row is marked with `▸`.
 | `h7.ui.remove(id)` | Removes a panel. |
 | `h7.ui.notify(text, { level?, timeout_ms? })` | A toast in every window; level `info`, `warn` or `error`. Returns `false` past 3 per 5 s. |
 | `h7.ui.formatter(name, fn)` | While loading: `fn(data)` returns a string or an array of lines, to show the plugin's custom item `name` in transcripts. |
+| `h7.ui.header(segments, { id?, priority?, session? })` | Sets this plugin's part of the top bar (`id` defaults to `header`; a plugin may hold several). An empty list removes it. A call that changes nothing sends nothing. |
+| `h7.ui.statusline(segments, { id?, priority?, session? })` | The same for the status line (`id` defaults to `statusline`). |
+| `h7.ui.pick{ title?, items?, text?, on_pick?, on_cancel?, client?, id?, placeholder?, session? }` | Opens an inline picker. `items` are strings or `{ label, hint?, value? }`; `on_pick(value, ctx)` gets the item's `value` (any Luau value; the label when there is none). With `client = ctx.client` it shows on that window only; without, on every window, and the first answer closes it everywhere. Typing filters, Enter picks, Esc cancels. |
+| `h7.ui.prompt{ title?, placeholder?, initial?, on_submit?, on_cancel?, client?, id?, session? }` | An inline input line; `on_submit(text, ctx)`. |
+| `h7.ui.clear(region, id?)` | Removes this plugin's `header`, `statusline` or `inline` picker (`id` as above; a picker's defaults to `pick`). Returns whether something went. |
 
 Handlers receive `(item, ctx)`. In a handler or a command, `ctx` also has:
 
@@ -58,6 +67,66 @@ Handlers receive `(item, ctx)`. In a handler or a command, `ctx` also has:
 
 `ctx.overlay` and `ctx.notify` raise `invalid_argument` when the window shows
 no plugin UI: nothing would show there.
+
+## Free text in a picker
+
+`text = { placeholder?, initial?, label? }` (or `text = true`) ends the
+picker's list with a `label` row (default `Other…`) that turns the picker
+into an input line; `on_pick` then gets `{ text = "<what was typed>" }`.
+Without `items` the picker is a plain prompt, which is what `h7.ui.prompt`
+is. Typed input needs a window with the `ui_text` capability (the `h7`
+window has it); on one without, `h7.ui.pick` raises `window <n> cannot take
+typed input`. Test for it with `h7.has("pick_text")`.
+
+```lua
+h7.command("branch", function(_, ctx)
+    h7.ui.pick({
+        client = ctx.client,
+        title = "Branch",
+        items = { "main", "staging" },
+        text = { label = "Other branch…", placeholder = "name" },
+        on_pick = function(choice, ctx)
+            local name = if type(choice) == "table" then choice.text else choice
+            ctx.notify("switching to " .. name)
+        end,
+    })
+end)
+```
+
+No picker or other UI call can change the permission mode: only you do, with
+`/permissions`, Shift+Tab or `--permission-mode`.
+
+## Bars
+
+A segment of `h7.ui.header` or `h7.ui.statusline` is a string or a table:
+
+| Field | Meaning |
+|---|---|
+| `text` | What it says. With `value`, a template: `{}` stands for the value (without `{}` the value follows the text). |
+| `value` | A live value the window keeps current, with no plugin code running: `session_id`, `session_name` (its `role` label, else its short id), `cwd`, `cwd_name`, `model`, `mode`, `backend`, `state`, `git_branch`, `sessions` (how many), `running` (how many work on a turn), `queued`, `status` (the `h7.status` segments), `hints` (the keys that do something now) and `version`. A segment whose value is empty is not shown. |
+| `tone` | A style token; `fg` and `bg` take a token or `#rrggbb` (ignored with `--no-color`). |
+| `bold`, `italic`, `underline` | Booleans. |
+| `align` | `left` (default), `center` or `right`. |
+| `priority` | Which segments stay when the row is too narrow: the lowest go first. Defaults to the call's `priority`. |
+
+Segments are drawn as they are, with no space between them. Several
+plugins' bars share the row in order of `priority` (highest first, then by
+plugin name). Plugins never draw over the red `bypass` tag: it is on the
+input row, not in a bar.
+
+```lua
+h7.ui.header({
+    { text = " h7 ", tone = "accent", bold = true },
+    { value = "session_name", text = " {} ", tone = "dim" },
+    { value = "model", text = " {} ", align = "right" },
+}, { priority = 10 })
+
+h7.ui.statusline({
+    { value = "mode", text = " {} ", tone = "dim" },
+    { value = "git_branch", text = " on {} ", tone = "accent" },
+    { value = "hints", text = "{} ", align = "right", tone = "dim", priority = -1 },
+})
+```
 
 ## Custom transcript items
 
@@ -137,6 +206,7 @@ end)
 
 - A panel is at most 64 KiB, with at most 2000 items or rows, 500 text
   lines, 16 spans per line, 8 table columns and a 64-character title.
+- A bar holds at most 32 segments. Bars and inline pickers count as panels.
 - A plugin has at most 8 panels and a window at most 4 overlays.
 - A toast is at most 200 characters and lasts 0.5 to 30 seconds (4 by
   default).

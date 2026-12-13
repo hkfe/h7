@@ -36,16 +36,13 @@ itself. It drives the agent CLIs you already use, **Claude Code** and
 
 ## Status
 
-H7 is pre-release. The core works today: the server, the window, the plain
-commands, approvals, the Claude Code and Codex backends with `/model` and
-`/permissions`, plugin settings in `config.toml`, an optional `profile/` folder for the
-files you share between machines, and the plugin API described in
-[Plugins](plugins/index.md), with permissions you approve.
-
-Pages mark what is designed but not merged yet as **Coming in v0**. That
-includes the profile and registry commands, and the redesigned window. Treat
-those sections as a preview of the first release, not as behaviour you can
-rely on today.
+H7 is pre-release, heading for v1. What works today: the server, the window,
+the plain commands, approvals, the Claude Code and Codex backends with
+`/model` and `/permissions`, sessions that survive a server restart
+([Resume](resume.md)), sessions that talk to each other
+([AgentTunnel](tunnel.md)), live tool output and reasoning
+([Live events](live.md)), profiles and plugin registries, and the plugin API
+described in [Plugins](plugins/index.md), with permissions you approve.
 
 ## Where to go next
 

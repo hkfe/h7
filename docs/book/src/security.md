@@ -62,9 +62,13 @@ send escape sequences (a title change, a clipboard write) to your terminal.
   programs, other sessions or the memory store lists them in `plugin.toml`
   and does not run until you approve exactly that list, on this machine. Any
   change to the list asks again. Approvals live in `<home>/plugins.json` and
-  are never read from a repository. There is no network API.
-- No grant lets a plugin pick a permission mode that does not ask, or relay
-  messages past 4 hops.
+  are never read from a repository. HTTP goes only to the hosts listed in
+  `net`, and the server makes the request.
+- No plugin can pick a permission mode that does not ask unless you list it
+  in that plugin's `allow_modes`, and no grant lets messages between
+  sessions go past 4 hops. A message into a session that does not ask is
+  held for your approval unless you can be taken to have accepted it.
+- No plugin hook can allow an AgentTunnel tool call or a held message.
 - Plugin panels and transcript items always carry the plugin's name, so
   they cannot pass for H7's own screens or for your or the agent's text. An
   overlay can always be closed with Esc or Ctrl+C.

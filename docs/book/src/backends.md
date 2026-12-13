@@ -13,7 +13,9 @@ is why the window, the plain commands and plugins work the same with both.
 | Tool kinds | per tool (`Read` is `read`, `Bash` is `shell`, ...) | every command is `shell` |
 | Cost in status line | tokens and cost | tokens only (Codex reports no cost) |
 | Interrupt | yes | yes; pending approvals are cancelled first |
-| `/model`, `/permissions` | `sonnet`, `opus`, `haiku`; four modes | models Codex lists; `default`, `read-only`, `full-access` |
+| `/model`, `/permissions` | `sonnet`, `opus`, `haiku`; five modes | models Codex lists; `default`, `read-only`, `full-access` |
+| Resume after a restart | `claude --resume` | `thread/resume` (persistent threads) |
+| Live tool output | elapsed time only | command output as it prints |
 
 ## Claude Code
 
@@ -27,8 +29,9 @@ server's `PATH`.
   in the working directory need no answer. A denial reaches Claude as
   "denied by user".
 - **Permission modes.** `--permission-mode` is passed to Claude Code:
-  `default`, `acceptEdits`, `plan`, `bypassPermissions`, `dontAsk`.
-  `bypassPermissions` and `dontAsk` never ask, so no approval appears. See
+  `default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions`, `dontAsk`.
+  `bypassPermissions` and `dontAsk` never ask, so no approval appears;
+  `auto` lets the CLI decide. See
   [Permissions and modes](permissions.md).
 - **Tool kinds.** `Read`, `Glob`, `LS` are `read`; `Edit`, `Write`,
   `MultiEdit`, `NotebookEdit` are `edit`; `Bash` is `shell`; `Grep` is
@@ -37,6 +40,11 @@ server's `PATH`.
 - **Plugin tools** reach Claude Code through the MCP configuration H7 passes
   it (`--mcp-config`). Claude Code's own permission prompt for the tool is
   the approval.
+- **Resume.** A suspended session comes back with `claude --resume` on the
+  same conversation (see [Resume](resume.md)).
+- **Live events.** H7 runs Claude Code with `--include-partial-messages`, so
+  reasoning and text stream; a tool's output arrives only when it ends (see
+  [Live tool output and reasoning](live.md)).
 
 ## Codex
 
@@ -65,10 +73,11 @@ server's `PATH`.
   session). A switch is sent with the next turn: no restart, and a turn
   already running is not affected. Tab completes the same names.
 - **Only you pick `full-access` or `default`**, with `--permission-mode` or
-  `/permissions`. A plugin asking for either (`h7.sessions.create`; plugins
-  cannot switch a mode) is refused unless you granted it (`allow_modes`, see
-  [Configuration](configuration.md#granting-a-plugin-a-mode-that-never-asks)) with `permission_denied`, whatever its
-  grants; `read-only` stays open to plugins.
+  `/permissions`. A plugin asking for either (`h7.sessions.create`,
+  `ctx.set_mode`) is refused with `permission_denied`, whatever its grants,
+  unless you granted it the mode (`allow_modes`, see
+  [Configuration](configuration.md#granting-a-plugin-a-mode-that-never-asks));
+  `read-only` stays open to plugins.
 - **Approvals.** Codex's command and file-change approvals appear as H7
   approvals. Denying lets the turn go on: Codex is told the command was
   declined. Any other Codex prompt (from another MCP server, say) is refused
@@ -81,11 +90,18 @@ server's `PATH`.
 - **Plugin tools** are given to Codex as the MCP server `h7`. Codex runs MCP
   tool calls outside its sandbox, so H7 asks for approval of every plugin
   tool call itself, in every permission mode, `full-access` included. You are
-  asked once. Codex gives up on a tool call after 130 s for this server.
+  asked once. H7 gives Codex a tool timeout of 1900 s for this server, room
+  for an AgentTunnel ask of up to 30 minutes.
 - **Your Codex configuration applies**, including the MCP servers it lists.
   Tool calls of those servers are not confined by the Codex sandbox.
-- **Sessions are ephemeral** Codex threads: nothing is left in the Codex
-  home, and they cannot be resumed with `codex resume`.
+- **Threads are persistent**: Codex keeps each conversation in its own home,
+  and a suspended session comes back with `thread/resume` (see
+  [Resume](resume.md)). `[backends.codex] ephemeral = true` in `config.toml`
+  restores ephemeral threads, which cannot be resumed. The resume path has
+  not been checked against a recording of a real Codex yet.
+- **Live events.** Command output streams under the running call, and
+  reasoning and its summaries stream (see
+  [Live tool output and reasoning](live.md)).
 - Codex warnings (configuration warnings, MCP servers that fail to start,
   retried errors) show as notices.
 - Closing a Codex session can take up to 10 s: H7 closes Codex's input and
@@ -99,11 +115,11 @@ Each backend declares the models and permission modes a session can switch
 to. In the window, `/model` and `/permissions` without a name open a picker,
 and `/model <name>` or `/permissions <name>` switches; Shift+Tab steps through
 the modes, skipping bypass. Plugins can switch the model (`ctx.set_model`),
-never the mode.
+and the mode only to one that asks, unless you granted them more.
 
 | Backend | Models | Modes |
 |---|---|---|
-| Claude Code | `sonnet`, `opus`, `haiku` | `default`, `acceptEdits`, `plan`, `bypassPermissions` |
+| Claude Code | `sonnet`, `opus`, `haiku` | `default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions` |
 | Codex | the visible models Codex lists | `default`, `read-only`, `full-access` |
 
 With Claude Code, H7 sends the switch to the running CLI (its `set_model`

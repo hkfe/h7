@@ -21,7 +21,17 @@ A plugin runs inside the server, so only use code you trust.
   may touch, and how you approve it.
 - [API reference](api.md): every `h7.*` function and `ctx` field, organised
   by namespace, with the grant each one needs.
-- [Plugin UI](ui.md): panels, overlays, toasts and custom transcript items.
+- [Plugin UI](ui.md): panels, overlays, toasts, bars, pickers and custom
+  transcript items.
+- [Programs, files, network and desktop](system.md): `h7.process`,
+  `h7.fs.watch`, `h7.http`, `h7.os`.
+- [Input hooks](input.md): rich completion, `@` mentions, the pre-send hook.
+- [Libraries, calls and events](peers.md): plugins building on plugins.
+- [Long work: tasks, reloads and jobs](jobs.md): the reload guard and
+  durable jobs.
+- [AgentTunnel for plugins](tunnel.md): `h7.tunnel`.
+- [Developing and testing](dev.md): `h7 plugin dev`, `test`, `logs`,
+  `types`.
 - [Examples](examples.md): complete plugins to read and adapt. They are
   examples only; none of them ship with H7.
 
@@ -35,14 +45,19 @@ A plugin runs inside the server, so only use code you trust.
 | `h7.status(fn)` | A segment in the status line. |
 | `h7.setting(key, spec)` | A setting the user changes in `config.toml` or with `h7 config`. |
 | `h7.key(key, command)` | A key binding in every window. |
-| `h7.ui.*` | Panels, overlays, toasts and custom transcript items (see [Plugin UI](ui.md)). |
+| `h7.ui.*` | Panels, overlays, toasts, bars, pickers and custom transcript items (see [Plugin UI](ui.md)). |
+| `h7.mention(name, spec)`, `h7.input.on_submit(fn)` | `@` mentions and a pre-send hook (see [Input hooks](input.md)). |
+| `h7.export(name, fn)` | A function other plugins can call (see [Libraries, calls and events](peers.md)). |
+| `h7.job.define(name, fn)` | A durable job (see [Long work](jobs.md)). |
+| `h7.tunnel.on(fn)` | Messages to the plugin's AgentTunnel inbox (see [AgentTunnel for plugins](tunnel.md)). |
 
 With permissions declared in `plugin.toml` and approved by you, a plugin can
-also read and write files, run programs, use a shared memory store, and look
-at or drive other sessions, and make sessions cooperate with labels,
-background tasks, workflows and mailboxes. Without them it has **no file or process
-access**. There is no network access at all. Timers, context for the next
-turn and model or mode switching need no grant.
+also read, write and watch files, run programs, make HTTP requests to listed
+hosts, show desktop notifications and use the clipboard, use a shared memory
+store, look at or drive other sessions, talk to them over AgentTunnel, and
+call other plugins. Without them it has **no file, process or network
+access**. Timers, background tasks, durable jobs, context for the next turn
+and model switching need no grant.
 
 ## The sandbox
 
