@@ -472,7 +472,7 @@ the command exits with status 1 and reports `server connection closed`.
 H7 ships no plugins and installs none: a fresh home has no `plugins/`
 directory, and H7 never writes one. First-party plugins (`tests`, `git`,
 `memory`, ...) are optional installs from the default registry: their sources
-live in [`h7-plugins/plugins-source/`](h7-plugins/plugins-source/), and nothing
+live in `h7-plugins/plugins-source/`, and nothing
 is installed until you run `h7 plugin install <name>`. A plugin is Luau code you write (or take
 from someone you trust: it runs inside the server).
 
