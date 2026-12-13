@@ -157,11 +157,14 @@ end
 
 -- Runs `gh pr view` for the repository's current branch and redraws its sessions.
 local function look(repo: Repo)
-    if repo.busy then
+    -- A look cut short by its job's budget never clears `busy`: a stale mark does not count.
+    if repo.busy and h7.now() - repo.looked < 30000 then
         return
     end
     repo.busy = true
-    local r = run("gh", { "pr", "view", "--json", FIELDS }, repo.root)
+    repo.looked = h7.now()
+    -- Within a timer callback's 10 s.
+    local r = run("gh", { "pr", "view", "--json", FIELDS }, repo.root, 8000)
     repo.busy = false
     repo.looked = h7.now()
     local before = repo.overall
