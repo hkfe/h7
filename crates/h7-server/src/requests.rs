@@ -1,0 +1,207 @@
+//! What each request does. Every request gets exactly one reply, sent
+//! through the connection.
+
+use std::io;
+use std::path::PathBuf;
+use std::time::UNIX_EPOCH;
+
+use h7_core::{Approval, Open, Scope as CoreScope, Session};
+use h7_protocol::{
+    Chat, ChatsListResult, ClientMessage, CommandRunResult, CommandsListResult, Decision,
+    ErrorCode, Scope, SessionsListResult,
+};
+use serde_json::json;
+
+use crate::commands;
+use crate::conn::Conn;
+use crate::hub::Hub;
+use crate::log;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    Continue,
+    /// The client asked the server to stop; the reply is queued.
+    Stop,
+}
+
+/// A failed request: its error code and message.
+type Failure = (ErrorCode, String);
+
+pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) -> Flow {
+    let id = message.id();
+    let result = match message {
+        // The connection answers `hello` itself; nothing gets here.
+        ClientMessage::Hello { .. } => Ok(json!({})),
+        ClientMessage::ChatsList { cwd, scope, .. } => Ok(json!(chats(hub, cwd, scope))),
+        ClientMessage::SessionOpen { chat_id, cwd, .. } => {
+            return reply_attach(conn, id, open(hub, chat_id, cwd), hub);
+        }
+        ClientMessage::SessionAttach { session_id, .. } => {
+            return reply_attach(conn, id, Ok(session_id), hub);
+        }
+        ClientMessage::SessionDetach { session_id, .. } => hub
+            .detach(&session_id, conn.id)
+            .then(|| json!({}))
+            .ok_or_else(|| no_session(&session_id)),
+        ClientMessage::SessionSend {
+            session_id, text, ..
+        } => with_session(hub, &session_id, |s| s.send(&text)),
+        ClientMessage::SessionApprove {
+            session_id,
+            request_id,
+            decision,
+            input,
+            reason,
+            ..
+        } => {
+            let approval = match (decision, input) {
+                (Decision::Allow, None) => Approval::Allow,
+                (Decision::Allow, Some(input)) => Approval::AllowEdited(input),
+                (Decision::Deny, _) => {
+                    Approval::Deny(reason.unwrap_or_else(|| "The user denied this.".into()))
+                }
+            };
+            with_session(hub, &session_id, |s| s.approve(&request_id, approval))
+        }
+        ClientMessage::SessionAnswer {
+            session_id,
+            request_id,
+            answers,
+            ..
+        } => with_session(hub, &session_id, |s| s.answer(&request_id, answers)),
+        ClientMessage::SessionInterrupt { session_id, .. } => {
+            with_session(hub, &session_id, |s| s.interrupt())
+        }
+        ClientMessage::SessionSetModel {
+            session_id, model, ..
+        } => with_session(hub, &session_id, |s| s.set_model(&model)),
+        ClientMessage::SessionSetMode {
+            session_id, mode, ..
+        } => with_session(hub, &session_id, |s| s.set_mode(&mode)),
+        ClientMessage::SessionsList { .. } => Ok(json!(SessionsListResult {
+            sessions: hub.infos()
+        })),
+        ClientMessage::CommandsList {
+            session_id, cwd, ..
+        } => command_list(hub, session_id, cwd),
+        ClientMessage::CommandRun { .. } => Ok(json!(CommandRunResult { handled: false })),
+        ClientMessage::UiReply { ui_id, .. } => {
+            Err((ErrorCode::NotFound, format!("no pick-list {ui_id}")))
+        }
+        ClientMessage::ServerStop { .. } => {
+            conn.ok(id, json!({}));
+            return Flow::Stop;
+        }
+    };
+    match result {
+        Ok(value) => conn.ok(id, value),
+        Err((code, message)) => conn.error(Some(id), code, message),
+    }
+    Flow::Continue
+}
+
+fn chats(hub: &Hub, cwd: String, scope: Scope) -> ChatsListResult {
+    let cwd = PathBuf::from(cwd);
+    let scope = match scope {
+        Scope::Here => CoreScope::Here(cwd),
+        Scope::All => CoreScope::All(cwd),
+    };
+    let extras = hub.core.chat_extras();
+    let chats = hub
+        .core
+        .list_chats(scope)
+        .into_iter()
+        .map(|c| {
+            let extra = extras.get(&c.id).cloned().unwrap_or_default();
+            Chat {
+                updated_at: c
+                    .modified
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0),
+                cwd: c
+                    .cwd
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                id: c.id,
+                title: c.title,
+                pinned: extra.pinned,
+                name: extra.name,
+            }
+        })
+        .collect();
+    ChatsListResult { chats }
+}
+
+/// The session to attach for `session.open`.
+fn open(
+    hub: &std::sync::Arc<Hub>,
+    chat_id: Option<String>,
+    cwd: String,
+) -> Result<String, Failure> {
+    match chat_id {
+        Some(chat_id) => hub.open_chat(&chat_id).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => (ErrorCode::NotFound, e.to_string()),
+            _ => (ErrorCode::Internal, e.to_string()),
+        }),
+        None => {
+            let cwd = PathBuf::from(cwd);
+            if !cwd.is_dir() {
+                let why = format!("{} is not a folder", cwd.display());
+                return Err((ErrorCode::BadRequest, why));
+            }
+            let session = hub
+                .core
+                .open(Open::New(cwd))
+                .map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+            Ok(hub.add(session))
+        }
+    }
+}
+
+fn reply_attach(conn: &Conn, id: u64, session: Result<String, Failure>, hub: &Hub) -> Flow {
+    match session {
+        Ok(session_id) if hub.attach(&session_id, conn, id) => {}
+        Ok(session_id) => {
+            let (code, message) = no_session(&session_id);
+            conn.error(Some(id), code, message);
+        }
+        Err((code, message)) => conn.error(Some(id), code, message),
+    }
+    Flow::Continue
+}
+
+fn with_session(
+    hub: &Hub,
+    session_id: &str,
+    run: impl FnOnce(&Session) -> io::Result<()>,
+) -> Result<serde_json::Value, Failure> {
+    let session = hub
+        .session(session_id)
+        .ok_or_else(|| no_session(session_id))?;
+    run(&session).map(|()| json!({})).map_err(|e| {
+        log::write(format!("session {session_id}: {e}"));
+        (ErrorCode::ClaudeFailed, e.to_string())
+    })
+}
+
+fn command_list(
+    hub: &Hub,
+    session_id: Option<String>,
+    cwd: String,
+) -> Result<serde_json::Value, Failure> {
+    let cli = match &session_id {
+        Some(id) => hub
+            .session(id)
+            .ok_or_else(|| no_session(id))?
+            .slash_commands(),
+        None => Vec::new(),
+    };
+    let found = hub.core.commands(&PathBuf::from(cwd));
+    let commands = commands::list(Vec::new(), &found, &cli);
+    Ok(json!(CommandsListResult { commands }))
+}
+
+fn no_session(session_id: &str) -> Failure {
+    (ErrorCode::NotFound, format!("no session {session_id}"))
+}

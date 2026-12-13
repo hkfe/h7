@@ -769,6 +769,7 @@ mod tests {
         let mut t = Transcript::default();
         t.apply(&bash("1", "sleep 9"));
         t.apply(&Event::TurnEnded {
+            usage: serde_json::Value::Null,
             context_tokens: 0,
             context_window: 0,
             cost_usd: 0.0,

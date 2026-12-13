@@ -1,0 +1,19 @@
+[package]
+name = "h7-server"
+description = "The H7 server: owns every session and serves clients over a local pipe."
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+h7-core = { path = "../h7-core" }
+h7-protocol = { path = "../h7-protocol" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

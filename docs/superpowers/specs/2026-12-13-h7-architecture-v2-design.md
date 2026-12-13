@@ -115,6 +115,20 @@ Error codes: `protocol_mismatch`, `bad_request`, `not_found`, `busy`,
 A client receives `event` messages for every session it opened or
 attached, until it detaches or disconnects.
 
+### Sessions in the server
+
+- `session.open` with the `chat_id` of a chat a session already holds
+  attaches to that session instead of starting a second one.
+- A session's transcript is the stored chat, then every event since it was
+  opened, except the `text_delta`/`thinking_delta` events of blocks that
+  have finished (a `text`, `tool_call`, `turn_ended` or `ended` drops them).
+- Sessions stay until the server stops, attached or not.
+- Besides `h7-claude`'s events, the server sends `status` whenever model,
+  mode or busy change, a `notice` (`warn`) when a turn ends early, and a
+  `notice` when the conversation was compacted.
+- `h7-server` reads `H7_HOME` and `CLAUDE_CONFIG_DIR` like the core does.
+  It exits with a failure code if another server has the pipe.
+
 ### Events (server to client, no `id`)
 
 ```json

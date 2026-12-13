@@ -101,6 +101,7 @@ fn handlers_hear_core_events_and_set_status_segments() {
     );
     let mut scripts = world.scripts();
     let turn = Event::TurnEnded {
+        usage: serde_json::Value::Null,
         context_tokens: 1,
         context_window: 2,
         cost_usd: 0.5,
