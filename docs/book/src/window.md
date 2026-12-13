@@ -247,9 +247,10 @@ Every glyph is one cell wide and has an ASCII form, used with `--ascii`,
 
 After `--idle-secs` seconds without input (300 by default; `0` turns it off)
 the window shows Conway's Game of Life over the whole screen, with one
-caption: how many sessions are at work. Any key, mouse movement, paste or
-the terminal regaining focus brings the window back; that key is not typed
-into the input. Sessions keep running meanwhile, and the screensaver never
+caption: how many sessions there are, and how many are at work or waiting
+for an approval, kept up to date while it shows. Any key, mouse movement,
+paste or the terminal regaining focus brings the window back; that key is
+not typed into the input. Sessions keep running meanwhile, and the screensaver never
 starts while an approval of the session on screen is waiting.
 
 `h7 screensaver` runs the same animation on its own.

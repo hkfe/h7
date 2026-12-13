@@ -465,10 +465,12 @@ connection closed — press any key to quit`.
 After `--idle-secs` seconds without a key, a mouse event or a paste, the UI
 shows Conway's Game of Life (the one `h7 screensaver` runs) over the whole
 screen, in braille dots in the theme's accent at reduced intensity, with one
-caption in the middle: `h7 · 2 sessions running · any key`, counting the
-sessions whose agent is at work. Any key, mouse movement, paste or the
-terminal regaining focus brings the UI back as it was; the key that does so
-is not typed into the input. Sessions keep running meanwhile. The
+caption in the middle: `h7 · 3 sessions · 1 running · 1 waiting · any key`,
+counting the sessions, those whose agent is at work and those waiting for an
+approval (the last two only when not zero). The count stays live: the UI asks
+the server for the session list every few seconds while the screensaver
+shows. Any key, mouse movement, paste or the terminal regaining focus brings
+the UI back as it was; the key that does so is not typed into the input. Sessions keep running meanwhile. The
 screensaver does not start while an approval of the session on screen is
 waiting for an answer.
 

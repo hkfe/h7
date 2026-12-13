@@ -280,15 +280,37 @@ impl CaptionBox {
     }
 }
 
-/// The caption: `h7 · N sessions running · any key`, or without the count
-/// when it is not known.
-pub fn caption(sessions: Option<usize>, ascii: bool) -> String {
+/// What the caption counts: the sessions there are, and of those how many
+/// have their agent at work and how many wait for an approval.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Census {
+    pub sessions: usize,
+    pub running: usize,
+    pub waiting: usize,
+}
+
+/// The caption: `h7 · 3 sessions · 1 running · 1 waiting · any key`, the
+/// running and waiting parts only when not zero, or without any count when
+/// it is not known.
+pub fn caption(census: Option<Census>, ascii: bool) -> String {
     let dot = if ascii { "-" } else { "\u{b7}" };
-    match sessions {
-        None => format!("h7 {dot} any key"),
-        Some(1) => format!("h7 {dot} 1 session running {dot} any key"),
-        Some(n) => format!("h7 {dot} {n} sessions running {dot} any key"),
+    let mut text = String::from("h7");
+    if let Some(c) = census {
+        let noun = if c.sessions == 1 {
+            "session"
+        } else {
+            "sessions"
+        };
+        text.push_str(&format!(" {dot} {} {noun}", c.sessions));
+        if c.running > 0 {
+            text.push_str(&format!(" {dot} {} running", c.running));
+        }
+        if c.waiting > 0 {
+            text.push_str(&format!(" {dot} {} waiting", c.waiting));
+        }
     }
+    text.push_str(&format!(" {dot} any key"));
+    text
 }
 
 /// Writes `text` over `frame` (`width` cells a row) in the middle: the padded
@@ -545,15 +567,31 @@ mod tests {
 
     #[test]
     fn the_caption_counts_sessions_with_the_right_wording() {
+        let census = |sessions, running, waiting| {
+            Some(Census {
+                sessions,
+                running,
+                waiting,
+            })
+        };
         assert_eq!(
-            caption(Some(2), false),
-            "h7 \u{b7} 2 sessions running \u{b7} any key"
+            caption(census(3, 1, 1), false),
+            "h7 \u{b7} 3 sessions \u{b7} 1 running \u{b7} 1 waiting \u{b7} any key"
         );
         assert_eq!(
-            caption(Some(1), false),
-            "h7 \u{b7} 1 session running \u{b7} any key"
+            caption(census(2, 2, 0), false),
+            "h7 \u{b7} 2 sessions \u{b7} 2 running \u{b7} any key"
         );
-        assert_eq!(caption(Some(0), true), "h7 - 0 sessions running - any key");
+        assert_eq!(
+            caption(census(1, 0, 0), false),
+            "h7 \u{b7} 1 session \u{b7} any key"
+        );
+        assert_eq!(
+            caption(census(4, 0, 2), true),
+            "h7 - 4 sessions - 2 waiting - any key"
+        );
+        assert_eq!(caption(census(0, 0, 0), true), "h7 - 0 sessions - any key");
+        assert_eq!(caption(None, true), "h7 - any key");
     }
 
     #[test]
