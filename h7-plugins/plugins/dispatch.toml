@@ -24,3 +24,14 @@ min_h7 = "0.1.0"
 fs_write = ["{data}"]
 exec = ["gh", "git"]
 sessions = "drive"
+
+[[versions]]
+version = "0.3.0"
+commit = "56e051f4794f21c00f08c747349603367c5ded8f"
+sha256 = "f69cda6269b5690e606bfc3910517bd00f2c4653f7dd17d65883676b2322c714"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+fs_write = ["{data}"]
+exec = ["gh", "git"]
+sessions = "drive"
