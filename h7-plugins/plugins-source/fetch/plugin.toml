@@ -16,7 +16,6 @@ net = [
     "www.typescriptlang.org",
     "learn.microsoft.com",
     "en.wikipedia.org",
-    "raw.githubusercontent.com",
 ]
 # Only this file, to tell the agent which hosts it may fetch.
 fs = { read = ["{plugin}/plugin.toml"] }

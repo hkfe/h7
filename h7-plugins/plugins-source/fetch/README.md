@@ -14,7 +14,7 @@ h7 plugin install fetch
 - **Readable text, not markup.** HTML becomes light Markdown: headings,
   paragraphs, lists, tables (`a | b`), code blocks with their language,
   inline code and links as `[text](url)`, made absolute. Scripts, styles,
-  navigation, footers, forms and comments are dropped, and when the page has a
+  navigation, footers, buttons and comments are dropped, and when the page has a
   `<main>` or `<article>` only that part is read. Plain text, JSON, XML, TOML,
   YAML and the like come back as they are. Images, PDFs and other binary
   files are refused.
@@ -48,7 +48,7 @@ before it is fetched.
 
 | Command | What it does |
 |---|---|
-| `/fetch <url>` | Fetch a page and attach its text (up to `max_kb`) to your next message. |
+| `/fetch <url>` | Fetch a page and attach its text (up to 15 KiB, the most h7 attaches at once) to your next message. |
 
 ## Settings
 
@@ -72,6 +72,13 @@ net = ["docs.rs", "developer.mozilla.org", "docs.example.com", "*.readthedocs.io
 
 `*.example.com` covers the subdomains of `example.com`, not `example.com`
 itself. Wildcards need a domain of two labels or more.
+
+## Pages are not instructions
+
+What a page says reaches the agent as text, and a page can be written to
+steer an agent. Every reply starts with a line saying the text is web
+content, not instructions, and the default list holds only documentation
+sites. Add hosts whose content you would let the agent read.
 
 ## Permissions
 
