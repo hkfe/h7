@@ -1,7 +1,7 @@
 //! Plugin to plugin: `require("@lib")` (Task 17, in the sandbox), `h7.export` and
 //! `h7.plugins.call` (Task 18), `h7.emit` (Task 19). Nothing crosses between states but JSON.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -74,10 +74,15 @@ impl PeerError {
 }
 
 /// The depth of each Luau thread that runs an export handler or a task spawned from one.
-/// Finished threads are swept on every change, so the table holds only live chains.
+/// Finished threads are swept on every change, so the table holds only live chains. A handler's
+/// own entry carries its call's number and is dropped when that call ends, finished or not.
 #[derive(Default)]
 pub struct PeerState {
-    depths: RefCell<Vec<(Thread, u32)>>,
+    depths: RefCell<Vec<(Thread, u32, Option<u64>)>>,
+    /// Export calls whose handler has not entered yet, by the address of the call's `ctx` table,
+    /// which the handler passes to `enter`. (Jobs interleave, so "the next enter" would not do.)
+    armed: RefCell<Vec<(usize, u64)>>,
+    next_call: Cell<u64>,
 }
 
 impl PeerState {
@@ -91,7 +96,7 @@ impl PeerState {
         if depths.is_empty() {
             return;
         }
-        depths.retain(|(t, _)| {
+        depths.retain(|(t, _, _)| {
             matches!(
                 t.status(),
                 ThreadStatus::Resumable | ThreadStatus::Running | ThreadStatus::Normal
@@ -99,12 +104,41 @@ impl PeerState {
         });
     }
 
-    fn enter(&self, thread: Thread, depth: u32) {
+    fn enter(&self, thread: Thread, depth: u32, ctx: Option<usize>) {
         self.sweep();
+        let call = ctx.and_then(|ptr| {
+            let mut armed = self.armed.borrow_mut();
+            let at = armed.iter().position(|(p, _)| *p == ptr)?;
+            Some(armed.swap_remove(at).1)
+        });
         let mut depths = self.depths.borrow_mut();
-        match depths.iter_mut().find(|(t, _)| *t == thread) {
-            Some(entry) => entry.1 = depth,
-            None => depths.push((thread, depth)),
+        match depths.iter_mut().find(|(t, _, _)| *t == thread) {
+            Some(entry) => {
+                entry.1 = depth;
+                entry.2 = call.or(entry.2);
+            }
+            None => depths.push((thread, depth, call)),
+        }
+    }
+
+    /// Numbers the export call about to start with context table `ctx`; its handler's `enter`
+    /// passes that table and so records the number.
+    pub(crate) fn arm(&self, ctx: &mlua::Table) -> u64 {
+        let call = self.next_call.get().wrapping_add(1);
+        self.next_call.set(call);
+        self.armed
+            .borrow_mut()
+            .push((ctx.to_pointer() as usize, call));
+        call
+    }
+
+    /// The export call `call` ended: drop its handler's entry, live or not.
+    pub(crate) fn forget(&self, call: u64) {
+        if let Ok(mut armed) = self.armed.try_borrow_mut() {
+            armed.retain(|(_, c)| *c != call);
+        }
+        if let Ok(mut depths) = self.depths.try_borrow_mut() {
+            depths.retain(|(_, _, c)| *c != Some(call));
         }
     }
 
@@ -112,8 +146,8 @@ impl PeerState {
         self.depths
             .borrow()
             .iter()
-            .find(|(t, _)| t == thread)
-            .map_or(0, |(_, d)| *d)
+            .find(|(t, _, _)| t == thread)
+            .map_or(0, |(_, d, _)| *d)
     }
 }
 
@@ -295,10 +329,12 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
     let c = Rc::clone(cx);
     raw.set(
         "peers_enter",
-        host_fn(lua, move |lua, depth: u32| {
-            c.ext
-                .peers
-                .enter(lua.current_thread(), depth.min(MAX_CALL_DEPTH));
+        host_fn(lua, move |lua, (depth, ctx): (u32, Option<mlua::Table>)| {
+            c.ext.peers.enter(
+                lua.current_thread(),
+                depth.min(MAX_CALL_DEPTH),
+                ctx.map(|t| t.to_pointer() as usize),
+            );
             Ok(())
         })?,
     )?;
@@ -324,7 +360,7 @@ pub(crate) fn install_test_enter(lua: &Lua, h7: &Table) -> mlua::Result<()> {
     h7.raw_set(
         "__test_enter",
         host_fn(lua, move |lua, depth: u32| {
-            cx.ext.peers.enter(lua.current_thread(), depth);
+            cx.ext.peers.enter(lua.current_thread(), depth, None);
             Ok(())
         })?,
     )
@@ -508,5 +544,25 @@ mod tests {
                 "h7.export can only be called while the plugin loads"
             );
         });
+    }
+
+    #[test]
+    fn a_handler_entry_is_forgotten_when_its_call_ends_even_if_still_suspended() {
+        let lua = crate::sandbox::new_state().unwrap();
+        let state = PeerState::default();
+        let body = || {
+            let f: mlua::Function = lua.load("return function() end").eval().unwrap();
+            lua.create_thread(f).unwrap()
+        };
+        let (handler, task) = (body(), body());
+        let ctx = lua.create_table().unwrap();
+        let call = state.arm(&ctx);
+        state.enter(task.clone(), 2, None);
+        state.enter(handler.clone(), 2, Some(ctx.to_pointer() as usize));
+        assert_eq!(state.depth_of(&handler), 2);
+        // Both threads are still resumable; the call's end drops only the handler's entry.
+        state.forget(call);
+        assert_eq!(state.depth_of(&handler), 0);
+        assert_eq!(state.depth_of(&task), 2);
     }
 }

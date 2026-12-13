@@ -599,8 +599,10 @@ impl PluginHandle {
     }
 
     /// Runs this plugin's export `export` for plugin `from`, as a job with the callee's grants.
-    /// A raise is the caller's `Failed` (message only; the traceback is logged here); an overrun
-    /// counts a fault on this plugin, which held its thread.
+    /// A raise is the caller's `Failed` (message only; the traceback is logged here): an answer,
+    /// not a fault. An overrun counts a fault on this plugin, which held its thread. The job counts
+    /// it itself, so a caller that stops waiting does not let the callee off; the job ends at
+    /// `deadline` either way.
     pub(crate) async fn call_export(
         &self,
         from: &str,
@@ -616,6 +618,7 @@ impl PluginHandle {
             )));
         }
         let (from, export_name) = (from.to_owned(), export.to_owned());
+        let (faults, name) = (Arc::clone(&self.faults), self.name.clone());
         let answer = self
             .submit_ext(deadline, move |reply| -> ExtRun {
                 Box::new(move |shared: Rc<Shared>| {
@@ -623,17 +626,18 @@ impl PluginHandle {
                         let result = shared
                             .export(&from, &export_name, args, depth, deadline)
                             .await;
+                        // The handler ran past its budget: it held this plugin's thread.
+                        if matches!(result, Err(PeerError::Timeout)) {
+                            faults.fault(&name, &Fault::Timeout);
+                        }
                         let _ = reply.send(result);
                     })
                 })
             })
             .await;
         match answer {
-            // The handler ran past its budget: it held this plugin's thread.
-            Ok(Err(PeerError::Timeout)) | Err(Fault::Timeout) => {
-                self.note_fault(&Fault::Timeout);
-                Err(PeerError::Timeout)
-            }
+            // Not answered by the deadline: the job, still running, counts its own fault.
+            Err(Fault::Timeout) => Err(PeerError::Timeout),
             Ok(result) => result,
             Err(Fault::QueueFull) => Err(PeerError::Busy),
             Err(_) => Err(PeerError::Stopped),
@@ -1350,7 +1354,17 @@ impl Shared {
         ctx.raw_set("depth", depth)
             .map_err(|e| invalid(e.to_string()))?;
         ctx.set_readonly(true);
-        match self.call(&handler, (args, ctx), deadline).await {
+        // The handler's thread is marked with its depth as it starts; forget it when the call
+        // ends, so a handler abandoned at its deadline is not kept alive by the depth table.
+        let call = self
+            .lua
+            .app_data_ref::<Rc<ApiContext>>()
+            .map(|cx| cx.ext.peers.arm(&ctx));
+        let outcome = self.call(&handler, (args, ctx), deadline).await;
+        if let (Some(call), Some(cx)) = (call, self.lua.app_data_ref::<Rc<ApiContext>>()) {
+            cx.ext.peers.forget(call);
+        }
+        match outcome {
             Ok(values) => {
                 let first = values.into_iter().next().unwrap_or(Value::Nil);
                 let value: serde_json::Value = from_lua(&self.lua, first).map_err(invalid)?;

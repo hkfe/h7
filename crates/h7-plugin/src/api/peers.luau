@@ -11,7 +11,7 @@ h7.export = function(name, fn)
         return wrap(raw.peers_export)(name, fn)
     end
     return wrap(raw.peers_export)(name, function(args, ctx)
-        enter(ctx.depth)
+        enter(ctx.depth, ctx)
         return fn(args, ctx)
     end)
 end
