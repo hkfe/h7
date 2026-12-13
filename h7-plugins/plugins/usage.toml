@@ -12,3 +12,13 @@ min_h7 = "0.1.0"
 [versions.permissions]
 sessions = "none"
 memory = ["global", "project"]
+
+[[versions]]
+version = "0.2.0"
+commit = "09fbfba73f2269a963d3c7bb69189c301d21c021"
+sha256 = "69a025e81bdcb34229331b8f36c74b3d0670447ce8ef2dd448701adbcb001a85"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+sessions = "none"
+memory = ["global", "project"]
