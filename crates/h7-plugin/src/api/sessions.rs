@@ -18,7 +18,7 @@ use h7_protocol::methods::{
     LABEL_VALUE_CHARS, MAX_LABELS, SessionCreateParams, SessionInfo, is_label_key, is_label_value,
 };
 use h7_protocol::plugin::SessionAccess;
-use h7_server::plugins::{CoreError, SessionActions, refuse_unasked_mode, refuse_unasked_session};
+use h7_server::plugins::{CoreError, SessionActions, refuse_unasked_mode};
 use h7_server::session::{HISTORY_LIMIT, LabelChanges, WaitFor};
 use mlua::{Lua, Table, Value};
 use serde::Serialize;
@@ -382,12 +382,14 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
             async move {
                 let (id, text, from) = prepared?;
                 on_server(l, move |actions| async move {
-                    // The user chose a mode that does not ask for their own messages only.
-                    // Unless they granted it to this plugin in config.toml.
-                    refuse_unasked_session(&*actions, &id, &actions.allowed_modes(&name))?;
+                    // Into a session that does not ask, the message may be held for
+                    // the user at dispatch (the server's mode policy); never refused here.
                     match from {
                         Some(from) => actions.relay(&name, &from, &id, text).await,
-                        None => actions.send(&id, text).await.map_err(CoreError::from),
+                        None => actions
+                            .send_from(&name, &id, text)
+                            .await
+                            .map_err(CoreError::from),
                     }
                 })
                 .await
@@ -695,24 +697,24 @@ mod tests {
     }
 
     #[test]
-    fn no_send_into_a_session_that_does_not_ask() {
+    fn a_send_into_a_session_that_does_not_ask_is_not_refused() {
         // "wild" runs in a mode in which its agent acts without asking: the
-        // user chose it for their own messages, not for a plugin's.
+        // server holds a plugin's message there for the user at dispatch,
+        // so the call itself goes through.
         let (out, calls) = run(
             SessionAccess::Drive,
             &format!(
                 "{CODES}{}",
                 r#"
-            local ok, e = pcall(h7.sessions.send, "wild", "x")
             return table.concat({
+                code(h7.sessions.send, "wild", "x"),
                 code(h7.sessions.send, "wild", "x", { from = "a" }),
-                e.code, tostring(e.message:find("plugins cannot send to it", 1, true) ~= nil),
                 code(h7.sessions.send, "a", "y", { from = "wild" }),
             }, ",")"#
             ),
         );
-        assert_eq!(out, "permission_denied,permission_denied,true,ok");
-        assert_eq!(calls, ["relay wild a y"]);
+        assert_eq!(out, "ok,ok,ok");
+        assert_eq!(calls, ["send wild x", "relay a wild x", "relay wild a y"]);
     }
 
     #[test]

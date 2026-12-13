@@ -186,6 +186,20 @@
 //! messages ends, the router is told (in a task of its own) so it can
 //! auto-reply to unanswered asks and notify senders.
 //!
+//! # Messages into sessions that do not ask
+//!
+//! A session knows who created it and who set its current mode (`creator`,
+//! `mode_origin`). When a turn message from a plugin or another session
+//! reaches the head of the queue while the session's mode does not ask
+//! (not among its backend's `asking_modes`), `plugins::send_gate` decides,
+//! with the mode of that moment: delivered (said once per sender and mode in
+//! a notice) or held. A held message keeps its turn current and asks the user
+//! with an `h7-msg-*` approval of kind `tunnel` (through `ask_user`, the
+//! plugin tool gate's machinery), in a task of its own so the sender is not
+//! kept waiting. Allowed, it is dispatched; denied, interrupted or unanswered
+//! for 24 hours, its turn ends in error and its tunnel messages are refused.
+//! Plugin hooks can deny it but not allow it.
+//!
 //! # Exited sessions
 //!
 //! At most [`MAX_EXITED`] exited sessions stay in memory. A watcher task per
@@ -250,11 +264,11 @@ use crate::backend::{
 use crate::bus::{AfterRecord, EventBus, Processed, Topics};
 use crate::live::{self, LiveTail};
 use crate::memory::MemoryStore;
-use crate::plugins::{PluginHost, StatusCx};
+use crate::plugins::{Gate as SendRule, PluginHost, Provenance, SendGate, StatusCx, send_gate};
 use crate::snapshot::{self, QueuedTurn, SessionSnapshot, TunnelSessionState};
 use crate::status;
 use crate::tunnel::store::{TunnelStore, make_room_in};
-use crate::tunnel::{Incoming, Tunnel, TunnelError, TurnEnded};
+use crate::tunnel::{Address, Incoming, Tunnel, TunnelError, TurnEnded};
 use h7_protocol::plugin::StatusSegment;
 use h7_protocol::tunnel::{AcceptPolicy, Direction, Envelope, StoredEnvelope, Via};
 
@@ -279,6 +293,13 @@ pub const READY_TIMEOUT: Duration = Duration::from_secs(10);
 pub const TOOL_APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
 /// The prefix of the ids of approvals H7 asks for itself; never a backend's.
 const GATE_ID_PREFIX: &str = "h7-tool-";
+/// The id prefix of a held message's approval (see "Messages into sessions
+/// that do not ask"); plugin hooks can deny these but never allow them.
+pub const MESSAGE_GATE_PREFIX: &str = "h7-msg-";
+/// How long a held message waits for the user before it is denied.
+const HELD_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
+/// How much of a held message the approval shows.
+const HELD_TEXT_BYTES: usize = 2048;
 
 /// What a [`SessionManager`] takes besides its backends and its bus.
 #[derive(Default)]
@@ -668,7 +689,8 @@ impl SessionManager {
     }
 
     /// [`Self::create`] for `creator`: a window or the CLI (`Origin::User`), or
-    /// a plugin. A mode given in `params` is taken to be the creator's choice.
+    /// a plugin. A mode given in `params` is taken to be the creator's choice
+    /// (see "Messages into sessions that do not ask").
     pub async fn create_by(
         &self,
         params: SessionCreateParams,
@@ -865,6 +887,17 @@ impl SessionManager {
         self.get(id)?.send(text).await
     }
 
+    /// [`Self::send`] of `origin`'s message: into a session whose agent does
+    /// not ask it may be held for the user at dispatch.
+    pub async fn send_as(
+        &self,
+        id: &str,
+        text: String,
+        origin: Origin,
+    ) -> Result<u64, SessionError> {
+        self.get(id)?.send_queued(text, 0, Vec::new(), origin).await
+    }
+
     /// Interrupts the turn in flight; queued messages stay queued.
     ///
     /// Known window: an interrupt that arrives while a turn is current but its
@@ -999,6 +1032,19 @@ impl SessionManager {
     /// tunnel messages it is queued as a turn of its own, so the caller gets
     /// its turn number. Returns the turn of the message in `to`.
     pub async fn relay(&self, from: &str, to: &str, text: String) -> Result<u64, SessionError> {
+        self.relay_as(from, to, text, Origin::Session(from.to_owned()))
+            .await
+    }
+
+    /// [`Self::relay`] made by `origin` (a plugin relaying between sessions
+    /// is the sender the mode policy looks at).
+    pub async fn relay_as(
+        &self,
+        from: &str,
+        to: &str,
+        text: String,
+        origin: Origin,
+    ) -> Result<u64, SessionError> {
         let source = self.get(from)?;
         let target = self.get(to)?;
         if source.is_exited() {
@@ -1033,7 +1079,7 @@ impl SessionManager {
             envelope,
             on_done: crate::tunnel::OnDone::None,
         };
-        target.send_queued(text, hop, vec![incoming]).await
+        target.send_queued(text, hop, vec![incoming], origin).await
     }
 
     /// Asks the backend to shut down and waits for it to exit. Closing an
@@ -1133,6 +1179,11 @@ struct Queued {
     hop: u32,
     /// The tunnel messages this turn delivers (a batched tunnel turn, a relay).
     incoming: Vec<Incoming>,
+    /// Who sent the message itself (`User` for a batch: its senders are
+    /// those of `incoming`).
+    origin: Origin,
+    /// The user allowed it after it was held: it is not checked again.
+    cleared: bool,
 }
 
 /// Everything the session lock guards. See the module docs.
@@ -1155,6 +1206,10 @@ struct Log {
     context_bytes: usize,
     /// From the last recorded `SessionStarted`.
     model: Option<String>,
+    /// The message at the head of the queue while it waits for the user.
+    held: Option<Queued>,
+    /// (sender, mode) pairs already told they run without asking.
+    unasked_noticed: Vec<(String, String)>,
     /// The permission mode: the one the session started with, then the switches.
     mode: Option<String>,
     /// Ids of the recorded `ApprovalRequested`s not yet resolved, oldest first.
@@ -1414,6 +1469,9 @@ impl Log {
         if let Some(current) = self.current.take() {
             self.fail_turn(current.turn, reason);
         }
+        if let Some(held) = self.held.take() {
+            self.tunnel_waiting.extend(held.incoming);
+        }
         while let Some(Queued { turn, incoming, .. }) = self.queue.pop_front() {
             self.fail_turn(turn, reason);
             self.tunnel_waiting.extend(incoming);
@@ -1445,6 +1503,8 @@ impl Log {
             text,
             hop,
             incoming,
+            origin: Origin::User,
+            cleared: false,
         });
     }
 
@@ -1484,7 +1544,8 @@ impl Log {
             next_turn: self.next_turn,
             hop: self.hop,
             in_flight,
-            queue: self.queue.iter().map(queued).collect(),
+            // A message held for the user is the head of the queue.
+            queue: self.held.iter().chain(&self.queue).map(queued).collect(),
             attached: self.context.clone(),
             // Open asks live in the router; a restart fails them (spec §2.9).
             tunnel: TunnelSessionState {
@@ -1621,6 +1682,8 @@ impl Session {
                 context_bytes: 0,
                 model: None,
                 mode,
+                held: None,
+                unasked_noticed: Vec::new(),
                 pending: Vec::new(),
                 claimed: Vec::new(),
                 gates: HashMap::new(),
@@ -2144,7 +2207,7 @@ impl Session {
     /// disconnects mid-request, say), the dispatch still finishes, instead of
     /// leaving its turn current forever and the queue stalled behind it.
     async fn send(self: &Arc<Self>, text: String) -> Result<u64, SessionError> {
-        self.send_queued(text, 0, Vec::new()).await
+        self.send_queued(text, 0, Vec::new(), Origin::User).await
     }
 
     /// [`Self::send`] for a message at `hop` that delivers the tunnel
@@ -2154,6 +2217,7 @@ impl Session {
         text: String,
         hop: u32,
         incoming: Vec<Incoming>,
+        origin: Origin,
     ) -> Result<u64, SessionError> {
         let turn = {
             let mut log = self.lock();
@@ -2167,6 +2231,8 @@ impl Session {
                 text,
                 hop,
                 incoming,
+                origin,
+                cleared: false,
             });
             log.settle();
             log.dirty = true;
@@ -2202,31 +2268,39 @@ impl Session {
     /// dispatch or turn is under way, or the session exits.
     async fn dispatch(self: &Arc<Self>) {
         loop {
-            let (turn, text, hop, incoming, context) = {
+            let (item, context) = {
                 let mut log = self.lock();
                 if !log.ready_to_dispatch() {
                     return;
                 }
-                let Some(queued) = log.queue.pop_front() else {
+                let Some(item) = log.queue.pop_front() else {
                     return;
                 };
-                let Queued {
-                    turn,
-                    text,
-                    hop,
-                    incoming,
-                } = queued.clone();
-                log.in_flight = Some(queued);
+                log.in_flight = Some(item.clone());
                 // The turn is in flight: a crash from here interrupts it.
                 log.dirty = true;
                 log.current = Some(Current {
-                    turn,
+                    turn: item.turn,
                     delivered: false,
                 });
                 // Tunnel messages still waiting ride along as context.
                 let context = std::mem::take(&mut log.tunnel_waiting);
-                (turn, text, hop, incoming, context)
+                (item, context)
             };
+            // The mode policy is applied with the mode of this moment.
+            if !item.cleared
+                && let Some(gate) = self.gate_for(&item)
+            {
+                self.hold(item, context, gate);
+                return;
+            }
+            let Queued {
+                turn,
+                text,
+                hop,
+                incoming,
+                ..
+            } = item;
             let message = AgentEvent::UserMessage {
                 text,
                 turn: Some(turn),
@@ -2484,13 +2558,33 @@ impl Session {
         input: serde_json::Value,
         timeout: Duration,
     ) -> bool {
+        let tool = format!("{H7_MCP_SERVER}.{name}");
+        let auto = kind == ToolKind::Tunnel && self.tunnel.auto_approved(name);
+        self.ask_user(GATE_ID_PREFIX, tool, kind, input, timeout, auto)
+            .await
+    }
+
+    /// Asks the user for approval of something H7 itself gates (a plugin
+    /// tool call, a held message) and waits for the resolution, at most
+    /// `timeout`; true only if it was approved. The request passes through
+    /// the bus like a backend's; `auto` records the allow at once (the
+    /// user's `[tunnel] auto_approve`).
+    async fn ask_user(
+        self: &Arc<Self>,
+        prefix: &str,
+        tool: String,
+        kind: ToolKind,
+        input: serde_json::Value,
+        timeout: Duration,
+        auto: bool,
+    ) -> bool {
         let (id, interrupts, answer) = {
             let mut log = self.lock();
             if log.state == SessionState::Exited {
                 return false;
             }
             log.next_gate += 1;
-            let id = format!("{GATE_ID_PREFIX}{}", log.next_gate);
+            let id = format!("{prefix}{}", log.next_gate);
             let (tx, rx) = oneshot::channel();
             log.gates.insert(id.clone(), tx);
             (id, log.interrupts, rx)
@@ -2499,8 +2593,6 @@ impl Session {
             session: self,
             id: id.clone(),
         };
-        let tool = format!("{H7_MCP_SERVER}.{name}");
-        let auto = kind == ToolKind::Tunnel && self.tunnel.auto_approved(name);
         let request = AgentEvent::ApprovalRequested {
             id: id.clone(),
             tool: tool.clone(),
@@ -2531,7 +2623,7 @@ impl Session {
             if !log.pending.contains(&id) {
                 return false; // the bus dropped the request
             }
-            if kind == ToolKind::Tunnel && auto {
+            if auto {
                 // The user's `[tunnel] auto_approve`: both events are recorded.
                 log.append(AgentEvent::ApprovalResolved {
                     id: id.clone(),
@@ -2545,10 +2637,15 @@ impl Session {
             Err(_) => {
                 let mut log = self.lock();
                 if log.state != SessionState::Exited && log.pending.contains(&id) {
+                    let what = if prefix == GATE_ID_PREFIX {
+                        ", the tool did not run"
+                    } else {
+                        ""
+                    };
                     log.append(AgentEvent::Notice {
                         level: NoticeLevel::Warn,
                         text: format!(
-                            "no answer to approval {id} ({tool}) within {} s: denied, the tool did not run",
+                            "no answer to approval {id} ({tool}) within {} s: denied{what}",
                             timeout.as_secs()
                         ),
                     });
@@ -2560,6 +2657,179 @@ impl Session {
                 false
             }
         }
+    }
+
+    /// Who created the session.
+    pub(crate) fn creator(&self) -> Origin {
+        self.lock().creator.clone()
+    }
+
+    /// Applies the mode policy to `item` with the session's mode now: the
+    /// first sender whose message may not run unasked holds it. A sender
+    /// that may is told so once per mode (a notice in this session).
+    fn gate_for(&self, item: &Queued) -> Option<SendGate> {
+        let mut senders: Vec<Origin> = Vec::new();
+        if !item.origin.is_user() {
+            senders.push(item.origin.clone());
+        }
+        for message in &item.incoming {
+            let origin = match Address::parse(&message.envelope.from) {
+                Ok(Address::Session(id)) => Origin::Session(id),
+                Ok(Address::Plugin(name)) => Origin::Plugin(name),
+                _ => continue,
+            };
+            if !senders.contains(&origin) {
+                senders.push(origin);
+            }
+        }
+        if senders.is_empty() {
+            return None;
+        }
+        let backend = self.backend_info();
+        let (mode, target) = {
+            let log = self.lock();
+            let target = Provenance {
+                creator: log.creator.clone(),
+                mode_origin: log.mode_origin.clone(),
+            };
+            (log.mode.clone(), target)
+        };
+        let grants = self.tunnel.mode_grants();
+        let allowed = |plugin: &str| {
+            grants
+                .as_ref()
+                .map(|g| g.allowed_modes(plugin))
+                .unwrap_or_default()
+        };
+        let trust = grants.as_ref().is_some_and(|g| g.trust_unasked());
+        let mut unasked = Vec::new();
+        for sender in senders {
+            let sender_creator = match &sender {
+                Origin::Session(id) => self.tunnel.creator_of(id),
+                _ => None,
+            };
+            match send_gate(
+                &backend,
+                mode.as_deref(),
+                &target,
+                &sender,
+                sender_creator.as_ref(),
+                &allowed,
+                trust,
+            ) {
+                SendRule::Open => {}
+                SendRule::Unasked(why) => unasked.push((sender, why)),
+                SendRule::Held(gate) => return Some(gate),
+            }
+        }
+        let mode = mode.unwrap_or_else(|| "default".to_owned());
+        let mut log = self.lock();
+        for (sender, why) in unasked {
+            let key = (origin_label(&sender), mode.clone());
+            if log.unasked_noticed.contains(&key) {
+                continue;
+            }
+            log.append(AgentEvent::Notice {
+                level: NoticeLevel::Info,
+                text: format!(
+                    "messages from {} run without asking in mode {mode} ({why})",
+                    key.0
+                ),
+            });
+            log.unasked_noticed.push(key);
+        }
+        None
+    }
+
+    /// Holds `item`, the current turn's message, for the user's approval: the
+    /// turn stays current (nothing behind it runs) while the approval waits,
+    /// in a task of its own, so the sender is not kept waiting.
+    fn hold(self: &Arc<Self>, item: Queued, context: Vec<Incoming>, gate: SendGate) {
+        let turn = item.turn;
+        let from = origin_address(&gate.origin);
+        let subject = item
+            .incoming
+            .iter()
+            .find_map(|i| i.envelope.subject.clone());
+        let input = {
+            let mut log = self.lock();
+            if log.current
+                != Some(Current {
+                    turn,
+                    delivered: false,
+                })
+            {
+                // The session exited meanwhile.
+                log.tunnel_waiting.extend(item.incoming);
+                log.tunnel_waiting.extend(context);
+                return;
+            }
+            let mode = log.mode.clone().unwrap_or_else(|| "default".to_owned());
+            let input = serde_json::json!({
+                "from": from,
+                "mode": mode,
+                "subject": subject,
+                "text": crate::tunnel::cut(&item.text, HELD_TEXT_BYTES),
+                "reason": gate.reason,
+            });
+            // The waiting messages go back, ahead of any that come meanwhile.
+            let later = std::mem::replace(&mut log.tunnel_waiting, context);
+            log.tunnel_waiting.extend(later);
+            log.held = Some(item);
+            input
+        };
+        let session = Arc::clone(self);
+        tokio::spawn(
+            async move { session.await_held(turn, from, input).await }.with_current_subscriber(),
+        );
+    }
+
+    /// Waits for the user's answer to held turn `turn`: allowed, its message
+    /// is dispatched; denied (or unanswered, or interrupted), the turn ends
+    /// in error and its tunnel messages are refused.
+    async fn await_held(self: Arc<Self>, turn: u64, from: String, input: Value) {
+        let approved = self
+            .ask_user(
+                MESSAGE_GATE_PREFIX,
+                "h7.message".to_owned(),
+                ToolKind::Tunnel,
+                input,
+                HELD_TIMEOUT,
+                false,
+            )
+            .await;
+        let refused = {
+            let mut log = self.lock();
+            if log.current
+                != Some(Current {
+                    turn,
+                    delivered: false,
+                })
+            {
+                return; // the session exited and ended the turn
+            }
+            let Some(mut item) = log.held.take() else {
+                return;
+            };
+            log.current = None;
+            if approved {
+                item.cleared = true;
+                log.queue.push_front(item);
+                None
+            } else {
+                let reason = format!("message from {from} was denied");
+                log.fail_turn(turn, &reason);
+                log.queue_tunnel_batch();
+                log.settle();
+                Some((item.incoming, reason))
+            }
+        };
+        if let Some((incoming, reason)) = refused
+            && !incoming.is_empty()
+        {
+            self.tunnel.held_refused(&incoming, &reason);
+        }
+        self.dispatch_in_task().await;
     }
 
     /// Answers approval `approval_id` if it is pending and not claimed.
@@ -2953,6 +3223,24 @@ impl Drop for Reservation<'_> {
             registry.reserved.retain(|r| *r != id);
             registry.revoke_token(&id);
         }
+    }
+}
+
+/// How a sender reads in a notice: `plugin dispatch`, `session 3f2a`.
+fn origin_label(origin: &Origin) -> String {
+    match origin {
+        Origin::User => "the user".to_owned(),
+        Origin::Plugin(name) => format!("plugin {name}"),
+        Origin::Session(id) => format!("session {id}"),
+    }
+}
+
+/// A sender as a tunnel address: `plugin:dispatch`, `session:3f2a`.
+fn origin_address(origin: &Origin) -> String {
+    match origin {
+        Origin::User => h7_protocol::tunnel::USER.to_owned(),
+        Origin::Plugin(name) => format!("plugin:{name}"),
+        Origin::Session(id) => format!("session:{id}"),
     }
 }
 
@@ -5220,6 +5508,8 @@ mod tests {
                 text: "queued".into(),
                 hop: 0,
                 incoming: Vec::new(),
+                origin: Origin::User,
+                cleared: false,
             });
             log.settle();
         }

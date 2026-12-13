@@ -121,6 +121,20 @@ impl ConfigStore {
             .unwrap_or_default()
     }
 
+    /// `[tunnel] trust_unasked = true`: sessions may start turns of each
+    /// other even in modes that do not ask (see `plugins::send_gate`).
+    pub fn tunnel_trust_unasked(&self) -> bool {
+        let mut cache = self.lock();
+        self.refresh(&mut cache);
+        cache
+            .table
+            .get("tunnel")
+            .and_then(|t| t.as_table())
+            .and_then(|t| t.get("trust_unasked"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
     /// Sets (`Some`) or removes (`None`) a value, writing the file.
     pub fn set_plugin_value(
         &self,
