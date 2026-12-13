@@ -12,3 +12,13 @@ min_h7 = "0.1.0"
 [versions.permissions]
 sessions = "none"
 notify = true
+
+[[versions]]
+version = "0.2.0"
+commit = "59ec39e4bbf233f9339390f892270b6b5211228c"
+sha256 = "a791670b1fcefb74eb535778fe82be9a97af79482c09f8d5f5bdf48eaf4c98e3"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+sessions = "none"
+notify = true
