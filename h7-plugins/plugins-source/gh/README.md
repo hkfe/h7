@@ -82,6 +82,13 @@ h7 config set plugins.gh.poll_seconds 120
 network requests and never sees your token. It reads and writes no files,
 and drives no session (`/pr fix` sends to the session it runs in).
 
+## Tests
+
+`h7 plugin test h7-plugins/plugins-source/gh --yes` runs `tests/pr.luau`.
+The logic over gh's JSON (`lib/checks.luau`: classifying checks, reruns, the
+segments, log tails) is tested in `crates/h7-plugin/tests/first_party.rs`.
+No test calls gh or reaches the network.
+
 ## Waiting for
 
 - **Agent tunnel messages**: `/pr fix` failures sent as a message recorded as
