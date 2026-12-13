@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="924" height="594" viewBox="0 0 924 594">
+<style>text{font-family:"Cascadia Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px;white-space:pre}</style>
+<rect width="100%" height="100%" rx="6" fill="#0c0c10"/>
+<text x="327" y="159.25" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#dc5c75">██╗  ██╗███████╗</text>
+<text x="327" y="178.25" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#dc5c75">██║  ██║╚════██║</text>
+<text x="327" y="197.25" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#dc5c75">███████║    ██╔╝</text>
+<text x="327" y="216.25" textLength="135" lengthAdjust="spacingAndGlyphs" fill="#dc5c75">██╔══██║   ██╔╝</text>
+<text x="327" y="235.25" textLength="126" lengthAdjust="spacingAndGlyphs" fill="#dc5c75">██║  ██║   ██║</text>
+<text x="327" y="254.25" textLength="126" lengthAdjust="spacingAndGlyphs" fill="#dc5c75">╚═╝  ╚═╝   ╚═╝</text>
+<text x="327" y="292.25" textLength="225" lengthAdjust="spacingAndGlyphs" fill="#868a9c">h7 v0.1.0 · /work/project</text>
+<text x="12" y="330.25" textLength="441" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">                                   type a message</text>
+<text x="480" y="330.25" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#868a9c">to start</text>
+<text x="12" y="349.25" textLength="324" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">                                   /</text>
+<text x="480" y="349.25" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#868a9c">commands</text>
+<text x="12" y="368.25" textLength="396" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">                                   shift+tab</text>
+<text x="480" y="368.25" textLength="135" lengthAdjust="spacingAndGlyphs" fill="#868a9c">permission mode</text>
+<text x="12" y="387.25" textLength="333" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">                                   F1</text>
+<text x="480" y="387.25" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#868a9c">help</text>
+<text x="12" y="558.25" textLength="900" lengthAdjust="spacingAndGlyphs" fill="#3d4459">────────────────────────────────────────────────────────────────────────────────────────────────────</text>
+<text x="21" y="577.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc5c75" font-weight="bold">›</text>
+<text x="39" y="577.25" textLength="342" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-style="italic">type a message to start a session here</text>
+</svg>
