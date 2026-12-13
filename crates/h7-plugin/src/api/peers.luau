@@ -33,3 +33,4 @@ h7.task.spawn = function(fn, opts)
         return fn(t)
     end, opts)
 end
+h7.emit = wrap(raw.peers_emit)

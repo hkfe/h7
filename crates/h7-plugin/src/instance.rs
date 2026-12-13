@@ -39,8 +39,8 @@ use crate::gate::{Gate, WatchGuard, Watchdog};
 use crate::limits::{
     CALL_IO_BYTES, COMMAND_BUDGET, COMPLETION_BUDGET, DEFAULT_MEMORY_BYTES, FAULT_LIMIT,
     FORMAT_BUDGET, HOOK_BUDGET, JOB_QUEUE, LOAD_BUDGET, MAX_COMPLETIONS, MAX_EVENT_BYTES,
-    MAX_MODULE_BYTES, STATUS_BUDGET, STATUS_CHARS, STOP_GRACE, TOOL_BUDGET, TOOL_IO_BYTES,
-    UI_BUDGET, UNRESPONSIVE_AFTER,
+    MAX_MODULE_BYTES, PLUGIN_EVENT_BUDGET, STATUS_BUDGET, STATUS_CHARS, STOP_GRACE, TOOL_BUDGET,
+    TOOL_IO_BYTES, UI_BUDGET, UNRESPONSIVE_AFTER,
 };
 use crate::link::SessionLink;
 use crate::permissions::Grants;
@@ -583,7 +583,6 @@ impl PluginHandle {
     }
 
     /// Queues a job nobody waits for.
-    #[allow(dead_code, reason = "used by plugin events (Task 19)")]
     pub(crate) fn post_ext(&self, run: ExtRun) -> Result<(), Fault> {
         if !self.is_running() {
             return Err(Fault::Stopped);
@@ -641,6 +640,31 @@ impl PluginHandle {
             Ok(result) => result,
             Err(Fault::QueueFull) => Err(PeerError::Busy),
             Err(_) => Err(PeerError::Stopped),
+        }
+    }
+
+    /// Hands a plugin event to this plugin's handlers for `name` without waiting. A raise or an
+    /// overrun counts a fault here; a full queue drops the event for this listener (logged).
+    pub(crate) fn plugin_event(&self, from: &str, name: &str, data: serde_json::Value) {
+        let deadline = Instant::now() + PLUGIN_EVENT_BUDGET;
+        let faults = Arc::clone(&self.faults);
+        let (from, name_owned) = (from.to_owned(), name.to_owned());
+        let run: ExtRun = Box::new(move |shared: Rc<Shared>| {
+            Box::pin(async move {
+                if let Err(fault) = shared
+                    .plugin_event(&from, &name_owned, &data, deadline)
+                    .await
+                {
+                    faults.fault(&shared.name, &fault);
+                }
+            })
+        });
+        match self.post_ext(run) {
+            Ok(()) => {}
+            Err(Fault::QueueFull) => {
+                tracing::warn!(plugin = %self.name, event = name, "job queue full; plugin event dropped");
+            }
+            Err(_) => {}
         }
     }
 
@@ -1386,6 +1410,39 @@ impl Shared {
             Err(HandlerError::Memory) => Err(PeerError::Failed("out of memory".into())),
             Err(HandlerError::Poisoned) => Err(PeerError::Stopped),
         }
+    }
+
+    /// Runs every handler of plugin event `name`, each with `(data, { plugin, name })`.
+    async fn plugin_event(
+        &self,
+        from: &str,
+        name: &str,
+        data: &serde_json::Value,
+        deadline: Instant,
+    ) -> Result<(), Fault> {
+        let handlers: Vec<Function> = self
+            .registry
+            .borrow()
+            .plugin_events
+            .iter()
+            .filter(|h| h.name == name)
+            .map(|h| h.handler.clone())
+            .collect();
+        let short = name.split_once(':').map_or(name, |(_, e)| e);
+        for handler in handlers {
+            if Instant::now() >= deadline {
+                return Err(Fault::Timeout);
+            }
+            let value = to_lua(&self.lua, data).map_err(lua_fault)?;
+            let meta = self.lua.create_table().map_err(lua_fault)?;
+            meta.raw_set("plugin", from).map_err(lua_fault)?;
+            meta.raw_set("name", short).map_err(lua_fault)?;
+            meta.set_readonly(true);
+            self.call(&handler, (value, meta), deadline)
+                .await
+                .map_err(Fault::from)?;
+        }
+        Ok(())
     }
 
     fn heap_over_ninety_percent(&self) -> bool {

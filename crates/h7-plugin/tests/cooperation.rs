@@ -469,3 +469,33 @@ async fn slow_closes_do_not_stop_a_cancelled_workflow_from_ending() {
         .collect();
     assert!(open.is_empty(), "still open: {open:?}");
 }
+
+#[tokio::test]
+async fn an_event_is_recorded_only_when_the_emitter_names_a_session() {
+    let h = Harness::start(&["build-watch", "build-fan"]).await;
+    let s = h.session().await;
+    let before = h.all_events(&s).await.len();
+    h.run_command(&s, "build", "").await.unwrap();
+    // Unrecorded: nothing new in the log.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(h.all_events(&s).await.len(), before);
+    h.run_command(&s, "build", "record").await.unwrap();
+    let events = h
+        .wait_event(&s, |e| matches!(e, AgentEvent::Custom { .. }))
+        .await;
+    let Some(AgentEvent::Custom {
+        plugin,
+        name,
+        data,
+        view,
+    }) = events
+        .into_iter()
+        .find(|e| matches!(e, AgentEvent::Custom { .. }))
+    else {
+        unreachable!("wait_event returned a custom event")
+    };
+    assert_eq!((plugin.as_str(), name.as_str()), ("build-watch", "done"));
+    assert_eq!(data, serde_json::json!({ "ok": true }));
+    assert!(view.is_some(), "the emitter's formatter made the view");
+    h.finish().await;
+}

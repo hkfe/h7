@@ -98,6 +98,33 @@ fn on(
         ));
     };
     let kind = utf8(kind, "h7.on: the event type")?;
+    if kind.contains(':') {
+        let Some((owner, _)) = crate::api::peers::is_plugin_event_name(&kind) else {
+            return Err(HostError::invalid_argument(format!(
+                "h7.on: {kind:?} is not a plugin event name (plugin:event, event in a-z 0-9 _ . -)"
+            )));
+        };
+        // A plugin hears its own events freely; another plugin's need `plugins = ["owner"]`.
+        if owner != grants.plugin() {
+            grants.peer(owner)?;
+        }
+        let Value::Function(handler) = handler else {
+            return Err(HostError::invalid_argument(
+                "h7.on: the handler must be a function",
+            ));
+        };
+        if reg.hooks.len() + reg.topics.len() + reg.plugin_events.len() >= MAX_HOOKS {
+            return Err(HostError::new(
+                ErrorCode::Limit,
+                format!("h7.on: at most {MAX_HOOKS} hooks"),
+            ));
+        }
+        reg.plugin_events.push(TopicHook {
+            name: kind,
+            handler,
+        });
+        return Ok(());
+    }
     if NOT_HOOKABLE.contains(&kind.as_str()) {
         return Err(HostError::invalid_argument(format!(
             "h7.on: {kind} events do not pass through plugins"
@@ -118,7 +145,7 @@ fn on(
                 "h7.on: the handler must be a function",
             ));
         };
-        if reg.hooks.len() + reg.topics.len() >= MAX_HOOKS {
+        if reg.hooks.len() + reg.topics.len() + reg.plugin_events.len() >= MAX_HOOKS {
             return Err(HostError::new(
                 ErrorCode::Limit,
                 format!("h7.on: at most {MAX_HOOKS} hooks"),
@@ -145,7 +172,7 @@ fn on(
             "h7.on: the handler must be a function",
         ));
     };
-    if reg.hooks.len() >= MAX_HOOKS {
+    if reg.hooks.len() + reg.plugin_events.len() >= MAX_HOOKS {
         return Err(HostError::new(
             ErrorCode::Limit,
             format!("h7.on: at most {MAX_HOOKS} hooks"),
@@ -578,6 +605,51 @@ mod tests {
 
     use super::*;
     use crate::test_util::{SECOND, TestState, on_plugin_thread};
+    use h7_protocol::plugin::PermissionSet;
+    use std::time::Duration;
+
+    #[test]
+    fn plugin_event_hooks_need_the_peer_grant_except_for_ones_own() {
+        on_plugin_thread(|| async {
+            let grants = Grants::new(
+                "test-plugin",
+                std::path::Path::new("/p"),
+                PermissionSet {
+                    plugins: vec!["build".into()],
+                    ..Default::default()
+                },
+            );
+            let st = TestState::with_parts(grants, None);
+            st.open_registry();
+            let out = st
+                .run(
+                    r#"h7.on("test-plugin:done", function() end)
+                       h7.on("build:finished", function() end)
+                       h7.on("build:finished", function() end)
+                       local ok1, e1 = pcall(h7.on, "other:x", function() end)
+                       local ok2, e2 = pcall(h7.on, "build:Bad", function() end)
+                       local ok3, e3 = pcall(h7.on, "build:", function() end)
+                       return e1.code, e1.message, e2.code, e3.code"#,
+                    Duration::from_secs(1),
+                )
+                .await
+                .unwrap();
+            let v: Vec<String> = out.into_iter().map(|v| v.to_string().unwrap()).collect();
+            assert_eq!(v[0], "permission_denied");
+            assert_eq!(
+                v[1],
+                "plugin test-plugin may not call or hear plugin other (plugin.toml grants: plugins = [\"build\"])"
+            );
+            assert_eq!(
+                (v[2].as_str(), v[3].as_str()),
+                ("invalid_argument", "invalid_argument")
+            );
+            st.close_registry();
+            let reg = st.registry.borrow();
+            assert_eq!(reg.plugin_events.len(), 3);
+            assert!(reg.hooks.is_empty() && reg.topics.is_empty());
+        });
+    }
 
     #[test]
     fn hooks_are_registered_with_their_type() {
