@@ -1,0 +1,289 @@
+//! The core API against the fake `claude` and fixture folders.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
+
+use h7_core::{Approval, Core, Event, Open, Scope};
+use serde_json::{Value, json};
+
+fn fake_claude() -> PathBuf {
+    let exe = std::env::current_exe().expect("test exe path");
+    let dir = exe.parent().and_then(|d| d.parent()).expect("target dir");
+    let path = dir.join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        path.exists(),
+        "fake-claude is not built: run `cargo test --workspace`"
+    );
+    path
+}
+
+fn claude_fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../h7-claude/tests/fixtures")
+        .join(name)
+}
+
+struct World {
+    temp: tempfile::TempDir,
+    core: Core,
+}
+
+impl World {
+    /// Temp H7 and Claude folders; config points at fake-claude.
+    fn new() -> World {
+        let temp = tempfile::tempdir().unwrap();
+        let h7 = temp.path().join("h7");
+        fs::create_dir_all(&h7).unwrap();
+        let config = format!("claude = {}\n", toml_string(&fake_claude()));
+        fs::write(h7.join("config.toml"), config).unwrap();
+        let core = Core::new(h7, temp.path().join("claude")).unwrap();
+        World { temp, core }
+    }
+
+    /// A chat folder where fake-claude will replay `fixture`.
+    fn folder(&self, name: &str, fixture: &str) -> PathBuf {
+        let dir = self.temp.path().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::copy(claude_fixture(fixture), dir.join("fake-claude.jsonl")).unwrap();
+        dir
+    }
+
+    /// A stored Claude chat `id` that ran in `dir`.
+    fn stored_chat(&self, dir: &Path, id: &str) {
+        let project = self
+            .temp
+            .path()
+            .join("claude/projects")
+            .join(h7_history_key(dir));
+        fs::create_dir_all(&project).unwrap();
+        let user = json!({"type": "user", "message": {"role": "user", "content": "earlier question"},
+                          "cwd": dir, "sessionId": id});
+        let reply = json!({"type": "assistant", "message": {"role": "assistant",
+                           "content": [{"type": "text", "text": "earlier answer"}]}});
+        fs::write(
+            project.join(format!("{id}.jsonl")),
+            format!("{user}\n{reply}\n"),
+        )
+        .unwrap();
+    }
+}
+
+fn h7_history_key(dir: &Path) -> String {
+    dir.to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+fn toml_string(path: &Path) -> String {
+    format!("'{}'", path.display())
+}
+
+fn until(events: &Receiver<Event>, stop: impl Fn(&Event) -> bool) -> Vec<Event> {
+    let mut seen = Vec::new();
+    loop {
+        let event = events
+            .recv_timeout(Duration::from_secs(10))
+            .expect("event in time");
+        let done = stop(&event);
+        seen.push(event);
+        if done {
+            return seen;
+        }
+    }
+}
+
+fn log_args(dir: &Path) -> Vec<Vec<String>> {
+    fs::read_to_string(dir.join("fake-claude.log"))
+        .unwrap()
+        .lines()
+        .filter(|l| l.starts_with('['))
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn log_lines(dir: &Path) -> Vec<Value> {
+    fs::read_to_string(dir.join("fake-claude.log"))
+        .unwrap()
+        .lines()
+        .filter(|l| l.starts_with('{'))
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_new_chat_starts_claude_on_the_first_message() {
+    let world = World::new();
+    let dir = world.folder("new", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    assert!(!session.status().running);
+    assert!(!dir.join("fake-claude.log").exists());
+    let events = session.subscribe();
+    session.send("Reply with exactly: pong").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert_eq!(
+        seen[0],
+        Event::UserMessage {
+            text: "Reply with exactly: pong".into()
+        }
+    );
+    assert!(matches!(seen[1], Event::Started { .. }));
+    let status = session.status();
+    assert_eq!(
+        status.session_id.as_deref(),
+        Some("4dc73d39-8383-4de2-9a29-ae27cf1d62c5")
+    );
+    assert_eq!(status.model.as_deref(), Some("claude-fable-5-2"));
+    assert!(!status.busy);
+    assert!(status.running);
+    assert!(status.cost_usd > 0.0);
+    assert!(!log_args(&dir)[0].contains(&"--resume".to_string()));
+    assert_eq!(session.slash_commands(), ["example-command", "review"]);
+}
+
+#[test]
+fn an_old_chat_shows_its_history_and_resumes_in_its_folder() {
+    let world = World::new();
+    let dir = world.folder("old", "resume.jsonl");
+    world.stored_chat(&dir, "chat-1");
+    let session = world.core.open(Open::Chat("chat-1".into())).unwrap();
+    assert_eq!(
+        session.history(),
+        vec![
+            Event::UserMessage {
+                text: "earlier question".into()
+            },
+            Event::Text {
+                text: "earlier answer".into()
+            },
+        ]
+    );
+    assert_eq!(session.status().cwd, dir);
+    let events = session.subscribe();
+    session.send("and now?").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let args = &log_args(&dir)[0];
+    let at = args.iter().position(|a| a == "--resume").unwrap();
+    assert_eq!(args[at + 1], "chat-1");
+}
+
+#[test]
+fn approvals_are_answered_with_the_input_claude_asked_about() {
+    let world = World::new();
+    let dir = world.folder("approve", "approval_allow.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("create a file").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let Some(Event::ApprovalNeeded { request_id, .. }) = seen.last() else {
+        unreachable!()
+    };
+    session.approve(request_id, Approval::Allow).unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let reply = &log_lines(&dir)[1]["response"]["response"];
+    assert_eq!(reply["updatedInput"]["content"], "hi");
+}
+
+#[test]
+fn questions_are_answered_with_answers() {
+    let world = World::new();
+    let dir = world.folder("ask", "ask_user_question.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("help me pick").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::Question { .. }));
+    let Some(Event::Question { request_id, .. }) = seen.last() else {
+        unreachable!()
+    };
+    let answers = BTreeMap::from([("What should the project be?".into(), "A game".into())]);
+    session.answer(request_id, answers).unwrap();
+    drop(session);
+    let reply = &log_lines(&dir)[1]["response"]["response"];
+    assert_eq!(
+        reply["updatedInput"]["answers"]["What should the project be?"],
+        "A game"
+    );
+    assert!(reply["updatedInput"]["questions"].is_array());
+}
+
+#[test]
+fn after_claude_exits_the_next_message_restarts_it_with_resume() {
+    let world = World::new();
+    let dir = world.folder("crash", "text.jsonl");
+    fs::write(dir.join("fake-claude.exit"), "1").unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(!session.status().running);
+    session.send("two").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let args = log_args(&dir);
+    assert_eq!(args.len(), 2);
+    assert!(args[1].contains(&"4dc73d39-8383-4de2-9a29-ae27cf1d62c5".to_string()));
+}
+
+#[test]
+fn model_and_mode_chosen_before_the_first_message_go_on_the_command_line() {
+    let world = World::new();
+    let dir = world.folder("flags", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.set_model("haiku").unwrap();
+    session.set_mode("plan").unwrap();
+    assert_eq!(
+        events.recv().unwrap(),
+        Event::ModelChanged {
+            model: "haiku".into()
+        }
+    );
+    assert_eq!(
+        events.recv().unwrap(),
+        Event::ModeChanged {
+            mode: "plan".into()
+        }
+    );
+    session.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let args = log_args(&dir)[0].join(" ");
+    assert!(
+        args.contains("--model haiku --permission-mode plan"),
+        "{args}"
+    );
+}
+
+#[test]
+fn chats_can_be_named_and_pinned_in_h7() {
+    let world = World::new();
+    let here = world.folder("here", "text.jsonl");
+    let other = world.folder("other", "text.jsonl");
+    world.stored_chat(&here, "chat-here");
+    world.stored_chat(&other, "chat-other");
+    let ids = |scope| {
+        world
+            .core
+            .list_chats(scope)
+            .into_iter()
+            .map(|c| c.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(Scope::Here(here.clone())), ["chat-here"]);
+    assert_eq!(ids(Scope::All(here.clone())), ["chat-here", "chat-other"]);
+    world.core.pin_chat("chat-other", true).unwrap();
+    world.core.rename_chat("chat-other", "Pinned one").unwrap();
+    let chats = world.core.list_chats(Scope::All(here.clone()));
+    assert_eq!(chats[0].id, "chat-other");
+    assert_eq!(chats[0].title, "Pinned one");
+    assert_eq!(world.core.newest_chat_in(&here).unwrap().id, "chat-here");
+}
+
+#[test]
+fn opening_an_unknown_chat_is_an_error() {
+    let world = World::new();
+    assert!(world.core.open(Open::Chat("nope".into())).is_err());
+}

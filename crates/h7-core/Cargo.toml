@@ -1,0 +1,19 @@
+[package]
+name = "h7-core"
+description = "Sessions and the core API that the TUI and scripts use."
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+h7-claude = { path = "../h7-claude" }
+h7-history = { path = "../h7-history" }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
