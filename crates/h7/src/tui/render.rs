@@ -71,9 +71,7 @@ pub fn view(app: &App, width: u16, max_height: u16) -> View {
         .flat_map(|line| wrap_hanging(line, w))
         .collect();
     if let Some(elapsed) = app.working_for() {
-        if !top.is_empty() {
-            top.push(Line::default());
-        }
+        top.push(Line::default());
         let label = if app.transcript.thinking() {
             "Thinking"
         } else {
