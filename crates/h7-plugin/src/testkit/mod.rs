@@ -322,6 +322,7 @@ async fn run_file(
         system: Default::default(),
         tasks: Default::default(),
         ext: Default::default(),
+        peers: None,
     });
     let mut prelude = None;
     let built = sandbox::build(tests_dir, &[], DEFAULT_MEMORY_BYTES, |lua| {
