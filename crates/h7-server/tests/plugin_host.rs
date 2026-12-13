@@ -600,7 +600,8 @@ async fn plugin_and_config_queries_wait_for_the_plugins_to_start() {
     let plugins: PluginListResult = ok(c.request(method::PLUGIN_LIST, json!({})).await);
     assert_eq!(plugins.plugins.len(), 1, "{plugins:?}");
     let tools: ToolListResult = ok(c.request(method::TOOL_LIST, json!({})).await);
-    assert_eq!(tools.tools.len(), 1, "{tools:?}");
+    // AgentTunnel's six built-ins, then the plugin's tool.
+    assert_eq!(tools.tools.len(), 7, "{tools:?}");
     let commands: CommandListResult = ok(c.request(method::COMMAND_LIST, json!({})).await);
     assert!(
         commands.commands.iter().any(|c| c.name == "hello"),
@@ -661,10 +662,14 @@ async fn hello_advertises_commands_and_plugins_only_with_a_host() {
     let list: CommandListResult = ok(c.request(method::COMMAND_LIST, json!({})).await);
     let names: Vec<_> = list.commands.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["model", "permissions"]);
-    for name in [method::PLUGIN_LIST, method::TOOL_LIST] {
-        let (code, _) = err(c.request(name, json!({})).await);
-        assert_eq!(code, code::METHOD_NOT_FOUND, "{name}");
-    }
+    let (code, _) = err(c.request(method::PLUGIN_LIST, json!({})).await);
+    assert_eq!(code, code::METHOD_NOT_FOUND);
+    // Without a host only AgentTunnel's built-ins are listed.
+    let tools: ToolListResult = ok(c.request(method::TOOL_LIST, json!({})).await);
+    assert!(
+        tools.tools.iter().all(|t| t.name.starts_with("h7_")),
+        "{tools:?}"
+    );
     shutdown(c, server).await;
 }
 
@@ -772,8 +777,9 @@ async fn plugin_and_tool_methods_reach_the_host() {
     );
 
     let tools: ToolListResult = ok(c.request(method::TOOL_LIST, json!({})).await);
-    assert_eq!(tools.tools.len(), 1);
-    assert_eq!(tools.tools[0].name, "echo");
+    assert_eq!(tools.tools.len(), 7);
+    assert_eq!(tools.tools[0].name, "h7_sessions");
+    assert_eq!(tools.tools[6].name, "echo");
     shutdown(c, server).await;
 }
 

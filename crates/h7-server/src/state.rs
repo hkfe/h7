@@ -176,7 +176,7 @@ impl ServerState {
     }
 
     pub fn with_plugins(sessions: SessionManager, plugins: Option<Arc<dyn PluginHost>>) -> Self {
-        Self {
+        let state = Self {
             inner: Arc::new(Inner {
                 started: Instant::now(),
                 next_client_id: AtomicU64::new(1),
@@ -189,7 +189,22 @@ impl ServerState {
                 closing: watch::channel(false).0,
                 shutdown: watch::channel(false).0,
             }),
-        }
+        };
+        // The user's `[tunnel] auto_approve`, read from config.toml at each use.
+        let weak = state.downgrade();
+        state
+            .sessions()
+            .tunnel()
+            .set_auto_approve(Arc::new(move |class| {
+                weak.upgrade().is_some_and(|state| {
+                    state
+                        .config()
+                        .tunnel_auto_approve()
+                        .iter()
+                        .any(|c| c == class.name())
+                })
+            }));
+        state
     }
 
     fn clients(&self) -> MutexGuard<'_, HashMap<u64, (ClientHandle, watch::Sender<bool>)>> {

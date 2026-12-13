@@ -118,6 +118,7 @@ fn every_codex_fixture_conforms() {
                 sandbox: "read-only",
             },
             program: "codex".into(),
+            instructions: None,
         });
         let events: Vec<AgentEvent> = fixture
             .lines()
@@ -155,6 +156,7 @@ async fn fake_session(
         permission_mode: None,
         model: None,
         tools,
+        instructions: None,
     };
     let mut handle = FakeBackend.spawn(config).await.unwrap();
     let mut events = Vec::new();
@@ -212,7 +214,8 @@ async fn every_fake_script_conforms() {
             fake_session(
                 Some(PluginTools {
                     launch: None,
-                    host: super::stub_host(),
+                    host: Some(super::stub_host()),
+                    builtins: None,
                 }),
                 &[
                     r#"call echo {"text":"hi"}"#,
@@ -231,7 +234,8 @@ async fn every_fake_script_conforms() {
             fake_session(
                 Some(PluginTools {
                     launch: None,
-                    host: super::stub_host(),
+                    host: Some(super::stub_host()),
+                    builtins: None,
                 }),
                 &["call echo", "ask edit", "approve"],
                 false,
@@ -265,6 +269,7 @@ async fn codex_session(messages: &[&str], approved: bool) -> Vec<AgentEvent> {
         permission_mode: None,
         model: None,
         tools: None,
+        instructions: None,
     };
     let backend = CodexBackend::with_program(testing::example("fake_codex"), vec![]);
     let mut handle = backend.spawn(config).await.unwrap();
@@ -323,6 +328,7 @@ async fn every_codex_script_conforms() {
         permission_mode: None,
         model: None,
         tools: None,
+        instructions: None,
     };
     let backend = CodexBackend::with_program(testing::example("fake_codex"), vec![]);
     let mut handle = backend.spawn(config).await.unwrap();

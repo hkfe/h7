@@ -210,6 +210,8 @@ pub struct ProcessSpec {
     pub backend: &'static str,
     pub program: PathBuf,
     pub args: Vec<String>,
+    /// Extra environment variables for the child.
+    pub env: Vec<(String, String)>,
     pub cwd: PathBuf,
     pub codec: Box<dyn LineCodec>,
     /// How long the child may take to exit after its stdin is closed.
@@ -254,6 +256,7 @@ pub fn spawn_json_lines(spec: ProcessSpec) -> anyhow::Result<BackendHandle> {
     let mut command = Command::new(&spec.program);
     command
         .args(&spec.args)
+        .envs(spec.env.iter().map(|(k, v)| (k, v)))
         .current_dir(&spec.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -901,6 +904,7 @@ mod tests {
             backend: "test",
             program: program.to_path_buf(),
             args: args.to_vec(),
+            env: Vec::new(),
             cwd: std::env::temp_dir(),
             codec: Box::new(codec),
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,

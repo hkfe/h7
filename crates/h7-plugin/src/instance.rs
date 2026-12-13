@@ -1533,6 +1533,7 @@ impl Shared {
                 session_id,
                 Rc::clone(&approvals),
                 self.link.clone(),
+                protected_approvals(&current),
             )
             .map_err(lua_fault)?;
             let value = to_lua(&self.lua, &current).map_err(lua_fault)?;
@@ -1889,6 +1890,19 @@ impl Shared {
                 other.type_name()
             ))),
         }
+    }
+}
+
+/// The approvals in `event` a hook may deny but never allow: a tunnel tool's
+/// request (kind `tunnel`) and a held tunnel message (`h7-msg-*`).
+fn protected_approvals(event: &AgentEvent) -> Vec<String> {
+    match event {
+        AgentEvent::ApprovalRequested { id, kind, .. }
+            if *kind == h7_protocol::event::ToolKind::Tunnel || id.starts_with("h7-msg-") =>
+        {
+            vec![id.clone()]
+        }
+        _ => Vec::new(),
     }
 }
 

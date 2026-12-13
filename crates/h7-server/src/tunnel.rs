@@ -39,6 +39,7 @@
 pub mod store;
 #[cfg(test)]
 mod tests;
+pub mod tools;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -409,12 +410,38 @@ impl Address {
     }
 }
 
+/// Whether the user lets H7 answer approvals of one class of tunnel tools
+/// itself (`[tunnel] auto_approve` in `config.toml`).
+pub type AutoApprove = Arc<dyn Fn(tools::Class) -> bool + Send + Sync>;
+
 /// The router. Shared by the session manager and every session.
 pub struct Tunnel {
     registry: Weak<Mutex<Registry>>,
     state: Mutex<TunnelState>,
     activity: broadcast::Sender<TunnelActivity>,
     store: TunnelStore,
+    auto_approve: Mutex<Option<AutoApprove>>,
+}
+
+/// Runs the built-in tools for the fake backend, in process.
+pub(crate) struct BuiltinTools(pub(crate) Weak<Tunnel>);
+
+#[async_trait::async_trait]
+impl crate::backend::ToolRunner for BuiltinTools {
+    async fn call_tool(
+        &self,
+        session_id: &str,
+        name: &str,
+        input: Value,
+    ) -> h7_protocol::plugin::ToolCallResult {
+        match self.0.upgrade() {
+            Some(tunnel) => tunnel.call_tool(session_id, name, input).await,
+            None => h7_protocol::plugin::ToolCallResult {
+                text: "the server is shutting down".into(),
+                is_error: true,
+            },
+        }
+    }
 }
 
 impl Tunnel {
@@ -424,7 +451,29 @@ impl Tunnel {
             state: Mutex::new(TunnelState::default()),
             activity: broadcast::channel(ACTIVITY_CAPACITY).0,
             store,
+            auto_approve: Mutex::new(None),
         }
+    }
+
+    /// Sets how H7 learns the user's `[tunnel] auto_approve`.
+    pub fn set_auto_approve(&self, auto_approve: AutoApprove) {
+        *self
+            .auto_approve
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(auto_approve);
+    }
+
+    /// True if the user lets H7 approve calls of tunnel tool `tool` itself.
+    pub fn auto_approved(&self, tool: &str) -> bool {
+        let Some(class) = tools::class(tool) else {
+            return false;
+        };
+        let check = self
+            .auto_approve
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        check.is_some_and(|check| check(class))
     }
 
     fn lock(&self) -> MutexGuard<'_, TunnelState> {

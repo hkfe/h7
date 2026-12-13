@@ -439,6 +439,11 @@ pub(crate) fn find_session(registry: &Mutex<Registry>, id: &str) -> Option<Arc<S
         .cloned()
 }
 
+/// Every session in `registry`, oldest first.
+pub(crate) fn all_sessions(registry: &Mutex<Registry>) -> Vec<Arc<Session>> {
+    lock_registry(registry).all.clone()
+}
+
 /// The sessions in `registry` that have not exited, oldest first.
 pub(crate) fn live_sessions(registry: &Mutex<Registry>) -> Vec<Arc<Session>> {
     let all = lock_registry(registry).all.clone();
@@ -696,30 +701,37 @@ impl SessionManager {
             registry: &self.sessions,
             id: Some(id.clone()),
         };
-        let tools = match &self.options.plugins {
-            Some(host) if info.tool_injection && !host.tools().is_empty() => {
-                let launch = match &self.options.bridge {
-                    Some(bridge) => {
-                        // Revoked with the reservation if `create` fails.
-                        let token = bridge_token()?;
-                        let launch = bridge.for_session(&id, &token);
-                        self.sessions().tokens.push((token, id.clone()));
-                        Some(launch)
-                    }
-                    None => None,
-                };
-                Some(PluginTools {
-                    launch,
-                    host: Arc::clone(host),
-                })
-            }
-            _ => None,
+        // Every session whose agent takes extra tools gets the bridge, for
+        // AgentTunnel's built-ins, whether or not a plugin is loaded.
+        let tools = if info.tool_injection {
+            let launch = match &self.options.bridge {
+                Some(bridge) => {
+                    // Revoked with the reservation if `create` fails.
+                    let token = bridge_token()?;
+                    let launch = bridge.for_session(&id, &token);
+                    self.sessions().tokens.push((token, id.clone()));
+                    Some(launch)
+                }
+                None => None,
+            };
+            Some(PluginTools {
+                launch,
+                host: self.options.plugins.clone(),
+                builtins: Some(Arc::new(crate::tunnel::BuiltinTools(Arc::downgrade(
+                    &self.tunnel,
+                )))),
+            })
+        } else {
+            None
         };
         let config = SessionConfig {
             session_id: id.clone(),
             cwd: params.cwd.clone(),
             permission_mode: params.permission_mode.clone(),
             model: None,
+            instructions: tools
+                .as_ref()
+                .map(|_| crate::tunnel::tools::instructions(&id, None)),
             tools,
         };
         let describer = Arc::clone(&backend);
@@ -905,8 +917,13 @@ impl SessionManager {
         if !session.gate_tools {
             return Ok(true);
         }
+        let kind = if crate::tunnel::tools::is_builtin(name) {
+            ToolKind::Tunnel
+        } else {
+            ToolKind::Plugin
+        };
         Ok(session
-            .gate_tool(name, input, self.tool_approval_timeout)
+            .gate_tool(name, kind, input, self.tool_approval_timeout)
             .await)
     }
 
@@ -1190,6 +1207,11 @@ struct Log {
     accept: AcceptPolicy,
     /// Tunnel sends made in the turn in flight.
     tunnel_sends: u32,
+    /// Pending approvals of kind `tunnel`: only the user (or the user's
+    /// `[tunnel] auto_approve`) may allow them, never a plugin hook.
+    tunnel_pending: Vec<String>,
+    /// Tunnel approvals the user's `auto_approve` answers, not yet answered.
+    auto_approvals: Vec<String>,
 }
 
 /// What snapshots say about a session that never changes.
@@ -1280,8 +1302,11 @@ impl Log {
                 }
             }
             // A repeated request for an id already pending stays one entry.
-            AgentEvent::ApprovalRequested { id, .. } if !self.pending.contains(id) => {
+            AgentEvent::ApprovalRequested { id, kind, .. } if !self.pending.contains(id) => {
                 self.pending.push(id.clone());
+                if *kind == ToolKind::Tunnel {
+                    self.tunnel_pending.push(id.clone());
+                }
             }
             AgentEvent::ApprovalResolved { id, .. } => {
                 let Some(index) = self.pending.iter().position(|p| p == id) else {
@@ -1290,6 +1315,8 @@ impl Log {
                 };
                 self.pending.remove(index);
                 self.claimed.retain(|c| c != id);
+                self.tunnel_pending.retain(|t| t != id);
+                self.auto_approvals.retain(|t| t != id);
                 if let Some(gate) = self.gates.remove(id)
                     && let AgentEvent::ApprovalResolved { approved, .. } = &event
                 {
@@ -1620,6 +1647,8 @@ impl Session {
                 inbox_news: false,
                 accept: AcceptPolicy::Open,
                 tunnel_sends: 0,
+                tunnel_pending: Vec::new(),
+                auto_approvals: Vec::new(),
             }),
             state,
             disk_done,
@@ -1682,7 +1711,7 @@ impl Session {
             .map(drop)
     }
 
-    fn info(&self) -> SessionInfo {
+    pub(crate) fn info(&self) -> SessionInfo {
         let log = self.lock();
         SessionInfo {
             id: self.id.clone(),
@@ -1862,6 +1891,19 @@ impl Session {
                 }
             }
         }
+        // Tunnel tool approvals the user lets H7 answer (`[tunnel] auto_approve`).
+        let auto: Vec<String> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ApprovalRequested {
+                    id,
+                    tool,
+                    kind: ToolKind::Tunnel,
+                    ..
+                } if self.tunnel.auto_approved(tool) => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
         let mut log = self.lock();
         // It may have exited while the bus ran (a panic in a dispatch, say).
         if log.state == SessionState::Exited {
@@ -1873,6 +1915,11 @@ impl Session {
         }
         for event in events {
             log.append(event);
+        }
+        for id in auto {
+            if log.pending.contains(&id) {
+                log.auto_approvals.push(id);
+            }
         }
         if exits {
             log.set_state(SessionState::Exited);
@@ -1943,11 +1990,19 @@ impl Session {
     /// Carries out what hooks asked for once their event is recorded: each
     /// approval is answered as a client's would be (first answer wins), in a
     /// task of its own so the pump never waits for it.
+    ///
+    /// Called with the session lock held (by a dispatch): it takes no lock
+    /// itself, only its tasks do.
     fn apply_after(self: &Arc<Self>, after: AfterRecord) {
         for (approval_id, approved) in after.approvals {
             let session = Arc::clone(self);
             tokio::spawn(
                 async move {
+                    // Only the human provides the allow for a tunnel tool.
+                    if approved && session.lock().tunnel_pending.contains(&approval_id) {
+                        tracing::warn!(session_id = %session.id, %approval_id, "a plugin hook may not allow a tunnel approval; ignored");
+                        return;
+                    }
                     if let Err(error) = session.approve(approval_id, approved).await {
                         tracing::debug!(session_id = %session.id, %error, "a plugin's approval was not applied");
                     }
@@ -1979,6 +2034,23 @@ impl Session {
         let _ = log.live.send(SessionUpdate::Live(event));
     }
 
+    /// Answers the tunnel approvals the user's `[tunnel] auto_approve`
+    /// covers, each in a task of its own. Takes the session lock.
+    fn apply_auto_approvals(self: &Arc<Self>) {
+        let auto = std::mem::take(&mut self.lock().auto_approvals);
+        for approval_id in auto {
+            let session = Arc::clone(self);
+            tokio::spawn(
+                async move {
+                    if let Err(error) = session.approve(approval_id, true).await {
+                        tracing::debug!(session_id = %session.id, %error, "an auto-approval was not applied");
+                    }
+                }
+                .with_current_subscriber(),
+            );
+        }
+    }
+
     /// Runs a backend event through the `conform` stage: a violation is
     /// replaced by a `BackendError` saying what was dropped, and an event
     /// after `SessionExited` is dropped (`None`).
@@ -2006,6 +2078,7 @@ impl Session {
         match AssertUnwindSafe(self.ingest(event)).catch_unwind().await {
             Ok((ingested, after)) => {
                 self.apply_after(after);
+                self.apply_auto_approvals();
                 match ingested {
                     Ingested::Recorded => true,
                     Ingested::Dispatch => {
@@ -2407,6 +2480,7 @@ impl Session {
     async fn gate_tool(
         self: &Arc<Self>,
         name: &str,
+        kind: ToolKind,
         input: serde_json::Value,
         timeout: Duration,
     ) -> bool {
@@ -2426,10 +2500,11 @@ impl Session {
             id: id.clone(),
         };
         let tool = format!("{H7_MCP_SERVER}.{name}");
+        let auto = kind == ToolKind::Tunnel && self.tunnel.auto_approved(name);
         let request = AgentEvent::ApprovalRequested {
             id: id.clone(),
             tool: tool.clone(),
-            kind: ToolKind::Plugin,
+            kind,
             input,
         };
         let Processed { events, after } = match AssertUnwindSafe(self.through_bus(request))
@@ -2455,6 +2530,13 @@ impl Session {
             }
             if !log.pending.contains(&id) {
                 return false; // the bus dropped the request
+            }
+            if kind == ToolKind::Tunnel && auto {
+                // The user's `[tunnel] auto_approve`: both events are recorded.
+                log.append(AgentEvent::ApprovalResolved {
+                    id: id.clone(),
+                    approved: true,
+                });
             }
         }
         self.apply_after(after);
@@ -2770,6 +2852,30 @@ impl Session {
         }
         log.dirty |= changed;
         found
+    }
+
+    /// The session's first user message, cut to 80 characters.
+    pub(crate) fn title(&self) -> Option<String> {
+        self.lock().events.iter().find_map(|(_, e)| match e {
+            AgentEvent::UserMessage { text, .. } => Some(text.chars().take(80).collect()),
+            _ => None,
+        })
+    }
+
+    /// How the session's last finished turn ended.
+    pub(crate) fn last_turn_end(&self) -> Option<TurnEnd> {
+        self.lock().events.iter().rev().find_map(|(_, e)| match e {
+            AgentEvent::TurnCompleted {
+                is_error,
+                result,
+                turn: Some(turn),
+            } => Some(TurnEnd {
+                turn: *turn,
+                is_error: *is_error,
+                result: result.clone(),
+            }),
+            _ => None,
+        })
     }
 
     pub(crate) fn tunnel_find(&self, id: &str) -> Option<Envelope> {
@@ -3312,10 +3418,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sessions_get_plugin_tools_only_when_they_exist_and_the_backend_takes_them() {
+    async fn sessions_get_tools_whenever_the_backend_takes_them() {
         let _home = TempHome::new();
         assert!(given_tools(true, crate::backend::stub_host()).await);
-        assert!(!given_tools(true, crate::backend::stub_host_with(Vec::new())).await);
+        // AgentTunnel's built-ins are there even without a plugin tool.
+        assert!(given_tools(true, crate::backend::stub_host_with(Vec::new())).await);
         assert!(!given_tools(false, crate::backend::stub_host()).await);
     }
 

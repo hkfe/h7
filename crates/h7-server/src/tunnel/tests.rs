@@ -715,3 +715,123 @@ fn text_is_cut_on_a_character_boundary() {
     assert_eq!(cut("héllo", 2), "h");
     assert_eq!(cut("abc", 10), "abc");
 }
+
+// The agent tools (`h7_*`), driven by the fake's `call <tool> <json>` turn:
+// a `ToolCall` and an approval of kind `tunnel`, then the tool's result.
+
+use crate::backend::fake::CALL_ID;
+use h7_protocol::event::ToolKind;
+
+#[tokio::test]
+async fn an_agent_asks_through_h7_ask_and_gets_the_auto_reply_as_its_result() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let a = create(&sessions, params(None)).await;
+    let b = create(&sessions, params(None)).await;
+    let mut sub = sessions.subscribe(&a, 0).unwrap();
+    let call = format!(r#"call h7_ask {{"to":"{b}","body":"verdict?"}}"#);
+    sessions.send(&a, call).await.unwrap();
+    let events = follow(&mut sub, |e| {
+        matches!(e, AgentEvent::ApprovalRequested { .. })
+    })
+    .await;
+    assert!(matches!(
+        &events.last().unwrap().1,
+        AgentEvent::ApprovalRequested { kind: ToolKind::Tunnel, tool, .. } if tool == "mcp__h7__h7_ask"
+    ));
+    sessions.approve(&a, CALL_ID.into(), true).await.unwrap();
+    let events = follow(&mut sub, |e| matches!(e, AgentEvent::ToolResult { .. })).await;
+    let AgentEvent::ToolResult {
+        output, is_error, ..
+    } = &events.last().unwrap().1
+    else {
+        unreachable!()
+    };
+    assert!(!is_error, "{output}");
+    let result: serde_json::Value = serde_json::from_str(output.as_str().unwrap()).unwrap();
+    assert_eq!(result["reply"]["auto"], true);
+    assert_eq!(result["reply"]["from"], s(&b));
+    assert!(
+        result["reply"]["body"]
+            .as_str()
+            .unwrap()
+            .contains("verdict?")
+    );
+}
+
+#[tokio::test]
+async fn auto_approve_answers_tunnel_approvals_and_hooks_cannot() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let a = create(&sessions, params(None)).await;
+    let mut sub = sessions.subscribe(&a, 0).unwrap();
+    sessions
+        .tunnel()
+        .set_auto_approve(std::sync::Arc::new(|class| class == tools::Class::Read));
+    sessions.send(&a, "call h7_sessions".into()).await.unwrap();
+    let events = follow(&mut sub, |e| matches!(e, AgentEvent::ToolResult { .. })).await;
+    assert!(
+        events
+            .iter()
+            .any(|(_, e)| matches!(e, AgentEvent::ApprovalResolved { approved: true, .. }))
+    );
+    let AgentEvent::ToolResult { output, .. } = &events.last().unwrap().1 else {
+        unreachable!()
+    };
+    let list: serde_json::Value = serde_json::from_str(output.as_str().unwrap()).unwrap();
+    assert_eq!(list[0]["id"], a.as_str());
+    assert_eq!(list[0]["is_you"], true);
+    follow(&mut sub, is_turn_end).await;
+    // `send` is not auto-approved: the request waits for the user.
+    sessions
+        .send(&a, r#"call h7_send {"to":"user","body":"hi"}"#.into())
+        .await
+        .unwrap();
+    follow(&mut sub, |e| {
+        matches!(e, AgentEvent::ApprovalRequested { .. })
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(sessions.list()[0].pending_approvals, 1);
+}
+
+#[tokio::test]
+async fn h7_inbox_reads_and_h7_reply_answers() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let a = create(&sessions, params(None)).await;
+    sessions
+        .tunnel()
+        .set_auto_approve(std::sync::Arc::new(|_| true));
+    let mut out = tell("plugin:p", &a, "note");
+    out.deliver = Deliver::Inbox;
+    let sent = sessions.tunnel().send(out).await.unwrap();
+    let inbox = sessions
+        .tunnel()
+        .call_tool(&a, tools::INBOX, json!({}))
+        .await;
+    let list: serde_json::Value = serde_json::from_str(&inbox.text).unwrap();
+    assert_eq!(list[0]["id"], sent.id.as_str());
+    let empty = sessions
+        .tunnel()
+        .call_tool(&a, tools::INBOX, json!({}))
+        .await;
+    assert_eq!(empty.text, "[]");
+    let reply = sessions
+        .tunnel()
+        .call_tool(&a, tools::REPLY, json!({"id": sent.id, "body": "ok"}))
+        .await;
+    assert!(!reply.is_error, "{}", reply.text);
+    let answer = sessions.tunnel().inbox("plugin:p", true, 10, true).unwrap();
+    assert_eq!(answer[0].envelope.body, "ok");
+    assert_eq!(
+        answer[0].envelope.reply_to.as_deref(),
+        Some(sent.id.as_str())
+    );
+    let bad = sessions
+        .tunnel()
+        .call_tool(&a, tools::SEND, json!({"to": "nobody-here"}))
+        .await;
+    assert!(bad.is_error);
+    assert!(bad.text.contains("invalid_argument"), "{}", bad.text);
+}
