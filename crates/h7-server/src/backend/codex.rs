@@ -49,6 +49,31 @@
 //! - `turn/completed` ends the turn in flight: `is_error` unless its status is
 //!   `completed`; the result is the last agent message, or the failure message.
 //!
+//! # Live output and reasoning (unverified)
+//!
+//! Mapped from the app-server protocol schema only; no recording has these
+//! notifications yet (the recorded reasoning items were empty), and Codex is
+//! never run from tests. The live ones go on the session's live channel,
+//! never recorded (see `crate::live`):
+//!
+//! - `item/commandExecution/outputDelta { itemId, delta }`: `ToolProgress {
+//!   id: itemId, chunk: delta, stream: stdout }`. The schema types `delta` as
+//!   a plain string; if a recording shows it base64-encoded, decode it here.
+//! - `item/fileChange/outputDelta { itemId, delta }`: `ToolProgress { stream:
+//!   text }`.
+//! - `item/mcpToolCall/progress { itemId, message }`: `ToolProgress { chunk:
+//!   message + "\n", stream: text }`.
+//! - `item/reasoning/summaryTextDelta { itemId, delta, summaryIndex }` and
+//!   `item/reasoning/textDelta { itemId, delta, contentIndex }`: `Reasoning {
+//!   id: itemId, partial: true }`, `summary` true for the first.
+//! - `item/completed` of a `reasoning` item (`summary: [string]`, `content:
+//!   [string]`) is a recorded `Reasoning { partial: false }`: the content
+//!   parts joined by blank lines if there are any (`summary: false`), else
+//!   the summary parts (`summary: true`). One with neither stays `Raw`.
+//!
+//! Agent message deltas stay recorded partial `AssistantText`, as before:
+//! older clients stream from them.
+//!
 //! # Notices
 //!
 //! What the user should see although the agent did not say it becomes a
@@ -174,7 +199,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use h7_protocol::event::{AgentEvent, NoticeLevel, ToolKind};
+use h7_protocol::event::{AgentEvent, NoticeLevel, OutputStream, ToolKind};
 use serde_json::{Value, json};
 
 use super::process::{CodecOutput, LineCodec, ProcessSpec, spawn_json_lines, unparseable_line};
@@ -305,6 +330,33 @@ fn tool_call(item: &Value) -> Option<(ToolKind, AgentEvent)> {
             input,
         },
     ))
+}
+
+/// The recorded `Reasoning` of a completed `reasoning` item: its content, or
+/// else its summary; `None` when both are empty.
+fn reasoning(item: &Value) -> Option<AgentEvent> {
+    let id = item["id"].as_str()?.to_owned();
+    let parts = |key: &str| -> Vec<String> {
+        item[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| part.as_str().or_else(|| part["text"].as_str()))
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let (text, summary) = match (parts("content"), parts("summary")) {
+        (content, _) if !content.is_empty() => (content.join("\n\n"), false),
+        (_, summary) if !summary.is_empty() => (summary.join("\n\n"), true),
+        _ => return None,
+    };
+    Some(AgentEvent::Reasoning {
+        id,
+        text,
+        partial: false,
+        summary,
+    })
 }
 
 /// The `ToolResult` for a completed tool-use item.
@@ -901,6 +953,44 @@ impl CodexCodec {
                     partial: true,
                 }]
             }
+            "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" => {
+                let (Some(id), Some(chunk)) = (text("itemId"), text("delta")) else {
+                    return vec![raw(message)];
+                };
+                let stream = if method == "item/commandExecution/outputDelta" {
+                    OutputStream::Stdout
+                } else {
+                    OutputStream::Text
+                };
+                vec![AgentEvent::ToolProgress {
+                    id,
+                    chunk,
+                    stream,
+                    elapsed_ms: None,
+                }]
+            }
+            "item/mcpToolCall/progress" => {
+                let (Some(id), Some(line)) = (text("itemId"), text("message")) else {
+                    return vec![raw(message)];
+                };
+                vec![AgentEvent::ToolProgress {
+                    id,
+                    chunk: format!("{line}\n"),
+                    stream: OutputStream::Text,
+                    elapsed_ms: None,
+                }]
+            }
+            "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+                let (Some(id), Some(delta)) = (text("itemId"), text("delta")) else {
+                    return vec![raw(message)];
+                };
+                vec![AgentEvent::Reasoning {
+                    id,
+                    text: delta,
+                    partial: true,
+                    summary: method == "item/reasoning/summaryTextDelta",
+                }]
+            }
             "thread/tokenUsage/updated" => {
                 let total = &message["params"]["tokenUsage"]["total"];
                 self.total = Tokens {
@@ -1006,6 +1096,12 @@ impl CodexCodec {
 
     fn item_completed(&mut self, message: Value) -> Vec<AgentEvent> {
         let item = &message["params"]["item"];
+        if item["type"].as_str() == Some("reasoning") {
+            return match reasoning(item) {
+                Some(event) => vec![event],
+                None => vec![raw(message)],
+            };
+        }
         if item["type"].as_str() == Some("agentMessage") {
             if let Some(turn) = self.turn.as_mut() {
                 turn.open_message = None;
@@ -1951,6 +2047,103 @@ mod tests {
                 }]
             );
         }
+    }
+
+    /// From the schema, not a recording (see "Live output and reasoning").
+    #[test]
+    fn output_and_reasoning_deltas_are_live_events() {
+        let mut codec = codec();
+        let mut one = |method: &str, params: Value| codec.on_stdout(&note(method, params)).events;
+        let base = |extra: Value| {
+            let mut params = json!({"threadId": "t", "turnId": "u", "itemId": "i1"});
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            params
+        };
+        let progress = |chunk: &str, stream| E::ToolProgress {
+            id: "i1".into(),
+            chunk: chunk.into(),
+            stream,
+            elapsed_ms: None,
+        };
+        assert_eq!(
+            one(
+                "item/commandExecution/outputDelta",
+                base(json!({"delta": "hi\n"}))
+            ),
+            [progress("hi\n", OutputStream::Stdout)]
+        );
+        assert_eq!(
+            one(
+                "item/fileChange/outputDelta",
+                base(json!({"delta": "patched"}))
+            ),
+            [progress("patched", OutputStream::Text)]
+        );
+        assert_eq!(
+            one("item/mcpToolCall/progress", base(json!({"message": "50%"}))),
+            [progress("50%\n", OutputStream::Text)]
+        );
+        assert_eq!(
+            one(
+                "item/reasoning/summaryTextDelta",
+                base(json!({"delta": "Plan", "summaryIndex": 0}))
+            ),
+            [E::Reasoning {
+                id: "i1".into(),
+                text: "Plan".into(),
+                partial: true,
+                summary: true
+            }]
+        );
+        assert_eq!(
+            one(
+                "item/reasoning/textDelta",
+                base(json!({"delta": "so", "contentIndex": 0}))
+            ),
+            [E::Reasoning {
+                id: "i1".into(),
+                text: "so".into(),
+                partial: true,
+                summary: false
+            }]
+        );
+        // A malformed one stays Raw.
+        assert!(matches!(
+            &one("item/commandExecution/outputDelta", json!({"itemId": "i1"}))[..],
+            [E::Raw { .. }]
+        ));
+    }
+
+    #[test]
+    fn a_completed_reasoning_item_is_recorded_reasoning() {
+        let mut codec = codec();
+        let mut done = |item: Value| codec.on_stdout(&item_note("item/completed", &item)).events;
+        assert_eq!(
+            done(json!({"type": "reasoning", "id": "r1", "summary": ["a", "b"], "content": []})),
+            [E::Reasoning {
+                id: "r1".into(),
+                text: "a\n\nb".into(),
+                partial: false,
+                summary: true
+            }]
+        );
+        assert_eq!(
+            done(json!({"type": "reasoning", "id": "r2", "summary": ["s"], "content": ["x", "y"]})),
+            [E::Reasoning {
+                id: "r2".into(),
+                text: "x\n\ny".into(),
+                partial: false,
+                summary: false
+            }]
+        );
+        // The recorded empty items stay Raw.
+        assert!(matches!(
+            &done(json!({"type": "reasoning", "id": "r3", "summary": [], "content": []}))[..],
+            [E::Raw { .. }]
+        ));
     }
 
     #[test]
