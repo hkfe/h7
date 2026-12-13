@@ -1217,7 +1217,7 @@ where
 
         // Terminal escapes of OS actions go out between frames, never inside one.
         if let Some(side) = &os_side {
-            side.flush_escapes();
+            side.flush_escapes()?;
         }
 
         // Fast ticks while something works, slow ones otherwise.
@@ -1302,11 +1302,15 @@ where
                     actions.extend(notified(first));
                 }
                 // A replay arrives as a burst: take what is already here
-                // before drawing.
+                // before drawing. OS requests add no actions, so the
+                // notifications taken are counted too.
                 if let Some(queue) = &mut notifications {
-                    while actions.len() < NOTIFICATION_BATCH
+                    let mut taken = 1;
+                    while taken < NOTIFICATION_BATCH
+                        && actions.len() < NOTIFICATION_BATCH
                         && let Ok(more) = queue.try_recv()
                     {
+                        taken += 1;
                         if more.method == method::OS_REQUEST {
                             requests.os_request(more.params, os_backend.clone());
                         } else {

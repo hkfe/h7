@@ -110,13 +110,17 @@ impl OsSide {
     }
 
     /// Writes what the terminal backend queued. Call it right after a frame is drawn, or when
-    /// no frame is drawn.
-    pub fn flush_escapes(&self) {
+    /// no frame is drawn. A terminal that cannot be written to fails like a frame that cannot
+    /// be drawn. The request was answered `ok` already: an escape has no answer of its own, so
+    /// `ok` means it was handed to the terminal, not that the terminal acted on it.
+    pub fn flush_escapes(&self) -> std::io::Result<()> {
         let bytes = self.escapes.take();
-        if !bytes.is_empty() {
-            let mut out = self.out.lock().unwrap_or_else(PoisonError::into_inner);
-            let _ = out.write_all(&bytes).and_then(|()| out.flush());
+        if bytes.is_empty() {
+            return Ok(());
         }
+        let mut out = self.out.lock().unwrap_or_else(PoisonError::into_inner);
+        out.write_all(&bytes)?;
+        out.flush()
     }
 }
 
@@ -201,7 +205,7 @@ mod tests {
             queue.clone(),
             Box::new(terminal.clone()),
         );
-        side.flush_escapes();
+        side.flush_escapes().unwrap();
         assert_eq!(terminal.take(), b"abc");
         assert!(queue.take().is_empty());
     }
