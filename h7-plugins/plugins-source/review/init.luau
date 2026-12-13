@@ -1,13 +1,16 @@
 -- review: a second session reviews the current change; with --loop the findings go back to the
 -- session that made the change until the reviewer approves.
 --
--- Transport: h7.sessions.send/wait through one h7.workflow per review (ask = send + wait for the
--- turn's result, handback = a relay from the reviewer, so both logs record it). When AgentTunnel
--- lands, `ask` and `handback` below become h7.tunnel.ask / h7.tunnel.send; nothing else changes.
+-- Transport: AgentTunnel, inside one h7.workflow per review. `ask` asks the reviewer and
+-- `handback` asks the author to fix the findings; both are h7.tunnel.ask, answered by the agent's
+-- h7_reply or, if it forgets, by H7's auto-reply when its turn ends, so no answer is lost. The
+-- outcome of every review (approved, changes, no verdict, stopped) is told to the author too.
 
 local verdict = require("lib/verdict")
 
 local MAX_ROUNDS = 10
+-- The longest one tunnel ask may wait.
+local ASK_MAX_MS = 1800000
 local MAX_PANELS = 4
 local USAGE = "usage: /review [--base <ref>] [--backend <name>] [--loop [N]] [<focus>] | /review stop | /review send | /review reset"
 
@@ -172,6 +175,102 @@ local function collect(cwd: string, base: string?, max_bytes: number)
 end
 
 ----------------------------------------------------------------------------------------------
+-- AgentTunnel
+
+local function need_tunnel()
+    if not h7.has("tunnel") then
+        fail("/review needs an h7 with AgentTunnel (h7.tunnel); update h7")
+    end
+end
+
+-- A reply that comes after its ask stopped waiting (a timeout, /review stop) lands in this
+-- plugin's inbox. Reading it keeps the inbox from filling up.
+if h7.has("tunnel") then
+    h7.tunnel.on(function(_msg) end)
+end
+
+local function subject(text: string): string
+    return string.sub(text, 1, 120)
+end
+
+-- ask: the reviewer's answer to one round, as `(body, data)`.
+local function ask(reviewer: string, prompt: string, round: number, timeout: number): (string, any)
+    local ok, reply = pcall(h7.tunnel.ask, "session:" .. reviewer, prompt, {
+        subject = subject(string.format("review, round %d", round)),
+        timeout = math.min(timeout, ASK_MAX_MS),
+    })
+    if not ok then
+        fail(string.format("the reviewer (session %s) did not answer: %s", reviewer, message_of(reply)))
+    end
+    if type(reply.data) == "table" and reply.data.error then
+        fail(string.format("the reviewer's turn failed: %s", reply.body))
+    end
+    return reply.body, reply.data
+end
+
+-- handback: the findings go to the author as an ask; its answer (what it fixed) comes when it is
+-- done, at the latest when its turn ends. A fix longer than one ask may wait is waited for.
+local function handback(author: string, text: string, round: number, timeout: number): string?
+    local ok, reply = pcall(h7.tunnel.ask, "session:" .. author, text, {
+        subject = subject(string.format("review findings, round %d", round)),
+        timeout = math.min(timeout, ASK_MAX_MS),
+    })
+    if ok then
+        return reply.body
+    end
+    if type(reply) == "table" and reply.code == "timeout" and timeout > ASK_MAX_MS then
+        h7.sessions.wait(author, { ["until"] = "idle", timeout = timeout - ASK_MAX_MS })
+        return nil
+    end
+    fail(string.format("the findings could not reach session %s: %s", author, message_of(reply)))
+end
+
+-- What the author is told when a review ends, and whether it starts a turn: only an approval
+-- after the author fixed findings does (it is waiting for the outcome); the rest goes to its
+-- inbox, read at its next turn.
+local function outcome(review, why: string): (string, boolean)
+    local result, round = review.result, review.round
+    if why == "approve" then
+        if round > 1 then
+            return string.format("Review round %d: the reviewer approved your fixes. The review is over; nothing more to change for it.", round), true
+        end
+        return string.format("Review: the reviewer (session %s) approved the change.", review.reviewer), false
+    elseif why == "unchanged" then
+        return string.format("Review: the loop stopped after round %d, because nothing changed since the findings.", round), false
+    elseif why == "round limit" or why == "changes" then
+        local lines = {
+            if why == "round limit"
+                then string.format("Review: the loop stopped after %s with changes still requested. Do not act on these unless the user asks:", plural(round, "round"))
+                else string.format("Review round %d: the reviewer asks for changes. The user decides what to fix; do not act on these unless asked:", round),
+        }
+        for _, f in result.findings do
+            table.insert(lines, "- " .. verdict.line(f))
+        end
+        if #result.findings == 0 then
+            table.insert(lines, review.reply)
+        end
+        return table.concat(lines, "\n"), false
+    end
+    return string.format("Review round %d: the reviewer (session %s) gave no clear verdict.", round, review.reviewer), false
+end
+
+local function tell(author: string, review, why: string, ctx)
+    local text, wake = outcome(review, why)
+    local findings = {}
+    for _, f in review.result.findings do
+        table.insert(findings, verdict.line(f))
+    end
+    local ok, e = pcall(h7.tunnel.send, "session:" .. author, text, {
+        subject = subject("review: " .. why),
+        deliver = if wake then "turn" else "inbox",
+        data = { verdict = review.result.verdict or "unclear", round = review.round, findings = findings },
+    })
+    if not ok then
+        ctx.notice("review: could not tell the agent the outcome: " .. message_of(e), "warn")
+    end
+end
+
+----------------------------------------------------------------------------------------------
 -- Sessions
 
 local function live(id: string?): boolean
@@ -260,6 +359,7 @@ end
 -- The review
 
 local function start(author: string, ctx, opts)
+    need_tunnel()
     local info = h7.sessions.get(author)
     local max_kb = math.clamp(math.floor(tonumber(h7.settings.get("max_diff_kb")) or 32), 4, 512)
     -- Checked now, so a bad base or a clean tree is an error of the command itself.
@@ -291,12 +391,17 @@ local function start(author: string, ctx, opts)
         steps = {
             {
                 name = "rounds",
-                run = function(cx)
-                    local last
+                run = function(_cx)
+                    local last, answer
+                    -- Ends the rounds: the author hears the outcome before the user does.
+                    local function finish(why: string): string
+                        tell(author, review, why, ctx)
+                        return why
+                    end
                     while true do
                         local change = collect(info.cwd, opts.base, max_kb * 1024)
                         if last and change.fingerprint == last then
-                            return "unchanged"
+                            return finish("unchanged")
                         end
                         last = change.fingerprint
                         review.round += 1
@@ -309,22 +414,22 @@ local function start(author: string, ctx, opts)
                             instructions = instructions,
                             focus = opts.focus,
                             round = review.round,
+                            answer = answer,
                         })
-                        -- ask: the reviewer's turn result (h7.tunnel.ask once AgentTunnel lands).
-                        review.reply = cx.ask(reviewer, prompt)
-                        review.result = verdict.parse(review.reply)
+                        local data
+                        review.reply, data = ask(reviewer, prompt, review.round, timeout)
+                        review.result = verdict.parse(review.reply, data)
                         review.status = review.result.verdict or "unclear"
                         show(author, review)
                         h7.status_changed()
                         ctx.notice(headline(review))
                         if review.result.verdict ~= "changes" or not opts.loop then
-                            return review.status
+                            return finish(review.status)
                         end
                         if review.round >= opts.loop then
-                            return "round limit"
+                            return finish("round limit")
                         end
-                        -- handback: a relay from the reviewer, waited on until the author's turn ends.
-                        cx.relay(reviewer, author, verdict.handback(review.result, review.reply, review.round, false))
+                        answer = handback(author, verdict.handback(review.result, review.reply, review.round, false), review.round, timeout)
                     end
                 end,
             },
@@ -415,9 +520,9 @@ local function send(author: string, ctx)
     if review.wf then
         invalid("a review is running; its findings go to the agent with --loop")
     end
-    local from = if live(review.reviewer) then review.reviewer else nil
+    need_tunnel()
     local text = verdict.handback(review.result, review.reply, review.round, true)
-    h7.sessions.send(author, text, if from then { from = from } else nil)
+    h7.tunnel.send("session:" .. author, text, { subject = subject(string.format("review findings, round %d", review.round)) })
     local n = #review.result.findings
     ctx.notice(if n > 0 then "sent " .. plural(n, "finding") .. " to the agent" else "sent the review to the agent")
 end

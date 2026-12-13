@@ -12,7 +12,7 @@ use std::path::Path;
 
 use h7_protocol::event::AgentEvent;
 use h7_protocol::methods::SessionInfo;
-use h7_protocol::tunnel::Direction;
+use h7_protocol::tunnel::{Direction, Envelope, MessageKind, Via};
 use support::Harness;
 
 /// Every `UserMessage` text of the session, oldest first.
@@ -45,6 +45,22 @@ async fn notice(h: &Harness, session: &str, needle: &str) -> String {
             })
     })
     .await
+}
+
+/// The first tunnel envelope from the plugin that reached `session` with `needle` in its body.
+async fn told(h: &Harness, session: &str, needle: &str) -> (Via, Envelope) {
+    let found = |e: &AgentEvent| match e {
+        AgentEvent::Tunnel {
+            dir: Direction::In,
+            via,
+            envelope,
+        } if envelope.from == "plugin:review" && envelope.body.contains(needle) => {
+            Some((*via, (**envelope).clone()))
+        }
+        _ => None,
+    };
+    let events = h.wait_event(session, |e| found(e).is_some()).await;
+    events.iter().find_map(found).unwrap()
 }
 
 async fn reviewer_of(h: &Harness, author: &str) -> SessionInfo {
@@ -86,10 +102,16 @@ async fn a_review_of_uncommitted_work_without_a_verdict() {
     assert_eq!(reviewer.mode, None);
     let said = notice(&h, &s, "no verdict").await;
     assert!(said.contains("(round 1)"), "{said}");
+    // The author hears the outcome too, in its inbox: no turn is spent on it.
+    let (via, outcome) = told(&h, &s, "gave no clear verdict").await;
+    assert_eq!((via, outcome.kind), (Via::Inbox, MessageKind::Tell));
 
+    // The prompt is an AgentTunnel ask from the plugin.
     let asked = messages(&h, &reviewer.id).await;
     let prompt = asked.last().unwrap();
-    assert!(prompt.starts_with("From the H7 review plugin"), "{prompt}");
+    assert!(prompt.starts_with("[h7 message msg_"), "{prompt}");
+    assert!(prompt.contains("· ask · from plugin"), "{prompt}");
+    assert!(prompt.contains("Review this change."), "{prompt}");
     assert!(prompt.contains("the uncommitted changes"), "{prompt}");
     assert!(prompt.contains("+changed line"), "{prompt}");
     assert!(
@@ -162,7 +184,9 @@ async fn findings_go_back_with_loop_and_an_unchanged_change_stops_it() {
     assert!(prompt.contains("since this branch left main"), "{prompt}");
     assert!(prompt.contains("+on a branch"), "{prompt}");
 
-    // The findings reach the author as a relay from the reviewer, carried by the tunnel.
+    // The findings reach the author as an ask over the tunnel; its turn's end answers it.
+    let (via, asked) = told(&h, &s, "the reviewer asks for changes").await;
+    assert_eq!((via, asked.kind), (Via::Turn, MessageKind::Ask));
     let events = h
         .wait_event(&s, |e| {
             matches!(e, AgentEvent::UserMessage { text, .. } if text.contains("the reviewer asks for changes"))
@@ -192,6 +216,8 @@ async fn findings_go_back_with_loop_and_an_unchanged_change_stops_it() {
     // The fake author changes nothing, so the loop ends instead of reviewing the same diff.
     let stopped = notice(&h, &s, "changed nothing").await;
     assert!(stopped.contains("stopped after round 1"), "{stopped}");
+    let (via, _) = told(&h, &s, "nothing changed since the findings").await;
+    assert_eq!(via, Via::Inbox);
     h.wait_status(&s, |segs| segs.iter().any(|seg| seg.text == "review ✗ 1"))
         .await;
     h.finish().await;
@@ -212,6 +238,13 @@ async fn an_approval_ends_the_review_and_send_forwards_findings() {
     assert_eq!(
         notice(&h, &s, "approved").await,
         "review: approved (round 1)"
+    );
+    // The regression the tunnel fixes: the session under review is told of the approval.
+    let (via, approved) = told(&h, &s, "approved the change").await;
+    assert_eq!(via, Via::Inbox);
+    assert_eq!(
+        approved.data.as_ref().and_then(|d| d["verdict"].as_str()),
+        Some("approve")
     );
     h.wait_status(&s, |segs| segs.iter().any(|seg| seg.text == "review ✓"))
         .await;

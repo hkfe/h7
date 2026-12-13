@@ -9,6 +9,8 @@ reviewer approves. It works the same for Claude and Codex, and across them
 h7 plugin install review
 ```
 
+It needs an h7 with AgentTunnel (`h7.tunnel`).
+
 ## What it does
 
 `/review` collects the change with git:
@@ -28,16 +30,29 @@ findings. It gets the diff, the review instructions and a fixed reply shape:
 one `path:line: finding` per line and a last line `VERDICT: APPROVE` or
 `VERDICT: CHANGES`.
 
+Everything moves over AgentTunnel. The review is an ask to the reviewer:
+it answers with `h7_reply` (and may add `data = { verdict, findings }`), and
+if it forgets, H7 answers with the final text of its turn. Either way the
+answer comes back, so a verdict can't get lost.
+
 The verdict and findings show:
+
+- in your agent's session, as a message from the plugin. An approval after
+  `--loop` fixes starts a turn (the agent was waiting for it); every other
+  outcome (approved, changes requested, no verdict, the loop stopped) goes to
+  the agent's inbox, which it reads at its next turn. So the agent knows the
+  review's result, even when you don't send the findings;
 
 - in a notice in your session, with the first five findings;
 - in a sidebar panel. Enter on a finding sends it to your agent to fix.
 - in the status segment: `reviewing…`, `review ✓`, `review ✗ 3` or `review ?`
   (no verdict).
 
-With `--loop [N]`, findings go to your session as a message from the
-reviewer. When that turn ends, the change is reviewed again, up to `N`
-rounds (the `rounds` setting without a number). The loop stops when the
+With `--loop [N]`, findings go to your session as an ask from the plugin.
+The agent fixes them and answers with what it fixed and skipped (or its turn
+ends, which answers for it); then the change is reviewed again, and the
+reviewer reads the agent's answer. This repeats up to `N` rounds (the
+`rounds` setting without a number). The loop stops when the
 reviewer approves, when it gives no verdict, after `N` rounds, or when the
 agent changed nothing since the last round.
 
@@ -50,7 +65,7 @@ session. The plugin tells you so in yours.
 |---|---|
 | `/review [--base <ref>] [--backend <b>] [--loop [N]] [<focus>]` | Review the change. Text after the options is a focus for the reviewer (`/review the error handling in src/net`). |
 | `/review stop` | Stop the running review (and the reviewer's turn). |
-| `/review send` | Send the last review's findings to your agent (without `--loop` they stay with you). |
+| `/review send` | Send the last review's findings to your agent as a turn, to fix them (without `--loop` the agent only has them in its inbox). |
 | `/review reset` | Close the reviewer session; the next review starts a fresh one. |
 
 ## Settings
@@ -72,20 +87,13 @@ h7 config set plugins.review.backend codex
 | Permission | Why |
 |---|---|
 | `exec = ["git"]` | `git diff`, `merge-base`, `ls-files` and `rev-parse`; it never changes the repository. |
-| `sessions = "drive"` | Start the reviewer, ask it, and send its findings to your session. |
+| `sessions = "drive"` | Start the reviewer, ask it over AgentTunnel, and send its findings and verdict to your session. |
 
 The reviewer runs in its backend's default mode, which asks before tools
 run. The plugin never picks a permission mode.
 
 ## Waiting for
 
-- **AgentTunnel** (`h7.tunnel.ask` / `h7.tunnel.send`, core §2). Today a
-  review is a message to the reviewer plus a wait for its turn to end, and
-  the verdict is read from the turn's final text. On the tunnel, the
-  reviewer answers with `h7_reply` and structured data (`verdict`,
-  `findings`). If it forgets, the auto-reply still brings the verdict back.
-  The switch is two functions in `init.luau` (marked `ask` and
-  `handback`); `lib/verdict.luau` already reads structured data.
 - **Durable loops** (`h7.job`, core T18). A plugin reload or a server
   restart today ends a running `--loop`.
 - **Choosing the reviewer's model** (`model` at session create, GAP-2).
