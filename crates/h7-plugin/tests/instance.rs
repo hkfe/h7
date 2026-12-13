@@ -378,10 +378,14 @@ async fn a_waiting_hook_is_cut_too() {
 
 #[tokio::test]
 async fn a_hook_that_sleeps_briefly_still_changes_the_event() {
-    let p =
-        start(r#"h7.on("assistant_text", function(e) h7.sleep(10) e.text = "late" return e end)"#)
-            .await
-            .unwrap();
+    // What is tested is that a hook may yield and still answer, not how late a 10 ms timer
+    // fires on a loaded machine: the budget is far beyond the sleep.
+    let p = start_with(
+        r#"h7.on("assistant_text", function(e) h7.sleep(10) e.text = "late" return e end)"#,
+        |c| c.budgets.hook = Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
     assert_eq!(p.hook("s", text("a")).await.event, Some(text("late")));
 }
 
