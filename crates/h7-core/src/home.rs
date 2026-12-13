@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// `config.toml`.
+/// `config.toml`. Keys H7 does not know are ignored: the folder may be
+/// shared with other H7 versions.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Config {
     /// The `claude` executable (default: `claude` on the PATH).
     pub claude: Option<PathBuf>,
@@ -68,7 +69,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_missing_config_is_the_default_and_a_bad_one_is_an_error() {
+    fn a_missing_config_is_the_default_unknown_keys_are_ignored_and_a_bad_one_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(Config::load(dir.path()).unwrap(), Config::default());
         fs::write(
@@ -79,7 +80,16 @@ mod tests {
         let config = Config::load(dir.path()).unwrap();
         assert_eq!(config.model.as_deref(), Some("haiku"));
         assert_eq!(config.theme.as_deref(), Some("light"));
-        fs::write(dir.path().join("config.toml"), "colour = 1\n").unwrap();
+        fs::write(
+            dir.path().join("config.toml"),
+            "theme = \"x\"\n[plugins.other]\nrepo = \"r\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            Config::load(dir.path()).unwrap().theme.as_deref(),
+            Some("x")
+        );
+        fs::write(dir.path().join("config.toml"), "model = 1\n").unwrap();
         assert!(Config::load(dir.path()).is_err());
     }
 
