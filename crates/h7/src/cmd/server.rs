@@ -197,6 +197,9 @@ async fn run_foreground(lock_held: bool) -> anyhow::Result<ExitCode> {
     // First run: a commented config.toml where H7 reads it (never replacing
     // one). Best effort: a read-only home must not stop the server.
     let _ = h7_profile::starter::write_starter_config(&paths::config_file());
+    // The themes folder too: plugins write only into folders that exist, and
+    // the TUI and `h7 theme` read theme files from here.
+    let _ = std::fs::create_dir_all(paths::home_dir().join("themes"));
     let enable_fake_backend = std::env::var("H7_ENABLE_FAKE_BACKEND").is_ok_and(|v| v == "1");
     // The way out when a plugin makes the server unusable.
     let plugins_off = std::env::var("H7_DISABLE_PLUGINS").is_ok_and(|v| v == "1");

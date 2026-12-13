@@ -2050,7 +2050,7 @@ fn permissions_and_settings_end_to_end() {
     );
 }
 /// First run: the server writes a commented config.toml where H7 reads it,
-/// and never replaces one the user has.
+/// and never replaces one the user has. It also makes the themes folder.
 #[test]
 fn the_first_server_start_writes_a_starter_config() {
     let home = tempfile::tempdir().unwrap();
@@ -2059,6 +2059,7 @@ fn the_first_server_start_writes_a_starter_config() {
     assert!(start.status.success(), "{}", describe(&start));
     let text = std::fs::read_to_string(home.path().join("config.toml")).unwrap();
     assert!(text.starts_with("# H7 settings"), "{text}");
+    assert!(home.path().join("themes").is_dir());
 
     let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
     assert!(stop.status.success(), "{}", describe(&stop));

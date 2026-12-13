@@ -1,6 +1,6 @@
 -- Luau definitions of the input hooks, h7.mention and h7.input (Task 14). Format: type declarations above the next line, members of
 -- the global h7 table below it, one per line as `dotted.path: Type`. See the M10 plan, "Shared contracts".
-export type CompletionItem = { value: string, label: string?, detail: string? }
+-- CompletionItem is declared in core.d.luau.
 export type InputCtx = { session: string?, cwd: string?, notice: ((text: string) -> ())?, [string]: any }
 export type MentionSpec = {
     description: string?,
