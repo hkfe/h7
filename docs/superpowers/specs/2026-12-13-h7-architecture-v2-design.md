@@ -1,0 +1,199 @@
+# H7 architecture v2: Rust server, TypeScript TUI, Luau plugins
+
+Status: approved by the owner on 2026-12-13. Replaces the "One process" and
+TUI parts of `2026-12-13-h7-iteration-02-design.md`; everything else there
+(no migration, Claude only, the real `claude` CLI in structured mode, H7
+keeps no copy of chats) still holds.
+
+## Shape
+
+```
+h7 (TUI)                    JSON lines over a local pipe        h7-server (Rust)
+TypeScript + OpenTUI   <---------------------------------->    h7-core     sessions, core API
+Bun-compiled .exe          requests, replies, events            h7-claude   drives `claude`
+                                                                h7-history  reads ~/.claude
+                                                                h7-lua      Luau plugins
+```
+
+- **One server per machine** (per H7 home). The first `h7` starts it. It
+  keeps running when windows close. `h7 stop` ends it.
+- **The server owns every session.** Closing a window never stops a chat;
+  a window that opens it again sees it live.
+- **The TUI has no business logic:** drawing and keys only. Everything it
+  shows comes from the server.
+- **Luau plugins run in the server.** They add commands, hear events, drive
+  sessions, and show UI only through the plugin UI pieces below, so they
+  work in any future frontend.
+- **Built-in commands** (`/clear`, `/model`, `/mode`, `/resume`, `/rename`,
+  `/pin`, `/unpin`, `/help`, `/quit`) move into a bundled Luau script in the
+  server, `builtin.luau`, embedded in the binary. `/resume`, `/help` and
+  `/quit` are UI actions: the script asks the TUI for them with a `ui`
+  event (see below).
+
+## Repo layout
+
+```
+crates/
+  h7-claude/  h7-history/  h7-core/  h7-lua/   (kept)
+  h7-protocol/   message types, framing, version; generates TS types
+  h7-server/     the server binary: listener, connections, sessions
+  fake-claude/   (kept, tests only)
+  h7/            REMOVED at the end (the old Rust TUI)
+tui/             the TypeScript app (Bun + OpenTUI)
+  src/protocol.ts   generated from h7-protocol; never edited by hand
+scripts/build    builds h7-server and the TUI into dist/
+```
+
+`h7.exe` (the TUI) finds `h7-server.exe` next to itself, or via
+`H7_SERVER`.
+
+## Transport
+
+- Windows: named pipe `\\.\pipe\h7-<hash>`, where `<hash>` is the first 12
+  hex characters of the SHA-256 of the H7 home's canonical path (lowercased
+  on Windows). Unix: socket `<h7-home>/h7.sock`.
+- H7 home: `H7_HOME` if set, otherwise `~/.h7`. The pipe name is always
+  derived from the resolved home, set or not (iteration 01's bug was hashing
+  only when `H7_HOME` was set).
+- Framing: one JSON object per line (UTF-8, `\n`). Lines over 16 MiB are an
+  error and close the connection.
+- Startup: the TUI tries to connect. If nothing listens, it starts
+  `h7-server` detached, then retries for up to 5 s. The server writes
+  `<h7-home>/server.log`.
+- A second server for the same home exits at once if the pipe is taken.
+
+## Protocol
+
+Version `1`. Every message has a `type`. Requests carry an `id` (a
+client-chosen integer); the reply has the same `id`.
+
+### Handshake
+
+```json
+{"type":"hello","id":1,"protocol":1,"client":"h7-tui","version":"0.1.0"}
+{"type":"hello_ok","id":1,"protocol":1,"server_version":"0.1.0"}
+{"type":"error","id":1,"code":"protocol_mismatch","message":"..."}
+```
+
+### Replies
+
+```json
+{"type":"ok","id":7,"result":{...}}
+{"type":"error","id":7,"code":"...","message":"..."}
+```
+
+Error codes: `protocol_mismatch`, `bad_request`, `not_found`, `busy`,
+`claude_failed`, `internal`.
+
+### Requests
+
+| `type` | Fields | `result` |
+|---|---|---|
+| `chats.list` | `cwd`, `scope: "here" \| "all"` | `{chats: [Chat]}` |
+| `session.open` | `chat_id?` (omit for new), `cwd` | `{session: SessionInfo, transcript: [Event]}` |
+| `session.attach` | `session_id` | `{session: SessionInfo, transcript: [Event]}` |
+| `session.detach` | `session_id` | `{}` |
+| `session.send` | `session_id`, `text` | `{}` |
+| `session.approve` | `session_id`, `request_id`, `decision: "allow" \| "deny"`, `input?`, `reason?` | `{}` |
+| `session.answer` | `session_id`, `request_id`, `answers: {question: label}` | `{}` |
+| `session.interrupt` | `session_id` | `{}` |
+| `session.set_model` | `session_id`, `model` | `{}` |
+| `session.set_mode` | `session_id`, `mode` | `{}` |
+| `sessions.list` | | `{sessions: [SessionInfo]}` |
+| `commands.list` | `session_id?`, `cwd` | `{commands: [Command]}` |
+| `command.run` | `session_id?`, `cwd`, `name`, `args` | `{handled: bool}` (`false`: send the text to Claude) |
+| `ui.reply` | `ui_id`, `value` | `{}` (answer to a plugin pick-list) |
+| `server.stop` | | `{}` then the server exits |
+
+A client receives `event` messages for every session it opened or
+attached, until it detaches or disconnects.
+
+### Events (server to client, no `id`)
+
+```json
+{"type":"event","session_id":"…","seq":42,"event":{"kind":"text_delta","text":"…"}}
+```
+
+`seq` increases per session; a transcript returned by open/attach ends at
+the seq the live stream continues from.
+
+Event `kind`s, matching `h7-claude`'s events:
+`started {session_id, model, cwd, tools, mcp_servers, slash_commands}`,
+`user {text}`, `text_delta {text}`, `thinking_delta {text}`,
+`text {text}`, `tool_call {id, name, input}`,
+`tool_result {id, output, is_error}`,
+`approval_needed {request_id, tool, input}`,
+`question {request_id, questions}`,
+`turn_ended {usage, cost_usd, duration_ms, context_used, context_window}`,
+`status {model, mode, busy}`, `ended {reason}`, `notice {text, level}`.
+
+### Plugin UI pieces (server to client)
+
+```json
+{"type":"ui","ui_id":"…","session_id":"…?","piece":{...}}
+```
+
+`piece.kind`:
+- `status {key, text, style?}`: a footer segment; empty text removes it.
+- `notice {text, level: "info"|"warn"|"error"}`: a one-off line.
+- `pick {title, options: [{label, description?}]}`: the TUI shows a
+  pick-list and answers with `ui.reply` (`value` = the chosen index, or
+  `null` if dismissed).
+- `panel {key, title, lines: [[{text, style?}]]}`: a block of styled lines
+  shown above the composer; empty `lines` removes it.
+- `action {name: "resume"|"help"|"quit"|"clear_screen"}`: built-in UI
+  actions.
+
+`style`: `{fg?, bold?, dim?, italic?}`, `fg` one of `accent`, `green`,
+`red`, `yellow`, `blue`, `magenta`, `cyan`, `dim`.
+
+### Shapes
+
+```
+Chat        {id, title, cwd, updated_at, pinned, name?}
+SessionInfo {session_id, chat_id?, cwd, model?, mode, busy, attached_clients}
+Command     {name, description, source, detail?, runs: bool}
+            source: "h7"|"claude"|"user"|"project"|"skill"|"plugin"|"script"
+```
+
+`h7-protocol` is the source of truth. It generates `tui/src/protocol.ts`
+(a small generator in the crate's tests or a `bin`; a test fails if the
+checked-in file is stale).
+
+## The TUI
+
+Codex CLI's look, as the Rust TUI had it after PRs #187-#190: inline
+rendering into the terminal's scrollback, a small live viewport, `›` user
+lines, `•` answers in Markdown, one-line tool calls with a `└` preview,
+`Working (12s • esc to interrupt)` with a shimmer, a multi-line composer
+with `[Pasted N lines]`, the filtered `/` menu with sources on the right,
+inline approval cards, the chat picker on Ctrl+R, the footer. If OpenTUI
+cannot render inline into scrollback, the TUI uses a full-screen
+transcript with smooth scrolling instead and says so in its PR.
+
+The Rust TUI's tests in `crates/h7/src/tui` are the behaviour spec.
+
+## Testing
+
+- Server: integration tests that start `h7-server` on a temp home with
+  `fake-claude`, connect a test client, and check handshake, open, send,
+  events, approvals, attach from a second client, detach, and stop.
+- Protocol: round-trip tests for every message; the generated TS file is
+  checked for staleness.
+- TUI: unit tests (bun test) against a mock server that speaks the
+  protocol, and render tests of the main screens.
+- Never the real `claude` in tests.
+
+## Build order
+
+Two tracks in parallel, joined at the end:
+
+- **Server track (Rust):** `h7-protocol` → `h7-server` with sessions and
+  events → built-ins in `builtin.luau` and plugin UI pieces → TS type
+  generation.
+- **TUI track (TypeScript):** `tui/` skeleton with Bun and OpenTUI → mock
+  server from this spec → transcript, composer, footer → `/` menu,
+  approvals, questions, picker → plugin UI pieces.
+- **Join:** the TUI switches to the generated `protocol.ts`, runs against
+  the real server, `scripts/build` makes `dist/`, and `crates/h7` is
+  removed.
