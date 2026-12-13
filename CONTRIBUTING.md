@@ -164,8 +164,10 @@ behaviour or policy belongs in a plugin.
 First-party plugins live in `h7-plugins/plugins-source/<name>/` with an index
 entry in `h7-plugins/plugins/<name>.toml`. They are optional installs
 (`h7 plugin install <name>`): the binary never embeds them and H7 never
-installs them by default. `crates/h7-plugin/tests/not_shipped.rs` enforces
-both.
+installs them by default. `crates/h7-plugin/tests/not_shipped.rs` checks that
+no crate embeds or names them. Their tests run with the plugin crate's
+(`crates/h7-plugin/tests/first_party.rs`), so a change under
+`h7-plugins/plugins-source/` runs the Rust CI jobs.
 
 ## Tooling
 

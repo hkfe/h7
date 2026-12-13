@@ -97,6 +97,8 @@ jobs:
                 *.md | docs/* | .github/scripts/check-md-links.sh) docs=true matched=true ;;
               esac
               case "$f" in
+                # First-party plugin sources are tested by crates/h7-plugin/tests.
+                h7-plugins/plugins-source/*) rust=true plugins_index=true matched=true ;;
                 h7-plugins/*) plugins_index=true matched=true ;;
               esac
               # Anything not recognised might affect the build: fail safe.
