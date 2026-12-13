@@ -19,24 +19,38 @@ M.FORMAT = table.concat({
     "`VERDICT: CHANGES` (something must change).",
 }, "\n")
 
+-- How to answer over AgentTunnel. Without h7_reply the final text of the turn is the answer.
+M.REPLY = table.concat({
+    "Answer this message with the h7_reply tool, the reply above as its body; you may add",
+    "data = { verdict = \"approve\" or \"changes\", findings = { \"path:line: text\", ... } }.",
+    "If you do not, your final answer is taken as the reply.",
+}, "\n")
+
 -- The text sent to the reviewer. `opts`: `range` (what the diff covers, for the reviewer's own
--- git calls), `diff`, `untracked` (paths), `instructions`, `focus` (the user's note), `round`.
+-- git calls), `diff`, `untracked` (paths), `instructions`, `focus` (the user's note), `round`,
+-- `answer` (what the author said about its fixes).
 function M.prompt(opts): string
     local parts = {}
     if (opts.round or 1) > 1 then
         table.insert(parts, string.format(
-            "From the H7 review plugin, round %d: the author worked on your findings. Review the change again as it is now; it covers %s.",
+            "Round %d: the author worked on your findings. Review the change again as it is now; it covers %s.",
             opts.round,
             opts.range
         ))
     else
         table.insert(parts, string.format(
-            "From the H7 review plugin: review this change. It covers %s, in the folder you are in; you may read files and run git to see more.",
+            "Review this change. It covers %s, in the folder you are in; you may read files and run git to see more.",
             opts.range
         ))
     end
     table.insert(parts, opts.instructions or M.DEFAULT_INSTRUCTIONS)
     table.insert(parts, M.FORMAT)
+    table.insert(parts, M.REPLY)
+    if opts.answer and opts.answer ~= "" then
+        -- Fenced, so findings it quotes are never read back as the reviewer's own.
+        local said = string.gsub(string.sub(opts.answer, 1, 4000), "```", "'''")
+        table.insert(parts, "What the author said about its fixes:\n```text\n" .. said .. "\n```")
+    end
     local diff = opts.diff or ""
     table.insert(parts, "```diff\n" .. diff .. (if string.sub(diff, -1) == "\n" then "" else "\n") .. "```")
     if opts.untracked and #opts.untracked > 0 then
@@ -107,9 +121,11 @@ end
 function M.handback(result, reply: string, round: number, last: boolean): string
     local lines = {
         string.format(
-            "From the H7 review plugin (round %d): the reviewer asks for changes. Fix what is right, say briefly why you skip anything you disagree with, and keep the fixes small.%s",
+            "Review round %d: the reviewer asks for changes. Fix what is right, say briefly why you skip anything you disagree with, and keep the fixes small.%s",
             round,
-            if last then "" else " The change is reviewed again when you finish."
+            if last
+                then ""
+                else " When you have finished (not before), answer with h7_reply: what you fixed and what you skipped. The change is then reviewed again."
         ),
         "",
     }
