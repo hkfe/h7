@@ -671,8 +671,8 @@ on A) is refused at once with `deadlock`.
 
 **Limits.** A chain of messages that start turns stops after 4 hops (your
 message resets it). Per session: 20 sends per turn and 6 open asks; per
-server: 600 messages a minute. A body is at most 32 KiB, `data` 16 KiB, a
-subject 120 characters, an inbox 200 messages.
+plugin: 60 sends a minute; per server: 600 messages a minute. A body is at
+most 32 KiB, `data` 16 KiB, a subject 120 characters, an inbox 200 messages.
 
 **Approvals.** Tunnel tools ask for approval like any tool (kind `tunnel`),
 read-only ones included, since they show other sessions' messages. To be asked

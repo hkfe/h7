@@ -865,7 +865,7 @@ mod tests {
             SessionAccess::Drive,
             r#"
             local done = 0
-            for i = 1, 120 do
+            for i = 1, 60 do
                 if i % 2 == 0 then
                     h7.sessions.send("b", "x")
                 else
@@ -879,8 +879,8 @@ mod tests {
             h7.sessions.list()
             return done .. "," .. e.code .. "," .. e2.code"#,
         );
-        assert_eq!(out, "120,limit,limit");
-        assert_eq!(calls.len(), 120);
+        assert_eq!(out, "60,limit,limit");
+        assert_eq!(calls.len(), 60);
     }
 
     #[test]

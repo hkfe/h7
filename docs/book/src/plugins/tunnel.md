@@ -65,7 +65,7 @@ A plugin's message carries hop 0, except while it handles an envelope (in an
 `on` handler, or after `recv` returned it on that thread): then it carries
 that envelope's hop plus one, so a plugin that answers agents counts in their
 chain. A delivery that would start a turn past hop 4 is refused. A plugin may
-send 120 messages a minute, counted together with `h7.sessions.send`.
+send 60 messages a minute, counted together with `h7.sessions.send` and `create`.
 
 ## Across reloads
 

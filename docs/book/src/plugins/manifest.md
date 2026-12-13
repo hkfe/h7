@@ -94,7 +94,7 @@ Some rules hold whatever a plugin's `plugin.toml` says:
   unless you can be taken to have accepted them (see
   [AgentTunnel](../tunnel.md#messages-into-sessions-that-do-not-ask)).
 - **Hops.** Messages between sessions stop after 4 hops; a user's message
-  resets the count. A plugin sends at most 120 messages a minute.
+  resets the count. A plugin sends at most 60 messages a minute.
 - **Tunnel approvals.** No hook can allow an agent's AgentTunnel tool call
   or a held message; only you can (or your `[tunnel] auto_approve`).
 - **Programs** a plugin runs are killed with their whole process tree on

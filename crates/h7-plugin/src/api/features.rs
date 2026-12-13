@@ -28,7 +28,13 @@ pub(crate) const KNOWN: &[&str] = &[
     "pick_text",
     "jobs",
     "tunnel",
+    "reasoning",
+    "resume",
 ];
+
+/// Core features that no single module owns: `h7.on("reasoning")` hooks the agent's recorded
+/// reasoning, and sessions survive a server restart (`resume`).
+const CORE: &[&str] = &["reasoning", "resume"];
 
 /// What this build answers `true` for.
 pub(crate) fn all() -> Vec<&'static str> {
@@ -42,6 +48,7 @@ pub(crate) fn all() -> Vec<&'static str> {
         super::ui::FEATURES,
         super::job::FEATURES,
         super::tunnel::FEATURES,
+        CORE,
     ]
     .concat()
 }
@@ -76,7 +83,7 @@ mod tests {
             let st = TestState::new();
             let out = st
                 .run(
-                    r#"return h7.api_version, h7.api, h7.has("http"), h7.has("nope"), pcall(h7.has, 1)"#,
+                    r#"return h7.api_version, h7.api, h7.has("http"), h7.has("nope"), pcall(h7.has, 1), h7.has("reasoning"), h7.has("resume")"#,
                     Duration::from_secs(1),
                 )
                 .await
@@ -87,6 +94,8 @@ mod tests {
             assert_eq!(values[2], "Boolean(true)"); // h7.http answers for itself
             assert_eq!(values[3], "Boolean(false)");
             assert_eq!(values[4], "Boolean(false)"); // a non-string is an error
+            assert_eq!(values[5], "Boolean(true)"); // reasoning (pcall is cut to one value)
+            assert_eq!(values[6], "Boolean(true)"); // resume
         });
     }
 
