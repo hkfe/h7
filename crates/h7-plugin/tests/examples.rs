@@ -510,7 +510,11 @@ async fn a_fresh_home_has_no_plugins() {
         .request(method::TOOL_LIST, json!({}))
         .await
         .unwrap();
-    assert!(tools.tools.is_empty());
+    // Only AgentTunnel's built-ins: no plugin tool.
+    assert!(
+        tools.tools.iter().all(|t| t.name.starts_with("h7_")),
+        "{tools:?}"
+    );
     h.turn("x").await;
     assert!(
         !home.path().join("plugins").exists(),

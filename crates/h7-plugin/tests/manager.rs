@@ -607,8 +607,14 @@ async fn commands_and_tools_through_the_server() {
         .request(method::TOOL_LIST, json!({}))
         .await
         .unwrap();
-    assert_eq!(tools.tools.len(), 1);
-    assert_eq!(tools.tools[0].description, "echoes");
+    // AgentTunnel's built-in `h7_*` tools come first, then the plugin's.
+    let plugin_tools: Vec<_> = tools
+        .tools
+        .iter()
+        .filter(|t| !t.name.starts_with("h7_"))
+        .collect();
+    assert_eq!(plugin_tools.len(), 1);
+    assert_eq!(plugin_tools[0].description, "echoes");
     // Straight to the host: a `tool.call` needs the bridge token of a
     // session, which only the bridge the agent starts is given.
     let called: ToolCallResult = h
