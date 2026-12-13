@@ -5,7 +5,9 @@ repository. Each file under `plugins/` points at a plugin, pinned to an exact
 commit and checksum: in its own git repository, or under
 `plugins-source/<name>/` here.
 H7 never embeds this folder and installs nothing from it unless a user runs
-`h7 plugin install <name>`.
+`h7 plugin install <name>`. The first-party plugins under `plugins-source/`
+follow the same rule: the binary ships none of them, none is installed by
+default, and each is an optional install from its index entry.
 
 H7 fetches only this folder (a shallow, sparse clone) when a user runs
 `h7 registry update`. The repository is public.

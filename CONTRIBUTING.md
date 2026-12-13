@@ -159,7 +159,13 @@ H7 installs no plugins and embeds none in the binary. The example plugins
 (`redact`, `notes`, `auto-read`, ...) are test fixtures in
 `crates/h7-plugin/tests/plugins/` that prove the plugin API; they are never
 installed. A feature users need out of the box goes into the core; a
-behaviour or policy belongs in a plugin the user writes.
+behaviour or policy belongs in a plugin.
+
+First-party plugins live in `h7-plugins/plugins-source/<name>/` with an index
+entry in `h7-plugins/plugins/<name>.toml`. They are optional installs
+(`h7 plugin install <name>`): the binary never embeds them and H7 never
+installs them by default. `crates/h7-plugin/tests/not_shipped.rs` enforces
+both.
 
 ## Tooling
 

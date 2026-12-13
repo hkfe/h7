@@ -7,7 +7,8 @@ Instructions for AI coding agents working in this repository.
 H7 is a coding-agent CLI in Rust. It does not call model APIs: it wraps
 existing agent CLIs (Claude Code, Codex) behind one server per machine and a
 JSON-RPC protocol over an owner-only local socket (named pipe on Windows).
-Users extend it with sandboxed Luau plugins. H7 ships no plugins.
+Users extend it with sandboxed Luau plugins. The binary ships no plugins;
+first-party plugins are optional installs from the registry.
 
 ## Layout
 
@@ -17,6 +18,8 @@ Users extend it with sandboxed Luau plugins. H7 ships no plugins.
 - `crates/h7-client`: client library (connect, auto-start, handshake, requests).
 - `crates/h7-plugin`: Luau plugin host and sandbox; the only crate that depends on `mlua`.
   Test-only example plugins: `tests/plugins/`.
+- `h7-plugins/`: the default registry: index files in `plugins/`, first-party
+  plugin sources in `plugins-source/<name>/` (optional installs, never embedded).
 - `crates/h7`: the binary: `src/cmd/` subcommands, `src/tui/` terminal UI.
 - `docs/superpowers/specs/`: design specs. Read
   `2026-12-12-h7-simple-architecture.md` before changing architecture.
@@ -65,7 +68,9 @@ Also:
   a deny, never the reverse; interrupt, close and shutdown always win and
   never pass through plugins.
 - H7 ships no plugins. Example plugins are test fixtures only; never install
-  or embed them.
+  or embed them. First-party plugins live in `h7-plugins/plugins-source/` as
+  optional installs (`h7 plugin install <name>`); never embed or auto-install
+  them.
 
 ## Hard constraints
 

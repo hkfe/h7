@@ -20,7 +20,8 @@ itself. It drives the agent CLIs you already use, **Claude Code** and
 - **Luau plugins, sandboxed.** You can extend H7 with plugins written in
   Luau: hooks on events, slash commands, tools for the agent, status line
   segments. Each plugin runs in its own sandbox with time and memory limits.
-  H7 ships no plugins and installs none.
+  H7 ships no plugins and installs none; first-party plugins are optional
+  installs from the default registry.
 - **Cross-platform.** One `h7` binary for Windows, Linux and macOS.
 
 ```text
