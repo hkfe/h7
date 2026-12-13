@@ -1,7 +1,7 @@
 [plugin]
 description = "Run the project's tests beside the agent and hand it the failures"
 api = 2
-version = "0.1.0"
+version = "0.2.0"
 
 [permissions]
 # The runners the detection knows. Trim the list to the ones you use; a custom
@@ -11,3 +11,5 @@ exec = ["cargo", "npm", "pnpm", "yarn", "pytest", "python", "go", "make"]
 fs = { read = ["{project}"] }
 # /test use keeps a per-project command in project memory.
 memory = ["project"]
+# /test fix sends the failures to the agent of the session it runs in, over AgentTunnel.
+sessions = "drive"

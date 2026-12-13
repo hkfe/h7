@@ -349,6 +349,33 @@ local function header(pr): string
     return table.concat(parts, " · ")
 end
 
+
+-- Hands `text` to the agent of `session` as an AgentTunnel message from this plugin (a turn of
+-- its own, or context for the user's next message when the agent is busy). Returns nil when
+-- it was sent, else what went wrong, for a notice.
+local function hand_to_agent(command: string, session: string?, subject: string, text: string): string?
+    if not h7.has("tunnel") then
+        error({ code = "failed", message = command .. " needs an h7 with AgentTunnel (h7.tunnel); update h7" }, 0)
+    end
+    if session == nil then
+        error({ code = "invalid_argument", message = command .. " needs a session" }, 0)
+    end
+    local ok, e = pcall(h7.tunnel.send, "session:" .. session, text, { subject = subject, deliver = "turn" })
+    if ok then
+        return nil
+    end
+    local code = if type(e) == "table" then e.code else nil
+    local why = tostring(if type(e) == "table" then e.message else e)
+    if code == "refused" then
+        return "the session refused the message (" .. why .. ")"
+    elseif code == "exited" or code == "not_found" then
+        return "the session is gone"
+    elseif code == "limit" then
+        return "too many messages for now (" .. why .. "); try again in a minute"
+    end
+    return "could not send: " .. why
+end
+
 h7.command("pr", {
     description = "The branch's pull request and its checks; /pr fix hands failed CI logs to the agent",
     args = {
@@ -358,6 +385,9 @@ h7.command("pr", {
     local repo = repo_of(ctx)
     local root = repo.root
     if args.sub == "fix" then
+        if not h7.has("tunnel") then
+            error({ code = "failed", message = "/pr fix needs an h7 with AgentTunnel (h7.tunnel); update h7" }, 0)
+        end
         ctx.notice("fetching the failed logs…")
         h7.task.spawn(function()
             local ok, pr = pcall(current, repo)
@@ -376,7 +406,7 @@ h7.command("pr", {
                 return
             end
             local parts = {
-                string.format("From the gh plugin: CI failed on pull request #%d (%s, branch %s). Find the cause of each failure below and fix it.",
+                string.format("CI failed on pull request #%d (%s, branch %s). Find the cause of each failure below and fix it.",
                     pr.number, tostring(pr.title), tostring(pr.headRefName)),
             }
             for i, c in failed do
@@ -389,7 +419,11 @@ h7.command("pr", {
                         if c.url then ": " .. c.url else ""))
                 end
             end
-            ctx.send(table.concat(parts, "\n\n"))
+            local subject = string.format("CI failures on #%d: %s", pr.number, string.sub(string.gsub(tostring(pr.title), "[%c]", " "), 1, 80))
+            local failed_send = hand_to_agent("/pr fix", ctx.session, subject, table.concat(parts, "\n\n"))
+            if failed_send then
+                ctx.notice("/pr fix: " .. failed_send, "warn")
+            end
         end, { timeout = 5 * 60 * 1000 })
         return
     end

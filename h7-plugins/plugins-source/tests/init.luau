@@ -513,6 +513,32 @@ end
 ----------------------------------------------------------------------------------------------
 -- What the agent gets
 
+-- Hands `text` to the agent of `session` as an AgentTunnel message from this plugin (a turn of
+-- its own, or context for the user's next message when the agent is busy). Returns nil when
+-- it was sent, else what went wrong, for a notice.
+local function hand_to_agent(command: string, session: string?, subject: string, text: string): string?
+    if not h7.has("tunnel") then
+        error({ code = "failed", message = command .. " needs an h7 with AgentTunnel (h7.tunnel); update h7" }, 0)
+    end
+    if session == nil then
+        error({ code = "invalid_argument", message = command .. " needs a session" }, 0)
+    end
+    local ok, e = pcall(h7.tunnel.send, "session:" .. session, text, { subject = subject, deliver = "turn" })
+    if ok then
+        return nil
+    end
+    local code = if type(e) == "table" then e.code else nil
+    local why = tostring(if type(e) == "table" then e.message else e)
+    if code == "refused" then
+        return "the session refused the message (" .. why .. ")"
+    elseif code == "exited" or code == "not_found" then
+        return "the session is gone"
+    elseif code == "limit" then
+        return "too many messages for now (" .. why .. "); try again in a minute"
+    end
+    return "could not send: " .. why
+end
+
 local function tool_result(r)
     local out = {
         command = r.command,
@@ -578,8 +604,12 @@ h7.command("test", {
         elseif r.code == nil then
             ctx.notice("the last test run was stopped; run /test again first")
         else
-            ctx.send("From the tests plugin: the last test run failed. Fix the cause, then run the tests again.\n\n"
-                .. parse.report(r, r.command, REPORT_BYTES))
+            local text = "The last test run failed. Fix the cause, then run the tests again.\n\n"
+                .. parse.report(r, r.command, REPORT_BYTES)
+            local failed = hand_to_agent("/test fix", ctx.session, shorten("test failures: " .. r.command, 100), text)
+            if failed then
+                ctx.notice("/test fix: " .. failed, "warn")
+            end
         end
     elseif sub == "stop" then
         local run = runs[ctx.session]
