@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use h7_plugin::instance::{Budgets, Health, InstanceConfig, PluginHandle};
-use h7_plugin::limits::DEFAULT_MEMORY_BYTES;
+use h7_plugin::limits::{DEFAULT_MEMORY_BYTES, HOOK_BUDGET};
 use h7_protocol::event::{AgentEvent, SessionState, ToolKind};
 use h7_protocol::plugin::CommandInfo;
 use h7_server::plugins::StatusCx;
@@ -28,12 +28,25 @@ impl Deref for Plugin {
     }
 }
 
+/// The default budgets, with those that are a fraction of a second made long. A test that
+/// checks what a handler does must not see a fault because a loaded runner ran it late (a hook
+/// that changed an id, say, then counted one fault too many). The tests of a budget set it.
+fn roomy() -> Budgets {
+    let roomy = Duration::from_secs(10);
+    Budgets {
+        hook: roomy,
+        status: roomy,
+        format: roomy,
+        ..Budgets::default()
+    }
+}
+
 fn config(dir: &tempfile::TempDir) -> InstanceConfig {
     InstanceConfig {
         name: "t".into(),
         dir: dir.path().to_path_buf(),
         memory_bytes: DEFAULT_MEMORY_BYTES,
-        budgets: Budgets::default(),
+        budgets: roomy(),
         link: None,
         grants: h7_plugin::permissions::Grants::none("t", dir.path()),
         status_dirty: None,
@@ -334,7 +347,9 @@ async fn a_bad_return_is_a_fault() {
 }
 
 async fn cut_at_the_budget(source: &str) {
-    let p = start(source).await.unwrap();
+    let p = start_with(source, |c| c.budgets.hook = HOOK_BUDGET)
+        .await
+        .unwrap();
     let started = Instant::now();
     let result = p.hook("s", text("a")).await;
     assert!(started.elapsed() < ms(1000), "took {:?}", started.elapsed());
@@ -361,31 +376,31 @@ async fn a_slow_hook_is_cut_at_the_budget() {
 
 #[tokio::test]
 async fn a_waiting_hook_is_cut_too() {
-    let p = start(
+    let p = start_with(
         r#"h7.on("assistant_text", function(e)
-               if e.text == "wait" then h7.sleep(1000) end
+               if e.text == "wait" then h7.sleep(10000) end
                e.text = "seen"
                return e
            end)"#,
+        |c| c.budgets.hook = HOOK_BUDGET,
     )
     .await
     .unwrap();
     let started = Instant::now();
     assert_eq!(p.hook("s", text("wait")).await.event, Some(text("wait")));
-    assert!(started.elapsed() < ms(150), "{:?}", started.elapsed());
+    // Cut at the budget: long before the sleep ends, however late a loaded runner wakes it.
+    assert!(started.elapsed() < ms(1000), "{:?}", started.elapsed());
     assert_eq!(p.hook("s", text("go")).await.event, Some(text("seen")));
 }
 
 #[tokio::test]
 async fn a_hook_that_sleeps_briefly_still_changes_the_event() {
     // What is tested is that a hook may yield and still answer, not how late a 10 ms timer
-    // fires on a loaded machine: the budget is far beyond the sleep.
-    let p = start_with(
-        r#"h7.on("assistant_text", function(e) h7.sleep(10) e.text = "late" return e end)"#,
-        |c| c.budgets.hook = Duration::from_secs(5),
-    )
-    .await
-    .unwrap();
+    // fires on a loaded machine: the budget (`roomy`) is far beyond the sleep.
+    let p =
+        start(r#"h7.on("assistant_text", function(e) h7.sleep(10) e.text = "late" return e end)"#)
+            .await
+            .unwrap();
     assert_eq!(p.hook("s", text("a")).await.event, Some(text("late")));
 }
 

@@ -750,6 +750,7 @@ impl App {
                     }
                 }
                 if first && self.has_capability(capability::UI) {
+                    self.ui.attaching();
                     effects.push(Effect::AttachUi);
                 }
                 if first && self.has_capability(capability::COMMANDS) {
@@ -7792,6 +7793,25 @@ mod model_tests {
             let (mut app, _) = app_with(&["commands"]);
             let effects = app.update(Action::Sessions(vec![]));
             assert!(!effects.contains(&Effect::AttachUi), "{effects:?}");
+        }
+
+        #[test]
+        fn a_snapshot_that_comes_in_after_patches_does_not_undo_them() {
+            // The server answers `ui.attach` before it sends a patch, but the answer can reach
+            // the model after them.
+            let (mut app, _) = ui_app();
+            app.update(patch(vec![UiOp::Upsert { panel: picker(2) }]));
+            assert!(app.ui().top_overlay(Some("s1")).is_some());
+            app.update(key(KeyCode::Char('1')));
+            app.update(snapshot(vec![list("side", Region::Sidebar, 1, vec![])]));
+            let top = app.ui().top_overlay(Some("s1")).map(|p| p.id.clone());
+            assert_eq!(top, Some(picker(2).id));
+            assert_eq!(app.ui().query(), "1");
+            assert_eq!(app.ui().visible(Region::Sidebar, Some("s1")).len(), 1);
+            // Once the snapshot is in, nothing is replayed over the next one.
+            app.update(snapshot(vec![]));
+            assert!(app.ui().top_overlay(Some("s1")).is_none());
+            assert!(app.ui().panel(&picker(2).id).is_none());
         }
 
         #[test]
