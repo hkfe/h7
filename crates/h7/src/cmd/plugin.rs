@@ -317,7 +317,16 @@ async fn dev(client: &mut Client, dir: &Path, yes: bool) -> anyhow::Result<ExitC
     if info.state == PluginState::NeedsApproval
         && approve(client, &name, yes).await? != ExitCode::SUCCESS
     {
-        return Ok(ExitCode::FAILURE);
+        // Approved but failing to load is worth staying for: a save retries it.
+        let list: PluginListResult = client.request(method::PLUGIN_LIST, Empty {}).await?;
+        let state = list
+            .plugins
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.state);
+        if state != Some(PluginState::Failed) {
+            return Ok(ExitCode::FAILURE);
+        }
     }
     if info.state == PluginState::Failed
         && let Some(detail) = info.detail.as_deref()

@@ -31,17 +31,31 @@ impl DevTools for PluginManager {
     }
 
     async fn dev_load(&self, name: &str, dir: PathBuf) -> Result<PluginInfo, PluginError> {
-        self.dev_dirs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(name.to_owned(), dir);
+        {
+            let mut dirs = self.dev_dirs.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(other) = dirs.get(name) {
+                return Err(PluginError::Failed(format!(
+                    "{name} is already in dev mode from {}",
+                    other.display()
+                )));
+            }
+            dirs.insert(name.to_owned(), dir.clone());
+        }
         match PluginHost::reload(self, Some(name)).await {
             // A plugin that fails to load is `failed`, with its detail in the info.
             Ok(_) | Err(PluginError::Failed(_)) => {}
-            Err(other) => return Err(other),
+            Err(other) => {
+                self.dev_unload(name, &dir).await;
+                return Err(other);
+            }
         }
-        self.info(name)
-            .ok_or_else(|| PluginError::NotFound(name.to_owned()))
+        match self.info(name) {
+            Some(info) => Ok(info),
+            None => {
+                self.dev_unload(name, &dir).await;
+                Err(PluginError::NotFound(name.to_owned()))
+            }
+        }
     }
 
     async fn dev_unload(&self, name: &str, dir: &Path) {
@@ -62,13 +76,5 @@ impl DevTools for PluginManager {
 
     fn installed(&self, name: &str) -> bool {
         self.installed_dirs().iter().any(|(n, _)| n == name)
-    }
-
-    fn dev_dir(&self, name: &str) -> Option<PathBuf> {
-        self.dev_dirs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(name)
-            .cloned()
     }
 }

@@ -33,15 +33,14 @@ pub trait DevTools: Send + Sync {
     fn follow(&self) -> broadcast::Receiver<PluginLogLine>;
     /// Adds a line of H7's own to a plugin's log (dev mode's reload results).
     fn note(&self, plugin: &str, level: &str, text: &str);
-    /// Loads (or reloads) the plugin in `dir` under `name`, outside `plugins/`. A load error is
-    /// not an `Err`: the plugin is `failed` with its detail, and a later save reloads it.
+    /// Loads the plugin in `dir` under `name`, outside `plugins/`. A load error is not an `Err`:
+    /// the plugin is `failed` with its detail, and a later save reloads it. `Err(Failed)` when
+    /// `name` is already a dev plugin (checked and claimed in one step).
     async fn dev_load(&self, name: &str, dir: PathBuf) -> Result<PluginInfo, PluginError>;
     /// Stops and forgets the dev plugin `name`, if it is still the one loaded from `dir`.
     async fn dev_unload(&self, name: &str, dir: &Path);
     /// Whether an installed plugin (in `plugins/`) holds `name`.
     fn installed(&self, name: &str) -> bool;
-    /// The folder the dev plugin `name` is loaded from, if it is one.
-    fn dev_dir(&self, name: &str) -> Option<PathBuf>;
 }
 
 fn devtools(state: &ServerState) -> Option<Arc<dyn DevTools>> {
@@ -186,12 +185,6 @@ async fn plugin_dev(
             "an installed plugin is named {name}; rename the folder"
         )));
     }
-    if let Some(other) = tools.dev_dir(&name) {
-        return Err(invalid(format!(
-            "{name} is already in dev mode from {}",
-            other.display()
-        )));
-    }
     // Watching starts before the load, so a save made while it loads is not missed.
     let (watch, mut batches) = Watcher::start(WatchRequest {
         root: dir.clone(),
@@ -207,16 +200,19 @@ async fn plugin_dev(
             format!("cannot watch the folder: {e}"),
         )
     })?;
-    // Guarded from here: an error below, or the client leaving, unloads the plugin.
+    let info = tools
+        .dev_load(&name, dir.clone())
+        .await
+        .map_err(|e| match e {
+            PluginError::Failed(message) => invalid(message),
+            other => RpcError::new(code::PLUGIN_FAILED, other.to_string()),
+        })?;
+    // Loaded and ours: from here the client leaving unloads it.
     let guard = DevGuard {
         tools: Arc::clone(&tools),
         name: name.clone(),
-        dir: dir.clone(),
+        dir,
     };
-    let info = tools
-        .dev_load(&name, dir)
-        .await
-        .map_err(|e| RpcError::new(code::PLUGIN_FAILED, e.to_string()))?;
     let (owner, dev_name) = (client.clone(), name.clone());
     let task = tokio::spawn(
         async move {
