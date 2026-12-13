@@ -13,3 +13,14 @@ min_h7 = "0.1.0"
 fs_read = ["{project}"]
 exec = ["git"]
 sessions = "drive"
+
+[[versions]]
+version = "0.2.0"
+commit = "ce7e61a1a2e09a7736204663d6dc26de9a6a9529"
+sha256 = "2904631a8b59a47b4e3365c881220408398c400c0d98f78d1d60624a39c91c9e"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+fs_read = ["{project}"]
+exec = ["git"]
+sessions = "drive"
