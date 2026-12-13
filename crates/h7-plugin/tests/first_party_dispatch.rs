@@ -198,6 +198,20 @@ async fn nth_notice(h: &Harness, session: &str, needle: &str, n: usize) -> Strin
     }
 }
 
+/// The two lines a filed issue and an opened PR start with.
+fn assert_header(text: &str, id: &str) {
+    let lines: Vec<&str> = text.lines().take(2).collect();
+    assert!(
+        lines[0].starts_with("> Sent from H7 v") && lines[0].ends_with(" · /dispatch"),
+        "{text}"
+    );
+    assert_eq!(
+        lines[1],
+        format!("From Internal Dispatch (#{id})"),
+        "{text}"
+    );
+}
+
 fn slashes(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
@@ -284,10 +298,7 @@ async fn an_issue_becomes_a_reviewed_pr_and_everything_is_cleaned_up() {
         "{args}"
     );
     let body = std::fs::read_to_string(stub.join("gh-body.txt")).unwrap();
-    assert!(
-        body.starts_with("Received triage from internal dispatch"),
-        "{body}"
-    );
+    assert_header(&body, "D1");
     assert!(
         body.contains("Issue: https://github.com/example/repo/issues/12"),
         "{body}"
@@ -538,8 +549,24 @@ async fn with_the_repo_setting_a_report_is_filed_fixed_and_prd_from_any_folder()
     assert!(filed.contains("--label type:fix"), "{filed}");
     assert!(!filed.contains("no-such-label"), "{filed}");
     let issue = std::fs::read_to_string(stub.join("gh-issue.txt")).unwrap();
+    assert_header(&issue, "D1");
     assert!(
-        issue.starts_with("The tab lists nothing on open."),
+        issue.contains("\nThe tab lists nothing on open."),
+        "{issue}"
+    );
+    // The debug info ends the issue; nothing in it names the user or the machine.
+    let debug = &issue[issue.find("## Debug info").expect("no debug info")..];
+    for line in [
+        "- h7 version: ",
+        "- os / arch: ",
+        "- backend: fake",
+        "- git: git version",
+    ] {
+        assert!(debug.contains(line), "{line:?} in {debug}");
+    }
+    let home = std::env::var("H7_HOME").unwrap();
+    assert!(
+        !issue.contains(&home) && !issue.contains(&slashes(Path::new(&home))),
         "{issue}"
     );
     assert!(
@@ -622,4 +649,145 @@ async fn with_the_repo_setting_a_report_is_filed_fixed_and_prd_from_any_folder()
             .exists()
     );
     h.finish().await;
+}
+
+/// A `pre-commit` hook in the repository that holds the commit the plugin makes of what the
+/// fixer left (the first thing it does once the fixer has answered) while `<stub>/hold`
+/// exists, and writes `<stub>/held` when it starts holding.
+fn hold_the_commit(repo: &Path, stub: &Path) {
+    let d = slashes(stub);
+    std::fs::write(stub.join("hold"), "").unwrap();
+    write_script(
+        &repo.join(".git/hooks/pre-commit"),
+        &format!(
+            "#!/bin/sh\nif [ -f '{d}/hold' ]; then\n\
+             touch '{d}/held'\n\
+             while [ -f '{d}/hold' ]; do sleep 0.1; done\n\
+             fi\nexit 0\n"
+        ),
+    );
+}
+
+/// The record of a dispatch in the plugin's data, once `until` holds.
+async fn record_until(id: &str, until: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    let home = PathBuf::from(std::env::var_os("H7_HOME").unwrap());
+    let file = home.join("plugin-data/dispatch/dispatches.json");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let db: serde_json::Value = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let found = db["repos"]
+            .as_object()
+            .into_iter()
+            .flat_map(|repos| repos.values())
+            .find_map(|r| r["items"].get(id).cloned());
+        if let Some(d) = found {
+            if until(&d) {
+                return d;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{id} never got there: {d:#}"
+            );
+        }
+        assert!(std::time::Instant::now() < deadline, "no {id} in {db:#}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// The plugin stops while the fixer's answer is in flight (its job is cancelled in the middle
+/// of the fixing step), then loads again. `job_gone`: the job store lost the job meanwhile, so
+/// the plugin's own recovery takes the dispatch up from its record; else H7 resumes the job.
+/// Either way the dispatch goes on to its PR and cleans up.
+async fn killed_mid_fixing_goes_on_to_the_pr(job_gone: bool) {
+    let h = Harness::start_first_party(&["dispatch"]).await;
+    let (repo, stub) = setup(&h);
+    hold_the_commit(&repo, &stub);
+    let s = h.session_in(&repo).await;
+    h.run_command(&s, "dispatch", "#12").await.unwrap();
+    notice(&h, &s, "D1 · fixing in session").await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !stub.join("held").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the commit was never held"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let fixing = record_until("D1", |d| d["phase"] == "fixing").await;
+    let job = fixing["job"].as_str().unwrap().to_owned();
+    if job_gone {
+        h7_server::jobs::JobStore::for_plugin("dispatch")
+            .finish(
+                &job,
+                h7_protocol::plugin::JobStatus::Failed,
+                serde_json::Value::Null,
+                Some("lost".into()),
+            )
+            .unwrap();
+    }
+    PluginHost::reload(&*h.manager, Some("dispatch"))
+        .await
+        .unwrap();
+    std::fs::remove_file(stub.join("hold")).unwrap();
+    let done = record_until("D1", |d| {
+        d["phase"] == "done" || d["phase"] == "failed" || d["phase"] == "needs you"
+    })
+    .await;
+    assert_eq!(done["phase"], "done", "{done:#}");
+    assert_eq!(done["pr_url"], PR_URL, "{done:#}");
+    if job_gone {
+        assert_eq!(done["recovered"], 1, "{done:#}");
+        assert_ne!(done["job"], job.as_str(), "{done:#}");
+    } else {
+        assert!(done.get("recovered").is_none(), "{done:#}");
+        let resumed = h7_server::jobs::JobStore::for_plugin("dispatch")
+            .get(&job)
+            .unwrap();
+        assert_eq!(resumed.info.resumes, 1, "{resumed:?}");
+    }
+    let body = std::fs::read_to_string(stub.join("gh-body.txt")).unwrap();
+    assert_header(&body, "D1");
+    git_out(&repo, &["fetch", "-q", "origin"]);
+    assert_eq!(
+        git_out(
+            &repo,
+            &["show", "origin/dispatch/D1-crash-on-start:fix.txt"]
+        ),
+        "fixed"
+    );
+    assert_eq!(git_out(&repo, &["worktree", "list"]).lines().count(), 1);
+    // `h7 plugin logs dispatch` tells the story, restart included.
+    let logs: h7_protocol::devtools::PluginLogsResult = h
+        .request(method::PLUGIN_LOGS, json!({ "name": "dispatch" }))
+        .await
+        .unwrap();
+    let text: Vec<&str> = logs.lines.iter().map(|l| l.text.as_str()).collect();
+    for needle in [
+        "D1 · phase fixing",
+        "D1 · going on from step",
+        "D1 · phase done",
+    ] {
+        assert!(
+            text.iter().any(|t| t.contains(needle)),
+            "{needle:?} in {text:#?}"
+        );
+    }
+    // The same fixer went on: it was asked to finish, not replaced.
+    let (fixer, _) = dispatch_sessions(&h, "D1").await;
+    assert_eq!(fixer.id, fixing["fixer"].as_str().unwrap());
+    assert_eq!(fixer.labels.get("origin"), Some(&s));
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn a_plugin_stopped_mid_fixing_resumes_its_job_and_opens_the_pr() {
+    killed_mid_fixing_goes_on_to_the_pr(false).await;
+}
+
+#[tokio::test]
+async fn a_dispatch_whose_job_is_gone_is_recovered_on_load_and_opens_the_pr() {
+    killed_mid_fixing_goes_on_to_the_pr(true).await;
 }

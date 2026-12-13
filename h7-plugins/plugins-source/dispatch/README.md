@@ -99,7 +99,11 @@ body with `gh issue view --json`. Then:
    steps or context, expected and actual behaviour, the likely area or
    files, and labels picked from the repository's own (`gh label list`).
    H7 adds your words verbatim under `Reported:` and files it with
-   `gh issue create`: `D3 · issue #171 filed: …`. The fixer does the triage
+   `gh issue create`: `D3 · issue #171 filed: …`. The issue starts with
+   `> Sent from H7 v<version> · /dispatch` and `From Internal Dispatch (#D3)`,
+   and ends with a `Debug info` section: H7's version, OS and architecture,
+   the backend, model and permission mode of your session, its id, and the
+   git and gh versions. Nothing in it names you or your machine. The fixer does the triage
    so that what it learned reading the code carries into the fix, with no
    extra session. If its answer has no title, the report's first line is
    the title.
@@ -118,7 +122,8 @@ body with `gh issue view --json`. Then:
    with `needs you`.
 6. **PR.** On APPROVE the branch is pushed to `origin` and
    `gh pr create` opens a PR against the integration branch. Its body starts
-   with `Received triage from internal dispatch`, then the issue link, the
+   with the same two lines as the issue (`> Sent from H7 v<version> · /dispatch`,
+   `From Internal Dispatch (#D3)`), then the issue link, the
    fixer's summary, the review rounds, and `Closes #N`. The fixer is told the outcome over the
    tunnel, so it isn't left waiting.
 7. **Cleanup.** The fixer and reviewer sessions close, the worktree is
@@ -137,12 +142,23 @@ Progress shows as lines in the session that ran `/dispatch`:
 `D3 · done: PR #172 · sessions closed, worktree removed`. Its status
 segment shows the running dispatches (`D3 reviewing (round 2)`). The session
 switcher shows the dispatch sessions by role (`fixer·D3`, `reviewer·D3`).
+They carry the label `origin = <your session>`, so your agent's
+`h7_sessions` lists them too, though they run in the plugin's data folder.
+
+`h7 plugin logs dispatch` shows every progress line, every phase change, each
+ask and answer, each git and gh call (at debug level), and the step a dispatch
+failed in, so the last step before a failure is there even when no one saw
+the notices.
 
 Each dispatch is a durable job, so it also shows in `/jobs`. A plugin
-reload or a server restart doesn't lose it: it goes on from its last step,
-re-asking the fixer or the reviewer if their turn was cut off. After a
-restart, its progress lines show as toasts, because the session that started
-it can't be named any more.
+reload, a stopped plugin or a server restart doesn't lose it: it goes on from
+its last step. A fixer or reviewer still in the middle of a turn is waited
+for, and its result taken as the answer; one that is idle is asked again. If
+the job itself is gone (the job store lost it, or it was failed after too many
+resumes), the plugin takes the dispatch up again from its record when it
+loads (at most twice), or marks it `needs you` with the reason, for example
+when its fixer session is gone. After a restart, its progress lines show as
+toasts, because the session that started it can't be named any more.
 
 ## Commands
 

@@ -142,8 +142,21 @@ local function key(d): string
     return d.repo_id .. "/" .. d.id
 end
 
+-- `h7 plugin logs dispatch` shows every progress line and phase, so the last step before a
+-- failure is there even when nobody saw the notices.
+local function log(level: string?, line: string)
+    if level == "error" then
+        h7.log.error(line)
+    elseif level == "warn" then
+        h7.log.warn(line)
+    else
+        h7.log.info(line)
+    end
+end
+
 local function say(d, line: string, level: string?)
     local full = d.id .. " · " .. line
+    log(level, full)
     local ctx = ctxs[key(d)]
     if ctx and pcall(ctx.notice, full, level) then
         return
@@ -153,6 +166,10 @@ local function say(d, line: string, level: string?)
 end
 
 local function set(d, fields)
+    if fields.phase ~= nil and fields.phase ~= d.phase then
+        log(nil, string.format("%s · phase %s%s", d.id, tostring(fields.phase),
+            if fields.note then " · " .. tostring(fields.note) else ""))
+    end
     for k, v in fields do
         d[k] = v
     end
@@ -164,6 +181,7 @@ end
 -- git and gh
 
 local function run(program: string, cwd: string, args: { string }, timeout: number?, stdin: string?)
+    h7.log.debug(text.cut(program .. " " .. table.concat(args, " "), 200) .. " (in " .. cwd .. ")")
     local ok, r = pcall(h7.exec, program, args, { cwd = cwd, timeout = timeout or 60000, stdin = stdin })
     if not ok then
         fail("cannot run " .. program .. ": " .. message_of(r))
@@ -358,6 +376,7 @@ local function collect(d)
 end
 
 local function gh(cwd: string?, args: { string }, timeout: number?, stdin: string?)
+    h7.log.debug(text.cut("gh " .. table.concat(args, " "), 200) .. (if cwd then " (in " .. cwd .. ")" else ""))
     local ok, r = pcall(h7.exec, "gh", args, { cwd = cwd, timeout = timeout or 60000, stdin = stdin })
     if not ok then
         fail("cannot run gh (is the GitHub CLI installed and logged in?): " .. message_of(r))
@@ -558,6 +577,36 @@ local function file_issue(d, triage): (number, string)
     return n, url
 end
 
+-- What the "Debug info" section of a filed issue says: versions, platform, and the backend,
+-- model and mode of the session that ran /dispatch. Nothing that names the user or the machine.
+local function debug_info(d)
+    local info = {
+        version = h7.version,
+        os = h7.platform.os,
+        arch = h7.platform.arch,
+        backend = d.backend,
+        session = d.origin,
+        mode = "default",
+    }
+    local ok, origin = pcall(h7.sessions.get, d.origin)
+    if ok and type(origin) == "table" then
+        if type(origin.model) == "string" then
+            info.model = origin.model
+        end
+        if type(origin.mode) == "string" then
+            info.mode = origin.mode
+        end
+    end
+    local function first_line(r): string?
+        return if r.code == 0 then string.match(r.stdout or "", "^%s*([^\r\n]+)") else nil
+    end
+    local okg, g = pcall(run, "git", d.root, { "--version" })
+    info.git = if okg then first_line(g) else nil
+    local okh, r = pcall(gh, nil, { "--version" })
+    info.gh = if okh then first_line(r) else nil
+    return info
+end
+
 local function pr_number_of(url: string?): number?
     return url and tonumber(string.match(url, "/pull/(%d+)"))
 end
@@ -615,6 +664,11 @@ local function create_session(d, role: string): string
         cwd = d.worktree,
         labels = { role = role .. "·" .. d.id, dispatch = d.id, ["dispatch-repo"] = d.repo_id },
     }
+    -- The session that ran /dispatch: its agent's h7_sessions lists this session too, though it
+    -- runs in the plugin's data folder.
+    if type(d.origin) == "string" and d.origin ~= "" then
+        opts.labels.origin = d.origin
+    end
     if mode then
         opts.permission_mode = mode
         local ok, id = pcall(h7.sessions.create, opts)
@@ -653,6 +707,7 @@ end
 -- waited for, and the result of the turn is the answer.
 local function ask(session: string, body: string, subject: string): (string, any)
     local timeout = timeout_ms()
+    h7.log.info(string.format("asking session %s: %s", session, subject))
     local ok, reply = pcall(h7.tunnel.ask, "session:" .. session, body, {
         subject = subject,
         timeout = math.min(timeout, ASK_MAX_MS),
@@ -661,6 +716,7 @@ local function ask(session: string, body: string, subject: string): (string, any
         if type(reply.data) == "table" and reply.data.error then
             fail("its turn failed: " .. text.cut(reply.body or "", 300))
         end
+        h7.log.info(string.format("session %s answered %s (%d characters)", session, subject, #(reply.body or "")))
         return reply.body or "", reply.data
     end
     if type(reply) == "table" and reply.code == "timeout" and timeout > ASK_MAX_MS then
@@ -671,6 +727,29 @@ local function ask(session: string, body: string, subject: string): (string, any
         return tostring(r.result or ""), nil
     end
     error(reply, 0)
+end
+
+-- Re-attaches to a session that may still be busy with a turn whose ask was lost (the plugin
+-- stopped or reloaded meanwhile): waits for the turn to end and returns its result; nil when
+-- the session is idle.
+local function settle(d, session: string?, role: string): string?
+    if session == nil then
+        return nil
+    end
+    local ok, info = pcall(h7.sessions.get, session)
+    if not ok or info.state == "exited" then
+        return nil
+    end
+    if info.state ~= "running" and (tonumber(info.queued) or 0) == 0 then
+        return nil
+    end
+    say(d, string.format("re-attached to the %s (session %s): waiting for its turn to end", role, session))
+    local r = h7.sessions.wait(session, { ["until"] = "idle", timeout = timeout_ms() })
+    if r.is_error then
+        fail("its turn failed: " .. text.cut(tostring(r.result), 300))
+    end
+    h7.log.info(string.format("the %s's turn ended (session %s)", role, session))
+    return if type(r.result) == "string" then r.result else nil
 end
 
 -- Tells the fixer how the dispatch ended. Stored in its inbox (no turn is spent) and recorded
@@ -743,7 +822,9 @@ local function needs_you(d, why: string)
     return { needs_you = why }
 end
 
-local function steps(job, d, s, body)
+-- `resumed`: the job goes on after a stop (a reload, a restart, or a recovery): its sessions
+-- may be in the middle of a turn whose ask was lost, so the first step waits for it.
+local function steps(job, d, s, body, resumed: boolean)
     -- The prompts read the issue text, which the records file does not keep: the job's args
     -- carry the report, its state the body of the issue filed from it.
     local v = setmetatable({ issue_body = s.issue_body or body, report = body }, { __index = d })
@@ -785,7 +866,7 @@ local function steps(job, d, s, body)
         local title = text.trim(t.title or "")
         s.triage = {
             title = text.cut(if title ~= "" then title else (d.title or d.id), 120),
-            body = text.cut(text.issue_body(t.body, body or ""), 60000),
+            body = text.cut(text.issue_body(d, t.body, body or "", debug_info(d)), 60000),
             labels = chosen,
         }
         s.step = "issue"
@@ -825,8 +906,16 @@ local function steps(job, d, s, body)
         set(d, { phase = "fixing" })
         job:progress(d.id .. " fixing")
         say(d, "fixing in session " .. s.fixer .. " (" .. d.branch .. ")")
-        local prompt = if again then text.resume_prompt(d) else text.fixer_prompt(v)
-        s.summary = text.cut(ask(s.fixer, prompt, d.id .. ": fix " .. text.cut(text.issue_label(d), 80)), 8000)
+        local done = nil
+        if resumed and again then
+            resumed = false
+            done = settle(d, s.fixer, "fixer")
+        end
+        if done == nil then
+            local prompt = if again then text.resume_prompt(d) else text.fixer_prompt(v)
+            done = ask(s.fixer, prompt, d.id .. ": fix " .. text.cut(text.issue_label(d), 80))
+        end
+        s.summary = text.cut(done, 8000)
         commit_leftovers(d)
         if commits_ahead(d, d.worktree) == 0 then
             return needs_you(d, "the fixer made no change")
@@ -837,6 +926,13 @@ local function steps(job, d, s, body)
 
     while s.step == "review" or s.step == "handback" do
         if s.step == "review" then
+            local reply, data = nil, nil
+            if resumed then
+                -- A fixer still answering findings, then a reviewer still reviewing.
+                resumed = false
+                settle(d, s.fixer, "fixer")
+                reply = settle(d, s.reviewer, "reviewer")
+            end
             if not live(s.reviewer) then
                 s.reviewer = create_session(d, "reviewer")
                 set(d, { reviewer = s.reviewer })
@@ -845,11 +941,13 @@ local function steps(job, d, s, body)
             set(d, { phase = "reviewing", round = s.round })
             job:progress(string.format("%s reviewing (round %d)", d.id, s.round))
             say(d, string.format("reviewing (round %d)", s.round))
-            local reply, data = ask(
-                s.reviewer,
-                text.reviewer_prompt(v, s.round, collect(d), s.answer),
-                string.format("%s: review, round %d", d.id, s.round)
-            )
+            if reply == nil then
+                reply, data = ask(
+                    s.reviewer,
+                    text.reviewer_prompt(v, s.round, collect(d), s.answer),
+                    string.format("%s: review, round %d", d.id, s.round)
+                )
+            end
             local result = text.parse(reply, data)
             table.insert(s.rounds, { round = s.round, verdict = result.verdict or "unclear", findings = #result.findings })
             if result.verdict == "approve" then
@@ -875,7 +973,13 @@ local function steps(job, d, s, body)
             end
             set(d, { phase = "fixing", round = s.round })
             job:progress(string.format("%s fixing findings (round %d)", d.id, s.round))
-            s.answer = text.cut(ask(s.fixer, s.handback, string.format("%s: review findings, round %d", d.id, s.round)), 8000)
+            local answer = nil
+            if resumed then
+                resumed = false
+                answer = settle(d, s.fixer, "fixer")
+            end
+            answer = answer or ask(s.fixer, s.handback, string.format("%s: review findings, round %d", d.id, s.round))
+            s.answer = text.cut(answer, 8000)
             commit_leftovers(d)
             s.round += 1
             s.step = "review"
@@ -901,7 +1005,7 @@ local function steps(job, d, s, body)
                 "--head", d.branch,
                 "--title", d.title ~= "" and d.title or (d.id .. " fix"),
                 "--body-file", "-",
-            }), 120000, text.pr_body(v, s.summary, s.rounds))
+            }), 120000, text.pr_body(v, s.summary, s.rounds, h7.version))
             if r.code ~= 0 then
                 fail("gh pr create: " .. why_of(r))
             end
@@ -949,9 +1053,14 @@ h7.job.define("dispatch", function(job, args)
     if d == nil then
         fail("dispatch " .. tostring(args.id) .. " has no record")
     end
-    local s = job.state or { step = "worktree" }
+    -- A recovered dispatch (see `recover`) starts from the state its record allows.
+    local s = job.state or args.resume or { step = "worktree" }
+    local resumed = job.resumed or args.resume ~= nil
+    if resumed then
+        h7.log.info(string.format("%s · going on from step %s (phase %s)", d.id, tostring(s.step), tostring(d.phase)))
+    end
     -- The issue text is not kept in the records file; the job's args carry it.
-    local ok, result = pcall(steps, job, d, s, args.issue_body)
+    local ok, result = pcall(steps, job, d, s, args.issue_body, resumed)
     if ok then
         save()
         return result
@@ -962,11 +1071,108 @@ h7.job.define("dispatch", function(job, args)
         error(result, 0)
     end
     local why = message_of(result)
+    h7.log.error(string.format("%s · failed in step %s: %s", d.id, tostring(s.step), why))
     tell_fixer(d, string.format("Dispatch %s failed: %s. This session is closed now.", d.id, why), { outcome = "failed", reason = why })
     local note = cleanup(d)
     set(d, { phase = "failed", ended = h7.now(), note = why .. (if note ~= "" then "; " .. note else "") })
     say(d, "failed: " .. why .. (if note ~= "" then " · " .. note else " · cleaned up"), "error")
     error({ code = "failed", message = why }, 0)
+end)
+
+----------------------------------------------------------------------------------------------
+-- Recovering: a dispatch still under way whose job is gone
+
+-- Where a dispatch whose job is gone goes on, from its record: the job state to start from,
+-- or `nil, why` when it cannot go on.
+local function resume_state(d)
+    local p = d.phase
+    if p == "starting" or p == "preparing" then
+        if d.triage and d.issue_number == nil then
+            return nil, "the report it was started with is lost"
+        end
+        return { step = "worktree" }
+    end
+    if p == "triage" or p == "filing the issue" then
+        if d.issue_number == nil then
+            return nil, "the report it was started with is lost (no issue was filed)"
+        end
+        p = "fixing"
+    end
+    if p == "fixing" or p == "reviewing" then
+        if not live(d.fixer) then
+            return nil, string.format("its fixer session %s is gone", tostring(d.fixer))
+        end
+        if p == "fixing" and (d.round or 0) == 0 then
+            return { step = "fixer", fixer = d.fixer, fix_asked = true }
+        end
+        -- The findings the fixer was answering are lost: the reviewer looks again.
+        local round = math.max(d.round or 1, 1) + (if p == "fixing" then 1 else 0)
+        if round > MAX_ROUNDS then
+            return nil, string.format("the reviewer still asked for changes after %d rounds", round - 1)
+        end
+        return { step = "review", round = round, rounds = {}, fixer = d.fixer, reviewer = d.reviewer, fix_asked = true }
+    end
+    if p == "opening PR" then
+        return { step = "pr", pr_tried = true, rounds = {}, fixer = d.fixer, reviewer = d.reviewer }
+    end
+    if p == "cleaning up" then
+        return { step = "cleanup" }
+    end
+    return nil, "it stopped in phase " .. tostring(p)
+end
+
+-- On load: every dispatch still under way whose job is gone (failed by the crash-loop guard,
+-- lost with a damaged job store, ended by an older version) goes on in a new job, or waits for
+-- the user with a note. A dispatch whose job still runs was resumed by H7 itself.
+local function recover()
+    for _, d in all(nil) do
+        if running(d) then
+            local j = nil
+            if d.job then
+                local ok, got = pcall(h7.job.get, d.job)
+                j = if ok then got else nil
+            end
+            if j == nil or j.status ~= "running" then
+                local state, why = resume_state(d)
+                if state ~= nil and (d.recovered or 0) >= 2 then
+                    state, why = nil, "it was recovered twice already"
+                end
+                if state == nil then
+                    needs_you(d, "its job is gone and it cannot go on: " .. tostring(why))
+                else
+                    local body = d.title
+                    if d.issue_number then
+                        local ok, got = pcall(fetch_issue, d.root, { number = d.issue_number, url = d.issue_url }, d.slug)
+                        if ok and got.body ~= "" then
+                            body = got.body
+                        end
+                    end
+                    local ok, id = pcall(h7.job.start, "dispatch", {
+                        repo_id = d.repo_id,
+                        id = d.id,
+                        issue_body = body,
+                        resume = state,
+                    }, { key = key(d) })
+                    if ok then
+                        set(d, { job = id, recovered = (d.recovered or 0) + 1 })
+                        say(d, string.format("its job was gone: going on from %s", state.step))
+                    else
+                        h7.log.error(d.id .. " · cannot recover: " .. message_of(id))
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- After H7 resumed the jobs it still had (it does so right after the load).
+h7.after(3000, function()
+    h7.task.spawn(function()
+        local ok, e = pcall(recover)
+        if not ok then
+            h7.log.error("recovering dispatches: " .. message_of(e))
+        end
+    end, { name = "dispatch: recover", timeout = 10 * 60000 })
 end)
 
 ----------------------------------------------------------------------------------------------
