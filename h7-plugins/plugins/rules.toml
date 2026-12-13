@@ -1,0 +1,15 @@
+name = "rules"
+description = "Per-project rules given to every session, Claude or Codex, from .h7/rules.md, your own rules and /rules add"
+source = "https://github.com/hkfe/h7.git"
+path = "h7-plugins/plugins-source/rules"
+
+[[versions]]
+version = "0.1.0"
+commit = "e5599f87372a47686df37ef7d043723ee4cb624b"
+sha256 = "3f73bc26e7b4d1c28dd3ae35ca10da146e7191e0960887ea9c79348ff576f04a"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+fs_read = ["{home}/profile/rules.md", "{home}/rules.md", "{project}"]
+sessions = "read"
+memory = ["project", "session"]

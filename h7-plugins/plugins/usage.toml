@@ -1,0 +1,14 @@
+name = "usage"
+description = "Context and spend meter in the status line, with daily and per-project totals"
+source = "https://github.com/hkfe/h7.git"
+path = "h7-plugins/plugins-source/usage"
+
+[[versions]]
+version = "0.1.0"
+commit = "e5599f87372a47686df37ef7d043723ee4cb624b"
+sha256 = "99dfb2827b883e67bc92c571466dabf8b0c7877fdf56b61c9b35c6e81ff3e4bd"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+sessions = "none"
+memory = ["global", "project"]
