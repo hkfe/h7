@@ -738,6 +738,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_live_scene_shows_the_tail_and_the_folded_thought() {
+        let scene = scenes().into_iter().find(|s| s.name == "live").unwrap();
+        let text = text_of(&draw(&scene.app));
+        for needle in ["∴ thought for", "h7_home_on_windows"] {
+            assert!(text.contains(needle), "{needle} missing: {text}");
+        }
+    }
+
     fn text_of(buffer: &Buffer) -> String {
         let area = buffer.area;
         let mut out = String::new();

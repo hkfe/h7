@@ -869,9 +869,9 @@ impl App {
             }
             Action::Live { session_id, event } => {
                 let now = self.now;
-                if let Some(session) = self.sessions.iter_mut().find(|s| s.info.id == session_id) {
-                    session.transcript.apply_unrecorded(&event, now);
-                }
+                self.live_change(&session_id, |t| {
+                    t.apply_unrecorded(&event, now);
+                });
                 Vec::new()
             }
             Action::LiveTail {
@@ -880,9 +880,7 @@ impl App {
                 events,
             } => {
                 let now = self.now;
-                if let Some(session) = self.sessions.iter_mut().find(|s| s.info.id == session_id) {
-                    session.transcript.set_tail(last_seq, events, now);
-                }
+                self.live_change(&session_id, |t| t.set_tail(last_seq, events, now));
                 Vec::new()
             }
             Action::State { session_id, state } => self.state(&session_id, state),
@@ -2638,6 +2636,24 @@ impl App {
     }
 
     /// Applies an event to its session's transcript and bookkeeping.
+    /// A live change of a session's transcript: a scrolled-up view keeps
+    /// showing the same lines, as for a recorded event (see [`App::event`]).
+    fn live_change(&mut self, session_id: &str, change: impl FnOnce(&mut Transcript)) {
+        let width = self.transcript_columns();
+        let Some(session) = self.sessions.iter_mut().find(|s| s.info.id == session_id) else {
+            return;
+        };
+        let before = (!session.follow).then(|| session.transcript.scroll_rows(width));
+        let dropped = session.transcript.dropped();
+        change(&mut session.transcript);
+        if let Some(before) = before
+            && session.transcript.dropped() == dropped
+        {
+            let after = session.transcript.scroll_rows(width);
+            session.scroll = session.scroll.saturating_add(after).saturating_sub(before);
+        }
+    }
+
     fn event(&mut self, session_id: &str, seq: u64, event: &AgentEvent) {
         let width = self.transcript_columns();
         let height = usize::from(self.transcript_height());
