@@ -17,8 +17,9 @@
 //! `Search`. The tool name is `commandExecution`. `fileChange`
 //! is `Edit`, `webSearch` `Web`, `imageView` `Read`, an `mcpToolCall` to H7's
 //! own server (`H7_MCP_SERVER`) `Plugin` and to any other server `Other`
-//! (named `<server>.<tool>`), `dynamicToolCall` `Other`. Messages, reasoning,
-//! plans and the rest are not tool uses and pass through as `Raw`.
+//! (named `<server>.<tool>`), `dynamicToolCall` `Other`. Messages, plans and
+//! the rest are not tool uses and pass through as `Raw`; reasoning maps to
+//! `Reasoning` (see below).
 //!
 //! # What Codex emits
 //!
@@ -65,7 +66,9 @@
 //!   message + "\n", stream: text }`.
 //! - `item/reasoning/summaryTextDelta { itemId, delta, summaryIndex }` and
 //!   `item/reasoning/textDelta { itemId, delta, contentIndex }`: `Reasoning {
-//!   id: itemId, partial: true }`, `summary` true for the first.
+//!   id: itemId, partial: true }`, `summary` true for the first. A delta of a
+//!   new part (another index of the same item) starts with a blank line, as
+//!   the recorded text joins its parts.
 //! - `item/completed` of a `reasoning` item (`summary: [string]`, `content:
 //!   [string]`) is a recorded `Reasoning { partial: false }`: the content
 //!   parts joined by blank lines if there are any (`summary: false`), else
@@ -424,6 +427,8 @@ pub struct CodexCodec {
     turn: Option<Turn>,
     /// The latest cumulative thread usage.
     total: Tokens,
+    /// The part index of the last reasoning delta of each item, to separate parts.
+    reasoning_parts: HashMap<String, u64>,
     /// What earlier `Usage` events add up to.
     reported: Tokens,
     /// The model chosen with `set_model`; sent with every later `turn/start`.
@@ -505,6 +510,7 @@ impl CodexCodec {
             tool_inputs: HashMap::new(),
             turn: None,
             total: Tokens::default(),
+            reasoning_parts: HashMap::new(),
             reported: Tokens::default(),
             model: None,
             mode: None,
@@ -981,9 +987,19 @@ impl CodexCodec {
                 }]
             }
             "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
-                let (Some(id), Some(delta)) = (text("itemId"), text("delta")) else {
+                let (Some(id), Some(mut delta)) = (text("itemId"), text("delta")) else {
                     return vec![raw(message)];
                 };
+                let params = &message["params"];
+                let part = params["summaryIndex"]
+                    .as_u64()
+                    .or_else(|| params["contentIndex"].as_u64())
+                    .unwrap_or(0);
+                if let Some(last) = self.reasoning_parts.insert(id.clone(), part)
+                    && last != part
+                {
+                    delta.insert_str(0, "\n\n");
+                }
                 vec![AgentEvent::Reasoning {
                     id,
                     text: delta,
@@ -1097,6 +1113,9 @@ impl CodexCodec {
     fn item_completed(&mut self, message: Value) -> Vec<AgentEvent> {
         let item = &message["params"]["item"];
         if item["type"].as_str() == Some("reasoning") {
+            if let Some(id) = item["id"].as_str() {
+                self.reasoning_parts.remove(id);
+            }
             return match reasoning(item) {
                 Some(event) => vec![event],
                 None => vec![raw(message)],
@@ -2106,6 +2125,19 @@ mod tests {
             [E::Reasoning {
                 id: "i1".into(),
                 text: "so".into(),
+                partial: true,
+                summary: false
+            }]
+        );
+        // A new part of the item starts with a blank line, as the recorded text joins them.
+        assert_eq!(
+            one(
+                "item/reasoning/textDelta",
+                base(json!({"delta": "then", "contentIndex": 1}))
+            ),
+            [E::Reasoning {
+                id: "i1".into(),
+                text: "\n\nthen".into(),
                 partial: true,
                 summary: false
             }]
