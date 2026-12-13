@@ -129,18 +129,11 @@ impl ClipboardAccess {
     }
 }
 
-/// `localhost`, `127.0.0.1` or `[::1]`, with or without `:port`: the `net` entries for which
-/// plain `http` is allowed (the traffic never leaves the machine).
+/// `localhost`, `127.0.0.1` or `[::1]`, with or without `:port`, in any spelling the `net` parser
+/// accepts: the `net` entries for which plain `http` is allowed (the traffic never leaves the
+/// machine). The same answer as `net::HostRule::is_loopback`, so the approval text and the check agree.
 pub fn is_loopback_host_entry(entry: &str) -> bool {
-    let host = if let Some(rest) = entry.strip_prefix('[') {
-        match rest.split_once(']') {
-            Some((inside, port)) if port.is_empty() || port.starts_with(':') => inside,
-            _ => return false,
-        }
-    } else {
-        entry.split_once(':').map_or(entry, |(host, _)| host)
-    };
-    matches!(host, "localhost" | "127.0.0.1" | "::1")
+    crate::net::HostRule::parse(entry).is_ok_and(|rule| rule.is_loopback())
 }
 
 impl PermissionSet {
@@ -696,6 +689,8 @@ mod tests {
         assert_eq!(PLUGIN_API_VERSION, 2);
         assert!(is_loopback_host_entry("localhost") && is_loopback_host_entry("127.0.0.1:8080"));
         assert!(is_loopback_host_entry("[::1]:9") && is_loopback_host_entry("[::1]"));
+        assert!(is_loopback_host_entry("LOCALHOST:8080") && is_loopback_host_entry("[0::1]"));
+        assert!(!is_loopback_host_entry("::1") && !is_loopback_host_entry("localhost:0"));
         assert!(
             !is_loopback_host_entry("localhost.example.com") && !is_loopback_host_entry("10.0.0.1")
         );

@@ -260,6 +260,10 @@ pub fn allows(
     let Some(default) = default_port(&scheme) else {
         return refuse(RefusalReason::Scheme);
     };
+    // Rules are ASCII (`xn--` form); a host in another spelling is never theirs.
+    if !host.is_ascii() {
+        return refuse(RefusalReason::NotListed);
+    }
     let wanted = port.unwrap_or(default);
     let mut listed_for_https = false;
     for rule in rules {
@@ -387,6 +391,8 @@ mod tests {
             "10.0.0.1",
             "*.localhost.example",
             "[2001:db8::1]",
+            "LOCALHOST",
+            "[0:0:0:0:0:0:0:1]:80",
         ] {
             assert_eq!(
                 rule(text).is_loopback(),
@@ -468,6 +474,12 @@ mod tests {
     fn a_wildcard_never_matches_an_ip() {
         let r = rules(&["*.example.com"]);
         assert!(allows(&r, "https", "1.2.3.4", None).is_err());
+        assert_eq!(
+            allows(&r, "https", "bücher.example.com", None)
+                .unwrap_err()
+                .reason,
+            RefusalReason::NotListed
+        );
         assert_eq!(target_text("http", "::1", Some(80)), "http://[::1]:80");
         assert_eq!(default_port("https"), Some(443));
         assert_eq!(default_port("http"), Some(80));
