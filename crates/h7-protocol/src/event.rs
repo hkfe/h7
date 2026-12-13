@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// One event of a session; sent in `event` messages and in transcripts.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
@@ -33,6 +35,7 @@ pub enum Event {
     ToolCall {
         id: String,
         name: String,
+        #[cfg_attr(test, ts(type = "unknown"))]
         input: Value,
     },
     ToolResult {
@@ -43,6 +46,7 @@ pub enum Event {
     ApprovalNeeded {
         request_id: String,
         tool: String,
+        #[cfg_attr(test, ts(type = "unknown"))]
         input: Value,
     },
     /// Claude's AskUserQuestion; answered with `session.answer`.
@@ -56,6 +60,7 @@ pub enum Event {
     },
     TurnEnded {
         /// The CLI's `usage` object of the turn, as it reported it.
+        #[cfg_attr(test, ts(type = "unknown"))]
         usage: Value,
         cost_usd: f64,
         duration_ms: u64,
@@ -80,6 +85,7 @@ pub enum Event {
 }
 
 /// One question of an AskUserQuestion call.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Question {
     pub question: String,
@@ -88,12 +94,14 @@ pub struct Question {
     pub options: Vec<QuestionOption>,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QuestionOption {
     pub label: String,
     pub description: String,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {

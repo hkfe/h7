@@ -9,6 +9,8 @@ use serde_json::Value;
 use crate::{Chat, Command, Event, SessionInfo, UiPiece};
 
 /// A message a client sends. Every one carries an `id` the reply repeats.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ClientMessage {
@@ -47,6 +49,7 @@ pub enum ClientMessage {
         decision: Decision,
         /// Run the tool with this input instead (allow only).
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(type = "unknown"))]
         input: Option<Value>,
         /// What Claude is told (deny only).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -58,6 +61,7 @@ pub enum ClientMessage {
         session_id: String,
         request_id: String,
         /// Question text to the chosen label.
+        #[cfg_attr(test, ts(type = "Record<string, string>"))]
         answers: BTreeMap<String, String>,
     },
     #[serde(rename = "session.interrupt")]
@@ -98,6 +102,7 @@ pub enum ClientMessage {
         id: u64,
         ui_id: String,
         #[serde(default)]
+        #[cfg_attr(test, ts(optional = false))]
         value: Option<u64>,
     },
     #[serde(rename = "server.stop")]
@@ -128,6 +133,8 @@ impl ClientMessage {
 }
 
 /// A message the server sends.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
@@ -137,7 +144,11 @@ pub enum ServerMessage {
         server_version: String,
     },
     /// A request succeeded; `result` has the request's result shape.
-    Ok { id: u64, result: Value },
+    Ok {
+        id: u64,
+        #[cfg_attr(test, ts(type = "unknown"))]
+        result: Value,
+    },
     /// A request failed. A line that could not be read at all gets an
     /// error without an `id`.
     Error {
@@ -159,6 +170,7 @@ pub enum ServerMessage {
     },
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -170,6 +182,7 @@ pub enum ErrorCode {
     Internal,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
@@ -177,6 +190,7 @@ pub enum Scope {
     All,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
@@ -185,6 +199,7 @@ pub enum Decision {
 }
 
 /// `result` of `chats.list`.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatsListResult {
     pub chats: Vec<Chat>,
@@ -192,6 +207,7 @@ pub struct ChatsListResult {
 
 /// `result` of `session.open` and `session.attach`. Live events for the
 /// session follow this reply, continuing after the transcript's last event.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionResult {
     pub session: SessionInfo,
@@ -199,12 +215,14 @@ pub struct SessionResult {
 }
 
 /// `result` of `sessions.list`.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionsListResult {
     pub sessions: Vec<SessionInfo>,
 }
 
 /// `result` of `commands.list`.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommandsListResult {
     pub commands: Vec<Command>,
@@ -212,6 +230,7 @@ pub struct CommandsListResult {
 
 /// `result` of `command.run`. `false`: no H7 command has the name; send the
 /// text to Claude.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommandRunResult {
     pub handled: bool,
