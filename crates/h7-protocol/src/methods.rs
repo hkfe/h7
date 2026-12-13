@@ -249,6 +249,9 @@ pub struct SessionSubscribeResult {
 pub struct SessionSendParams {
     pub session_id: String,
     pub text: String,
+    /// Mentions accepted from the popup that are still in `text` (`input_hooks`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<crate::input::MentionRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -277,6 +280,9 @@ pub struct SessionAnswerParams {
 pub struct SessionSendResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<u64>,
+    /// The plugins that rewrote the message, comma-separated, if any did (`input_hooks`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewritten_by: Option<String>,
 }
 
 /// Result of interrupt, close and shutdown (and of send on a Milestone 1 server).
@@ -384,11 +390,34 @@ mod tests {
 
     #[test]
     fn send_result_carries_the_turn() {
-        let result = SessionSendResult { turn: Some(4) };
+        let result = SessionSendResult {
+            turn: Some(4),
+            rewritten_by: None,
+        };
         assert_eq!(serde_json::to_string(&result).unwrap(), r#"{"turn":4}"#);
         // A Milestone 1 server answers `session.send` with `{}`.
         let old: SessionSendResult = serde_json::from_str("{}").unwrap();
-        assert_eq!(old, SessionSendResult { turn: None });
+        assert_eq!(
+            old,
+            SessionSendResult {
+                turn: None,
+                rewritten_by: None
+            }
+        );
+    }
+
+    #[test]
+    fn sends_carry_mentions_and_rewrites_only_when_there_are_some() {
+        let old: SessionSendParams =
+            serde_json::from_value(serde_json::json!({"session_id": "s", "text": "t"})).unwrap();
+        assert!(old.mentions.is_empty());
+        assert_eq!(
+            serde_json::to_value(&old).unwrap(),
+            serde_json::json!({"session_id": "s", "text": "t"})
+        );
+        let back: SessionSendResult =
+            serde_json::from_value(serde_json::json!({"turn": 4, "rewritten_by": "g"})).unwrap();
+        assert_eq!(back.rewritten_by.as_deref(), Some("g"));
     }
 
     #[test]

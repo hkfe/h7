@@ -67,6 +67,7 @@ pub fn is_long_running(method: &str) -> bool {
             | method::PLUGIN_APPROVE
             | method::TOOL_CALL
             | method::UI_EVENT
+            | method::SESSION_SEND
     )
 }
 
@@ -94,6 +95,7 @@ async fn long_running(
         }
         method::SESSION_CREATE => session_create(state, params).await,
         method::SESSION_CLOSE => session_close(state, params).await,
+        method::SESSION_SEND => session_send(state, params).await,
         method::COMMAND_RUN => command_run(state, client_id, params).await,
         method::UI_EVENT => ui_event(state, client_id, params).await,
         method::PLUGIN_RELOAD => plugin_reload(state, params).await,
@@ -160,7 +162,6 @@ pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Reque
             Err(error) => Err(error),
         },
         method::SESSION_UNSUBSCRIBE => session_unsubscribe(client, request.params).await,
-        method::SESSION_SEND => session_send(state, request.params).await,
         method::SESSION_INTERRUPT => session_interrupt(state, request.params).await,
         method::SESSION_APPROVE => session_approve(state, request.params).await,
         method::SESSION_ANSWER => session_answer(state, request.params).await,
@@ -205,7 +206,7 @@ async fn ext_dispatch(
     crate::devtools::dispatch(state, client, method, params).await
 }
 
-fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
+pub(crate) fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
     serde_json::from_value(params)
         .map_err(|e| RpcError::new(code::INVALID_PARAMS, format!("invalid params: {e}")))
 }
@@ -248,7 +249,14 @@ async fn command_list(state: &ServerState) -> Result<Value, RpcError> {
         commands.extend(host.commands().into_iter().filter(|c| !is_builtin(&c.name)));
         keys = host.keys();
     }
-    to_value(CommandListResult { commands, keys })
+    let mentions = crate::input::hooks(state)
+        .map(|hooks| hooks.mentions())
+        .unwrap_or_default();
+    to_value(CommandListResult {
+        commands,
+        keys,
+        mentions,
+    })
 }
 
 async fn plugin_list(state: &ServerState) -> Result<Value, RpcError> {
@@ -422,6 +430,7 @@ async fn command_run(
 async fn command_complete(state: &ServerState, params: Value) -> Result<Value, RpcError> {
     let params: CommandCompleteParams = parse(params)?;
     let (ids, cwd) = session_facts(state, &params.session_id)?;
+    let mut items = Vec::new();
     let candidates = if is_builtin(&params.name) {
         complete_builtin(
             state.sessions(),
@@ -440,17 +449,25 @@ async fn command_complete(state: &ServerState, params: Value) -> Result<Value, R
                 };
                 match complete(&info.args, &params.args, &cx) {
                     Completion::Done(list) => list,
-                    Completion::Ask { arg, prefix } => {
-                        host.complete(&params.session_id, &params.name, &arg, &prefix)
-                            .await
-                    }
+                    Completion::Ask { arg, prefix } => match crate::input::hooks(state) {
+                        Some(hooks) => {
+                            items = hooks
+                                .complete_items(&params.session_id, &params.name, &arg, &prefix)
+                                .await;
+                            items.iter().map(|item| item.value.clone()).collect()
+                        }
+                        None => {
+                            host.complete(&params.session_id, &params.name, &arg, &prefix)
+                                .await
+                        }
+                    },
                 }
             }
         }
     } else {
         Vec::new()
     };
-    to_value(CommandCompleteResult { candidates })
+    to_value(CommandCompleteResult { candidates, items })
 }
 
 async fn plugin_reload(state: &ServerState, params: Value) -> Result<Value, RpcError> {
@@ -604,26 +621,52 @@ pub(crate) fn session_error(error: SessionError) -> RpcError {
 /// Refused once shutdown has begun. The session manager checks again when it
 /// registers the session, for a create that was already under way.
 async fn session_create(state: &ServerState, params: Value) -> Result<Value, RpcError> {
-    let params: SessionCreateParams = parse(params)?;
+    let mut params: SessionCreateParams = parse(params)?;
     if state.is_closing() {
         return Err(session_error(SessionError::ShuttingDown));
+    }
+    let mut rewritten_by = None;
+    if let Some(prompt) = params.prompt.take() {
+        // No session yet: the hooks get a ctx without one. A refusal creates nothing.
+        let prepared = crate::input::prepare(state, None, prompt).await?;
+        params.prompt = Some(prepared.text);
+        rewritten_by = prepared.rewritten_by;
     }
     let created: SessionCreateResult = state
         .sessions()
         .create(params)
         .await
         .map_err(session_error)?;
+    if let Some(by) = rewritten_by {
+        // After the prompt: the session did not exist before it.
+        crate::input::note_rewrite(state, &created.session_id, &by);
+    }
     to_value(created)
 }
 
+/// Long-running, so that a slow pre-send hook never holds the connection; the
+/// connection keeps its sends in order (`input::SendOrder`).
 async fn session_send(state: &ServerState, params: Value) -> Result<Value, RpcError> {
     let params: SessionSendParams = parse(params)?;
+    // An unknown session fails before any plugin sees the text.
+    state
+        .sessions()
+        .backend_info(&params.session_id)
+        .map_err(session_error)?;
+    let prepared = crate::input::prepare(state, Some(&params.session_id), params.text).await?;
+    if let Some(by) = &prepared.rewritten_by {
+        crate::input::note_rewrite(state, &params.session_id, by);
+    }
+    crate::input::attach_mentions(state, &params.session_id, &params.mentions).await;
     let turn = state
         .sessions()
-        .send(&params.session_id, params.text)
+        .send(&params.session_id, prepared.text)
         .await
         .map_err(session_error)?;
-    to_value(SessionSendResult { turn: Some(turn) })
+    to_value(SessionSendResult {
+        turn: Some(turn),
+        rewritten_by: prepared.rewritten_by,
+    })
 }
 
 async fn session_interrupt(state: &ServerState, params: Value) -> Result<Value, RpcError> {
@@ -896,7 +939,7 @@ async fn forward(
     }
 }
 
-fn to_value<T: serde::Serialize>(value: T) -> Result<Value, RpcError> {
+pub(crate) fn to_value<T: serde::Serialize>(value: T) -> Result<Value, RpcError> {
     serde_json::to_value(value).map_err(|e| RpcError::new(code::INTERNAL_ERROR, e.to_string()))
 }
 

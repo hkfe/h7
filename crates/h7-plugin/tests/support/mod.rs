@@ -374,6 +374,7 @@ impl Harness {
                 SessionSendParams {
                     session_id: session.into(),
                     text: text.into(),
+                    mentions: Vec::new(),
                 },
             )
             .await

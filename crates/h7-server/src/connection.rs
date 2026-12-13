@@ -123,6 +123,8 @@ async fn read_loop<R: AsyncRead + Unpin>(
     let handshake_deadline = tokio::time::Instant::now() + handshake_timeout;
     // Dropping the set aborts whatever is still in it.
     let mut long_running = JoinSet::new();
+    // `session.send` runs in its own task; this keeps the sends of this connection in order.
+    let send_order = crate::input::SendOrder::new();
     let mut shutting_down = false;
     // The client closed its side cleanly: it may still be reading.
     let mut input_ended = false;
@@ -173,7 +175,9 @@ async fn read_loop<R: AsyncRead + Unpin>(
                 }
                 // Greeted by now: `hello` is not long-running.
                 if handlers::is_long_running(&request.method) {
-                    spawn_long_running(&mut long_running, state, client, request);
+                    let ticket =
+                        (request.method == method::SESSION_SEND).then(|| send_order.ticket());
+                    spawn_long_running(&mut long_running, state, client, request, ticket);
                     continue;
                 }
                 let dispatched = if greeted && is_hello {
@@ -237,10 +241,20 @@ fn spawn_long_running(
     state: &ServerState,
     client: &ClientHandle,
     request: Request,
+    ticket: Option<crate::input::Ticket>,
 ) {
     let id = request.id;
+    let (effect_state, client_id) = (state.clone(), client.id);
     let effect = tokio::spawn(
-        handlers::dispatch_long(state.clone(), client.id, request).with_current_subscriber(),
+        async move {
+            if let Some(ticket) = &ticket {
+                ticket.wait().await;
+            }
+            let response = handlers::dispatch_long(effect_state, client_id, request).await;
+            drop(ticket); // the next send of this connection may go
+            response
+        }
+        .with_current_subscriber(),
     );
     let (state, client) = (state.clone(), client.clone());
     set.spawn(

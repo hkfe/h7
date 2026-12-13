@@ -54,6 +54,7 @@ pub fn run(args: SendArgs) -> anyhow::Result<ExitCode> {
                 SessionSendParams {
                     session_id: args.session_id.clone(),
                     text: args.text,
+                    mentions: Vec::new(),
                 },
             )
             .await?;
