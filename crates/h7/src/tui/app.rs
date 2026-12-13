@@ -1079,7 +1079,9 @@ impl App {
                     .collect();
                 self.keys = keys;
                 self.mention_providers = mentions;
-                Vec::new()
+                // The list can arrive after `@query` was typed: ask the
+                // providers now, or the popup waits for the next key.
+                self.mention_fetch()
             }
             Action::Mentions { generation, items } => {
                 // Only the answer to the newest query; typing on made the rest stale.
@@ -9914,6 +9916,36 @@ mod model_tests {
                 }],
             }]
         );
+    }
+
+    #[test]
+    fn providers_listed_after_the_query_was_typed_are_asked_then() {
+        let mut app = attached_with(&["commands", "completion", "input_hooks"]);
+        let early = mention_asks(&type_keys(&mut app, "look @al"));
+        assert!(early.is_empty(), "no providers known yet: {early:?}");
+        let commands = || Action::Commands {
+            commands: vec![],
+            keys: vec![],
+            mentions: vec![MentionInfo {
+                name: "notes".into(),
+                description: "Notes".into(),
+                plugin: "p".into(),
+            }],
+        };
+        let listed = app.update(commands());
+        let asks = mention_asks(&listed);
+        assert_eq!(
+            asks.iter().map(|(q, _)| q.as_str()).collect::<Vec<_>>(),
+            ["al"]
+        );
+        app.update(Action::Mentions {
+            generation: asks[0].1,
+            items: vec![mention("alpha")],
+        });
+        assert_eq!(labels(&app), ["alpha note"]);
+        // The same list again asks nothing more.
+        let again = app.update(commands());
+        assert!(mention_asks(&again).is_empty(), "{again:?}");
     }
 
     #[test]
