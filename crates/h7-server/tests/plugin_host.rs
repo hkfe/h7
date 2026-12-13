@@ -18,8 +18,8 @@ use h7_protocol::methods::{
     SessionCreateParams, SessionCreateResult, SessionEventParams, SessionListResult,
     SessionSubscribeResult, method,
 };
-use h7_protocol::plugin::{ArgKind, ArgSpec, CommandCompleteResult};
 use h7_protocol::os::{OsOp, OsRequestParams};
+use h7_protocol::plugin::{ArgKind, ArgSpec, CommandCompleteResult};
 use h7_protocol::plugin::{
     CommandInfo, CommandListResult, ConfigEntry, ConfigListResult, PluginInfo, PluginListResult,
     PluginState, SettingInfo, SettingKind, StatusSegment, StatusUpdatedParams, ToolCallResult,
@@ -1637,6 +1637,8 @@ async fn without_hooks_mentions_are_ignored_and_mention_complete_is_unknown() {
         .await);
     assert_eq!(sent.rewritten_by, None);
     shutdown(c, server).await;
+}
+
 fn notice_texts(events: &[AgentEvent]) -> Vec<String> {
     events
         .iter()
