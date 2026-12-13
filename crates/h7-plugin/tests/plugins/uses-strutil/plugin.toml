@@ -1,0 +1,6 @@
+[plugin]
+description = "Test-only: uses the strutil library"
+api = 2
+
+[dependencies]
+strutil = "^1.2"

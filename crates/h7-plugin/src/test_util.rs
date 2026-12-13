@@ -160,7 +160,7 @@ impl TestState {
         let mut shim = None;
         let mut wrap = None;
         let mut memory_for = None;
-        let (lua, gate) = sandbox::build(dir.path(), memory_bytes, |lua| {
+        let (lua, gate) = sandbox::build(dir.path(), &[], memory_bytes, |lua| {
             let prelude = api::install(lua, cx)?;
             extra(lua)?;
             shim = Some(prelude.invoke);

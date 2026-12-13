@@ -84,7 +84,8 @@ fn tiny_api(lua: &Lua) -> mlua::Result<Table> {
 }
 
 fn build(plugin_dir: &Path) -> Lua {
-    let (lua, _gate) = sandbox::build(plugin_dir, 64 * MIB, tiny_api).expect("build the state");
+    let (lua, _gate) =
+        sandbox::build(plugin_dir, &[], 64 * MIB, tiny_api).expect("build the state");
     lua
 }
 
@@ -342,7 +343,7 @@ fn two_states_share_nothing() {
         let fx = fixture();
         // The first state's host changes a library and a global before the
         // sandbox closes; its plugin then sets what it still can.
-        let (first, _gate) = sandbox::build(&fx.plugin, 64 * MIB, |lua| {
+        let (first, _gate) = sandbox::build(&fx.plugin, &[], 64 * MIB, |lua| {
             let string: Table = lua.globals().get("string")?;
             string.set("extra", 1)?;
             lua.globals().set("host_global", 1)?;
@@ -389,7 +390,7 @@ fn plugin(plugin_dir: &Path, memory_bytes: usize) -> Plugin {
         )),
     });
     let mut shim = None;
-    let (lua, gate) = sandbox::build(plugin_dir, memory_bytes, |lua| {
+    let (lua, gate) = sandbox::build(plugin_dir, &[], memory_bytes, |lua| {
         let prelude = api::install(lua, cx)?;
         shim = Some(prelude.invoke);
         Ok(prelude.h7)

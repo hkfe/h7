@@ -147,10 +147,14 @@ async fn a_missing_init_fails_the_load() {
 
 #[tokio::test]
 async fn require_of_the_standard_library_points_at_h7() {
-    for name in ["@h7/mailbox", "@x"] {
-        let error = start(&format!("require({name:?})")).await.err().unwrap();
-        assert!(error.contains("h7.mailbox"), "{error}");
-    }
+    let error = start(r#"require("@h7/mailbox")"#).await.err().unwrap();
+    assert!(error.contains("h7.mailbox"), "{error}");
+    // Any other `@name` is a library, which plugin.toml must declare.
+    let error = start(r#"require("@x")"#).await.err().unwrap();
+    assert!(
+        error.contains("'@x' is not a declared dependency"),
+        "{error}"
+    );
 }
 
 #[tokio::test]

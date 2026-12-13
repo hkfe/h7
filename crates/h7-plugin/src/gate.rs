@@ -673,7 +673,7 @@ mod tests {
                 grants: std::rc::Rc::new(crate::permissions::Grants::none("unwatched", dir.path())),
             });
             let mut shim = None;
-            let (lua, gate) = sandbox::build(dir.path(), 64 * 1024 * 1024, |lua| {
+            let (lua, gate) = sandbox::build(dir.path(), &[], 64 * 1024 * 1024, |lua| {
                 let prelude = crate::api::install(lua, cx)?;
                 shim = Some(prelude.invoke);
                 Ok(prelude.h7)

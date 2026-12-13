@@ -392,6 +392,20 @@ impl PluginManager {
         config.grants = grants;
         config.manifest = manifest.map(|m| *m);
         config.log_sink = Some(self.logbook.sink(name));
+        // The directories of its libraries, for `require("@lib")`. The load plan started it only
+        // once every library was there.
+        let found = self.wanted_dirs();
+        config.libraries = config
+            .manifest
+            .as_ref()
+            .map(|m| {
+                m.permissions
+                    .dependencies
+                    .keys()
+                    .filter_map(|lib| found.iter().find(|(n, _)| n == lib).cloned())
+                    .collect()
+            })
+            .unwrap_or_default();
         let dirty = Arc::clone(&self.status_dirty);
         config.status_dirty = Some(Arc::new(move || {
             dirty.send_modify(|n| *n += 1);

@@ -116,7 +116,7 @@ fn main() {
             grants: Rc::new(h7_plugin::permissions::Grants::none("probe", &dir)),
         });
         let mut shim = None;
-        let (lua, gate) = sandbox::build(&dir, MEMORY_BYTES, |lua| {
+        let (lua, gate) = sandbox::build(&dir, &[], MEMORY_BYTES, |lua| {
             let prelude = api::install(lua, cx)?;
             // Rust between two Luau frames, as every host function that
             // takes a callback is.

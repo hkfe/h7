@@ -242,3 +242,66 @@ async fn a_new_library_version_asks_a_dependent_with_grants_again() {
     assert_eq!(info(&manager, "app").state, PluginState::Loaded);
     PluginHost::stop(&*manager).await;
 }
+
+fn fixture(home: &TempHome, name: &str) {
+    let from =
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/plugins/")).join(name);
+    let to = home.path().join("plugins").join(name);
+    copy_dir(&from, &to);
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_dependent_requires_its_library_into_its_own_state() {
+    let home = TempHome::new();
+    fixture(&home, "strutil");
+    fixture(&home, "uses-strutil");
+    approve_all(&home, &["uses-strutil"]);
+    let manager = started().await;
+    let result = PluginHost::call_tool(
+        &*manager,
+        None,
+        "shout",
+        serde_json::json!({ "text": "hi" }),
+    )
+    .await;
+    assert!(!result.is_error, "{}", result.text);
+    assert_eq!(result.text, "HI! from uses-strutil");
+    PluginHost::stop(&*manager).await;
+}
+
+#[tokio::test]
+async fn requiring_an_undeclared_library_fails_the_load() {
+    let home = TempHome::new();
+    fixture(&home, "strutil");
+    plugin(
+        &home,
+        "sneaky",
+        &[
+            ("plugin.toml", "[plugin]\napi = 2\n"),
+            ("init.luau", "require('@strutil')"),
+        ],
+    );
+    let manager = started().await;
+    let sneaky = info(&manager, "sneaky");
+    assert_eq!(sneaky.state, PluginState::Failed);
+    assert!(
+        sneaky
+            .detail
+            .unwrap()
+            .contains("'@strutil' is not a declared dependency")
+    );
+    PluginHost::stop(&*manager).await;
+}

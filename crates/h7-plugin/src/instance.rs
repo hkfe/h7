@@ -958,7 +958,7 @@ async fn load(
         status_dirty,
         test_globals,
         manifest,
-        libraries: _libraries,
+        libraries,
         peers: _peers,
         log_sink,
     } = config;
@@ -990,7 +990,7 @@ async fn load(
     });
     let timers = Rc::clone(&cx);
     let mut prelude = None;
-    let (lua, gate) = sandbox::build(&dir, memory_bytes, |lua| {
+    let (lua, gate) = sandbox::build(&dir, &libraries, memory_bytes, |lua| {
         let built = api::install(lua, cx)?;
         if let Some(extra) = test_globals {
             extra(lua)?;
