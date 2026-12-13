@@ -307,6 +307,10 @@ pub struct SessionSubscribeParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionSubscribeResult {
     pub last_seq: u64,
+    /// With `live_events`: the live tail (open tool calls' last output, the
+    /// partial reasoning and text of the turn in flight). Absent when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live: Vec<AgentEvent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

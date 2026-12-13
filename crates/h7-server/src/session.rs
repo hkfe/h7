@@ -254,7 +254,7 @@ pub struct SessionOptions {
 pub const BUS_BACKSTOP: Duration = Duration::from_secs(5);
 /// The result of a turn whose message an interceptor dropped.
 /// The most relays in a chain: a message relayed more often than this is refused.
-pub const MAX_HOPS: u32 = 4;
+pub use h7_protocol::tunnel::MAX_HOPS;
 /// The longest text one `attach` may add.
 pub const ATTACH_BYTES: usize = 16 * 1024;
 /// The most attached text that may wait for one message.

@@ -1166,9 +1166,10 @@ fn recording_server(cwd: &Path) -> (mpsc::UnboundedReceiver<String>, JoinHandle<
                 method::SESSION_LIST => serde_json::to_value(SessionListResult {
                     sessions: sessions.clone(),
                 }),
-                method::SESSION_SUBSCRIBE => {
-                    serde_json::to_value(SessionSubscribeResult { last_seq: 0 })
-                }
+                method::SESSION_SUBSCRIBE => serde_json::to_value(SessionSubscribeResult {
+                    last_seq: 0,
+                    live: Vec::new(),
+                }),
                 method::SESSION_UNSUBSCRIBE => serde_json::to_value(Empty {}),
                 _ => Ok(serde_json::Value::Null),
             };
