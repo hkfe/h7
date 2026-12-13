@@ -827,6 +827,18 @@ mod gh_plugin {
         );
         assert_eq!(list[0]["job"], "20", "the job id from the details URL");
         assert_eq!(list[2].get("job"), None);
+
+        // A queued rerun has no start time yet: it still replaces the finished run.
+        let mut queued = run("test", "CI", "QUEUED", "", "");
+        queued.as_object_mut().unwrap().remove("startedAt");
+        let list = call(
+            "list",
+            json!([[
+                run("test", "CI", "COMPLETED", "FAILURE", "2026-01-01T00:00:00Z"),
+                queued
+            ]]),
+        );
+        assert_eq!(list[0]["state"], "pending", "{list}");
     }
 
     #[test]
@@ -853,6 +865,11 @@ mod gh_plugin {
         assert_eq!(text(pr(json!([pass, busy, skip]))), ["#12 ● 1/2"]);
         assert_eq!(text(pr(json!([pass, fail, busy]))), ["#12 ✗ 1"]);
         assert_eq!(text(pr(json!([]))), ["#12"]);
+        assert_eq!(
+            text(pr(json!([skip]))),
+            ["#12"],
+            "only skipped checks: nothing passed"
+        );
         let mut review = pr(json!([pass]));
         review["reviewDecision"] = json!("CHANGES_REQUESTED");
         review["mergeable"] = json!("CONFLICTING");
@@ -878,6 +895,11 @@ mod gh_plugin {
         assert_eq!(
             call("log_tail", json!([log, 10, 25])),
             "error: 1 test failed"
+        );
+        // A cut inside a character drops its continuation bytes.
+        assert_eq!(
+            call("log_tail", json!(["x\u{e9}t\u{e9}", 10, 4])),
+            "t\u{e9}"
         );
     }
 

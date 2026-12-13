@@ -26,8 +26,8 @@ It needs [`gh`](https://cli.github.com) on your `PATH`, logged in
 
   Skipped checks are not counted. A rerun replaces the earlier run of the
   same check. A branch without a pull request shows nothing.
-- **Toast when CI finishes.** When a pull request's checks go from running
-  to done: `#12 CI passed: Add a thing`, or a warning that names the failed
+- **Toast when CI finishes.** When the last running check of a pull
+  request finishes: `#12 CI passed: Add a thing`, or a warning that names the failed
   checks and suggests `/pr fix`.
 - **`/pr`.** The pull request's title, review state and checks in an overlay.
   Enter on a failed check opens the end of its log. In `h7 attach` or
@@ -44,7 +44,7 @@ It needs [`gh`](https://cli.github.com) on your `PATH`, logged in
 It runs `gh pr view` in the session's repository, which follows the branch
 checked out there:
 
-- every 15 seconds while checks run;
+- every 15 seconds while any check runs;
 - every `poll_seconds` (default 60) otherwise;
 - 5 seconds after each of the agent's turns, since the agent may have pushed;
 - every 5 minutes after `gh` failed (not logged in, not a GitHub remote,
