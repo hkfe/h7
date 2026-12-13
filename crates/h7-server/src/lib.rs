@@ -137,6 +137,22 @@ async fn serve(mut config: ServerConfig) -> anyhow::Result<()> {
         .os()
         .configure(std::mem::take(&mut config.os_fallback));
     tunnel::methods::spawn_activity_forwarder(&state);
+    // A turn message into a suspended session respawns it.
+    let weak = state.downgrade();
+    state
+        .sessions()
+        .tunnel()
+        .set_waker(Arc::new(move |id: String| {
+            let Some(state) = weak.upgrade() else { return };
+            tokio::spawn(
+                async move {
+                    if let Err(error) = state.sessions().resume(&id).await {
+                        tracing::warn!(session_id = %id, %error, "cannot respawn the session for a tunnel message");
+                    }
+                }
+                .with_current_subscriber(),
+            );
+        }));
     // Sessions an earlier server left come back suspended; those the
     // `[sessions] resume` policy says to respawn do, once plugins are ready
     // (their tools and hooks apply from the first event).

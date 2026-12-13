@@ -56,6 +56,7 @@ use tokio::sync::{broadcast, oneshot};
 use tracing::instrument::WithSubscriber;
 
 use crate::session::{Registry, Session, find_session, live_sessions};
+use crate::snapshot::OpenAskState;
 use store::TunnelStore;
 
 /// Tunnel sends one session may make in one turn.
@@ -226,6 +227,28 @@ struct OpenAsk {
     /// `None` once the asker stopped waiting; a reply then goes to its inbox.
     waiter: Option<oneshot::Sender<Result<Envelope, TunnelError>>>,
     opened: Instant,
+    /// An ask taken back after a restart: the tool call that waited is gone,
+    /// but the asker still waits until then, and a reply that comes in time
+    /// reaches it as a turn message.
+    resumed_until: Option<Instant>,
+}
+
+impl OpenAsk {
+    /// Whether the asker still waits for the reply.
+    fn waiting(&self) -> bool {
+        self.waiter.is_some() || self.resumed_until.is_some_and(|d| Instant::now() < d)
+    }
+
+    /// The asker -> target edge of the wait-for graph, when both are sessions.
+    fn edge(&self) -> Option<(String, String)> {
+        match (
+            Address::parse(&self.envelope.from),
+            Address::parse(&self.envelope.to),
+        ) {
+            (Ok(Address::Session(asker)), Ok(Address::Session(target))) => Some((asker, target)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -314,7 +337,7 @@ impl TunnelState {
         let mut done: Vec<(Instant, String)> = self
             .asks
             .iter()
-            .filter(|(_, a)| a.waiter.is_none())
+            .filter(|(_, a)| !a.waiting())
             .map(|(id, a)| (a.opened, id.clone()))
             .collect();
         done.sort();
@@ -431,7 +454,11 @@ pub struct Tunnel {
     store: TunnelStore,
     auto_approve: Mutex<Option<AutoApprove>>,
     mode_grants: Mutex<Option<Arc<dyn ModeGrants>>>,
+    waker: Mutex<Option<Waker>>,
 }
+
+/// Respawns a suspended session (by id) that a turn message was delivered to.
+pub type Waker = Arc<dyn Fn(String) + Send + Sync>;
 
 /// Runs the built-in tools for the fake backend, in process.
 pub(crate) struct BuiltinTools(pub(crate) Weak<Tunnel>);
@@ -463,6 +490,27 @@ impl Tunnel {
             store,
             auto_approve: Mutex::new(None),
             mode_grants: Mutex::new(None),
+            waker: Mutex::new(None),
+        }
+    }
+
+    /// Sets how a suspended session is respawned when a turn message
+    /// reaches it (the session manager's `resume`, from whoever owns it).
+    pub fn set_waker(&self, waker: Waker) {
+        *self.waker.lock().unwrap_or_else(PoisonError::into_inner) = Some(waker);
+    }
+
+    fn wake(&self, id: &str) {
+        let waker = self
+            .waker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match waker {
+            Some(waker) => waker(id.to_owned()),
+            None => {
+                tracing::debug!(session_id = %id, "a turn message waits for a suspended session")
+            }
         }
     }
 
@@ -713,9 +761,11 @@ impl Tunnel {
                     envelope: envelope.clone(),
                     waiter: Some(tx),
                     opened: Instant::now(),
+                    resumed_until: None,
                 },
             );
         }
+        let asker = from.session_id().and_then(|id| self.session(id));
         let mut guard = AskGuard {
             tunnel: self,
             id: envelope.id.clone(),
@@ -732,6 +782,15 @@ impl Tunnel {
             Err(error) => Err(error),
             Ok(_) => {
                 guard.dispatched = true;
+                // Kept in the asker's snapshot: after a restart the ask waits
+                // on until its deadline.
+                if let Some(asker) = &asker {
+                    asker.tunnel_ask_opened(OpenAskState {
+                        envelope: envelope.clone(),
+                        deadline_ms: now_ms()
+                            .saturating_add(u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)),
+                    });
+                }
                 match tokio::time::timeout(timeout, rx).await {
                     Ok(Ok(result)) => result,
                     Ok(Err(_)) => Err(TunnelError::Expired(format!(
@@ -754,6 +813,9 @@ impl Tunnel {
             }
         };
         drop(guard);
+        if let Some(asker) = &asker {
+            asker.tunnel_ask_closed(&envelope.id);
+        }
         outcome
     }
 
@@ -851,6 +913,7 @@ impl Tunnel {
         envelope.correlation.clone_from(&original.correlation);
         envelope.auto = auto;
         // The asker still waiting: the reply is the result of its tool call.
+        let mut resumed = false;
         let waiter = {
             let mut state = self.lock();
             match state.asks.get_mut(id) {
@@ -860,15 +923,29 @@ impl Tunnel {
                         Some(waiter)
                     }
                     None => {
-                        // Answered now; nobody waits: on to the inbox.
-                        state.asks.remove(id);
-                        outgoing.deliver = Deliver::Inbox;
+                        let ask = state.asks.remove(id);
+                        // Waiting across a restart: the reply wakes the
+                        // asker as a turn message (one it may take: past
+                        // the hop limit it is stored instead). Else nobody
+                        // waits: on to the inbox.
+                        resumed = ask.as_ref().is_some_and(OpenAsk::waiting);
+                        if resumed && let Some((asker, target)) = ask.and_then(|a| a.edge()) {
+                            state.remove_wait(&asker, &target);
+                        }
+                        outgoing.deliver = if resumed && envelope.hop <= MAX_HOPS {
+                            Deliver::Turn
+                        } else {
+                            Deliver::Inbox
+                        };
                         None
                     }
                 },
                 None => None,
             }
         };
+        if resumed {
+            self.close_saved(&original);
+        }
         let sent = match waiter {
             Some(waiter) => {
                 self.accept(&envelope, &from)?;
@@ -1063,6 +1140,9 @@ impl Tunnel {
                                 Some(error.to_string()),
                             );
                             return Err(error);
+                        }
+                        if target.tunnel_is_suspended() {
+                            self.wake(id);
                         }
                     }
                 }
@@ -1357,6 +1437,7 @@ impl Tunnel {
         in_flight: Vec<Incoming>,
     ) {
         let me = format!("session:{id}");
+        let mut resumed: Vec<Envelope> = Vec::new();
         let failed: Vec<(String, oneshot::Sender<Result<Envelope, TunnelError>>)> = {
             let mut state = self.lock();
             state.waits.remove(id);
@@ -1373,10 +1454,21 @@ impl Tunnel {
             ids.into_iter()
                 .filter_map(|ask| {
                     let open = state.asks.remove(&ask)?;
+                    if open.waiter.is_none() && open.waiting() {
+                        resumed.push(open.envelope.clone());
+                    }
                     open.waiter.map(|w| (ask, w))
                 })
                 .collect()
         };
+        for envelope in resumed {
+            self.set_status(
+                &envelope.id,
+                TunnelStatusKind::Expired,
+                Some("exited".to_owned()),
+            );
+            self.close_saved(&envelope);
+        }
         for (ask, waiter) in failed {
             let _ = waiter.send(Err(TunnelError::Exited(format!(
                 "session {id} exited before answering {ask}"
@@ -1409,12 +1501,22 @@ impl Tunnel {
     pub(crate) fn held_refused(&self, incoming: &[Incoming], reason: &str) {
         let waiters: Vec<oneshot::Sender<Result<Envelope, TunnelError>>> = {
             let mut state = self.lock();
-            incoming
+            let asks: Vec<OpenAsk> = incoming
                 .iter()
                 .filter_map(|i| state.asks.remove(&i.envelope.id))
-                .filter_map(|ask| ask.waiter)
-                .collect()
+                .collect();
+            for (asker, target) in asks
+                .iter()
+                .filter(|a| a.waiter.is_none())
+                .filter_map(OpenAsk::edge)
+            {
+                state.remove_wait(&asker, &target);
+            }
+            asks.into_iter().filter_map(|ask| ask.waiter).collect()
         };
+        for message in incoming {
+            self.close_saved(&message.envelope);
+        }
         for waiter in waiters {
             let _ = waiter.send(Err(TunnelError::Refused(reason.to_owned())));
         }
@@ -1448,6 +1550,92 @@ impl Tunnel {
                 TunnelStatusKind::Expired,
                 Some("interrupted".to_owned()),
             );
+        }
+    }
+
+    /// Takes back the asks session `asker` had open when an earlier server
+    /// stopped (from its snapshot): each waits on until its deadline, and a
+    /// reply that comes in time reaches the asker as a turn message. One
+    /// whose deadline has passed expires now.
+    pub(crate) fn restore_asks(self: &Arc<Self>, asker: &str, asks: Vec<OpenAskState>) {
+        let now = now_ms();
+        for OpenAskState {
+            envelope,
+            deadline_ms,
+        } in asks
+        {
+            if envelope.from != format!("session:{asker}") {
+                continue;
+            }
+            let id = envelope.id.clone();
+            if deadline_ms <= now {
+                self.lock()
+                    .remember(envelope.clone(), TunnelStatusKind::Delivered, None);
+                self.set_status(&id, TunnelStatusKind::Expired, Some("timeout".to_owned()));
+                self.close_saved(&envelope);
+                continue;
+            }
+            let deadline = Instant::now() + Duration::from_millis(deadline_ms - now);
+            {
+                let mut state = self.lock();
+                let ask = OpenAsk {
+                    envelope: envelope.clone(),
+                    waiter: None,
+                    opened: Instant::now(),
+                    resumed_until: Some(deadline),
+                };
+                if let Some((from, to)) = ask.edge() {
+                    state.add_wait(&from, &to);
+                }
+                state.asks.insert(id.clone(), ask);
+                if state.recent(&id).is_none() {
+                    state.remember(envelope, TunnelStatusKind::Delivered, None);
+                }
+            }
+            let tunnel = Arc::downgrade(self);
+            tokio::spawn(
+                async move {
+                    tokio::time::sleep_until(deadline.into()).await;
+                    if let Some(tunnel) = tunnel.upgrade() {
+                        tunnel.expire_resumed(&id);
+                    }
+                }
+                .with_current_subscriber(),
+            );
+        }
+    }
+
+    /// A restored ask's deadline passed: it expires, and a later reply goes
+    /// to the asker's inbox.
+    fn expire_resumed(&self, id: &str) {
+        let expired = {
+            let mut state = self.lock();
+            let Some(ask) = state.asks.get_mut(id) else {
+                return;
+            };
+            if ask.waiter.is_some() || ask.resumed_until.take().is_none() {
+                return;
+            }
+            let (envelope, edge) = (ask.envelope.clone(), ask.edge());
+            if let Some((from, to)) = edge {
+                state.remove_wait(&from, &to);
+            }
+            state.forget_old_asks();
+            envelope
+        };
+        self.set_status(id, TunnelStatusKind::Expired, Some("timeout".to_owned()));
+        self.close_saved(&expired);
+    }
+
+    /// The asker of `ask` no longer keeps it in its snapshot.
+    fn close_saved(&self, ask: &Envelope) {
+        if ask.kind != MessageKind::Ask {
+            return;
+        }
+        if let Ok(Address::Session(asker)) = Address::parse(&ask.from)
+            && let Some(session) = self.session(&asker)
+        {
+            session.tunnel_ask_closed(&ask.id);
         }
     }
 

@@ -88,8 +88,7 @@ pub struct SendGate {
     pub reason: String,
 }
 
-/// A session's AgentTunnel state (spec §2.9). The tunnel router (T7) owns
-/// it; until then it is always the default.
+/// A session's AgentTunnel state (spec §2.9).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TunnelSessionState {
     /// Inbox messages, with their read flags.
@@ -103,6 +102,24 @@ pub struct TunnelSessionState {
     pub asks: Vec<String>,
     #[serde(default)]
     pub accept: AcceptPolicy,
+    /// The asks of `asks` in full, with their deadlines: after a restart
+    /// they wait on until then, and a reply that comes in time reaches the
+    /// session as a turn message (the tool call that waited is gone).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_asks: Vec<OpenAskState>,
+    /// The envelopes of the queued turns (`QueuedTurn::envelopes` names
+    /// them), so a turn held for the user is held again after a restart
+    /// with its senders known, and its asks are still answered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued: Vec<Envelope>,
+}
+
+/// An ask a session made that waits for its reply.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpenAskState {
+    pub envelope: Envelope,
+    /// When the wait ends (Unix ms).
+    pub deadline_ms: u64,
 }
 
 /// Why a snapshot file could not be read.
