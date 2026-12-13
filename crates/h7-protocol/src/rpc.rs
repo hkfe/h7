@@ -191,11 +191,13 @@ mod tests {
             TUNNEL_REFUSED,
             TUNNEL_DEADLOCK,
             TUNNEL_LIMIT,
+            PLUGIN_BUSY,
         ];
         assert_eq!(
             (NOT_RESUMABLE, TUNNEL_REFUSED, TUNNEL_DEADLOCK, TUNNEL_LIMIT),
             (-32032, -32033, -32034, -32035)
         );
+        assert_eq!(PLUGIN_BUSY, -32012);
         let unique: std::collections::HashSet<_> = all.iter().collect();
         assert_eq!(unique.len(), all.len());
     }

@@ -126,7 +126,8 @@ window's bar, or `h7 plugin approve <name>`). See
 ```sh
 h7 plugin list              # state, commands, tools; why a failed one failed
 h7 plugin reload [name]     # start one (or all) again from their files
-                            # (refused while it runs tasks; --force cancels them)
+                            # (refused while it runs tasks or a command or tool
+                            # call is in flight; --force cancels them)
 h7 plugin disable <name>    # stop it and keep it off across restarts
 h7 plugin enable <name>     # load it and keep it on
 ```
