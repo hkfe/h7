@@ -425,7 +425,7 @@ The server makes the request, never the plugin.
 - A host without a port in the list means port 443, or port 80 for local `http`.
 - `*.example.com` covers subdomains, never `example.com` itself.
 - H7 follows at most 5 redirects, each checked against the list. It never continues from `https` to `http`, and it drops `Authorization` and cookies when a redirect goes to another host.
-- Limits per plugin: 8 MiB per response and request body, 30 s timeout by default (120 s at most), 4 requests at once, 120 a minute. No cookies, no proxy.
+- Limits per plugin: 8 MiB per response and request body, 30 s timeout by default (120 s at most), 4 requests at once, 120 a minute. No cookie jar (a `Cookie` header you set is sent as is), no proxy.
 - `h7.http` is not available while `init.luau` runs. Call it from a command, a hook, a timer or a task.
 
 **Tokens.** H7 has no secrets store. If a plugin needs a token, put it in a file in the plugin's data folder (`<h7 home>/plugin-data/<name>/token`). Let the plugin read it with `h7.fs.read` (`fs.read = ["{data}"]`). That folder never leaves the machine. A token in `config.toml` works too, but `config.toml` belongs to your profile and `h7 profile push` commits it. H7 never logs header values or bodies.

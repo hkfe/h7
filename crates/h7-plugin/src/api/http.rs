@@ -181,13 +181,12 @@ fn request_of(value: &Value) -> Result<HttpRequest, HostError> {
     let body = match field(&t, "body") {
         Value::Nil => None,
         Value::String(s) => {
-            let bytes = s.as_bytes().to_vec();
-            if bytes.len() > HTTP_MAX_REQUEST_BYTES {
+            if s.as_bytes().len() > HTTP_MAX_REQUEST_BYTES {
                 return Err(limit(format!(
                     "h7.http.request: the body is at most {HTTP_MAX_REQUEST_BYTES} bytes"
                 )));
             }
-            Some(bytes)
+            Some(s.as_bytes().to_vec())
         }
         _ => return Err(invalid("body is a string")),
     };

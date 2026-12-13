@@ -327,7 +327,7 @@ fn net_note(name: &str, asked: &PermissionSet) -> Option<String> {
     }
     Some(format!(
         "note: H7 has no secrets store. A token in config.toml travels with your profile (h7 profile push); \
-         keep tokens for {name} in a file in its data folder (plugin-data/{name}/), which never leaves this machine."
+         keep tokens for {name} in a file in its data folder (plugin-data/{name}/, readable with fs.read = [\"{{data}}\"]), which never leaves this machine."
     ))
 }
 
