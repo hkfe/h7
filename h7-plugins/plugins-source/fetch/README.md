@@ -12,8 +12,11 @@ h7 plugin install fetch
 ## What it does
 
 - **Readable text, not markup.** HTML becomes light Markdown: headings,
-  paragraphs, lists, tables (`a | b`), code blocks with their language,
-  inline code and links as `[text](url)`, made absolute. Scripts, styles,
+  paragraphs, lists, tables, fenced code blocks, inline code and links as
+  `[text](url)`, made absolute. On an H7 with `h7.text` the conversion is
+  native (faster on large pages, tables as aligned columns); on an older one
+  the plugin's own Luau converter does it (tables as `a | b`, code blocks
+  with their language). Scripts, styles,
   navigation, footers, buttons and comments are dropped, and when the page has a
   `<main>` or `<article>` only that part is read. Plain text, JSON, XML, TOML,
   YAML and the like come back as they are. Images, PDFs and other binary
@@ -95,9 +98,6 @@ refused before a request is made.
 
 ## Waiting for
 
-- A native HTML to text helper (`h7.text.html_to_text`, GAP-12 in the
-  plugins design). The conversion here is a single pass in Luau; a native one
-  would be faster on very large pages.
 - Test files that can require the plugin's own modules, to unit-test the
   HTML conversion offline. Today the conversion was checked by hand against
   docs.rs, doc.rust-lang.org and developer.mozilla.org.

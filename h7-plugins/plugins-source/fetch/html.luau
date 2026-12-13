@@ -1,5 +1,6 @@
 -- HTML to readable text: headings, paragraphs, lists, code blocks, tables and links survive as
--- light Markdown; scripts, styles, navigation and markup go. No DOM: one pass over the tags.
+-- light Markdown; scripts, styles, navigation and markup go. On an H7 with `h7.text` (GAP-12) the
+-- conversion is native; otherwise one pass over the tags here, without a DOM.
 
 local M = {}
 
@@ -204,25 +205,49 @@ export type Page = { title: string?, text: string }
 
 -- `html` as readable text. `base` (the page's URL) makes links absolute; `links = false` drops
 -- them and keeps their text.
+-- The page's <title>, decoded, spaces collapsed; nil when it has none.
+local function title_of(html: string, lower_all: string): string?
+    local s, e = string.find(lower_all, "<title[^>]*>")
+    if not (s and e) then
+        return nil
+    end
+    local close = string.find(lower_all, "</title", e, true)
+    if not close then
+        return nil
+    end
+    local title_text = M.decode(string.sub(html, e + 1, close - 1))
+    title_text = string.gsub(title_text, "%s+", " ")
+    title_text = string.gsub(title_text, "^ ", "")
+    title_text = string.gsub(title_text, " $", "")
+    return if title_text == "" then nil else title_text
+end
+
+-- H7's native converter (`h7.text`, GAP-12) on the content part, then links made absolute.
+local function native_to_text(html: string, lower_all: string, base: string?, keep_links: boolean): Page
+    local body = content(html, lower_all)
+    local text = h7.text.html_to_text(body, { links = keep_links }).text
+    if keep_links then
+        text = string.gsub(text, "%[([^%]\n]*)%]%(([^%)%s]*)%)", function(label, href)
+            local url = M.resolve(href, base)
+            if url == nil then
+                return label
+            end
+            return "[" .. label .. "](" .. url .. ")"
+        end)
+    end
+    return { title = title_of(html, lower_all), text = text }
+end
+
+local NATIVE = h7.has("text")
+
 function M.to_text(html: string, opts: { base: string?, links: boolean? }?): Page
     local base = if opts then opts.base else nil
     local keep_links = not (opts and opts.links == false)
     local lower_all = string.lower(html)
-    local title = string.match(lower_all, "<title[^>]*>")
-    local title_text: string? = nil
-    if title then
-        local s, e = string.find(lower_all, "<title[^>]*>")
-        local close = string.find(lower_all, "</title", e or 1, true)
-        if s and e and close then
-            title_text = M.decode(string.sub(html, e + 1, close - 1))
-            title_text = string.gsub(title_text, "%s+", " ")
-            title_text = string.gsub(title_text, "^ ", "")
-            title_text = string.gsub(title_text, " $", "")
-            if title_text == "" then
-                title_text = nil
-            end
-        end
+    if NATIVE then
+        return native_to_text(html, lower_all, base, keep_links)
     end
+    local title_text = title_of(html, lower_all)
     local body, lower = content(html, lower_all)
 
     local out = {}
