@@ -1,0 +1,16 @@
+name = "tests"
+description = "Run the project's tests beside the agent and hand it the failures"
+source = "https://github.com/hkfe/h7.git"
+path = "h7-plugins/plugins-source/tests"
+
+[[versions]]
+version = "0.1.0"
+commit = "55ea95928a3eb8a81b7d95c19a9166e5a3ab4761"
+sha256 = "390c821771934b937a07f576baeae134133bdec593947f590b8cb1611ac55fae"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+fs_read = ["{project}"]
+exec = ["cargo", "go", "make", "npm", "pnpm", "pytest", "python", "yarn"]
+sessions = "none"
+memory = ["project"]
