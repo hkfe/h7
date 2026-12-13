@@ -36,3 +36,8 @@ exists outside these tests.
 
 `build-watch` and `build-fan` exercise `h7.emit` and plugin event hooks;
 neither exists outside these tests.
+
+`mentions`, `gatekeeper` and `suffix` exercise the input hooks in
+`tests/input.rs`: an `@` provider with rich completion items (`h7.mention`),
+and a two-link pre-send chain (`h7.input.on_submit`) that refuses, rewrites
+and overruns.

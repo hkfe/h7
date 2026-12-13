@@ -89,7 +89,7 @@ pub(crate) struct Chain {
     /// Running plugins in load order: libraries before their dependents, names breaking ties.
     pub(crate) plugins: Vec<Arc<PluginHandle>>,
     /// Who holds each command and tool name: the first plugin in load order.
-    commands: Vec<(CommandInfo, Arc<PluginHandle>)>,
+    pub(crate) commands: Vec<(CommandInfo, Arc<PluginHandle>)>,
     tools: Vec<(ToolInfo, Arc<PluginHandle>)>,
     /// `h7.key` bindings; the first plugin in load order holds a key.
     keys: Vec<KeyBinding>,
@@ -1052,6 +1052,10 @@ impl PluginHost for PluginManager {
         self.me
             .upgrade()
             .map(|me| me as Arc<dyn h7_server::devtools::DevTools>)
+    }
+
+    fn input_hooks(&self) -> Option<Arc<dyn h7_server::input::InputHooks>> {
+        Some(Arc::new(crate::input_host::ManagerHooks(self.me.clone())))
     }
 
     async fn start(&self, actions: Arc<dyn SessionActions>) {
