@@ -19,7 +19,7 @@ Only callable while `init.luau` runs.
 | `h7.command(name, { description, args }, fn)` | The same with declared arguments (see below). |
 | `h7.tool(spec, fn)` | Agent tool; `spec = { name, description, input_schema, timeout_ms? }`, `fn(input, ctx)` returns a string or a table. `timeout_ms` up to 600 000 (default 60 s). Name: `a-zA-Z0-9_-`, at most 64. Description at most 2 KiB, schema at most 64 KiB, input and result at most 1 MiB. At most 32 tools. |
 | `h7.status(fn)` | Status segment; `fn(ctx)` returns a string (32 characters, first line) or `nil`. One per plugin. |
-| `h7.key(key, command, args?)` | Binds a key such as `"ctrl+r"` in every window to one of the plugin's commands, with optional arguments. Not to `/help`, `/model` or `/mode`. At most 16. |
+| `h7.key(key, command, args?)` | Binds a key such as `"ctrl+r"` in every window to one of the plugin's commands, with optional arguments. Not to `/help`, `/model` or `/permissions`; a key the window or your `[keys]` binds wins. At most 16. |
 | `h7.setting(key, spec)` | Declares a setting stored in `config.toml` (see [Settings](#settings)). At most 32. |
 
 ### Declared arguments

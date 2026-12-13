@@ -114,5 +114,45 @@ h7 config unset plugins.notes.limit      # back to the default
   apply, and `h7 config set` refuses until the file is fixed or removed.
 - A stored value of the wrong type reads as the default.
 
-H7's own settings are still flags and environment variables (above); the
-file holds plugin settings only.
+The window also reads `theme`, `[tools]` and `[keys]` from this file.
+
+### Keys
+
+`[keys]` binds keys of the window to actions, and `"none"` frees a default
+(F1 or Ctrl+O; Enter, Esc, Ctrl+C, Tab, Shift+Tab, the arrows, PageUp and
+PageDown are fixed). `emacs = true` binds the text-editing keys at once
+(ctrl+a, ctrl+e, ctrl+u, ctrl+k, alt+b, alt+f, ctrl+left, ctrl+right,
+alt+backspace). Changes apply at once in every open window; F1 lists the keys
+in use.
+
+```toml
+[keys]
+emacs = true
+"ctrl+n" = "new_session"
+"ctrl+s" = "sessions"
+"alt+up" = "prev_session"
+"f1" = "none"
+```
+
+The actions: `help`, `expand_all`, `new_session`, `sessions`,
+`close_session`, `prev_session`, `next_session`, `quit`, `newline`,
+`history_search`, `line_start`, `line_end`, `kill_to_start`, `kill_to_end`,
+`kill_word_back`, `word_left`, `word_right`, `bottom`, `browse`,
+`prev_prompt`, `next_prompt` and `focus_panels`.
+
+### Granting a plugin a mode that never asks
+
+`allow_modes` in a plugin's table lets that plugin, and no other, start
+sessions in the listed modes and send into sessions running in them
+(`bypassPermissions` and Codex's `full-access` grant each other). Only you
+can write it, by hand: no plugin can declare it as a setting, and `h7 config
+set` refuses it. Each session started this way says so in its transcript.
+
+```toml
+[plugins.dispatch]
+allow_modes = ["bypassPermissions"]
+```
+
+> **Warning.** In these modes the agent edits files and runs commands
+> without asking anyone. Grant it only to a plugin whose code you have read
+> and trust as much as yourself.

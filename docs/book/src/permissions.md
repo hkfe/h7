@@ -32,8 +32,9 @@ changed. With Codex, `full-access` also turns its sandbox off
 
 ## Switching mode in a running session
 
-In the window, `/mode` lists the modes the session's backend offers and
-`/mode <name>` switches to one, without restarting the session. With Claude
+In the window, `/permissions` lists the modes the session's backend offers
+and `/permissions <name>` switches to one (Shift+Tab steps through them,
+skipping bypass), without restarting the session. With Claude
 Code the modes are `default`, `acceptEdits`, `plan` and `bypassPermissions`;
 with Codex `default`, `read-only` and `full-access`.
 See [Backends](backends.md#switching-model-and-mode).

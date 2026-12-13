@@ -31,29 +31,34 @@ Without a terminal (output to a pipe or a file) `h7` prints a pointer to
 - The **status line** shows the session id, backend and model, its state,
   queued messages, tokens and cost so far, plugin status segments, and which
   of how many sessions this is. A message (a failed request, the `y/n`
-  question of Ctrl+W) takes its place while it is shown.
+  question of `/close`) takes its place while it is shown.
 
 A terminal smaller than 40 columns by 8 rows shows only `terminal too small`.
 
 ## Keys
 
+The defaults are few; the rest is a command or a key you bind yourself.
+
 | Key | What it does |
 |---|---|
 | Enter | Send the input (starts a session if there is none). |
-| Shift+Enter, Alt+Enter, Ctrl+J | New line in the input. |
+| Shift+Enter, Alt+Enter | New line in the input. |
 | Esc | Interrupt the running turn; if idle, clear the input. |
 | Ctrl+C | Interrupt the running turn; when idle, press twice within 2 s to quit. |
-| Ctrl+D | Quit when the input is empty. |
-| Ctrl+N | New session in the current directory. |
-| Ctrl+S | Open the session switcher. |
-| Ctrl+W | Close this session (asks `y/n` in the status line). |
-| PageUp, PageDown, mouse wheel | Scroll the transcript. |
-| End, Ctrl+End | Back to the bottom, following new lines again. |
+| PageUp, PageDown, mouse wheel | Scroll the transcript; End goes back to the bottom. |
 | Up, Down | Input history (or the line above or below in a multi-line input). |
-| Ctrl+Left, Ctrl+Right | Move by word. |
-| Tab | Complete a `/command` name. |
-| F1 | Help: these keys, on screen. |
-| F2 | Focus the next plugin panel (Esc returns to the input). |
+| Tab | Complete a `/command`, its argument or an `@file`. |
+| Shift+Tab | Next permission mode, skipping bypass. |
+| Ctrl+O | Open every tool call; again, back to the automatic folding. |
+| F1 | Help: the keys in use and the commands, on screen. |
+
+The window's own commands: `/sessions` (the session switcher), `/new` (a new
+session in the current directory), `/close` (close this session, asks `y/n`),
+`/panels` (focus the next plugin panel) and `/help`.
+
+Any other key is yours to bind, in a `[keys]` table of `config.toml` (see
+[Configuration](configuration.md#keys)). A plugin's `h7.key` binding gets a key
+only if your bindings and the defaults leave it free.
 
 Pasted text goes into the input, line breaks included.
 
@@ -98,7 +103,7 @@ The bar is built so that typing cannot answer it by accident:
   meanwhile go into the input, so a `y` in the middle of a word never
   answers.
 - Other typing and pastes go on into the input while the bar is up (Enter
-  does not send meanwhile). Ctrl+S and PageUp/PageDown still work.
+  does not send meanwhile). PageUp/PageDown, and keys bound to `sessions`, still work.
 
 The request reaches every client attached to the session. The first answer
 wins, from any window or from `h7 approve`, and clears the bar everywhere.
@@ -152,7 +157,7 @@ toasts. Every panel's title carries the name of the plugin that owns it, and
 a plugin's own items in the transcript sit under a `[plugin/name]` line behind
 a `│` gutter, so neither can pass for H7, you or the agent.
 
-- **F2** focuses the next panel; Up, Down, PageUp, PageDown and Enter work in
+- **`/panels`** (or a key bound to `focus_panels`) focuses the next panel; Up, Down, PageUp, PageDown and Enter work in
   its list, picker or table; **Esc** returns to the input.
 - An overlay takes the keys at once; Esc cancels it. **Ctrl+C** cancels it
   too and still interrupts the turn or quits, so an overlay can never keep
@@ -162,7 +167,7 @@ See [Plugin UI](plugins/ui.md).
 
 ## Session switcher
 
-**Ctrl+S** opens the list of sessions on the server. A session with a `role`
+**`/sessions`** opens the list of sessions on the server. A session with a `role`
 label (set by a plugin, for example `implementer` or `reviewer`) shows it in
 the list.
 
@@ -207,16 +212,16 @@ while an approval of the session on screen is waiting.
 - **One row per tool call**, with a state glyph (`✓` done, `✗` failed, `■`
   interrupted, a spinner while running), a verb from the tool's kind
   ("Running", "Ran", "Edited") and a right-aligned duration. Output is
-  collapsed by default: **Ctrl+O** expands everything, **Ctrl+Up** selects
-  single items.
+  collapsed by default: **Ctrl+O** expands everything, a click opens one
+  item (a key bound to `browse` selects them one by one).
 - **Inline diffs** for edits, Markdown rendering, and the failure reason of a
   failed command on its own row.
 - **An approval card** docked above the input, with key chips and a visible
   guard bar during the one-second guard. Every safety rule above stays.
 - **A working indicator** inside the rule above the input, so nothing moves
   when a turn starts or ends.
-- **A slash popup** with fuzzy matching and argument completion, **Ctrl+R**
-  history search and readline editing keys.
+- **A slash popup** with fuzzy matching and argument completion, history
+  search and readline editing keys you can bind.
 - **A time-of-day accent**: the accent colour follows the screensaver's
   palette, cyan at noon and coral at dusk. Every semantic colour (ok, warn,
   error) is fixed, and every state also has a glyph or a word, so

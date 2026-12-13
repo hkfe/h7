@@ -79,7 +79,7 @@ end)
 
 ## Keys
 
-- **F2** moves focus to the next plugin panel; **Esc** returns to the input.
+- **`/panels`** (or a key bound to `focus_panels`) moves focus to the next plugin panel; **Esc** returns to the input.
 - In a focused list, picker or table: Up and Down, PageUp and PageDown move;
   Enter chooses the row. In a picker, typing filters the rows.
 - An overlay takes the keys at once, and Esc cancels it. **Ctrl+C** cancels
