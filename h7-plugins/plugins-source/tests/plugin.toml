@@ -1,0 +1,13 @@
+[plugin]
+description = "Run the project's tests beside the agent and hand it the failures"
+api = 2
+version = "0.1.0"
+
+[permissions]
+# The runners the detection knows. Trim the list to the ones you use; a custom
+# command (/test use, or the command setting) must start with a program listed here.
+exec = ["cargo", "npm", "pnpm", "yarn", "pytest", "python", "go", "make"]
+# Detection reads Cargo.toml, package.json, go.mod, ... and /test watch watches the project.
+fs = { read = ["{project}"] }
+# /test use keeps a per-project command in project memory.
+memory = ["project"]

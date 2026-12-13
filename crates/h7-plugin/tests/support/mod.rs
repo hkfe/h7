@@ -33,6 +33,12 @@ pub const WAIT: Duration = Duration::from_secs(10);
 
 pub const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/plugins/");
 
+/// The first-party plugins of the default registry: optional installs, never embedded.
+pub const FIRST_PARTY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../h7-plugins/plugins-source/"
+);
+
 /// The events each subscribed session has delivered, in order.
 pub type Events = Arc<Mutex<HashMap<String, Vec<AgentEvent>>>>;
 
@@ -59,13 +65,24 @@ pub struct Harness {
 /// Copies the named fixture plugins into the home and, with `approve`, approves what each one's
 /// `plugin.toml` asks for. A name in `manifests` gets that text as its `plugin.toml` instead of the
 /// fixture's (for values only known at run time, such as a test server's port).
-fn install(home: &TempHome, names: &[&str], approve: bool, manifests: &[(&str, String)]) {
+/// With `first_party`, the plugins come from `FIRST_PARTY` instead, whole folders.
+fn install(
+    home: &TempHome,
+    names: &[&str],
+    approve: bool,
+    manifests: &[(&str, String)],
+    first_party: bool,
+) {
     let options = ManagerOptions::from_home();
     let mut file = PluginsFile::default();
     for name in names {
         let dir = home.path().join("plugins").join(name);
         std::fs::create_dir_all(&dir).unwrap();
-        for part in ["init.luau", "plugin.toml"] {
+        if first_party {
+            // As `h7 plugin install` would: the whole plugin folder.
+            copy_tree(&PathBuf::from(format!("{FIRST_PARTY}{name}")), &dir);
+        }
+        for part in ["init.luau", "plugin.toml"].iter().filter(|_| !first_party) {
             let from = PathBuf::from(format!("{FIXTURES}{name}/{part}"));
             if from.exists() {
                 std::fs::copy(&from, dir.join(part)).unwrap();
@@ -82,24 +99,47 @@ fn install(home: &TempHome, names: &[&str], approve: bool, manifests: &[(&str, S
     file.save(&options.plugins_file).unwrap();
 }
 
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
 impl Harness {
     pub async fn start(names: &[&str]) -> Harness {
-        Harness::launch(names, true, &[]).await
+        Harness::launch(names, true, &[], false).await
+    }
+
+    /// Like `start`, with first-party plugins from `h7-plugins/plugins-source/`, approved.
+    pub async fn start_first_party(names: &[&str]) -> Harness {
+        Harness::launch(names, true, &[], true).await
     }
 
     /// Like `start`, but nothing is approved: `plugins.json` carries no grants.
     pub async fn start_unapproved(names: &[&str]) -> Harness {
-        Harness::launch(names, false, &[]).await
+        Harness::launch(names, false, &[], false).await
     }
 
     /// Like `start`, with run-time `plugin.toml` texts for some of the plugins (see `install`).
     pub async fn start_with(names: &[&str], manifests: &[(&str, String)]) -> Harness {
-        Harness::launch(names, true, manifests).await
+        Harness::launch(names, true, manifests, false).await
     }
 
-    async fn launch(names: &[&str], approve: bool, manifests: &[(&str, String)]) -> Harness {
+    async fn launch(
+        names: &[&str],
+        approve: bool,
+        manifests: &[(&str, String)],
+        first_party: bool,
+    ) -> Harness {
         let home = TempHome::new();
-        install(&home, names, approve, manifests);
+        install(&home, names, approve, manifests, first_party);
         let manager = PluginManager::new(ManagerOptions::from_home());
         let mut changes = PluginHost::changes(&*manager);
         let host = Arc::clone(&manager);
