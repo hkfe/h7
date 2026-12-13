@@ -104,6 +104,7 @@ local h7 = {
         notify = wrap(raw.ui_notify),
         formatter = wrap(raw.ui_formatter),
         clear = wrap(raw.ui_clear),
+        focused = wrap(raw.ui_focused),
     },
 }
 

@@ -282,3 +282,4 @@ ui.statusline: (segments: { Segment }, opts: BarOptions?) -> ()
 ui.pick: (spec: PickSpec) -> ()
 ui.prompt: (spec: PromptSpec) -> ()
 ui.clear: (region: "header" | "statusline" | "inline" | "pick", id: string?) -> boolean
+ui.focused: (session: string?) -> boolean

@@ -281,6 +281,7 @@ pub fn run(args: TuiArgs) -> anyhow::Result<std::process::ExitCode> {
             capability::UI_TEXT.into(),
             capability::UI_DIFF.into(),
             capability::UI_ACTIONS.into(),
+            capability::UI_FOCUS.into(),
             capability::LIVE_EVENTS.into(),
             capability::TUNNEL.into(),
             capability::OS.into(),
@@ -845,6 +846,10 @@ impl Requests {
                 client.start_request(method::UI_EVENT, params.clone()),
                 |_: Empty| None,
             ),
+            Effect::ReportFocus(params) => answer(
+                client.start_request(method::UI_FOCUS, params.clone()),
+                |_: Empty| None,
+            ),
             Effect::TunnelSend { to, body } => {
                 let params = TunnelSendParams {
                     to: to.clone(),
@@ -942,6 +947,7 @@ fn failure(effect: &Effect, error: &ClientError) -> String {
         Effect::ListJobs => "could not list jobs",
         Effect::CancelJob { .. } => "could not cancel the job",
         Effect::AttachUi => "could not show plugin panels",
+        Effect::ReportFocus(_) => "could not report the focus",
         // The plugin's own toast already names what went wrong.
         Effect::UiEvent(_) => return error.to_string(),
         // The model puts `/<name>: ` in front of the server's own words.
@@ -1029,7 +1035,7 @@ fn typed(event: TermEvent) -> Option<Action> {
         Event::Resize(columns, rows) => Some(Action::Resize(columns, rows)),
         Event::Mouse(mouse) => Some(Action::Mouse(mouse)),
         Event::FocusGained => Some(Action::FocusGained),
-        Event::FocusLost => None,
+        Event::FocusLost => Some(Action::FocusLost),
     }
 }
 

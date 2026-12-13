@@ -16,8 +16,8 @@ use crate::convert::from_lua;
 use crate::error::{ErrorCode, HostError};
 
 /// `h7.has` names this module answers for: free text in `h7.ui.pick`, the diff widget, segment
-/// commands.
-pub(crate) const FEATURES: &[&str] = &["pick_text", "ui_diff", "ui_actions"];
+/// commands, window focus.
+pub(crate) const FEATURES: &[&str] = &["pick_text", "ui_diff", "ui_actions", "ui_focus"];
 use crate::limits::MAX_FORMATTERS;
 use crate::link::SessionLink;
 use crate::prelude::reply;
@@ -99,6 +99,13 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
         "ui_clear",
         host_fn(lua, move |lua, (region, id): (Value, Value)| {
             reply(lua, clear(&c, &region, &id))
+        })?,
+    )?;
+    let c = Rc::clone(&ui);
+    raw.set(
+        "ui_focused",
+        host_fn(lua, move |lua, session: Value| {
+            reply(lua, focused(&c, &session))
         })?,
     )?;
     let c = Rc::clone(&ui);
@@ -404,6 +411,16 @@ pub(crate) fn notify(
             timeout_ms,
         },
     ))
+}
+
+/// `h7.ui.focused(session?)`: true if a window has the user's focus (and, with `session`, shows
+/// that session). False on a server without windows.
+fn focused(cx: &UiCx, session: &Value) -> Result<bool, HostError> {
+    let session = match session {
+        Value::Nil => None,
+        value => Some(text_arg(value, "h7.ui.focused(session?): the session")?),
+    };
+    Ok(hub(cx).is_ok_and(|hub| hub.focused(session.as_deref())))
 }
 
 fn formatter(cx: &UiCx, name: &Value, f: Value) -> Result<(), HostError> {
@@ -723,6 +740,22 @@ mod tests {
     }
 
     #[test]
+    fn focused_says_whether_a_window_watching_the_session_has_the_focus() {
+        let hub = UiHub::new();
+        hub.set_focus(4, true, Some("s1".into()));
+        hub.set_focus(5, false, Some("s2".into()));
+        with_hub(hub, |st| async move {
+            let ask = r#"return tostring(h7.ui.focused()) .. tostring(h7.ui.focused("s1"))
+                .. tostring(h7.ui.focused("s2")) .. code(h7.ui.focused, 3)"#;
+            assert_eq!(text(&st, ask).await, "truetruefalseinvalid_argument");
+            assert_eq!(
+                text(&st, r#"return tostring(h7.has("ui_focus"))"#).await,
+                "true"
+            );
+        });
+    }
+
+    #[test]
     fn pick_shows_an_inline_picker_and_gives_back_the_value() {
         use h7_protocol::ui::{ListItem, Span};
         let hub = UiHub::new();
@@ -919,7 +952,7 @@ mod tests {
             .await;
             assert_eq!(
                 got,
-                "clear,formatter,header,notify,panel,pick,prompt,remove,statusline,update"
+                "clear,focused,formatter,header,notify,panel,pick,prompt,remove,statusline,update"
             );
             assert!(!got.contains("mode") && !got.contains("permission"));
         });

@@ -73,6 +73,9 @@ pub mod method {
     pub const UI_EVENT: &str = "ui.event";
     /// Server -> client notification: `UiPatchParams`.
     pub const UI_PATCH: &str = "ui.patch";
+    /// Client -> server: `UiFocusParams` -> `Empty`: whether the window has the user's focus,
+    /// and the session it shows. Capability `ui_focus`.
+    pub const UI_FOCUS: &str = "ui.focus";
     /// `MentionCompleteParams` -> `MentionCompleteResult` (Task 13).
     pub const MENTION_COMPLETE: &str = "mention.complete";
     /// Server -> client notification, `OsRequestParams`: do an OS action for a plugin (Task 22).
@@ -135,6 +138,9 @@ pub mod capability {
     /// Bar segments with a `command`, which a click runs. Advertised with `ui`; a window
     /// listing it in its hello runs them.
     pub const UI_ACTIONS: &str = "ui_actions";
+    /// `ui.focus`: a window says when it gains or loses the user's focus, so plugins can
+    /// tell whether anyone is watching a session (`h7.ui.focused`). Advertised with `ui`.
+    pub const UI_FOCUS: &str = "ui_focus";
     /// `session.answer`: a client may answer an agent's questions (an
     /// `ApprovalRequested` for `AskUserQuestion`) itself; without it a client
     /// shows them as an ordinary approval.

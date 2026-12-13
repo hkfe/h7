@@ -67,6 +67,8 @@ struct HubState {
     text: HashSet<u64>,
     /// The UI capabilities each attached window listed in its hello (`ui_diff`, ...).
     caps: HashMap<u64, HashSet<String>>,
+    /// What each window last said with `ui.focus`: focused, and the session it shows.
+    focus: HashMap<u64, (bool, Option<String>)>,
 }
 
 impl UiHub {
@@ -252,6 +254,20 @@ impl UiHub {
             .is_some_and(|caps| caps.contains(capability))
     }
 
+    /// What `client` said with `ui.focus`.
+    pub fn set_focus(&self, client: u64, focused: bool, session: Option<String>) {
+        self.lock().focus.insert(client, (focused, session));
+    }
+
+    /// True if a window has the user's focus; with `session`, one that shows that session.
+    /// A window that never reported counts as unfocused.
+    pub fn focused(&self, session: Option<&str>) -> bool {
+        self.lock()
+            .focus
+            .values()
+            .any(|(focused, shown)| *focused && session.is_none_or(|s| shown.as_deref() == Some(s)))
+    }
+
     /// True if `client` takes typed input in a picker.
     pub fn takes_text(&self, client: u64) -> bool {
         self.lock().text.contains(&client)
@@ -273,6 +289,7 @@ impl UiHub {
         self.lock().attached.remove(&client);
         self.lock().text.remove(&client);
         self.lock().caps.remove(&client);
+        self.lock().focus.remove(&client);
         self.remove_where(|p| p.client == Some(client));
     }
 
@@ -510,6 +527,27 @@ mod tests {
             Err(UiError::Limit(_))
         ));
         hub.upsert(overlay("q", "o", 2)).unwrap();
+    }
+
+    #[test]
+    fn focus_is_any_focused_window_showing_the_session() {
+        let hub = UiHub::new();
+        assert!(!hub.focused(None), "no window said anything");
+        hub.set_focus(1, false, Some("s1".into()));
+        assert!(!hub.focused(None) && !hub.focused(Some("s1")));
+        hub.set_focus(2, true, Some("s2".into()));
+        assert!(hub.focused(None));
+        assert!(hub.focused(Some("s2")));
+        assert!(!hub.focused(Some("s1")), "the focused window shows another");
+        hub.set_focus(1, true, Some("s1".into()));
+        assert!(hub.focused(Some("s1")));
+        hub.remove_client(1);
+        assert!(
+            !hub.focused(Some("s1")),
+            "a window that went is not watching"
+        );
+        hub.set_focus(2, true, None);
+        assert!(hub.focused(None) && !hub.focused(Some("s2")));
     }
 
     #[test]

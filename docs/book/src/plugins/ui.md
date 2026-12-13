@@ -81,6 +81,7 @@ end)
 | `h7.ui.pick{ title?, items?, text?, on_pick?, on_cancel?, client?, id?, placeholder?, session? }` | Opens an inline picker. `items` are strings or `{ label, hint?, value? }`; `on_pick(value, ctx)` gets the item's `value` (any Luau value; the label when there is none). With `client = ctx.client` it shows on that window only; without, on every window, and the first answer closes it everywhere. Typing filters, Enter picks, Esc cancels. |
 | `h7.ui.prompt{ title?, placeholder?, initial?, on_submit?, on_cancel?, client?, id?, session? }` | An inline input line; `on_submit(text, ctx)`. |
 | `h7.ui.clear(region, id?)` | Removes this plugin's `header`, `statusline` or `inline` picker (`id` as above; a picker's defaults to `pick`). Returns whether something went. |
+| `h7.ui.focused(session?)` | Whether a window has your attention: its terminal has the focus. With `session`, only a window showing that session counts. See [Window focus](#window-focus). |
 
 Handlers receive `(item, ctx)`. In a handler or a command, `ctx` also has:
 
@@ -93,6 +94,28 @@ Handlers receive `(item, ctx)`. In a handler or a command, `ctx` also has:
 
 `ctx.overlay` and `ctx.notify` raise `invalid_argument` when the window shows
 no plugin UI: nothing would show there.
+
+## Window focus
+
+`h7.ui.focused(session?)` tells a plugin whether you are looking: true when
+a window's terminal has the focus (and, with `session`, that window shows the
+session). A notification plugin uses it to stay quiet while you watch:
+
+```lua
+h7.on("turn_completed", function(event, ctx)
+    if not h7.ui.focused(ctx.session) then
+        h7.os.notify({ title = "Turn done", body = "the agent finished" })
+    end
+end)
+```
+
+The window learns it from the terminal's focus reports, which most terminals
+send (Windows Terminal, iTerm2, kitty, WezTerm, Alacritty, GNOME Terminal,
+tmux with `focus-events on`). Until a terminal has sent one, a key, paste or
+click counts as focus for 30 seconds. A window that cannot tell, a window
+without the `ui_focus` capability and a server with no window all count as
+unfocused, so a plugin errs on the side of telling you. `h7.has("ui_focus")`
+says the server takes focus reports.
 
 ## Free text in a picker
 

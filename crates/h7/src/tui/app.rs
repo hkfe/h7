@@ -24,7 +24,7 @@ use h7_protocol::plugin::{
     PluginInfo, StatusSegment,
 };
 use h7_protocol::tunnel::{AcceptPolicy, RecentMessage, StoredEnvelope, TunnelActivity};
-use h7_protocol::ui::{LiveValue, Region, UiEventParams, UiPatchParams, UiSnapshot};
+use h7_protocol::ui::{LiveValue, Region, UiEventParams, UiFocusParams, UiPatchParams, UiSnapshot};
 use ratatui::layout::Rect;
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
@@ -195,6 +195,7 @@ pub enum Action {
     Resize(u16, u16),
     Mouse(MouseEvent),
     FocusGained,
+    FocusLost,
     Tick(Instant),
     Sessions(Vec<SessionInfo>),
     Event {
@@ -396,6 +397,8 @@ pub enum Effect {
     AttachUi,
     /// Report what the user did in a panel (`ui.event`).
     UiEvent(UiEventParams),
+    /// Say whether the window has the focus and what it shows (`ui.focus`).
+    ReportFocus(UiFocusParams),
     /// `/tell`: a turn message from the user (`tunnel.send`).
     TunnelSend {
         to: String,
@@ -695,6 +698,10 @@ pub struct App {
     /// The last command typed and sent, as (name, arguments, input text): a
     /// failure puts the text back in the input.
     typed_command: Option<(String, String, String)>,
+    /// Whether the window has the user's attention, for plugins (`ui.focus`).
+    focus: WindowFocus,
+    /// What `ui.focus` last said: (focused, the active session).
+    focus_sent: Option<(bool, Option<String>)>,
     capabilities: Vec<String>,
     /// What `tunnel.activity` told about sessions (the switcher's badges).
     tunnel: TunnelBook,
@@ -798,6 +805,8 @@ impl App {
             mention_items: None,
             accepted_mentions: Vec::new(),
             typed_command: None,
+            focus: WindowFocus::default(),
+            focus_sent: None,
             capabilities,
             tunnel: TunnelBook::default(),
             commands: Vec::new(),
@@ -844,6 +853,39 @@ impl App {
     }
 
     pub fn update(&mut self, action: Action) -> Vec<Effect> {
+        match &action {
+            Action::FocusGained => self.focus.reported = Some(true),
+            Action::FocusLost => self.focus.reported = Some(false),
+            Action::Key(_)
+            | Action::Paste(_)
+            | Action::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(_),
+                ..
+            }) => self.focus.input_at = Some(self.now),
+            _ => {}
+        }
+        let mut effects = self.apply(action);
+        effects.extend(self.report_focus());
+        effects
+    }
+
+    /// What `ui.focus` should say now, when it differs from what it last said.
+    fn report_focus(&mut self) -> Option<Effect> {
+        if !self.has_capability(capability::UI_FOCUS) || self.disconnected {
+            return None;
+        }
+        let now = (self.focus.focused(self.now), self.active.clone());
+        if self.focus_sent.as_ref() == Some(&now) {
+            return None;
+        }
+        self.focus_sent = Some(now.clone());
+        Some(Effect::ReportFocus(UiFocusParams {
+            focused: now.0,
+            session_id: now.1,
+        }))
+    }
+
+    fn apply(&mut self, action: Action) -> Vec<Effect> {
         let effects = match action {
             Action::Key(key) => self.key(key),
             Action::Paste(text) => {
@@ -879,6 +921,7 @@ impl App {
                 self.activity();
                 Vec::new()
             }
+            Action::FocusLost => Vec::new(),
             Action::Created { session_id } => self.created(session_id),
             Action::Tick(now) => {
                 self.tick(now);
@@ -1136,7 +1179,8 @@ impl App {
                 }
                 // The popup goes on with the files: a provider that cannot
                 // answer is not worth a line in the status bar on every key.
-                if let Effect::MentionComplete { .. } = effect {
+                // Nor is a focus report: plugins see the window as unfocused.
+                if let Effect::MentionComplete { .. } | Effect::ReportFocus(_) = effect {
                     return Vec::new();
                 }
                 // A failed fetch for the popup can be asked again.
@@ -1214,6 +1258,8 @@ impl App {
             }
             Action::Reconnected => {
                 self.reconnecting = false;
+                // A new connection: the server knows nothing of this window yet.
+                self.focus_sent = None;
                 self.reconnected()
             }
             Action::Resumed { session_id } => {
@@ -4545,6 +4591,33 @@ struct HistorySearch {
 pub const PASTE_LINES: usize = 5;
 pub const PASTE_CHARS: usize = 1000;
 
+/// How long a key, paste or click counts as proof of focus, in a terminal
+/// that has not reported focus changes (it may never).
+pub const INPUT_FOCUS: Duration = Duration::from_secs(30);
+
+/// Whether the window has the user's attention. The terminal's own focus
+/// reports win once one came in; until then, recent input stands for focus,
+/// and without either the window counts as unfocused, so that a plugin
+/// notifies rather than stays quiet.
+#[derive(Debug, Clone, Default)]
+struct WindowFocus {
+    /// The last focus change the terminal reported.
+    reported: Option<bool>,
+    /// The last key, paste or click.
+    input_at: Option<Instant>,
+}
+
+impl WindowFocus {
+    fn focused(&self, now: Instant) -> bool {
+        match self.reported {
+            Some(focused) => focused,
+            None => self
+                .input_at
+                .is_some_and(|at| now.saturating_duration_since(at) < INPUT_FOCUS),
+        }
+    }
+}
+
 /// The input box: a text buffer with a cursor and a history of sent inputs.
 #[derive(Debug, Clone, Default)]
 struct Input {
@@ -7787,6 +7860,76 @@ mod model_tests {
         assert_eq!(command_of("/notesx", &known), None);
         assert_eq!(command_of("hello /notes", &known), None);
         assert_eq!(command_of("/Notes", &known), None);
+    }
+
+    fn focus_reports(effects: &[Effect]) -> Vec<(bool, Option<&str>)> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::ReportFocus(p) => Some((p.focused, p.session_id.as_deref())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_window_reports_its_focus_and_session_when_they_change() {
+        let (mut app, t0) = app_with(&["ui", "ui_focus"]);
+        let effects = app.update(Action::Sessions(vec![idle("s1", 2)]));
+        assert_eq!(
+            focus_reports(&effects),
+            [(false, Some("s1"))],
+            "unknown: unfocused"
+        );
+        assert_eq!(
+            focus_reports(&app.update(Action::Tick(t0))),
+            [],
+            "nothing changed"
+        );
+        // Before the terminal says anything, typing stands for focus, for a while.
+        assert_eq!(
+            focus_reports(&app.update(key(KeyCode::Char('a')))),
+            [(true, Some("s1"))]
+        );
+        assert_eq!(focus_reports(&app.update(key(KeyCode::Char('b')))), []);
+        let later = t0 + INPUT_FOCUS + Duration::from_secs(1);
+        assert_eq!(
+            focus_reports(&app.update(Action::Tick(later))),
+            [(false, Some("s1"))]
+        );
+        // Once the terminal reports focus, its word is final.
+        assert_eq!(
+            focus_reports(&app.update(Action::FocusGained)),
+            [(true, Some("s1"))]
+        );
+        let much_later = later + INPUT_FOCUS * 4;
+        assert_eq!(focus_reports(&app.update(Action::Tick(much_later))), []);
+        assert_eq!(
+            focus_reports(&app.update(Action::FocusLost)),
+            [(false, Some("s1"))]
+        );
+        assert_eq!(
+            focus_reports(&app.update(key(KeyCode::Char('c')))),
+            [],
+            "a key does not overrule the terminal"
+        );
+        assert_eq!(
+            focus_reports(&app.update(Action::FocusGained)),
+            [(true, Some("s1"))]
+        );
+        // A reconnected window tells the new server again.
+        app.update(Action::Reconnecting);
+        let effects = app.update(Action::Reconnected);
+        assert_eq!(focus_reports(&effects), [(true, Some("s1"))]);
+    }
+
+    #[test]
+    fn a_server_without_ui_focus_gets_no_reports() {
+        let (mut app, _) = app_with(&["ui"]);
+        let mut effects = app.update(Action::Sessions(vec![idle("s1", 2)]));
+        effects.extend(app.update(Action::FocusGained));
+        effects.extend(app.update(Action::FocusLost));
+        assert_eq!(focus_reports(&effects), []);
     }
 
     #[test]
