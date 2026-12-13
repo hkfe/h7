@@ -38,11 +38,16 @@ pub fn builtin_commands() -> Vec<CommandInfo> {
             "choose when the agent asks before acting",
             vec![arg("mode", ArgKind::Enum, true, "a mode of this agent")],
         ),
+        info(
+            "retry",
+            "Send the last message that ended in error again",
+            vec![],
+        ),
     ]
 }
 
 pub fn is_builtin(name: &str) -> bool {
-    matches!(name, "model" | "permissions")
+    matches!(name, "model" | "permissions" | "retry")
 }
 
 fn unknown(name: &str) -> RpcError {
@@ -93,6 +98,13 @@ pub(crate) async fn run_builtin(
         .into_iter()
         .find(|c| c.name == name)
         .ok_or_else(|| unknown(name))?;
+    if name == "retry" {
+        return sessions
+            .retry(session_id)
+            .await
+            .map(drop)
+            .map_err(session_error);
+    }
     let facts = facts(sessions, session_id)?;
     // A backend with no names to offer cannot switch: say so, rather than
     // "must be one of" an empty list.
@@ -196,6 +208,7 @@ mod tests {
             [
                 ("model".to_string(), "h7".to_string(), 1),
                 ("permissions".to_string(), "h7".to_string(), 1),
+                ("retry".to_string(), "h7".to_string(), 0),
             ]
         );
         assert!(is_builtin("model") && is_builtin("permissions") && !is_builtin("mode"));

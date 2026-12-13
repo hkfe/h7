@@ -3,10 +3,11 @@
 
 use h7_protocol::PROTOCOL_VERSION;
 use h7_protocol::methods::{
-    Empty, HelloParams, HelloResult, ServerStatusResult, SessionAnswerParams, SessionApproveParams,
-    SessionCreateParams, SessionCreateResult, SessionEventParams, SessionIdParams,
-    SessionListResult, SessionLiveParams, SessionSendParams, SessionSendResult, SessionStateParams,
-    SessionSubscribeParams, SessionSubscribeResult, capability, method,
+    Empty, HelloParams, HelloResult, ServerShutdownParams, ServerStatusResult, SessionAnswerParams,
+    SessionApproveParams, SessionCreateParams, SessionCreateResult, SessionEventParams,
+    SessionIdParams, SessionListResult, SessionLiveParams, SessionResumeResult, SessionSendParams,
+    SessionSendResult, SessionStateParams, SessionSubscribeParams, SessionSubscribeResult,
+    capability, method,
 };
 use h7_protocol::plugin::{
     CommandCompleteParams, CommandCompleteResult, CommandListResult, CommandRunParams, ConfigEntry,
@@ -70,6 +71,7 @@ pub fn is_long_running(method: &str) -> bool {
             | method::TOOL_CALL
             | method::UI_EVENT
             | method::SESSION_SEND
+            | method::SESSION_RESUME
     )
 }
 
@@ -91,9 +93,28 @@ async fn long_running(
 ) -> Result<Value, RpcError> {
     match name {
         method::SERVER_SHUTDOWN => {
-            tracing::info!(client_id, "shutdown requested");
-            shut_down(state).await;
+            // Older clients send `{}` (or nothing): suspend.
+            let params: ServerShutdownParams = if params.is_null() {
+                ServerShutdownParams::default()
+            } else {
+                parse(params)?
+            };
+            tracing::info!(
+                client_id,
+                close = params.close_sessions,
+                "shutdown requested"
+            );
+            shut_down(state, params.close_sessions).await;
             to_value(Empty {})
+        }
+        method::SESSION_RESUME => {
+            let params: SessionIdParams = parse(params)?;
+            state
+                .sessions()
+                .resume(&params.session_id)
+                .await
+                .map_err(session_error)?;
+            to_value(SessionResumeResult { resumed: true })
         }
         method::SESSION_CREATE => session_create(state, params).await,
         method::SESSION_CLOSE => session_close(state, params).await,
@@ -116,12 +137,16 @@ async fn long_running(
 
 /// Shuts the server down: what `server.shutdown` does, and what a signal
 /// does. New sessions are refused from the start; forwarders stop before
-/// sessions are closed, so subscribers see their connection close, not their
-/// sessions exit (the session logs still record the exit); then connections
-/// and the accept loop stop.
-pub async fn shut_down(state: &ServerState) {
+/// sessions are suspended (or, with `close_sessions`, closed), so subscribers
+/// see their connection close, not their sessions end; then connections and
+/// the accept loop stop. A suspended session comes back with the next server.
+pub async fn shut_down(state: &ServerState, close_sessions: bool) {
     state.begin_shutdown();
-    state.sessions().close_all().await;
+    if close_sessions {
+        state.sessions().close_all().await;
+    } else {
+        state.sessions().suspend_all("server_stop").await;
+    }
     if let Some(plugins) = state.plugins() {
         plugins.stop().await;
     }
@@ -707,7 +732,9 @@ pub(crate) fn session_error(error: SessionError) -> RpcError {
         SessionError::Unsupported(_)
         | SessionError::TooLarge(_)
         | SessionError::HopLimit { .. }
-        | SessionError::InvalidLabel(_) => code::INVALID_PARAMS,
+        | SessionError::InvalidLabel(_)
+        | SessionError::NothingToRetry(_) => code::INVALID_PARAMS,
+        SessionError::NotResumable(_) => code::NOT_RESUMABLE,
     };
     RpcError::new(code, error.to_string())
 }
@@ -1098,6 +1125,7 @@ fn hello(state: &ServerState, client: &ClientHandle, params: Value) -> Result<Va
         capability::QUESTIONS.to_string(),
         capability::LIVE_EVENTS.to_string(),
         capability::TUNNEL.to_string(),
+        capability::RESUME.to_string(),
     ];
     if state.plugins().is_some() {
         capabilities.push(capability::PLUGINS.to_string());
@@ -1310,10 +1338,21 @@ mod tests {
         let status: ServerStatusResult = serde_json::from_value(status).unwrap();
         assert_eq!(status.sessions, 2);
 
+        // A plain shutdown suspends the sessions, to come back after a restart.
         dispatch(
             &state,
             &client,
             Request::new(2, method::SERVER_SHUTDOWN, json!({})),
+        )
+        .await;
+        let sessions = state.sessions().list();
+        assert!(sessions.iter().all(|s| s.suspended), "{sessions:?}");
+
+        // `close_sessions` closes them for good.
+        dispatch(
+            &state,
+            &client,
+            Request::new(3, method::SERVER_SHUTDOWN, json!({"close_sessions": true})),
         )
         .await;
         let sessions = state.sessions().list();

@@ -607,7 +607,7 @@ impl Tunnel {
     }
 
     /// How the agent of a session sees a sender: `session 3f2a (role reviewer)`.
-    fn describe(&self, address: &str) -> String {
+    pub(crate) fn describe(&self, address: &str) -> String {
         match Address::parse(address) {
             Ok(Address::Session(id)) => match self.session(&id).and_then(|s| s.tunnel_role()) {
                 Some(role) => format!("session {id} (role {role})"),

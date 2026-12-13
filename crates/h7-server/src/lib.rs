@@ -46,7 +46,7 @@ use crate::backend::codex::CodexBackend;
 use crate::backend::fake::FakeBackend;
 use crate::bus::EventBus;
 use crate::plugins::{PluginHost, ServerActions, SessionActions};
-use crate::session::{SessionManager, SessionOptions};
+use crate::session::{ResumePolicy, SessionManager, SessionOptions};
 use crate::state::ServerState;
 
 /// How long `run` waits for connections to flush after shutdown. Longer than
@@ -137,6 +137,25 @@ async fn serve(mut config: ServerConfig) -> anyhow::Result<()> {
         .os()
         .configure(std::mem::take(&mut config.os_fallback));
     tunnel::methods::spawn_activity_forwarder(&state);
+    // Sessions an earlier server left come back suspended; those the
+    // `[sessions] resume` policy says to respawn do, once plugins are ready
+    // (their tools and hooks apply from the first event).
+    let loaded = state.sessions().load_suspended();
+    if !loaded.is_empty() {
+        let policy = state
+            .config()
+            .value("sessions", "resume")
+            .and_then(|v| v.as_str().and_then(ResumePolicy::parse))
+            .unwrap_or_default();
+        let state = state.clone();
+        tokio::spawn(
+            async move {
+                state.sessions().wait_ready().await;
+                state.sessions().respawn_loaded(&loaded, policy).await;
+            }
+            .with_current_subscriber(),
+        );
+    }
     if let Some(plugins) = plugins {
         spawn_change_watcher(&state, Arc::clone(&plugins));
         let actions: Arc<dyn SessionActions> = Arc::new(ServerActions(state.downgrade()));
@@ -180,7 +199,7 @@ async fn serve(mut config: ServerConfig) -> anyhow::Result<()> {
                 tokio::spawn(
                     {
                         let state = state.clone();
-                        async move { handlers::shut_down(&state).await }
+                        async move { handlers::shut_down(&state, false).await }
                     }
                     .with_current_subscriber(),
                 );

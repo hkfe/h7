@@ -87,6 +87,14 @@ impl ConfigStore {
         }
     }
 
+    /// The value of `key` in the file's `[section]` table, if one is set (and the file reads).
+    pub fn value(&self, section: &str, key: &str) -> Option<Value> {
+        let mut cache = self.lock();
+        self.refresh(&mut cache);
+        let value = cache.table.get(section)?.as_table()?.get(key)?;
+        serde_json::to_value(value).ok()
+    }
+
     /// The configured value of `plugin`'s `key`, if one is set (and the file reads).
     pub fn plugin_value(&self, plugin: &str, key: &str) -> Option<Value> {
         let mut cache = self.lock();

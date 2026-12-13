@@ -10,7 +10,7 @@ use anyhow::Context;
 use clap::Subcommand;
 use h7_client::{Client, ClientError, ConnectOptions};
 use h7_plugin::manager::{ManagerOptions, PluginManager};
-use h7_protocol::methods::{ClientKind, Empty, ServerStatusResult, method};
+use h7_protocol::methods::{ClientKind, Empty, ServerShutdownParams, ServerStatusResult, method};
 use h7_protocol::{paths, transport};
 use h7_server::ServerConfig;
 use h7_server::plugins::PluginHost;
@@ -36,9 +36,14 @@ pub enum ServerCommand {
     Start,
     /// Show whether the server is running.
     Status,
-    /// Stop the server.
-    Stop,
-    /// Stop the server, then start it again.
+    /// Stop the server. Sessions are suspended and come back with the next
+    /// server, unless --close is given.
+    Stop {
+        /// Close every session for good instead of suspending it.
+        #[arg(long)]
+        close: bool,
+    },
+    /// Stop the server, then start it again; sessions come back suspended.
     Restart,
     /// Print the end of the server's log.
     Logs {
@@ -53,9 +58,9 @@ pub fn run(command: ServerCommand) -> anyhow::Result<ExitCode> {
         ServerCommand::Run { lock_held } => block_on(run_foreground(lock_held)),
         ServerCommand::Start => block_on(start()),
         ServerCommand::Status => block_on(status()),
-        ServerCommand::Stop => block_on(stop()),
+        ServerCommand::Stop { close } => block_on(stop(close)),
         ServerCommand::Restart => block_on(async {
-            let _stopped = stop().await?;
+            let _stopped = stop(false).await?;
             start().await
         }),
         // Reads a file: needs neither a runtime nor a server.
@@ -255,7 +260,7 @@ async fn status() -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-async fn stop() -> anyhow::Result<ExitCode> {
+async fn stop(close_sessions: bool) -> anyhow::Result<ExitCode> {
     let client = match Client::connect(options(false)).await {
         Ok(client) => client,
         Err(ClientError::NotRunning) => {
@@ -267,7 +272,10 @@ async fn stop() -> anyhow::Result<ExitCode> {
     // A server that closes the connection before its reply arrives is
     // stopping all the same; the wait below confirms that it has stopped.
     match client
-        .request::<_, Empty>(method::SERVER_SHUTDOWN, Empty {})
+        .request::<_, Empty>(
+            method::SERVER_SHUTDOWN,
+            ServerShutdownParams { close_sessions },
+        )
         .await
     {
         Ok(Empty {}) | Err(ClientError::Closed) => {}
@@ -487,7 +495,7 @@ mod tests {
             // Listener and connection drop here, unanswered.
         });
 
-        let code = stop().await.expect("stop must succeed");
+        let code = stop(false).await.expect("stop must succeed");
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
         server.await.unwrap();
     }
