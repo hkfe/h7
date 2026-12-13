@@ -171,11 +171,18 @@ fn give(app: &mut App, inputs: Vec<Input>) {
 /// The first line H7 writes: its name, version and folder.
 fn header(app: &App) -> Line<'static> {
     let theme = &app.theme;
+    let folder = app.cwd.display().to_string();
+    let folder = match std::env::home_dir().map(|h| h.display().to_string()) {
+        Some(home) if !home.is_empty() && folder.starts_with(&home) => {
+            format!("~{}", &folder[home.len()..])
+        }
+        _ => folder,
+    };
     Line::from(vec![
         Span::styled(">_ ", theme.dim()),
         Span::styled("h7", theme.bold()),
         Span::styled(
-            format!(" v{} · {}", env!("CARGO_PKG_VERSION"), app.cwd.display()),
+            format!(" v{} · {folder}", env!("CARGO_PKG_VERSION")),
             theme.dim(),
         ),
     ])
