@@ -11,8 +11,15 @@ local function run(s, name, args)
     end)
 end
 
-local function usage(input, output, cost)
-    return { type = "usage", input_tokens = input, output_tokens = output, cost_usd = cost }
+local function usage(input, output, cost, context, window)
+    return {
+        type = "usage",
+        input_tokens = input,
+        output_tokens = output,
+        cost_usd = cost,
+        context_tokens = context,
+        context_window = window,
+    }
 end
 
 t.test("the meter adds up a session's turns", function()
@@ -56,6 +63,17 @@ t.test("context from Codex's token usage", function()
     })
     local text = run(s, "usage", "now")
     t.ok(string.find(text, "^%[usage%] ctx 25%% · 2 tok"), text)
+end)
+
+t.test("context from the usage event", function()
+    local s = t.session()
+    t.script(s, { usage(1000, 200, 0.25, 41646, 200000) })
+    local text = run(s, "usage", "now")
+    t.ok(string.find(text, "^%[usage%] ctx 21%% · "), text)
+    -- The next turn's figure replaces it (the context is not a sum).
+    t.script(s, { usage(10, 2, nil, 100000, 200000) })
+    text = run(s, "usage", "now")
+    t.ok(string.find(text, "^%[usage%] ctx 50%% · "), text)
 end)
 
 t.test("the panel opens and a bad subcommand is refused", function()

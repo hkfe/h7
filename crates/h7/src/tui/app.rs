@@ -5520,6 +5520,8 @@ mod model_tests {
                     input_tokens: 1,
                     output_tokens: 1,
                     cost_usd: Some(0.01),
+                    context_tokens: None,
+                    context_window: None,
                 },
             ),
             event(
@@ -5686,6 +5688,8 @@ mod model_tests {
             input_tokens: i,
             output_tokens: o,
             cost_usd: cost,
+            context_tokens: None,
+            context_window: None,
         };
         app.update(event("s1", 1, usage(100, 20, Some(0.01))));
         app.update(event("s1", 2, usage(50, 5, None)));
@@ -7568,6 +7572,8 @@ mod model_tests {
             input_tokens: u64::MAX,
             output_tokens: u64::MAX - 1,
             cost_usd: None,
+            context_tokens: None,
+            context_window: None,
         };
         app.update(event("s1", 1, usage.clone()));
         app.update(event("s1", 2, usage));
@@ -9746,6 +9752,8 @@ mod phase_tests {
                 input_tokens: 10,
                 output_tokens: 4,
                 cost_usd: None,
+                context_tokens: None,
+                context_window: None,
             },
         );
         let at = app.now + Duration::from_secs(7);

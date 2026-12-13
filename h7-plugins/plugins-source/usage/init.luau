@@ -310,9 +310,12 @@ h7.on("usage", function(event, ctx)
         s.cost = (s.cost or 0) + cost
     end
     s.turns += 1
-    -- GAP-6: a backend that reports the context directly.
-    if tonumber(event.context_tokens) and tonumber(event.context_window) then
-        s.context, s.window = tonumber(event.context_tokens), tonumber(event.context_window)
+    -- The context after the turn, from both Claude and Codex (H7 with `context_usage`). A
+    -- usage event without them keeps what the raw Codex event said (older H7).
+    local context, window = tonumber(event.context_tokens), tonumber(event.context_window)
+    if context then
+        s.context = context
+        s.window = window or s.window
     end
     record(ctx.session, input, output, cost)
     warn_context(ctx.session, s)
@@ -322,6 +325,7 @@ h7.on("usage", function(event, ctx)
 end)
 
 -- Codex reports its context in `thread/tokenUsage/updated`, which H7 passes on as a raw event.
+-- An H7 with `context_usage` also puts it on the turn's usage event; this keeps older ones working.
 h7.on("raw", function(event, ctx)
     local data = event.data
     if type(data) ~= "table" or data.method ~= "thread/tokenUsage/updated" or type(data.params) ~= "table" then

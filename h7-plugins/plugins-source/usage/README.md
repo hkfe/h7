@@ -13,8 +13,10 @@ h7 plugin install usage
   `ctx 64% · 182.4k tok · $0.42 · $3.10 today`. That's context used (when the
   backend reports it), the session's tokens, the session's cost and today's
   spend across every project. Cost appears only for backends that report it
-  (Claude). Codex sessions show context and tokens. The context part turns
-  yellow at `warn_at` and red at `alert_at`.
+  (Claude). Context comes from the `usage` event's `context_tokens` and
+  `context_window`, which Claude and Codex both report; on an older H7 only
+  Codex sessions show it (read from its raw token-usage event). The context
+  part turns yellow at `warn_at` and red at `alert_at`.
 - **A nudge before the context fills up.** At 80% a toast suggests `/handoff`.
   At 95% it warns again. Once the context shrinks (after a compaction or a
   handoff), the toasts can come back.
@@ -55,10 +57,5 @@ Nothing else: no files, no programs, no network.
 
 ## Waiting for
 
-- **Context accounting for Claude (GAP-6).** H7's `usage` event has no
-  context size yet. Codex reports it (`thread/tokenUsage/updated`, read from
-  the raw event), so Codex sessions show `ctx N%` today. Claude sessions show
-  tokens and cost until `usage` gains `context_tokens` and `context_window`.
-  The plugin already reads those fields when they're present.
 - **`/handoff`** comes from the `handoff` plugin. Without it, the toast's
   suggestion has nothing to run.

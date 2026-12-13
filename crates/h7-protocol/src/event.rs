@@ -63,6 +63,14 @@ pub enum AgentEvent {
         input_tokens: u64,
         output_tokens: u64,
         cost_usd: Option<f64>,
+        /// How full the context is after the turn: the tokens of the last
+        /// model call (its input, cached input and output). `None`: the
+        /// backend did not say. Capability `context_usage`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_tokens: Option<u64>,
+        /// The model's context window in tokens; `None`: unknown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_window: Option<u64>,
     },
     TurnCompleted {
         is_error: bool,
@@ -366,6 +374,8 @@ mod tests {
                 input_tokens: 1,
                 output_tokens: 1,
                 cost_usd: None,
+                context_tokens: None,
+                context_window: None,
             },
             AgentEvent::TurnCompleted {
                 is_error: false,
@@ -483,6 +493,8 @@ mod tests {
                 input_tokens: 1,
                 output_tokens: 2,
                 cost_usd: Some(0.5),
+                context_tokens: None,
+                context_window: None,
             },
             AgentEvent::TurnCompleted {
                 is_error: false,

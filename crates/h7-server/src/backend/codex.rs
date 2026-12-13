@@ -470,6 +470,9 @@ pub struct CodexCodec {
     reasoning_parts: HashMap<String, u64>,
     /// What earlier `Usage` events add up to.
     reported: Tokens,
+    /// The latest `tokenUsage.last.totalTokens` (how full the context is)
+    /// and `modelContextWindow`.
+    context: (Option<u64>, Option<u64>),
     /// The model chosen with `set_model`; sent with every later `turn/start`.
     model: Option<String>,
     /// The policy chosen with `set_mode`; sent with every later `turn/start`.
@@ -552,6 +555,7 @@ impl CodexCodec {
             total: Tokens::default(),
             reasoning_parts: HashMap::new(),
             reported: Tokens::default(),
+            context: (None, None),
             model: None,
             mode: None,
             models: None,
@@ -1075,11 +1079,26 @@ impl CodexCodec {
                 }]
             }
             "thread/tokenUsage/updated" => {
-                let total = &message["params"]["tokenUsage"]["total"];
+                let usage = &message["params"]["tokenUsage"];
+                let total = &usage["total"];
                 self.total = Tokens {
                     input: total["inputTokens"].as_u64().unwrap_or(0),
                     output: total["outputTokens"].as_u64().unwrap_or(0),
                 };
+                // `last` is the latest model call: its input (cached input
+                // included) and output are what the context now holds.
+                let last = &usage["last"];
+                let last_total = last["totalTokens"].as_u64().or_else(|| {
+                    Some(
+                        last["inputTokens"]
+                            .as_u64()?
+                            .saturating_add(last["outputTokens"].as_u64().unwrap_or(0)),
+                    )
+                });
+                self.context = (
+                    last_total.or(self.context.0),
+                    usage["modelContextWindow"].as_u64().or(self.context.1),
+                );
                 vec![raw(message)]
             }
             "turn/completed" => self.turn_completed(message),
@@ -1247,6 +1266,8 @@ impl CodexCodec {
                 input_tokens: input,
                 output_tokens: output,
                 cost_usd: None,
+                context_tokens: self.context.0,
+                context_window: self.context.1,
             });
         }
         self.reported = self.total;
@@ -1877,7 +1898,9 @@ mod tests {
             &E::Usage {
                 input_tokens: 17711,
                 output_tokens: 5,
-                cost_usd: None
+                cost_usd: None,
+                context_tokens: Some(17716),
+                context_window: Some(258400),
             }
         );
         assert_eq!(usages[0].0 + 1, done[0]);
@@ -1886,7 +1909,10 @@ mod tests {
             &E::Usage {
                 input_tokens: 95321,
                 output_tokens: 245,
-                cost_usd: None
+                cost_usd: None,
+                // The turn's last model call, not the sum.
+                context_tokens: Some(20140),
+                context_window: Some(258400),
             }
         );
         assert_eq!(usages[1].0 + 1, done[1]);
@@ -2042,7 +2068,9 @@ mod tests {
             E::Usage {
                 input_tokens: 35625,
                 output_tokens: 118,
-                cost_usd: None
+                cost_usd: None,
+                context_tokens: Some(17904),
+                context_window: Some(258400),
             }
         );
         match &events[done[0]] {
@@ -2570,7 +2598,9 @@ mod tests {
             E::Usage {
                 input_tokens: 100,
                 output_tokens: 10,
-                cost_usd: None
+                cost_usd: None,
+                context_tokens: None,
+                context_window: None,
             }
         );
         started(&mut codec, "b");
@@ -2585,7 +2615,9 @@ mod tests {
             E::Usage {
                 input_tokens: 30,
                 output_tokens: 0,
-                cost_usd: None
+                cost_usd: None,
+                context_tokens: None,
+                context_window: None,
             }
         );
     }
@@ -3763,6 +3795,8 @@ mod backend_tests {
             input_tokens: 100,
             output_tokens: 10,
             cost_usd: None,
+            context_tokens: Some(110),
+            context_window: Some(100000),
         }
     }
 

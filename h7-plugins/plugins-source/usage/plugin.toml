@@ -1,7 +1,7 @@
 [plugin]
 description = "Context and spend meter in the status line, with daily and per-project totals"
 api = 2
-version = "0.1.0"
+version = "0.2.0"
 
 [permissions]
 # Daily totals for every project (global) and for this one (project).
