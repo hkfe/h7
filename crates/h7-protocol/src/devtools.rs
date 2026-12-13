@@ -31,3 +31,11 @@ pub struct PluginLogLine {
     pub level: String,
     pub text: String,
 }
+
+/// `plugin.dev`: loads the plugin in `dir` for as long as the asking client stays connected, and
+/// reloads it whenever a file in the folder changes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginDevParams {
+    /// The plugin folder; its name is the plugin's name.
+    pub dir: std::path::PathBuf,
+}

@@ -1,12 +1,19 @@
-//! `DevTools` for the plugin manager: logs from the log book (Task 4).
+//! `DevTools` for the plugin manager: logs from the log book (Task 4) and plugins loaded from
+//! any folder by `h7 plugin dev` (Task 5).
+
+use std::path::{Path, PathBuf};
+use std::sync::PoisonError;
 
 use h7_protocol::devtools::PluginLogLine;
+use h7_protocol::plugin::PluginInfo;
 use h7_server::devtools::DevTools;
 use h7_server::plugins::PluginError;
+use h7_server::plugins::PluginHost;
 use tokio::sync::broadcast;
 
 use crate::manager::PluginManager;
 
+#[async_trait::async_trait]
 impl DevTools for PluginManager {
     fn logs(&self, name: &str, last: Option<usize>) -> Result<Vec<PluginLogLine>, PluginError> {
         if !self.logbook.has(name) && self.info(name).is_none() {
@@ -21,5 +28,47 @@ impl DevTools for PluginManager {
 
     fn note(&self, plugin: &str, level: &str, text: &str) {
         self.logbook.push(plugin, level, text);
+    }
+
+    async fn dev_load(&self, name: &str, dir: PathBuf) -> Result<PluginInfo, PluginError> {
+        self.dev_dirs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.to_owned(), dir);
+        match PluginHost::reload(self, Some(name)).await {
+            // A plugin that fails to load is `failed`, with its detail in the info.
+            Ok(_) | Err(PluginError::Failed(_)) => {}
+            Err(other) => return Err(other),
+        }
+        self.info(name)
+            .ok_or_else(|| PluginError::NotFound(name.to_owned()))
+    }
+
+    async fn dev_unload(&self, name: &str, dir: &Path) {
+        let removed = {
+            let mut dirs = self.dev_dirs.lock().unwrap_or_else(PoisonError::into_inner);
+            if dirs.get(name).is_some_and(|d| d == dir) {
+                dirs.remove(name);
+                true
+            } else {
+                false
+            }
+        };
+        if removed {
+            // The folder is no longer wanted: the reload drops the plugin (and answers NotFound).
+            let _ = PluginHost::reload(self, Some(name)).await;
+        }
+    }
+
+    fn installed(&self, name: &str) -> bool {
+        self.installed_dirs().iter().any(|(n, _)| n == name)
+    }
+
+    fn dev_dir(&self, name: &str) -> Option<PathBuf> {
+        self.dev_dirs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+            .cloned()
     }
 }
