@@ -5437,6 +5437,24 @@ mod tests {
         a.close(&closed).await.unwrap();
         a.wait(&crashed, WaitFor::Exited, WAIT).await.unwrap();
         snapshot_until(&home, &closed, |s| s.closed).await;
+        // The log is written in the background: wait for its last line.
+        let log = home
+            .path()
+            .join("sessions")
+            .join(format!("{crashed}.jsonl"));
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while !std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .last()
+            .is_some_and(|l| l.contains("session_exited"))
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the log never ended"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         drop(a);
         let b = manager();
         assert!(b.load_suspended().is_empty());
