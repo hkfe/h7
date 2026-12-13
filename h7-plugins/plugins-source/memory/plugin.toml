@@ -1,0 +1,8 @@
+[plugin]
+description = "Project notes every new session gets, for Claude and Codex alike"
+api = 2
+version = "0.1.0"
+
+[permissions]
+# The notes live in project memory, shared by every session in the project.
+memory = ["project"]

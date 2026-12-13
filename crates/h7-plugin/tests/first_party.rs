@@ -671,3 +671,142 @@ mod git_plugin {
         h.finish().await;
     }
 }
+
+mod memory_plugin {
+    use super::*;
+
+    fn contexts(h: &Harness, session: &str) -> Vec<String> {
+        h.events
+            .lock()
+            .unwrap()
+            .get(session)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| match e {
+                AgentEvent::Context { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn tool(
+        h: &Harness,
+        session: &str,
+        name: &str,
+        input: serde_json::Value,
+    ) -> serde_json::Value {
+        let result = PluginHost::call_tool(&*h.manager, Some(session), name, input).await;
+        assert!(!result.is_error, "{}", result.text);
+        serde_json::from_str(&result.text).unwrap()
+    }
+
+    #[tokio::test]
+    async fn notes_reach_every_new_session_in_the_project() {
+        let h = Harness::start_first_party(&["memory"]).await;
+        let project = h.project_dir();
+        let first = h.session_in(&project).await;
+        // Nothing recorded yet: the first session got no briefing.
+        assert!(contexts(&h, &first).is_empty());
+
+        h.run_command(&first, "remember", "tests need RUST_TEST_THREADS=3 #tests")
+            .await
+            .unwrap();
+        assert_eq!(h.last_notice(&first).await, "remembered #1");
+        h.run_command(&first, "remember", "--pin never push to master")
+            .await
+            .unwrap();
+        assert_eq!(h.last_notice(&first).await, "remembered #2 (pinned)");
+        let added = tool(
+            &h,
+            &first,
+            "note_add",
+            json!({ "text": "the parser lives in src/parse.rs", "tags": ["code"] }),
+        )
+        .await;
+        assert_eq!(added, json!({ "number": 3 }));
+
+        let found = tool(&h, &first, "note_search", json!({ "query": "#TESTS" })).await;
+        assert_eq!(found["total"], 1, "{found}");
+        assert_eq!(found["notes"][0]["number"], 1);
+        assert_eq!(found["notes"][0]["tags"], json!(["tests"]));
+        let found = tool(&h, &first, "note_search", json!({ "query": "parser code" })).await;
+        assert_eq!(found["notes"][0]["number"], 3, "{found}");
+        let found = tool(&h, &first, "note_search", json!({})).await;
+        assert_eq!(found["total"], 3, "{found}");
+
+        // A later message of the same session gets nothing; a new session gets the notes.
+        h.turn(&first, "next").await;
+        assert!(contexts(&h, &first).is_empty());
+        let second = h.session_in(&project).await;
+        let briefing = contexts(&h, &second);
+        assert_eq!(briefing.len(), 1, "{briefing:?}");
+        let lines: Vec<&str> = briefing[0].lines().collect();
+        assert!(
+            lines[0].starts_with("Project notes from the memory plugin"),
+            "{lines:?}"
+        );
+        assert_eq!(
+            lines[1..],
+            [
+                "- #2 [pinned] never push to master",
+                "- #3 the parser lives in src/parse.rs",
+                "- #1 tests need RUST_TEST_THREADS=3 #tests",
+            ]
+        );
+
+        // Another project has its own notes.
+        let elsewhere = h.session_in(&h.project_dir()).await;
+        assert!(contexts(&h, &elsewhere).is_empty());
+
+        h.run_command(&second, "pin", "2").await.unwrap();
+        assert_eq!(
+            h.last_notice(&second).await,
+            "unpinned #2 never push to master"
+        );
+        h.run_command(&second, "forget", "#1").await.unwrap();
+        assert_eq!(
+            h.last_notice(&second).await,
+            "forgot #1 tests need RUST_TEST_THREADS=3 #tests"
+        );
+        h.run_command(&second, "notes", "").await.unwrap();
+        assert_eq!(
+            h.last_notice(&second).await,
+            "#2 never push to master\n#3 the parser lives in src/parse.rs"
+        );
+        h.run_command(&second, "notes", "nothing-like-this")
+            .await
+            .unwrap();
+        assert_eq!(
+            h.last_notice(&second).await,
+            "no note matches nothing-like-this"
+        );
+        let error = h.run_command(&second, "forget", "9").await.unwrap_err();
+        assert!(error.message.contains("no note #9"), "{error:?}");
+        let error = h.run_command(&second, "remember", "  ").await.unwrap_err();
+        assert!(error.message.contains("missing text"), "{error:?}");
+        h.finish().await;
+    }
+
+    #[tokio::test]
+    async fn the_briefing_keeps_to_its_size() {
+        let h = Harness::start_first_party(&["memory"]).await;
+        let project = h.project_dir();
+        let s = h.session_in(&project).await;
+        let long = "x".repeat(1500);
+        for i in 0..5 {
+            h.run_command(&s, "remember", &format!("{i} {long}"))
+                .await
+                .unwrap();
+        }
+        let next = h.session_in(&project).await;
+        let briefing = contexts(&h, &next);
+        assert!(briefing[0].len() <= 4096, "{}", briefing[0].len());
+        assert!(
+            briefing[0].ends_with("(3 older notes not shown)"),
+            "{}",
+            &briefing[0][briefing[0].len() - 40..]
+        );
+        assert!(briefing[0].contains("- #5 4 x"));
+        h.finish().await;
+    }
+}
