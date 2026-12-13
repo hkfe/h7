@@ -21,6 +21,11 @@ h7.setting("status", {
     default = true,
     description = "Show the branch and the counts of changed files in the status line",
 })
+h7.setting("message_backend", {
+    type = "string",
+    default = "",
+    description = "Backend that writes commit messages (claude, codex); empty: the session's own",
+})
 
 local repos = {}    -- root -> repository record
 local roots = {}    -- session -> root, or false outside a repository
@@ -536,38 +541,29 @@ end)
 ----------------------------------------------------------------------------------------------
 -- /commit
 
-h7.command("commit", {
-    description = "Commit the staged changes (--all: every tracked change)",
-    args = {
-        { name = "message", type = "rest", optional = true, description = "[--all] [-m] <message>" },
-    },
-}, function(args, ctx)
-    local root = root_of(ctx)
-    local rest = args.message or ""
-    local all = false
-    while true do
-        local flag, after = string.match(rest, "^%s*(%-%S*)%s*(.-)$")
-        if flag == "--all" or flag == "-a" then
-            all = true
-            rest = after
-        elseif flag == "-m" then
-            rest = after
-            break
-        else
-            break
-        end
-    end
-    local message = string.match(rest, "^%s*(.-)%s*$") or ""
-    if message == "" then
-        error({ code = "invalid_argument", message = "usage: /commit [--all] [-m] <message>" })
-    end
+local MESSAGE_DIFF = 48 * 1024      -- bytes of diff the message writer sees
+local MESSAGE_TIMEOUT = 180 * 1000  -- how long the message writer may take
+local MESSAGE_BYTES = 4096          -- the longest message kept
+
+local WRITER_PROMPT = [[From the git plugin: write a git commit message for the change below, and nothing else: no preamble, no code fences, no tool calls.
+
+- First line: a summary of at most 72 characters, in the style of the recent subjects below.
+- Then, only if the change needs it, a blank line and a short body saying why.
+
+Recent subjects:
+%s
+
+The change (%s):
+%s]]
+
+-- Runs `git commit` in a task (hooks may take longer than a command's 10 s) and reports.
+local function commit(ctx, root: string, all: boolean, message: string)
     local argv = { "commit", "--quiet" }
     if all then
         table.insert(argv, "--all")
     end
     table.insert(argv, "-m")
     table.insert(argv, message)
-    -- Hooks may take longer than a command's 10 s.
     h7.task.spawn(function()
         local r = git(root, argv, 300000)
         if r.code ~= 0 then
@@ -585,6 +581,156 @@ h7.command("commit", {
             refresh(repo)
         end
     end)
+end
+
+-- The message as the writer gave it, cleaned: no fences or quotes around it, no trailing space.
+local function clean_message(text: string): string?
+    text = string.gsub(text, "\r", "")
+    text = string.match(text, "^%s*(.-)%s*$") or ""
+    local fenced = string.match(text, "^```[%w-]*\n(.-)\n```$")
+    if fenced then
+        text = string.match(fenced, "^%s*(.-)%s*$") or ""
+    end
+    local lines = {}
+    for line in string.gmatch(text .. "\n", "([^\n]*)\n") do
+        table.insert(lines, (string.gsub(line, "%s+$", "")))
+    end
+    text = table.concat(lines, "\n")
+    if text == "" then
+        return nil
+    end
+    if #text > MESSAGE_BYTES then
+        text = string.sub(text, 1, MESSAGE_BYTES)
+    end
+    return text
+end
+
+-- A helper session in a mode that asks before any change writes the message; it is closed after.
+local function write_message(ctx, root: string, all: boolean): string
+    local diff_args = if all then { "diff", "HEAD", "--stat", "--patch", "--no-ext-diff" } else { "diff", "--cached", "--stat", "--patch", "--no-ext-diff" }
+    local d = git(root, diff_args, 30000)
+    if d.code ~= 0 then
+        error({ code = "failed", message = failed("git diff", d) })
+    end
+    if string.match(d.stdout, "^%s*$") then
+        error({ code = "invalid_argument", message = if all then "nothing to commit" else "nothing staged: stage files with git add, or use /commit --all" })
+    end
+    local diff = d.stdout
+    if #diff > MESSAGE_DIFF then
+        diff = string.sub(diff, 1, MESSAGE_DIFF) .. "\n… (diff cut)"
+    end
+    local log = git(root, { "log", "-10", "--format=%s" })
+    local subjects = if log.code == 0 and log.stdout ~= "" then log.stdout else "(no commits yet)\n"
+    local prompt = string.format(WRITER_PROMPT, subjects, if all then "every tracked change" else "the staged files", diff)
+    local backend = h7.settings.get("message_backend")
+    if type(backend) ~= "string" or backend == "" then
+        backend = h7.sessions.get(ctx.session).backend
+    end
+    local helper = nil
+    for _, mode in { "plan", "read-only" } do
+        local ok, id = pcall(h7.sessions.create, {
+            backend = backend, cwd = root, permission_mode = mode, labels = { role = "commit-message" },
+        })
+        if ok then
+            helper = id
+            break
+        end
+    end
+    if not helper then
+        error({ code = "failed", message = "no " .. backend .. " session could start in a mode that asks first" })
+    end
+    local ok, done = pcall(function()
+        local turn = h7.sessions.send(helper, prompt)
+        return h7.sessions.wait(helper, { turn = turn, timeout = MESSAGE_TIMEOUT })
+    end)
+    pcall(h7.sessions.close, helper)
+    if not ok then
+        error(done)
+    end
+    if done.is_error or type(done.result) ~= "string" then
+        error({ code = "failed", message = "the message writer failed" .. (if done.result then ": " .. tostring(done.result) else "") })
+    end
+    local message = clean_message(done.result)
+    if not message then
+        error({ code = "failed", message = "the message writer gave an empty message" })
+    end
+    return message
+end
+
+-- Shows the written message and commits what the user picks: as is, edited, or not at all.
+local function confirm(ctx, root: string, all: boolean, message: string)
+    local subject = string.match(message, "^[^\n]*") or message
+    local body_lines = 0
+    for _ in string.gmatch(message, "\n") do
+        body_lines += 1
+    end
+    local shown = type(ctx.client) == "number" and pcall(h7.ui.pick, {
+        id = "commit",
+        client = ctx.client,
+        session = ctx.session,
+        title = "Commit: " .. subject .. (if body_lines > 0 then string.format(" (+%d lines)", body_lines) else ""),
+        items = {
+            { label = "Commit", hint = if all then "every tracked change" else "the staged files", value = "commit" },
+            { label = "Cancel", value = "cancel" },
+        },
+        text = { label = "Edit…", initial = message, placeholder = "commit message" },
+        on_pick = function(value, pctx)
+            if value == "commit" then
+                commit(pctx, root, all, message)
+            elseif type(value) == "table" and type(value.text) == "string" then
+                local edited = clean_message(value.text)
+                if edited then
+                    commit(pctx, root, all, edited)
+                else
+                    pctx.notice("empty message: nothing committed", "warn")
+                end
+            end
+        end,
+    })
+    if not shown then
+        -- A window without plugin UI (h7 attach, h7 run): the suggestion, to use with -m.
+        ctx.notice("suggested commit message:\n" .. message .. "\n\n/commit " .. (if all then "--all " else "") .. "-m <message> commits it")
+    end
+end
+
+h7.command("commit", {
+    description = "Commit the staged changes, with your message or one the agent writes (--all: every tracked change)",
+    args = {
+        { name = "message", type = "rest", optional = true, description = "[--all] [-m <message>]" },
+    },
+}, function(args, ctx)
+    local root = root_of(ctx)
+    local rest = args.message or ""
+    local all = false
+    while true do
+        local flag, after = string.match(rest, "^%s*(%-%S*)%s*(.-)$")
+        if flag == "--all" or flag == "-a" then
+            all = true
+            rest = after
+        elseif flag == "-m" then
+            rest = after
+            break
+        elseif flag and flag ~= "" then
+            error({ code = "invalid_argument", message = "unknown option " .. flag .. "; usage: /commit [--all] [-m <message>]" })
+        else
+            break
+        end
+    end
+    local message = string.match(rest, "^%s*(.-)%s*$") or ""
+    if message ~= "" then
+        commit(ctx, root, all, message)
+        return
+    end
+    ctx.notice("writing a commit message…")
+    h7.task.spawn(function()
+        local ok, written = pcall(write_message, ctx, root, all)
+        if not ok then
+            local why = if type(written) == "table" then written.message else tostring(written)
+            ctx.notice("no commit message: " .. tostring(why), "warn")
+            return
+        end
+        confirm(ctx, root, all, written)
+    end, { timeout = MESSAGE_TIMEOUT + 60 * 1000 })
 end)
 
 ----------------------------------------------------------------------------------------------
