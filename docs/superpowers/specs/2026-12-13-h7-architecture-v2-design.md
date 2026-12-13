@@ -270,6 +270,10 @@ The Rust TUI's tests in `crates/h7/src/tui` are the behaviour spec.
   checked for staleness.
 - TUI: unit tests (bun test) against a mock server that speaks the
   protocol, and render tests of the main screens.
+- End to end: `tui/test/server.e2e.test.ts` drives the TUI's client and
+  app state against the real `h7-server` with `fake-claude`. It runs when
+  `H7_SERVER` is the path of a built `h7-server` with `fake-claude` next to
+  it (`cargo build -p h7-server -p fake-claude`), and is skipped otherwise.
 - Never the real `claude` in tests.
 
 ## Build order

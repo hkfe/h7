@@ -363,13 +363,13 @@ export class App {
     this.give(this.burst.tick(this.now()))
   }
 
+  /** Hands on inputs; also tells the screen when keys are held, so it ticks them in when due. */
   private give(inputs: Input[]) {
-    if (inputs.length === 0) return
     for (const input of inputs) {
       if ("key" in input) this.key(input.key)
       else this.paste(input.paste)
     }
-    this.changed()
+    if (inputs.length > 0 || this.burst.deadline() !== undefined) this.changed()
   }
 
   paste(text: string) {

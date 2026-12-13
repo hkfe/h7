@@ -1,0 +1,146 @@
+// The TUI against the real h7-server, with fake-claude as `claude`.
+// Skipped unless H7_SERVER is the path of a built h7-server; fake-claude
+// must sit next to it (`cargo build -p h7-server -p fake-claude`).
+
+import { expect, test } from "bun:test"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+
+import { canonicalHome, serverAddress } from "../src/connection/address"
+import type { EventMessage } from "../src/connection/client"
+import { connectOrStart } from "../src/connection/start"
+import { App } from "../src/state/app"
+import { hasText, press, type, waitFor } from "./helpers"
+
+const SERVER = process.env.H7_SERVER
+const FIXTURES = join(import.meta.dir, "..", "..", "crates", "h7-claude", "tests", "fixtures")
+const exe = process.platform === "win32" ? ".exe" : ""
+
+/** Waits longer than the unit tests do: a real process answers. */
+async function until(done: () => boolean, what: string) {
+  const deadline = Date.now() + 10_000
+  while (!done()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+    await Bun.sleep(10)
+  }
+}
+
+test.skipIf(!SERVER)(
+  "the TUI drives the real server: a turn, an approval, commands, /clear, stop",
+  async () => {
+    const server = SERVER!
+    const fake = join(dirname(server), `fake-claude${exe}`)
+    expect(existsSync(fake)).toBe(true)
+
+    const temp = mkdtempSync(join(tmpdir(), "h7-e2e-"))
+    const home = canonicalHome(join(temp, "h7"))
+    const claudeDir = join(temp, "claude")
+    mkdirSync(claudeDir)
+    writeFileSync(join(home, "config.toml"), `claude = '${fake}'\n`)
+    // fake-claude replays this folder's script: an approved Write, then "pong".
+    const cwd = join(temp, "chat")
+    mkdirSync(cwd)
+    const script = ["approval_allow.jsonl", "text.jsonl"].map((f) => readFileSync(join(FIXTURES, f), "utf8").trimEnd())
+    writeFileSync(join(cwd, "fake-claude.jsonl"), `${script.join("\n")}\n`)
+
+    let child: ReturnType<typeof Bun.spawn> | undefined
+    const client = await connectOrStart({
+      address: serverAddress(home),
+      server,
+      timeoutMs: 10_000,
+      start: (path) => {
+        child = Bun.spawn([path], {
+          env: { ...process.env, H7_HOME: home, CLAUDE_CONFIG_DIR: claudeDir },
+          stdio: ["ignore", "ignore", "ignore"],
+        })
+      },
+    })
+    const events: EventMessage[] = []
+    client.onEvent((m) => events.push(m))
+    const kinds = (): string[] => events.map((m) => m.event.kind)
+    try {
+      expect(child).toBeDefined()
+      expect(client.serverVersion).not.toBe("")
+
+      const app = new App(client, { cwd, version: "0.1.0" })
+      await app.open()
+      const first = app.session!
+      expect(first.attached_clients).toBe(1)
+      expect(first.busy).toBe(false)
+      await until(() => app.commands.length > 0, "the command list")
+
+      // commands.list: H7's built-ins come from the server.
+      const builtins = app.commands.filter((c) => c.source === "h7").map((c) => c.name)
+      for (const name of ["clear", "model", "mode", "resume", "rename", "pin", "unpin", "help", "quit"]) {
+        expect(builtins).toContain(name)
+      }
+
+      // A turn that asks to run a tool: the approval card, then allow.
+      type(app, "write it")
+      press(app, "enter")
+      await until(() => app.cards.length > 0, "the approval card")
+      expect(app.cards[0]).toMatchObject({ kind: "approval", tool: "Write" })
+      expect(app.session!.busy).toBe(true)
+      type(app, "y")
+      app.changed()
+      await until(() => kinds().includes("turn_ended"), "the turn to end")
+      await until(() => !app.session!.busy, "the session to be idle")
+      expect(kinds().slice(0, 2)).toEqual(["user", "status"])
+      for (const kind of ["started", "tool_call", "approval_needed", "tool_result", "text"]) {
+        expect(kinds()).toContain(kind)
+      }
+      expect(events.map((m) => m.seq)).toEqual(events.map((_, i) => i + 1))
+      expect(app.session!.chat_id).toBeDefined()
+      expect(readFileSync(join(cwd, "fake-claude.log"), "utf8")).toContain('"behavior":"allow"')
+
+      // A built-in command: /model goes to the CLI and comes back as status.
+      type(app, "/model sonnet")
+      press(app, "enter")
+      await until(() => app.session!.model === "sonnet", "the model to change")
+      type(app, "/rename e2e chat")
+      press(app, "enter")
+      await until(() => hasText(app, "renamed to e2e chat"), "the rename notice")
+      // fake-claude writes no chat files, so the name shows only in H7's own list.
+      expect(readFileSync(join(home, "chats.json"), "utf8")).toContain("e2e chat")
+
+      // A second turn in the same session.
+      type(app, "Reply with exactly: pong")
+      press(app, "enter")
+      await until(() => kinds().filter((k) => k === "turn_ended").length === 2, "the second turn")
+      await until(() => hasText(app, "pong"), "the reply")
+
+      // /clear: a new chat in this folder, the old session kept by the server.
+      type(app, "/clear")
+      press(app, "enter")
+      await until(() => app.session!.session_id !== first.session_id, "a new session")
+      expect(app.session!.chat_id).toBeUndefined()
+      const { sessions } = await client.request({ type: "sessions.list" })
+      const old = sessions.find((s) => s.session_id === first.session_id)
+      expect(old?.attached_clients).toBe(0)
+      expect(sessions.find((s) => s.session_id === app.session!.session_id)?.attached_clients).toBe(1)
+
+      // Opening the first chat again attaches to its live session, transcript and all.
+      const chatId = old!.chat_id!
+      await app.open(chatId)
+      expect(app.session!.session_id).toBe(first.session_id)
+      expect(hasText(app, "pong")).toBe(true)
+      expect(app.cards).toEqual([])
+
+      // /help is drawn by the TUI when the server asks for it.
+      type(app, "/help")
+      press(app, "enter")
+      await until(() => hasText(app, "esc stop the turn"), "the help")
+
+      // server.stop: the reply, then the process exits.
+      await client.request({ type: "server.stop" })
+      expect(await child!.exited).toBe(0)
+    } finally {
+      client.close()
+      if (child && child.exitCode === null) child.kill()
+      await child?.exited
+      rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  },
+  30_000,
+)
