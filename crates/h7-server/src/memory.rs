@@ -645,7 +645,9 @@ mod tests {
                 by: Some("plug".into()),
             })
         );
-        let ServerTopic::MemoryChanged(second) = rx.try_recv().unwrap();
+        let ServerTopic::MemoryChanged(second) = rx.try_recv().unwrap() else {
+            panic!("not a memory change")
+        };
         assert!(second.deleted);
         assert!(rx.try_recv().is_err());
     }

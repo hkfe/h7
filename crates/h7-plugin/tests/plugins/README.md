@@ -12,6 +12,8 @@ review in another, hand the findings back once).
 `sessions-panel` exercises the UI API (a sidebar list of sessions) in
 `tests/sessions_panel.rs`.
 
+`session-watch` hears `h7.on("session_created")` in `tests/primitives.rs`.
+
 `logger` logs when it loads and when `/say` runs, for the plugin log tests in
 `tests/devtools.rs`.
 

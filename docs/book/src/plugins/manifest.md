@@ -39,7 +39,7 @@ update H7. `net`, `notify`, `clipboard`, `plugins` and `[dependencies]` need
 |---|---|---|
 | `fs.read`, `fs.write` | path prefixes | `h7.fs.read`, `list`, `exists`, `watch` (read) and `h7.fs.write` (write) under these prefixes. |
 | `exec` | program names (found on `PATH`) or absolute paths | `h7.exec` and `h7.process.spawn` for these programs only. |
-| `sessions` | `"none"` (default), `"read"` or `"drive"` | `read`: `h7.sessions.list`, `get`, `history`, `wait`; reading session inboxes and watching tunnel traffic. `drive`: also `create`, `send`, `interrupt`, `close`, `label`, and sending to sessions through `h7.tunnel`. |
+| `sessions` | `"none"` (default), `"read"` or `"drive"` | `read`: `h7.sessions.list`, `get`, `history`, `wait`, `h7.on("session_created")`; reading session inboxes and watching tunnel traffic. `drive`: also `create`, `send`, `interrupt`, `close`, `label`, and sending to sessions through `h7.tunnel`. |
 | `memory` | any of `"global"`, `"project"`, `"session"` | `h7.memory.*` and `ctx.memory.*` in these scopes, and `h7.on("memory_changed", ...)`. |
 | `net` | host patterns: `api.example.com`, `*.example.com`, `127.0.0.1:11434` | `h7.http.request` to these hosts (see [h7.http](system.md#h7http)). The old `network = true` fails the load: list the hosts instead. |
 | `notify` | `true` or `false` | `h7.os.notify`. |

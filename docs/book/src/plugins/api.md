@@ -45,7 +45,8 @@ in the window (at most 100, within 100 ms). At most 8 arguments.
 `h7.on` accepts: `session_started`, `user_message`, `assistant_text`,
 `tool_call`, `tool_result`, `approval_requested`, `approval_resolved`,
 `usage`, `turn_completed`, `backend_error`, `session_exited`, `raw`,
-`reasoning`, and `"*"`; with a memory grant also `memory_changed`; and
+`reasoning`, and `"*"`; with a memory grant also `memory_changed`; with
+`sessions = "read"` also `session_created`; and
 `"<plugin>:<event>"` for another plugin's events (see
 [Libraries, calls and events](peers.md)). Events H7 records itself
 (`notice`, `context`, `relay`, `mode_changed`, plugins' `custom` items,
@@ -140,6 +141,13 @@ grant.
 | `h7.memory.delete(scope, key)` | Remove a key. |
 | `h7.memory.list(scope, prefix)` | Keys starting with `prefix` (at most 1000). |
 | `h7.on("memory_changed", fn)` | Told when an entry changes in a scope the plugin may use. |
+
+`h7.on("session_created", fn(info))` (needs `sessions = "read"`) is told of
+every new session once it is listed, before its prompt is sent: `info` is `{
+session, backend, cwd, model?, permission_mode?, prompt?, creator = { by =
+"user"|"plugin"|"session", name? } }`. It runs in the background, so it
+cannot change the first message; attach context from a `user_message` hook for
+that. A session that comes back after a restart is not new.
 
 Scopes: `global`; `project` (the nearest ancestor of the session's directory
 that holds a `.git`, else the directory itself); `session` (deleted when the

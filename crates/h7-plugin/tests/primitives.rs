@@ -156,6 +156,15 @@ async fn memory_tools_share_project_memory_across_sessions() {
 }
 
 #[tokio::test]
+async fn new_sessions_reach_plugins_that_hooked_session_created() {
+    let h = Harness::start(&["session-watch"]).await;
+    let s = h.session().await;
+    let heard = h.poll_notice(&s, "created", |t| t.contains(&s)).await;
+    assert_eq!(heard, format!("{s}:fake:user"));
+    h.finish().await;
+}
+
+#[tokio::test]
 async fn memory_changes_reach_hooked_plugins() {
     let h = Harness::start(&["notes-memory", "memory-watch"]).await;
     let s = h.session().await;
