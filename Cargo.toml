@@ -39,7 +39,19 @@ unicode-width = "0.2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 which = "8.0"
 widestring = "1.2"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    # h7-os (M10): notifications from the notification area, the clipboard.
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_LibraryLoader",
+] }
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
