@@ -1359,6 +1359,10 @@ impl Session {
             model: log.model.clone(),
             mode: log.mode.clone(),
             labels: log.labels.clone(),
+            suspended: false,
+            resumable: false,
+            creator: Default::default(),
+            mode_origin: Default::default(),
         }
     }
 

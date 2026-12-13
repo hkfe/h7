@@ -81,6 +81,24 @@ pub mod method {
     pub const PLUGIN_LOG: &str = "plugin.log";
     /// `PluginDevParams` -> `PluginInfo`: load a plugin from a folder while this client stays connected (Task 5).
     pub const PLUGIN_DEV: &str = "plugin.dev";
+    /// `SessionIdParams` -> `SessionResumeResult`: respawn a suspended session's
+    /// backend now. Capability `resume`.
+    pub const SESSION_RESUME: &str = "session.resume";
+    /// Server -> client notification, `SessionLiveParams`: a live (unrecorded)
+    /// event. Only to clients listing `live_events` in their hello.
+    pub const SESSION_LIVE: &str = "session.live";
+    /// AgentTunnel: send a message as the user. Capability `tunnel`.
+    pub const TUNNEL_SEND: &str = "tunnel.send";
+    /// AgentTunnel: read an address's inbox. Capability `tunnel`.
+    pub const TUNNEL_INBOX: &str = "tunnel.inbox";
+    /// AgentTunnel: the messages of one correlation. Capability `tunnel`.
+    pub const TUNNEL_THREAD: &str = "tunnel.thread";
+    /// AgentTunnel: the latest envelopes across sessions. Capability `tunnel`.
+    pub const TUNNEL_RECENT: &str = "tunnel.recent";
+    /// AgentTunnel: read or set a session's accept policy. Capability `tunnel`.
+    pub const TUNNEL_POLICY: &str = "tunnel.policy";
+    /// Server -> client notification: a tunnel message moved. Capability `tunnel`.
+    pub const TUNNEL_ACTIVITY: &str = "tunnel.activity";
 }
 
 /// Optional features a server advertises in `HelloResult.capabilities`.
@@ -122,6 +140,39 @@ pub mod capability {
     pub const PLUGIN_LOGS: &str = "plugin_logs";
     /// `plugin.dev` (Task 5).
     pub const PLUGIN_DEV: &str = "plugin_dev";
+    /// Sessions survive a server restart: `SessionInfo.{suspended, resumable}`,
+    /// `session.resume`, `server.shutdown { close_sessions }`, the
+    /// `session_suspended`/`session_resumed` events. A client listing it
+    /// reconnects and resubscribes after a lost connection.
+    pub const RESUME: &str = "resume";
+    /// AgentTunnel: `tunnel.*` methods, `tunnel.activity`, the `tunnel` and
+    /// `tunnel_status` events.
+    pub const TUNNEL: &str = "tunnel";
+    /// Live events (`session.live`, `subscribe`'s `live` tail): tool output
+    /// and partial reasoning that are never recorded.
+    pub const LIVE_EVENTS: &str = "live_events";
+    /// A window that can take typed input in a picker (`h7.ui.pick` with `text`).
+    pub const UI_TEXT: &str = "ui_text";
+}
+
+/// Where something came from: the user (a window, the CLI), a plugin, or a session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "by", content = "name", rename_all = "snake_case")]
+pub enum Origin {
+    #[default]
+    User,
+    Plugin(String),
+    Session(String),
+}
+
+impl Origin {
+    pub fn is_user(&self) -> bool {
+        matches!(self, Origin::User)
+    }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +257,19 @@ pub struct SessionInfo {
     /// Labels plugins gave the session (`role`, `workflow`, ...). Absent on the wire when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
+    /// The session's backend process is gone (the server restarted); it
+    /// respawns on the next message or `session.resume`. Its `state` is `Idle`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub suspended: bool,
+    /// The agent can pick this conversation up again after a restart.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub resumable: bool,
+    /// Who created the session. Absent on the wire for the user.
+    #[serde(default, skip_serializing_if = "Origin::is_user")]
+    pub creator: Origin,
+    /// Who set the session's current mode. Absent on the wire for the user.
+    #[serde(default, skip_serializing_if = "Origin::is_user")]
+    pub mode_origin: Origin,
 }
 
 /// The label that names a session's role; windows show it.
@@ -277,6 +341,28 @@ pub struct SessionAnswerParams {
 pub struct SessionSendResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<u64>,
+}
+
+/// Params of `server.shutdown`. Older clients send `{}`: sessions are then
+/// suspended (capability `resume`), not closed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ServerShutdownParams {
+    /// Close every session for good instead of suspending it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub close_sessions: bool,
+}
+
+/// Result of `session.resume`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionResumeResult {
+    pub resumed: bool,
+}
+
+/// Params of the `session.live` notification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionLiveParams {
+    pub session_id: String,
+    pub event: AgentEvent,
 }
 
 /// Result of interrupt, close and shutdown (and of send on a Milestone 1 server).
@@ -431,6 +517,10 @@ mod tests {
                 model: None,
                 mode: None,
                 labels: Default::default(),
+                suspended: false,
+                resumable: false,
+                creator: Default::default(),
+                mode_origin: Default::default(),
             }
         );
     }
@@ -449,6 +539,10 @@ mod tests {
             model: Some("m".into()),
             mode: None,
             labels: Default::default(),
+            suspended: false,
+            resumable: false,
+            creator: Default::default(),
+            mode_origin: Default::default(),
         };
         let value = serde_json::to_value(&info).unwrap();
         assert_eq!(value["queued"], 2);
@@ -533,5 +627,76 @@ mod tests {
         assert!(!is_label_value(&"v".repeat(LABEL_VALUE_CHARS + 1)));
         assert!(!is_label_value("a\nb"));
         assert!(!is_label_value("a\u{7f}"));
+    }
+
+    fn bare_info() -> SessionInfo {
+        SessionInfo {
+            id: "a1".into(),
+            backend: "fake".into(),
+            cwd: PathBuf::from("w"),
+            state: SessionState::Idle,
+            created_at_ms: 1,
+            last_seq: 2,
+            queued: 0,
+            pending_approvals: 0,
+            model: None,
+            mode: None,
+            labels: BTreeMap::new(),
+            suspended: false,
+            resumable: false,
+            creator: Origin::User,
+            mode_origin: Origin::User,
+        }
+    }
+
+    #[test]
+    fn v1_session_info_fields_are_absent_by_default() {
+        let wire = serde_json::to_value(bare_info()).unwrap();
+        for key in ["suspended", "resumable", "creator", "mode_origin"] {
+            assert!(wire.get(key).is_none(), "{key}");
+        }
+        // An M9 server's info reads with the defaults.
+        let back: SessionInfo = serde_json::from_value(wire).unwrap();
+        assert_eq!(back, bare_info());
+    }
+
+    #[test]
+    fn v1_session_info_fields_round_trip() {
+        let info = SessionInfo {
+            suspended: true,
+            resumable: true,
+            creator: Origin::Plugin("dispatch".into()),
+            mode_origin: Origin::Session("b2".into()),
+            ..bare_info()
+        };
+        let wire = serde_json::to_value(&info).unwrap();
+        assert_eq!(wire["suspended"], true);
+        assert_eq!(
+            wire["creator"],
+            serde_json::json!({"by": "plugin", "name": "dispatch"})
+        );
+        assert_eq!(
+            wire["mode_origin"],
+            serde_json::json!({"by": "session", "name": "b2"})
+        );
+        assert_eq!(serde_json::from_value::<SessionInfo>(wire).unwrap(), info);
+        assert_eq!(
+            serde_json::to_value(Origin::User).unwrap(),
+            serde_json::json!({"by": "user"})
+        );
+    }
+
+    #[test]
+    fn shutdown_params_default_to_suspending() {
+        let old: ServerShutdownParams = serde_json::from_str("{}").unwrap();
+        assert!(!old.close_sessions);
+        assert_eq!(serde_json::to_string(&old).unwrap(), "{}");
+        let close = ServerShutdownParams {
+            close_sessions: true,
+        };
+        assert_eq!(
+            serde_json::to_string(&close).unwrap(),
+            r#"{"close_sessions":true}"#
+        );
     }
 }

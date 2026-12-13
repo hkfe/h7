@@ -104,6 +104,10 @@ mod tests {
             model: None,
             mode: None,
             labels: Default::default(),
+            suspended: false,
+            resumable: false,
+            creator: Default::default(),
+            mode_origin: Default::default(),
         }
     }
 

@@ -2481,6 +2481,10 @@ impl App {
                     model: None,
                     mode: None,
                     labels: Default::default(),
+                    suspended: false,
+                    resumable: false,
+                    creator: Default::default(),
+                    mode_origin: Default::default(),
                 },
                 self.tools,
             ));
@@ -4512,6 +4516,10 @@ mod model_tests {
             model: None,
             mode: None,
             labels: Default::default(),
+            suspended: false,
+            resumable: false,
+            creator: Default::default(),
+            mode_origin: Default::default(),
         }
     }
 
@@ -8205,6 +8213,10 @@ mod phase_tests {
             model: None,
             mode: None,
             labels: Default::default(),
+            suspended: false,
+            resumable: false,
+            creator: Default::default(),
+            mode_origin: Default::default(),
         };
         app.update(Action::Sessions(vec![info]));
         app
@@ -8451,6 +8463,10 @@ mod permissions_tests {
             model: None,
             mode: Some(current.into()),
             labels: Default::default(),
+            suspended: false,
+            resumable: false,
+            creator: Default::default(),
+            mode_origin: Default::default(),
         }]));
         app
     }
@@ -8591,6 +8607,10 @@ mod permissions_tests {
             model: None,
             mode: Some(mode.into()),
             labels: Default::default(),
+            suspended: false,
+            resumable: false,
+            creator: Default::default(),
+            mode_origin: Default::default(),
         }])
     }
 

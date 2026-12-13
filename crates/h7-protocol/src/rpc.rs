@@ -87,6 +87,14 @@ pub mod code {
     pub const MESSAGE_REFUSED: i32 = -32030;
     /// `plugin.dev`: the folder is not a plugin (no `init.luau`, bad name, or a name an installed plugin holds).
     pub const PLUGIN_DEV_INVALID: i32 = -32031;
+    /// `session.resume`: the session's backend is not available in this server.
+    pub const NOT_RESUMABLE: i32 = -32032;
+    /// AgentTunnel: the message was refused (hop limit, accept policy, a denied hold).
+    pub const TUNNEL_REFUSED: i32 = -32033;
+    /// AgentTunnel: an ask or wait whose target already waits on the caller.
+    pub const TUNNEL_DEADLOCK: i32 = -32034;
+    /// AgentTunnel: a rate, size or inbox limit.
+    pub const TUNNEL_LIMIT: i32 = -32035;
 }
 
 impl Request {
@@ -171,7 +179,20 @@ mod tests {
             UNKNOWN_COMMAND,
             PLUGIN_NOT_FOUND,
             PLUGIN_FAILED,
+            INVALID_SETTING,
+            APPROVAL_STALE,
+            UI_PANEL_NOT_FOUND,
+            MESSAGE_REFUSED,
+            PLUGIN_DEV_INVALID,
+            NOT_RESUMABLE,
+            TUNNEL_REFUSED,
+            TUNNEL_DEADLOCK,
+            TUNNEL_LIMIT,
         ];
+        assert_eq!(
+            (NOT_RESUMABLE, TUNNEL_REFUSED, TUNNEL_DEADLOCK, TUNNEL_LIMIT),
+            (-32032, -32033, -32034, -32035)
+        );
         let unique: std::collections::HashSet<_> = all.iter().collect();
         assert_eq!(unique.len(), all.len());
     }

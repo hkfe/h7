@@ -721,6 +721,13 @@ impl Transcript {
             AgentEvent::Usage { .. }
             | AgentEvent::ModeChanged { .. }
             | AgentEvent::Raw { .. }
+            // v1 events: shown once their tasks land.
+            | AgentEvent::Reasoning { .. }
+            | AgentEvent::ToolProgress { .. }
+            | AgentEvent::Tunnel { .. }
+            | AgentEvent::TunnelStatus { .. }
+            | AgentEvent::SessionSuspended { .. }
+            | AgentEvent::SessionResumed { .. }
             | AgentEvent::Unknown => {}
         }
         true
@@ -1551,7 +1558,7 @@ fn worked_row(items: &[Item], batch: Batch, opened: bool, width: usize, g: &Glyp
                 added += diff.iter().map(|f| f.added).sum::<usize>();
                 removed += diff.iter().map(|f| f.removed).sum::<usize>();
             }
-            ToolKind::Plugin | ToolKind::Other => others += 1,
+            ToolKind::Plugin | ToolKind::Tunnel | ToolKind::Other => others += 1,
         }
         match status {
             ToolStatus::Failed(_) if fixed(items, i) => fixed_failures += 1,

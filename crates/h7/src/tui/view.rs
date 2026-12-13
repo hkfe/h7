@@ -1645,6 +1645,10 @@ mod tests {
             model: Some("opus".into()),
             mode: None,
             labels: Default::default(),
+            suspended: false,
+            resumable: false,
+            creator: Default::default(),
+            mode_origin: Default::default(),
         }
     }
 

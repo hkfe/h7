@@ -36,7 +36,7 @@ pub fn verb(kind: ToolKind, name: &str) -> String {
         ToolKind::Search => "Search",
         ToolKind::Web => "Fetch",
         ToolKind::Plugin => "Call",
-        ToolKind::Other => return name.to_owned(),
+        ToolKind::Tunnel | ToolKind::Other => return name.to_owned(),
     }
     .to_owned()
 }
@@ -52,7 +52,7 @@ pub fn verb_ing(kind: ToolKind, name: &str) -> String {
         ToolKind::Search => "Searching",
         ToolKind::Web => "Fetching",
         ToolKind::Plugin => "Calling",
-        ToolKind::Other => return name.to_owned(),
+        ToolKind::Tunnel | ToolKind::Other => return name.to_owned(),
     }
     .to_owned()
 }
@@ -64,7 +64,7 @@ pub fn kind_tone(kind: ToolKind) -> Tone {
         ToolKind::Read | ToolKind::Search => Tone::Marker,
         ToolKind::Edit => Tone::Accent,
         ToolKind::Shell => Tone::Add,
-        ToolKind::Web | ToolKind::Plugin | ToolKind::Other => Tone::Muted,
+        ToolKind::Web | ToolKind::Plugin | ToolKind::Tunnel | ToolKind::Other => Tone::Muted,
     }
 }
 
@@ -357,7 +357,7 @@ pub fn subject(kind: ToolKind, input: &Value, cwd: &Path) -> Vec<Seg> {
                 return vec![Seg::new(sanitize(&short_url(url)), Tone::Text)];
             }
         }
-        ToolKind::Plugin | ToolKind::Other => {}
+        ToolKind::Plugin | ToolKind::Tunnel | ToolKind::Other => {}
     }
     vec![Seg::new(summarize(input), Tone::Text)]
 }

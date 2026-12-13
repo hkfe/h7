@@ -323,6 +323,10 @@ impl RecordingActions {
             model: model.map(str::to_owned),
             mode: None,
             labels: Default::default(),
+            suspended: false,
+            resumable: false,
+            creator: Default::default(),
+            mode_origin: Default::default(),
         }
     }
 }
