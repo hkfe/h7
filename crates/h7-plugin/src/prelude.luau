@@ -100,8 +100,71 @@ local h7 = {
         remove = wrap(raw.ui_remove),
         notify = wrap(raw.ui_notify),
         formatter = wrap(raw.ui_formatter),
+        clear = wrap(raw.ui_clear),
     },
 }
+
+-- h7.ui.header / h7.ui.statusline: one row of segments; an empty list clears it.
+local ui_bar = wrap(raw.ui_bar)
+h7.ui.header = function(segments, opts)
+    return ui_bar("header", segments, opts)
+end
+h7.ui.statusline = function(segments, opts)
+    return ui_bar("statusline", segments, opts)
+end
+
+-- h7.ui.pick: items carry any Luau value; the host sees only their positions, and on_pick
+-- gets the value back. The values stay here, in the closure.
+local ui_pick = wrap(raw.ui_pick)
+local function pick_error(message)
+    error({ code = "invalid_argument", message = "h7.ui.pick: " .. message }, 3)
+end
+h7.ui.pick = function(spec)
+    if type(spec) ~= "table" then
+        pick_error("the spec must be a table")
+    end
+    if type(spec.items) ~= "table" then
+        pick_error("items must be an array")
+    end
+    local on_pick, on_cancel = spec.on_pick, spec.on_cancel
+    if on_pick ~= nil and type(on_pick) ~= "function" then
+        pick_error("on_pick must be a function")
+    end
+    if on_cancel ~= nil and type(on_cancel) ~= "function" then
+        pick_error("on_cancel must be a function")
+    end
+    local items, values = {}, {}
+    for i, item in ipairs(spec.items) do
+        if type(item) == "string" then
+            items[i] = { id = tostring(i), text = item }
+            values[i] = item
+        elseif type(item) == "table" then
+            items[i] = { id = tostring(i), text = item.label, hint = item.hint }
+            if item.value ~= nil then
+                values[i] = item.value
+            else
+                values[i] = item.label
+            end
+        else
+            pick_error("an item is a string or { label, hint?, value? }")
+        end
+    end
+    return ui_pick({
+        id = spec.id or "pick",
+        title = spec.title,
+        session = spec.session,
+        client = spec.client,
+        order = spec.order,
+        widget = { type = "picker", placeholder = spec.placeholder, items = items },
+        on_submit = on_pick and function(id, ctx)
+            local index = tonumber(id)
+            if index ~= nil and values[index] ~= nil then
+                return on_pick(values[index], ctx)
+            end
+        end,
+        on_cancel = on_cancel,
+    })
+end
 
 -- Task handles: `t:join()`, `t:cancel()`, `t:status()`; the functions ignore the `self` the colon passes.
 local task_join, task_cancel, task_status = wrap(raw.task_join), wrap(raw.task_cancel), wrap(raw.task_status)

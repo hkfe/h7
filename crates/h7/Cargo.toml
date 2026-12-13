@@ -26,6 +26,7 @@ unicode-width.workspace = true
 [dev-dependencies]
 h7-profile = { path = "../h7-profile", features = ["test-support"] }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -37,6 +37,7 @@ use h7_server::ui::UiHub;
 use ratatui::backend::{ClearType, TestBackend, WindowSize};
 use ratatui::buffer::Cell;
 use ratatui::layout::{Position, Size};
+use ratatui::style::Color;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -265,8 +266,14 @@ impl Ui {
             backend: "fake".into(),
             idle_after: None,
             no_color: true,
+            caps: crate::tui::glyphs::Caps::default(),
+            bell: false,
+            variant: crate::tui::theme::Variant::Dark,
+            look: Default::default(),
+            dev: None,
             session: None,
-            aspect: 2.0,
+            tools: Default::default(),
+            keymap: crate::tui::keys::Keymap::classic(),
             fault: None,
         };
         adjust(&mut options);
@@ -445,15 +452,33 @@ impl Ui {
     }
 }
 
+/// A needle `has` reads as "the session on screen is idle": H7 draws no
+/// status line, so no word says so; the rule then carries no working
+/// indicator.
+const IDLE: &str = "\u{0}idle";
+
+/// A needle `has` reads as "no session is attached": the input's placeholder
+/// says what Enter does then.
+const NO_SESSION: &str = "\u{0}no session";
+
 fn has(rows: &[String], needle: &str) -> bool {
-    rows.iter().any(|row| row.contains(needle))
+    match needle {
+        IDLE => rows
+            .iter()
+            .rev()
+            .find(|row| row.starts_with('\u{2500}'))
+            .is_some_and(|rule| rule.chars().nth(1) == Some('\u{2500}')),
+        NO_SESSION => has(rows, super::bottom::PLACEHOLDER_NO_SESSION),
+        _ => rows.iter().any(|row| row.contains(needle)),
+    }
 }
 
 fn count(rows: &[String], needle: &str) -> usize {
     rows.iter().filter(|row| row.contains(needle)).count()
 }
 
-/// The rows of the transcript on a screen with a one-row input.
+/// The rows of the transcript on a screen with a one-row input: all but
+/// the rule and the input (no plugin fills the bars here).
 fn transcript(rows: &[String]) -> &[String] {
     &rows[..rows.len() - 2]
 }
@@ -462,17 +487,20 @@ fn transcript(rows: &[String]) -> &[String] {
 async fn typing_a_message_with_no_session_creates_one() {
     let server = Server::start().await;
     let mut ui = Ui::open(server.cwd()).await;
-    ui.wait_for(&["no session", view::EMPTY_HINT]).await;
+    ui.wait_for(&[NO_SESSION, view::EMPTY_HINT]).await;
 
     ui.say("hello");
     let rows = ui
-        .wait_for(&["> hello", "echo: hello", "1/1 sessions", "idle"])
+        .wait_for(&["▌ hello", "echo: hello", "1/1 sessions", IDLE])
         .await;
     assert_eq!(count(&rows, "echo: hello"), 1, "{rows:#?}");
     // The message went with the session's creation, not a second time.
-    assert_eq!(count(&rows, "> hello"), 1, "{rows:#?}");
+    assert_eq!(count(&rows, "▌ hello"), 1, "{rows:#?}");
     // The input is empty again.
-    assert_eq!(rows[rows.len() - 2], "›", "{rows:#?}");
+    assert!(
+        rows[rows.len() - 1].starts_with(" › ask anything"),
+        "{rows:#?}"
+    );
 
     ui.quit().await;
     server.stop().await;
@@ -483,19 +511,34 @@ async fn a_second_ui_attached_to_the_session_shows_the_same_transcript() {
     let server = Server::start().await;
     let mut first = Ui::open(server.cwd()).await;
     first.say("hello");
-    first.wait_for(&["echo: hello", "idle"]).await;
+    first.wait_for(&["echo: hello", IDLE]).await;
 
     // It attaches to the most recent session of its working directory.
     let mut second = Ui::open(server.cwd()).await;
-    let seen = second.wait_for(&["echo: hello", "idle"]).await;
-    assert_eq!(transcript(&seen), transcript(&first.rows()), "{seen:#?}");
+    let seen = second.wait_for(&["echo: hello", IDLE]).await;
+    // A replay has no duration: the first UI timed its turn live and shows
+    // it (`0.3s`); the second cannot. Blank rows differ with it.
+    let shown = |rows: &[String]| -> Vec<String> {
+        transcript(rows)
+            .iter()
+            .map(|row| row.trim_end().to_owned())
+            .filter(|row| {
+                let word = row.trim();
+                let timing = word.ends_with('s')
+                    && word.starts_with(|c: char| c.is_ascii_digit() || c == '<')
+                    && !word.contains(' ');
+                !row.is_empty() && !timing
+            })
+            .collect()
+    };
+    assert_eq!(shown(&seen), shown(&first.rows()), "{seen:#?}");
 
     // What one says, both show, once.
     second.say("again");
-    let theirs = first.wait_for(&["echo: again", "idle"]).await;
-    let ours = second.wait_for(&["echo: again", "idle"]).await;
-    assert_eq!(transcript(&ours), transcript(&theirs));
-    assert_eq!(count(&ours, "> again"), 1, "{ours:#?}");
+    let theirs = first.wait_for(&["echo: again", IDLE]).await;
+    let ours = second.wait_for(&["echo: again", IDLE]).await;
+    assert_eq!(shown(&ours), shown(&theirs), "{ours:#?}");
+    assert_eq!(count(&ours, "▌ again"), 1, "{ours:#?}");
     assert_eq!(count(&ours, "echo: hello"), 1, "{ours:#?}");
 
     // A session one starts shows in the other's switcher when it opens.
@@ -511,7 +554,7 @@ async fn a_second_ui_attached_to_the_session_shows_the_same_transcript() {
     first.ctrl('s');
     first
         .wait("both sessions in the switcher", |rows| {
-            has(rows, "Enter switch") && count(rows, &cwd) == 2
+            has(rows, "enter open") && count(rows, &cwd) == 2
         })
         .await;
     first.key(KeyCode::Esc);
@@ -527,24 +570,55 @@ async fn an_approval_is_asked_for_in_the_bar_and_y_grants_it() {
     let mut ui = Ui::open(server.cwd()).await;
 
     ui.say("approve");
-    let rows = ui.wait_for(&["[y] allow", "shell", "echo hi"]).await;
+    let rows = ui.wait_for(&["y allow", "run echo hi"]).await;
     assert!(!has(&rows, "approved"), "{rows:#?}");
 
     // A y typed within a second of the bar appearing goes to the input.
     ui.key(KeyCode::Char('y'));
     ui.taken_all().await;
     let rows = ui.wait_for(&["› y"]).await;
-    assert!(has(&rows, "[y] allow"), "{rows:#?}");
+    assert!(has(&rows, "y allow"), "{rows:#?}");
     ui.key(KeyCode::Backspace);
     ui.clock.advance(Duration::from_secs(1));
     ui.key(KeyCode::Char('y'));
     let rows = ui
         .wait("the approval's answer", |rows| {
-            has(rows, "approved") && has(rows, "idle") && !has(rows, "[y] allow")
+            has(rows, "approved") && has(rows, IDLE) && !has(rows, "y allow")
         })
         .await;
     // `y` answered the approval; it was not typed into the input.
-    assert_eq!(rows[rows.len() - 2], "›", "{rows:#?}");
+    assert!(
+        rows[rows.len() - 1].starts_with(" › ask anything"),
+        "{rows:#?}"
+    );
+
+    ui.quit().await;
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_s_questions_are_answered_in_the_picker() {
+    let server = Server::start().await;
+    let mut ui = Ui::open(server.cwd()).await;
+
+    ui.say("question");
+    ui.wait_for(&["What should the project be?", "Generative art", "Other"])
+        .await;
+    ui.key(KeyCode::Enter);
+    ui.wait_for(&["Which tools?", "[ ] plain JS"]).await;
+    ui.key(KeyCode::Char(' '));
+    ui.wait_for(&["[x] plain JS"]).await;
+    ui.key(KeyCode::Enter);
+    let rows = ui
+        .wait("the answers", |rows| {
+            has(rows, "answered") && has(rows, "Ask 2 questions") && has(rows, IDLE)
+        })
+        .await;
+    assert!(
+        has(&rows, "Project: Generative art"),
+        "the answers are the call's result: {rows:#?}"
+    );
+    assert!(!has(&rows, "allowed"), "{rows:#?}");
 
     ui.quit().await;
     server.stop().await;
@@ -555,7 +629,7 @@ async fn the_switcher_lists_both_sessions_and_switching_repeats_nothing() {
     let server = Server::start().await;
     let mut ui = Ui::open(server.cwd()).await;
     ui.say("hello");
-    ui.wait_for(&["echo: hello", "1/1 sessions", "idle"]).await;
+    ui.wait_for(&["echo: hello", "1/1 sessions", IDLE]).await;
 
     ui.ctrl('n');
     ui.wait("the new session", |rows| {
@@ -563,7 +637,7 @@ async fn the_switcher_lists_both_sessions_and_switching_repeats_nothing() {
     })
     .await;
     ui.say("second");
-    let rows = ui.wait_for(&["echo: second", "idle"]).await;
+    let rows = ui.wait_for(&["echo: second", IDLE]).await;
     assert!(!has(&rows, "hello"), "{rows:#?}");
     // Where the server lists the new session: first or second.
     let new_is_last = has(&rows, "2/2 sessions");
@@ -577,7 +651,7 @@ async fn the_switcher_lists_both_sessions_and_switching_repeats_nothing() {
         .unwrap()
         .to_owned();
     ui.ctrl('s');
-    let rows = ui.wait_for(&["Sessions", "Enter switch"]).await;
+    let rows = ui.wait_for(&["Sessions", "enter open"]).await;
     assert_eq!(count(&rows, &cwd), 2, "{rows:#?}");
 
     // To the first session: its transcript, and nothing of the other's.
@@ -590,33 +664,33 @@ async fn the_switcher_lists_both_sessions_and_switching_repeats_nothing() {
     ui.key(KeyCode::Enter);
     let rows = ui
         .wait("the first session", |rows| {
-            has(rows, "echo: hello") && !has(rows, "Enter switch")
+            has(rows, "echo: hello") && !has(rows, "enter open")
         })
         .await;
     assert!(!has(&rows, "second"), "{rows:#?}");
-    for line in ["session started", "> hello", "echo: hello"] {
+    for line in ["session started", "▌ hello", "echo: hello"] {
         assert_eq!(count(&rows, line), 1, "{line}: {rows:#?}");
     }
 
     // And back: the transcript seen before is not replayed on top of itself.
     ui.ctrl('s');
-    ui.wait_for(&["Enter switch"]).await;
+    ui.wait_for(&["enter open"]).await;
     ui.key(to_new);
     ui.key(KeyCode::Enter);
     let rows = ui
         .wait("the second session", |rows| {
-            has(rows, "echo: second") && !has(rows, "Enter switch")
+            has(rows, "echo: second") && !has(rows, "enter open")
         })
         .await;
     assert!(!has(&rows, "hello"), "{rows:#?}");
-    for line in ["session started", "> second", "echo: second"] {
+    for line in ["session started", "▌ second", "echo: second"] {
         assert_eq!(count(&rows, line), 1, "{line}: {rows:#?}");
     }
 
     // A message sent now is answered here: the session is followed again.
     ui.say("third");
-    let rows = ui.wait_for(&["echo: third", "idle"]).await;
-    assert_eq!(count(&rows, "> third"), 1, "{rows:#?}");
+    let rows = ui.wait_for(&["echo: third", IDLE]).await;
+    assert_eq!(count(&rows, "▌ third"), 1, "{rows:#?}");
 
     ui.quit().await;
     server.stop().await;
@@ -635,13 +709,21 @@ async fn a_turn_of_20_000_events_is_followed_to_its_end_and_the_oldest_lines_are
     ui.say(&format!("burst {TEXTS}"));
     let last = format!("line {TEXTS}");
     let rows = ui
-        .wait_up_to(LONG, |rows| has(rows, &last) && has(rows, "idle"))
+        .wait_up_to(LONG, |rows| has(rows, &last) && has(rows, IDLE))
         .await
         .unwrap_or_else(|| panic!("the turn was not followed to its end: {:#?}", ui.rows()));
-    // Following: the newest lines, in order, fill the transcript.
-    let shown = transcript(&rows);
-    assert_eq!(shown.last().unwrap(), &last, "{rows:#?}");
-    assert_eq!(shown[0], format!("line {}", TEXTS + 1 - shown.len()));
+    // Following: the newest lines, in order, fill the transcript, down to
+    // the last one: no row of time or cost under it.
+    let body = transcript(&rows);
+    assert_eq!(body.last().unwrap(), &format!(" • {last}"), "{rows:#?}");
+    // The lines on screen are the newest, in order.
+    let numbers: Vec<usize> = body
+        .iter()
+        .filter_map(|row| row.trim().strip_prefix("• line ")?.parse().ok())
+        .collect();
+    assert!(numbers.len() >= 8, "{rows:#?}");
+    assert!(numbers.windows(2).all(|w| w[1] == w[0] + 1), "{rows:#?}");
+    assert_eq!(numbers.last(), Some(&TEXTS));
 
     // To the top of what is kept, on a taller screen so that a few pages
     // get there. The session's start, the message and the 20 000 lines are
@@ -649,7 +731,8 @@ async fn a_turn_of_20_000_events_is_followed_to_its_end_and_the_oldest_lines_are
     // and 1 000 more for every 1 000 after that: 11 000, the first 10 998
     // lines among them.
     ui.resize(COLUMNS, 1_000);
-    for _ in 0..12 {
+    // Two rows an item now: more pages to the top.
+    for _ in 0..30 {
         ui.key(KeyCode::PageUp);
     }
     let rows = ui
@@ -658,11 +741,11 @@ async fn a_turn_of_20_000_events_is_followed_to_its_end_and_the_oldest_lines_are
         })
         .await;
     assert_eq!(
-        rows[..3],
+        rows[0..3],
         [
-            "· 11000 older items dropped: a transcript keeps at most 10000",
-            "line 10999",
-            "line 11000",
+            " · 11000 older items dropped: a transcript keeps at most 10000",
+            "",
+            " • line 10999",
         ]
     );
 
@@ -670,7 +753,7 @@ async fn a_turn_of_20_000_events_is_followed_to_its_end_and_the_oldest_lines_are
     ui.resize(COLUMNS, ROWS);
     ui.press(KeyCode::End, KeyModifiers::CONTROL);
     ui.say("hello");
-    let rows = ui.wait_for(&["> hello", "echo: hello", "idle"]).await;
+    let rows = ui.wait_for(&["▌ hello", "echo: hello", IDLE]).await;
     assert_eq!(rows.len(), usize::from(ROWS));
 
     ui.quit().await;
@@ -682,7 +765,7 @@ async fn a_stopped_server_is_shown_and_the_next_key_quits() {
     let server = Server::start().await;
     let mut ui = Ui::open(server.cwd()).await;
     ui.say("hello");
-    ui.wait_for(&["echo: hello", "idle"]).await;
+    ui.wait_for(&["echo: hello", IDLE]).await;
 
     server.stop().await;
     let rows = ui.wait_for(&[DISCONNECTED_MESSAGE]).await;
@@ -701,14 +784,19 @@ async fn the_screensaver_shows_when_idle_and_a_key_brings_the_transcript_back() 
     })
     .await;
     ui.say("hello");
-    ui.wait_for(&["echo: hello", "idle"]).await;
+    ui.wait_for(&["echo: hello", IDLE]).await;
 
     // A second passes without input: the next tick finds the UI idle.
     ui.clock.advance(Duration::from_secs(2));
     let rows = ui
         .wait("the screensaver", |rows| !has(rows, "echo: hello"))
         .await;
-    assert!(!has(&rows, "sessions"), "{rows:#?}");
+    // The session line is gone; the caption counts the sessions at work.
+    assert!(!has(&rows, "1/1 sessions"), "{rows:#?}");
+    assert!(
+        has(&rows, "h7 \u{b7} 0 sessions running \u{b7} any key"),
+        "{rows:#?}"
+    );
     let drawn: usize = rows.iter().map(|row| row.trim().len()).sum();
     assert!(drawn > 100, "the screensaver drew little: {rows:#?}");
 
@@ -722,7 +810,10 @@ async fn the_screensaver_shows_when_idle_and_a_key_brings_the_transcript_back() 
         .advance_until(|rows| has(rows, "echo: hello") && has(rows, "1/1 sessions"))
         .await;
     // The key was consumed: it only ended the screensaver.
-    assert_eq!(rows[rows.len() - 2], "›", "{rows:#?}");
+    assert!(
+        rows[rows.len() - 1].starts_with(" › ask anything"),
+        "{rows:#?}"
+    );
 
     // The UI takes input as before.
     ui.say("more");
@@ -774,7 +865,7 @@ async fn nothing_is_drawn_while_nothing_changes_with(no_color: bool) {
     let server = Server::start().await;
     let mut ui = Ui::open_with(server.cwd(), |options| options.no_color = no_color).await;
     ui.say("hello");
-    ui.wait_for(&["echo: hello", "idle", "1↑"]).await;
+    ui.wait_for(&["echo: hello", IDLE]).await;
 
     // Let the answers to the last requests (the session list) arrive, then
     // watch a few ticks go by. A late answer would only add draws, so this
@@ -795,7 +886,7 @@ async fn nothing_is_drawn_while_nothing_changes_with(no_color: bool) {
     // And a change is drawn.
     let before = ui.draws();
     ui.key(KeyCode::Char('z'));
-    ui.wait("the typed letter", |rows| rows[rows.len() - 2] == "› z")
+    ui.wait("the typed letter", |rows| rows[rows.len() - 1] == " › z")
         .await;
     assert!(ui.draws() > before);
 
@@ -809,7 +900,7 @@ async fn nothing_is_drawn_while_nothing_changes_with(no_color: bool) {
 async fn the_end_of_input_ends_the_ui() {
     let server = Server::start().await;
     let mut ui = Ui::open(server.cwd()).await;
-    ui.wait_for(&["no session"]).await;
+    ui.wait_for(&[NO_SESSION]).await;
 
     let Ui { keyboard, task, .. } = ui;
     drop(keyboard);
@@ -826,10 +917,7 @@ async fn a_session_asked_for_by_id_is_the_one_attached_to() {
     let server = Server::start().await;
     let mut first = Ui::open(server.cwd()).await;
     first.say("one");
-    let rows = first.wait_for(&["echo: one", "1/1 sessions", "idle"]).await;
-    // The status line starts `● <id>`, the id cut short if it is long.
-    let shown = rows[rows.len() - 1].split_whitespace().nth(1).unwrap();
-    let shown = shown.trim_end_matches('…').to_owned();
+    first.wait_for(&["echo: one", "1/1 sessions", IDLE]).await;
     first.ctrl('n');
     first
         .wait("the new session", |rows| {
@@ -837,26 +925,33 @@ async fn a_session_asked_for_by_id_is_the_one_attached_to() {
         })
         .await;
     first.say("two");
-    first.wait_for(&["echo: two", "idle"]).await;
+    first.wait_for(&["echo: two", IDLE]).await;
 
     let client = connect().await;
     let listed: SessionListResult = timeout(WAIT, client.request(method::SESSION_LIST, Empty {}))
         .await
         .expect("timed out listing the sessions")
         .unwrap();
+    // The first session made: the older of the two.
+    let first_made = listed
+        .sessions
+        .iter()
+        .min_by_key(|session| session.created_at_ms)
+        .map(|session| session.id.clone())
+        .expect("two sessions");
     let older: Vec<&SessionInfo> = listed
         .sessions
         .iter()
-        .filter(|session| session.id.starts_with(&shown))
+        .filter(|session| session.id == first_made)
         .collect();
-    assert_eq!(older.len(), 1, "{shown}: {listed:#?}");
+    assert_eq!(older.len(), 1, "{listed:#?}");
 
     // The older session, by id, rather than the most recent one.
     let mut second = Ui::open_with(server.cwd(), |options| {
         options.session = Some(older[0].id.clone());
     })
     .await;
-    let rows = second.wait_for(&["echo: one", "idle"]).await;
+    let rows = second.wait_for(&["echo: one", IDLE]).await;
     assert!(!has(&rows, "echo: two"), "{rows:#?}");
 
     first.quit().await;
@@ -868,7 +963,7 @@ async fn a_session_asked_for_by_id_is_the_one_attached_to() {
 async fn a_terminal_that_cannot_be_read_ends_the_ui_with_an_error() {
     let server = Server::start().await;
     let mut ui = Ui::open(server.cwd()).await;
-    ui.wait_for(&["no session"]).await;
+    ui.wait_for(&[NO_SESSION]).await;
 
     ui.event(Err(io::Error::other("the keyboard caught fire")));
     let error = ui.ended().await.expect_err("the UI ended without an error");
@@ -889,7 +984,7 @@ async fn a_panic_in_a_request_task_ends_the_ui_with_an_error() {
         });
     })
     .await;
-    ui.wait_for(&["no session"]).await;
+    ui.wait_for(&[NO_SESSION]).await;
 
     ui.say("hello");
     let error = ui.ended().await.expect_err("the UI ended without an error");
@@ -907,7 +1002,7 @@ async fn input_during_the_closing_animation_is_dropped() {
     })
     .await;
     ui.say("hello");
-    ui.wait_for(&["echo: hello", "idle"]).await;
+    ui.wait_for(&["echo: hello", IDLE]).await;
     ui.clock.advance(Duration::from_secs(2));
     ui.wait("the screensaver", |rows| !has(rows, "echo: hello"))
         .await;
@@ -924,14 +1019,19 @@ async fn input_during_the_closing_animation_is_dropped() {
     let rows = ui
         .advance_until(|rows| has(rows, "echo: hello") && has(rows, "1/1 sessions"))
         .await;
-    assert_eq!(rows[rows.len() - 2], "›", "{rows:#?}");
-    assert_eq!(count(&rows, ">"), 1, "something was sent: {rows:#?}");
+    assert!(
+        rows[rows.len() - 1].starts_with(" › ask anything"),
+        "{rows:#?}"
+    );
+    assert_eq!(count(&rows, "▌"), 1, "something was sent: {rows:#?}");
 
     // Once the transcript is back, input counts again.
     ui.key(KeyCode::Char('z'));
-    ui.wait("the typed letter", |rows| rows[rows.len() - 2] != "›")
-        .await;
-    assert_eq!(ui.rows()[ROWS as usize - 2], "› z");
+    ui.wait("the typed letter", |rows| {
+        !rows[rows.len() - 1].starts_with(" › ask anything")
+    })
+    .await;
+    assert_eq!(ui.rows()[ROWS as usize - 1], " › z");
 
     ui.key(KeyCode::Backspace);
     ui.quit().await;
@@ -946,8 +1046,14 @@ async fn a_failed_request_comes_back_with_the_effect_that_failed() {
         backend: "fake".into(),
         idle_after: None,
         no_color: true,
+        caps: crate::tui::glyphs::Caps::default(),
+        bell: false,
+        variant: crate::tui::theme::Variant::Dark,
+        look: Default::default(),
+        dev: None,
         session: None,
-        aspect: 2.0,
+        tools: Default::default(),
+        keymap: Default::default(),
         fault: None,
     };
     let (outcomes, mut answered) = mpsc::unbounded_channel();
@@ -1169,8 +1275,14 @@ async fn a_failed_list_after_a_close_is_reported_as_a_failed_list() {
         backend: "fake".into(),
         idle_after: None,
         no_color: true,
+        caps: crate::tui::glyphs::Caps::default(),
+        bell: false,
+        variant: crate::tui::theme::Variant::Dark,
+        look: Default::default(),
+        dev: None,
         session: None,
-        aspect: 2.0,
+        tools: Default::default(),
+        keymap: Default::default(),
         fault: None,
     };
     let (outcomes, mut answered) = mpsc::unbounded_channel();
@@ -1193,24 +1305,6 @@ async fn a_failed_list_after_a_close_is_reported_as_a_failed_list() {
     );
     drop(requests);
     server.abort();
-}
-
-/// The terminal is asked for its cell size (which reads, and drops, the keys
-/// typed meanwhile) only when the screensaver can show.
-#[test]
-fn the_cell_size_is_asked_for_only_when_the_screensaver_can_show() {
-    let asked = std::cell::Cell::new(false);
-    let ask = || {
-        asked.set(true);
-        3.0
-    };
-    assert_eq!(startup_aspect(Some(Duration::from_secs(300)), ask), 3.0);
-    assert!(asked.get());
-
-    asked.set(false);
-    let aspect = startup_aspect(None, ask);
-    assert!(!asked.get(), "asked with the screensaver off");
-    assert_eq!(aspect, screensaver::DEFAULT_ASPECT);
 }
 
 /// A plugin host with one command, `hello`, which notices `hello <args>` in
@@ -1304,31 +1398,38 @@ impl PluginHost for HelloHost {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_plugin_command_runs_and_its_status_segment_is_shown() {
+async fn a_plugin_command_runs_and_completes() {
     let server = Server::start_with(Some(HelloHost::shared())).await;
-    let mut ui = Ui::open(server.cwd()).await;
+    // The default keys (and Ctrl+D, which `quit` presses): a short help,
+    // with room for the commands.
+    let mut ui = Ui::open_with(server.cwd(), |options| {
+        options.keymap = crate::tui::keys::Keymap::from_toml("[keys]\n\"ctrl+d\" = \"quit\"\n").0;
+    })
+    .await;
     ui.say("hi");
-    ui.wait_for(&["echo: hi", "idle"]).await;
+    ui.wait_for(&["echo: hi", IDLE]).await;
 
     ui.say("/hello you");
-    let rows = ui.wait_for(&["hello you", "seg-idle"]).await;
-    assert!(has(&rows, "idle"), "{rows:#?}");
+    // Its status segment is not drawn: H7 has no status line of its own (a
+    // plugin shows segments with a `status` live value).
+    let rows = ui.wait_for(&["hello you", IDLE]).await;
+    assert!(!has(&rows, "seg-idle"), "{rows:#?}");
 
     // Tab completes, and /help lists the command the server gave.
     ui.type_text("/hel");
     ui.key(KeyCode::Tab);
-    ui.wait_for(&["› /hel", "/help /hello"]).await;
+    ui.wait_for(&["› /hello"]).await;
     ui.key(KeyCode::Esc);
-    // Taller than the default: the server's built-in /model and /mode come first.
+    // Taller than the default: the server's built-in /model and /permissions come first.
     ui.resize(COLUMNS, 40);
     ui.say("/help");
-    ui.wait_for(&["Commands", "/model", "/mode", "/hello", "Greets"])
+    ui.wait_for(&["Commands", "/model", "/permissions", "/hello", "Greets"])
         .await;
     ui.key(KeyCode::Esc);
 
-    // A failure of the command is shown with its name.
+    // A name H7 does not know is text: it reaches the agent as typed.
     ui.say("/nope");
-    ui.wait_for(&["/nope: "]).await;
+    ui.wait_for(&["echo: /nope"]).await;
 
     ui.quit().await;
     server.stop().await;
@@ -1398,7 +1499,7 @@ impl PluginHost for ReviewHost {
     }
     fn keys(&self) -> Vec<KeyBinding> {
         vec![KeyBinding {
-            key: "ctrl+r".into(),
+            key: "ctrl+g".into(),
             command: "review".into(),
             args: "README.md bugs".into(),
             plugin: "r".into(),
@@ -1466,10 +1567,10 @@ async fn completion_key_bindings_and_plugin_approval_work_against_a_server() {
     let server = Server::start_with(Some(host)).await;
     let mut ui = Ui::open(server.cwd()).await;
     ui.say("hi");
-    ui.wait_for(&["echo: hi", "idle"]).await;
+    ui.wait_for(&["echo: hi", IDLE]).await;
 
     // The plugin bar asks about `g`.
-    ui.wait_for(&["plugin g asks to: run git"]).await;
+    ui.wait_for(&["Allow plugin g these permissions?"]).await;
 
     // Tab completes the last argument through the server.
     ui.type_text("/review src/ tests q");
@@ -1478,7 +1579,7 @@ async fn completion_key_bindings_and_plugin_approval_work_against_a_server() {
     ui.key(KeyCode::Esc);
 
     // The binding runs its command.
-    ui.ctrl('r');
+    ui.ctrl('g');
     // A path argument is made absolute by the server.
     wait_record(&record, "README.md bugs\"").await;
 
@@ -1699,7 +1800,7 @@ async fn plugin_panels_reach_the_screen_and_choices_reach_the_plugin() {
 
     let mut ui = Ui::open(server.cwd()).await;
     ui.resize(100, 30);
-    ui.wait_for(&["┌ stub: Things", "alpha"]).await;
+    ui.wait_for(&["stub · Things", "alpha"]).await;
 
     hub.update_widget(
         "stub/s",
@@ -1711,7 +1812,7 @@ async fn plugin_panels_reach_the_screen_and_choices_reach_the_plugin() {
     ui.key(KeyCode::F(2));
     ui.key(KeyCode::Down);
     ui.key(KeyCode::Enter);
-    ui.wait_for(&["stub: got b"]).await;
+    ui.wait_for(&["stub · got b"]).await;
     assert!(
         host.seen().iter().any(|(_, e)| *e
             == UiEvent::Submit {
@@ -1734,10 +1835,10 @@ async fn an_overlay_from_a_command_is_modal_on_its_window() {
     let server = Server::start_with(Some(host.clone())).await;
     let mut ui = Ui::open(server.cwd()).await;
     ui.say("hi");
-    ui.wait_for(&["echo: hi", "idle"]).await;
+    ui.wait_for(&["echo: hi", IDLE]).await;
 
     ui.say("/pick");
-    ui.wait_for(&["stub: Pick", "alpha", "beta"]).await;
+    ui.wait_for(&["stub · Pick", "alpha", "beta"]).await;
     ui.type_text("be");
     ui.wait("the list filtered", |rows| {
         has(rows, "beta") && !has(rows, "alpha")
@@ -1748,7 +1849,7 @@ async fn an_overlay_from_a_command_is_modal_on_its_window() {
     // plugin, so the screen can show it closed before the plugin has seen
     // anything. The plugin's toast says that it has.
     ui.wait("the overlay closed and the plugin's answer", |rows| {
-        !has(rows, "stub: Pick") && has(rows, "stub: got b")
+        !has(rows, "stub · Pick") && has(rows, "got b")
     })
     .await;
 
@@ -1762,6 +1863,311 @@ async fn an_overlay_from_a_command_is_modal_on_its_window() {
     );
     assert!(seen[0].0.client.is_some(), "{seen:?}");
 
+    ui.quit().await;
+    server.stop().await;
+}
+
+#[test]
+fn the_ui_ticks_fast_only_while_working() {
+    use super::app::App;
+    let mut app = App::new(PathBuf::from("/w"), Vec::new(), None, Instant::now());
+    assert_eq!(super::tick_interval(&app), Duration::from_millis(250));
+    app.update(super::app::Action::Sessions(vec![
+        h7_protocol::methods::SessionInfo {
+            id: "s1".into(),
+            backend: "claude".into(),
+            cwd: PathBuf::from("/w"),
+            state: h7_protocol::event::SessionState::Running,
+            created_at_ms: 1,
+            last_seq: 0,
+            queued: 0,
+            pending_approvals: 0,
+            model: None,
+            mode: None,
+            labels: Default::default(),
+        },
+    ]));
+    assert_eq!(super::tick_interval(&app), super::TICK_FAST);
+    assert!(super::TICK_FAST <= Duration::from_millis(100));
+    app.set_caps(super::glyphs::Caps {
+        reduced_motion: true,
+        ..Default::default()
+    });
+    assert_eq!(super::tick_interval(&app), Duration::from_millis(250));
+    app.update(super::app::Action::State {
+        session_id: "s1".into(),
+        state: h7_protocol::event::SessionState::Idle,
+    });
+    app.set_caps(Default::default());
+    assert_eq!(super::tick_interval(&app), Duration::from_millis(250));
+}
+
+#[test]
+fn the_bell_rings_for_turn_ends_and_approvals_while_unfocused() {
+    use h7_protocol::event::{AgentEvent, ToolKind};
+    let done = super::app::Action::Event {
+        session_id: "s1".into(),
+        seq: 1,
+        event: AgentEvent::TurnCompleted {
+            is_error: false,
+            result: None,
+            turn: None,
+        },
+    };
+    let ask = super::app::Action::Event {
+        session_id: "s1".into(),
+        seq: 2,
+        event: AgentEvent::ApprovalRequested {
+            id: "a".into(),
+            tool: "t".into(),
+            kind: ToolKind::Other,
+            input: serde_json::json!({}),
+        },
+    };
+    let text = super::app::Action::Event {
+        session_id: "s1".into(),
+        seq: 3,
+        event: AgentEvent::AssistantText {
+            text: "x".into(),
+            partial: false,
+        },
+    };
+    assert!(super::rings(true, false, true, &done));
+    assert!(super::rings(true, false, true, &ask));
+    assert!(!super::rings(true, false, true, &text));
+    assert!(!super::rings(true, true, true, &done), "focused");
+    assert!(!super::rings(false, false, true, &done), "bell off");
+    assert!(!super::rings(true, false, false, &done), "replayed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_ticker_runs_fast_while_working_and_slow_when_idle() {
+    use super::app::{Action, App};
+    use h7_protocol::event::SessionState;
+    let session = |state| h7_protocol::methods::SessionInfo {
+        id: "s1".into(),
+        backend: "claude".into(),
+        cwd: PathBuf::from("/w"),
+        state,
+        created_at_ms: 1,
+        last_seq: 0,
+        queued: 0,
+        pending_approvals: 0,
+        model: None,
+        mode: None,
+        labels: Default::default(),
+    };
+    let mut app = App::new(PathBuf::from("/w"), Vec::new(), None, Instant::now());
+    app.update(Action::Sessions(vec![session(SessionState::Idle)]));
+    let mut ticker = super::Ticker::new(super::tick_interval(&app));
+    // The gap between two ticks, after the one a new timer fires at once.
+    async fn gap(ticker: &mut super::Ticker) -> Duration {
+        ticker.tick().await;
+        let from = tokio::time::Instant::now();
+        ticker.tick().await;
+        from.elapsed()
+    }
+    assert_eq!(gap(&mut ticker).await, Duration::from_millis(250), "idle");
+    app.update(Action::State {
+        session_id: "s1".into(),
+        state: SessionState::Running,
+    });
+    assert!(ticker.retune(super::tick_interval(&app)));
+    let fast = gap(&mut ticker).await;
+    assert!(
+        fast >= Duration::from_millis(90) && fast < Duration::from_millis(240),
+        "working: {fast:?}"
+    );
+    app.update(Action::State {
+        session_id: "s1".into(),
+        state: SessionState::Idle,
+    });
+    assert!(ticker.retune(super::tick_interval(&app)));
+    assert!(
+        gap(&mut ticker).await >= Duration::from_millis(240),
+        "idle again"
+    );
+    assert!(
+        !ticker.retune(super::tick_interval(&app)),
+        "no change, no new timer"
+    );
+}
+
+/// An app that has been idle for five minutes, in its screensaver mode,
+/// drawn once by `draw_screensaver` on a `columns` x `rows` terminal in
+/// `theme`.
+fn screensaver_screen(
+    caps: super::glyphs::Caps,
+    columns: u16,
+    rows: u16,
+    theme: &Theme,
+) -> (Vec<String>, ratatui::buffer::Buffer) {
+    let t0 = Instant::now();
+    let mut app = App::new(
+        PathBuf::from("/work/project"),
+        Vec::new(),
+        Some(Duration::from_secs(300)),
+        t0,
+    );
+    app.set_caps(caps);
+    let now = t0 + Duration::from_secs(300);
+    app.update(Action::Tick(now));
+    assert_eq!(app.mode(), &Mode::Screensaver);
+
+    let grain = if caps.ascii {
+        screensaver::Grain::Ascii
+    } else {
+        screensaver::Grain::Braille
+    };
+    let mut animation = Animation::new(grain);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(columns, rows)).unwrap();
+    terminal
+        .draw(|frame| {
+            draw_screensaver(
+                frame,
+                &mut animation,
+                &SaverFrame {
+                    running: Duration::from_secs(6),
+                    exit: None,
+                    caps,
+                    theme,
+                    sessions: 2,
+                },
+            );
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let text = (0..rows)
+        .map(|y| {
+            (0..columns)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect();
+    (text, buffer)
+}
+
+#[test]
+fn the_screensaver_draws_braille_in_the_accent_with_one_caption_in_the_middle() {
+    use super::theme::{ColorDepth, Palette, Variant};
+    let mut palette = Palette::ember();
+    palette.dark.accent = Some([200, 100, 50]);
+    let theme = Theme::build(&palette, 12.0, Variant::Dark, false, ColorDepth::TrueColor);
+    let (rows, buffer) = screensaver_screen(Default::default(), 213, 60, &theme);
+    assert!(
+        rows[30].contains("h7 \u{b7} 2 sessions running \u{b7} any key"),
+        "{rows:#?}"
+    );
+    // Centred: as many columns free on either side, give or take one.
+    let start = rows[30].find("h7").unwrap();
+    let text = "h7 · 2 sessions running · any key";
+    let left = rows[30][..start].chars().count();
+    let right = 213 - left - text.chars().count();
+    assert!(left.abs_diff(right) <= 1, "{left} {right}");
+    assert_eq!(rows.iter().filter(|r| r.contains("any key")).count(), 1);
+    assert!(
+        rows.iter()
+            .any(|r| r.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)))
+    );
+    // The dots are in the accent at reduced intensity, nothing else in colour.
+    let dimmed = Color::Rgb(110, 55, 28);
+    assert!(buffer.content().iter().any(|c| c.fg == dimmed));
+    assert!(
+        buffer
+            .content()
+            .iter()
+            .all(|c| c.fg == dimmed || c.fg == Color::Reset)
+    );
+    assert!(buffer.content().iter().all(|c| c.bg == Color::Reset));
+
+    // Sixteen colours: the plain accent, dimmed by the terminal.
+    let sixteen = Theme::build(&palette, 12.0, Variant::Dark, false, ColorDepth::Ansi16);
+    let accent = sixteen.fg(super::theme::Tone::Accent).fg.unwrap();
+    let (_, buffer) = screensaver_screen(Default::default(), 80, 24, &sixteen);
+    let dots: Vec<_> = buffer
+        .content()
+        .iter()
+        .filter(|c| ('\u{2801}'..='\u{28ff}').contains(&c.symbol().chars().next().unwrap()))
+        .collect();
+    assert!(!dots.is_empty());
+    assert!(
+        dots.iter()
+            .all(|c| c.fg == accent && c.modifier.contains(ratatui::style::Modifier::DIM))
+    );
+
+    let ascii = super::glyphs::Caps {
+        ascii: true,
+        ..Default::default()
+    };
+    let (rows, buffer) = screensaver_screen(ascii, 80, 24, &theme);
+    assert!(
+        rows.iter()
+            .all(|r| r.chars().all(|c| (' '..='~').contains(&c)))
+    );
+    assert!(
+        rows[12].contains("h7 - 2 sessions running - any key"),
+        "{rows:#?}"
+    );
+    assert!(buffer.content().iter().all(|c| c.bg == Color::Reset));
+    assert!(
+        buffer
+            .content()
+            .iter()
+            .all(|c| c.symbol().bytes().all(|b| (0x20..=0x7e).contains(&b)))
+    );
+}
+
+/// A theme file change reaches the loop as `ThemeNews` (injected here; the
+/// watcher and its debounce are tested on their own): the screen is drawn
+/// again in the new colours at once, and a refused file says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_theme_change_is_drawn_at_once_and_a_bad_file_says_why() {
+    use crate::tui::theme::Palette;
+    use crate::tui::theme_file::ThemeNews;
+    use ratatui::style::Color;
+
+    let server = Server::start().await;
+    let (news, updates) = watch::channel(ThemeNews {
+        palette: Arc::new(Palette::ember()),
+        warning: None,
+        keys: crate::tui::keys::Keymap::classic(),
+        keys_warning: None,
+    });
+    let mut ui = Ui::open_with(server.cwd(), |options| {
+        options.no_color = false;
+        options.look.updates = Some(updates);
+    })
+    .await;
+    ui.wait_for(&[NO_SESSION]).await;
+
+    let pinned = Color::Rgb(1, 2, 3);
+    let painted = |ui: &Ui| {
+        let screen = ui.screen.lock().unwrap();
+        screen.buffer().content.iter().any(|cell| cell.fg == pinned)
+    };
+    assert!(!painted(&ui));
+
+    let mut palette = Palette::ember();
+    palette.dark.accent = Some([1, 2, 3]);
+    news.send_replace(ThemeNews {
+        palette: Arc::new(palette.clone()),
+        warning: Some("mine.toml: `fg.user`: unknown token".into()),
+        keys: crate::tui::keys::Keymap::classic(),
+        keys_warning: None,
+    });
+    ui.wait_for(&["theme: mine.toml"]).await;
+    let waiting = async {
+        while !painted(&ui) {
+            if ui.draws.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    timeout(WAIT, waiting)
+        .await
+        .expect("the accent of the new theme is drawn");
     ui.quit().await;
     server.stop().await;
 }

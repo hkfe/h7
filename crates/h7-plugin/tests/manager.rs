@@ -4,6 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -581,7 +582,7 @@ async fn commands_and_tools_through_the_server() {
     h.until("the notice", |h| {
         h.events().contains(&AgentEvent::Notice {
             level: NoticeLevel::Info,
-            text: "hello x".into(),
+            text: "[p] hello x".into(),
         })
     })
     .await;
@@ -799,7 +800,7 @@ async fn reload_picks_up_changes() {
 }
 
 #[tokio::test]
-async fn a_reload_that_fails_leaves_the_plugin_failed() {
+async fn a_reload_that_fails_keeps_the_running_version() {
     let home = TempHome::new();
     place(
         &home,
@@ -812,18 +813,86 @@ async fn a_reload_that_fails_leaves_the_plugin_failed() {
     assert_eq!(rpc_code(&error), code::PLUGIN_FAILED);
     assert!(error.to_string().contains("init.luau:1"), "{error}");
     let info = h.info("p").await.unwrap();
-    assert_eq!(info.state, PluginState::Failed);
-    assert!(info.detail.unwrap().contains("init.luau:1"));
-    assert_eq!(Harness::last_text(&h.turn("x").await), "echo: x");
+    assert_eq!(info.state, PluginState::Loaded);
+    let detail = info.detail.unwrap();
+    assert!(
+        detail.contains("running version stays") && detail.contains("init.luau:1"),
+        "{detail}"
+    );
+    // The old hook still runs.
+    assert_eq!(Harness::last_text(&h.turn("x").await), "echo: x1");
 
+    // An init.luau that raises keeps it too.
+    place(&home, "p", r#"error("not yet")"#);
+    let error = h.reload(Some("p")).await.unwrap_err();
+    assert!(error.to_string().contains("not yet"), "{error}");
+    assert_eq!(Harness::last_text(&h.turn("x").await), "echo: x1");
+
+    place(
+        &home,
+        "p",
+        r#"h7.on("assistant_text", function(e) e.text = e.text .. "2" return e end)"#,
+    );
+    h.reload(Some("p")).await.unwrap();
+    let info = h.info("p").await.unwrap();
+    assert_eq!(info.state, PluginState::Loaded);
+    assert_eq!(info.detail, None);
+    assert_eq!(Harness::last_text(&h.turn("x").await), "echo: x2");
+    h.finish().await;
+}
+
+/// The watcher's reload path, fed a batch of changed paths by hand (the
+/// OS events and the debounce are tested in `h7_server::file_watch`).
+#[tokio::test]
+async fn a_changed_file_reloads_only_its_plugin_and_keeps_sessions() {
+    let home = TempHome::new();
     place(
         &home,
         "p",
         r#"h7.on("assistant_text", function(e) e.text = e.text .. "1" return e end)"#,
     );
-    h.reload(Some("p")).await.unwrap();
-    assert_eq!(h.info("p").await.unwrap().state, PluginState::Loaded);
-    assert_eq!(Harness::last_text(&h.turn("x").await), "echo: x1");
+    place(
+        &home,
+        "q",
+        r#"h7.on("assistant_text", function(e) e.text = e.text .. "q" return e end)"#,
+    );
+    let mut h = serve().await;
+    assert_eq!(Harness::last_text(&h.turn("x").await), "echo: x1q");
+    let host: Arc<dyn PluginHost> = h.manager.clone();
+    let plugins = home.path().join("plugins");
+
+    place(
+        &home,
+        "p",
+        r#"h7.on("assistant_text", function(e) e.text = e.text .. "2" return e end)"#,
+    );
+    let batch = BTreeSet::from([
+        plugins.join("p").join("init.luau"),
+        plugins.join("q").join("notes.json"),
+    ]);
+    let outcome = h7_server::file_watch::reload_touched(&host, None, &plugins, &batch).await;
+    assert_eq!(outcome.len(), 1, "only p's code changed");
+    assert!(outcome[0].1.is_ok());
+    // Same session, new hook.
+    assert_eq!(Harness::last_text(&h.turn("x").await), "echo: x2q");
+
+    place(&home, "p", "not luau (");
+    let outcome = h7_server::file_watch::reload_touched(&host, None, &plugins, &batch).await;
+    assert!(outcome[0].1.is_err());
+    assert_eq!(Harness::last_text(&h.turn("x").await), "echo: x2q");
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn a_plugin_that_never_loaded_still_fails_on_a_bad_reload() {
+    let home = TempHome::new();
+    place(&home, "p", "this is not luau");
+    let mut h = serve().await;
+    assert_eq!(h.info("p").await.unwrap().state, PluginState::Failed);
+    let error = h.reload(Some("p")).await.unwrap_err();
+    assert_eq!(rpc_code(&error), code::PLUGIN_FAILED);
+    assert_eq!(h.info("p").await.unwrap().state, PluginState::Failed);
+    assert_eq!(Harness::last_text(&h.turn("x").await), "echo: x");
     h.finish().await;
 }
 

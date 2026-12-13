@@ -206,6 +206,8 @@ async fn run_foreground(lock_held: bool) -> anyhow::Result<ExitCode> {
         take_start_lock: !lock_held,
         plugins,
         bridge_exe: std::env::current_exe().ok(),
+        // H7_NO_WATCH=1 turns hot reload of plugins off.
+        watch_plugins: !std::env::var("H7_NO_WATCH").is_ok_and(|v| v == "1"),
     })
     .await?;
     Ok(ExitCode::SUCCESS)

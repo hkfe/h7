@@ -342,6 +342,7 @@ impl h7_server::plugins::SessionActions for RecordingActions {
 
     async fn create(
         &self,
+        _plugin: &str,
         params: h7_protocol::methods::SessionCreateParams,
     ) -> Result<String, h7_server::plugins::CoreError> {
         self.note(format!(
@@ -392,6 +393,7 @@ impl h7_server::plugins::SessionActions for RecordingActions {
 
     async fn relay(
         &self,
+        _plugin: &str,
         from: &str,
         to: &str,
         text: String,
@@ -511,11 +513,6 @@ impl h7_server::plugins::SessionActions for RecordingActions {
         model: String,
     ) -> Result<(), h7_server::plugins::CoreError> {
         self.note(format!("set_model {id} {model}"));
-        Ok(())
-    }
-
-    async fn set_mode(&self, id: &str, mode: String) -> Result<(), h7_server::plugins::CoreError> {
-        self.note(format!("set_mode {id} {mode}"));
         Ok(())
     }
 

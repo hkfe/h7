@@ -640,15 +640,32 @@ mod tests {
     }
 
     #[test]
-    fn the_transcript_scene_shows_its_tools_and_segments() {
+    fn the_transcript_scene_shows_its_tools() {
         let scene = scenes()
             .into_iter()
             .find(|s| s.name == "transcript")
             .unwrap();
         let svg = svg(&draw(&scene.app));
-        for needle in ["Read", "Grep", "Bash", "notes.add", "3 notes", "main +2"] {
-            assert!(svg.contains(needle), "{needle} missing");
+        // The status segments show only where a plugin's statusline puts them.
+        for needle in ["Read", "Search", "Run", "notes.add", "2/3 sessions"] {
+            assert!(
+                svg.contains(needle),
+                "{needle} missing: {}",
+                text_of(&draw(&scene.app))
+            );
         }
+    }
+
+    fn text_of(buffer: &Buffer) -> String {
+        let area = buffer.area;
+        let mut out = String::new();
+        for y in 0..area.height {
+            for x in 0..area.width {
+                out.push_str(buffer[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
     }
 
     #[test]

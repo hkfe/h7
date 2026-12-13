@@ -19,6 +19,7 @@ use cmd::registry::RegistryCommand;
 use cmd::run::RunArgs;
 use cmd::send::SendArgs;
 use cmd::server::ServerCommand;
+use cmd::theme::ThemeCommand;
 use screensaver::ScreensaverArgs;
 use tui::TuiArgs;
 
@@ -38,7 +39,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Run the animated H7 logo full-screen.
+    /// Run the screensaver (Game of Life) full-screen.
     Screensaver(ScreensaverArgs),
     /// Start a session, print its events until the turn ends.
     Run(RunArgs),
@@ -61,6 +62,9 @@ enum Command {
     /// Read and change settings.
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// List themes, or print one as a starting theme file.
+    #[command(subcommand)]
+    Theme(ThemeCommand),
     /// Share config.toml, plugins/ and plugins.lock between machines through git.
     #[command(subcommand)]
     Profile(ProfileCommand),
@@ -85,6 +89,7 @@ fn main() -> ExitCode {
         Some(Command::Server(command)) => cmd::server::run(command),
         Some(Command::Plugin(command)) => cmd::plugin::run(command),
         Some(Command::Config(command)) => cmd::config::run(command),
+        Some(Command::Theme(command)) => cmd::theme::run(command),
         Some(Command::Profile(command)) => cmd::profile::run(command),
         Some(Command::Registry(command)) => cmd::registry::run(command),
         Some(Command::McpBridge) => cmd::mcp_bridge::run(),
@@ -94,7 +99,7 @@ fn main() -> ExitCode {
             );
             Ok(ExitCode::from(EXIT_NO_TERMINAL))
         }
-        None => tui::run(cli.tui).map(|()| ExitCode::SUCCESS),
+        None => tui::run(cli.tui),
     };
 
     result.unwrap_or_else(|err| {

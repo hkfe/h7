@@ -49,7 +49,7 @@
 //! not delivered and kills the child at once; the stream ends as for any exit.
 //! Later commands are dropped with a warning only.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -132,6 +132,11 @@ pub trait LineCodec: Send + 'static {
     /// The answer to `ApprovalRequested { id, .. }`.
     fn approval(&mut self, _id: &str, _approved: bool) -> CodecOutput {
         CodecOutput::default()
+    }
+    /// The answers to a question tool's `ApprovalRequested { id, .. }`, by
+    /// question text. A CLI without question tools takes it as an allow.
+    fn answer(&mut self, id: &str, _answers: &BTreeMap<String, String>) -> CodecOutput {
+        self.approval(id, true)
     }
     /// Switches the model. `None`: this CLI cannot; the driver drops the switch (logged).
     fn set_model(&mut self, _model: &str) -> Option<CodecOutput> {
@@ -403,6 +408,10 @@ impl Driver {
                     Some(AgentCommand::Approval { id, approved }) => {
                         let out = lock(&self.codec).approval(&id, approved);
                         self.apply(out, "approval answer");
+                    }
+                    Some(AgentCommand::Answer { id, answers }) => {
+                        let out = lock(&self.codec).answer(&id, &answers);
+                        self.apply(out, "question answer");
                     }
                     Some(AgentCommand::SetModel(model)) => {
                         let out = lock(&self.codec).set_model(&model);

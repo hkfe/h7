@@ -119,6 +119,8 @@ pub fn render(
         | AgentEvent::Usage { .. }
         | AgentEvent::TurnCompleted { .. }
         | AgentEvent::Raw { .. }
+        // A refused switch comes with a notice of its own.
+        | AgentEvent::ModeChanged { .. }
         // An event type from a newer server.
         | AgentEvent::Unknown => Ok(()),
         AgentEvent::Context { text: said, from } => writeln!(

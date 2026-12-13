@@ -32,9 +32,7 @@ use h7_protocol::plugin::{
     CommandInfo, KeyBinding, PermissionSet, PluginInfo, PluginState, SettingInfo, StatusSegment,
     ToolCallResult, ToolInfo,
 };
-use h7_protocol::ui::{
-    Block, PanelSpec, Region, Toast, UiEvent, limits as ui_limits, split_panel_id,
-};
+use h7_protocol::ui::{Block, PanelSpec, Toast, UiEvent, limits as ui_limits, split_panel_id};
 use h7_protocol::version::Version;
 use h7_server::bus::{AfterRecord, Interceptor};
 use h7_server::plugins::{CommandArgs, Origin, PluginError, PluginHost, SessionActions, StatusCx};
@@ -480,15 +478,33 @@ impl PluginManager {
     /// They start in dependency waves (`graph::plan`): a plugin whose dependency is missing, has the
     /// wrong version or does not run is `blocked`, and a dependency cycle fails its members.
     /// Returns what each plugin's load said. Call under `control`.
+    ///
+    /// A running plugin whose new version fails to load (its `init.luau` or
+    /// its `plugin.toml`) keeps running as it was: its panels are put back as
+    /// they were, a toast says why, and its info keeps `Loaded` with the error
+    /// in `detail`. A disabled plugin, or one whose permissions now need
+    /// approval, stops.
     async fn reload_set(
         &self,
         affected: &BTreeSet<String>,
         wanted: Vec<(String, PathBuf)>,
         file: &PluginsFile,
     ) -> BTreeMap<String, Result<(), String>> {
-        for name in affected {
-            self.forget_ui(name, None);
-        }
+        let old = self.chain();
+        let hub = self.hub();
+        // What each running plugin shows, to put back or tidy up after.
+        let saved: BTreeMap<String, Vec<PanelSpec>> = old
+            .plugins
+            .iter()
+            .filter(|p| affected.contains(p.name()))
+            .map(|p| {
+                let panels = hub
+                    .as_ref()
+                    .map(|h| h.panels_of(p.name()))
+                    .unwrap_or_default();
+                (p.name().to_owned(), panels)
+            })
+            .collect();
         let (off, on): (Vec<_>, Vec<_>) = wanted
             .into_iter()
             .partition(|(name, _)| file.disabled.contains(name));
@@ -568,6 +584,17 @@ impl PluginManager {
         let mut late_blocked: BTreeMap<String, String> = BTreeMap::new();
         let mut failed_now: BTreeSet<String> = BTreeSet::new();
         let mut load_errors: Vec<(String, String)> = Vec::new();
+        // Running plugins whose new version failed: the old one stays.
+        let mut kept: BTreeMap<String, String> = BTreeMap::new();
+        for (name, error) in std::mem::take(&mut broken) {
+            if saved.contains_key(&name) {
+                tracing::warn!(plugin = %name, %error, "plugin failed to load");
+                outcome.insert(name.clone(), Err(error.clone()));
+                kept.insert(name, error);
+            } else {
+                broken.push((name, error));
+            }
+        }
         for wave in &plan.waves {
             // A plugin of an earlier wave failed to load: what needs it waits.
             let mut starting = Vec::new();
@@ -606,6 +633,11 @@ impl PluginManager {
                         outcome.insert(name, Ok(()));
                         fresh.push(handle);
                     }
+                    Err(error) if saved.contains_key(&name) => {
+                        tracing::warn!(plugin = %name, %error, "plugin failed to load");
+                        outcome.insert(name.clone(), Err(error.clone()));
+                        kept.insert(name, error);
+                    }
                     Err(error) => {
                         failed_now.insert(name.clone());
                         load_errors.push((name, error));
@@ -642,10 +674,17 @@ impl PluginManager {
                 outcome.insert(name.clone(), Err(detail.clone()));
             }
         }
+        // What stops shows nothing any more.
+        for name in affected {
+            let replaced = fresh.iter().any(|h| h.name() == name);
+            if !replaced && !kept.contains_key(name) {
+                self.forget_ui(name, None);
+            }
+        }
         let mut next: Vec<Arc<PluginHandle>> = old
             .plugins
             .iter()
-            .filter(|p| !affected.contains(p.name()))
+            .filter(|p| !affected.contains(p.name()) || kept.contains_key(p.name()))
             .cloned()
             .collect();
         next.extend(fresh.iter().cloned());
@@ -656,10 +695,30 @@ impl PluginManager {
         let retired: Vec<_> = old
             .plugins
             .iter()
-            .filter(|p| affected.contains(p.name()))
+            .filter(|p| affected.contains(p.name()) && !kept.contains_key(p.name()))
             .cloned()
             .collect();
         join_all(retired.iter().map(|p| p.stop())).await;
+        if let Some(hub) = &hub {
+            // The new version has drawn: the old version's panels it did not draw again go.
+            for handle in &fresh {
+                if let Some(panels) = saved.get(handle.name()) {
+                    hub.drop_stale(handle.name(), panels, &handle.loaded().panels);
+                }
+            }
+        }
+        for (name, error) in &kept {
+            if let Some(info) = self.infos().get_mut(name) {
+                info.detail = Some(format!("reload failed, the running version stays: {error}"));
+            }
+            if let (Some(hub), Some(panels)) = (&hub, saved.get(name)) {
+                hub.restore_plugin(name, panels);
+                hub.system_toast(
+                    format!("plugin {name}: reload failed, the running version stays: {error}"),
+                    NoticeLevel::Warn,
+                );
+            }
+        }
         self.bump();
         outcome
     }
@@ -849,8 +908,9 @@ impl PluginHost for PluginManager {
             .ok_or_else(|| PluginError::NotFound(panel.plugin.clone()))?;
         let (_, local) =
             split_panel_id(&panel.id).ok_or_else(|| PluginError::NotFound(panel.id.clone()))?;
-        let overlay = panel.region == Region::Overlay;
-        // An overlay's handlers are per window: they are kept under its full id.
+        let overlay = panel.region.closes_on_answer();
+        // An overlay's (and an inline picker's) handlers are per window: they are kept under
+        // its full id.
         let key = if overlay { panel.id.as_str() } else { local };
         handle
             .ui_event(key, overlay, event, origin.clone())

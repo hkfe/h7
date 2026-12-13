@@ -148,7 +148,7 @@ fn declare(cx: &ApiContext, key: Value, spec: Value) -> Result<(), HostError> {
         .to_string();
     if !is_setting_key(&key) {
         return Err(invalid(format!(
-            "h7.setting: '{key}' is not a setting key (lower case letters, digits and _, starting with a letter, at most 32)"
+            "h7.setting: '{key}' is not a setting key (lower case letters, digits and _, starting with a letter, at most 32; not allow_modes)"
         )));
     }
     if registry.settings.iter().any(|s| s.key == key) {
@@ -320,6 +320,9 @@ mod tests {
                 r#"h7.setting("a", { type = "enum", default = "x" })"#,
                 r#"h7.setting("a", { type = "enum", values = { "y" }, default = "x" })"#,
                 r#"h7.setting("a", "number")"#,
+                // The user's grant of modes that never ask is no setting:
+                // declared, `h7 config set` could write it.
+                r#"h7.setting("allow_modes", { type = "string", default = "bypassPermissions" })"#,
             ];
             for body in invalid {
                 assert_eq!(code_of(&st, body).await, "invalid_argument", "{body}");

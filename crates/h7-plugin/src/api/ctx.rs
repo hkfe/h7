@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use h7_protocol::event::NoticeLevel;
 use h7_protocol::ui::{PanelSpec, Region, is_ui_name, limits as ui_limits, panel_id};
-use h7_server::plugins::{Origin, SessionActions, StatusCx, refuse_unasked_mode};
+use h7_server::plugins::{Origin, StatusCx};
 use h7_server::session::SessionError;
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
@@ -83,13 +83,13 @@ fn attach_fn(
     wrap.call::<Function>(attach)
 }
 
-/// The ctx function that switches the own session's model (or, with `mode`, its mode).
+/// The ctx function that switches the own session's model. There is no such function for the
+/// permission mode: only the user changes it (`/permissions`).
 fn switch_fn(
     lua: &Lua,
     wrap: &Function,
     session: &str,
     link: Option<SessionLink>,
-    mode: bool,
 ) -> mlua::Result<Function> {
     let session = session.to_string();
     let switch = host_async_reply(lua, move |_lua, name: Value| {
@@ -99,27 +99,10 @@ fn switch_fn(
             _ => None,
         };
         async move {
-            let what = if mode {
-                "ctx.set_mode"
-            } else {
-                "ctx.set_model"
-            };
             let name =
-                name.ok_or_else(|| HostError::invalid_argument(format!("{what}(name): a string")))?;
-            if mode {
-                // Also refused by the server's actions; checked here so no call is made.
-                if let Some(backend) = link.as_ref().and_then(|l| l.actions.backend_info(&id).ok())
-                {
-                    refuse_unasked_mode(&backend, Some(&name)).map_err(core_host_error)?;
-                }
-            }
+                name.ok_or_else(|| HostError::invalid_argument("ctx.set_model(name): a string"))?;
             on_server(link, move |actions| async move {
-                if mode {
-                    // Called by path: tests/source_rules.rs keeps the method-call spelling for the sandbox.
-                    SessionActions::set_mode(&*actions, &id, name).await
-                } else {
-                    actions.set_model(&id, name).await
-                }
+                actions.set_model(&id, name).await
             })
             .await
         }
@@ -157,7 +140,7 @@ fn session_facts(lua: &Lua, ctx: &Table, session: &str, link: &SessionLink) -> m
     Ok(())
 }
 
-/// `{ session, send, notice, attach, set_model, set_mode, cwd, model, mode, backend }`.
+/// `{ session, send, notice, attach, set_model, cwd, model, mode, backend }`.
 pub(crate) fn command_ctx(
     lua: &Lua,
     wrap: &Function,
@@ -207,7 +190,8 @@ fn session_ctx(
         }
     })?;
     // `SessionActions::notice` is synchronous and takes only std locks: safe to call from the plugin thread.
-    let (notice_id, notice_link) = (session.to_string(), link.clone());
+    let (notice_id, notice_link, notice_plugin) =
+        (session.to_string(), link.clone(), plugin.to_string());
     let notice = host_fn(lua, move |lua, (text, level): (Value, Option<String>)| {
         let result = (|| {
             let Value::String(text) = text else {
@@ -232,8 +216,10 @@ fn session_ctx(
             let link = notice_link
                 .as_ref()
                 .ok_or_else(|| HostError::new(ErrorCode::Internal, "no server to notify"))?;
+            // Named after the plugin: a plugin's line can never pass for the
+            // core's own (`permissions: bypassPermissions`).
             link.actions
-                .notice(&notice_id, level, text)
+                .notice(&notice_id, level, format!("[{notice_plugin}] {text}"))
                 .map_err(session_host_error)
         })();
         reply(lua, result)
@@ -246,14 +232,7 @@ fn session_ctx(
         "attach",
         attach_fn(lua, wrap, plugin, session, link.clone())?,
     )?;
-    ctx.set(
-        "set_model",
-        switch_fn(lua, wrap, session, link.clone(), false)?,
-    )?;
-    ctx.set(
-        "set_mode",
-        switch_fn(lua, wrap, session, link.clone(), true)?,
-    )?;
+    ctx.set("set_model", switch_fn(lua, wrap, session, link.clone())?)?;
     ctx.set("memory", memory_for.call::<Table>(session)?)?;
     if let Some(link) = &link {
         session_facts(lua, &ctx, session, link)?;
@@ -282,7 +261,7 @@ pub(crate) fn tool_ctx(
 /// A tool ctx without a session, not yet read-only.
 fn sessionless_ctx(lua: &Lua, wrap: &Function, memory_for: &Function) -> mlua::Result<Table> {
     let ctx = lua.create_table()?;
-    for name in ["send", "attach", "notice", "set_model", "set_mode"] {
+    for name in ["send", "attach", "notice", "set_model"] {
         let refuse = host_fn(lua, |lua, _: MultiValue| {
             reply::<()>(
                 lua,
@@ -570,7 +549,11 @@ mod tests {
             assert_eq!(values[1].to_string().unwrap(), "invalid_argument");
             assert_eq!(
                 *probe.calls.lock().unwrap(),
-                ["send s1 hi", "notice s1 Info n", "notice s1 Warn n",]
+                [
+                    "send s1 hi",
+                    "notice s1 Info [test-plugin] n",
+                    "notice s1 Warn [test-plugin] n",
+                ]
             );
             let thread = probe.thread.lock().unwrap().clone().unwrap();
             assert!(!thread.starts_with("h7-plugin"), "{thread}");
@@ -746,7 +729,6 @@ mod tests {
                 r#"local ctx = ...
                    ctx.attach("x")
                    ctx.set_model("m")
-                   ctx["set_mode"]("plan")
                    local _, e = pcall(ctx.attach, 5)
                    return e.code"#,
             );
@@ -755,17 +737,13 @@ mod tests {
         });
         assert_eq!(
             *actions.calls.lock().unwrap(),
-            [
-                "attach s1 test-plugin x",
-                "set_model s1 m",
-                "set_mode s1 plan"
-            ]
+            ["attach s1 test-plugin x", "set_model s1 m"]
         );
         drop(rt);
     }
 
     #[test]
-    fn set_mode_refuses_modes_that_never_ask() {
+    fn a_plugin_has_no_way_to_set_the_mode() {
         let rt = runtime();
         let (actions, link) = state_with_link(&rt);
         on_plugin_thread(move || async move {
@@ -781,20 +759,16 @@ mod tests {
             .unwrap();
             let f = st.function(
                 r#"local ctx = ...
-                   local codes = {}
-                   for _, mode in { "bypassPermissions", "dontAsk", "full-access", "acceptEdits" } do
-                       local ok, e = pcall(ctx.set_mode, mode)
-                       table.insert(codes, ok and "ok" or e.code)
-                   end
-                   return table.concat(codes, ",")"#,
+                   local ok, e = pcall(function() return ctx["set_mode"]("plan") end)
+                   return tostring(ctx.set_mode) .. "|" .. tostring(ok)"#,
             );
             let values = st.call(&f, ctx, SECOND).await.unwrap();
-            assert_eq!(
-                values[0].to_string().unwrap(),
-                "permission_denied,permission_denied,permission_denied,permission_denied"
-            );
+            assert_eq!(values[0].to_string().unwrap(), "nil|false");
         });
-        assert!(actions.calls.lock().unwrap().is_empty());
+        assert!(
+            actions.calls.lock().unwrap().is_empty(),
+            "nothing was called"
+        );
         drop(rt);
     }
 
@@ -848,7 +822,7 @@ mod tests {
             let f = st.function(
                 r#"local ctx = ...
                    local out = { tostring(ctx.session) }
-                   for _, name in { "attach", "send", "notice", "set_model", "set_mode" } do
+                   for _, name in { "attach", "send", "notice", "set_model" } do
                        local ok, e = pcall(ctx[name], "x")
                        table.insert(out, (ok and "ok" or e.code) .. ":" .. tostring(e.message))
                    end
@@ -858,7 +832,7 @@ mod tests {
             let one = "invalid_argument:no session for this call";
             assert_eq!(
                 values[0].to_string().unwrap(),
-                format!("nil|{one}|{one}|{one}|{one}|{one}")
+                format!("nil|{one}|{one}|{one}|{one}")
             );
 
             // With a session it is the command's ctx.
@@ -875,7 +849,10 @@ mod tests {
             let values = st.call(&f, ctx, SECOND).await.unwrap();
             assert_eq!(values[0].to_string().unwrap(), "s1");
         });
-        assert_eq!(*actions.calls.lock().unwrap(), ["notice s1 Info n"]);
+        assert_eq!(
+            *actions.calls.lock().unwrap(),
+            ["notice s1 Info [test-plugin] n"]
+        );
         drop(rt);
     }
 

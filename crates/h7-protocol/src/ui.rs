@@ -90,8 +90,223 @@ pub enum Region {
     Sidebar,
     Bottom,
     Overlay,
+    /// The top bar: one row of segments (`Widget::Bar`), merged across plugins by priority.
+    Header,
+    /// The status line under the input: one row of segments, like the header.
+    Statusline,
+    /// A picker that takes over the input area (`Widget::Picker`); with a client, on that
+    /// window only, without one on every window, closed everywhere by the first answer.
+    Inline,
     #[serde(other)]
     Unknown,
+}
+
+impl Region {
+    /// The regions whose panels are one row of segments.
+    pub fn is_bar(self) -> bool {
+        matches!(self, Region::Header | Region::Statusline)
+    }
+
+    /// The regions whose panels close on submit and cancel, whatever their handler does.
+    pub fn closes_on_answer(self) -> bool {
+        matches!(self, Region::Overlay | Region::Inline)
+    }
+}
+
+/// Where a segment sits in its bar. Unknown names read as `left`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Align {
+    Center,
+    Right,
+    #[default]
+    #[serde(other)]
+    Left,
+}
+
+impl Align {
+    pub fn parse(name: &str) -> Option<Align> {
+        Some(match name {
+            "left" => Self::Left,
+            "center" | "centre" => Self::Center,
+            "right" => Self::Right,
+            _ => return None,
+        })
+    }
+}
+
+fn is_left(align: &Align) -> bool {
+    *align == Align::Left
+}
+
+/// A live value the client keeps current in a segment, without a plugin round-trip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveValue {
+    /// The active session's id.
+    SessionId,
+    /// The active session's label, else its short id.
+    SessionName,
+    /// The active session's working directory.
+    Cwd,
+    /// The last component of that directory.
+    CwdName,
+    Model,
+    /// The permission mode as people read it (`ask first`, `bypass`).
+    Mode,
+    Backend,
+    /// `idle`, `running`, `starting`, `exited`.
+    State,
+    /// The git branch of the session's directory, when it is in a repository.
+    GitBranch,
+    /// Sessions this server holds.
+    Sessions,
+    /// Sessions working on a turn now.
+    Running,
+    /// Messages queued behind the active session's turn.
+    Queued,
+    /// What `h7.status` plugins report for the active session, joined.
+    Status,
+    /// The keys that do something now (`esc stop · tab complete`).
+    Hints,
+    /// H7's version.
+    Version,
+    /// A name from a newer server: shows nothing.
+    #[serde(other)]
+    Unknown,
+}
+
+impl LiveValue {
+    pub const ALL: [LiveValue; 15] = [
+        Self::SessionId,
+        Self::SessionName,
+        Self::Cwd,
+        Self::CwdName,
+        Self::Model,
+        Self::Mode,
+        Self::Backend,
+        Self::State,
+        Self::GitBranch,
+        Self::Sessions,
+        Self::Running,
+        Self::Queued,
+        Self::Status,
+        Self::Hints,
+        Self::Version,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::SessionId => "session_id",
+            Self::SessionName => "session_name",
+            Self::Cwd => "cwd",
+            Self::CwdName => "cwd_name",
+            Self::Model => "model",
+            Self::Mode => "mode",
+            Self::Backend => "backend",
+            Self::State => "state",
+            Self::GitBranch => "git_branch",
+            Self::Sessions => "sessions",
+            Self::Running => "running",
+            Self::Queued => "queued",
+            Self::Status => "status",
+            Self::Hints => "hints",
+            Self::Version => "version",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<LiveValue> {
+        Self::ALL.into_iter().find(|v| v.name() == name)
+    }
+}
+
+/// A colour a segment asks for: a style token's name or `#rrggbb`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Paint {
+    Token(StyleToken),
+    Rgb(u8, u8, u8),
+}
+
+impl Paint {
+    pub fn parse(text: &str) -> Option<Paint> {
+        if let Some(hex) = text.strip_prefix('#') {
+            if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            let at = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+            return Some(Paint::Rgb(at(0)?, at(2)?, at(4)?));
+        }
+        StyleToken::parse(text).map(Paint::Token)
+    }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// One piece of a bar (header, status line). Fields a newer server adds are ignored by an
+/// older client, so a segment can grow (icons, click actions, spinners) without a break.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Segment {
+    /// Shown as is; with `value`, a template where `{}` stands for the value (without
+    /// `{}`, the value follows the text).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// A live value the client fills in. The segment is hidden while the value is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<LiveValue>,
+    #[serde(default, skip_serializing_if = "is_text")]
+    pub tone: StyleToken,
+    /// Overrides `tone`: a token name or `#rrggbb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fg: Option<String>,
+    /// A token name or `#rrggbb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bold: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub italic: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub underline: bool,
+    #[serde(default, skip_serializing_if = "is_left")]
+    pub align: Align,
+    /// Which segments stay when the row is too narrow: the highest. Defaults to its panel's
+    /// `order` (the plugin's priority).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i32>,
+}
+
+impl Segment {
+    pub fn text(text: impl Into<String>) -> Segment {
+        Segment {
+            text: text.into(),
+            ..Segment::default()
+        }
+    }
+
+    pub fn live(value: LiveValue) -> Segment {
+        Segment {
+            value: Some(value),
+            ..Segment::default()
+        }
+    }
+
+    /// What the segment shows, given its live value; `None` hides it.
+    pub fn render(&self, value: Option<&str>) -> Option<String> {
+        match self.value {
+            None => Some(self.text.clone()),
+            Some(_) => {
+                let value = value.filter(|v| !v.is_empty())?;
+                Some(if self.text.contains("{}") {
+                    self.text.replacen("{}", value, 1)
+                } else {
+                    format!("{}{value}", self.text)
+                })
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -140,6 +355,10 @@ pub enum Widget {
         value: Option<f64>,
         #[serde(default)]
         label: String,
+    },
+    /// One row of segments: the header and the status line.
+    Bar {
+        segments: Vec<Segment>,
     },
     #[serde(other)]
     Unknown,
@@ -261,6 +480,7 @@ pub mod limits {
     pub const MAX_ID_BYTES: usize = 128;
     pub const MAX_TITLE_CHARS: usize = 64;
     pub const MAX_PANELS_PER_PLUGIN: usize = 8;
+    pub const MAX_SEGMENTS: usize = 32;
     pub const MAX_OVERLAYS_PER_CLIENT: usize = 4;
     pub const MAX_TOAST_CHARS: usize = 200;
     pub const DEFAULT_TOAST_MS: u64 = 4000;
@@ -349,9 +569,21 @@ pub fn validate_panel(panel: &PanelSpec) -> Result<(), String> {
     match (panel.region, panel.client) {
         (Region::Unknown, _) => return Err("unknown region".into()),
         (Region::Overlay, None) => return Err("an overlay names its client".into()),
-        (Region::Sidebar | Region::Bottom, Some(_)) => {
-            return Err("only an overlay names a client".into());
+        (Region::Sidebar | Region::Bottom | Region::Header | Region::Statusline, Some(_)) => {
+            return Err("only an overlay or an inline picker names a client".into());
         }
+        _ => {}
+    }
+    match (&panel.widget, panel.region) {
+        (Widget::Bar { .. }, region) if !region.is_bar() => {
+            return Err("a bar is only for the header and the status line".into());
+        }
+        (Widget::Bar { .. }, _) | (Widget::Unknown, _) => {}
+        (_, region) if region.is_bar() => {
+            return Err("the header and the status line show a bar".into());
+        }
+        (Widget::Picker { .. }, Region::Inline) => {}
+        (_, Region::Inline) => return Err("an inline panel is a picker".into()),
         _ => {}
     }
     if panel.title.chars().count() > limits::MAX_TITLE_CHARS {
@@ -393,6 +625,7 @@ pub fn validate_panel(panel: &PanelSpec) -> Result<(), String> {
                 return Err("progress: value is from 0 to 1".into());
             }
         }
+        Widget::Bar { segments } => check_segments(segments)?,
     }
     let bytes = serde_json::to_vec(panel).map_err(|e| e.to_string())?.len();
     if bytes > limits::MAX_PANEL_BYTES {
@@ -400,6 +633,28 @@ pub fn validate_panel(panel: &PanelSpec) -> Result<(), String> {
             "a panel is at most {} KiB",
             limits::MAX_PANEL_BYTES / 1024
         ));
+    }
+    Ok(())
+}
+
+fn check_segments(segments: &[Segment]) -> Result<(), String> {
+    if segments.len() > limits::MAX_SEGMENTS {
+        return Err(format!("bar: at most {} segments", limits::MAX_SEGMENTS));
+    }
+    for segment in segments {
+        if segment.text.len() > limits::MAX_SPAN_BYTES {
+            return Err(format!(
+                "bar: a segment is over {} bytes",
+                limits::MAX_SPAN_BYTES
+            ));
+        }
+        for colour in [&segment.fg, &segment.bg].into_iter().flatten() {
+            if Paint::parse(colour).is_none() {
+                return Err(format!(
+                    "bar: '{colour}' is not a colour: a style name or #rrggbb"
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -575,6 +830,132 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    fn bar(region: Region, segments: Vec<Segment>) -> PanelSpec {
+        PanelSpec {
+            id: "sp/header".into(),
+            region,
+            title: String::new(),
+            width: None,
+            widget: Widget::Bar { segments },
+            ..list(0)
+        }
+    }
+
+    #[test]
+    fn bars_round_trip_with_defaults_left_out() {
+        let panel = bar(
+            Region::Header,
+            vec![
+                Segment {
+                    text: "h7.dev".into(),
+                    tone: StyleToken::Accent,
+                    bold: true,
+                    ..Segment::default()
+                },
+                Segment {
+                    value: Some(LiveValue::Model),
+                    align: Align::Right,
+                    fg: Some("#ff8800".into()),
+                    priority: Some(5),
+                    ..Segment::default()
+                },
+            ],
+        );
+        let wire = serde_json::to_value(&panel).unwrap();
+        assert_eq!(wire["region"], "header");
+        assert_eq!(
+            wire["widget"],
+            json!({ "type": "bar", "segments": [
+                { "text": "h7.dev", "tone": "accent", "bold": true },
+                { "value": "model", "fg": "#ff8800", "align": "right", "priority": 5 },
+            ] })
+        );
+        assert_eq!(serde_json::from_value::<PanelSpec>(wire).unwrap(), panel);
+        assert_eq!(validate_panel(&panel), Ok(()));
+        for region in [Region::Statusline, Region::Inline] {
+            let wire = serde_json::to_value(region).unwrap();
+            assert_eq!(serde_json::from_value::<Region>(wire).unwrap(), region);
+        }
+    }
+
+    #[test]
+    fn segments_from_a_newer_server_still_read() {
+        let segment: Segment = serde_json::from_value(json!({
+            "text": "x", "value": "weather", "align": "justify", "icon": "cloud", "on_click": "y"
+        }))
+        .unwrap();
+        assert_eq!(segment.value, Some(LiveValue::Unknown));
+        assert_eq!(segment.align, Align::Left);
+        assert_eq!(segment.render(None), None, "an unknown value hides it");
+    }
+
+    #[test]
+    fn a_segment_renders_its_value_into_its_text() {
+        assert_eq!(Segment::text("hi").render(None).as_deref(), Some("hi"));
+        let model = Segment::live(LiveValue::Model);
+        assert_eq!(model.render(Some("opus")).as_deref(), Some("opus"));
+        assert_eq!(model.render(Some("")), None);
+        let template = Segment {
+            text: "[{}]".into(),
+            ..model.clone()
+        };
+        assert_eq!(template.render(Some("opus")).as_deref(), Some("[opus]"));
+        let prefix = Segment {
+            text: "model ".into(),
+            ..model
+        };
+        assert_eq!(prefix.render(Some("opus")).as_deref(), Some("model opus"));
+        for v in LiveValue::ALL {
+            assert_eq!(LiveValue::parse(v.name()), Some(v));
+            assert_eq!(serde_json::to_value(v).unwrap(), json!(v.name()));
+        }
+    }
+
+    #[test]
+    fn bars_and_inline_pickers_are_checked() {
+        assert!(validate_panel(&bar(Region::Statusline, vec![Segment::text("a")])).is_ok());
+        assert!(validate_panel(&bar(Region::Sidebar, vec![])).is_err());
+        let mut text_header = bar(Region::Header, vec![]);
+        text_header.widget = Widget::Text { lines: vec![] };
+        assert!(validate_panel(&text_header).is_err());
+        let mut with_client = bar(Region::Header, vec![]);
+        with_client.client = Some(1);
+        assert!(validate_panel(&with_client).is_err());
+        assert!(
+            validate_panel(&bar(
+                Region::Header,
+                vec![Segment::text("a"); limits::MAX_SEGMENTS + 1]
+            ))
+            .is_err()
+        );
+        let bad_colour = Segment {
+            fg: Some("#12345".into()),
+            ..Segment::text("a")
+        };
+        assert!(validate_panel(&bar(Region::Header, vec![bad_colour])).is_err());
+        let ok_colour = Segment {
+            fg: Some("warn".into()),
+            bg: Some("#0a0B0c".into()),
+            ..Segment::text("a")
+        };
+        assert!(validate_panel(&bar(Region::Header, vec![ok_colour])).is_ok());
+        assert_eq!(Paint::parse("#0a0B0c"), Some(Paint::Rgb(10, 11, 12)));
+
+        let mut inline = list(2);
+        inline.region = Region::Inline;
+        assert!(validate_panel(&inline).is_err(), "a list is not a picker");
+        inline.widget = Widget::Picker {
+            placeholder: String::new(),
+            items: vec![],
+        };
+        assert!(validate_panel(&inline).is_ok(), "on every window");
+        inline.id = "sp/sessions@3".into();
+        inline.client = Some(3);
+        assert!(validate_panel(&inline).is_ok(), "on one window");
+        assert!(Region::Inline.closes_on_answer() && Region::Overlay.closes_on_answer());
+        assert!(!Region::Header.closes_on_answer());
     }
 
     #[test]

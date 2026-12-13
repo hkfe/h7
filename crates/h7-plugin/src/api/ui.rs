@@ -4,11 +4,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use h7_protocol::event::NoticeLevel;
-use h7_protocol::ui::{PanelSpec, Region, Toast, is_ui_name, limits as ui_limits, panel_id};
+use h7_protocol::ui::{
+    PanelSpec, Region, Toast, Widget, is_ui_name, limits as ui_limits, panel_id,
+};
 use h7_server::ui::{UiError, UiHub};
 use mlua::{Lua, Table, Value};
 
-use super::sessions::{options, text_arg, whole_number};
+use super::sessions::{field, options, text_arg, whole_number};
 use super::{ApiContext, host_fn};
 use crate::convert::from_lua;
 use crate::error::{ErrorCode, HostError};
@@ -75,6 +77,28 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
     )?;
     let c = Rc::clone(&ui);
     raw.set(
+        "ui_bar",
+        host_fn(
+            lua,
+            move |lua, (region, segments, opts): (Value, Value, Value)| {
+                reply(lua, bar(lua, &c, &region, segments, &opts))
+            },
+        )?,
+    )?;
+    let c = Rc::clone(&ui);
+    raw.set(
+        "ui_pick",
+        host_fn(lua, move |lua, spec: Value| reply(lua, pick(lua, &c, spec)))?,
+    )?;
+    let c = Rc::clone(&ui);
+    raw.set(
+        "ui_clear",
+        host_fn(lua, move |lua, (region, id): (Value, Value)| {
+            reply(lua, clear(&c, &region, &id))
+        })?,
+    )?;
+    let c = Rc::clone(&ui);
+    raw.set(
         "ui_formatter",
         host_fn(lua, move |lua, (name, f): (Value, Value)| {
             reply(lua, formatter(&c, &name, f))
@@ -132,6 +156,173 @@ fn remove(cx: &UiCx, id: &Value) -> Result<bool, HostError> {
     let id = text_arg(id, "h7.ui.remove(id): the id")?;
     let removed = hub(cx)?.remove(&panel_id(&cx.name, &id, None));
     cx.registry.borrow_mut().ui.remove(&id);
+    Ok(removed)
+}
+
+/// `"header"` or `"statusline"`.
+fn bar_region(region: &Value, call: &str) -> Result<Region, HostError> {
+    match text_arg(region, call)?.as_str() {
+        "header" => Ok(Region::Header),
+        "statusline" => Ok(Region::Statusline),
+        other => Err(HostError::invalid_argument(format!(
+            "{call}: '{other}' is not \"header\" or \"statusline\""
+        ))),
+    }
+}
+
+fn region_name(region: Region) -> &'static str {
+    match region {
+        Region::Header => "header",
+        Region::Statusline => "statusline",
+        Region::Inline => "pick",
+        _ => "panel",
+    }
+}
+
+/// A local id from `opts.id`, or `default`.
+fn local_id(value: Value, default: &str, call: &str) -> Result<String, HostError> {
+    let id = match value {
+        Value::Nil => return Ok(default.to_owned()),
+        value => text_arg(&value, &format!("{call}: the id"))?,
+    };
+    if is_ui_name(&id) {
+        Ok(id)
+    } else {
+        Err(HostError::invalid_argument(format!(
+            "{call}: '{id}' is not an id: lower-case letters, digits, '-' and '_', at most 32"
+        )))
+    }
+}
+
+/// `h7.ui.header(segments, opts?)` and `h7.ui.statusline(segments, opts?)`: sets this plugin's
+/// bar (`opts.id`, default the region's name) in that region. Empty segments remove it.
+fn bar(
+    lua: &Lua,
+    cx: &UiCx,
+    region: &Value,
+    segments: Value,
+    opts: &Value,
+) -> Result<(), HostError> {
+    let region = bar_region(region, "h7.ui.header/statusline: the region")?;
+    let call = format!("h7.ui.{}", region_name(region));
+    let opts = options(opts, &call)?;
+    let local = local_id(field(&opts, "id"), region_name(region), &call)?;
+    let priority = match field(&opts, "priority") {
+        Value::Nil => 0,
+        Value::Integer(n) => i32::try_from(n)
+            .map_err(|_| HostError::invalid_argument(format!("{call}: priority out of range")))?,
+        #[allow(clippy::cast_possible_truncation)]
+        Value::Number(f) if f.fract() == 0.0 && f.abs() < 2.0e9 => f as i32,
+        _ => {
+            return Err(HostError::invalid_argument(format!(
+                "{call}: priority is a whole number"
+            )));
+        }
+    };
+    let session = match field(&opts, "session") {
+        Value::Nil => None,
+        value => Some(text_arg(&value, &format!("{call}: the session"))?),
+    };
+    let json: serde_json::Value = from_lua(lua, segments).map_err(HostError::invalid_argument)?;
+    let segments = ui_spec::segments(&json)
+        .map_err(|e| HostError::invalid_argument(format!("{call}: {e}")))?;
+    let id = panel_id(&cx.name, &local, None);
+    let hub = hub(cx)?;
+    if segments.is_empty() {
+        hub.remove(&id);
+        return Ok(());
+    }
+    hub.upsert(PanelSpec {
+        id,
+        plugin: cx.name.clone(),
+        region,
+        title: String::new(),
+        order: priority,
+        width: None,
+        height: None,
+        session,
+        client: None,
+        events: Vec::new(),
+        widget: Widget::Bar { segments },
+    })
+    .map_err(ui_error)
+}
+
+/// `h7.ui.pick(spec)`, after the prelude turned items and values into ids: an inline picker on
+/// `spec.client`'s window, or on every window without one.
+fn pick(lua: &Lua, cx: &UiCx, spec: Value) -> Result<(), HostError> {
+    let Value::Table(spec) = spec else {
+        return Err(HostError::invalid_argument("h7.ui.pick(spec): a table"));
+    };
+    let client = match spec
+        .raw_get::<Value>("client")
+        .map_err(|e| HostError::invalid_argument(e.to_string()))?
+    {
+        Value::Nil => None,
+        value => Some(whole_number(&value).ok_or_else(|| {
+            HostError::invalid_argument("h7.ui.pick: client is a window id (ctx.client)")
+        })?),
+    };
+    let (fields, handlers) = panel_from_lua(lua, &spec)?;
+    let hub = hub(cx)?;
+    if let Some(client) = client
+        && !hub.is_attached(client)
+    {
+        return Err(HostError::invalid_argument(format!(
+            "h7.ui.pick: window {client} shows no plugin UI (it has not called ui.attach)"
+        )));
+    }
+    let panel = PanelSpec {
+        id: panel_id(&cx.name, &fields.local, client),
+        plugin: cx.name.clone(),
+        region: Region::Inline,
+        title: fields.title,
+        order: fields.order,
+        width: None,
+        height: None,
+        session: fields.session,
+        client,
+        events: handlers.events(),
+        widget: fields.widget,
+    };
+    let id = panel.id.clone();
+    hub.upsert(panel).map_err(ui_error)?;
+    // Kept with the overlays, by full id; those whose picker is gone are dropped here.
+    let mut registry = cx.registry.borrow_mut();
+    registry
+        .overlays
+        .retain(|open, _| *open == id || hub.get(open).is_some());
+    registry.overlays.insert(id, handlers);
+    Ok(())
+}
+
+/// `h7.ui.clear(region, id?)`: removes this plugin's header, status line or inline picker
+/// (`id` defaults to the region's name, `pick` for a picker; a picker goes from every window).
+/// True if something went.
+fn clear(cx: &UiCx, region: &Value, id: &Value) -> Result<bool, HostError> {
+    let call = "h7.ui.clear(region, id?)";
+    let region = match text_arg(region, call)?.as_str() {
+        "header" => Region::Header,
+        "statusline" => Region::Statusline,
+        "inline" | "pick" => Region::Inline,
+        other => {
+            return Err(HostError::invalid_argument(format!(
+                "{call}: '{other}' is not \"header\", \"statusline\" or \"inline\" (panels use h7.ui.remove)"
+            )));
+        }
+    };
+    let local = local_id(id.clone(), region_name(region), call)?;
+    let hub = hub(cx)?;
+    let removed = if region == Region::Inline {
+        let removed = hub.remove_everywhere(&cx.name, &local);
+        cx.registry
+            .borrow_mut()
+            .overlays
+            .retain(|open, _| hub.get(open).is_some());
+        removed
+    } else {
+        hub.remove(&panel_id(&cx.name, &local, None))
+    };
     Ok(removed)
 }
 
@@ -425,6 +616,193 @@ mod tests {
                 got,
                 "invalid_argument: h7.ui.formatter can only be called while the plugin loads"
             );
+        });
+    }
+
+    #[test]
+    fn header_and_statusline_set_bars_and_empty_clears() {
+        use h7_protocol::ui::{Align, LiveValue, Segment, StyleToken};
+        let hub = UiHub::new();
+        let probe = hub.clone();
+        with_hub(hub, move |st| async move {
+            st.run(
+                r##"h7.ui.header({
+                       { text = "h7.dev", tone = "accent", bold = true },
+                       { value = "model", align = "right", fg = "#ff8800" },
+                   }, { priority = 10 })
+                   h7.ui.statusline({ "plain", { text = "on {}", value = "git_branch" } })
+                   h7.ui.statusline({ { value = "cwd_name", align = "center" } }, { id = "where", priority = -1 })"##,
+                SECOND,
+            )
+            .await
+            .unwrap();
+            let header = probe.get("test-plugin/header").unwrap();
+            assert_eq!((header.region, header.order), (Region::Header, 10));
+            let Widget::Bar { segments } = &header.widget else {
+                panic!("{:?}", header.widget)
+            };
+            assert_eq!(
+                segments[0],
+                Segment {
+                    text: "h7.dev".into(),
+                    tone: StyleToken::Accent,
+                    bold: true,
+                    ..Segment::default()
+                }
+            );
+            assert_eq!(
+                (
+                    segments[1].value,
+                    segments[1].align,
+                    segments[1].fg.as_deref()
+                ),
+                (Some(LiveValue::Model), Align::Right, Some("#ff8800"))
+            );
+            let status = probe.get("test-plugin/statusline").unwrap();
+            assert_eq!(status.region, Region::Statusline);
+            let where_ = probe.get("test-plugin/where").unwrap();
+            assert_eq!((where_.region, where_.order), (Region::Statusline, -1));
+
+            assert_eq!(text(&st, r#"h7.ui.header({}) return "done""#).await, "done");
+            assert!(probe.get("test-plugin/header").is_none(), "empty: no row");
+            assert_eq!(
+                text(
+                    &st,
+                    r#"return tostring(h7.ui.clear("statusline", "where")) .. tostring(h7.ui.clear("statusline", "where"))"#
+                )
+                .await,
+                "truefalse"
+            );
+            assert!(probe.get("test-plugin/statusline").is_some());
+            assert_eq!(
+                text(&st, r#"return tostring(h7.ui.clear("statusline"))"#).await,
+                "true"
+            );
+            for bad in [
+                r#"code(h7.ui.header, { { value = "weather" } })"#,
+                r#"code(h7.ui.header, { { text = "x", fg = "orange" } })"#,
+                r#"code(h7.ui.header, { { text = "x" } }, { id = "Bad" })"#,
+                r#"code(h7.ui.header, { { text = "x" } }, { priority = 1.5 })"#,
+                r#"code(h7.ui.statusline, "x")"#,
+                r#"code(h7.ui.clear, "sidebar")"#,
+            ] {
+                assert_eq!(
+                    text(&st, &format!("return {bad}")).await,
+                    "invalid_argument",
+                    "{bad}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn pick_shows_an_inline_picker_and_gives_back_the_value() {
+        use h7_protocol::ui::{ListItem, Span};
+        let hub = UiHub::new();
+        hub.attach(4);
+        let probe = hub.clone();
+        with_hub(hub, move |st| async move {
+            st.run(
+                r##"PICKED = "nothing"
+                   h7.ui.pick({
+                       title = "Pick a colour",
+                       items = { "red", { label = "Green", hint = "go", value = { rgb = "#0f0" } } },
+                       on_pick = function(v) PICKED = if type(v) == "table" then v.rgb else v end,
+                   })"##,
+                SECOND,
+            )
+            .await
+            .unwrap();
+            let panel = probe.get("test-plugin/pick").expect("on every window");
+            assert_eq!(
+                (panel.region, panel.client, panel.title.as_str()),
+                (Region::Inline, None, "Pick a colour")
+            );
+            assert_eq!(panel.events, vec![UiEventKind::Submit]);
+            let Widget::Picker { items, .. } = &panel.widget else {
+                panic!("{:?}", panel.widget)
+            };
+            assert_eq!(
+                items[1],
+                ListItem {
+                    id: "2".into(),
+                    text: vec![Span::plain("Green")],
+                    hint: vec![Span::plain("go")],
+                }
+            );
+            let on_submit = st.registry.borrow().overlays["test-plugin/pick"]
+                .on_submit
+                .clone()
+                .unwrap();
+            on_submit.call::<()>(("2", mlua::Value::Nil)).unwrap();
+            assert_eq!(text(&st, "return PICKED").await, "#0f0");
+            on_submit.call::<()>(("1", mlua::Value::Nil)).unwrap();
+            assert_eq!(text(&st, "return PICKED").await, "red");
+            on_submit.call::<()>(("99", mlua::Value::Nil)).unwrap();
+            assert_eq!(text(&st, "return PICKED").await, "red", "no such item");
+
+            st.run(
+                r#"h7.ui.pick({ id = "mine", client = 4, items = { "a" }, on_pick = function() end })"#,
+                SECOND,
+            )
+            .await
+            .unwrap();
+            let panel = probe.get("test-plugin/mine@4").expect("on window 4");
+            assert_eq!(panel.client, Some(4));
+            assert_eq!(
+                text(
+                    &st,
+                    r#"return code(h7.ui.pick, { client = 5, items = { "a" } })"#
+                )
+                .await,
+                "invalid_argument",
+                "window 5 shows no plugin UI"
+            );
+            for bad in [
+                r#"code(h7.ui.pick, { items = 3 })"#,
+                r#"code(h7.ui.pick, { items = { 3 } })"#,
+                r#"code(h7.ui.pick, { items = {}, on_pick = 1 })"#,
+                r#"code(h7.ui.pick, "x")"#,
+            ] {
+                assert_eq!(
+                    text(&st, &format!("return {bad}")).await,
+                    "invalid_argument",
+                    "{bad}"
+                );
+            }
+            assert_eq!(
+                text(&st, r#"return tostring(h7.ui.clear("inline", "mine"))"#).await,
+                "true"
+            );
+            assert!(probe.get("test-plugin/mine@4").is_none());
+            assert!(
+                !st.registry
+                    .borrow()
+                    .overlays
+                    .contains_key("test-plugin/mine@4")
+            );
+        });
+    }
+
+    #[test]
+    fn a_picker_has_no_way_to_set_the_mode() {
+        // The ctx an inline picker's handler gets is a ui_ctx: no mode setter (see
+        // ctx::tests::a_plugin_has_no_way_to_set_the_mode); the picker API takes no mode.
+        let hub = UiHub::new();
+        with_hub(hub, move |st| async move {
+            let got = text(
+                &st,
+                r#"local names = {}
+                   for k in h7.ui do names[#names + 1] = k end
+                   table.sort(names)
+                   return table.concat(names, ",")"#,
+            )
+            .await;
+            assert_eq!(
+                got,
+                "clear,formatter,header,notify,panel,pick,remove,statusline,update"
+            );
+            assert!(!got.contains("mode") && !got.contains("permission"));
         });
     }
 

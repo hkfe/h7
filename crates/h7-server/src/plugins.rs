@@ -10,8 +10,8 @@ use std::time::Duration;
 use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState};
 use h7_protocol::methods::{SessionCreateParams, SessionInfo};
 use h7_protocol::plugin::{
-    CommandInfo, KeyBinding, PermissionSet, PluginInfo, SettingInfo, StatusSegment, ToolCallResult,
-    ToolInfo,
+    ALLOW_MODES, CommandInfo, KeyBinding, PermissionSet, PluginInfo, SettingInfo, StatusSegment,
+    ToolCallResult, ToolInfo,
 };
 use h7_protocol::ui::{Block, PanelSpec, UiEvent};
 use serde_json::Value;
@@ -53,21 +53,58 @@ pub enum CoreError {
     Unavailable,
 }
 
+/// The modes whose agents never ask, by backend: Claude Code's and Codex's
+/// names for the same thing. A grant of one is a grant of the other.
+const BYPASS_MODES: [&str; 2] = ["bypassPermissions", "full-access"];
+
+/// Whether `mode` is open to a plugin whose user granted it `granted`
+/// (`[plugins.<name>] allow_modes` in `config.toml`, see
+/// [`SessionActions::allowed_modes`]).
+fn granted_mode(granted: &[String], mode: &str) -> bool {
+    granted.iter().any(|g| g == mode)
+        || (BYPASS_MODES.contains(&mode)
+            && granted.iter().any(|g| BYPASS_MODES.contains(&g.as_str())))
+}
+
+/// Whether a plugin may use `mode` only through the user's grant: it is not
+/// one of `backend`'s asking modes but `granted` lists it. The caller says
+/// so (see [`granted_notice`]).
+pub fn needs_grant(backend: &BackendInfo, mode: Option<&str>, granted: &[String]) -> bool {
+    let mode = mode.unwrap_or("default");
+    !backend.asking_modes.contains(&mode) && granted_mode(granted, mode)
+}
+
+/// The notice for a session `plugin` started in `mode` through the user's
+/// grant: `dispatch started a session in bypass (granted in config.toml)`.
+pub fn granted_notice(plugin: &str, mode: &str) -> String {
+    let mode = if BYPASS_MODES.contains(&mode) {
+        "bypass".to_owned()
+    } else {
+        format!("permission mode `{mode}`")
+    };
+    format!("{plugin} started a session in {mode} (granted in config.toml)")
+}
+
 /// Refuses `mode` (`None`: the session's default) unless `backend` lists it
-/// among its [`BackendInfo::asking_modes`]. A plugin can neither start a
+/// among its [`BackendInfo::asking_modes`], or the user granted it to the
+/// plugin (`granted`, from [`SessionActions::allowed_modes`]). A plugin can neither start a
 /// session in another mode nor switch one to it: with `send` it could then
 /// have the agent edit files or run commands without the user's approval,
-/// beyond its own grants. Only the user picks those modes, with `/mode` or
+/// beyond its own grants. Only the user picks those modes, with `/permissions` or
 /// `--permission-mode`. An allow-list, compared exactly: a mode a backend adds
 /// later stays closed to plugins until the backend says it asks.
-pub fn refuse_unasked_mode(backend: &BackendInfo, mode: Option<&str>) -> Result<(), CoreError> {
+pub fn refuse_unasked_mode(
+    backend: &BackendInfo,
+    mode: Option<&str>,
+    granted: &[String],
+) -> Result<(), CoreError> {
     let mode = mode.unwrap_or("default");
-    if backend.asking_modes.contains(&mode) {
+    if backend.asking_modes.contains(&mode) || granted_mode(granted, mode) {
         return Ok(());
     }
     Err(CoreError::Denied(format!(
         "in permission mode `{mode}` {} does not ask before it acts: only the user can pick it \
-         (/mode or --permission-mode), not a plugin (plugins may use: {})",
+         (/permissions or --permission-mode), not a plugin (plugins may use: {})",
         backend.name,
         list_or_none(backend.asking_modes)
     )))
@@ -75,8 +112,13 @@ pub fn refuse_unasked_mode(backend: &BackendInfo, mode: Option<&str>) -> Result<
 
 /// Refuses to send a plugin's message into session `id` if it runs in a mode
 /// in which its agent does not ask (see [`refuse_unasked_mode`]): the user
-/// chose that mode for their own messages, not for a plugin's.
-pub fn refuse_unasked_session(actions: &dyn SessionActions, id: &str) -> Result<(), CoreError> {
+/// chose that mode for their own messages, not for a plugin's, unless they
+/// granted it to the plugin (`granted`).
+pub fn refuse_unasked_session(
+    actions: &dyn SessionActions,
+    id: &str,
+    granted: &[String],
+) -> Result<(), CoreError> {
     let backend = actions.backend_info(id)?;
     let mode = actions
         .list()
@@ -84,7 +126,7 @@ pub fn refuse_unasked_session(actions: &dyn SessionActions, id: &str) -> Result<
         .find(|s| s.id == id)
         .and_then(|s| s.mode);
     let mode = mode.as_deref().unwrap_or("default");
-    if backend.asking_modes.contains(&mode) {
+    if backend.asking_modes.contains(&mode) || granted_mode(granted, mode) {
         return Ok(());
     }
     Err(CoreError::Denied(format!(
@@ -129,8 +171,12 @@ pub trait SessionActions: Send + Sync {
     // The core actions below default to "not available", so a host that does
     // not need them (or a test double) implements only `send` and `notice`.
 
-    /// Starts a session; returns its id.
-    async fn create(&self, _params: SessionCreateParams) -> Result<String, CoreError> {
+    /// Starts a session for `plugin`; returns its id.
+    async fn create(
+        &self,
+        _plugin: &str,
+        _params: SessionCreateParams,
+    ) -> Result<String, CoreError> {
         Err(CoreError::Unavailable)
     }
     fn list(&self) -> Vec<SessionInfo> {
@@ -143,8 +189,15 @@ pub trait SessionActions: Send + Sync {
     fn backend(&self, _name: &str) -> Option<BackendInfo> {
         None
     }
-    /// Delivers `text` from session `from` to session `to`; returns the turn it starts.
-    async fn relay(&self, _from: &str, _to: &str, _text: String) -> Result<u64, CoreError> {
+    /// Delivers `text` from session `from` to session `to` for `plugin`;
+    /// returns the turn it starts.
+    async fn relay(
+        &self,
+        _plugin: &str,
+        _from: &str,
+        _to: &str,
+        _text: String,
+    ) -> Result<u64, CoreError> {
         Err(CoreError::Unavailable)
     }
     async fn interrupt(&self, _id: &str) -> Result<(), CoreError> {
@@ -176,9 +229,6 @@ pub trait SessionActions: Send + Sync {
     async fn set_model(&self, _id: &str, _model: String) -> Result<(), CoreError> {
         Err(CoreError::Unavailable)
     }
-    async fn set_mode(&self, _id: &str, _mode: String) -> Result<(), CoreError> {
-        Err(CoreError::Unavailable)
-    }
     fn project_root(&self, _id: &str) -> Result<PathBuf, CoreError> {
         Err(CoreError::Unavailable)
     }
@@ -200,6 +250,19 @@ pub trait SessionActions: Send + Sync {
     /// The configured value of a plugin setting, if one is set.
     fn setting(&self, _plugin: &str, _key: &str) -> Option<Value> {
         None
+    }
+    /// The permission modes that never ask which the user lets `plugin`
+    /// use anyway: `allow_modes = ["bypassPermissions"]` in its
+    /// `[plugins.<name>]` table of `config.toml`. Only the user writes it:
+    /// no plugin can declare or set that key (`ALLOW_MODES`).
+    fn allowed_modes(&self, plugin: &str) -> Vec<String> {
+        match self.setting(plugin, ALLOW_MODES) {
+            Some(Value::Array(modes)) => modes
+                .into_iter()
+                .filter_map(|mode| mode.as_str().map(str::to_owned))
+                .collect(),
+            _ => Vec::new(),
+        }
     }
     /// The UI hub, when the server has one.
     fn ui(&self) -> Option<UiHub> {
@@ -341,13 +404,23 @@ impl SessionActions for ServerActions {
         state.sessions().notice(session_id, level, text)
     }
 
-    async fn create(&self, params: SessionCreateParams) -> Result<String, CoreError> {
+    async fn create(&self, plugin: &str, params: SessionCreateParams) -> Result<String, CoreError> {
         let state = self.state()?;
+        let granted = self.allowed_modes(plugin);
+        let mode = params.permission_mode.clone();
         // An unknown backend is left to `create`, which names it.
-        if let Some(backend) = state.sessions().describe_backend(&params.backend) {
-            refuse_unasked_mode(&backend, params.permission_mode.as_deref())?;
+        let backend = state.sessions().describe_backend(&params.backend);
+        if let Some(backend) = &backend {
+            refuse_unasked_mode(backend, mode.as_deref(), &granted)?;
         }
-        Ok(state.sessions().create(params).await?.session_id)
+        let id = state.sessions().create(params).await?.session_id;
+        if backend.is_some_and(|b| needs_grant(&b, mode.as_deref(), &granted)) {
+            let text = granted_notice(plugin, mode.as_deref().unwrap_or("default"));
+            tracing::warn!(plugin, session = %id, "{text}");
+            // Said in the session too, where the user looks.
+            let _ = state.sessions().notice(&id, NoticeLevel::Warn, text);
+        }
+        Ok(id)
     }
 
     fn list(&self) -> Vec<SessionInfo> {
@@ -365,8 +438,14 @@ impl SessionActions for ServerActions {
         self.0.upgrade()?.sessions().describe_backend(name)
     }
 
-    async fn relay(&self, from: &str, to: &str, text: String) -> Result<u64, CoreError> {
-        refuse_unasked_session(self, to)?;
+    async fn relay(
+        &self,
+        plugin: &str,
+        from: &str,
+        to: &str,
+        text: String,
+    ) -> Result<u64, CoreError> {
+        refuse_unasked_session(self, to, &self.allowed_modes(plugin))?;
         Ok(self.state()?.sessions().relay(from, to, text).await?)
     }
 
@@ -402,11 +481,6 @@ impl SessionActions for ServerActions {
 
     async fn set_model(&self, id: &str, model: String) -> Result<(), CoreError> {
         Ok(self.state()?.sessions().set_model(id, model).await?)
-    }
-
-    async fn set_mode(&self, id: &str, mode: String) -> Result<(), CoreError> {
-        refuse_unasked_mode(&self.backend_info(id)?, Some(&mode))?;
-        Ok(self.state()?.sessions().set_mode(id, mode).await?)
     }
 
     fn project_root(&self, id: &str) -> Result<PathBuf, CoreError> {

@@ -5,30 +5,37 @@
 //! randomness. The runtime turns the returned `Effect`s into client requests
 //! and feeds what comes back in as `Action`s.
 
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
-use h7_protocol::event::{AgentEvent, SessionState};
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use h7_protocol::event::{AgentEvent, SessionState, ToolKind};
+use h7_protocol::methods::ROLE_LABEL;
 use h7_protocol::methods::{SessionInfo, capability};
 use h7_protocol::plugin::{
-    BUILTIN_COMMANDS, CLIENT_COMMANDS, CommandInfo, KeyBinding, PermissionSet, PluginInfo,
-    StatusSegment, is_command_name,
+    ArgKind, BUILTIN_COMMANDS, BUILTIN_PLUGIN, CommandInfo, KeyBinding, PermissionSet, PluginInfo,
+    StatusSegment,
 };
-use h7_protocol::ui::{UiEventParams, UiPatchParams, UiSnapshot};
+use h7_protocol::ui::{LiveValue, Region, UiEventParams, UiPatchParams, UiSnapshot};
 use ratatui::layout::Rect;
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::card;
+use super::glyphs::{ASCII, Caps, Glyphs, UNICODE};
 use super::keys::{self, Command};
-use super::layout::{self, Layout};
-use super::transcript::{self, Item, Transcript, display_width};
-use super::ui::{UiKey, UiState};
-
-/// The capability a server advertises when it supports `session.unsubscribe`.
-/// (Its constant joins `h7_protocol::methods::capability` in another task.)
-const UNSUBSCRIBE: &str = "unsubscribe";
+use super::layout::{self, Bottom, Layout};
+use super::modes;
+use super::popup::{self, BUILTIN_TAG, Completion, Entry};
+use super::question::{self, QuestionFlow, Step};
+use super::rows::Seg;
+use super::tools::ToolsConfig;
+use super::transcript::{self, Expansion, Item, Transcript, display_width};
+use super::ui::{ShownSegment, UiKey, UiState};
 
 /// How long a failed request's message stays in the status line.
 const FAILURE_SHOWN_FOR: Duration = Duration::from_secs(5);
@@ -40,7 +47,7 @@ const DOUBLE_CTRL_C: Duration = Duration::from_secs(2);
 /// approval appears: keys typed ahead of the bar, meant for the input, must
 /// not answer it. Measured on the model's clock, which the runtime sets
 /// before every key and every batch of notifications.
-const APPROVAL_GUARD: Duration = Duration::from_secs(1);
+pub const APPROVAL_GUARD: Duration = Duration::from_secs(1);
 
 /// Wrapped lines one mouse-wheel step scrolls the transcript.
 const WHEEL_LINES: usize = 3;
@@ -49,28 +56,49 @@ const WHEEL_LINES: usize = 3;
 const MAX_HISTORY: usize = 1_000;
 
 /// The status shown while a `Create` is in flight.
-const STARTING_MESSAGE: &str = "starting a session…";
+const STARTING: &str = "starting a session";
 
 /// The status shown when a command is entered with no session.
-const NO_SESSION_FOR_COMMAND: &str = "no session — start one first (Ctrl+N)";
+const NO_SESSION_FOR_COMMAND: &str = "no session — start one first (/new)";
 
 /// The status shown when Enter is pressed in a session that has exited.
-pub const EXITED_MESSAGE: &str = "session has exited — Ctrl+N starts a new one";
+pub const EXITED_MESSAGE: &str = "session has exited — /new starts a new one";
 
 /// The most lines the input box grows to.
 pub const MAX_INPUT_LINES: u16 = 8;
 
-/// Rows of the status line.
-pub const STATUS_LINES: u16 = 1;
-
-/// The keys of the plugin approval bar.
-const PLUGIN_KEYS: &str = "a approve · d deny · Esc later";
-
 /// The most completion candidates the status line lists.
 const MAX_LISTED_CANDIDATES: usize = 8;
 
-/// Rows of the approval bar, when one is shown.
-pub const APPROVAL_BAR_LINES: u16 = 1;
+/// The most hints the `hints` live value holds.
+pub const MAX_HINTS: usize = 3;
+
+/// A key and what it does, as the `hints` live value spells it (`esc stop`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hint {
+    pub key: &'static str,
+    pub word: &'static str,
+}
+
+const fn hint(key: &'static str, word: &'static str) -> Hint {
+    Hint { key, word }
+}
+
+/// The commands the TUI runs itself, with what the popup says they do: the
+/// way to every feature that has no key by default. A listed command of
+/// the same name (the server's `/help`, a plugin's) is hidden behind it.
+pub const TUI_COMMANDS: [(&str, &str); 5] = [
+    ("help", "show the keys and the commands"),
+    ("sessions", "switch session"),
+    ("new", "start a new session"),
+    ("close", "close this session (asks y/n)"),
+    ("panels", "focus the next plugin panel"),
+];
+
+/// Whether `name` is one of `TUI_COMMANDS`.
+fn is_tui_command(name: &str) -> bool {
+    TUI_COMMANDS.iter().any(|(n, _)| *n == name)
+}
 
 /// The status shown after the server connection drops.
 pub const DISCONNECTED_MESSAGE: &str = "server connection closed — press any key to quit";
@@ -78,10 +106,60 @@ pub const DISCONNECTED_MESSAGE: &str = "server connection closed — press any k
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
     Normal,
-    Switcher { selected: usize },
-    Approval { approval_id: String },
+    Switcher {
+        /// An index into the sessions the filter leaves (`switcher_ranked`).
+        selected: usize,
+        /// `/` started it: what the sessions are matched against.
+        filter: Option<String>,
+    },
+    /// `/permissions` or `/model` without an argument: the inline picker
+    /// of the backend's modes or models; Enter runs `/<command> <tag>` at once.
+    Pick {
+        /// The session the picker was opened for.
+        session_id: String,
+        /// `permissions` or `model`.
+        command: String,
+        entries: Vec<Entry>,
+        selected: usize,
+    },
+    Approval {
+        approval_id: String,
+    },
+    /// The agent's questions (`AskUserQuestion`), answered in the inline
+    /// picker one at a time.
+    Question(Box<QuestionFlow>),
+    /// Ctrl+Up: `item` is the transcript item the cursor is on.
+    Browse {
+        item: usize,
+    },
     Help,
     Screensaver,
+}
+
+/// Why the session's permission modes (or models) are wanted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModesFor {
+    /// `/permissions`: show the picker.
+    Picker,
+    /// Shift+Tab: switch to the next one.
+    Cycle,
+    /// `/model`: show the picker of the backend's models.
+    Models,
+}
+
+impl ModesFor {
+    /// The command whose values these are.
+    fn command(self) -> &'static str {
+        match self {
+            ModesFor::Picker | ModesFor::Cycle => "permissions",
+            ModesFor::Models => "model",
+        }
+    }
+}
+
+/// The completion input that asks for a command's values: `/permissions `.
+fn values_asked(command: &str) -> String {
+    format!("/{command} ")
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -120,8 +198,14 @@ pub enum Action {
     },
     /// The server's `command.complete` answer for the input as it was asked.
     Completions {
+        session_id: String,
         input: String,
         candidates: Vec<String>,
+    },
+    /// The paths under `root` (`Effect::Walk`'s answer).
+    Walked {
+        root: PathBuf,
+        paths: Vec<String>,
     },
     /// A plugin waits for approval of the permissions it asks for.
     PluginApprovalNeeded(Box<PluginInfo>),
@@ -136,6 +220,10 @@ pub enum Action {
     UiSnapshot(UiSnapshot),
     /// A change to the panels (`ui.patch`).
     UiPatch(UiPatchParams),
+    /// A `command.run` the server accepted.
+    CommandRan {
+        name: String,
+    },
 }
 
 /// What the runtime must do. A successful `Create` comes back as
@@ -158,6 +246,13 @@ pub enum Effect {
         session_id: String,
         approval_id: String,
         approved: bool,
+    },
+    /// Allows a question approval with the answers by question text
+    /// (`session.answer`).
+    Answer {
+        session_id: String,
+        approval_id: String,
+        answers: BTreeMap<String, String>,
     },
     Subscribe {
         session_id: String,
@@ -184,6 +279,10 @@ pub enum Effect {
         name: String,
         args: String,
     },
+    /// List the paths under `root` for `@` mentions, off the UI thread.
+    Walk {
+        root: PathBuf,
+    },
     /// Answer a plugin's request for permissions (`plugin.approve`).
     ApprovePlugin {
         name: String,
@@ -205,19 +304,31 @@ pub struct StatusFacts<'a> {
     pub session_id: Option<&'a str>,
     pub backend: Option<&'a str>,
     pub model: Option<&'a str>,
+    /// The session's permission mode, as the backend names it.
+    pub mode: Option<&'a str>,
     pub state: Option<SessionState>,
     /// Messages waiting behind the turn in flight.
     pub queued: u32,
     /// Token totals of the active session since it started.
     pub input_tokens: u64,
     pub output_tokens: u64,
-    /// Cost of the active session, if the backend reports one.
-    pub cost_usd: Option<f64>,
     /// Position of the active session in the list, from 0.
     pub active_index: Option<usize>,
     pub session_count: usize,
     /// What plugins show for the active session, drawn after the facts.
     pub segments: &'a [StatusSegment],
+}
+
+/// What the session on screen is doing (spec §0.1): the status rule says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Phase {
+    Idle,
+    Starting,
+    Thinking,
+    Writing,
+    Tool { verb: String, subject: String },
+    Waiting,
+    Stopping,
 }
 
 /// The approval waiting for an answer in the active session.
@@ -231,6 +342,20 @@ pub struct ApprovalPrompt<'a> {
     pub full_input: String,
     /// Whether the user asked to see the whole input (`v`).
     pub show_full: bool,
+    pub kind: ToolKind,
+    pub input: &'a Value,
+    /// What the call acts on: the command, the path, the URL, the tool.
+    pub subject: Vec<Seg>,
+    /// The session backend's display name (`Claude`).
+    pub agent: String,
+    /// Which pending approval this is (1 = the oldest) and how many wait.
+    pub index: usize,
+    pub count: usize,
+    /// How long its keys are still locked (zero once they answer).
+    pub guard_left: Duration,
+    /// Whether the card is only its key row because the full input is shown
+    /// and there is room for it (`show_full` and a box of three rows).
+    pub compact: bool,
 }
 
 /// A plugin waiting for its permissions to be approved.
@@ -239,21 +364,8 @@ pub struct PluginPrompt<'a> {
     pub name: &'a str,
     /// What it asks to do, as one line.
     pub asks: String,
-}
-
-impl PluginPrompt<'_> {
-    /// The text of the bar.
-    pub fn text(&self) -> String {
-        format!(
-            "plugin {} asks to: {}   {PLUGIN_KEYS}",
-            self.name, self.asks
-        )
-    }
-
-    /// The keys part of the bar: always shown whole.
-    pub fn keys() -> &'static str {
-        PLUGIN_KEYS
-    }
+    /// How long its keys are still locked (zero once they answer).
+    pub guard_left: Duration,
 }
 
 /// Rows of the input box for an input of `lines` lines: 1 to `MAX_INPUT_LINES`.
@@ -263,15 +375,16 @@ pub fn input_height(lines: usize) -> u16 {
         .clamp(1, MAX_INPUT_LINES)
 }
 
-/// Columns the transcript is wrapped to in a terminal of `columns` columns:
-/// all of them (the layout has no side borders). Scroll offsets count lines
-/// wrapped to this width, so the view must wrap to it too.
+/// Cells the transcript's content is wrapped to in an area `columns` wide:
+/// what is left after the inset, the gutter and the right inset, at most the
+/// reading width. Scroll offsets count rows wrapped to this width, so the
+/// view must wrap to it too.
 pub fn transcript_width(columns: u16) -> u16 {
-    columns
+    u16::try_from(super::rows::content_width(columns)).unwrap_or(u16::MAX)
 }
 
 /// Columns of the input prompt (`› `) drawn left of the input text.
-pub const INPUT_PROMPT_WIDTH: u16 = 2;
+pub const INPUT_PROMPT_WIDTH: u16 = 3;
 
 /// Columns the input text is wrapped to in a terminal of `columns` columns:
 /// all but the prompt, at least 1. The view passes this to
@@ -280,20 +393,14 @@ pub fn input_width(columns: u16) -> u16 {
     columns.saturating_sub(INPUT_PROMPT_WIDTH).max(1)
 }
 
-/// Rows left for the transcript in a terminal of `rows` rows: everything but
-/// the input box, the status line and the approval bar (when shown). The view
-/// lays out exactly these heights; the model pages by this many lines.
-pub fn transcript_height(rows: u16, input_lines: usize, approval_bar: bool) -> u16 {
-    let bar = if approval_bar { APPROVAL_BAR_LINES } else { 0 };
-    rows.saturating_sub(input_height(input_lines))
-        .saturating_sub(STATUS_LINES)
-        .saturating_sub(bar)
-}
-
 /// One session as the client sees it.
 #[derive(Debug, Clone)]
 struct Session {
     info: SessionInfo,
+    /// Events up to this seq were already in the log when this client first
+    /// saw the session: they are replayed, not live (and not timed). Fixed
+    /// at the first listing, so a refresh never turns live events into replay.
+    replay_until: u64,
     transcript: Transcript,
     /// Wrapped lines between the bottom of the transcript and the bottom of
     /// the view.
@@ -302,25 +409,31 @@ struct Session {
     follow: bool,
     input_tokens: u64,
     output_tokens: u64,
-    cost_usd: Option<f64>,
     /// Requested and not yet resolved, oldest first.
     approvals: Vec<PendingApproval>,
+    /// An interrupt was sent and the turn has not ended yet.
+    interrupting: bool,
     /// The plugin status segments, from `status.updated`.
     segments: Vec<StatusSegment>,
+    /// Messages sent while a turn ran, oldest first, until the agent starts
+    /// them (their `UserMessage` arrives).
+    queued: Vec<String>,
 }
 
 impl Session {
-    fn new(info: SessionInfo) -> Self {
+    fn new(info: SessionInfo, tools: ToolsConfig) -> Self {
         Session {
+            replay_until: info.last_seq,
+            transcript: Transcript::with_cwd(info.cwd.clone()).with_tools(tools),
             info,
-            transcript: Transcript::default(),
             scroll: 0,
             follow: true,
             input_tokens: 0,
             output_tokens: 0,
-            cost_usd: None,
             approvals: Vec::new(),
+            interrupting: false,
             segments: Vec::new(),
+            queued: Vec::new(),
         }
     }
 }
@@ -329,7 +442,10 @@ impl Session {
 struct PendingApproval {
     id: String,
     tool: String,
+    kind: ToolKind,
     input: Value,
+    /// The questions of a question tool (`AskUserQuestion`).
+    questions: Option<Vec<question::Question>>,
 }
 
 /// A status-line message; `until` is when a `Tick` clears it (never, if None).
@@ -339,14 +455,90 @@ struct Status {
     until: Option<Instant>,
 }
 
+/// A cached walk of one directory (`@` mentions).
+#[derive(Debug, Clone)]
+struct WalkCache {
+    root: PathBuf,
+    at: Instant,
+    entries: Arc<[Entry]>,
+    /// The last query ranked and its ranking: a key or a frame with the same
+    /// query does not rank the walk again.
+    memo: Arc<Mutex<Option<(String, Ranked)>>>,
+}
+
+/// What `popup::rank` returns.
+type Ranked = Vec<(usize, Vec<usize>)>;
+
+/// How long a walk is reused before the popup asks for a fresh one.
+const WALK_MAX_AGE: Duration = Duration::from_secs(10);
+
+/// The completion popup: what `App::popup` says the view should list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PopupModel {
+    /// The card's title.
+    pub title: String,
+    pub entries: Arc<[Entry]>,
+    /// From `popup::rank`; never empty.
+    pub ranked: Vec<(usize, Vec<usize>)>,
+    /// An index into `ranked`.
+    pub selected: usize,
+    pub completion: Completion,
+    /// Where the token being completed starts, in the input's bytes.
+    start: usize,
+}
+
+impl PopupModel {
+    /// Only a hint about the argument (a `string` or a `rest`): it takes no
+    /// keys.
+    pub fn is_hint(&self) -> bool {
+        self.entries.iter().all(|e| e.disabled.is_some())
+    }
+
+    /// The highlighted entry and its ranking, unless it cannot be picked.
+    fn picked(&self) -> Option<(&Entry, &[usize])> {
+        let (index, matched) = self.ranked.get(self.selected)?;
+        let entry = self.entries.get(*index)?;
+        entry
+            .disabled
+            .is_none()
+            .then_some((entry, matched.as_slice()))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct App {
     cwd: PathBuf,
+    /// Ctrl+R: searching the input history.
+    search: Option<HistorySearch>,
+    /// The popup's highlighted row, for the input text it was set at.
+    popup_selected: (String, usize),
+    /// The input text Esc closed the popup at: it stays closed until the
+    /// text changes.
+    popup_dismissed: Option<String>,
+    /// The paths of the last walk of a session directory, ready to rank.
+    walk: Option<WalkCache>,
+    /// The directory being walked.
+    walk_asked: Option<PathBuf>,
+    /// Values an enum argument is missing from `command.list`, fetched from
+    /// the server: (the input asked at, the candidates).
+    /// (session id, the input asked at, the candidates): per session, as
+    /// each agent has its own models and modes.
+    arg_values: Option<(String, String, Vec<String>)>,
+    /// (session id, input) being fetched for `arg_values`.
+    arg_asked: Option<(String, String)>,
+    /// What to do with the modes once they arrive: the picker or Shift+Tab
+    /// asked while the session's modes were not known yet.
+    modes_wanted: Option<(String, ModesFor)>,
+    /// The last command typed and sent, as (name, arguments, input text): a
+    /// failure puts the text back in the input.
+    typed_command: Option<(String, String, String)>,
     capabilities: Vec<String>,
     /// The commands for completion and help, from the last `command.list`.
     commands: Vec<CommandInfo>,
     /// The plugin key bindings, from the last `command.list`.
     keys: Vec<KeyBinding>,
+    /// The bindable keys and their actions (`[keys]` in `config.toml`).
+    keymap: keys::Keymap,
     /// Plugins waiting for approval, oldest first.
     plugin_prompts: Vec<PluginInfo>,
     /// Plugins whose prompt was put off (Esc) until the server asks again.
@@ -377,6 +569,8 @@ pub struct App {
     status: Option<Status>,
     /// The time of the last `Tick` (or of `new`): the model's clock.
     now: Instant,
+    /// When the model was made: the spinner counts frames from it.
+    born: Instant,
     last_activity: Instant,
     last_ctrl_c: Option<Instant>,
     /// When the approval shown in Approval mode appeared (see
@@ -394,7 +588,24 @@ pub struct App {
     disconnected: bool,
     /// (columns, rows) from the last `Resize`.
     size: (u16, u16),
+    /// How the tool tree folds itself (`[tools]` in `config.toml`).
+    tools: ToolsConfig,
+    /// What the terminal can show.
+    caps: Caps,
+    /// The `git_branch` live value: (directory, when read, branch).
+    git_branch: Arc<Mutex<Option<GitBranch>>>,
 }
+
+/// The git branch of a directory as last read, for the `git_branch` live
+/// value: read again after `GIT_BRANCH_FOR` or for another directory.
+#[derive(Debug, Clone)]
+struct GitBranch {
+    dir: PathBuf,
+    at: Instant,
+    branch: Option<String>,
+}
+
+const GIT_BRANCH_FOR: Duration = Duration::from_secs(5);
 
 impl App {
     pub fn new(
@@ -405,9 +616,19 @@ impl App {
     ) -> Self {
         App {
             cwd,
+            search: None,
+            popup_selected: (String::new(), 0),
+            popup_dismissed: None,
+            walk: None,
+            walk_asked: None,
+            arg_values: None,
+            arg_asked: None,
+            modes_wanted: None,
+            typed_command: None,
             capabilities,
             commands: Vec::new(),
             keys: Vec::new(),
+            keymap: keys::Keymap::default(),
             plugin_prompts: Vec::new(),
             plugin_later: HashSet::new(),
             idle_after,
@@ -419,11 +640,13 @@ impl App {
             picked: false,
             awaiting_create: false,
             unlisted: None,
+            git_branch: Arc::default(),
             input: Input::default(),
             mode: Mode::Normal,
             before_screensaver: Mode::Normal,
             status: None,
             now,
+            born: now,
             last_activity: now,
             last_ctrl_c: None,
             approval_shown: now,
@@ -433,6 +656,8 @@ impl App {
             show_full_input: false,
             disconnected: false,
             size: (80, 24),
+            caps: Caps::default(),
+            tools: ToolsConfig::default(),
         }
     }
 
@@ -447,9 +672,13 @@ impl App {
         let effects = match action {
             Action::Key(key) => self.key(key),
             Action::Paste(text) => {
+                if let Mode::Question(flow) = &mut self.mode {
+                    flow.paste(&text);
+                    return Vec::new();
+                }
                 let typing = matches!(self.mode, Mode::Normal | Mode::Approval { .. });
                 if self.activity() && typing && !self.ui.paste(&text, self.active.as_deref()) {
-                    self.input.insert_str(&text);
+                    self.input.paste(&text);
                 }
                 Vec::new()
             }
@@ -463,6 +692,9 @@ impl App {
                     match mouse.kind {
                         MouseEventKind::ScrollUp => self.scroll_by(true, WHEEL_LINES),
                         MouseEventKind::ScrollDown => self.scroll_by(false, WHEEL_LINES),
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            self.click(mouse.column, mouse.row);
+                        }
                         _ => {}
                     }
                 }
@@ -491,6 +723,22 @@ impl App {
                 }
                 effects
             }
+            // A switch changed what the list says about the session (its mode
+            // or model): ask for it again.
+            Action::CommandRan { name } => {
+                if self
+                    .typed_command
+                    .as_ref()
+                    .is_some_and(|(n, _, _)| *n == name)
+                {
+                    self.typed_command = None;
+                }
+                if matches!(name.as_str(), "permissions" | "model") {
+                    vec![Effect::RefreshSessions]
+                } else {
+                    Vec::new()
+                }
+            }
             Action::Sessions(list) => {
                 let first = !self.picked;
                 let mut effects = self.sessions_listed(list);
@@ -513,16 +761,72 @@ impl App {
                 effects
             }
             Action::Commands { commands, keys } => {
+                self.arg_values = None;
+                self.arg_asked = None;
                 self.commands = commands
                     .into_iter()
-                    .filter(|c| !CLIENT_COMMANDS.contains(&c.name.as_str()))
+                    .filter(|c| !is_tui_command(&c.name))
                     .collect();
                 self.keys = keys;
                 Vec::new()
             }
             Action::CommandsChanged => vec![Effect::ListCommands],
-            Action::Completions { input, candidates } => {
-                self.completions(&input, &candidates);
+            Action::Completions {
+                session_id,
+                input,
+                candidates,
+            } => {
+                // Asked for the permissions picker or Shift+Tab: the backend's
+                // modes, kept for the popup's `/permissions ` too.
+                if let Some((_, wanted)) = self.modes_wanted.take_if(|(s, wanted)| {
+                    *s == session_id && input == values_asked(wanted.command())
+                }) {
+                    self.arg_values = Some((session_id.clone(), input, candidates.clone()));
+                    // A late answer must not take over another screen or
+                    // switch a session that is no longer the active one.
+                    if self.mode != Mode::Normal || self.active.as_deref() != Some(&session_id) {
+                        return Vec::new();
+                    }
+                    return self.modes_known(&session_id, wanted, &candidates);
+                }
+                // Asked for the popup: its values, not an edit of the input.
+                if self
+                    .arg_asked
+                    .as_ref()
+                    .is_some_and(|(s, i)| *s == session_id && *i == input)
+                {
+                    self.arg_asked = None;
+                    self.arg_values = Some((session_id, input, candidates));
+                } else {
+                    self.completions(&input, &candidates);
+                }
+                Vec::new()
+            }
+            Action::Walked { root, paths } => {
+                // Only the answer to the walk asked for.
+                if self.walk_asked.as_ref() != Some(&root) {
+                    return Vec::new();
+                }
+                self.walk_asked = None;
+                let entries: Vec<Entry> = paths
+                    .into_iter()
+                    .map(|path| Entry {
+                        label: path,
+                        detail: String::new(),
+                        tag: String::new(),
+                        current: false,
+                        disabled: None,
+                        danger: false,
+                        lead: Vec::new(),
+                        tag_tone: None,
+                    })
+                    .collect();
+                self.walk = Some(WalkCache {
+                    root,
+                    at: self.now,
+                    entries: entries.into(),
+                    memo: Arc::default(),
+                });
                 Vec::new()
             }
             Action::PluginApprovalNeeded(info) => {
@@ -552,16 +856,53 @@ impl App {
             }
             Action::State { session_id, state } => self.state(&session_id, state),
             Action::RequestFailed { effect, message } => {
+                // A failed fetch for the popup can be asked again.
+                if let Effect::Complete {
+                    session_id,
+                    name,
+                    args,
+                } = &effect
+                    && self
+                        .arg_asked
+                        .as_ref()
+                        .is_some_and(|(s, i)| s == session_id && *i == format!("/{name} {args}"))
+                {
+                    self.arg_asked = None;
+                }
+                if let Effect::Walk { root } = &effect
+                    && self.walk_asked.as_ref() == Some(root)
+                {
+                    self.walk_asked = None;
+                }
+                if matches!(&effect, Effect::Complete { name, .. } if name == "permissions" || name == "model")
+                {
+                    self.modes_wanted = None;
+                }
                 // Only the failed request is undone.
                 let message = match &effect {
                     Effect::RunCommand { name, .. } => format!("/{name}: {message}"),
                     _ => message,
                 };
+                if let Effect::RunCommand { name, args, .. } = &effect
+                    && self
+                        .typed_command
+                        .as_ref()
+                        .is_some_and(|(n, a, _)| n == name && a == args)
+                    && let Some((_, _, text)) = self.typed_command.take()
+                    && self.input.is_empty()
+                {
+                    self.input.set_text(text);
+                }
                 match effect {
                     // Say another client answered first: show that prompt
                     // again rather than hide it until a resolution that
                     // might not come.
                     Effect::Approve {
+                        session_id,
+                        approval_id,
+                        ..
+                    }
+                    | Effect::Answer {
                         session_id,
                         approval_id,
                         ..
@@ -623,9 +964,7 @@ impl App {
 
     fn leave_screensaver(&mut self) {
         let mut mode = std::mem::replace(&mut self.before_screensaver, Mode::Normal);
-        if let Mode::Switcher { selected } = &mut mode {
-            *selected = (*selected).min(self.sessions.len().saturating_sub(1));
-        }
+        self.clamp_switcher(&mut mode);
         self.mode = mode;
     }
 
@@ -698,10 +1037,13 @@ impl App {
 
     /// The rest of `key`, once plugin panels and overlays have passed on it.
     fn key_after_ui(&mut self, key: KeyEvent) -> Vec<Effect> {
+        if matches!(self.mode, Mode::Question(_)) {
+            return self.question_key(&key);
+        }
         if let Some(effects) = self.plugin_key(&key) {
             return effects;
         }
-        let command = keys::map(&key, &self.mode);
+        let command = keys::map(&key, &self.mode, &self.keymap);
         let answer = matches!(
             command,
             Some(Command::Approve | Command::Deny | Command::ToggleInput)
@@ -715,10 +1057,20 @@ impl App {
             }
             return Vec::new();
         }
-        match command {
-            Some(command) => self.command(command),
-            None => Vec::new(),
+        let Some(command) = command else {
+            return Vec::new();
+        };
+        let mut effects = self.command(command);
+        if self
+            .popup_dismissed
+            .as_deref()
+            .is_some_and(|text| text != self.input.text())
+        {
+            self.popup_dismissed = None;
         }
+        effects.extend(self.popup_fetch());
+        effects.extend(self.walk_fetch());
+        effects
     }
 
     /// Typing into the input while an approval is shown restarts its guard,
@@ -738,11 +1090,59 @@ impl App {
     }
 
     fn command(&mut self, command: Command) -> Vec<Effect> {
+        if self.search.is_some() {
+            if self.mode != Mode::Normal {
+                self.search = None;
+            } else if let Some(effects) = self.search_command(&command) {
+                return effects;
+            }
+        }
+        if matches!(
+            command,
+            Command::Up | Command::Down | Command::Complete | Command::Escape | Command::Submit
+        ) && let Some(popup) = self.popup().filter(|p| !p.is_hint())
+            && let Some(effects) = self.popup_command(&command, &popup)
+        {
+            return effects;
+        }
         match command {
+            Command::LineStart => {
+                self.input.home();
+                Vec::new()
+            }
+            Command::LineEnd => {
+                self.input.end();
+                Vec::new()
+            }
+            Command::KillToStart => {
+                self.input.kill_to_start();
+                Vec::new()
+            }
+            Command::KillToEnd => {
+                self.input.kill_to_end();
+                Vec::new()
+            }
+            Command::KillWordBack => {
+                self.input.kill_word_back();
+                Vec::new()
+            }
+            Command::HistorySearch => {
+                self.input.held = self.input.submit_text_raw();
+                self.search = Some(HistorySearch {
+                    query: String::new(),
+                    hit: None,
+                    draft: self.input.text().to_owned(),
+                });
+                Vec::new()
+            }
             Command::Submit => self.submit(),
             Command::Complete => self.complete(),
+            Command::CycleMode => self.want_modes(ModesFor::Cycle),
             Command::Bound(name) => self.bound(&name),
             Command::Insert(c) => {
+                if matches!(self.mode, Mode::Browse { .. }) {
+                    self.mode = Mode::Normal;
+                }
                 self.input.insert_char(c);
                 self.typed_during_approval();
                 Vec::new()
@@ -802,7 +1202,7 @@ impl App {
             }
             Command::Escape => {
                 if let Some(session_id) = self.running_session() {
-                    return vec![Effect::Interrupt { session_id }];
+                    return self.interrupt(session_id);
                 }
                 // A session still starting has nothing to interrupt yet; the
                 // input is kept rather than cleared by an early Esc.
@@ -841,6 +1241,41 @@ impl App {
                 self.mode = Mode::Help;
                 Vec::new()
             }
+            Command::ExpandAll => {
+                if let Some(session) = self.active_entry_mut() {
+                    session.transcript.toggle_all();
+                }
+                self.clamp_scroll();
+                Vec::new()
+            }
+            Command::Browse => {
+                let newest = self
+                    .active_entry()
+                    .and_then(|s| s.transcript.newest_target());
+                if let Some(item) = newest {
+                    self.mode = Mode::Browse { item };
+                    self.reveal(item);
+                }
+                Vec::new()
+            }
+            Command::Toggle => {
+                if let Mode::Browse { item } = self.mode {
+                    if let Some(session) = self.active_entry_mut() {
+                        session.transcript.toggle(item);
+                    }
+                    self.clamp_scroll();
+                    self.reveal(item);
+                }
+                Vec::new()
+            }
+            Command::PrevPrompt => {
+                self.jump_to_prompt(true);
+                Vec::new()
+            }
+            Command::NextPrompt => {
+                self.jump_to_prompt(false);
+                Vec::new()
+            }
             Command::FocusPanels => {
                 self.ui.focus_next(self.active.as_deref());
                 Vec::new()
@@ -853,10 +1288,9 @@ impl App {
                 self.mode = Mode::Normal;
                 self.create(None)
             }
-            Command::SwitcherClose => match self.mode {
-                Mode::Switcher { selected } => self
-                    .sessions
-                    .get(selected)
+            Command::SwitcherClose => match &self.mode {
+                Mode::Switcher { selected, filter } => self
+                    .switcher_session(*selected, filter.as_deref())
                     .map(|s| Effect::Close {
                         session_id: s.info.id.clone(),
                     })
@@ -864,6 +1298,42 @@ impl App {
                     .collect(),
                 _ => Vec::new(),
             },
+            Command::FilterStart => {
+                if let Mode::Switcher { selected, filter } = &mut self.mode {
+                    filter.get_or_insert_with(String::new);
+                    *selected = 0;
+                }
+                Vec::new()
+            }
+            Command::FilterChar(c) => {
+                if let Mode::Switcher {
+                    selected,
+                    filter: Some(filter),
+                } = &mut self.mode
+                {
+                    filter.push(c);
+                    *selected = 0;
+                }
+                Vec::new()
+            }
+            Command::FilterBackspace => {
+                if let Mode::Switcher {
+                    selected,
+                    filter: Some(filter),
+                } = &mut self.mode
+                {
+                    filter.pop();
+                    *selected = 0;
+                }
+                Vec::new()
+            }
+            Command::FilterClear => {
+                if let Mode::Switcher { selected, filter } = &mut self.mode {
+                    *filter = None;
+                    *selected = 0;
+                }
+                Vec::new()
+            }
             Command::Approve => self.answer(true),
             Command::Deny => self.answer(false),
             Command::ToggleInput => {
@@ -871,39 +1341,123 @@ impl App {
                 Vec::new()
             }
             Command::NewSession => self.create(None),
+            Command::PrevSession | Command::NextSession => {
+                let count = self.sessions.len();
+                let Some(at) = self.active_index().filter(|_| count > 1) else {
+                    return Vec::new();
+                };
+                let next = if command == Command::PrevSession {
+                    (at + count - 1) % count
+                } else {
+                    (at + 1) % count
+                };
+                let id = self.sessions[next].info.id.clone();
+                self.switch_to(&id)
+            }
             Command::OpenSwitcher => {
                 self.mode = Mode::Switcher {
                     selected: self.active_index().unwrap_or(0),
+                    filter: None,
                 };
                 // Sessions other clients started or closed are only in a
                 // fresh list (`session.state` reaches subscribers only).
                 vec![Effect::RefreshSessions]
             }
             Command::SelectPrev | Command::SelectNext => {
-                if let Mode::Switcher { selected } = &mut self.mode {
-                    let last = self.sessions.len().saturating_sub(1);
-                    *selected = if command == Command::SelectPrev {
-                        selected.saturating_sub(1)
-                    } else {
-                        (*selected + 1).min(last)
-                    };
+                let last = match &self.mode {
+                    Mode::Switcher { filter, .. } => self
+                        .switcher_ranked(filter.as_deref())
+                        .len()
+                        .saturating_sub(1),
+                    _ => 0,
+                };
+                match self.mode {
+                    Mode::Pick {
+                        ref entries,
+                        ref mut selected,
+                        ..
+                    } => {
+                        let count = entries.len().max(1);
+                        *selected = if command == Command::SelectPrev {
+                            selected.checked_sub(1).unwrap_or(count - 1)
+                        } else {
+                            (*selected + 1) % count
+                        };
+                    }
+                    Mode::Switcher {
+                        ref mut selected, ..
+                    } => {
+                        *selected = if command == Command::SelectPrev {
+                            selected.saturating_sub(1)
+                        } else {
+                            (*selected + 1).min(last)
+                        };
+                    }
+                    Mode::Browse { item } => {
+                        let next = self.active_entry().and_then(|s| {
+                            if command == Command::SelectPrev {
+                                s.transcript.target_before(item)
+                            } else {
+                                s.transcript.target_after(item)
+                            }
+                        });
+                        if let Some(next) = next {
+                            self.mode = Mode::Browse { item: next };
+                            self.reveal(next);
+                        }
+                    }
+                    _ => {}
                 }
                 Vec::new()
             }
             Command::SwitchTo => {
-                let Mode::Switcher { selected } = self.mode else {
+                if let Mode::Pick {
+                    session_id,
+                    command,
+                    entries,
+                    selected,
+                } = &self.mode
+                {
+                    let effects = entries
+                        .get(*selected)
+                        .map(|entry| Effect::RunCommand {
+                            session_id: session_id.clone(),
+                            name: command.clone(),
+                            // A mode's row carries the backend's name as its tag;
+                            // a model's row is its name.
+                            args: if entry.tag.is_empty() {
+                                entry.label.clone()
+                            } else {
+                                entry.tag.clone()
+                            },
+                        })
+                        .into_iter()
+                        .collect();
+                    self.mode = Mode::Normal;
+                    return effects;
+                }
+                let Mode::Switcher { selected, filter } = &self.mode else {
                     return Vec::new();
                 };
+                let id = self
+                    .switcher_session(*selected, filter.as_deref())
+                    .map(|s| s.info.id.clone());
                 self.mode = Mode::Normal;
-                match self.sessions.get(selected) {
-                    Some(session) => {
-                        let id = session.info.id.clone();
-                        self.switch_to(&id)
-                    }
+                match id {
+                    Some(id) => self.switch_to(&id),
                     None => Vec::new(),
                 }
             }
         }
+    }
+
+    /// Asks the server to stop the turn; the phase reads `Stopping` until it
+    /// ends.
+    fn interrupt(&mut self, session_id: String) -> Vec<Effect> {
+        if let Some(session) = self.sessions.iter_mut().find(|s| s.info.id == session_id) {
+            session.interrupting = true;
+        }
+        vec![Effect::Interrupt { session_id }]
     }
 
     /// Ctrl+C: interrupts a running turn; otherwise quits when the previous
@@ -912,7 +1466,7 @@ impl App {
     fn ctrl_c(&mut self) -> Vec<Effect> {
         if let Some(session_id) = self.running_session() {
             self.last_ctrl_c = None;
-            return vec![Effect::Interrupt { session_id }];
+            return self.interrupt(session_id);
         }
         let again = self
             .last_ctrl_c
@@ -946,6 +1500,70 @@ impl App {
         }]
     }
 
+    /// A key while the agent's questions are shown: the arrows move, Space
+    /// ticks (or starts typing on `Other…`), Enter answers, Esc dismisses
+    /// all of them; Ctrl+C interrupts as anywhere.
+    fn question_key(&mut self, key: &KeyEvent) -> Vec<Effect> {
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return self.command(Command::CtrlC);
+        }
+        let Mode::Question(flow) = &mut self.mode else {
+            return Vec::new();
+        };
+        let typing = flow.typing.is_some();
+        let step = match key.code {
+            KeyCode::Up => {
+                flow.up();
+                Step::Stay
+            }
+            KeyCode::Down => {
+                flow.down();
+                Step::Stay
+            }
+            KeyCode::Enter => flow.enter(),
+            KeyCode::Esc => flow.escape(),
+            KeyCode::Backspace => {
+                flow.backspace();
+                Step::Stay
+            }
+            KeyCode::Char(' ') if !typing => {
+                flow.toggle();
+                Step::Stay
+            }
+            _ => {
+                if let Some(c) = keys::typed_char(key) {
+                    flow.type_char(c);
+                }
+                Step::Stay
+            }
+        };
+        let (session_id, approval_id) = (flow.session_id.clone(), flow.approval_id.clone());
+        let effect = match step {
+            Step::Stay => return Vec::new(),
+            Step::Done(answers) => Effect::Answer {
+                session_id: session_id.clone(),
+                approval_id: approval_id.clone(),
+                answers,
+            },
+            Step::Cancel => Effect::Approve {
+                session_id: session_id.clone(),
+                approval_id: approval_id.clone(),
+                approved: false,
+            },
+        };
+        self.answered.insert((session_id, approval_id));
+        self.mode = Mode::Normal;
+        self.settle_mode();
+        vec![effect]
+    }
+
+    /// Whether the TUI answers `approval` in the question picker: a question
+    /// tool's, and the server takes answers (`questions`). Otherwise it is
+    /// an ordinary approval.
+    fn asks_inline(&self, approval: &PendingApproval) -> bool {
+        approval.questions.is_some() && self.has_capability(capability::QUESTIONS)
+    }
+
     /// The active session, if a turn is running in it.
     fn running_session(&self) -> Option<String> {
         self.active_entry()
@@ -974,6 +1592,101 @@ impl App {
         session.follow = session.scroll == 0;
     }
 
+    /// Scrolls the least that shows item `index` whole (or its start, when it
+    /// is taller than the view), a row clear of the pinned prompt at the top.
+    fn reveal(&mut self, target: usize) {
+        let index = transcript::target_item(target);
+        let width = self.transcript_columns();
+        let height = usize::from(self.transcript_height());
+        let Some(session) = self.active_entry_mut() else {
+            return;
+        };
+        let spans = session.transcript.item_spans(width);
+        let Some(&(start, len)) = spans.get(index) else {
+            return;
+        };
+        let total = session.transcript.scroll_rows(width);
+        let max = total.saturating_sub(height);
+        // The view shows rows `top..top + height` from the top of the range.
+        let top = max.saturating_sub(session.scroll);
+        let end = start + len;
+        let want = if start < top + 2 || len + 2 > height {
+            Some(start.saturating_sub(1))
+        } else if end > top + height {
+            Some(end - height)
+        } else {
+            None
+        };
+        if let Some(want) = want {
+            session.scroll = max.saturating_sub(want.min(max));
+            session.follow = session.scroll == 0;
+        }
+    }
+
+    /// A left click at `x`, `y`: on a row of a call or a `Worked` line, opens
+    /// or closes it (browse mode moves its cursor there).
+    fn click(&mut self, x: u16, y: u16) {
+        if !matches!(self.mode, Mode::Normal | Mode::Browse { .. }) {
+            return;
+        }
+        let layout = self.layout_in(Rect::new(0, 0, self.size.0, self.size.1));
+        if !layout
+            .transcript
+            .contains(ratatui::layout::Position::new(x, y))
+        {
+            return;
+        }
+        let Some(target) = super::view::target_at(self, layout.transcript, y) else {
+            return;
+        };
+        if let Some(session) = self.active_entry_mut() {
+            session.transcript.toggle(target);
+        }
+        if let Mode::Browse { item } = &mut self.mode {
+            *item = target;
+        }
+        self.clamp_scroll();
+    }
+
+    /// Alt+Up / Alt+Down: scrolls so the previous or next user prompt is the
+    /// top row of the view; past the last one, to the bottom.
+    fn jump_to_prompt(&mut self, previous: bool) {
+        let width = self.transcript_columns();
+        let height = usize::from(self.transcript_height());
+        let Some(session) = self.active_entry_mut() else {
+            return;
+        };
+        let spans = session.transcript.item_spans(width);
+        let total = session.transcript.scroll_rows(width);
+        let max = total.saturating_sub(height);
+        let top = max.saturating_sub(session.scroll);
+        // The row of each prompt's text: its item starts with a blank row
+        // unless it is the first.
+        let mut prompts = session
+            .transcript
+            .items()
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| matches!(item, Item::User { .. }))
+            .map(|(i, _)| spans[i].0 + usize::from(i != 0));
+        let target = if previous {
+            prompts.rfind(|&row| row < top)
+        } else {
+            prompts.find(|&row| row > top)
+        };
+        match target {
+            Some(row) => {
+                session.scroll = max.saturating_sub(row.min(max));
+                session.follow = session.scroll == 0;
+            }
+            None if !previous => {
+                session.scroll = 0;
+                session.follow = true;
+            }
+            None => {}
+        }
+    }
+
     fn jump_to_bottom(&mut self) {
         if let Some(session) = self.active_entry_mut() {
             session.scroll = 0;
@@ -998,18 +1711,23 @@ impl App {
         let width = self.transcript_columns();
         let height = usize::from(self.transcript_height());
         self.active_entry_mut()
-            .map_or(0, |s| s.transcript.line_count(width))
+            .map_or(0, |s| s.transcript.scroll_rows(width))
             .saturating_sub(height)
     }
 
     /// Sends the input, or creates a session with it when there is none.
     fn submit(&mut self) -> Vec<Effect> {
-        if self.input.text().trim().is_empty() {
+        // Commands see the pastes, not their tokens.
+        let full = self.input.submit_text();
+        if full.trim().is_empty() {
             return Vec::new();
         }
-        if self.has_capability(capability::COMMANDS)
-            && let Some((name, args)) = parse_command(self.input.text())
-        {
+        let command = if self.has_capability(capability::COMMANDS) {
+            command_of(&full, &self.known_commands())
+        } else {
+            None
+        };
+        if let Some((name, args)) = command {
             return self.command_input(name, args);
         }
         if self
@@ -1021,28 +1739,39 @@ impl App {
             self.set_status(EXITED_MESSAGE, Some(until));
             return Vec::new();
         }
-        if self.has_capability(capability::COMMANDS) && self.input.text().starts_with("//") {
-            let text = self.input.take();
-            return self.send_text(text[1..].to_owned());
-        }
         let text = self.input.take();
         self.send_text(text)
     }
 
-    /// `/name args` typed and sent: `/help` is the TUI's own, anything
-    /// else runs in the active session.
+    /// `/name args` typed and sent: `TUI_COMMANDS` are the TUI's own,
+    /// anything else runs in the active session.
     fn command_input(&mut self, name: String, args: String) -> Vec<Effect> {
-        if CLIENT_COMMANDS.contains(&name.as_str()) {
+        if is_tui_command(&name) {
             self.input.take();
-            self.mode = Mode::Help;
-            return vec![Effect::ListCommands];
+            return match name.as_str() {
+                "help" => {
+                    self.mode = Mode::Help;
+                    vec![Effect::ListCommands]
+                }
+                "sessions" => self.command(Command::OpenSwitcher),
+                "new" => self.create(None),
+                "close" => self.command(Command::CloseSession),
+                _ => self.command(Command::FocusPanels),
+            };
         }
         let Some(session_id) = self.active.clone() else {
             let until = self.now + FAILURE_SHOWN_FOR;
             self.set_status(NO_SESSION_FOR_COMMAND, Some(until));
             return Vec::new();
         };
-        self.input.take();
+        let typed = self.input.take();
+        if name == "permissions" && args.is_empty() {
+            return self.want_modes(ModesFor::Picker);
+        }
+        if name == "model" && args.is_empty() {
+            return self.want_modes(ModesFor::Models);
+        }
+        self.typed_command = Some((name.clone(), args.clone(), typed));
         if let Some(session) = self.active_entry_mut() {
             session.scroll = 0;
             session.follow = true;
@@ -1050,6 +1779,473 @@ impl App {
         vec![Effect::RunCommand {
             session_id,
             name,
+            args,
+        }]
+    }
+
+    /// The modes (or models) of the active session's backend, when they are
+    /// known: from the command list, or fetched earlier for this session.
+    fn known_modes(&self, session_id: &str, command: &str) -> Option<Vec<String>> {
+        let spec = self
+            .commands
+            .iter()
+            .find(|c| c.name == command)?
+            .args
+            .first()?;
+        if !spec.values.is_empty() {
+            return Some(spec.values.clone());
+        }
+        self.arg_values
+            .as_ref()
+            .filter(|(s, asked, _)| s == session_id && *asked == values_asked(command))
+            .map(|(_, _, values)| values.clone())
+    }
+
+    /// The picker or Shift+Tab: with the modes at hand it acts at once, else
+    /// it asks the server for them (once) and acts on the answer.
+    fn want_modes(&mut self, wanted: ModesFor) -> Vec<Effect> {
+        let Some(session_id) = self.active.clone() else {
+            let until = self.now + FAILURE_SHOWN_FOR;
+            self.set_status(NO_SESSION_FOR_COMMAND, Some(until));
+            return Vec::new();
+        };
+        let command = wanted.command();
+        if let Some(values) = self.known_modes(&session_id, command) {
+            return self.modes_known(&session_id, wanted, &values);
+        }
+        let listed = self.commands.iter().any(|c| c.name == command);
+        if !listed || !self.has_capability(capability::COMPLETION) {
+            return self.modes_known(&session_id, wanted, &[]);
+        }
+        // One ask in flight: a second request only changes what is done.
+        let asking = self
+            .modes_wanted
+            .replace((session_id.clone(), wanted))
+            .is_some_and(|(s, _)| s == session_id);
+        if asking {
+            return Vec::new();
+        }
+        vec![Effect::Complete {
+            session_id,
+            name: command.into(),
+            args: String::new(),
+        }]
+    }
+
+    /// Acts on the backend's `values` (its modes, in its order): the picker
+    /// opens on the current one, Shift+Tab switches to the next; a backend
+    /// without modes says so for 5 s.
+    fn modes_known(
+        &mut self,
+        session_id: &str,
+        wanted: ModesFor,
+        values: &[String],
+    ) -> Vec<Effect> {
+        let Some(session) = self.sessions.iter().find(|s| s.info.id == session_id) else {
+            return Vec::new();
+        };
+        let current = session.info.mode.as_deref().unwrap_or("default");
+        let model = session.info.model.clone();
+        let backend = session.info.backend.clone();
+        if values.is_empty() {
+            let until = self.now + FAILURE_SHOWN_FOR;
+            let why = if wanted == ModesFor::Models {
+                modes::NO_MODELS
+            } else {
+                modes::NO_MODES
+            };
+            self.set_status(&format!("{backend} {why}"), Some(until));
+            return Vec::new();
+        }
+        match wanted {
+            ModesFor::Picker | ModesFor::Models => {
+                let entries = if wanted == ModesFor::Models {
+                    modes::model_entries(values, model.as_deref())
+                } else {
+                    modes::entries(values, Some(current), &modes::display_name(&backend))
+                };
+                let selected = entries.iter().position(|e| e.current).unwrap_or(0);
+                self.mode = Mode::Pick {
+                    session_id: session_id.to_owned(),
+                    command: wanted.command().to_owned(),
+                    entries,
+                    selected,
+                };
+                Vec::new()
+            }
+            ModesFor::Cycle => modes::next(values, Some(current))
+                .map(|mode| Effect::RunCommand {
+                    session_id: session_id.to_owned(),
+                    name: "permissions".into(),
+                    args: mode,
+                })
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    /// The keys the open popup takes; None leaves the key to the input.
+    fn popup_command(&mut self, command: &Command, popup: &PopupModel) -> Option<Vec<Effect>> {
+        let text = self.input.text().to_owned();
+        let count = popup.ranked.len();
+        match command {
+            Command::Up | Command::Down => {
+                let next = if *command == Command::Up {
+                    popup.selected.checked_sub(1).unwrap_or(count - 1)
+                } else {
+                    (popup.selected + 1) % count
+                };
+                self.popup_selected = (text, next);
+                Some(Vec::new())
+            }
+            Command::Escape => {
+                self.popup_dismissed = Some(text);
+                Some(Vec::new())
+            }
+            Command::Complete => {
+                let (entry, _) = popup.picked()?;
+                self.popup_pick(popup, &entry.label);
+                let refresh = matches!(popup.completion, Completion::Commands { .. });
+                Some(if refresh {
+                    vec![Effect::ListCommands]
+                } else {
+                    Vec::new()
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Replaces the token being completed with `label` and a space.
+    fn popup_pick(&mut self, popup: &PopupModel, label: &str) {
+        // The whole token, also the part after the cursor.
+        let cursor = self.input.cursor;
+        let start = popup.start.min(cursor);
+        let end = cursor
+            + self.input.text[cursor..]
+                .find(char::is_whitespace)
+                .unwrap_or(self.input.text.len() - cursor);
+        // A space already follows: step over it rather than add another.
+        let spaced = self.input.text[end..].starts_with(' ');
+        let inserted = if spaced {
+            label.to_owned()
+        } else {
+            format!("{label} ")
+        };
+        self.input.text.replace_range(start..end, &inserted);
+        self.input.cursor = start + inserted.len() + usize::from(spaced);
+        self.input.browsing = None;
+        self.popup_selected = (String::new(), 0);
+    }
+
+    /// The completion popup for the input, if one is open: the commands
+    /// matching `/pre`, or the values of the argument being typed.
+    pub fn popup(&self) -> Option<PopupModel> {
+        if !self.popup_open() {
+            return None;
+        }
+        let text = self.input.text();
+        let completion = popup::completion_at(text, self.input.cursor)?;
+        // Paths are listed here; everything else is the server's.
+        if !matches!(completion, Completion::Path { .. })
+            && !self.has_capability(capability::COMMANDS)
+        {
+            return None;
+        }
+        let facts = self.status_facts();
+        let (title, entries, query) = match &completion {
+            Completion::Commands { query } => (
+                "Commands".to_owned(),
+                self.command_entries().into(),
+                query.clone(),
+            ),
+            Completion::Arg {
+                command,
+                index,
+                query,
+            } => {
+                let info = self.commands.iter().find(|c| c.name == *command)?;
+                let spec = info
+                    .args
+                    .get(*index)
+                    .or_else(|| info.args.last().filter(|a| a.kind == ArgKind::Rest))?;
+                let title = format!("/{command} {}", spec.name);
+                let hint = |spec: &h7_protocol::plugin::ArgSpec| Entry {
+                    label: format!("<{}>", spec.name),
+                    detail: spec.description.clone(),
+                    tag: String::new(),
+                    current: false,
+                    disabled: Some("type a value".into()),
+                    danger: false,
+                    lead: Vec::new(),
+                    tag_tone: None,
+                };
+                let entries = match spec.kind {
+                    ArgKind::Enum => {
+                        let values = if spec.values.is_empty() {
+                            let asked = self.popup_asked(command, *index);
+                            self.arg_values
+                                .as_ref()
+                                .filter(|(s, at, _)| {
+                                    Some(s.as_str()) == self.active.as_deref() && *at == asked
+                                })
+                                .map(|(_, _, v)| v.clone())
+                                .unwrap_or_default()
+                        } else {
+                            spec.values.clone()
+                        };
+                        let now = match spec.name.as_str() {
+                            "model" => facts.model,
+                            "mode" => facts.mode,
+                            _ => None,
+                        };
+                        if values.is_empty() {
+                            vec![hint(spec)]
+                        } else {
+                            values
+                                .into_iter()
+                                .map(|value| Entry {
+                                    current: now == Some(value.as_str()),
+                                    label: value,
+                                    detail: String::new(),
+                                    tag: String::new(),
+                                    disabled: None,
+                                    danger: false,
+                                    lead: Vec::new(),
+                                    tag_tone: None,
+                                })
+                                .collect()
+                        }
+                    }
+                    ArgKind::Session => self
+                        .sessions
+                        .iter()
+                        .map(|s| Entry {
+                            label: s.info.id.clone(),
+                            detail: match s.info.model.as_deref() {
+                                Some(model) => {
+                                    format!("{} {} {model}", s.info.backend, self.glyphs().sep)
+                                }
+                                None => s.info.backend.clone(),
+                            },
+                            tag: s
+                                .info
+                                .cwd
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                            current: Some(s.info.id.as_str()) == self.active.as_deref(),
+                            disabled: None,
+                            danger: false,
+                            lead: Vec::new(),
+                            tag_tone: None,
+                        })
+                        .collect(),
+                    // The path walker comes later.
+                    ArgKind::Path => return None,
+                    ArgKind::Rest | ArgKind::String => vec![hint(spec)],
+                };
+                (title, entries.into(), query.clone())
+            }
+            Completion::Path { query } => {
+                let cache = self
+                    .walk
+                    .as_ref()
+                    .filter(|w| w.root == self.mention_root())?;
+                (
+                    "Files".to_owned(),
+                    Arc::clone(&cache.entries),
+                    query.clone(),
+                )
+            }
+        };
+        let ranked = if let Completion::Path { .. } = completion
+            && let Some(cache) = &self.walk
+        {
+            let mut memo = cache.memo.lock().unwrap_or_else(|e| e.into_inner());
+            match memo.as_ref().filter(|(q, _)| *q == query) {
+                Some((_, ranked)) => ranked.clone(),
+                None => {
+                    let ranked = popup::rank(&entries, &query);
+                    *memo = Some((query.clone(), ranked.clone()));
+                    ranked
+                }
+            }
+        } else if entries.iter().all(|e| e.disabled.is_some()) {
+            (0..entries.len()).map(|i| (i, Vec::new())).collect()
+        } else {
+            popup::rank(&entries, &query)
+        };
+        if ranked.is_empty() {
+            return None;
+        }
+        let selected = if self.popup_selected.0 == text {
+            self.popup_selected.1.min(ranked.len() - 1)
+        } else {
+            0
+        };
+        // A command's label carries its slash, which the query leaves out.
+        // A path's `@` is replaced too.
+        let slash = usize::from(matches!(
+            completion,
+            Completion::Commands { .. } | Completion::Path { .. }
+        ));
+        let start = self.input.cursor - query.len() - slash;
+        Some(PopupModel {
+            title,
+            entries,
+            ranked,
+            selected,
+            completion,
+            start,
+        })
+    }
+
+    /// Whether a popup may open now (it still needs something to complete).
+    fn popup_allowed(&self) -> bool {
+        self.has_capability(capability::COMMANDS) && self.popup_open()
+    }
+
+    /// The directory `@` completes paths of: the session's, else this one.
+    fn mention_root(&self) -> PathBuf {
+        self.active_session()
+            .map_or_else(|| self.cwd.clone(), |s| s.cwd.clone())
+    }
+
+    /// Asks for a walk of the session directory when `@path` is being typed
+    /// and the last walk is missing, of another directory or over 10 s old.
+    fn walk_fetch(&mut self) -> Vec<Effect> {
+        if !self.popup_open()
+            || !matches!(
+                popup::completion_at(self.input.text(), self.input.cursor),
+                Some(Completion::Path { .. })
+            )
+        {
+            return Vec::new();
+        }
+        let root = self.mention_root();
+        let fresh = self.walk.as_ref().is_some_and(|w| {
+            w.root == root && self.now.saturating_duration_since(w.at) < WALK_MAX_AGE
+        });
+        if fresh || self.walk_asked.as_ref() == Some(&root) {
+            return Vec::new();
+        }
+        self.walk_asked = Some(root.clone());
+        vec![Effect::Walk { root }]
+    }
+
+    /// Whether a popup may open now, whatever it completes.
+    fn popup_open(&self) -> bool {
+        self.mode == Mode::Normal
+            && self.search.is_none()
+            && !self.disconnected
+            && self.ui.focus().is_none()
+            && self.ui.top_overlay(self.active.as_deref()).is_none()
+            && self.popup_dismissed.as_deref() != Some(self.input.text())
+    }
+
+    /// The popup's rows for command names: `/help`, then the listed commands.
+    fn command_entries(&self) -> Vec<Entry> {
+        let tag = |plugin: &str| {
+            if plugin == BUILTIN_PLUGIN {
+                BUILTIN_TAG.to_owned()
+            } else {
+                plugin.to_owned()
+            }
+        };
+        let mut entries: Vec<Entry> = TUI_COMMANDS
+            .iter()
+            .map(|(name, detail)| Entry {
+                label: format!("/{name}"),
+                detail: (*detail).into(),
+                tag: BUILTIN_TAG.into(),
+                current: false,
+                disabled: None,
+                danger: false,
+                lead: Vec::new(),
+                tag_tone: None,
+            })
+            .collect();
+        entries.extend(self.commands.iter().map(|c| Entry {
+            label: format!("/{}", c.name),
+            detail: c.description.clone(),
+            tag: tag(&c.plugin),
+            current: false,
+            disabled: None,
+            danger: false,
+            lead: Vec::new(),
+            tag_tone: None,
+        }));
+        entries
+    }
+
+    /// Whether the view has room for the popup card above the rule.
+    fn popup_fits(&self) -> bool {
+        let layout = self.layout_in(Rect::new(0, 0, self.size.0, self.size.1));
+        layout.rule.y.saturating_sub(layout.transcript.y) > 4 && layout.transcript.width > 2
+    }
+
+    /// The input a fetch for the values of argument `index` of `/command`
+    /// asks at: the words before it.
+    fn popup_asked(&self, command: &str, index: usize) -> String {
+        let text = &self.input.text()[..self.input.cursor];
+        let args = text
+            .strip_prefix('/')
+            .and_then(|rest| rest.split_once(char::is_whitespace))
+            .map_or("", |(_, args)| args);
+        let done: Vec<&str> = args.split_whitespace().take(index).collect();
+        let before = if done.is_empty() {
+            String::new()
+        } else {
+            format!("{} ", done.join(" "))
+        };
+        format!("/{command} {before}")
+    }
+
+    /// Asks the server for the values of an enum argument the command list
+    /// did not carry (the models and modes of the session's agent), once.
+    fn popup_fetch(&mut self) -> Vec<Effect> {
+        let Some(PopupModel {
+            completion: Completion::Arg { command, index, .. },
+            ..
+        }) = self.popup()
+        else {
+            // Not completing an argument any more: nothing is awaited.
+            self.arg_asked = None;
+            return Vec::new();
+        };
+        let Some(session_id) = self.active.clone() else {
+            return Vec::new();
+        };
+        let missing = self
+            .commands
+            .iter()
+            .find(|c| c.name == command)
+            .and_then(|c| c.args.get(index))
+            .is_some_and(|a| a.kind == ArgKind::Enum && a.values.is_empty());
+        if !missing || !self.has_capability(capability::COMPLETION) {
+            return Vec::new();
+        }
+        let asked = self.popup_asked(&command, index);
+        if self
+            .arg_values
+            .as_ref()
+            .is_some_and(|(s, at, _)| *s == session_id && *at == asked)
+            || self
+                .arg_asked
+                .as_ref()
+                .is_some_and(|(s, at)| *s == session_id && *at == asked)
+        {
+            return Vec::new();
+        }
+        let args = asked
+            .strip_prefix(&format!("/{command} "))
+            .unwrap_or_default()
+            .to_owned();
+        self.arg_asked = Some((session_id.clone(), asked));
+        vec![Effect::Complete {
+            session_id,
+            name: command,
             args,
         }]
     }
@@ -1070,9 +2266,9 @@ impl App {
         if let Some((name, args)) = prefix.split_once(char::is_whitespace) {
             return self.complete_args(name.to_owned(), args.to_owned());
         }
-        let names: Vec<&str> = CLIENT_COMMANDS
+        let names: Vec<&str> = TUI_COMMANDS
             .iter()
-            .copied()
+            .map(|(name, _)| *name)
             .chain(self.commands.iter().map(|c| c.name.as_str()))
             .filter(|name| name.starts_with(prefix))
             .collect();
@@ -1156,7 +2352,7 @@ impl App {
                     .collect::<Vec<_>>()
                     .join(" ");
                 if candidates.len() > MAX_LISTED_CANDIDATES {
-                    listing.push_str(" …");
+                    listing.push_str(&format!(" {}", self.glyphs().ellipsis));
                 }
                 let until = self.now + FAILURE_SHOWN_FOR;
                 self.set_status(&listing, Some(until));
@@ -1165,14 +2361,15 @@ impl App {
     }
 
     /// A key a plugin may have bound: runs its command in the active session.
+    /// The keymap's keys never get here: the user's bindings come first.
     fn bound(&mut self, name: &str) -> Vec<Effect> {
-        if keys::BUILTIN_KEYS.contains(&name) {
+        if self.keymap.get(name).is_some() {
             return Vec::new();
         }
         let Some(binding) = self.keys.iter().find(|b| b.key == name).cloned() else {
             return Vec::new();
         };
-        // The server refuses these bindings: a plugin's arguments to `/mode`
+        // The server refuses these bindings: a plugin's arguments to `/permissions`
         // could pick a mode plugins may not. Ignored here too.
         if BUILTIN_COMMANDS.contains(&binding.command.as_str()) {
             return Vec::new();
@@ -1240,6 +2437,9 @@ impl App {
                 if let Some(session) = self.active_entry_mut() {
                     session.scroll = 0;
                     session.follow = true;
+                    if session.info.state == SessionState::Running {
+                        session.queued.push(text.clone());
+                    }
                 }
                 vec![Effect::Send { session_id, text }]
             }
@@ -1249,7 +2449,8 @@ impl App {
 
     fn create(&mut self, text: Option<String>) -> Vec<Effect> {
         self.awaiting_create = true;
-        self.set_status(STARTING_MESSAGE, None);
+        let starting = self.starting_message();
+        self.set_status(&starting, None);
         vec![Effect::Create { text }]
     }
 
@@ -1261,25 +2462,28 @@ impl App {
         if self
             .status
             .as_ref()
-            .is_some_and(|s| s.text == STARTING_MESSAGE)
+            .is_some_and(|s| s.text == self.starting_message())
         {
             self.status = None;
         }
         let listed = self.sessions.iter().any(|s| s.info.id == id);
         if !listed {
-            self.sessions.push(Session::new(SessionInfo {
-                id: id.clone(),
-                backend: String::new(),
-                cwd: self.cwd.clone(),
-                state: SessionState::Starting,
-                created_at_ms: 0,
-                last_seq: 0,
-                queued: 0,
-                pending_approvals: 0,
-                model: None,
-                mode: None,
-                labels: Default::default(),
-            }));
+            self.sessions.push(Session::new(
+                SessionInfo {
+                    id: id.clone(),
+                    backend: String::new(),
+                    cwd: self.cwd.clone(),
+                    state: SessionState::Starting,
+                    created_at_ms: 0,
+                    last_seq: 0,
+                    queued: 0,
+                    pending_approvals: 0,
+                    model: None,
+                    mode: None,
+                    labels: Default::default(),
+                },
+                self.tools,
+            ));
             self.unlisted = Some(id.clone());
         }
         let mut effects = self.switch_to(&id);
@@ -1308,7 +2512,7 @@ impl App {
                         session.info.model = model;
                         session
                     }
-                    None => Session::new(info),
+                    None => Session::new(info, self.tools),
                 },
             )
             .collect();
@@ -1331,9 +2535,9 @@ impl App {
         {
             self.cancel_close();
         }
-        if let Mode::Switcher { selected } = &mut self.mode {
-            *selected = (*selected).min(self.sessions.len().saturating_sub(1));
-        }
+        let mut mode = std::mem::replace(&mut self.mode, Mode::Normal);
+        self.clamp_switcher(&mut mode);
+        self.mode = mode;
 
         if self.picked {
             return Vec::new();
@@ -1374,8 +2578,12 @@ impl App {
             return Vec::new();
         }
         let mut effects = Vec::new();
+        // The cursor is an index into the transcript being left.
+        if matches!(self.mode, Mode::Browse { .. }) {
+            self.mode = Mode::Normal;
+        }
         if let Some(old) = self.active.take()
-            && self.has_capability(UNSUBSCRIBE)
+            && self.has_capability(capability::UNSUBSCRIBE)
         {
             effects.push(Effect::Unsubscribe { session_id: old });
         }
@@ -1405,13 +2613,40 @@ impl App {
         // as many lines as the event adds.
         // Only items that changed are wrapped again (see
         // `Transcript::line_count`).
-        let before = (!session.follow).then(|| session.transcript.line_count(width));
+        let before = (!session.follow).then(|| session.transcript.scroll_rows(width));
         let dropped = session.transcript.dropped();
-        if !session.transcript.apply(seq, event) {
+        // What the session listing already counted is a replay: it has no
+        // duration to time.
+        let applied = if seq > session.replay_until {
+            session.transcript.apply_live(seq, event, self.now)
+        } else {
+            session.transcript.apply(seq, event)
+        };
+        if !applied {
             return;
         }
+        if let AgentEvent::UserMessage { text, .. } = event
+            && let Some(at) = session.queued.iter().position(|q| q.trim() == text.trim())
+        {
+            // Entries before it never echoed: they are not waiting any more.
+            session.queued.drain(..=at);
+        }
+        let moved = session.transcript.dropped() - dropped;
+        if moved > 0
+            && self.active.as_deref() == Some(session_id)
+            && let Mode::Browse { item } = &mut self.mode
+        {
+            // The oldest items went and a notice took the top when there
+            // was none: the cursor moves with its item, or leaves if the
+            // item is gone.
+            let first = usize::from(dropped > 0);
+            match transcript::shift_target(*item, first, moved, usize::from(dropped == 0)) {
+                Some(target) => *item = target,
+                None => self.mode = Mode::Normal,
+            }
+        }
         if let Some(before) = before {
-            let after = session.transcript.line_count(width);
+            let after = session.transcript.scroll_rows(width);
             if session.transcript.dropped() == dropped {
                 session.scroll = session.scroll.saturating_add(after).saturating_sub(before);
             } else {
@@ -1428,32 +2663,43 @@ impl App {
             AgentEvent::SessionStarted {
                 model: Some(model), ..
             } => session.info.model = Some(model.clone()),
+            // The backend's own word on its mode: the status follows it at
+            // once, before the list says so.
+            AgentEvent::ModeChanged { mode } => session.info.mode = Some(mode.clone()),
+            // The cost is not shown anywhere in the TUI.
             AgentEvent::Usage {
                 input_tokens,
                 output_tokens,
-                cost_usd,
+                ..
             } => {
                 session.input_tokens = session.input_tokens.saturating_add(*input_tokens);
                 session.output_tokens = session.output_tokens.saturating_add(*output_tokens);
-                if let Some(cost) = cost_usd {
-                    *session.cost_usd.get_or_insert(0.0) += cost;
-                }
             }
             AgentEvent::ApprovalRequested {
-                id, tool, input, ..
+                id,
+                tool,
+                kind,
+                input,
             } => {
+                let questions = (tool == question::QUESTION_TOOL)
+                    .then(|| question::parse(input))
+                    .flatten();
                 session.approvals.push(PendingApproval {
                     id: id.clone(),
                     tool: transcript::sanitize(tool),
+                    kind: *kind,
                     input: input.clone(),
+                    questions,
                 });
             }
             AgentEvent::ApprovalResolved { id, .. } => {
                 session.approvals.retain(|a| &a.id != id);
                 self.answered.remove(&(session_id.to_owned(), id.clone()));
             }
+            AgentEvent::TurnCompleted { .. } => session.interrupting = false,
             AgentEvent::SessionExited { .. } => {
                 session.info.state = SessionState::Exited;
+                session.interrupting = false;
                 for approval in session.approvals.drain(..) {
                     self.answered.remove(&(session_id.to_owned(), approval.id));
                 }
@@ -1468,6 +2714,14 @@ impl App {
         match self.sessions.iter_mut().find(|s| s.info.id == session_id) {
             Some(session) if session.info.state != state => {
                 session.info.state = state;
+                if state != SessionState::Running {
+                    session.interrupting = false;
+                }
+                if state == SessionState::Exited
+                    || (state == SessionState::Idle && session.info.queued == 0)
+                {
+                    session.queued.clear();
+                }
                 vec![Effect::RefreshSessions]
             }
             _ => Vec::new(),
@@ -1478,17 +2732,48 @@ impl App {
     /// Normal and Approval follow it, and a new approval ends the
     /// screensaver. The switcher and help are left alone.
     fn settle_mode(&mut self) {
-        let pending = self.active_pending().map(|a| a.id.clone());
+        let pending = self.active_pending().map(|a| {
+            let questions = if self.asks_inline(a) {
+                a.questions.clone()
+            } else {
+                None
+            };
+            (a.id.clone(), questions)
+        });
+        let session_id = self.active.clone().unwrap_or_default();
         let before = self.mode.clone();
+        let asking = |approval_id: &str, questions| {
+            Mode::Question(Box::new(QuestionFlow::new(
+                &session_id,
+                approval_id,
+                questions,
+            )))
+        };
         match (&self.mode, pending) {
-            (Mode::Normal | Mode::Approval { .. }, Some(approval_id)) => {
+            // Already asking these: what was picked so far stays.
+            (Mode::Question(flow), Some((approval_id, Some(_))))
+                if flow.approval_id == approval_id && flow.session_id == session_id => {}
+            (
+                Mode::Normal | Mode::Approval { .. } | Mode::Browse { .. } | Mode::Question(_),
+                Some((approval_id, Some(questions))),
+            ) => {
+                self.mode = asking(&approval_id, questions);
+            }
+            (Mode::Screensaver, Some((approval_id, Some(questions)))) => {
+                self.last_activity = self.now;
+                self.mode = asking(&approval_id, questions);
+            }
+            (
+                Mode::Normal | Mode::Approval { .. } | Mode::Browse { .. } | Mode::Question(_),
+                Some((approval_id, None)),
+            ) => {
                 self.mode = Mode::Approval { approval_id };
             }
-            (Mode::Screensaver, Some(approval_id)) => {
+            (Mode::Screensaver, Some((approval_id, None))) => {
                 self.last_activity = self.now;
                 self.mode = Mode::Approval { approval_id };
             }
-            (Mode::Approval { .. }, None) => self.mode = Mode::Normal,
+            (Mode::Approval { .. } | Mode::Question(_), None) => self.mode = Mode::Normal,
             _ => {}
         }
         if self.mode != before && matches!(self.mode, Mode::Approval { .. }) {
@@ -1520,7 +2805,7 @@ impl App {
             return;
         }
         self.status = Some(Status {
-            text: text.to_owned(),
+            text: self.glyphs().text(text),
             until,
         });
     }
@@ -1531,6 +2816,67 @@ impl App {
     }
 
     // ----- read-only accessors for the view -----
+
+    /// The sessions the switcher lists: indices into `sessions()`, the ones
+    /// whose id, backend, model or directory match `filter` (all of them
+    /// without one), best match first.
+    pub fn switcher_ranked(&self, filter: Option<&str>) -> Vec<usize> {
+        let query = filter.unwrap_or("").trim();
+        if query.is_empty() {
+            return (0..self.sessions.len()).collect();
+        }
+        let entries: Vec<Entry> = self
+            .sessions
+            .iter()
+            .map(|s| Entry {
+                label: format!(
+                    "{} {} {} {}",
+                    s.info.id,
+                    s.info.backend,
+                    s.info.model.as_deref().unwrap_or(""),
+                    s.info.cwd.display()
+                ),
+                detail: String::new(),
+                tag: String::new(),
+                current: false,
+                disabled: None,
+                danger: false,
+                lead: Vec::new(),
+                tag_tone: None,
+            })
+            .collect();
+        popup::rank(&entries, query)
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn switcher_session(&self, selected: usize, filter: Option<&str>) -> Option<&Session> {
+        let index = *self.switcher_ranked(filter).get(selected)?;
+        self.sessions.get(index)
+    }
+
+    /// Keeps a switcher selection inside what the filter leaves.
+    fn clamp_switcher(&self, mode: &mut Mode) {
+        if let Mode::Switcher { selected, filter } = mode {
+            let last = self
+                .switcher_ranked(filter.as_deref())
+                .len()
+                .saturating_sub(1);
+            *selected = (*selected).min(last);
+        }
+    }
+
+    /// What the preview pane of the switcher shows of a session: its
+    /// transcript (empty until this client has loaded it) and token total.
+    /// Never its cost.
+    pub fn session_preview(&self, id: &str) -> Option<(&[Item], u64)> {
+        let s = self.sessions.iter().find(|s| s.info.id == id)?;
+        Some((
+            s.transcript.items(),
+            s.input_tokens.saturating_add(s.output_tokens),
+        ))
+    }
 
     /// The current mode.
     pub fn mode(&self) -> &Mode {
@@ -1553,9 +2899,156 @@ impl App {
         self.active_entry().map(|s| &s.info)
     }
 
+    /// The model's clock: the time of the last tick.
+    pub fn now(&self) -> Instant {
+        self.now
+    }
+
+    /// What the session on screen is doing.
+    pub fn phase(&self) -> Phase {
+        let Some(session) = self.active_entry() else {
+            return Phase::Idle;
+        };
+        let state = session.info.state;
+        if state == SessionState::Exited {
+            return Phase::Idle;
+        }
+        if self.active_pending().is_some() {
+            return Phase::Waiting;
+        }
+        if session.interrupting && state == SessionState::Running {
+            return Phase::Stopping;
+        }
+        if state == SessionState::Starting {
+            return Phase::Starting;
+        }
+        if state != SessionState::Running {
+            return Phase::Idle;
+        }
+        if let Some(Item::Tool {
+            name,
+            kind,
+            subject,
+            ..
+        }) = session.transcript.running_tool()
+        {
+            return Phase::Tool {
+                verb: super::tools::verb_ing(*kind, name),
+                subject: {
+                    let text: String = subject.iter().map(|seg| seg.text.as_str()).collect();
+                    if *kind == ToolKind::Edit {
+                        super::tools::spell_move(&text, self.glyphs())
+                    } else {
+                        text
+                    }
+                },
+            };
+        }
+        if session.transcript.writing() {
+            return Phase::Writing;
+        }
+        Phase::Thinking
+    }
+
+    /// Whether the session on screen is doing anything.
+    pub fn is_working(&self) -> bool {
+        self.phase() != Phase::Idle
+    }
+
+    /// How long the turn on screen has run, if this client saw it begin.
+    pub fn turn_elapsed(&self) -> Option<Duration> {
+        let started = self.active_entry()?.transcript.turn_started()?;
+        Some(self.now.saturating_duration_since(started))
+    }
+
+    /// Frame of the spinner: one per 100 ms of the model's clock, and still
+    /// under reduced motion.
+    pub fn spin_frame(&self) -> u64 {
+        if self.caps.reduced_motion {
+            return 0;
+        }
+        let millis = self.now.saturating_duration_since(self.born).as_millis();
+        u64::try_from(millis / 100).unwrap_or(0)
+    }
+
+    /// Whether anything on screen moves between frames: a spinner turns while
+    /// the session works, unless motion is reduced, or it only waits for the
+    /// user and no running tool row spins.
+    pub fn animating(&self) -> bool {
+        if self.caps.reduced_motion {
+            return false;
+        }
+        if matches!(self.mode, Mode::Switcher { .. })
+            && self
+                .sessions
+                .iter()
+                .any(|s| s.info.state == SessionState::Running && s.info.pending_approvals == 0)
+        {
+            return true;
+        }
+        match self.phase() {
+            Phase::Idle => false,
+            Phase::Waiting => self
+                .active_entry()
+                .is_some_and(|s| s.transcript.running_tool().is_some()),
+            _ => true,
+        }
+    }
+
+    /// What a tick changes on screen while something works: the spinner
+    /// frame, or when nothing animates the elapsed seconds.
+    pub fn working_step(&self) -> u64 {
+        if self.animating() {
+            self.spin_frame()
+        } else if self.is_working() {
+            self.turn_elapsed().map_or(0, |d| d.as_secs())
+        } else {
+            0
+        }
+    }
+
+    /// Whether event `seq` of a session arrived live, not in a replay.
+    pub fn is_live(&self, session_id: &str, seq: u64) -> bool {
+        self.sessions
+            .iter()
+            .find(|s| s.info.id == session_id)
+            .is_some_and(|s| seq > s.replay_until)
+    }
+
+    /// Whether the terminal asked for less motion.
+    pub fn reduced_motion(&self) -> bool {
+        self.caps.reduced_motion
+    }
+
+    /// Terminal capabilities.
+    pub fn caps(&self) -> Caps {
+        self.caps
+    }
+
+    /// Sessions the screensaver's caption names as running: those whose
+    /// agent is starting or at work.
+    pub fn saver_sessions(&self) -> usize {
+        self.sessions
+            .iter()
+            .filter(|s| matches!(s.info.state, SessionState::Running | SessionState::Starting))
+            .count()
+    }
+
     /// The active session's transcript items (empty without one).
     pub fn transcript(&self) -> &[Item] {
         self.active_entry().map_or(&[], |s| s.transcript.items())
+    }
+
+    /// What the active transcript shows open, and the browse cursor.
+    pub fn expansion(&self) -> Expansion<'_> {
+        let selected = match self.mode {
+            Mode::Browse { item } => Some(item),
+            _ => None,
+        };
+        match self.active_entry() {
+            Some(session) => session.transcript.expansion(selected),
+            None => Expansion::none(),
+        }
     }
 
     /// Wrapped lines the transcript is scrolled up from the bottom.
@@ -1575,8 +3068,90 @@ impl App {
         self.input.lines()
     }
 
-    /// The input's whole text. For the tests: the view draws `input_rows`.
-    #[cfg(test)]
+    /// Rows the queued-message preview takes above the status rule: two
+    /// messages and a `+N more` row at most.
+    pub fn queued_rows(&self) -> u16 {
+        let n = self.active_entry().map_or(0, |s| s.queued.len());
+        let shown = n.min(2) + usize::from(n > 2);
+        u16::try_from(shown).unwrap_or(3)
+    }
+
+    /// The messages queued behind the running turn of the active session.
+    pub fn queued(&self) -> &[String] {
+        self.active_entry().map_or(&[], |s| s.queued.as_slice())
+    }
+
+    /// The history search in progress: (query, whether it found an entry).
+    pub fn history_search(&self) -> Option<(&str, bool)> {
+        self.search
+            .as_ref()
+            .map(|s| (s.query.as_str(), s.hit.is_some()))
+    }
+
+    /// What a key does while the history search is on, or `None` to let it
+    /// end the search and act as usual.
+    fn search_command(&mut self, command: &Command) -> Option<Vec<Effect>> {
+        let search = self.search.as_mut()?;
+        match command {
+            Command::Insert(c) => {
+                search.query.push(*c);
+                let from = self.input.history.len();
+                self.search_from(from);
+            }
+            Command::Backspace => {
+                search.query.pop();
+                let from = self.input.history.len();
+                self.search_from(from);
+            }
+            Command::HistorySearch => {
+                let from = search.hit.unwrap_or(self.input.history.len());
+                self.search_from(from);
+            }
+            Command::Escape => {
+                if let Some(search) = self.search.take() {
+                    self.input.set_text(search.draft);
+                }
+            }
+            Command::Submit => self.search = None,
+            _ => {
+                self.search = None;
+                return None;
+            }
+        }
+        Some(Vec::new())
+    }
+
+    /// Shows the newest history entry before index `from` that holds the
+    /// query, or the draft when the query is empty or nothing holds it.
+    fn search_from(&mut self, from: usize) {
+        let Some(search) = self.search.as_mut() else {
+            return;
+        };
+        let needle = search.query.to_lowercase();
+        let found = if needle.is_empty() {
+            None
+        } else {
+            self.input.history[..from.min(self.input.history.len())]
+                .iter()
+                .rposition(|entry| entry.to_lowercase().contains(&needle))
+        };
+        match found {
+            Some(index) => {
+                search.hit = Some(index);
+                let entry = self.input.history[index].clone();
+                self.input.set_text(entry);
+            }
+            None if needle.is_empty() => {
+                search.hit = None;
+                let draft = search.draft.clone();
+                self.input.set_text(draft);
+            }
+            // Nothing older: the entry shown stays.
+            None => {}
+        }
+    }
+
+    /// The input's whole text (the view draws `input_rows`).
     pub fn input_text(&self) -> &str {
         self.input.text()
     }
@@ -1588,6 +3163,11 @@ impl App {
         self.input.cursor()
     }
 
+    /// The directory this client runs in.
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
     /// What the status line shows.
     pub fn status_facts(&self) -> StatusFacts<'_> {
         let session = self.active_entry();
@@ -1595,11 +3175,11 @@ impl App {
             session_id: session.map(|s| s.info.id.as_str()),
             backend: session.map(|s| s.info.backend.as_str()),
             model: session.and_then(|s| s.info.model.as_deref()),
+            mode: session.and_then(|s| s.info.mode.as_deref()),
             state: session.map(|s| s.info.state),
             queued: session.map_or(0, |s| s.info.queued),
             input_tokens: session.map_or(0, |s| s.input_tokens),
             output_tokens: session.map_or(0, |s| s.output_tokens),
-            cost_usd: session.and_then(|s| s.cost_usd),
             active_index: self.active_index(),
             session_count: self.sessions.len(),
             segments: session.map_or(&[], |s| s.segments.as_slice()),
@@ -1615,7 +3195,8 @@ impl App {
     /// is one row (`summary`); when `show_full` is set (`v`), the view draws
     /// `full_input` as an overlay above the bar, not inside it.
     pub fn pending_approval(&self) -> Option<ApprovalPrompt<'_>> {
-        let approval = self.active_pending()?;
+        let approval = self.active_pending().filter(|a| !self.asks_inline(a))?;
+        let session = self.active_entry()?;
         Some(ApprovalPrompt {
             id: &approval.id,
             tool: &approval.tool,
@@ -1623,6 +3204,23 @@ impl App {
             full_input: serde_json::to_string_pretty(&approval.input)
                 .unwrap_or_else(|_| approval.input.to_string()),
             show_full: self.show_full_input,
+            kind: approval.kind,
+            input: &approval.input,
+            subject: card::target(
+                approval.kind,
+                &approval.tool,
+                &approval.input,
+                &session.info.cwd,
+            ),
+            agent: card::agent_name(&session.info.backend),
+            index: 1,
+            count: session
+                .approvals
+                .iter()
+                .filter(|a| !self.is_answered(&session.info.id, &a.id))
+                .count(),
+            guard_left: self.approval_guard_left(),
+            compact: self.show_full_input && self.details_fit(),
         })
     }
 
@@ -1645,17 +3243,84 @@ impl App {
         Some(PluginPrompt {
             name: &info.name,
             asks: transcript::sanitize(&asks).replace('\n', " "),
+            guard_left: self.plugin_guard_left(),
         })
+    }
+
+    /// Rows the card needs at `width`: a tool's or a plugin's approval, else
+    /// none. The layout clamps it.
+    pub fn card_rows(&self, width: u16) -> u16 {
+        if let Some(prompt) = self.pending_approval() {
+            card::card_height(&prompt, width, self.glyphs())
+        } else if let Some(prompt) = self.plugin_prompt() {
+            card::plugin_card_height(&prompt, width, self.glyphs())
+        } else {
+            0
+        }
+    }
+
+    /// Whether the transcript keeps `MIN_TRANSCRIPT_ROWS` above a one-row
+    /// card: the full input then has a box to be drawn in.
+    fn details_fit(&self) -> bool {
+        let (columns, rows) = self.size;
+        let below = self.bar_rows(Region::Header)
+            + self.bar_rows(Region::Statusline)
+            + self.input_layout(self.input_cols(columns)).0
+            + layout::RULE_ROWS
+            + 1;
+        rows.saturating_sub(below) >= layout::MIN_TRANSCRIPT_ROWS
+    }
+
+    /// How long the pending approval's keys stay locked.
+    fn approval_guard_left(&self) -> Duration {
+        if matches!(self.mode, Mode::Approval { .. }) {
+            APPROVAL_GUARD.saturating_sub(self.now.saturating_duration_since(self.approval_shown))
+        } else {
+            Duration::ZERO
+        }
+    }
+
+    /// How long the plugin approval's keys stay locked.
+    fn plugin_guard_left(&self) -> Duration {
+        self.plugin_shown
+            .as_ref()
+            .map_or(Duration::ZERO, |(_, at)| {
+                APPROVAL_GUARD.saturating_sub(self.now.saturating_duration_since(*at))
+            })
+    }
+
+    fn is_answered(&self, session: &str, approval: &str) -> bool {
+        self.answered
+            .iter()
+            .any(|(s, id)| s == session && id == approval)
     }
 
     /// Whether the approval bar row is on screen: a tool's or a plugin's.
     pub fn approval_bar(&self) -> bool {
-        self.active_pending().is_some() || self.plugin_prompt().is_some()
+        self.pending_approval().is_some() || self.plugin_prompt().is_some()
     }
 
     /// The plugin key bindings, from the last `command.list`.
     pub fn keys(&self) -> &[KeyBinding] {
         &self.keys
+    }
+
+    /// The bindable keys and their actions.
+    pub fn keymap(&self) -> &keys::Keymap {
+        &self.keymap
+    }
+
+    /// Takes the keymap of `[keys]` in `config.toml`, at start and when the
+    /// file changes.
+    pub fn set_keymap(&mut self, keymap: keys::Keymap) {
+        self.keymap = keymap;
+    }
+
+    /// Shows `text` in the status line for a while, as a failed request
+    /// does: a local notice, such as a theme file with a mistake.
+    pub fn flash(&mut self, text: &str) {
+        let until = self.now + FAILURE_SHOWN_FOR;
+        self.set_status(text, Some(until));
     }
 
     /// The status-line message, if any.
@@ -1684,7 +3349,7 @@ impl App {
     /// tests: the view asks `input_layout` at the width it draws.
     #[cfg(test)]
     pub fn input_height(&self) -> u16 {
-        self.input_layout(input_width(self.size.0)).0
+        self.input_layout(self.input_cols(self.size.0)).0
     }
 
     /// Rows of the transcript now (see `transcript_height`), counting the
@@ -1710,12 +3375,276 @@ impl App {
     /// The screen laid out in `area` (the view passes the frame's area; the
     /// model uses its size).
     pub fn layout_in(&self, area: Rect) -> Layout {
-        layout::compute(
-            area,
-            self.input_layout(input_width(area.width)).0,
-            self.approval_bar(),
-            &self.ui.demand(self.active.as_deref()),
-        )
+        let bottom = Bottom {
+            input_rows: self.input_layout(self.input_cols(area.width)).0,
+            card_rows: self.card_rows(area.width),
+            queued_rows: self.queued_rows(),
+            header_rows: self.bar_rows(Region::Header),
+            statusline_rows: self.bar_rows(Region::Statusline),
+        };
+        layout::compute(area, bottom, &self.ui.demand(self.active.as_deref()))
+    }
+
+    /// Whether the active session runs in bypass: the input row then always
+    /// says so, whatever plugins draw.
+    pub fn bypass(&self) -> bool {
+        self.active_entry()
+            .and_then(|s| s.info.mode.as_deref())
+            .is_some_and(modes::is_bypass)
+    }
+
+    /// Columns the input text wraps to in a `columns`-wide terminal: after
+    /// the prompt, and before the bypass tag while it shows.
+    pub fn input_cols(&self, columns: u16) -> u16 {
+        let tag = if self.bypass() {
+            // The tag, a column before it and the inset after it.
+            u16::try_from(modes::BYPASS_TAG.len()).unwrap_or(0) + 2
+        } else {
+            0
+        };
+        input_width(columns).saturating_sub(tag).max(1)
+    }
+
+    /// A bar region's segments as drawn, every plugin's merged, live values
+    /// filled in. Empty: the bar takes no rows.
+    pub fn bar(&self, region: Region) -> Vec<ShownSegment> {
+        self.ui
+            .bar(region, self.active.as_deref(), |v| self.live_value(v))
+    }
+
+    fn bar_rows(&self, region: Region) -> u16 {
+        if self.bar(region).is_empty() {
+            0
+        } else {
+            layout::BAR_ROWS
+        }
+    }
+
+    /// What a live value says now; `None` (or empty) hides its segment.
+    pub fn live_value(&self, value: LiveValue) -> Option<String> {
+        let session = self.active_entry();
+        let info = session.map(|s| &s.info);
+        Some(match value {
+            LiveValue::SessionId => info?.id.clone(),
+            LiveValue::SessionName => {
+                let info = info?;
+                info.labels
+                    .get(ROLE_LABEL)
+                    .cloned()
+                    .unwrap_or_else(|| info.id.chars().take(8).collect())
+            }
+            LiveValue::Cwd => info.map_or(&self.cwd, |i| &i.cwd).display().to_string(),
+            LiveValue::CwdName => info
+                .map_or(&self.cwd, |i| &i.cwd)
+                .file_name()?
+                .to_string_lossy()
+                .into_owned(),
+            LiveValue::Model => info?.model.clone()?,
+            LiveValue::Mode => modes::label(info?.mode.as_deref().unwrap_or("default")).to_owned(),
+            LiveValue::Backend => info?.backend.clone(),
+            LiveValue::State => match info?.state {
+                SessionState::Starting => "starting",
+                SessionState::Idle => "idle",
+                SessionState::Running => "running",
+                SessionState::Exited => "exited",
+            }
+            .to_owned(),
+            LiveValue::GitBranch => {
+                let dir = info.map_or(&self.cwd, |i| &i.cwd);
+                self.git_branch_of(dir)?
+            }
+            LiveValue::Sessions => self.sessions.len().to_string(),
+            LiveValue::Running => self
+                .sessions
+                .iter()
+                .filter(|s| s.info.state == SessionState::Running)
+                .count()
+                .to_string(),
+            LiveValue::Queued => match info?.queued {
+                0 => return None,
+                n => n.to_string(),
+            },
+            LiveValue::Status => {
+                let parts: Vec<&str> = session?
+                    .segments
+                    .iter()
+                    .map(|s| s.text.as_str())
+                    .filter(|t| !t.is_empty())
+                    .collect();
+                parts.join(&format!(" {} ", self.glyphs().sep))
+            }
+            LiveValue::Hints => {
+                let hints: Vec<String> = self
+                    .hints()
+                    .into_iter()
+                    .take(MAX_HINTS)
+                    .map(|h| {
+                        let key = if h.key == "↑↓" {
+                            self.glyphs().updown
+                        } else {
+                            h.key
+                        };
+                        format!("{key} {}", h.word)
+                    })
+                    .collect();
+                hints.join(&format!(" {} ", self.glyphs().sep))
+            }
+            LiveValue::Version => env!("CARGO_PKG_VERSION").to_owned(),
+            LiveValue::Unknown => return None,
+        })
+    }
+
+    /// The git branch of `dir`, read at most every `GIT_BRANCH_FOR`.
+    fn git_branch_of(&self, dir: &Path) -> Option<String> {
+        let mut cache = self
+            .git_branch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fresh = cache.as_ref().is_some_and(|c| {
+            c.dir == dir && self.now.saturating_duration_since(c.at) < GIT_BRANCH_FOR
+        });
+        if !fresh {
+            *cache = Some(GitBranch {
+                dir: dir.to_owned(),
+                at: self.now,
+                branch: super::ui::git_branch(dir),
+            });
+        }
+        cache.as_ref().and_then(|c| c.branch.clone())
+    }
+
+    /// The status shown while a `Create` is in flight.
+    fn starting_message(&self) -> String {
+        format!("{STARTING}{}", self.glyphs().ellipsis)
+    }
+
+    /// Sets what the terminal can show (glyph set, colour depth, motion).
+    /// How the tool trees of sessions from now on fold themselves.
+    pub fn set_tools(&mut self, tools: ToolsConfig) {
+        self.tools = tools;
+    }
+
+    pub fn set_caps(&mut self, caps: Caps) {
+        self.caps = caps;
+        self.input.ascii = caps.ascii;
+    }
+
+    /// The glyphs to draw with.
+    pub fn glyphs(&self) -> &'static Glyphs {
+        Glyphs::for_caps(self.caps)
+    }
+
+    /// Whether one Ctrl+C was pressed and a second within `DOUBLE_CTRL_C`
+    /// quits.
+    pub fn quit_armed(&self) -> bool {
+        self.last_ctrl_c
+            .is_some_and(|at| self.now.saturating_duration_since(at) < DOUBLE_CTRL_C)
+    }
+
+    /// Whether the input's first word is exactly a command H7 runs.
+    pub fn exact_command(&self) -> bool {
+        self.has_capability(capability::COMMANDS)
+            && command_of(self.input.text(), &self.known_commands()).is_some()
+    }
+
+    /// The names H7 runs as commands: its own, then the listed ones.
+    fn known_commands(&self) -> Vec<&str> {
+        TUI_COMMANDS
+            .iter()
+            .map(|(name, _)| *name)
+            .chain(self.commands.iter().map(|c| c.name.as_str()))
+            .collect()
+    }
+
+    /// Whether the input is `/word` (the cursor at its end) and no command
+    /// matches it: the popup shows `NO_MATCH` and Enter sends the text.
+    pub fn no_command_match(&self) -> bool {
+        if !self.popup_allowed() || self.input.cursor != self.input.text().len() {
+            return false;
+        }
+        let Some(Completion::Commands { query }) =
+            popup::completion_at(self.input.text(), self.input.cursor)
+        else {
+            return false;
+        };
+        !query.is_empty() && popup::rank(&self.command_entries(), &query).is_empty()
+    }
+
+    /// Key hints for the current state, most important first, for the
+    /// `hints` live value (core draws no footer); never more than `MAX_HINTS`.
+    /// None while an approval waits: its own keys are on screen.
+    pub fn hints(&self) -> Vec<Hint> {
+        let hints = match &self.mode {
+            Mode::Switcher { .. } => vec![
+                hint("↑↓", "choose"),
+                hint("/", "filter"),
+                hint("esc", "back"),
+            ],
+            Mode::Pick { .. } => vec![
+                hint("↑↓", "choose"),
+                hint("enter", "switch"),
+                hint("esc", "cancel"),
+            ],
+            Mode::Question(flow) if flow.typing.is_some() => {
+                vec![hint("enter", "send"), hint("esc", "back")]
+            }
+            Mode::Question(flow) if flow.current().multi => vec![
+                hint("space", "tick"),
+                hint("enter", "confirm"),
+                hint("esc", "dismiss"),
+            ],
+            Mode::Question(_) => vec![
+                hint("↑↓", "choose"),
+                hint("enter", "pick"),
+                hint("esc", "dismiss"),
+            ],
+            Mode::Help => vec![hint("esc", "close")],
+            Mode::Browse { .. } => vec![hint("enter", "expand"), hint("esc", "back")],
+            Mode::Screensaver => Vec::new(),
+            Mode::Normal | Mode::Approval { .. } => {
+                if self.approval_bar() {
+                    Vec::new()
+                } else if self.quit_armed() {
+                    vec![hint("ctrl+c", "again to quit")]
+                } else if self.popup().is_some_and(|p| !p.is_hint()) && self.popup_fits() {
+                    vec![
+                        hint("tab", "complete"),
+                        if self.exact_command() {
+                            hint("enter", "run")
+                        } else {
+                            hint("enter", "send")
+                        },
+                        hint("esc", "close"),
+                    ]
+                } else if self.scroll_offset() > 0 {
+                    vec![hint("end", "jump to latest")]
+                } else if !self.input.is_empty() {
+                    if self.exact_command() {
+                        vec![hint("enter", "run"), hint("tab", "complete")]
+                    } else {
+                        vec![hint("enter", "send"), hint("shift+enter", "new line")]
+                    }
+                } else if self.status_facts().state == Some(SessionState::Running) {
+                    let never_asks = self.status_facts().mode.is_some_and(modes::is_bypass);
+                    vec![
+                        hint("esc", "stop"),
+                        if never_asks || self.keymap.get("ctrl+o") != Some(keys::Action::ExpandAll)
+                        {
+                            hint("shift+tab", "change permissions")
+                        } else {
+                            hint("ctrl+o", "show details")
+                        },
+                    ]
+                } else {
+                    let mut idle = vec![hint("/", "commands"), hint("/sessions", "switch")];
+                    if self.keymap.get("f1") == Some(keys::Action::Help) {
+                        idle.push(hint("f1", "help"));
+                    }
+                    idle
+                }
+            }
+        };
+        hints.into_iter().take(MAX_HINTS).collect()
     }
 
     /// The server asked this window to show `id`: now if listed, else after
@@ -1770,12 +3699,10 @@ impl App {
 
     fn active_pending(&self) -> Option<&PendingApproval> {
         let session = self.active_entry()?;
-        session.approvals.iter().find(|a| {
-            !self
-                .answered
-                .iter()
-                .any(|(s, id)| s == &session.info.id && id == &a.id)
-        })
+        session
+            .approvals
+            .iter()
+            .find(|a| !self.is_answered(&session.info.id, &a.id))
     }
 }
 
@@ -1790,9 +3717,24 @@ fn input_top(cursor_row: usize, height: u16) -> usize {
     cursor_row.saturating_sub(usize::from(height).saturating_sub(1))
 }
 
+/// Ctrl+R: the query, the history entry shown for it and the draft to bring
+/// back on Esc.
+#[derive(Debug, Clone)]
+struct HistorySearch {
+    query: String,
+    hit: Option<usize>,
+    draft: String,
+}
+
+/// A paste over this many lines, or this many characters, becomes a token.
+pub const PASTE_LINES: usize = 5;
+pub const PASTE_CHARS: usize = 1000;
+
 /// The input box: a text buffer with a cursor and a history of sent inputs.
 #[derive(Debug, Clone, Default)]
 struct Input {
+    /// Whether tokens are spelled in ASCII (set from the terminal's caps).
+    ascii: bool,
     text: String,
     /// Byte offset into `text`, always on a grapheme boundary.
     cursor: usize,
@@ -1802,17 +3744,28 @@ struct Input {
     browsing: Option<usize>,
     /// What was typed before browsing started, restored after the newest entry.
     draft: String,
+    /// Large pastes, as (token text in `text`, the pasted text). The token
+    /// moves and deletes as one grapheme and is sent as the paste.
+    pastes: Vec<(String, String)>,
+    /// The draft a Ctrl+R search will bring back on Esc (see `draft`).
+    held: String,
 }
 
-/// `/name args` when `input` is a slash command: Some((name, args)), the
-/// args trimmed. `//text` is not one (it sends `/text`), nor is `/path/x`.
-pub fn parse_command(input: &str) -> Option<(String, String)> {
+/// Shown instead of the popup when `/word` matches no command.
+pub const NO_MATCH: &str = "no matching command · enter sends this as a message";
+
+/// `(name, args)` when the first word of `input` is exactly `/` + a registered command
+/// (`known`: client built-ins, then the listed commands); otherwise None and the line is text.
+/// The args are trimmed.
+pub fn command_of(input: &str, known: &[&str]) -> Option<(String, String)> {
     let rest = input.strip_prefix('/')?;
     let (name, args) = match rest.split_once(char::is_whitespace) {
         Some((name, args)) => (name, args.trim()),
         None => (rest, ""),
     };
-    is_command_name(name).then(|| (name.to_owned(), args.to_owned()))
+    known
+        .contains(&name)
+        .then(|| (name.to_owned(), args.to_owned()))
 }
 
 impl Input {
@@ -1863,6 +3816,109 @@ impl Input {
 
     fn newline(&mut self) {
         self.insert_str("\n");
+    }
+
+    /// Inserts pasted text; a large paste becomes one token (`[paste 1 ·
+    /// 120 lines]`) that stands for it until the input is sent.
+    fn paste(&mut self, text: &str) {
+        let content = transcript::sanitize(&text.replace("\r\n", "\n").replace('\r', "\n"));
+        let lines = content.lines().count();
+        let chars = content.chars().count();
+        if lines <= PASTE_LINES && chars <= PASTE_CHARS {
+            self.insert_str(&content);
+            return;
+        }
+        let size = if lines > PASTE_LINES {
+            format!("{lines} lines")
+        } else {
+            format!("{chars} chars")
+        };
+        // Pastes whose token was deleted are forgotten, and the number is the
+        // smallest not used by a token still in the text.
+        // A saved draft (history browsing, Ctrl+R) keeps its pastes.
+        let (draft, held) = (&self.draft, &self.held);
+        let text = &self.text;
+        self.pastes.retain(|(token, _)| {
+            [text, draft, held]
+                .iter()
+                .any(|t| t.contains(token.as_str()))
+        });
+        let used: Vec<usize> = self
+            .pastes
+            .iter()
+            .filter_map(|(t, _)| t.strip_prefix("[paste ")?.split(' ').next()?.parse().ok())
+            .collect();
+        let number = (1..).find(|n| !used.contains(n)).unwrap_or(1);
+        let sep = if self.ascii { ASCII.sep } else { UNICODE.sep };
+        let token = format!("[paste {number} {sep} {size}]");
+        self.insert_str(&token);
+        self.pastes.push((token, content));
+    }
+
+    /// The text as typed, tokens included.
+    fn submit_text_raw(&self) -> String {
+        self.text.clone()
+    }
+
+    /// The text with every paste token replaced by its paste.
+    /// Done in one pass over the text, so a paste is never scanned for
+    /// tokens. (A typed string identical to a live token still counts as it.)
+    fn submit_text(&self) -> String {
+        let mut out = String::new();
+        let mut at = 0;
+        for (start, end, index) in self.token_ranges() {
+            if start < at {
+                continue;
+            }
+            out.push_str(&self.text[at..start]);
+            out.push_str(&self.pastes[index].1);
+            at = end;
+        }
+        out.push_str(&self.text[at..]);
+        out
+    }
+
+    /// The paste tokens in the text, by position: (start, end, index into
+    /// `pastes`).
+    fn token_ranges(&self) -> Vec<(usize, usize, usize)> {
+        let mut ranges: Vec<_> = self
+            .pastes
+            .iter()
+            .enumerate()
+            .flat_map(|(index, (token, _))| {
+                self.text
+                    .match_indices(token.as_str())
+                    .map(move |(start, _)| (start, start + token.len(), index))
+            })
+            .collect();
+        ranges.sort_unstable();
+        ranges
+    }
+
+    /// Deletes back to the start of the cursor's line.
+    fn kill_to_start(&mut self) {
+        let start = self.line_start(self.cursor);
+        self.text.replace_range(start..self.cursor, "");
+        self.cursor = start;
+        self.browsing = None;
+    }
+
+    /// Deletes to the end of the cursor's line; at its end, the line break.
+    fn kill_to_end(&mut self) {
+        let mut end = self.line_end(self.cursor);
+        if end == self.cursor && end < self.text.len() {
+            end += 1;
+        }
+        self.text.replace_range(self.cursor..end, "");
+        self.browsing = None;
+    }
+
+    /// Deletes the word before the cursor (and the spaces between).
+    fn kill_word_back(&mut self) {
+        let end = self.cursor;
+        self.word_left();
+        self.text.replace_range(self.cursor..end, "");
+        self.browsing = None;
     }
 
     fn backspace(&mut self) {
@@ -1962,12 +4018,14 @@ impl Input {
         self.text.clear();
         self.cursor = 0;
         self.browsing = None;
+        self.pastes.clear();
+        self.held.clear();
     }
 
     /// Empties the input and returns its text, adding it to the history
     /// unless it is blank or repeats the newest entry.
     fn take(&mut self) -> String {
-        let text = std::mem::take(&mut self.text);
+        let text = self.submit_text();
         self.clear();
         if !text.trim().is_empty() && self.history.last() != Some(&text) {
             self.history.push(text.clone());
@@ -2041,6 +4099,14 @@ impl Input {
             used += w;
             position = start + offset + grapheme.len();
         }
+        // Never inside a paste token.
+        if let Some((token_start, _, _)) = self
+            .token_ranges()
+            .into_iter()
+            .find(|&(s, e, _)| s < position && position < e)
+        {
+            position = token_start;
+        }
         self.cursor = position;
     }
 
@@ -2055,6 +4121,13 @@ impl Input {
     }
 
     fn prev_boundary(&self, at: usize) -> usize {
+        if let Some((start, _, _)) = self
+            .token_ranges()
+            .into_iter()
+            .find(|&(start, end, _)| start < at && at <= end)
+        {
+            return start;
+        }
         self.text[..at]
             .grapheme_indices(true)
             .next_back()
@@ -2062,6 +4135,13 @@ impl Input {
     }
 
     fn next_boundary(&self, at: usize) -> usize {
+        if let Some((_, end, _)) = self
+            .token_ranges()
+            .into_iter()
+            .find(|&(start, end, _)| start <= at && at < end)
+        {
+            return end;
+        }
         self.text[at..]
             .graphemes(true)
             .next()
@@ -2106,6 +4186,92 @@ mod tests {
         let ok = input.cursor == text.len()
             || text.grapheme_indices(true).any(|(i, _)| i == input.cursor);
         assert!(ok, "cursor {} inside a grapheme of {text:?}", input.cursor);
+    }
+
+    #[test]
+    fn a_paste_token_moves_and_deletes_as_one_grapheme() {
+        let mut input = typed("a");
+        input.paste(&"x\n".repeat(10));
+        input.insert_char('b');
+        assert_eq!(input.text(), "a[paste 1 \u{b7} 10 lines]b");
+        input.left();
+        input.left();
+        assert_eq!(input.cursor(), (0, 1));
+        input.right();
+        input.delete();
+        assert_eq!(input.text(), "a[paste 1 \u{b7} 10 lines]");
+        assert_eq!(input.submit_text(), format!("a{}", "x\n".repeat(10)));
+        // Words and kills treat it as one too.
+        input.kill_word_back();
+        assert_eq!(input.text(), "");
+    }
+
+    #[test]
+    fn vertical_moves_never_land_inside_a_paste_token() {
+        let mut input = Input::default();
+        input.paste(&"x\n".repeat(10));
+        input.newline();
+        input.insert_str("zzzzz");
+        input.up();
+        assert_eq!(input.cursor(), (0, 0), "snapped out of the token");
+        input.delete();
+        assert_eq!(input.text(), "\nzzzzz", "the token went whole");
+        // Down from the middle of a line onto the token's line lands inside
+        // the token's width: snapped to its start.
+        let mut input = Input::default();
+        input.insert_str("abcde\n");
+        input.paste(&"x\n".repeat(10));
+        input.up();
+        input.home();
+        input.right();
+        input.right();
+        input.right();
+        assert_eq!(input.cursor(), (0, 3));
+        input.down();
+        assert_eq!(input.cursor(), (1, 0));
+        input.delete();
+        assert_eq!(input.text(), "abcde\n", "the token went whole");
+    }
+
+    #[test]
+    fn a_paste_in_a_saved_draft_survives_another_paste() {
+        let mut input = Input::default();
+        input.insert_str("old");
+        assert_eq!(input.take(), "old");
+        input.paste(&"d\n".repeat(10));
+        input.up();
+        assert_eq!(input.text(), "old");
+        input.paste(&"e\n".repeat(10));
+        assert_eq!(input.text(), "old[paste 2 \u{b7} 10 lines]");
+        assert_eq!(input.pastes.len(), 2, "the draft keeps its paste");
+    }
+
+    #[test]
+    fn expansion_is_one_pass_and_numbers_follow_visible_tokens() {
+        let mut input = Input::default();
+        let tricky = format!("{}[paste 2 \u{b7} 10 lines]", "x\n".repeat(10));
+        input.paste(&tricky);
+        input.insert_char(' ');
+        input.paste(&"y\n".repeat(10));
+        assert_eq!(
+            input.text(),
+            "[paste 1 \u{b7} 11 lines] [paste 2 \u{b7} 10 lines]"
+        );
+        assert_eq!(
+            input.submit_text(),
+            format!("{tricky} {}", "y\n".repeat(10)),
+            "a paste is not scanned for tokens"
+        );
+        // Delete the first token: the next one is numbered 1 again.
+        input.home();
+        input.delete();
+        input.end();
+        input.paste(&"z\n".repeat(10));
+        assert!(
+            input.text().ends_with("[paste 1 \u{b7} 10 lines]"),
+            "{}",
+            input.text()
+        );
     }
 
     #[test]
@@ -2363,10 +4529,9 @@ mod model_tests {
     fn app_with(capabilities: &[&str]) -> (App, Instant) {
         let t0 = Instant::now();
         let caps = capabilities.iter().map(|c| (*c).to_owned()).collect();
-        (
-            App::new(PathBuf::from(CWD), caps, Some(Duration::from_secs(300)), t0),
-            t0,
-        )
+        let mut app = App::new(PathBuf::from(CWD), caps, Some(Duration::from_secs(300)), t0);
+        app.set_keymap(keys::Keymap::classic());
+        (app, t0)
     }
 
     fn app() -> (App, Instant) {
@@ -2433,6 +4598,187 @@ mod model_tests {
         (app, t0)
     }
 
+    // ----- Task 12: readline keys, history search, paste tokens, queue -----
+
+    fn alt_key(code: KeyCode) -> Action {
+        Action::Key(KeyEvent::new(code, KeyModifiers::ALT))
+    }
+
+    /// Types `text` and presses Enter; the effects of the Enter.
+    fn send_msg(app: &mut App, text: &str) -> Vec<Effect> {
+        typed(app, text);
+        app.update(key(KeyCode::Enter))
+    }
+
+    #[test]
+    fn kill_keys_edit_the_line() {
+        let (mut app, _) = attached();
+        typed(&mut app, "hello brave world");
+        app.update(alt_key(KeyCode::Backspace));
+        assert_eq!(app.input_text(), "hello brave ");
+        app.update(ctrl('a'));
+        app.update(ctrl('k'));
+        assert_eq!(app.input_text(), "");
+        typed(&mut app, "abc def");
+        app.update(alt_key(KeyCode::Char('b')));
+        app.update(ctrl('k'));
+        assert_eq!(app.input_text(), "abc ");
+        typed(&mut app, "x");
+        app.update(ctrl('u'));
+        assert_eq!(app.input_text(), "");
+        typed(&mut app, "ab");
+        app.update(ctrl('a'));
+        typed(&mut app, "x");
+        app.update(ctrl('e'));
+        typed(&mut app, "y");
+        assert_eq!(app.input_text(), "xaby");
+    }
+
+    #[test]
+    fn history_search_previews_and_enter_only_fills_the_input() {
+        let (mut app, _) = attached();
+        let mut sent = 0;
+        for m in ["cargo test", "git status", "cargo fmt"] {
+            sent += send_msg(&mut app, m).len();
+        }
+        assert_eq!(sent, 3);
+        app.update(ctrl('r'));
+        typed(&mut app, "cargo");
+        assert_eq!(app.input_text(), "cargo fmt");
+        app.update(ctrl('r'));
+        assert_eq!(app.input_text(), "cargo test");
+        let effects = app.update(key(KeyCode::Enter));
+        assert_eq!(app.input_text(), "cargo test");
+        assert!(effects.is_empty(), "enter did not send: {effects:?}");
+        assert!(app.history_search().is_none());
+    }
+
+    #[test]
+    fn escape_ends_history_search_and_restores_the_draft() {
+        let (mut app, _) = attached();
+        send_msg(&mut app, "cargo test");
+        typed(&mut app, "draft");
+        app.update(ctrl('r'));
+        typed(&mut app, "cargo");
+        assert_eq!(app.input_text(), "cargo test");
+        assert_eq!(app.history_search().map(|s| s.0), Some("cargo"));
+        app.update(key(KeyCode::Esc));
+        assert_eq!(app.input_text(), "draft");
+        assert!(app.history_search().is_none());
+    }
+
+    #[test]
+    fn a_large_paste_becomes_one_token_and_is_sent_whole() {
+        let (mut app, _) = attached();
+        let text: String = (0..120).map(|i| format!("line {i}\n")).collect();
+        let effects = app.update(Action::Paste(text.clone()));
+        assert!(effects.is_empty());
+        assert_eq!(app.input_text(), "[paste 1 \u{b7} 120 lines]");
+        app.update(key(KeyCode::Backspace));
+        assert_eq!(app.input_text(), "", "the token goes whole");
+        app.update(Action::Paste(text.clone()));
+        let effects = app.update(key(KeyCode::Enter));
+        assert_eq!(effects, [send("s1", &text)]);
+        assert_eq!(app.input_text(), "");
+    }
+
+    #[test]
+    fn a_small_paste_stays_text() {
+        let (mut app, _) = attached();
+        app.update(Action::Paste("one\ntwo".into()));
+        assert_eq!(app.input_text(), "one\ntwo");
+    }
+
+    #[test]
+    fn messages_sent_while_running_preview_until_they_start() {
+        let (mut app, _) = attached();
+        send_msg(&mut app, "first");
+        assert_eq!(app.queued_rows(), 0, "idle: nothing queues");
+        running(&mut app, "s1");
+        send_msg(&mut app, "then bump the changelog");
+        assert_eq!(app.queued_rows(), 1);
+        app.update(event(
+            "s1",
+            1,
+            AgentEvent::UserMessage {
+                text: "then bump the changelog".into(),
+                turn: Some(2),
+            },
+        ));
+        assert_eq!(app.queued_rows(), 0);
+    }
+
+    #[test]
+    fn queued_rows_show_two_and_a_count() {
+        let (mut app, _) = attached();
+        running(&mut app, "s1");
+        for m in ["a", "b", "c", "d"] {
+            send_msg(&mut app, m);
+        }
+        assert_eq!(app.queued_rows(), 3);
+    }
+
+    fn turn_events(first: u64, id: &str) -> Vec<Action> {
+        vec![
+            event(id, first, user("go")),
+            event(
+                id,
+                first + 1,
+                AgentEvent::Usage {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                    cost_usd: Some(0.01),
+                },
+            ),
+            event(
+                id,
+                first + 2,
+                AgentEvent::TurnCompleted {
+                    is_error: false,
+                    result: None,
+                    turn: None,
+                },
+            ),
+        ]
+    }
+
+    /// When the active session's turn in progress was seen to begin live.
+    fn turn_started(app: &App) -> Option<Instant> {
+        app.active_entry()?.transcript.turn_started()
+    }
+
+    #[test]
+    fn events_above_the_listed_seq_are_live_and_timed_the_rest_are_replayed() {
+        let (mut app, t0) = app();
+        let mut listed = idle("s1", 2);
+        listed.last_seq = 3;
+        app.update(Action::Sessions(vec![listed.clone()]));
+        // Replay: seqs 1..=3 were in the log already.
+        let mut actions = turn_events(1, "s1").into_iter();
+        app.update(actions.next().unwrap());
+        assert_eq!(turn_started(&app), None, "a replayed turn is not timed");
+        actions.for_each(|action| drop(app.update(action)));
+        // Live: a refresh in between does not turn the next events to replay.
+        listed.last_seq = 50;
+        app.update(Action::Sessions(vec![listed]));
+        let mut actions = turn_events(4, "s1").into_iter();
+        app.update(actions.next().unwrap());
+        assert_eq!(turn_started(&app), Some(t0), "a live turn is timed");
+        tick(&mut app, t0, 5_000);
+        actions.for_each(|action| drop(app.update(action)));
+        assert_eq!(turn_started(&app), None, "and the clock stops at its end");
+    }
+
+    #[test]
+    fn a_session_created_here_is_all_live() {
+        let (mut app, t0) = app();
+        app.update(Action::Created {
+            session_id: "n1".into(),
+        });
+        let mut actions = turn_events(1, "n1").into_iter();
+        app.update(actions.next().unwrap());
+        assert_eq!(turn_started(&app), Some(t0));
+    }
     // ----- Step 4: sessions -----
 
     #[test]
@@ -2491,7 +4837,13 @@ mod model_tests {
         assert_eq!(app.update(event("s1", 1, user("mine"))), []);
         assert_eq!(app.update(event("s2", 1, user("theirs"))), []);
         assert_eq!(app.update(event("nope", 1, user("lost"))), []);
-        assert_eq!(app.transcript(), [Item::User("mine".into())]);
+        assert_eq!(
+            app.transcript(),
+            [Item::User {
+                text: "mine".into(),
+                turn: None
+            }]
+        );
         assert_eq!(app.update(ctrl('s')), [Effect::RefreshSessions]);
         assert_eq!(app.update(key(KeyCode::Down)), []);
         assert_eq!(
@@ -2503,7 +4855,13 @@ mod model_tests {
                 subscribe("s2", 1)
             ]
         );
-        assert_eq!(app.transcript(), [Item::User("theirs".into())]);
+        assert_eq!(
+            app.transcript(),
+            [Item::User {
+                text: "theirs".into(),
+                turn: None
+            }]
+        );
     }
 
     #[test]
@@ -2544,7 +4902,6 @@ mod model_tests {
         app.update(event("s2", 1, usage(999, 999, Some(9.0))));
         let facts = app.status_facts();
         assert_eq!((facts.input_tokens, facts.output_tokens), (151, 26));
-        assert!(facts.cost_usd.is_some_and(|c| (c - 0.03).abs() < 1e-9));
     }
 
     #[test]
@@ -2570,6 +4927,29 @@ mod model_tests {
         assert_eq!(app.status_facts().queued, 2);
         // The transcript survives a refresh.
         assert_eq!(app.transcript().len(), 1);
+    }
+
+    /// The status said bypass while Claude, which had refused the switch,
+    /// stayed in auto: the backend's word on its mode wins at once.
+    #[test]
+    fn the_mode_follows_what_the_backend_reports() {
+        let (mut app, _) = attached();
+        let mut s1 = idle("s1", 2);
+        s1.mode = Some("bypassPermissions".into());
+        app.update(Action::Sessions(vec![s1, idle("s2", 1)]));
+        assert_eq!(app.status_facts().mode, Some("bypassPermissions"));
+        app.update(event(
+            "s1",
+            1,
+            AgentEvent::ModeChanged {
+                mode: "auto".into(),
+            },
+        ));
+        assert_eq!(app.status_facts().mode, Some("auto"));
+        assert!(
+            app.transcript().is_empty(),
+            "the bypass tag says it, not a row"
+        );
     }
 
     #[test]
@@ -2643,7 +5023,13 @@ mod model_tests {
     fn switching_to_the_active_session_does_nothing() {
         let (mut app, _) = attached();
         app.update(ctrl('s'));
-        assert_eq!(app.mode(), &Mode::Switcher { selected: 0 });
+        assert_eq!(
+            app.mode(),
+            &Mode::Switcher {
+                selected: 0,
+                filter: None
+            }
+        );
         assert_eq!(app.update(key(KeyCode::Enter)), []);
         assert_eq!(app.mode(), &Mode::Normal);
     }
@@ -2724,14 +5110,26 @@ mod model_tests {
         assert_eq!(app.status_facts().session_id, Some("s3"));
         // Its events are kept before the list shows it ...
         app.update(event("s3", 1, user("first")));
-        assert_eq!(app.transcript(), [Item::User("first".into())]);
+        assert_eq!(
+            app.transcript(),
+            [Item::User {
+                text: "first".into(),
+                turn: None
+            }]
+        );
         // ... a list fetched before it existed does not drop it ...
         assert_eq!(
             app.update(Action::Sessions(vec![idle("s1", 2), idle("s2", 1)])),
             []
         );
         assert_eq!(app.status_facts().session_id, Some("s3"));
-        assert_eq!(app.transcript(), [Item::User("first".into())]);
+        assert_eq!(
+            app.transcript(),
+            [Item::User {
+                text: "first".into(),
+                turn: None
+            }]
+        );
         // ... and the list that shows it takes over its info.
         app.update(Action::Sessions(vec![
             idle("s1", 2),
@@ -2741,7 +5139,13 @@ mod model_tests {
         assert_eq!(app.status_facts().session_id, Some("s3"));
         assert_eq!(app.status_facts().state, Some(SessionState::Running));
         assert_eq!(app.status_facts().session_count, 3);
-        assert_eq!(app.transcript(), [Item::User("first".into())]);
+        assert_eq!(
+            app.transcript(),
+            [Item::User {
+                text: "first".into(),
+                turn: None
+            }]
+        );
         // Once listed, it leaves with the list like any other.
         app.update(Action::Sessions(vec![idle("s1", 2)]));
         assert_eq!(app.active_session(), None);
@@ -3034,7 +5438,7 @@ mod model_tests {
     }
 
     /// "s1" with ten user messages, in a 20x6 terminal: a 4-line
-    /// transcript showing 19 wrapped lines.
+    /// transcript showing 19 wrapped lines (no header or status line).
     fn scrollable() -> (App, Instant) {
         let (mut app, t0) = attached();
         app.update(Action::Resize(20, 6));
@@ -3044,6 +5448,224 @@ mod model_tests {
         assert_eq!(app.transcript_height(), 4);
         assert_eq!(transcript::wrap(app.transcript(), 20).len(), 19);
         (app, t0)
+    }
+
+    /// "s1" with a finished shell call of `lines` lines of output, in a
+    /// 40x12 terminal.
+    fn with_output(lines: usize) -> (App, Instant) {
+        let (mut app, t0) = attached();
+        app.update(Action::Resize(40, 12));
+        let out = (1..=lines)
+            .map(|n| format!("l{n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let call = AgentEvent::ToolCall {
+            id: "c1".into(),
+            name: "Bash".into(),
+            kind: h7_protocol::event::ToolKind::Shell,
+            input: serde_json::json!({"command": "x"}),
+        };
+        let result = AgentEvent::ToolResult {
+            id: "c1".into(),
+            output: serde_json::json!(out),
+            is_error: false,
+        };
+        app.update(event("s1", 1, call));
+        app.update(event("s1", 2, result));
+        (app, t0)
+    }
+
+    #[test]
+    fn browse_does_nothing_without_a_target() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, user("hi")));
+        app.update(Action::Key(KeyEvent::new(
+            KeyCode::Up,
+            KeyModifiers::CONTROL,
+        )));
+        assert_eq!(app.mode(), &Mode::Normal);
+    }
+
+    #[test]
+    fn a_click_on_a_call_opens_it_and_another_closes_it() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        let (mut app, _) = with_output(5);
+        let width = app.transcript_columns();
+        let rows = |app: &mut App| {
+            app.active_entry_mut()
+                .map(|s| s.transcript.scroll_rows(width))
+                .unwrap_or(0)
+        };
+        let closed = rows(&mut app);
+        let area = app.layout_in(Rect::new(0, 0, 40, 12)).transcript;
+        let at = (area.y..area.bottom())
+            .find(|&y| super::super::view::target_at(&app, area, y) == Some(0))
+            .expect("the call's row is on screen");
+        let click = |app: &mut App, row: u16| {
+            app.update(Action::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 5,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }))
+        };
+        click(&mut app, at);
+        let open = rows(&mut app);
+        assert_eq!(open, closed + 6, "the result line and five lines");
+        // A row of the open call closes it again; a row of nothing does nothing.
+        let rows_of_the_call: Vec<u16> = (area.y..area.bottom())
+            .filter(|&y| super::super::view::target_at(&app, area, y) == Some(0))
+            .collect();
+        let (head, child) = (rows_of_the_call[0], *rows_of_the_call.last().unwrap());
+        assert!(child > head);
+        click(&mut app, area.y);
+        assert_eq!(rows(&mut app), open);
+        click(&mut app, child);
+        assert_eq!(rows(&mut app), closed);
+    }
+
+    #[test]
+    fn browse_is_left_by_an_approval_and_has_two_hints() {
+        let (mut app, _) = with_output(5);
+        app.update(Action::Key(KeyEvent::new(
+            KeyCode::Up,
+            KeyModifiers::CONTROL,
+        )));
+        assert_eq!(app.mode(), &Mode::Browse { item: 0 });
+        let hints: Vec<_> = app.hints().iter().map(|h| (h.key, h.word)).collect();
+        assert_eq!(hints, [("enter", "expand"), ("esc", "back")]);
+        app.update(event(
+            "s1",
+            3,
+            AgentEvent::ApprovalRequested {
+                id: "a1".into(),
+                tool: "Bash".into(),
+                kind: h7_protocol::event::ToolKind::Shell,
+                input: serde_json::json!({"command": "y"}),
+            },
+        ));
+        assert!(
+            matches!(app.mode(), Mode::Approval { .. }),
+            "{:?}",
+            app.mode()
+        );
+    }
+
+    #[test]
+    fn expanding_keeps_the_scroll_offset_inside_the_new_range() {
+        let (mut app, _) = with_output(30);
+        app.update(Action::Key(KeyEvent::new(
+            KeyCode::Char('o'),
+            KeyModifiers::CONTROL,
+        )));
+        // Open: the call, its result line and 30 rows.
+        let width = app.transcript_columns();
+        assert_eq!(
+            app.active_entry_mut()
+                .map(|s| s.transcript.scroll_rows(width)),
+            Some(32)
+        );
+        for _ in 0..9 {
+            app.update(Action::Key(KeyEvent::new(
+                KeyCode::PageUp,
+                KeyModifiers::NONE,
+            )));
+        }
+        let far = app.scroll_offset();
+        assert!(far > 0);
+        // Closing again shrinks the range: the offset follows it down.
+        app.update(Action::Key(KeyEvent::new(
+            KeyCode::Char('o'),
+            KeyModifiers::CONTROL,
+        )));
+        // Collapsed again it fits the view: nothing to scroll.
+        assert_eq!(app.scroll_offset(), 0);
+        assert!(app.following());
+    }
+
+    #[test]
+    fn browse_follows_its_item_through_eviction_and_leaves_on_a_switch() {
+        let (mut app, _) = with_output(5);
+        let seq = std::cell::Cell::new(10u64);
+        let next = || {
+            seq.set(seq.get() + 1);
+            seq.get()
+        };
+        let note = |app: &mut App, n: usize| {
+            for _ in 0..n {
+                app.update(event(
+                    "s1",
+                    next(),
+                    AgentEvent::Notice {
+                        level: h7_protocol::event::NoticeLevel::Info,
+                        text: "n".into(),
+                    },
+                ));
+            }
+        };
+        // Fill the transcript: the tool is item 0, collapsible.
+        note(&mut app, transcript::MAX_ITEMS - 1);
+        app.update(Action::Key(KeyEvent::new(
+            KeyCode::Up,
+            KeyModifiers::CONTROL,
+        )));
+        assert_eq!(app.mode(), &Mode::Browse { item: 0 });
+        // One more: the oldest 1000 go, including the tool.
+        note(&mut app, 1);
+        assert_eq!(app.mode(), &Mode::Normal, "its item was dropped");
+        // A collapsible item that survives moves with its number.
+        let call = |id: &str| AgentEvent::ToolCall {
+            id: id.into(),
+            name: "Bash".into(),
+            kind: h7_protocol::event::ToolKind::Shell,
+            input: serde_json::json!({"command": "x"}),
+        };
+        let done = |id: &str| AgentEvent::ToolResult {
+            id: id.into(),
+            output: serde_json::json!("a\nb\nc"),
+            is_error: false,
+        };
+        let room = transcript::MAX_ITEMS - app.transcript().len() - 1;
+        note(&mut app, room);
+        app.update(event("s1", next(), call("late")));
+        app.update(event("s1", next(), done("late")));
+        assert_eq!(app.transcript().len(), transcript::MAX_ITEMS);
+        app.update(Action::Key(KeyEvent::new(
+            KeyCode::Up,
+            KeyModifiers::CONTROL,
+        )));
+        let Mode::Browse { item } = *app.mode() else {
+            panic!("{:?}", app.mode());
+        };
+        assert_eq!(item, transcript::MAX_ITEMS - 1);
+        note(&mut app, 1);
+        assert_eq!(
+            app.mode(),
+            &Mode::Browse {
+                item: transcript::MAX_ITEMS - 1 - 1000
+            }
+        );
+        assert!(matches!(
+            app.transcript()[transcript::MAX_ITEMS - 1 - 1000],
+            Item::Tool { .. }
+        ));
+        // Switching session leaves browse.
+        app.update(Action::Sessions(vec![
+            info("s1", "/work", 1, SessionState::Idle),
+            info("s2", "/work", 2, SessionState::Idle),
+        ]));
+        app.update(Action::Created {
+            session_id: "s2".into(),
+        });
+        assert_eq!(app.mode(), &Mode::Normal);
+    }
+
+    #[test]
+    fn a_plugin_cannot_bind_ctrl_o() {
+        assert_eq!(
+            keys::Keymap::default().get("ctrl+o"),
+            Some(keys::Action::ExpandAll)
+        );
     }
 
     #[test]
@@ -3166,11 +5788,70 @@ mod model_tests {
     fn opening_the_switcher_asks_for_a_fresh_session_list() {
         let (mut app, _) = attached();
         assert_eq!(app.update(ctrl('s')), [Effect::RefreshSessions]);
-        assert_eq!(app.mode(), &Mode::Switcher { selected: 0 });
+        assert_eq!(
+            app.mode(),
+            &Mode::Switcher {
+                selected: 0,
+                filter: None
+            }
+        );
         // Not again for what happens inside it.
         assert_eq!(app.update(key(KeyCode::Down)), []);
         assert_eq!(app.update(key(KeyCode::Esc)), []);
         assert_eq!(app.update(ctrl('s')), [Effect::RefreshSessions]);
+    }
+
+    #[test]
+    fn the_switcher_filter_picks_among_the_matches() {
+        let (mut app, _) = app();
+        app.update(Action::Sessions(vec![
+            idle("s1", 3),
+            idle("s2", 2),
+            idle("s3", 1),
+        ]));
+        app.update(ctrl('s'));
+        app.update(key(KeyCode::Char('/')));
+        // `x` and `n` edit the filter now, they do not close or create.
+        for c in "s3".chars() {
+            assert_eq!(app.update(key(KeyCode::Char(c))), []);
+        }
+        assert_eq!(
+            app.mode(),
+            &Mode::Switcher {
+                selected: 0,
+                filter: Some("s3".into())
+            }
+        );
+        // Selection 0 of the matches is the third session.
+        let effects = app.update(key(KeyCode::Enter));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::Subscribe { session_id, .. } if session_id == "s3")),
+            "{effects:?}"
+        );
+        assert_eq!(app.mode(), &Mode::Normal);
+    }
+
+    #[test]
+    fn backspace_edits_the_switcher_filter_and_esc_clears_then_closes() {
+        let (mut app, _) = app();
+        app.update(Action::Sessions(vec![idle("s1", 3), idle("s2", 2)]));
+        app.update(ctrl('s'));
+        app.update(key(KeyCode::Char('/')));
+        app.update(key(KeyCode::Char('s')));
+        app.update(key(KeyCode::Char('9')));
+        assert!(app.switcher_ranked(Some("s9")).is_empty());
+        // Nothing matches: Enter does nothing but close.
+        let mut closed = app.clone();
+        assert_eq!(closed.update(key(KeyCode::Enter)), []);
+        assert_eq!(closed.mode(), &Mode::Normal);
+        app.update(key(KeyCode::Backspace));
+        assert_eq!(app.switcher_ranked(Some("s")).len(), 2);
+        app.update(key(KeyCode::Esc));
+        assert!(matches!(app.mode(), Mode::Switcher { filter: None, .. }));
+        app.update(key(KeyCode::Esc));
+        assert_eq!(app.mode(), &Mode::Normal);
     }
 
     #[test]
@@ -3193,7 +5874,14 @@ mod model_tests {
         for (action, selected) in table {
             let label = format!("{action:?}");
             assert_eq!(app.update(action), [], "{label}");
-            assert_eq!(app.mode(), &Mode::Switcher { selected }, "{label}");
+            assert_eq!(
+                app.mode(),
+                &Mode::Switcher {
+                    selected,
+                    filter: None
+                },
+                "{label}"
+            );
         }
         assert_eq!(
             app.update(key(KeyCode::Char('x'))),
@@ -3201,7 +5889,13 @@ mod model_tests {
                 session_id: "s2".into()
             }]
         );
-        assert_eq!(app.mode(), &Mode::Switcher { selected: 1 });
+        assert_eq!(
+            app.mode(),
+            &Mode::Switcher {
+                selected: 1,
+                filter: None
+            }
+        );
         assert_eq!(app.update(key(KeyCode::Esc)), []);
         assert_eq!(app.mode(), &Mode::Normal);
         app.update(ctrl('s'));
@@ -3237,6 +5931,150 @@ mod model_tests {
             app.update(event("s1", 2, resolved("a1", approved)));
             assert_eq!(app.mode(), &Mode::Normal, "{label}");
         }
+    }
+
+    // ----- the agent's questions -----
+
+    fn ask(id: &str) -> AgentEvent {
+        AgentEvent::ApprovalRequested {
+            id: id.into(),
+            tool: question::QUESTION_TOOL.into(),
+            kind: ToolKind::Other,
+            input: json!({"questions": [
+                {
+                    "question": "What should the project be?",
+                    "header": "Project",
+                    "multiSelect": false,
+                    "options": [
+                        {"label": "Generative art", "description": "Patterns"},
+                        {"label": "A game", "description": "Small"},
+                    ],
+                },
+                {
+                    "question": "Which tools?",
+                    "header": "Stack",
+                    "multiSelect": true,
+                    "options": [
+                        {"label": "plain JS", "description": "No build"},
+                        {"label": "TypeScript", "description": "Types"},
+                    ],
+                },
+            ]}),
+        }
+    }
+
+    /// Attached to "s1" in permission mode `mode`, with a server that takes answers.
+    fn asked_in(mode: &str) -> App {
+        let (mut app, _) = app_with(&["turns", "approvals", "unsubscribe", "questions"]);
+        let mut s1 = idle("s1", 2);
+        s1.mode = Some(mode.into());
+        app.update(Action::Sessions(vec![s1]));
+        app.update(event("s1", 1, ask("q1")));
+        app
+    }
+
+    fn flow(app: &App) -> &QuestionFlow {
+        match app.mode() {
+            Mode::Question(flow) => flow,
+            other => panic!("no questions: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn questions_open_the_picker_not_the_approval_card() {
+        let app = asked_in("default");
+        assert_eq!(flow(&app).approval_id, "q1");
+        assert_eq!(flow(&app).current().header, "Project");
+        assert_eq!(app.pending_approval(), None);
+        assert!(!app.approval_bar());
+        assert_eq!(app.card_rows(80), 0);
+    }
+
+    #[test]
+    fn questions_are_asked_in_bypass_and_auto_too() {
+        for mode in ["bypassPermissions", "auto", "acceptEdits"] {
+            let app = asked_in(mode);
+            assert!(matches!(app.mode(), Mode::Question(_)), "{mode}");
+        }
+    }
+
+    #[test]
+    fn answering_every_question_sends_the_answers() {
+        let mut app = asked_in("default");
+        // No guard: the first key already counts, and y is not an answer.
+        app.update(key(KeyCode::Down));
+        assert_eq!(app.update(key(KeyCode::Enter)), []);
+        assert_eq!(flow(&app).at, 1);
+        app.update(key(KeyCode::Char(' ')));
+        app.update(key(KeyCode::Down));
+        app.update(key(KeyCode::Char(' ')));
+        let effects = app.update(key(KeyCode::Enter));
+        assert_eq!(
+            effects,
+            [Effect::Answer {
+                session_id: "s1".into(),
+                approval_id: "q1".into(),
+                answers: BTreeMap::from([
+                    (
+                        "What should the project be?".to_owned(),
+                        "A game".to_owned()
+                    ),
+                    ("Which tools?".to_owned(), "plain JS, TypeScript".to_owned()),
+                ]),
+            }]
+        );
+        assert_eq!(app.mode(), &Mode::Normal);
+        assert_eq!(app.input_text(), "", "nothing was typed into the input");
+        app.update(event("s1", 2, resolved("q1", true)));
+        assert_eq!(app.mode(), &Mode::Normal);
+    }
+
+    #[test]
+    fn other_lets_the_user_type_an_answer() {
+        let mut app = asked_in("default");
+        app.update(key(KeyCode::Up)); // Other…
+        app.update(key(KeyCode::Enter));
+        for c in "a zine".chars() {
+            app.update(key(KeyCode::Char(c)));
+        }
+        app.update(Action::Paste("!".into()));
+        assert_eq!(flow(&app).typing.as_deref(), Some("a zine!"));
+        app.update(key(KeyCode::Enter));
+        let effects = app.update(key(KeyCode::Enter));
+        let [Effect::Answer { answers, .. }] = effects.as_slice() else {
+            panic!("{effects:?}")
+        };
+        assert_eq!(answers["What should the project be?"], "a zine!");
+        assert_eq!(answers["Which tools?"], "plain JS");
+        assert_eq!(app.input_text(), "");
+    }
+
+    #[test]
+    fn esc_dismisses_the_questions_with_a_deny() {
+        let mut app = asked_in("bypassPermissions");
+        app.update(key(KeyCode::Down));
+        app.update(key(KeyCode::Enter));
+        assert_eq!(
+            app.update(key(KeyCode::Esc)),
+            [Effect::Approve {
+                session_id: "s1".into(),
+                approval_id: "q1".into(),
+                approved: false,
+            }]
+        );
+        assert_eq!(app.mode(), &Mode::Normal);
+    }
+
+    #[test]
+    fn a_server_without_answers_shows_questions_as_an_approval() {
+        let (mut app, _) = attached();
+        app.update(event("s1", 1, ask("q1")));
+        assert!(
+            matches!(app.mode(), Mode::Approval { .. }),
+            "{:?}",
+            app.mode()
+        );
+        assert!(app.pending_approval().is_some());
     }
 
     #[test]
@@ -3467,7 +6305,13 @@ mod model_tests {
         let (mut app, _) = attached();
         app.update(event("s1", 1, request("a1")));
         assert_eq!(app.update(ctrl('s')), [Effect::RefreshSessions]);
-        assert_eq!(app.mode(), &Mode::Switcher { selected: 0 });
+        assert_eq!(
+            app.mode(),
+            &Mode::Switcher {
+                selected: 0,
+                filter: None
+            }
+        );
         assert_eq!(app.update(key(KeyCode::Esc)), []);
         assert_eq!(app.mode(), &approval_mode("a1"));
         // Switching to a session without an approval leaves Approval mode.
@@ -3486,6 +6330,17 @@ mod model_tests {
         assert_eq!(app.mode(), &Mode::Normal);
         assert_eq!(tick(&mut app, t0, 300_000), []);
         assert_eq!(app.mode(), &Mode::Screensaver);
+    }
+
+    #[test]
+    fn the_screensaver_counts_the_sessions_at_work() {
+        let (mut app, _) = attached();
+        assert_eq!(app.saver_sessions(), 0);
+        app.update(Action::State {
+            session_id: "s1".into(),
+            state: SessionState::Running,
+        });
+        assert_eq!(app.saver_sessions(), 1);
     }
 
     #[test]
@@ -3577,7 +6432,13 @@ mod model_tests {
         tick(&mut app, t0, 300_000);
         app.update(event("s1", 1, user("while away")));
         assert_eq!(app.mode(), &Mode::Screensaver);
-        assert_eq!(app.transcript(), [Item::User("while away".into())]);
+        assert_eq!(
+            app.transcript(),
+            [Item::User {
+                text: "while away".into(),
+                turn: None
+            }]
+        );
         // An approval for the active session ends it.
         app.update(event("s1", 2, request("a1")));
         assert_eq!(
@@ -3694,7 +6555,7 @@ mod model_tests {
         assert_eq!(app.input_text(), "hello");
         assert_eq!(
             app.status_message(),
-            Some("session has exited — Ctrl+N starts a new one")
+            Some("session has exited — /new starts a new one")
         );
         assert_eq!(app.update(ctrl('n')), [Effect::Create { text: None }]);
     }
@@ -3781,11 +6642,29 @@ mod model_tests {
         app.update(ctrl('s'));
         app.update(key(KeyCode::Down));
         app.update(key(KeyCode::Down));
-        assert_eq!(app.mode(), &Mode::Switcher { selected: 2 });
+        assert_eq!(
+            app.mode(),
+            &Mode::Switcher {
+                selected: 2,
+                filter: None
+            }
+        );
         app.update(Action::Sessions(vec![idle("s1", 3), idle("s2", 2)]));
-        assert_eq!(app.mode(), &Mode::Switcher { selected: 1 });
+        assert_eq!(
+            app.mode(),
+            &Mode::Switcher {
+                selected: 1,
+                filter: None
+            }
+        );
         app.update(Action::Sessions(vec![]));
-        assert_eq!(app.mode(), &Mode::Switcher { selected: 0 });
+        assert_eq!(
+            app.mode(),
+            &Mode::Switcher {
+                selected: 0,
+                filter: None
+            }
+        );
         assert_eq!(app.update(key(KeyCode::Enter)), []);
         assert_eq!(app.update(key(KeyCode::Char('x'))), []);
     }
@@ -3851,7 +6730,16 @@ mod model_tests {
     #[test]
     fn input_layout_scrolls_to_keep_the_cursor_visible() {
         let (mut app, _) = attached();
-        app.update(Action::Paste("0\n1\n2\n3\n4\n5\n6\n7\n8\n9".into()));
+        // Typed with Shift+Enter: a paste this long would become a token.
+        for (i, c) in "0123456789".chars().enumerate() {
+            if i > 0 {
+                app.update(Action::Key(KeyEvent::new(
+                    KeyCode::Enter,
+                    KeyModifiers::SHIFT,
+                )));
+            }
+            typed(&mut app, &c.to_string());
+        }
         assert_eq!(app.input_layout(20), (MAX_INPUT_LINES, 7, 1));
         assert_eq!(app.input_rows(20), ["2", "3", "4", "5", "6", "7", "8", "9"]);
         for _ in 0..9 {
@@ -3866,15 +6754,19 @@ mod model_tests {
     #[test]
     fn the_transcript_height_counts_wrapped_input_rows() {
         let (mut app, _) = attached();
-        app.update(Action::Resize(20, 10));
-        assert_eq!(app.transcript_height(), 8);
-        // 30 cells in an 18-cell input (20 columns less the prompt).
+        app.update(Action::Resize(20, 9));
+        assert_eq!(app.transcript_height(), 7);
+        // 30 cells in a 17-cell input (20 columns less the prompt).
         typed(&mut app, &"x".repeat(30));
         assert_eq!(app.input_height(), 2);
-        assert_eq!(app.transcript_height(), 7);
+        assert_eq!(app.transcript_height(), 6);
         app.update(event("s1", 1, request("a1")));
-        assert_eq!(app.transcript_height(), 6, "the approval bar is one row");
-        assert_eq!(input_width(20), 18);
+        assert_eq!(
+            app.transcript_height(),
+            2,
+            "the card takes four rows of ten"
+        );
+        assert_eq!(input_width(20), 17);
         assert_eq!(input_width(1), 1);
     }
 
@@ -3948,21 +6840,79 @@ mod model_tests {
     }
 
     #[test]
-    fn parse_command_rules() {
-        assert_eq!(parse_command("/notes"), Some(("notes".into(), "".into())));
+    fn only_registered_commands_are_commands() {
+        let known = ["help", "model", "permissions", "notes"];
         assert_eq!(
-            parse_command("/notes  add milk "),
+            command_of("/notes add x", &known),
+            Some(("notes".into(), "add x".into()))
+        );
+        assert_eq!(
+            command_of("/notes  add milk ", &known),
             Some(("notes".into(), "add milk".into()))
         );
-        assert_eq!(parse_command("/path/to/file is broken"), None);
-        assert_eq!(parse_command("//notes"), None);
-        assert_eq!(parse_command("hello /notes"), None);
-        assert_eq!(parse_command("/Notes"), None);
+        assert_eq!(command_of("/usr/bin is missing", &known), None);
+        assert_eq!(
+            command_of("/compact", &known),
+            None,
+            "an agent's own command goes to the agent"
+        );
+        assert_eq!(command_of("//notes", &known), None);
+        assert_eq!(command_of("/", &known), None);
+        assert_eq!(command_of("/notesx", &known), None);
+        assert_eq!(command_of("hello /notes", &known), None);
+        assert_eq!(command_of("/Notes", &known), None);
+    }
+
+    #[test]
+    fn text_that_only_looks_like_a_command_is_sent_unchanged() {
+        let mut app = attached_with(&["commands"]);
+        app.update(commands_action(vec![cmd_info("notes", "list saved notes")]));
+        for line in ["/usr/bin is missing", "//notes", "/nope"] {
+            typed(&mut app, line);
+            assert_eq!(
+                app.update(key(KeyCode::Enter)),
+                vec![Effect::Send {
+                    session_id: "s1".into(),
+                    text: line.into()
+                }],
+                "{line}"
+            );
+        }
+        typed(&mut app, "/notes");
+        assert!(matches!(
+            &app.update(key(KeyCode::Enter))[..],
+            [Effect::RunCommand { name, .. }] if name == "notes"
+        ));
+    }
+
+    #[test]
+    fn before_the_list_arrives_only_built_ins_are_commands() {
+        let mut app = attached_with(&["commands"]); // the capability, no list yet
+        typed(&mut app, "/notes");
+        assert!(matches!(
+            &app.update(key(KeyCode::Enter))[..],
+            [Effect::Send { .. }]
+        ));
+        typed(&mut app, "/help");
+        app.update(key(KeyCode::Enter));
+        assert_eq!(*app.mode(), Mode::Help);
+    }
+
+    #[test]
+    fn enter_on_a_command_prefix_sends_the_text() {
+        let mut app = attached_with(&["commands"]);
+        app.update(commands_action(vec![cmd_info("review", "review")]));
+        typed(&mut app, "/rev");
+        assert!(matches!(
+            &app.update(key(KeyCode::Enter))[..],
+            [Effect::Send { text, .. }] if text == "/rev"
+        ));
     }
 
     #[test]
     fn a_slash_command_runs_in_the_active_session() {
         let mut app = attached_with(&["commands"]);
+        app.update(commands_action(vec![cmd_info("notes", "notes")]));
         typed(&mut app, "/notes all");
         assert_eq!(
             app.update(key(KeyCode::Enter)),
@@ -3975,16 +6925,39 @@ mod model_tests {
     }
 
     #[test]
-    fn double_slash_sends_text() {
+    fn a_slash_command_gets_the_pasted_text_not_its_token() {
         let mut app = attached_with(&["commands"]);
-        typed(&mut app, "//notes");
+        app.update(commands_action(vec![cmd_info("notes", "notes")]));
+        typed(&mut app, "/notes ");
+        let text: String = (0..9).map(|i| format!("l{i}\n")).collect();
+        app.update(Action::Paste(text.clone()));
+        assert!(app.input_text().contains("[paste 1"));
         assert_eq!(
             app.update(key(KeyCode::Enter)),
-            vec![Effect::Send {
+            vec![Effect::RunCommand {
                 session_id: "s1".into(),
-                text: "/notes".into()
+                name: "notes".into(),
+                args: text.trim().into()
             }]
         );
+    }
+
+    #[test]
+    fn queue_preview_drops_entries_that_never_echoed() {
+        let (mut app, _) = attached();
+        running(&mut app, "s1");
+        for m in ["lost", "kept"] {
+            send_msg(&mut app, m);
+        }
+        assert_eq!(app.queued_rows(), 2);
+        app.update(event("s1", 1, user("kept")));
+        assert_eq!(app.queued_rows(), 0);
+        send_msg(&mut app, "again");
+        app.update(Action::State {
+            session_id: "s1".into(),
+            state: SessionState::Idle,
+        });
+        assert_eq!(app.queued_rows(), 0, "idle with nothing pending");
     }
 
     #[test]
@@ -4052,11 +7025,12 @@ mod model_tests {
     #[test]
     fn a_command_without_a_session_keeps_the_input() {
         let (mut app, _) = app_with(&["commands"]);
+        app.update(commands_action(vec![cmd_info("notes", "notes")]));
         typed(&mut app, "/notes");
         assert_eq!(app.update(key(KeyCode::Enter)), []);
         assert_eq!(
             app.status_message(),
-            Some("no session — start one first (Ctrl+N)")
+            Some("no session — start one first (/new)")
         );
         assert_eq!(app.input_text(), "/notes");
     }
@@ -4083,12 +7057,18 @@ mod model_tests {
             cmd_info("note-add", ""),
             cmd_info("help-me", ""),
         ]));
+        // Several match: the popup's highlighted row is the one completed
+        // (prefix matches by name), and Down picks the next.
         typed(&mut app, "/no");
         assert_eq!(app.update(key(KeyCode::Tab)), vec![Effect::ListCommands]);
-        assert_eq!(app.input_text(), "/note");
-        assert_eq!(app.status_message(), Some("/notes /note-add"));
-        typed(&mut app, "s");
-        assert_eq!(app.input_text(), "/notes");
+        assert_eq!(app.input_text(), "/note-add ");
+        app.update(key(KeyCode::Esc));
+        typed(&mut app, "/no");
+        app.update(key(KeyCode::Down));
+        app.update(key(KeyCode::Tab));
+        assert_eq!(app.input_text(), "/notes ");
+        app.update(key(KeyCode::Esc));
+        typed(&mut app, "/notes");
         app.update(key(KeyCode::Tab));
         assert_eq!(app.input_text(), "/notes ");
         let mut app2 = attached_with(&["commands"]);
@@ -4100,6 +7080,175 @@ mod model_tests {
         typed(&mut app2, "zz");
         app2.update(key(KeyCode::Tab));
         assert_eq!(app2.input_text(), "/help-me zz");
+    }
+
+    fn enum_arg(command: &str, values: &[&str]) -> CommandInfo {
+        let mut info = cmd_info(command, "pick one");
+        info.args = vec![h7_protocol::plugin::ArgSpec {
+            name: "which".into(),
+            kind: ArgKind::Enum,
+            description: "one of them".into(),
+            values: values.iter().map(|v| (*v).to_owned()).collect(),
+            optional: false,
+        }];
+        info
+    }
+
+    #[test]
+    fn a_command_that_needs_an_argument_is_completed_by_tab_not_enter() {
+        let mut app = attached_with(&["commands"]);
+        app.update(commands_action(vec![enum_arg("pick", &["a", "b"])]));
+        typed(&mut app, "/pi");
+        app.update(key(KeyCode::Tab));
+        assert_eq!(app.input_text(), "/pick ");
+        let mut app = attached_with(&["commands"]);
+        app.update(commands_action(vec![enum_arg("pick", &["a", "b"])]));
+        typed(&mut app, "/pi");
+        assert!(matches!(
+            &app.update(key(KeyCode::Enter))[..],
+            [Effect::Send { text, .. }] if text == "/pi"
+        ));
+    }
+
+    #[test]
+    fn up_and_down_keep_browsing_history_when_no_popup_is_open() {
+        let mut app = attached_with(&["commands"]);
+        typed(&mut app, "first");
+        app.update(key(KeyCode::Enter));
+        app.update(key(KeyCode::Up));
+        assert_eq!(app.input_text(), "first");
+    }
+
+    #[test]
+    fn the_popup_is_off_without_the_commands_capability_and_while_dismissed() {
+        let mut app = attached_with(&[]);
+        typed(&mut app, "/he");
+        assert!(app.popup().is_none());
+        let mut app = attached_with(&["commands"]);
+        typed(&mut app, "/he");
+        assert!(app.popup().is_some());
+        app.update(key(KeyCode::Esc));
+        assert!(app.popup().is_none());
+        typed(&mut app, "l");
+        assert!(app.popup().is_some());
+    }
+
+    #[test]
+    fn argument_values_missing_from_the_list_are_fetched_once_and_fill_the_popup() {
+        let mut app = attached_with(&["commands", "completion"]);
+        app.update(commands_action(vec![enum_arg("pick", &[])]));
+        typed(&mut app, "/pick");
+        let effects = app.update(key(KeyCode::Char(' ')));
+        assert_eq!(
+            effects,
+            vec![Effect::Complete {
+                session_id: "s1".into(),
+                name: "pick".into(),
+                args: String::new()
+            }]
+        );
+        // Asked once, and the answer is not an edit of the input.
+        assert!(app.popup().is_some_and(|p| p.is_hint()));
+        assert!(app.update(key(KeyCode::Char('x'))).is_empty());
+        app.update(key(KeyCode::Backspace));
+        app.update(Action::Completions {
+            session_id: "s1".into(),
+            input: "/pick ".into(),
+            candidates: vec!["alpha".into(), "beta".into()],
+        });
+        assert_eq!(app.input_text(), "/pick ");
+        let popup = app.popup().expect("popup");
+        assert_eq!(popup.entries.len(), 2);
+        app.update(key(KeyCode::Down));
+        app.update(key(KeyCode::Tab));
+        assert_eq!(app.input_text(), "/pick beta ");
+    }
+
+    fn ask_pick(app: &mut App) -> Vec<Effect> {
+        typed(app, "/pick");
+        app.update(key(KeyCode::Char(' ')))
+    }
+
+    #[test]
+    fn fetched_values_never_cross_to_another_session() {
+        let mut app = attached_with(&["commands", "completion"]);
+        app.update(Action::Sessions(vec![idle("s1", 2), idle("s2", 3)]));
+        app.update(commands_action(vec![enum_arg("pick", &[])]));
+        assert_eq!(ask_pick(&mut app).len(), 1);
+        app.update(Action::Completions {
+            session_id: "s1".into(),
+            input: "/pick ".into(),
+            candidates: vec!["alpha".into()],
+        });
+        assert!(app.popup().is_some_and(|p| !p.is_hint()));
+        app.switch_to("s2");
+        // The other agent's values are not shown; they are asked for again.
+        assert!(app.popup().is_some_and(|p| p.is_hint()));
+        let effects = app.update(key(KeyCode::Char('x')));
+        assert_eq!(
+            effects,
+            vec![Effect::Complete {
+                session_id: "s2".into(),
+                name: "pick".into(),
+                args: String::new()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_failed_fetch_can_be_asked_again() {
+        let mut app = attached_with(&["commands", "completion"]);
+        app.update(commands_action(vec![enum_arg("pick", &[])]));
+        let asked = ask_pick(&mut app);
+        assert_eq!(asked.len(), 1);
+        assert!(app.update(key(KeyCode::Char('x'))).is_empty());
+        app.update(Action::RequestFailed {
+            effect: asked[0].clone(),
+            message: "no".into(),
+        });
+        assert_eq!(app.update(key(KeyCode::Char('y'))), asked);
+    }
+
+    #[test]
+    fn session_arguments_list_sessions_in_ascii_too() {
+        let mut app = attached_with(&["commands"]);
+        let mut info = cmd_info("go", "switch");
+        info.args = vec![h7_protocol::plugin::ArgSpec {
+            name: "session".into(),
+            kind: ArgKind::Session,
+            description: String::new(),
+            values: vec![],
+            optional: false,
+        }];
+        app.update(commands_action(vec![info]));
+        let mut with_model = idle("s1", 2);
+        with_model.model = Some("opus".into());
+        app.update(Action::Sessions(vec![with_model]));
+        app.set_caps(Caps {
+            ascii: true,
+            ..Default::default()
+        });
+        typed(&mut app, "/go ");
+        let popup = app.popup().expect("popup");
+        assert_eq!(popup.entries[0].label, "s1");
+        assert!(popup.entries[0].current);
+        assert!(
+            popup.entries[0].detail == "claude | opus",
+            "{:?}",
+            popup.entries[0].detail
+        );
+    }
+
+    #[test]
+    fn tab_in_the_middle_of_a_token_replaces_all_of_it() {
+        let mut app = attached_with(&["commands"]);
+        app.update(commands_action(vec![cmd_info("notes", "")]));
+        typed(&mut app, "/notxx");
+        app.update(key(KeyCode::Left));
+        app.update(key(KeyCode::Left));
+        // The popup is for what is before the cursor: "/not".
+        app.update(key(KeyCode::Tab));
+        assert_eq!(app.input_text(), "/notes ");
     }
 
     #[test]
@@ -4163,6 +7312,7 @@ mod model_tests {
 
     fn completions(input: &str, candidates: &[&str]) -> Action {
         Action::Completions {
+            session_id: "s1".into(),
             input: input.into(),
             candidates: candidates.iter().map(|c| (*c).to_owned()).collect(),
         }
@@ -4248,11 +7398,11 @@ mod model_tests {
         let mut app = completing_app();
         app.update(Action::Commands {
             commands: vec![review_command()],
-            keys: vec![binding("ctrl+r", "review", "README.md bugs")],
+            keys: vec![binding("ctrl+g", "review", "README.md bugs")],
         });
         assert_eq!(
             app.update(Action::Key(KeyEvent::new(
-                KeyCode::Char('r'),
+                KeyCode::Char('g'),
                 KeyModifiers::CONTROL
             ))),
             vec![Effect::RunCommand {
@@ -4278,6 +7428,85 @@ mod model_tests {
     }
 
     #[test]
+    fn a_plugin_gets_a_key_only_when_the_keymap_leaves_it_free() {
+        let mut app = completing_app();
+        app.set_keymap(keys::Keymap::default());
+        app.update(Action::Commands {
+            commands: vec![review_command()],
+            keys: vec![binding("ctrl+n", "review", ""), binding("f1", "review", "")],
+        });
+        let review = vec![Effect::RunCommand {
+            session_id: "s1".into(),
+            name: "review".into(),
+            args: String::new(),
+        }];
+        // Ctrl+N is free by default: the plugin's binding runs.
+        assert_eq!(app.update(ctrl('n')), review);
+        // F1 is the help's.
+        assert_eq!(app.update(key(KeyCode::F(1))), []);
+        assert_eq!(app.mode(), &Mode::Help);
+        app.update(key(KeyCode::Esc));
+        // The user's binding wins over the plugin's; freeing F1 gives it to
+        // the plugin.
+        let (keymap, warnings) =
+            keys::Keymap::from_toml("[keys]\n\"ctrl+n\" = \"new_session\"\nf1 = \"none\"\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        app.set_keymap(keymap);
+        assert_eq!(app.update(ctrl('n')), [Effect::Create { text: None }]);
+        assert_eq!(app.update(key(KeyCode::F(1))), review);
+    }
+
+    #[test]
+    fn the_tui_commands_reach_what_has_no_key_by_default() {
+        let mut app = completing_app();
+        app.set_keymap(keys::Keymap::default());
+        let effects = send_msg(&mut app, "/sessions");
+        assert!(matches!(app.mode(), Mode::Switcher { .. }), "{effects:?}");
+        assert!(effects.contains(&Effect::RefreshSessions));
+        app.update(key(KeyCode::Esc));
+        assert_eq!(send_msg(&mut app, "/close"), []);
+        assert!(
+            app.status_message().is_some_and(|m| m.contains("s1")),
+            "{:?}",
+            app.status_message()
+        );
+        app.update(key(KeyCode::Char('n')));
+        assert_eq!(send_msg(&mut app, "/panels"), []);
+        assert_eq!(app.input_text(), "");
+        assert_eq!(send_msg(&mut app, "/help"), [Effect::ListCommands]);
+        assert_eq!(app.mode(), &Mode::Help);
+        app.update(key(KeyCode::Esc));
+        assert_eq!(send_msg(&mut app, "/new"), [Effect::Create { text: None }]);
+        // The popup offers them.
+        let labels: Vec<String> = app.command_entries().into_iter().map(|e| e.label).collect();
+        for name in ["/help", "/sessions", "/new", "/close", "/panels", "/review"] {
+            assert!(labels.iter().any(|l| l == name), "{name}: {labels:?}");
+        }
+    }
+
+    #[test]
+    fn bound_keys_step_through_the_sessions() {
+        let mut app = completing_app();
+        app.update(Action::Sessions(vec![
+            info("s1", CWD, 1, SessionState::Idle),
+            info("s2", CWD, 2, SessionState::Idle),
+        ]));
+        let (keymap, _) = keys::Keymap::from_toml(
+            "[keys]\n\"alt+down\" = \"next_session\"\n\"alt+up\" = \"prev_session\"\n",
+        );
+        app.set_keymap(keymap);
+        let active = |app: &App| app.active_session().map(|s| s.id.clone());
+        let first = active(&app).unwrap();
+        app.update(alt_key(KeyCode::Down));
+        let second = active(&app).unwrap();
+        assert_ne!(first, second);
+        app.update(alt_key(KeyCode::Down));
+        assert_eq!(active(&app).unwrap(), first, "it wraps");
+        app.update(alt_key(KeyCode::Up));
+        assert_eq!(active(&app).unwrap(), second);
+    }
+
+    #[test]
     fn a_key_bound_to_a_built_in_command_does_nothing() {
         // The server refuses such bindings; one that got through anyway must
         // not switch the user's session with the plugin's arguments.
@@ -4285,12 +7514,12 @@ mod model_tests {
         app.update(Action::Commands {
             commands: vec![review_command()],
             keys: vec![
-                binding("ctrl+r", "mode", "bypassPermissions"),
+                binding("ctrl+q", "permissions", "bypassPermissions"),
                 binding("ctrl+t", "model", "x"),
                 binding("ctrl+g", "help", ""),
             ],
         });
-        for c in ['r', 't', 'g'] {
+        for c in ['q', 't', 'g'] {
             assert_eq!(app.update(ctrl(c)), [], "ctrl+{c}");
         }
     }
@@ -4360,8 +7589,8 @@ mod model_tests {
         let mut app = completing_app();
         app.update(Action::PluginApprovalNeeded(Box::new(git_plugin("g"))));
         assert_eq!(
-            app.plugin_prompt().map(|p| p.text()),
-            Some("plugin g asks to: run git   a approve · d deny · Esc later".to_owned())
+            app.plugin_prompt().map(|p| (p.name.to_owned(), p.asks)),
+            Some(("g".to_owned(), "run git".to_owned()))
         );
         assert!(app.approval_bar());
         // Typing is not an answer: the bar's keys apply on an empty input only.
@@ -4475,7 +7704,8 @@ mod model_tests {
         use super::*;
         use h7_protocol::event::NoticeLevel;
         use h7_protocol::ui::{
-            ListItem, PanelSpec, Region, Span, UiEvent, UiEventKind, UiOp, Widget, panel_id,
+            ListItem, LiveValue, PanelSpec, Region, Segment, Span, UiEvent, UiEventKind, UiOp,
+            Widget, panel_id,
         };
 
         fn list(local: &str, region: Region, n: usize, events: Vec<UiEventKind>) -> PanelSpec {
@@ -4554,26 +7784,26 @@ mod model_tests {
         #[test]
         fn panels_narrow_the_transcript_and_paging_follows() {
             let (mut app, _) = ui_app();
-            app.update(Action::Resize(100, 30));
+            app.update(Action::Resize(100, 29));
             for seq in 1..=60 {
                 app.update(event("s1", seq, user(&format!("m{seq}"))));
             }
-            assert_eq!(app.transcript_height(), 28);
+            assert_eq!(app.transcript_height(), 27);
             app.update(snapshot(vec![list("a", Region::Sidebar, 3, vec![])]));
-            let layout = app.layout_in(Rect::new(0, 0, 100, 30));
+            let layout = app.layout_in(Rect::new(0, 0, 100, 29));
             assert_eq!(layout.transcript.width, 70);
-            assert_eq!(app.transcript_height(), 28);
+            assert_eq!(app.transcript_height(), 27);
             let mut bottom = list("b", Region::Bottom, 20, vec![]);
             bottom.height = Some(5);
             app.update(snapshot(vec![
                 list("a", Region::Sidebar, 3, vec![]),
                 bottom,
             ]));
-            let rows = app.layout_in(Rect::new(0, 0, 100, 30)).bottom[0].1.height;
-            assert_eq!(app.transcript_height(), 28 - rows);
+            let rows = app.layout_in(Rect::new(0, 0, 100, 29)).bottom[0].1.height;
+            assert_eq!(app.transcript_height(), 27 - rows);
             let page = usize::from(app.transcript_height());
             app.update(key(KeyCode::PageUp));
-            assert_eq!(app.transcript_height(), 28 - 7);
+            assert_eq!(app.transcript_height(), 27 - 6);
             assert_eq!(app.scroll_offset(), page);
         }
 
@@ -4618,6 +7848,159 @@ mod model_tests {
             );
             assert!(app.pending_approval().is_some());
             assert!(app.ui().top_overlay(Some("s1")).is_none());
+        }
+
+        fn inline(n: usize, client: Option<u64>) -> PanelSpec {
+            let mut p = picker(n);
+            p.region = Region::Inline;
+            p.client = client;
+            p.id = panel_id("p", "pick", client);
+            p
+        }
+
+        #[test]
+        fn an_inline_picker_takes_the_keys_and_closes_on_its_answer() {
+            for client in [None, Some(1)] {
+                let (mut app, _) = ui_app();
+                app.update(snapshot(vec![inline(3, client)]));
+                let id = panel_id("p", "pick", client);
+                assert_eq!(
+                    app.ui().top_overlay(Some("s1")).map(|p| p.id.as_str()),
+                    Some(id.as_str())
+                );
+                assert_eq!(app.update(key(KeyCode::Char('2'))), []);
+                assert_eq!(app.ui().query(), "2");
+                assert_eq!(app.input_text(), "", "the input does not get it");
+                let effects = app.update(key(KeyCode::Enter));
+                assert!(
+                    matches!(effects.as_slice(), [Effect::UiEvent(UiEventParams {
+                        panel, event: UiEvent::Submit { item: Some(item) }, ..
+                    })] if *panel == id && item == "i2"),
+                    "{effects:?}"
+                );
+                assert!(app.ui().top_overlay(Some("s1")).is_none());
+                app.update(snapshot(vec![inline(3, client)]));
+                let effects = app.update(key(KeyCode::Esc));
+                assert!(matches!(effects.as_slice(), [e] if is_cancel(e)));
+            }
+        }
+
+        fn bar(local: &str, region: Region, order: i32, segments: Vec<Segment>) -> PanelSpec {
+            PanelSpec {
+                id: panel_id("p", local, None),
+                region,
+                order,
+                width: None,
+                events: vec![],
+                widget: Widget::Bar { segments },
+                ..list(local, Region::Sidebar, 0, vec![])
+            }
+        }
+
+        #[test]
+        fn bars_take_rows_only_while_something_shows() {
+            let (mut app, _) = ui_app();
+            app.update(Action::Resize(100, 30));
+            let area = Rect::new(0, 0, 100, 30);
+            let layout = app.layout_in(area);
+            assert_eq!((layout.header.height, layout.statusline.height), (0, 0));
+            assert_eq!(layout.transcript.height, 28);
+            // A live value that is empty (no model reported) hides its segment.
+            app.update(snapshot(vec![bar(
+                "header",
+                Region::Header,
+                0,
+                vec![Segment::live(LiveValue::Model)],
+            )]));
+            assert!(app.bar(Region::Header).is_empty());
+            assert_eq!(app.layout_in(area).header.height, 0);
+            app.update(snapshot(vec![
+                bar("header", Region::Header, 0, vec![Segment::text("h7.dev")]),
+                bar(
+                    "status",
+                    Region::Statusline,
+                    0,
+                    vec![Segment::live(LiveValue::Backend)],
+                ),
+            ]));
+            let layout = app.layout_in(area);
+            assert_eq!((layout.header.height, layout.statusline.height), (1, 1));
+            assert_eq!(layout.transcript, Rect::new(0, 1, 100, 26));
+            assert_eq!(app.transcript_height(), 26);
+            assert_eq!(app.bar(Region::Statusline)[0].text, "claude");
+        }
+
+        #[test]
+        fn bars_of_several_plugins_merge_by_priority() {
+            let (mut app, _) = ui_app();
+            let mut low = bar("a", Region::Header, -1, vec![Segment::text("low")]);
+            low.id = "a/a".into();
+            low.plugin = "a".into();
+            let mut high = bar("z", Region::Header, 5, vec![Segment::text("high")]);
+            high.id = "z/z".into();
+            high.plugin = "z".into();
+            let mut own = Segment::text("own");
+            own.priority = Some(9);
+            let mid = bar("m", Region::Header, 0, vec![Segment::text("mid"), own]);
+            app.update(snapshot(vec![low, mid, high]));
+            let shown: Vec<(String, i32)> = app
+                .bar(Region::Header)
+                .into_iter()
+                .map(|s| (s.text, s.priority))
+                .collect();
+            assert_eq!(
+                shown,
+                [
+                    ("high".to_owned(), 5),
+                    ("mid".to_owned(), 0),
+                    ("own".to_owned(), 9),
+                    ("low".to_owned(), -1)
+                ]
+            );
+        }
+
+        #[test]
+        fn live_values_follow_the_active_session() {
+            let (mut app, _) = ui_app();
+            let mut s1 = idle("s1", 2);
+            s1.model = Some("opus".into());
+            s1.mode = Some("bypassPermissions".into());
+            s1.labels.insert(ROLE_LABEL.into(), "reviewer".into());
+            let mut s2 = idle("s2", 1);
+            s2.state = SessionState::Running;
+            app.update(Action::Sessions(vec![s1, s2]));
+            let v = |app: &App, value| app.live_value(value);
+            assert_eq!(v(&app, LiveValue::Model).as_deref(), Some("opus"));
+            assert_eq!(v(&app, LiveValue::Mode).as_deref(), Some("bypass"));
+            assert_eq!(v(&app, LiveValue::Backend).as_deref(), Some("claude"));
+            assert_eq!(v(&app, LiveValue::SessionId).as_deref(), Some("s1"));
+            assert_eq!(v(&app, LiveValue::SessionName).as_deref(), Some("reviewer"));
+            assert_eq!(v(&app, LiveValue::State).as_deref(), Some("idle"));
+            assert_eq!(v(&app, LiveValue::Sessions).as_deref(), Some("2"));
+            assert_eq!(v(&app, LiveValue::Running).as_deref(), Some("1"));
+            assert_eq!(v(&app, LiveValue::Queued), None, "none queued");
+            let folder = Path::new(CWD).file_name().unwrap().to_string_lossy();
+            assert_eq!(v(&app, LiveValue::CwdName).as_deref(), Some(&*folder));
+            assert_eq!(v(&app, LiveValue::Unknown), None);
+            assert!(v(&app, LiveValue::Hints).is_some_and(|h| h.contains("commands")));
+            assert!(app.bypass());
+            app.update(Action::Status {
+                session_id: "s1".into(),
+                segments: vec![
+                    h7_protocol::plugin::StatusSegment {
+                        plugin: "a".into(),
+                        text: "notes:3".into(),
+                    },
+                    h7_protocol::plugin::StatusSegment {
+                        plugin: "b".into(),
+                        text: "main".into(),
+                    },
+                ],
+            });
+            assert_eq!(
+                v(&app, LiveValue::Status).as_deref(),
+                Some("notes:3 · main")
+            );
         }
 
         fn is_cancel(effect: &Effect) -> bool {
@@ -4791,5 +8174,771 @@ mod model_tests {
             app.update(snapshot(vec![]));
             assert_eq!(app.ui().toasts().len(), 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod phase_tests {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use h7_protocol::event::ToolKind;
+    use serde_json::json;
+
+    use super::*;
+
+    fn attached() -> App {
+        let mut app = App::new(
+            PathBuf::from("/work/h7"),
+            vec!["turns".into(), "approvals".into()],
+            None,
+            Instant::now(),
+        );
+        app.set_keymap(keys::Keymap::classic());
+        let info = SessionInfo {
+            id: "s1".into(),
+            backend: "claude".into(),
+            cwd: PathBuf::from("/work/h7"),
+            state: SessionState::Idle,
+            created_at_ms: 1,
+            last_seq: 0,
+            queued: 0,
+            pending_approvals: 0,
+            model: None,
+            mode: None,
+            labels: Default::default(),
+        };
+        app.update(Action::Sessions(vec![info]));
+        app
+    }
+
+    fn event(app: &mut App, seq: u64, event: AgentEvent) {
+        app.update(Action::Event {
+            session_id: "s1".into(),
+            seq,
+            event,
+        });
+    }
+
+    fn state(app: &mut App, state: SessionState) {
+        app.update(Action::State {
+            session_id: "s1".into(),
+            state,
+        });
+    }
+
+    fn user(app: &mut App, seq: u64) {
+        event(
+            app,
+            seq,
+            AgentEvent::UserMessage {
+                text: "go".into(),
+                turn: Some(1),
+            },
+        );
+        state(app, SessionState::Running);
+    }
+
+    fn esc() -> KeyEvent {
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn the_phase_follows_activity() {
+        let mut app = attached();
+        assert_eq!(app.phase(), Phase::Idle);
+        assert!(!app.is_working());
+        user(&mut app, 1);
+        assert_eq!(app.phase(), Phase::Thinking);
+        assert!(app.is_working());
+        event(
+            &mut app,
+            2,
+            AgentEvent::AssistantText {
+                text: "a".into(),
+                partial: true,
+            },
+        );
+        assert_eq!(app.phase(), Phase::Writing);
+        event(
+            &mut app,
+            3,
+            AgentEvent::ToolCall {
+                id: "t1".into(),
+                name: "Bash".into(),
+                kind: ToolKind::Shell,
+                input: json!({"command": "cargo test"}),
+            },
+        );
+        assert_eq!(
+            app.phase(),
+            Phase::Tool {
+                verb: "Running".into(),
+                subject: "cargo test".into()
+            }
+        );
+        event(
+            &mut app,
+            4,
+            AgentEvent::ApprovalRequested {
+                id: "a1".into(),
+                tool: "Bash".into(),
+                kind: ToolKind::Shell,
+                input: json!({}),
+            },
+        );
+        assert_eq!(app.phase(), Phase::Waiting);
+        let later = app.now + APPROVAL_GUARD;
+        app.update(Action::Tick(later));
+        app.key(esc());
+        event(
+            &mut app,
+            5,
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: None,
+                turn: Some(1),
+            },
+        );
+        state(&mut app, SessionState::Idle);
+        assert_eq!(app.phase(), Phase::Idle);
+        assert!(!app.is_working());
+    }
+
+    #[test]
+    fn stopping_lasts_until_the_turn_ends() {
+        let mut app = attached();
+        user(&mut app, 1);
+        let effects = app.key(esc());
+        assert_eq!(
+            effects,
+            [Effect::Interrupt {
+                session_id: "s1".into()
+            }]
+        );
+        assert_eq!(app.phase(), Phase::Stopping);
+        event(
+            &mut app,
+            2,
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: None,
+                turn: Some(1),
+            },
+        );
+        assert_ne!(app.phase(), Phase::Stopping);
+        state(&mut app, SessionState::Idle);
+        assert_eq!(app.phase(), Phase::Idle);
+    }
+
+    #[test]
+    fn a_starting_session_is_working() {
+        let mut app = attached();
+        state(&mut app, SessionState::Starting);
+        assert_eq!(app.phase(), Phase::Starting);
+    }
+
+    #[test]
+    fn the_turn_has_a_clock_and_tokens() {
+        let mut app = attached();
+        assert_eq!(app.turn_elapsed(), None);
+        user(&mut app, 1);
+        event(
+            &mut app,
+            2,
+            AgentEvent::Usage {
+                input_tokens: 10,
+                output_tokens: 4,
+                cost_usd: None,
+            },
+        );
+        let at = app.now + Duration::from_secs(7);
+        app.update(Action::Tick(at));
+        assert_eq!(app.turn_elapsed(), Some(Duration::from_secs(7)));
+        event(
+            &mut app,
+            3,
+            AgentEvent::TurnCompleted {
+                is_error: false,
+                result: None,
+                turn: Some(1),
+            },
+        );
+        assert_eq!(app.turn_elapsed(), None);
+    }
+
+    #[test]
+    fn the_spinner_frame_follows_the_clock_and_stands_still_when_reduced() {
+        let mut app = attached();
+        let t0 = app.now;
+        app.update(Action::Tick(t0 + Duration::from_millis(250)));
+        assert_eq!(app.spin_frame(), 2);
+        app.set_caps(Caps {
+            reduced_motion: true,
+            ..Caps::default()
+        });
+        assert_eq!(app.spin_frame(), 0);
+    }
+
+    #[test]
+    fn waiting_alone_does_not_animate_and_replays_are_not_live() {
+        let mut app = attached();
+        user(&mut app, 1);
+        event(
+            &mut app,
+            2,
+            AgentEvent::ApprovalRequested {
+                id: "a1".into(),
+                tool: "Bash".into(),
+                kind: ToolKind::Shell,
+                input: json!({}),
+            },
+        );
+        assert_eq!(app.phase(), Phase::Waiting);
+        assert!(!app.animating());
+        let before = app.working_step();
+        let at = app.now + Duration::from_millis(300);
+        app.update(Action::Tick(at));
+        assert_eq!(app.working_step(), before, "no redraw churn");
+        assert!(app.is_live("s1", 1));
+        assert!(!app.is_live("nope", 1));
+    }
+}
+
+#[cfg(test)]
+mod permissions_tests {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use h7_protocol::plugin::ArgSpec;
+
+    use super::*;
+
+    const CWD: &str = "/work/h7";
+
+    /// An app attached to session "s1" whose `permissions` command lists
+    /// `modes` (empty: the command list carries none) and runs in `current`.
+    fn attached_with_permissions(modes: &[&str], current: &str) -> App {
+        let mut app = App::new(
+            PathBuf::from(CWD),
+            ["turns", "approvals", "commands", "completion"]
+                .map(String::from)
+                .to_vec(),
+            None,
+            Instant::now(),
+        );
+        let permissions = CommandInfo {
+            name: "permissions".into(),
+            description: "choose when the agent asks before acting".into(),
+            plugin: "h7".into(),
+            args: vec![ArgSpec {
+                name: "mode".into(),
+                kind: ArgKind::Enum,
+                description: "a mode of this agent".into(),
+                values: modes.iter().map(|m| (*m).to_owned()).collect(),
+                optional: true,
+            }],
+        };
+        app.update(Action::Commands {
+            commands: vec![permissions],
+            keys: Vec::new(),
+        });
+        app.update(Action::Sessions(vec![SessionInfo {
+            id: "s1".into(),
+            backend: "claude".into(),
+            cwd: PathBuf::from(CWD),
+            state: SessionState::Idle,
+            created_at_ms: 1,
+            last_seq: 0,
+            queued: 0,
+            pending_approvals: 0,
+            model: None,
+            mode: Some(current.into()),
+            labels: Default::default(),
+        }]));
+        app
+    }
+
+    fn press(code: KeyCode, modifiers: KeyModifiers) -> Action {
+        Action::Key(KeyEvent::new(code, modifiers))
+    }
+
+    fn plain(code: KeyCode) -> Action {
+        press(code, KeyModifiers::NONE)
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.update(plain(KeyCode::Char(c)));
+        }
+    }
+
+    fn run(args: &str) -> Effect {
+        Effect::RunCommand {
+            session_id: "s1".into(),
+            name: "permissions".into(),
+            args: args.into(),
+        }
+    }
+
+    const CLAUDE: [&str; 4] = ["default", "acceptEdits", "plan", "bypassPermissions"];
+
+    #[test]
+    fn permissions_without_an_argument_opens_the_picker_and_enter_switches_at_once() {
+        let mut app = attached_with_permissions(&CLAUDE, "default");
+        type_text(&mut app, "/permissions");
+        assert!(
+            app.update(plain(KeyCode::Enter)).is_empty(),
+            "the picker opens locally"
+        );
+        assert!(matches!(app.mode(), Mode::Pick { selected: 0, .. }));
+        assert_eq!(app.input_text(), "", "the command was taken from the input");
+        app.update(plain(KeyCode::Down));
+        let effects = app.update(plain(KeyCode::Enter));
+        assert_eq!(effects, [run("acceptEdits")]);
+        assert_eq!(*app.mode(), Mode::Normal, "no confirmation step");
+    }
+
+    #[test]
+    fn the_picker_starts_on_the_current_mode_and_esc_closes_it() {
+        let mut app = attached_with_permissions(&CLAUDE, "plan");
+        type_text(&mut app, "/permissions");
+        app.update(plain(KeyCode::Enter));
+        let Mode::Pick {
+            entries, selected, ..
+        } = app.mode().clone()
+        else {
+            panic!("no picker: {:?}", app.mode());
+        };
+        assert_eq!(selected, 2);
+        assert!(entries[2].current);
+        assert_eq!(entries.len(), 4);
+        assert!(app.update(plain(KeyCode::Esc)).is_empty());
+        assert_eq!(*app.mode(), Mode::Normal);
+        // Up and Down wrap; the switch goes to the row they land on.
+        type_text(&mut app, "/permissions");
+        app.update(plain(KeyCode::Enter));
+        app.update(plain(KeyCode::Down));
+        app.update(plain(KeyCode::Down));
+        assert_eq!(app.update(plain(KeyCode::Enter)), [run("default")]);
+    }
+
+    #[test]
+    fn permissions_with_an_argument_switches_without_the_picker() {
+        let mut app = attached_with_permissions(&["default", "plan"], "default");
+        type_text(&mut app, "/permissions plan");
+        assert_eq!(app.update(plain(KeyCode::Enter)), [run("plan")]);
+        assert_eq!(*app.mode(), Mode::Normal);
+    }
+
+    #[test]
+    fn shift_tab_cycles_and_a_backend_without_modes_says_so() {
+        let mut app = attached_with_permissions(&["default", "plan"], "default");
+        let back_tab = || press(KeyCode::BackTab, KeyModifiers::SHIFT);
+        assert_eq!(app.update(back_tab()), [run("plan")]);
+        let mut codex = attached_with_permissions(&[], "default");
+        // No values listed and none fetched yet: asked once, then the answer.
+        let asked = codex.update(back_tab());
+        assert_eq!(
+            asked,
+            [Effect::Complete {
+                session_id: "s1".into(),
+                name: "permissions".into(),
+                args: String::new()
+            }]
+        );
+        let effects = codex.update(Action::Completions {
+            session_id: "s1".into(),
+            input: "/permissions ".into(),
+            candidates: Vec::new(),
+        });
+        assert!(effects.is_empty());
+        let message = codex.status_message().expect("a message");
+        assert!(
+            message.contains(modes::NO_MODES) && message.contains("claude"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn shift_tab_skips_bypass_and_leaves_it_for_the_first_mode_that_asks() {
+        let back_tab = || press(KeyCode::BackTab, KeyModifiers::SHIFT);
+        let mut app = attached_with_permissions(&["default", "plan", "bypassPermissions"], "plan");
+        assert_eq!(app.update(back_tab()), [run("default")]);
+        let mut app = attached_with_permissions(
+            &["default", "plan", "bypassPermissions"],
+            "bypassPermissions",
+        );
+        assert_eq!(app.update(back_tab()), [run("default")]);
+        // The picker still offers bypass by name.
+        type_text(&mut app, "/permissions");
+        app.update(plain(KeyCode::Enter));
+        assert!(
+            matches!(app.mode(), Mode::Pick { entries, .. }
+                if entries.iter().any(|e| e.tag == "bypassPermissions")),
+            "{:?}",
+            app.mode()
+        );
+    }
+
+    /// The session list as the server answers it after a switch.
+    fn listed_in(mode: &str) -> Action {
+        Action::Sessions(vec![SessionInfo {
+            id: "s1".into(),
+            backend: "claude".into(),
+            cwd: PathBuf::from(CWD),
+            state: SessionState::Idle,
+            created_at_ms: 1,
+            last_seq: 0,
+            queued: 0,
+            pending_approvals: 0,
+            model: None,
+            mode: Some(mode.into()),
+            labels: Default::default(),
+        }])
+    }
+
+    #[test]
+    fn a_finished_switch_refreshes_the_sessions_and_shift_tab_follows_the_new_mode() {
+        let mut app = attached_with_permissions(&["default", "acceptEdits", "plan"], "default");
+        let back_tab = || press(KeyCode::BackTab, KeyModifiers::SHIFT);
+        assert_eq!(app.update(back_tab()), [run("acceptEdits")]);
+        // The server's answer to the command asks for the list again.
+        let done = Action::CommandRan {
+            name: "permissions".into(),
+        };
+        assert_eq!(app.update(done), [Effect::RefreshSessions]);
+        app.update(listed_in("acceptEdits"));
+        assert_eq!(app.status_facts().mode, Some("acceptEdits"));
+        assert_eq!(app.update(back_tab()), [run("plan")]);
+        // Any other command leaves the list alone; /model refreshes it.
+        let other = Action::CommandRan {
+            name: "notes".into(),
+        };
+        assert!(app.update(other).is_empty());
+        let model = Action::CommandRan {
+            name: "model".into(),
+        };
+        assert_eq!(app.update(model), [Effect::RefreshSessions]);
+    }
+
+    #[test]
+    fn a_failed_command_gives_its_text_back_to_the_input() {
+        let mut app = attached_with_permissions(&["default", "plan"], "default");
+        type_text(&mut app, "/permissions bogus");
+        let effects = app.update(plain(KeyCode::Enter));
+        assert_eq!(app.input_text(), "");
+        let [effect] = effects.as_slice() else {
+            panic!("{effects:?}")
+        };
+        app.update(Action::RequestFailed {
+            effect: effect.clone(),
+            message: "no such mode".into(),
+        });
+        assert_eq!(app.input_text(), "/permissions bogus");
+        // What the user typed since is not overwritten.
+        let mut app = attached_with_permissions(&["default", "plan"], "default");
+        type_text(&mut app, "/permissions bogus");
+        let effects = app.update(plain(KeyCode::Enter));
+        type_text(&mut app, "next");
+        app.update(Action::RequestFailed {
+            effect: effects[0].clone(),
+            message: "no such mode".into(),
+        });
+        assert_eq!(app.input_text(), "next");
+    }
+
+    #[test]
+    fn modes_fetched_from_the_server_open_the_picker_and_cycle() {
+        let mut app = attached_with_permissions(&[], "default");
+        type_text(&mut app, "/permissions");
+        let asked = app.update(plain(KeyCode::Enter));
+        assert_eq!(
+            asked,
+            [Effect::Complete {
+                session_id: "s1".into(),
+                name: "permissions".into(),
+                args: String::new()
+            }]
+        );
+        assert_eq!(*app.mode(), Mode::Normal, "nothing to show yet");
+        let effects = app.update(Action::Completions {
+            session_id: "s1".into(),
+            input: "/permissions ".into(),
+            candidates: CLAUDE.map(String::from).to_vec(),
+        });
+        assert!(effects.is_empty());
+        assert!(matches!(app.mode(), Mode::Pick { entries, .. } if entries.len() == 4));
+        app.update(plain(KeyCode::Esc));
+        // Known now: Shift+Tab needs no second fetch.
+        let effects = app.update(press(KeyCode::BackTab, KeyModifiers::SHIFT));
+        assert_eq!(effects, [run("acceptEdits")]);
+    }
+
+    #[test]
+    fn models_fetched_from_the_server_open_the_model_picker() {
+        let mut app = attached_with_permissions(&[], "default");
+        let model = CommandInfo {
+            name: "model".into(),
+            description: "switch the model".into(),
+            plugin: "h7".into(),
+            args: vec![],
+        };
+        let permissions = app.commands().to_vec();
+        app.update(Action::Commands {
+            commands: [permissions, vec![model]].concat(),
+            keys: Vec::new(),
+        });
+        type_text(&mut app, "/model");
+        let asked = app.update(plain(KeyCode::Enter));
+        assert_eq!(
+            asked,
+            [Effect::Complete {
+                session_id: "s1".into(),
+                name: "model".into(),
+                args: String::new()
+            }]
+        );
+        // An answer for the permissions does not open the model picker.
+        app.update(Action::Completions {
+            session_id: "s1".into(),
+            input: "/permissions ".into(),
+            candidates: CLAUDE.map(String::from).to_vec(),
+        });
+        assert_eq!(*app.mode(), Mode::Normal);
+        app.update(Action::Completions {
+            session_id: "s1".into(),
+            input: "/model ".into(),
+            candidates: vec!["opus".into(), "sonnet".into()],
+        });
+        let Mode::Pick {
+            command, entries, ..
+        } = app.mode().clone()
+        else {
+            panic!("no picker: {:?}", app.mode());
+        };
+        assert_eq!(command, "model");
+        assert_eq!(entries.len(), 2);
+        app.update(plain(KeyCode::Down));
+        let effects = app.update(plain(KeyCode::Enter));
+        assert_eq!(
+            effects,
+            [Effect::RunCommand {
+                session_id: "s1".into(),
+                name: "model".into(),
+                args: "sonnet".into(),
+            }]
+        );
+        // A backend that lists no models says so.
+        type_text(&mut app, "/model");
+        app.update(plain(KeyCode::Enter));
+        app.update(Action::Completions {
+            session_id: "s1".into(),
+            input: "/model ".into(),
+            candidates: vec![],
+        });
+        assert_eq!(*app.mode(), Mode::Normal);
+        assert!(
+            app.status_message()
+                .is_some_and(|m| m.contains(modes::NO_MODELS)),
+            "{:?}",
+            app.status_message()
+        );
+    }
+
+    #[test]
+    fn a_failed_fetch_forgets_what_was_wanted() {
+        let mut app = attached_with_permissions(&[], "default");
+        let back_tab = || press(KeyCode::BackTab, KeyModifiers::SHIFT);
+        let effects = app.update(back_tab());
+        let Some(effect) = effects.into_iter().next() else {
+            panic!("no fetch")
+        };
+        app.update(Action::RequestFailed {
+            effect,
+            message: "boom".into(),
+        });
+        // Asked again, and a late answer for the old ask does nothing.
+        assert_eq!(app.update(back_tab()).len(), 1);
+    }
+
+    #[test]
+    fn a_late_answer_does_not_take_over_another_screen() {
+        let mut app = attached_with_permissions(&[], "default");
+        assert_eq!(
+            app.update(press(KeyCode::BackTab, KeyModifiers::SHIFT))
+                .len(),
+            1
+        );
+        app.update(plain(KeyCode::F(1)));
+        assert_eq!(*app.mode(), Mode::Help);
+        let late = Action::Completions {
+            session_id: "s1".into(),
+            input: "/permissions ".into(),
+            candidates: CLAUDE.map(String::from).to_vec(),
+        };
+        assert!(app.update(late).is_empty());
+        assert_eq!(*app.mode(), Mode::Help, "help stays, nothing is switched");
+    }
+
+    #[test]
+    fn mode_is_gone() {
+        let mut app = attached_with_permissions(&["default", "plan"], "default");
+        type_text(&mut app, "/mode plan");
+        assert!(matches!(
+            &app.update(plain(KeyCode::Enter))[..],
+            [Effect::Send { .. }]
+        ));
+    }
+
+    #[test]
+    fn the_picker_hints_and_a_dangerous_mode_adds_its_key_while_running() {
+        let mut app = attached_with_permissions(&CLAUDE, "default");
+        type_text(&mut app, "/permissions");
+        app.update(plain(KeyCode::Enter));
+        let hints: Vec<_> = app.hints().iter().map(|h| (h.key, h.word)).collect();
+        assert_eq!(
+            hints,
+            [("↑↓", "choose"), ("enter", "switch"), ("esc", "cancel")]
+        );
+        app.update(plain(KeyCode::Esc));
+
+        let mut app = attached_with_permissions(&CLAUDE, "bypassPermissions");
+        app.update(Action::State {
+            session_id: "s1".into(),
+            state: SessionState::Running,
+        });
+        let hints: Vec<_> = app.hints().iter().map(|h| (h.key, h.word)).collect();
+        assert_eq!(
+            hints,
+            [("esc", "stop"), ("shift+tab", "change permissions")]
+        );
+    }
+
+    #[test]
+    fn a_plugin_key_bound_to_permissions_does_nothing() {
+        let mut app = attached_with_permissions(&CLAUDE, "default");
+        app.update(Action::Commands {
+            commands: Vec::new(),
+            keys: vec![KeyBinding {
+                key: "ctrl+q".into(),
+                command: "permissions".into(),
+                args: "bypassPermissions".into(),
+                plugin: "p".into(),
+            }],
+        });
+        let effects = app.update(press(KeyCode::Char('q'), KeyModifiers::CONTROL));
+        assert!(effects.is_empty(), "{effects:?}");
+    }
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use super::*;
+
+    fn plain(code: KeyCode) -> Action {
+        Action::Key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    /// Types `text`, answering each walk request the way the client would.
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            for effect in app.update(plain(KeyCode::Char(c))) {
+                if let Effect::Walk { root } = effect {
+                    let paths = popup::walk(&root, popup::WALK_LIMIT);
+                    app.update(Action::Walked { root, paths });
+                }
+            }
+        }
+    }
+
+    fn in_dir(files: &[&str]) -> (App, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        for p in files {
+            let path = dir.path().join(p);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let app = App::new(dir.path().to_path_buf(), Vec::new(), None, Instant::now());
+        (app, dir)
+    }
+
+    #[test]
+    fn picking_a_path_inserts_it_plainly() {
+        let (mut app, _dir) = in_dir(&["src/main.rs", "README.md"]);
+        type_text(&mut app, "look at @ma");
+        assert!(app.popup().is_some());
+        app.update(plain(KeyCode::Tab));
+        assert_eq!(app.input_text(), "look at src/main.rs ");
+    }
+
+    #[test]
+    fn the_walk_is_asked_once_then_again_when_stale() {
+        let (mut app, _dir) = in_dir(&["a.txt"]);
+        let first = app.update(plain(KeyCode::Char('@')));
+        assert!(
+            matches!(first.as_slice(), [Effect::Walk { .. }]),
+            "{first:?}"
+        );
+        // In flight: not asked again.
+        assert!(app.update(plain(KeyCode::Char('a'))).is_empty());
+        let Effect::Walk { root } = first.into_iter().next().unwrap() else {
+            unreachable!()
+        };
+        app.update(Action::Walked {
+            root,
+            paths: vec!["a.txt".into()],
+        });
+        // Fresh: not asked again.
+        assert!(app.update(plain(KeyCode::Char('t'))).is_empty());
+        let later = app.now() + Duration::from_secs(11);
+        app.update(Action::Tick(later));
+        let again = app.update(plain(KeyCode::Char('x')));
+        assert!(
+            matches!(again.as_slice(), [Effect::Walk { .. }]),
+            "{again:?}"
+        );
+    }
+
+    #[test]
+    fn the_popup_shares_the_walk_and_ranks_a_query_once() {
+        let (mut app, _dir) = in_dir(&["a.txt"]);
+        let effects = app.update(plain(KeyCode::Char('@')));
+        let Some(Effect::Walk { root }) = effects.into_iter().next() else {
+            panic!("no walk");
+        };
+        let paths = (0..20_000).map(|i| format!("dir/file{i}.rs")).collect();
+        app.update(Action::Walked { root, paths });
+        let first = app.popup().expect("popup");
+        let second = app.popup().expect("popup");
+        let cache = app.walk.as_ref().expect("cache");
+        assert!(Arc::ptr_eq(&first.entries, &cache.entries));
+        assert!(Arc::ptr_eq(&second.entries, &cache.entries));
+        let memo = cache.memo.lock().unwrap();
+        assert_eq!(memo.as_ref().map(|(q, _)| q.as_str()), Some(""));
+    }
+
+    #[test]
+    fn a_walk_for_another_root_is_ignored_and_a_failed_walk_is_forgotten() {
+        let (mut app, _dir) = in_dir(&["a.txt"]);
+        let effects = app.update(plain(KeyCode::Char('@')));
+        let Some(Effect::Walk { root }) = effects.into_iter().next() else {
+            panic!("no walk");
+        };
+        let other = root.join("elsewhere");
+        app.update(Action::Walked {
+            root: other,
+            paths: vec!["x".into()],
+        });
+        assert!(app.walk.is_none());
+        assert!(app.walk_asked.is_some());
+        app.update(Action::RequestFailed {
+            effect: Effect::Walk { root },
+            message: "no".into(),
+        });
+        assert!(app.walk_asked.is_none());
+        let again = app.update(plain(KeyCode::Char('a')));
+        assert!(
+            matches!(again.as_slice(), [Effect::Walk { .. }]),
+            "{again:?}"
+        );
     }
 }

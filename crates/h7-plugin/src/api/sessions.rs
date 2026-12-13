@@ -289,7 +289,12 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
         })?,
     )?;
 
-    let (g, l, log) = (Rc::clone(&grants), link.clone(), Rc::clone(&sends));
+    let (g, l, log, me) = (
+        Rc::clone(&grants),
+        link.clone(),
+        Rc::clone(&sends),
+        cx.name.clone(),
+    );
     raw.set(
         "sessions_create",
         host_async_reply(lua, move |_lua, opts: Value| {
@@ -322,15 +327,16 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
                 rate_check(&log)?;
                 Ok((params, labels))
             })();
-            let l = l.clone();
+            let (l, name) = (l.clone(), me.clone());
             async move {
                 let (params, labels) = prepared?;
                 on_server(l, move |actions| async move {
                     // Also refused by the server's actions; checked here so no call is made.
+                    let granted = actions.allowed_modes(&name);
                     if let Some(backend) = actions.backend(&params.backend) {
-                        refuse_unasked_mode(&backend, params.permission_mode.as_deref())?;
+                        refuse_unasked_mode(&backend, params.permission_mode.as_deref(), &granted)?;
                     }
-                    let id = actions.create(params).await?;
+                    let id = actions.create(&name, params).await?;
                     if let Some(labels) = labels {
                         actions.label(&id, labels).map_err(|error| {
                             CoreError::Invalid(format!(
@@ -345,7 +351,12 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
         })?,
     )?;
 
-    let (g, l, log) = (Rc::clone(&grants), link.clone(), Rc::clone(&sends));
+    let (g, l, log, me) = (
+        Rc::clone(&grants),
+        link.clone(),
+        Rc::clone(&sends),
+        cx.name.clone(),
+    );
     raw.set(
         "sessions_send",
         host_async_reply(lua, move |_lua, (id, text, opts): (Value, Value, Value)| {
@@ -361,14 +372,15 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
                 rate_check(&log)?;
                 Ok((id, text, from))
             })();
-            let l = l.clone();
+            let (l, name) = (l.clone(), me.clone());
             async move {
                 let (id, text, from) = prepared?;
                 on_server(l, move |actions| async move {
                     // The user chose a mode that does not ask for their own messages only.
-                    refuse_unasked_session(&*actions, &id)?;
+                    // Unless they granted it to this plugin in config.toml.
+                    refuse_unasked_session(&*actions, &id, &actions.allowed_modes(&name))?;
                     match from {
-                        Some(from) => actions.relay(&from, &id, text).await,
+                        Some(from) => actions.relay(&name, &from, &id, text).await,
                         None => actions.send(&id, text).await.map_err(CoreError::from),
                     }
                 })
@@ -507,9 +519,25 @@ mod tests {
 
     /// Runs `source` (which returns one string) with the given access against the recording actions.
     fn run(access: SessionAccess, source: &str) -> (String, Vec<String>) {
+        run_with(access, source, &[])
+    }
+
+    /// `run`, with the plugin's `config.toml` values `settings`.
+    fn run_with(
+        access: SessionAccess,
+        source: &str,
+        settings: &[(&str, serde_json::Value)],
+    ) -> (String, Vec<String>) {
         let source = source.to_owned();
         let rt = runtime();
         let actions = Arc::new(RecordingActions::default());
+        for (key, value) in settings {
+            actions
+                .settings
+                .lock()
+                .unwrap()
+                .insert((*key).to_owned(), value.clone());
+        }
         let link = SessionLink {
             runtime: rt.handle().clone(),
             actions: actions.clone(),
@@ -733,6 +761,34 @@ mod tests {
             [
                 "create fake prompt=None mode=Some(\"plan\")",
                 "create codex prompt=None mode=Some(\"read-only\")"
+            ]
+        );
+    }
+
+    #[test]
+    fn create_allows_the_modes_the_user_granted() {
+        let (out, calls) = run_with(
+            SessionAccess::Drive,
+            &format!(
+                "{CODES}{}",
+                r#"
+            local codes = {}
+            for _, mode in { "bypassPermissions", "dontAsk" } do
+                table.insert(codes, code(h7.sessions.create,
+                    { backend = "claude", cwd = "/tmp", permission_mode = mode }))
+            end
+            table.insert(codes, code(h7.sessions.create,
+                { backend = "codex", cwd = "/tmp", permission_mode = "full-access" }))
+            return table.concat(codes, ",")"#
+            ),
+            &[("allow_modes", serde_json::json!(["bypassPermissions"]))],
+        );
+        assert_eq!(out, "ok,permission_denied,ok");
+        assert_eq!(
+            calls,
+            [
+                "create claude prompt=None mode=Some(\"bypassPermissions\")",
+                "create codex prompt=None mode=Some(\"full-access\")"
             ]
         );
     }

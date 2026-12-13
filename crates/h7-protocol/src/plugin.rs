@@ -455,10 +455,16 @@ pub struct ConfigSetParams {
 /// `CommandInfo.plugin` of the built-in commands.
 pub const BUILTIN_PLUGIN: &str = "h7";
 
-/// Commands built into H7: `help` is each client's own, `model` and `mode` run in the
+/// Commands built into H7: `help` is each client's own, `model` and `permissions` run in the
 /// server (`command.run`). A plugin can never register one of these names, so a built-in
 /// command is never shadowed.
-pub const BUILTIN_COMMANDS: [&str; 3] = ["help", "model", "mode"];
+pub const BUILTIN_COMMANDS: [&str; 3] = ["help", "model", "permissions"];
+
+/// The key of a plugin's `config.toml` table that lists the permission
+/// modes that never ask which the user lets the plugin use. Only the user
+/// writes it, by hand: no plugin can declare it as a setting, and
+/// `config.set` refuses it.
+pub const ALLOW_MODES: &str = "allow_modes";
 
 /// The built-ins a client handles itself; the rest go to `command.run`.
 pub const CLIENT_COMMANDS: [&str; 1] = ["help"];
@@ -505,6 +511,9 @@ pub fn normalize_key(key: &str) -> Option<String> {
 
 /// `^[a-z][a-z0-9_]{0,31}$`: setting keys.
 pub fn is_setting_key(key: &str) -> bool {
+    if key == ALLOW_MODES {
+        return false;
+    }
     let mut chars = key.chars();
     matches!(chars.next(), Some('a'..='z'))
         && key.len() <= 32
@@ -761,10 +770,15 @@ mod tests {
 
     #[test]
     fn builtin_names_are_reserved() {
-        assert_eq!(BUILTIN_COMMANDS, ["help", "model", "mode"]);
+        assert_eq!(BUILTIN_COMMANDS, ["help", "model", "permissions"]);
+        assert!(!BUILTIN_COMMANDS.contains(&"mode"), "no /mode, no alias");
         assert_eq!(CLIENT_COMMANDS, ["help"]);
         assert!(CLIENT_COMMANDS.iter().all(|c| BUILTIN_COMMANDS.contains(c)));
         assert!(is_setting_key("interval_ms"));
         assert!(!is_setting_key("Interval") && !is_setting_key("1x") && !is_setting_key(""));
+        assert!(
+            !is_setting_key(ALLOW_MODES),
+            "the user's grant is no setting"
+        );
     }
 }

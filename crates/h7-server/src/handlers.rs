@@ -3,10 +3,10 @@
 
 use h7_protocol::PROTOCOL_VERSION;
 use h7_protocol::methods::{
-    Empty, HelloParams, HelloResult, ServerStatusResult, SessionApproveParams, SessionCreateParams,
-    SessionCreateResult, SessionEventParams, SessionIdParams, SessionListResult, SessionSendParams,
-    SessionSendResult, SessionStateParams, SessionSubscribeParams, SessionSubscribeResult,
-    capability, method,
+    Empty, HelloParams, HelloResult, ServerStatusResult, SessionAnswerParams, SessionApproveParams,
+    SessionCreateParams, SessionCreateResult, SessionEventParams, SessionIdParams,
+    SessionListResult, SessionSendParams, SessionSendResult, SessionStateParams,
+    SessionSubscribeParams, SessionSubscribeResult, capability, method,
 };
 use h7_protocol::plugin::{
     CommandCompleteParams, CommandCompleteResult, CommandListResult, CommandRunParams, ConfigEntry,
@@ -16,7 +16,7 @@ use h7_protocol::plugin::{
     ToolListResult,
 };
 use h7_protocol::rpc::{Message, Notification, Request, Response, RpcError, code};
-use h7_protocol::ui::{Region, UiEvent, UiEventKind, UiEventParams};
+use h7_protocol::ui::{UiEvent, UiEventKind, UiEventParams};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -163,6 +163,7 @@ pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Reque
         method::SESSION_SEND => session_send(state, request.params).await,
         method::SESSION_INTERRUPT => session_interrupt(state, request.params).await,
         method::SESSION_APPROVE => session_approve(state, request.params).await,
+        method::SESSION_ANSWER => session_answer(state, request.params).await,
         method::COMMAND_LIST => command_list(state).await,
         method::COMMAND_COMPLETE => command_complete(state, request.params).await,
         method::PLUGIN_LIST => plugin_list(state).await,
@@ -348,8 +349,8 @@ async fn ui_event(state: &ServerState, client_id: u64, params: Value) -> Result<
     if panel.client.is_some_and(|c| c != client_id) {
         return Err(not_found());
     }
-    // An overlay closes on submit and cancel, whatever its handler does.
-    if panel.region == Region::Overlay
+    // An overlay or an inline picker closes on submit and cancel, whatever its handler does.
+    if panel.region.closes_on_answer()
         && matches!(params.event, UiEvent::Submit { .. } | UiEvent::Cancel)
     {
         state.ui().remove(&panel.id);
@@ -645,6 +646,16 @@ async fn session_approve(state: &ServerState, params: Value) -> Result<Value, Rp
     to_value(Empty {})
 }
 
+async fn session_answer(state: &ServerState, params: Value) -> Result<Value, RpcError> {
+    let params: SessionAnswerParams = parse(params)?;
+    state
+        .sessions()
+        .answer(&params.session_id, params.approval_id, params.answers)
+        .await
+        .map_err(session_error)?;
+    to_value(Empty {})
+}
+
 async fn session_close(state: &ServerState, params: Value) -> Result<Value, RpcError> {
     let params: SessionIdParams = parse(params)?;
     state
@@ -916,12 +927,14 @@ fn hello(state: &ServerState, client: &ClientHandle, params: Value) -> Result<Va
         capability::UNSUBSCRIBE.to_string(),
         capability::COMMANDS.to_string(),
         capability::COMPLETION.to_string(),
+        capability::QUESTIONS.to_string(),
     ];
     if state.plugins().is_some() {
         capabilities.push(capability::PLUGINS.to_string());
         capabilities.push(capability::PLUGIN_APPROVALS.to_string());
         capabilities.push(capability::CONFIG.to_string());
         capabilities.push(capability::UI.to_string());
+        capabilities.push(capability::UI_CHROME.to_string());
         capabilities.push(capability::BRIDGE_TOKEN.to_string());
     }
     for extra in crate::input::capabilities(state)
