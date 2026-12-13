@@ -1,0 +1,132 @@
+//! A chat's jsonl file turned into entries to display.
+
+use std::fs::File;
+use std::io::{self, BufRead, BufReader};
+use std::path::Path;
+
+use serde_json::Value;
+
+/// One displayable thing in a stored chat.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Entry {
+    /// A message the user typed (a slash command as `/name args`).
+    User(String),
+    /// A block of assistant text.
+    Text(String),
+    ToolCall {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    ToolResult {
+        id: String,
+        output: String,
+        is_error: bool,
+    },
+    /// The conversation was compacted here.
+    Compacted,
+}
+
+/// Loads a chat's entries. Lines it does not know are skipped.
+pub fn load_transcript(path: &Path) -> io::Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    for line in BufReader::new(File::open(path)?).lines() {
+        let Ok(value) = serde_json::from_str::<Value>(&line?) else {
+            continue;
+        };
+        entries.extend(line_entries(&value));
+    }
+    Ok(entries)
+}
+
+fn line_entries(value: &Value) -> Vec<Entry> {
+    if value["isSidechain"] == true {
+        return Vec::new();
+    }
+    match value["type"].as_str().unwrap_or_default() {
+        "user" => {
+            if let Some(text) = user_text(value) {
+                return vec![Entry::User(text)];
+            }
+            blocks(value)
+                .filter(|b| b["type"] == "tool_result")
+                .map(|b| Entry::ToolResult {
+                    id: string(&b["tool_use_id"]),
+                    output: content_text(&b["content"]),
+                    is_error: b["is_error"].as_bool().unwrap_or(false),
+                })
+                .collect()
+        }
+        "assistant" => blocks(value)
+            .filter_map(|b| match b["type"].as_str()? {
+                "text" => Some(Entry::Text(string(&b["text"]))),
+                "tool_use" => Some(Entry::ToolCall {
+                    id: string(&b["id"]),
+                    name: string(&b["name"]),
+                    input: b["input"].clone(),
+                }),
+                _ => None,
+            })
+            .collect(),
+        "system" if value["subtype"] == "compact_boundary" => vec![Entry::Compacted],
+        _ => Vec::new(),
+    }
+}
+
+/// What the user typed in a `user` line, if it is a real user message:
+/// not meta, not a compact summary, not a tool result, not the CLI's own
+/// `<local-command-…>` output. A slash command comes back as `/name args`.
+pub(crate) fn user_text(value: &Value) -> Option<String> {
+    if value["type"] != "user" || value["isMeta"] == true || value["isCompactSummary"] == true {
+        return None;
+    }
+    let content = &value["message"]["content"];
+    let text = match content {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => {
+            if items.iter().any(|i| i["type"] == "tool_result") {
+                return None;
+            }
+            content_text(content)
+        }
+        _ => return None,
+    };
+    if let Some(name) = tag(&text, "command-name") {
+        let args = tag(&text, "command-args").unwrap_or_default();
+        return Some(format!("{name} {args}").trim().to_string());
+    }
+    let text = text.trim();
+    if text.is_empty() || text.starts_with('<') {
+        return None;
+    }
+    Some(text.to_string())
+}
+
+/// The text inside `<name>…</name>`, trimmed.
+fn tag(text: &str, name: &str) -> Option<String> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let start = text.find(&open)? + open.len();
+    let end = text[start..].find(&close)? + start;
+    Some(text[start..end].trim().to_string())
+}
+
+fn content_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|i| i["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn blocks(value: &Value) -> impl Iterator<Item = &Value> {
+    value["message"]["content"].as_array().into_iter().flatten()
+}
+
+fn string(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_owned()
+}

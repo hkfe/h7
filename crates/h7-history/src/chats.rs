@@ -1,0 +1,152 @@
+//! The chats Claude Code keeps: `<claude dir>/projects/<project key>/<session id>.jsonl`.
+
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde_json::Value;
+
+use crate::project_key;
+use crate::transcript::user_text;
+
+/// What the chat list shows about one chat.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatSummary {
+    /// Claude's session id (the file name).
+    pub id: String,
+    pub title: String,
+    /// The folder the chat ran in, from its first user message.
+    pub cwd: Option<PathBuf>,
+    /// When the file last changed.
+    pub modified: SystemTime,
+    pub path: PathBuf,
+    /// Whether the chat belongs to the folder the list was made for.
+    pub here: bool,
+}
+
+/// All chats, those of `cwd` first, each group newest first. Files with no
+/// user message are left out.
+pub fn list_chats(claude_dir: &Path, cwd: &Path) -> Vec<ChatSummary> {
+    let here_key = project_key(cwd);
+    let mut chats = Vec::new();
+    for project in subdirs(&claude_dir.join("projects")) {
+        let here = project
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy() == here_key);
+        for file in jsonl_files(&project) {
+            chats.extend(summarize(&file, here));
+        }
+    }
+    chats.sort_by(|a, b| b.here.cmp(&a.here).then(b.modified.cmp(&a.modified)));
+    chats
+}
+
+/// The chat with session id `id`, in any project.
+pub fn find_chat(claude_dir: &Path, id: &str) -> Option<ChatSummary> {
+    let name = format!("{id}.jsonl");
+    subdirs(&claude_dir.join("projects"))
+        .map(|project| project.join(&name))
+        .find(|path| path.is_file())
+        .and_then(|path| summarize(&path, false))
+}
+
+fn summarize(path: &Path, here: bool) -> Option<ChatSummary> {
+    let id = path.file_stem()?.to_string_lossy().into_owned();
+    let modified = fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    let mut titles = Titles::default();
+    let mut cwd = None;
+    for line in BufReader::new(File::open(path).ok()?)
+        .lines()
+        .map_while(Result::ok)
+    {
+        titles.read(&line, &mut cwd);
+    }
+    Some(ChatSummary {
+        id,
+        title: titles.best()?,
+        cwd,
+        modified,
+        path: path.to_path_buf(),
+        here,
+    })
+}
+
+/// Title candidates, best first: a name the user gave (`/rename`), Claude
+/// Code's generated title, a `summary` line, the first user message.
+#[derive(Default)]
+struct Titles {
+    custom: Option<String>,
+    ai: Option<String>,
+    summary: Option<String>,
+    first_message: Option<String>,
+}
+
+impl Titles {
+    fn read(&mut self, line: &str, cwd: &mut Option<PathBuf>) {
+        let wanted = line.contains("\"custom-title\"")
+            || line.contains("\"ai-title\"")
+            || line.contains("\"summary\"")
+            || (self.first_message.is_none() && line.contains("\"user\""));
+        if !wanted {
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        match value["type"].as_str().unwrap_or_default() {
+            "custom-title" => self.custom = text(&value["customTitle"]),
+            "ai-title" => self.ai = text(&value["aiTitle"]),
+            "summary" => self.summary = self.summary.take().or(text(&value["summary"])),
+            "user" if self.first_message.is_none() && value["isSidechain"] != true => {
+                if let Some(message) = user_text(&value) {
+                    self.first_message = Some(message);
+                    *cwd = value["cwd"].as_str().map(PathBuf::from);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `None` when the chat has no user message: nothing to show.
+    fn best(self) -> Option<String> {
+        let first = self.first_message?;
+        let title = self.custom.or(self.ai).or(self.summary).unwrap_or(first);
+        Some(one_line(&title))
+    }
+}
+
+fn text(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+}
+
+fn one_line(text: &str) -> String {
+    let line = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or_default()
+        .trim();
+    let mut title: String = line.chars().take(80).collect();
+    if line.chars().count() > 80 {
+        title.push('…');
+    }
+    title
+}
+
+fn subdirs(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    entries(dir).filter(|p| p.is_dir())
+}
+
+fn jsonl_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    entries(dir).filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "jsonl"))
+}
+
+fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+}

@@ -58,6 +58,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-history"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"

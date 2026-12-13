@@ -1,0 +1,218 @@
+//! h7-history against fixture Claude folders in temp dirs.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use h7_history::{
+    Entry, Kind, Source, find_chat, find_commands, list_chats, load_transcript, project_key,
+};
+use serde_json::json;
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+/// Puts fixture session `name` into `claude_dir` as chat `id` of project
+/// `dir`, last changed `age_secs` ago.
+fn add_chat(claude_dir: &Path, dir: &Path, name: &str, id: &str, age_secs: u64) -> PathBuf {
+    let project = claude_dir.join("projects").join(project_key(dir));
+    fs::create_dir_all(&project).unwrap();
+    let path = project.join(format!("{id}.jsonl"));
+    fs::copy(fixtures().join("sessions").join(name), &path).unwrap();
+    let time = SystemTime::now() - Duration::from_secs(age_secs);
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    path
+}
+
+struct Setup {
+    _temp: tempfile::TempDir,
+    claude: PathBuf,
+    here: PathBuf,
+    other: PathBuf,
+}
+
+fn setup() -> Setup {
+    let temp = tempfile::tempdir().unwrap();
+    let claude = temp.path().join(".claude");
+    let here = temp.path().join("work").join("demo");
+    let other = temp.path().join("work").join("other");
+    add_chat(&claude, &here, "summary.jsonl", "chat-summary", 300);
+    add_chat(&claude, &here, "tools.jsonl", "chat-tools", 100);
+    add_chat(&claude, &here, "empty.jsonl", "chat-empty", 10);
+    add_chat(&claude, &other, "renamed.jsonl", "chat-renamed", 5);
+    add_chat(&claude, &other, "command.jsonl", "chat-command", 200);
+    // A subagent transcript in a subfolder is not a chat.
+    let sub = claude
+        .join("projects")
+        .join(project_key(&here))
+        .join("chat-tools")
+        .join("subagents");
+    fs::create_dir_all(&sub).unwrap();
+    fs::copy(
+        fixtures().join("sessions/summary.jsonl"),
+        sub.join("agent-1.jsonl"),
+    )
+    .unwrap();
+    Setup {
+        _temp: temp,
+        claude,
+        here,
+        other,
+    }
+}
+
+#[test]
+fn chats_of_this_folder_come_first_then_the_rest_newest_first() {
+    let s = setup();
+    let ids: Vec<_> = list_chats(&s.claude, &s.here)
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(
+        ids,
+        ["chat-tools", "chat-summary", "chat-renamed", "chat-command"]
+    );
+    let from_other: Vec<_> = list_chats(&s.claude, &s.other)
+        .into_iter()
+        .map(|c| c.here)
+        .collect();
+    assert_eq!(from_other, [true, true, false, false]);
+}
+
+#[test]
+fn titles_prefer_a_given_name_then_the_generated_title_then_summary_then_first_message() {
+    let s = setup();
+    let chats = list_chats(&s.claude, &s.here);
+    let title = |id: &str| chats.iter().find(|c| c.id == id).unwrap().title.clone();
+    assert_eq!(title("chat-renamed"), "Release 0.2");
+    assert_eq!(title("chat-tools"), "Listing files");
+    assert_eq!(title("chat-summary"), "Fix the login bug");
+    assert_eq!(title("chat-command"), "/h7probe alpha");
+}
+
+#[test]
+fn a_chat_knows_its_folder_from_its_first_message() {
+    let s = setup();
+    let chat = find_chat(&s.claude, "chat-command").unwrap();
+    assert_eq!(chat.cwd, Some(PathBuf::from("/work/demo")));
+    assert!(chat.path.ends_with("chat-command.jsonl"));
+    assert!(find_chat(&s.claude, "missing").is_none());
+}
+
+#[test]
+fn a_missing_claude_folder_has_no_chats() {
+    let temp = tempfile::tempdir().unwrap();
+    assert!(list_chats(&temp.path().join("nope"), temp.path()).is_empty());
+}
+
+#[test]
+fn a_transcript_has_user_messages_text_and_tools_but_not_subagents_or_meta() {
+    let entries = load_transcript(&fixtures().join("sessions/tools.jsonl")).unwrap();
+    assert_eq!(
+        entries,
+        vec![
+            Entry::User("List the files here, please.\nThen say done.".into()),
+            Entry::ToolCall {
+                id: "toolu_c1".into(),
+                name: "Bash".into(),
+                input: json!({"command": "ls", "description": "List files"}),
+            },
+            Entry::ToolResult {
+                id: "toolu_c1".into(),
+                output: "a.txt\nb.txt".into(),
+                is_error: false,
+            },
+            Entry::Text("Done: `a.txt` and `b.txt`.".into()),
+            Entry::Compacted,
+            Entry::User("/compact".into()),
+            Entry::User("Thanks".into()),
+        ]
+    );
+}
+
+#[test]
+fn a_slash_command_turn_shows_as_the_command_typed() {
+    let entries = load_transcript(&fixtures().join("sessions/command.jsonl")).unwrap();
+    assert_eq!(
+        entries,
+        vec![
+            Entry::User("/h7probe alpha".into()),
+            Entry::Text("PROBE-OK alpha".into())
+        ]
+    );
+}
+
+#[test]
+fn commands_and_skills_come_from_the_user_and_the_project() {
+    let found = find_commands(&fixtures().join("claude-home"), &fixtures().join("repo"));
+    let summary: Vec<_> = found
+        .iter()
+        .map(|c| (c.name.as_str(), c.description.as_str(), c.source, c.kind))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                "deploy",
+                "Deploy to staging",
+                Source::Project,
+                Kind::Command
+            ),
+            (
+                "git:commit",
+                "Write a commit message for the staged changes.",
+                Source::User,
+                Kind::Command
+            ),
+            (
+                "review",
+                "Review the current diff",
+                Source::User,
+                Kind::Command
+            ),
+            ("ship-it", "Ship the branch", Source::Project, Kind::Skill),
+            (
+                "tidy",
+                "Tidy up imports and formatting",
+                Source::User,
+                Kind::Skill
+            ),
+        ]
+    );
+}
+
+#[test]
+fn reading_never_changes_the_claude_folder() {
+    let s = setup();
+    let before = snapshot(&s.claude);
+    list_chats(&s.claude, &s.here);
+    find_chat(&s.claude, "chat-tools").unwrap();
+    load_transcript(&find_chat(&s.claude, "chat-tools").unwrap().path).unwrap();
+    find_commands(&s.claude, &s.here);
+    assert_eq!(before, snapshot(&s.claude));
+}
+
+fn snapshot(dir: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
+    let mut all = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap().flatten() {
+            let meta = entry.metadata().unwrap();
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else {
+                all.push((entry.path(), meta.modified().unwrap(), meta.len()));
+            }
+        }
+    }
+    all.sort();
+    all
+}
