@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use h7_client::{Client, ClientError};
-use h7_protocol::devtools::{PluginLogLine, PluginLogsParams, PluginLogsResult};
+use h7_protocol::devtools::{PluginDevParams, PluginLogLine, PluginLogsParams, PluginLogsResult};
 use h7_protocol::methods::{Empty, capability, method};
 use h7_protocol::paths::plugins_dir;
 use h7_protocol::plugin::{
@@ -74,6 +74,13 @@ pub enum PluginCommand {
         #[arg(long)]
         filter: Option<String>,
         /// Grant the permissions plugin.toml asks for without asking.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Load a plugin from a folder until Ctrl+C, reloading it on every save; prints its log.
+    Dev {
+        dir: std::path::PathBuf,
+        /// Approve the permissions it asks for without asking.
         #[arg(long)]
         yes: bool,
     },
@@ -184,6 +191,7 @@ pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
                 lines,
                 follow,
             } => logs(&mut client, &name, lines, follow).await,
+            PluginCommand::Dev { dir, yes } => dev(&mut client, &dir, yes).await,
             PluginCommand::Deny { name } => {
                 let list: PluginListResult = client.request(method::PLUGIN_LIST, Empty {}).await?;
                 let set = list
@@ -276,6 +284,77 @@ async fn logs(
                 }
             },
             _ = tokio::signal::ctrl_c() => return Ok(ExitCode::SUCCESS),
+        }
+    }
+}
+
+/// `h7 plugin dev <dir>`: the plugin runs from `dir` while this command does. Leaving drops the
+/// connection, and the server stops and forgets the plugin.
+async fn dev(client: &mut Client, dir: &Path, yes: bool) -> anyhow::Result<ExitCode> {
+    if !client.has_capability(capability::PLUGIN_DEV) {
+        eprintln!("h7: this server has no plugin dev mode (it predates it)");
+        return Ok(ExitCode::FAILURE);
+    }
+    let mut notes = client.take_notifications();
+    // Absolute here, where the working folder is the user's; not canonical (\\?\ on Windows).
+    let dir = std::path::absolute(dir)?;
+    let params = PluginDevParams { dir: dir.clone() };
+    let info: PluginInfo = match client.request(method::PLUGIN_DEV, params).await {
+        Ok(info) => info,
+        Err(ClientError::Rpc(e)) => {
+            eprintln!("h7: {}", printable(&e.message));
+            return Ok(ExitCode::FAILURE);
+        }
+        Err(other) => return Err(other.into()),
+    };
+    let name = info.name.clone();
+    println!(
+        "dev {} from {} ({})",
+        printable(&name),
+        printable(&dir.display().to_string()),
+        state_name(info.state)
+    );
+    if info.state == PluginState::NeedsApproval
+        && approve(client, &name, yes).await? != ExitCode::SUCCESS
+    {
+        return Ok(ExitCode::FAILURE);
+    }
+    if info.state == PluginState::Failed
+        && let Some(detail) = info.detail.as_deref()
+    {
+        println!("failed: {}  (save to retry)", printable(detail));
+    }
+    let params = PluginLogsParams {
+        name: name.clone(),
+        last: Some(50),
+        follow: true,
+    };
+    let result: PluginLogsResult = client.request(method::PLUGIN_LOGS, params).await?;
+    for line in &result.lines {
+        println!("{}", log_line_text(line));
+    }
+    println!("watching for changes; Ctrl+C to stop");
+    let Some(notes) = notes.as_mut() else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    loop {
+        tokio::select! {
+            note = notes.recv() => match note {
+                Some(n) if n.method == method::PLUGIN_LOG => {
+                    if let Ok(line) = serde_json::from_value::<PluginLogLine>(n.params) {
+                        println!("{}", log_line_text(&line));
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    eprintln!("h7: the server went away");
+                    return Ok(ExitCode::FAILURE);
+                }
+            },
+            _ = tokio::signal::ctrl_c() => {
+                println!("stopped {}", printable(&name));
+                return Ok(ExitCode::SUCCESS);
+            }
         }
     }
 }

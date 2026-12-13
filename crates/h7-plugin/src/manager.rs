@@ -354,6 +354,11 @@ impl PluginManager {
         Arc::clone(&self.chain.read().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// The plugins installed in `plugins/`.
+    pub(crate) fn installed_dirs(&self) -> Vec<(String, PathBuf)> {
+        discover(&self.options.plugins_dir)
+    }
+
     /// Every plugin directory to consider: `plugins/`, then the dev folders (a dev name wins).
     pub(crate) fn wanted_dirs(&self) -> Vec<(String, PathBuf)> {
         let mut found: BTreeMap<String, PathBuf> =
