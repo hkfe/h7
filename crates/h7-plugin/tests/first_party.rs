@@ -916,3 +916,160 @@ mod handoff_plugin {
         h.finish().await;
     }
 }
+
+mod worktree_plugin {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// The sibling folder new worktrees go to; removed when the test ends, pass or fail.
+    struct Sibling(PathBuf);
+
+    impl Drop for Sibling {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn repo_with_identity(h: &Harness) -> (PathBuf, Sibling) {
+        let repo = h.git_repo("main");
+        h.git(&repo, &["config", "user.name", "test"]);
+        h.git(&repo, &["config", "user.email", "test@example.invalid"]);
+        let name = repo.file_name().unwrap().to_string_lossy().to_string();
+        let sibling = repo.parent().unwrap().join(format!("{name}.worktrees"));
+        (repo, Sibling(sibling))
+    }
+
+    fn head_subject(dir: &Path) -> String {
+        let out = std::process::Command::new("git")
+            .args(["log", "-1", "--format=%s"])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    #[tokio::test]
+    async fn new_merge_and_rm_a_worktree_with_its_session() {
+        let h = Harness::start_first_party(&["worktree"]).await;
+        let (repo, sibling) = repo_with_identity(&h);
+        let s = h.session_in(&repo).await;
+
+        h.run_command(&s, "wt", "new feat-a").await.unwrap();
+        let path = sibling.0.join("feat-a");
+        assert!(path.join("f.txt").is_file(), "the worktree has the files");
+        let session = h
+            .wait_session(|i| i.labels.get("worktree").map(String::as_str) == Some("feat-a"))
+            .await;
+        assert_eq!(session.labels["role"], "feat-a");
+        assert_eq!(
+            std::fs::canonicalize(&session.cwd).unwrap(),
+            std::fs::canonicalize(&path).unwrap()
+        );
+        let made = h.last_notice(&s).await;
+        assert!(made.starts_with("worktree feat-a at "), "{made}");
+        assert!(
+            made.contains("(branch feat-a from main, session "),
+            "{made}"
+        );
+
+        // Work in the worktree, then merge it into main.
+        std::fs::write(path.join("g.txt"), "g\n").unwrap();
+        h.git(&path, &["add", "g.txt"]);
+        h.git(&path, &["commit", "-q", "-m", "Add g"]);
+        h.run_command(&s, "wt", "ls").await.unwrap();
+        let listed = h.last_notice(&s).await;
+        assert!(listed.starts_with("feat-a  "), "{listed}");
+        assert!(listed.ends_with("clean  1 ahead of main"), "{listed}");
+
+        h.run_command(&s, "wt", "merge feat-a").await.unwrap();
+        let merged = eventually(
+            || format!("the merge; the notices: {:?}", all_notices(&h, &s)),
+            Duration::from_secs(30),
+            || notice_matching(&h, &s, "merged feat-a"),
+        )
+        .await;
+        assert!(merged.starts_with("merged feat-a into main: "), "{merged}");
+        assert!(repo.join("g.txt").is_file());
+        assert_eq!(head_subject(&repo), "Merge branch 'feat-a'");
+
+        h.run_command(&s, "wt", "rm feat-a").await.unwrap();
+        assert_eq!(
+            h.last_notice(&s).await,
+            "removed worktree feat-a and its branch"
+        );
+        assert!(!path.exists());
+        h.wait_session(|i| {
+            i.id == session.id && i.state == h7_protocol::event::SessionState::Exited
+        })
+        .await;
+        h.run_command(&s, "wt", "ls").await.unwrap();
+        assert_eq!(
+            h.last_notice(&s).await,
+            "no worktrees yet; /wt new <name> makes one"
+        );
+        h.finish().await;
+    }
+
+    #[tokio::test]
+    async fn names_are_checked_and_only_its_own_worktrees_are_touched() {
+        let h = Harness::start_first_party(&["worktree"]).await;
+        let (repo, sibling) = repo_with_identity(&h);
+        let s = h.session_in(&repo).await;
+        for bad in ["../up", "-x", "Upper", "a/b", "a..b", "x.lock", "a b"] {
+            let error = h
+                .run_command(&s, "wt", &format!("new {bad}"))
+                .await
+                .unwrap_err();
+            assert!(
+                error.message.contains("is not a worktree name")
+                    || error.message.contains("usage: /wt new")
+                    || error.message.contains("unknown option"),
+                "{bad}: {error:?}"
+            );
+        }
+        let error = h
+            .run_command(&s, "wt", "new ok --from nowhere")
+            .await
+            .unwrap_err();
+        assert!(
+            error.message.contains("nowhere is not a commit"),
+            "{error:?}"
+        );
+        assert!(!sibling.0.exists(), "nothing was made");
+
+        // A worktree made by hand is not this plugin's to remove.
+        h.git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "manual",
+                sibling.0.join("manual").to_str().unwrap(),
+            ],
+        );
+        let error = h.run_command(&s, "wt", "rm manual").await.unwrap_err();
+        assert!(
+            error.message.contains("not a worktree this plugin made"),
+            "{error:?}"
+        );
+
+        // Unmerged work is kept unless --force.
+        h.run_command(&s, "wt", "new side").await.unwrap();
+        let side = sibling.0.join("side");
+        std::fs::write(side.join("s.txt"), "s\n").unwrap();
+        let error = h.run_command(&s, "wt", "rm side").await.unwrap_err();
+        assert!(error.message.contains("uncommitted changes"), "{error:?}");
+        h.git(&side, &["add", "s.txt"]);
+        h.git(&side, &["commit", "-q", "-m", "Side work"]);
+        let error = h.run_command(&s, "wt", "rm side").await.unwrap_err();
+        assert!(
+            error.message.contains("has commits not in main"),
+            "{error:?}"
+        );
+        h.run_command(&s, "wt", "rm side --force").await.unwrap();
+        assert!(!side.exists());
+        h.finish().await;
+    }
+}

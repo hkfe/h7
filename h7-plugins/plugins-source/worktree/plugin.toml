@@ -1,0 +1,11 @@
+[plugin]
+description = "One git worktree and session per task: /wt new, ls, merge, rm"
+api = 2
+version = "0.1.0"
+
+[permissions]
+exec = ["git"]
+# Starts, labels and closes the worktrees' sessions.
+sessions = "drive"
+# The list of worktrees the plugin made, per repository.
+memory = ["global"]
