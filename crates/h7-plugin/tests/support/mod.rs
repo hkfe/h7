@@ -56,8 +56,10 @@ pub struct Harness {
     _home: TempHome,
 }
 
-/// Copies the named fixture plugins into the home and approves what each one's `plugin.toml` asks for.
-fn install(home: &TempHome, names: &[&str], approve: bool) {
+/// Copies the named fixture plugins into the home and, with `approve`, approves what each one's
+/// `plugin.toml` asks for. A name in `manifests` gets that text as its `plugin.toml` instead of the
+/// fixture's (for values only known at run time, such as a test server's port).
+fn install(home: &TempHome, names: &[&str], approve: bool, manifests: &[(&str, String)]) {
     let options = ManagerOptions::from_home();
     let mut file = PluginsFile::default();
     for name in names {
@@ -69,6 +71,9 @@ fn install(home: &TempHome, names: &[&str], approve: bool) {
                 std::fs::copy(&from, dir.join(part)).unwrap();
             }
         }
+        if let Some((_, text)) = manifests.iter().find(|(n, _)| n == name) {
+            std::fs::write(dir.join("plugin.toml"), text).unwrap();
+        }
         if let Some(manifest) = read_manifest(&dir).unwrap().filter(|_| approve) {
             file.approved
                 .insert((*name).to_owned(), manifest.permissions);
@@ -79,17 +84,22 @@ fn install(home: &TempHome, names: &[&str], approve: bool) {
 
 impl Harness {
     pub async fn start(names: &[&str]) -> Harness {
-        Harness::start_with(names, true).await
+        Harness::launch(names, true, &[]).await
     }
 
     /// Like `start`, but nothing is approved: `plugins.json` carries no grants.
     pub async fn start_unapproved(names: &[&str]) -> Harness {
-        Harness::start_with(names, false).await
+        Harness::launch(names, false, &[]).await
     }
 
-    async fn start_with(names: &[&str], approve: bool) -> Harness {
+    /// Like `start`, with run-time `plugin.toml` texts for some of the plugins (see `install`).
+    pub async fn start_with(names: &[&str], manifests: &[(&str, String)]) -> Harness {
+        Harness::launch(names, true, manifests).await
+    }
+
+    async fn launch(names: &[&str], approve: bool, manifests: &[(&str, String)]) -> Harness {
         let home = TempHome::new();
-        install(&home, names, approve);
+        install(&home, names, approve, manifests);
         let manager = PluginManager::new(ManagerOptions::from_home());
         let mut changes = PluginHost::changes(&*manager);
         let host = Arc::clone(&manager);

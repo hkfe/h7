@@ -17,3 +17,6 @@ review in another, hand the findings back once).
 
 `process-echo` exercises `h7.process.spawn` (output callbacks, `wait`, faults)
 in `tests/process.rs`; its `/gitver` and `/gitfault` commands exist only here.
+
+`http-probe` exercises `h7.http.request` against a server the test binds to
+127.0.0.1 (`tests/http.rs`); its `/fetch` command exists only here.
