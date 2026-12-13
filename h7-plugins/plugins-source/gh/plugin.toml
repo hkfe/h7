@@ -1,0 +1,8 @@
+[plugin]
+description = "The branch's pull request: CI in the status line, a toast when it finishes, /pr and /pr fix"
+api = 2
+version = "0.1.0"
+
+[permissions]
+# gh talks to GitHub with your gh login; git finds the repository a session is in.
+exec = ["gh", "git"]

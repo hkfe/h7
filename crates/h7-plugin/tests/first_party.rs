@@ -754,3 +754,147 @@ mod git_plugin {
         h.finish().await;
     }
 }
+
+mod gh_plugin {
+    use super::*;
+
+    /// `lib/checks.luau` on its own: the plugin's logic over gh's JSON, without gh or a network.
+    fn call(function: &str, args: serde_json::Value) -> serde_json::Value {
+        let lua = h7_plugin::sandbox::new_state().unwrap();
+        let source = std::fs::read_to_string(format!("{FIRST_PARTY}gh/lib/checks.luau")).unwrap();
+        let checks: Table = lua.load(source).set_name("=checks").eval().unwrap();
+        let f: mlua::Function = checks.get(function).unwrap();
+        let args: mlua::Value = mlua::LuaSerdeExt::to_value(&lua, &args).unwrap();
+        let args = match args {
+            mlua::Value::Table(t) => t
+                .sequence_values::<mlua::Value>()
+                .map(Result::unwrap)
+                .collect(),
+            other => vec![other],
+        };
+        let result: mlua::Value = f.call(mlua::MultiValue::from_vec(args)).unwrap();
+        mlua::LuaSerdeExt::from_value(&lua, result).unwrap()
+    }
+
+    fn run(
+        name: &str,
+        workflow: &str,
+        status: &str,
+        conclusion: &str,
+        started: &str,
+    ) -> serde_json::Value {
+        json!({ "__typename": "CheckRun", "name": name, "workflowName": workflow, "status": status,
+                "conclusion": conclusion, "startedAt": started,
+                "detailsUrl": format!("https://github.com/owner/repo/actions/runs/1/job/{}", started.len()) })
+    }
+
+    fn pr(rollup: serde_json::Value) -> serde_json::Value {
+        json!({ "number": 12, "title": "Add a thing", "state": "OPEN", "isDraft": false,
+                "reviewDecision": "", "mergeable": "MERGEABLE", "statusCheckRollup": rollup })
+    }
+
+    #[test]
+    fn a_rerun_replaces_the_earlier_run_and_each_state_is_classified() {
+        let list = call(
+            "list",
+            json!([[
+                run("test", "CI", "COMPLETED", "FAILURE", "2026-01-01T00:00:00Z"),
+                run("lint", "CI", "COMPLETED", "SKIPPED", "2026-01-01T00:00:00Z"),
+                run("test", "CI", "IN_PROGRESS", "", "2026-01-01T00:05:00Z"),
+                { "__typename": "StatusContext", "context": "deploy", "state": "ERROR", "targetUrl": "https://ci.example.invalid/1" },
+                run("build", "CI", "COMPLETED", "SUCCESS", "2026-01-01T00:00:00Z"),
+            ]]),
+        );
+        let states: Vec<(String, String)> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["name"].as_str().unwrap().to_owned(),
+                    c["state"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            states,
+            [
+                ("test".to_owned(), "pending".to_owned()),
+                ("lint".to_owned(), "skip".to_owned()),
+                ("deploy".to_owned(), "fail".to_owned()),
+                ("build".to_owned(), "pass".to_owned()),
+            ]
+        );
+        assert_eq!(list[0]["job"], "20", "the job id from the details URL");
+        assert_eq!(list[2].get("job"), None);
+    }
+
+    #[test]
+    fn the_status_segments() {
+        let text = |value: serde_json::Value| -> Vec<String> {
+            call("segments", json!([value]))
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["text"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let pass = run(
+            "build",
+            "CI",
+            "COMPLETED",
+            "SUCCESS",
+            "2026-01-01T00:00:00Z",
+        );
+        let fail = run("test", "CI", "COMPLETED", "FAILURE", "2026-01-01T00:00:00Z");
+        let busy = run("e2e", "CI", "QUEUED", "", "2026-01-01T00:00:00Z");
+        let skip = run("docs", "CI", "COMPLETED", "SKIPPED", "2026-01-01T00:00:00Z");
+        assert_eq!(text(pr(json!([pass, skip]))), ["#12 ✓"]);
+        assert_eq!(text(pr(json!([pass, busy, skip]))), ["#12 ● 1/2"]);
+        assert_eq!(text(pr(json!([pass, fail, busy]))), ["#12 ✗ 1"]);
+        assert_eq!(text(pr(json!([]))), ["#12"]);
+        let mut review = pr(json!([pass]));
+        review["reviewDecision"] = json!("CHANGES_REQUESTED");
+        review["mergeable"] = json!("CONFLICTING");
+        review["isDraft"] = json!(true);
+        assert_eq!(
+            text(review),
+            ["#12 draft ✓", "changes requested", "conflicts"]
+        );
+        let mut merged = pr(json!([fail]));
+        merged["state"] = json!("MERGED");
+        assert_eq!(text(merged), ["#12 merged"]);
+    }
+
+    #[test]
+    fn a_failed_log_keeps_its_tail_without_the_prefixes() {
+        let log = "test (ubuntu)\tRun cargo test\t2026-01-01T00:00:01.0000000Z \u{1b}[1mcompiling\u{1b}[0m\n\
+                   test (ubuntu)\tRun cargo test\t2026-01-01T00:00:02.0000000Z test parser ... FAILED\n\
+                   test (ubuntu)\tRun cargo test\t2026-01-01T00:00:03.0000000Z error: 1 test failed\n";
+        assert_eq!(
+            call("log_tail", json!([log, 2, 1000])),
+            "test parser ... FAILED\nerror: 1 test failed"
+        );
+        assert_eq!(
+            call("log_tail", json!([log, 10, 25])),
+            "error: 1 test failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn outside_a_repository_it_says_so_without_calling_gh() {
+        let h = Harness::start_first_party(&["gh"]).await;
+        let s = h.session_in(&h.project_dir()).await;
+        let error = h.run_command(&s, "pr", "").await.unwrap_err();
+        assert!(
+            error.message.contains("is not in a git repository"),
+            "{error:?}"
+        );
+        let error = h.run_command(&s, "pr", "merge").await.unwrap_err();
+        assert!(
+            error.message.contains("fix"),
+            "only fix is a subcommand: {error:?}"
+        );
+        h.finish().await;
+    }
+}
