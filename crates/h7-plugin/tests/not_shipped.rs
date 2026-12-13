@@ -7,6 +7,8 @@
 const STD_MODULES: usize = 2;
 /// `api/glue.rs`: one glue chunk per M10 module (watch, process, http, input, peers, os).
 const GLUE_MODULES: usize = 6;
+/// `types.rs`: one Luau definitions part per module (`types/*.d.luau`), not code.
+const TYPE_PARTS: usize = 7;
 
 #[test]
 fn no_plugin_source_is_embedded_or_installed() {
@@ -32,12 +34,13 @@ fn no_plugin_source_is_embedded_or_installed() {
                 })
                 .count();
             // The prelude, the API glue and the standard library are the embedded Luau files, each in
-            // its one place.
+            // its one place; the editor definitions are type declarations only.
             let allowed = (file.ends_with("prelude.rs")
                 && text.contains("include_str!(\"prelude.luau\")")
                 && luau == 1)
                 || (file.ends_with("stdlib.rs") && luau <= STD_MODULES)
-                || (file.ends_with("glue.rs") && luau <= GLUE_MODULES);
+                || (file.ends_with("glue.rs") && luau <= GLUE_MODULES)
+                || (file.ends_with("types.rs") && luau <= TYPE_PARTS);
             assert!(
                 luau == 0 || allowed,
                 "{}: embeds Luau source",
