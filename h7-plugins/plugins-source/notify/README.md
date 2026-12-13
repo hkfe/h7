@@ -20,9 +20,12 @@ h7 plugin install notify
   nothing is shown.
 - **Something fails.** A failed turn or a backend error, once.
 
-h7 cannot tell yet whether a window is looking at the session, so time
-stands in for it: a short turn, or an approval answered within seconds,
-means you were there.
+Nothing is shown while a window that has your focus shows the session: you
+see it there already. A window has your focus when the terminal says so or,
+in a terminal that does not report focus, for 30 seconds after you type or
+click in it. Set `when_focused` to be notified anyway. On an h7 older than
+the window-focus API the plugin falls back to time alone: a short turn, or
+an approval answered within seconds, means you were there.
 
 Notifications go to the window you used last when it can show them;
 otherwise the machine running the h7 server shows them, if it has a desktop
@@ -46,6 +49,7 @@ hour.
 | `min_turn_secs` | `20` | Notify when a turn of at least this many seconds ends; `0` never. |
 | `on_approval` | `true` | Notify when an approval waits. |
 | `approval_wait_secs` | `8` | How long an approval waits before the notification. |
+| `when_focused` | `false` | Notify even while a focused window shows the session. |
 | `on_error` | `true` | Notify when a turn fails or the backend reports an error. |
 
 `h7 config set plugins.notify.min_turn_secs 60`
@@ -67,8 +71,6 @@ through untouched.
 
 ## Waiting for
 
-- **Window focus** (GAP-8 in the plugins design): with it, notifications
-  only when no window shows the session, instead of the time heuristic.
 - **Notification actions** (GAP-9): clicking the notification could switch a
   window to the session.
 - **Quiet hours**: the plugin sandbox has no local clock yet; `/notify mute`

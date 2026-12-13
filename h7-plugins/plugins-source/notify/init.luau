@@ -1,8 +1,9 @@
 -- notify: lets you leave the terminal. A desktop notification when a turn that took a while
 -- ends, when an approval waits unanswered, or when a session fails.
 --
--- h7 cannot tell yet whether a window is looking at the session (GAP-8), so time stands in for
--- it: a short turn or an approval answered within seconds means you were there.
+-- Nothing is shown while a window that has your focus shows the session (`h7.ui.focused`). On
+-- an h7 without that, time stands in for it: a short turn or an approval answered within seconds
+-- means you were there.
 
 h7.setting("min_turn_secs", {
     type = "number",
@@ -18,6 +19,11 @@ h7.setting("approval_wait_secs", {
     type = "number",
     default = 8,
     description = "How long an approval waits before the notification",
+})
+h7.setting("when_focused", {
+    type = "boolean",
+    default = false,
+    description = "Notify even while a focused window shows the session",
 })
 h7.setting("on_error", {
     type = "boolean",
@@ -74,9 +80,22 @@ local function duration(ms: number): string
     return string.format("%dh %02dm", m // 60, m % 60)
 end
 
--- Shows a notification, off the hook's path; logs why when the desktop says no.
-local function send(title: string, body: string)
+-- True if a window with the user's focus shows `session`, so they see it there already.
+local function watched(session: string?): boolean
+    if h7.settings.get("when_focused") == true or not h7.has("ui_focus") then
+        return false
+    end
+    local ok, focused = pcall(h7.ui.focused, session)
+    return ok and focused == true
+end
+
+-- Shows a notification, off the hook's path; logs why when the desktop says no. With a session,
+-- nothing is shown while a focused window shows it.
+local function send(title: string, body: string, session: string?)
     if h7.now() < muted_until then
+        return
+    end
+    if session ~= nil and watched(session) then
         return
     end
     if h7.os == nil or h7.os.notify == nil then
@@ -104,7 +123,7 @@ h7.on("turn_completed", function(event, ctx)
     if event.is_error then
         if h7.settings.get("on_error") ~= false then
             last_failure[session] = h7.now()
-            send("h7: turn failed · " .. short(session), first_line(event.result, BODY_MAX))
+            send("h7: turn failed · " .. short(session), first_line(event.result, BODY_MAX), session)
         end
         return nil
     end
@@ -117,7 +136,11 @@ h7.on("turn_completed", function(event, ctx)
         return nil
     end
     local body = first_line(event.result, BODY_MAX)
-    send("h7: done in " .. duration(took) .. " · " .. short(session), if body ~= "" then body else "The turn ended.")
+    send(
+        "h7: done in " .. duration(took) .. " · " .. short(session),
+        if body ~= "" then body else "The turn ended.",
+        session
+    )
     return nil
 end)
 
@@ -143,7 +166,7 @@ h7.on("approval_requested", function(event, ctx)
     h7.after(number_setting("approval_wait_secs", 8) * 1000, function()
         local open = pending[session]
         if open and open[id] then
-            send("h7: approval waiting · " .. short(session), text)
+            send("h7: approval waiting · " .. short(session), text, session)
         end
     end)
     return nil
@@ -167,7 +190,7 @@ h7.on("backend_error", function(event, ctx)
         return nil
     end
     last_failure[ctx.session] = h7.now()
-    send("h7: backend error · " .. short(ctx.session), first_line(event.message, BODY_MAX))
+    send("h7: backend error · " .. short(ctx.session), first_line(event.message, BODY_MAX), ctx.session)
     return nil
 end)
 
@@ -206,6 +229,9 @@ h7.command("notify", {
         local state = if h7.now() < muted_until
             then "muted for " .. duration(muted_until - h7.now())
             else "on"
+        if h7.has("ui_focus") and h7.settings.get("when_focused") ~= true then
+            state ..= ", quiet while a focused window shows the session"
+        end
         ctx.notice(
             "notify: "
                 .. state
