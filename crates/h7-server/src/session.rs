@@ -193,7 +193,9 @@
 //! reaches the head of the queue while the session's mode does not ask
 //! (not among its backend's `asking_modes`), `plugins::send_gate` decides,
 //! with the mode of that moment: delivered (said once per sender and mode in
-//! a notice) or held. A held message keeps its turn current and asks the user
+//! a notice) or held. A session whose accept policy is `ask` holds every such
+//! message, whatever its mode, except a reply to an ask it made. A held
+//! message keeps its turn current and asks the user
 //! with an `h7-msg-*` approval of kind `tunnel` (through `ask_user`, the
 //! plugin tool gate's machinery), in a task of its own so the sender is not
 //! kept waiting. Allowed, it is dispatched; denied, interrupted or unanswered
@@ -3222,13 +3224,19 @@ impl Session {
         self.lock().creator.clone()
     }
 
-    /// Applies the mode policy to `item` with the session's mode now: the
-    /// first sender whose message may not run unasked holds it. A sender
-    /// that may is told so once per mode (a notice in this session).
+    /// Applies the accept policy and then the mode policy to `item`, with
+    /// the session's policy and mode now: under `accept: ask` any sender but
+    /// the user holds it; otherwise the first sender whose message may not
+    /// run unasked does. A sender that may is told so once per mode (a
+    /// notice in this session).
     fn gate_for(&self, item: &Queued) -> Option<SendGate> {
         let mut senders: Vec<Origin> = Vec::new();
+        // Under `accept: ask` the user approves every message from another
+        // sender, except a reply to an ask this session made (spec §2.8).
+        let mut asking: Vec<Origin> = Vec::new();
         if !item.origin.is_user() {
             senders.push(item.origin.clone());
+            asking.push(item.origin.clone());
         }
         for message in &item.incoming {
             let origin = match Address::parse(&message.envelope.from) {
@@ -3236,9 +3244,23 @@ impl Session {
                 Ok(Address::Plugin(name)) => Origin::Plugin(name),
                 _ => continue,
             };
+            if !self.tunnel.answers_own_ask(&message.envelope, &self.id)
+                && !asking.contains(&origin)
+            {
+                asking.push(origin.clone());
+            }
             if !senders.contains(&origin) {
                 senders.push(origin);
             }
+        }
+        if let Some(sender) = asking.into_iter().next()
+            && self.lock().accept == AcceptPolicy::Ask
+        {
+            return Some(SendGate {
+                origin: sender,
+                reason: "this session takes messages only with your approval (accept: ask)"
+                    .to_owned(),
+            });
         }
         if senders.is_empty() {
             return None;
