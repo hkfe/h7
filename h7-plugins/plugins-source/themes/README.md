@@ -37,14 +37,13 @@ built-in `ember`, and your message stays above 7:1 on its band.
   in its data folder, and replaces a file on an update only while it is still
   exactly that copy. `/theme reset` brings the originals back.
 - **`/theme`** opens a picker of every theme (the built-in `ember`, these six,
-  and any theme file of your own) with a line on what each one is. Enter puts
-  the theme on screen at once, in every open window, then asks: **Keep**,
-  **Try another…** or **Back to** the one you had. Esc goes back to the one
-  you had.
-- Choosing sets the top-level `theme = "<name>"` of `config.toml` (in your
-  profile folder when you use one). An existing line keeps its comment;
-  without one, the line goes under a commented-out `# theme = ...`, else
-  before the first table with a blank line after it. Nothing else changes.
+  and any theme file of your own) with a line on what each one is. Enter
+  previews the theme on your window only, then asks: **Keep**, **Try
+  another…** or **Back to** the one you had. Esc goes back to the one you
+  had. Nothing is saved until you keep one.
+- Keeping a theme, or `/theme <name>`, has h7 set the top-level
+  `theme = "<name>"` of `config.toml` (in your profile folder when you use
+  one), changing only that line; every open window then redraws with it.
 
 ## Commands
 
@@ -68,17 +67,20 @@ files reload as you save them.
 |---|---|
 | `fs.read = ["{plugin}/themes"]` | Reads the themes it carries. |
 | `fs.write = ["{home}/themes"]` | Installs them. |
-| `fs.write = ["{home}/config.toml", "{home}/profile/config.toml"]` | `/theme` sets the `theme` line. |
 | `fs.write = ["{data}"]` | A copy of what it installed, to tell your edits from its own files. |
+| `themes = true` | `/theme` previews a theme on your window and sets the one you keep (`h7.ui.theme`). |
+
+It needs an h7 with the theme API (`h7.ui.theme`); older ones refuse the
+`themes` permission and do not load it. Version 0.1.0 works there.
 
 ## Tests
 
 `h7 plugin test h7-plugins/plugins-source/themes` runs `tests/*.luau`
-against the fake backend. The test server's home has no themes folder and no
-`config.toml`, so the tests cover the commands' answers there (list, unknown
-names, names with a path, reset without the folder, completion). Installing,
-updating, keeping an edited theme and switching were checked by hand against
-a home that has both.
+against the fake backend. The test server's home has no themes folder, so
+the tests cover the commands' answers there (list, switching to `ember`,
+unknown names, names with a path, reset without the folder, completion).
+Installing, updating, keeping an edited theme and previewing were checked by
+hand against a home that has the folder.
 
 ## Waiting for
 
@@ -86,7 +88,6 @@ a home that has both.
   plugin can only write inside folders that exist. Until it does, the plugin
   says so (in its log and on `/theme`); create the folder and run
   `/theme reset`.
-- **A theme API** (GAP-13 in the plugins design: `h7.ui.theme.list`,
-  `preview`, `set`). With it the picker could preview a theme as you move
-  through the list, before you press Enter, and set it without writing
-  `config.toml`.
+- **Previews while moving.** The picker cannot tell a plugin which row is
+  highlighted, so a theme is previewed when you press Enter, not as you move
+  through the list.

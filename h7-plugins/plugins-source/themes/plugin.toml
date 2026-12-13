@@ -1,10 +1,11 @@
 [plugin]
 description = "Six themes for the terminal UI and a /theme picker that tries them live"
 api = 2
-version = "0.1.0"
+version = "0.2.0"
 
 [permissions]
-# Reads the themes it carries; installs them into <h7 home>/themes; /theme writes the one
-# top-level `theme = "..."` line of config.toml (in the profile folder when there is one);
-# {data} keeps a copy of what it installed, so it never overwrites a theme you edited.
-fs = { read = ["{plugin}/themes"], write = ["{home}/themes", "{home}/config.toml", "{home}/profile/config.toml", "{data}"] }
+# Reads the themes it carries; installs them into <h7 home>/themes; {data} keeps a copy of what
+# it installed, so it never overwrites a theme you edited.
+fs = { read = ["{plugin}/themes"], write = ["{home}/themes", "{data}"] }
+# /theme previews a theme on your window, and sets the one you keep (h7.ui.theme).
+themes = true

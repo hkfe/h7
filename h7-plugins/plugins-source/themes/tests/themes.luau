@@ -1,5 +1,5 @@
--- The test server's home has no themes folder and no config.toml; these check the commands'
--- answers there. Installing and switching are checked by hand (see README, Tests).
+-- The test server's home has no themes folder; these check the commands' answers there.
+-- Installing and previewing are checked by hand (see README, Tests).
 
 local function notice_with(s, text)
     return t.wait_for(function()
@@ -14,6 +14,15 @@ end
 
 t.test("/theme list shows ember in use", function()
     local s = t.session()
+    t.command(s, "theme", "list")
+    local n = notice_with(s, "themes:")
+    t.ok(string.find(n, "* ember", 1, true), n)
+end)
+
+t.test("/theme ember sets it", function()
+    local s = t.session()
+    t.command(s, "theme", "ember")
+    notice_with(s, "theme: ember")
     t.command(s, "theme", "list")
     local n = notice_with(s, "themes:")
     t.ok(string.find(n, "* ember", 1, true), n)
