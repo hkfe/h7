@@ -26,14 +26,16 @@ t.test("handoff asks the agent, starts a session and gives it the summary", func
     t.command(s, "handoff", "carry on with the parser")
     local done = wait_notice(s, "^%[handoff%] handed off to session ")
     t.ok(string.find(done, "%(fake"), done)
-    -- The request went to the agent as a message of this session.
+    -- The request went to the agent as an AgentTunnel ask from the plugin.
     local asked = false
     for _, e in t.events(s) do
-        if e.type == "user_message" and string.find(e.text, "[handoff plugin] This session is being handed off", 1, true) then
-            asked = string.find(e.text, "carry on with the parser", 1, true) ~= nil
+        if e.type == "tunnel" and e.dir == "in" and e.envelope.kind == "ask" and e.envelope.from == "plugin:handoff" then
+            local body = e.envelope.body
+            asked = string.find(body, "This session is being handed off", 1, true) ~= nil
+                and string.find(body, "carry on with the parser", 1, true) ~= nil
         end
     end
-    t.ok(asked, "the request carries the note")
+    t.ok(asked, "the request is an ask that carries the note")
     -- The note is the new session's first message, so the summary went with it.
     t.ok(t.wait_for(function()
         local text = run(s, "handoff", "last")

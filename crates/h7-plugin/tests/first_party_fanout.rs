@@ -94,10 +94,10 @@ async fn attempts_run_in_their_worktrees_and_one_is_kept() {
             _ => None,
         })
         .unwrap();
-    assert!(
-        prompt.starts_with("From the H7 fanout plugin: attempt 2 of 2."),
-        "{prompt}"
-    );
+    // The task is an AgentTunnel ask from the plugin.
+    assert!(prompt.starts_with("[h7 message msg_"), "{prompt}");
+    assert!(prompt.contains("· ask · from plugin fanout"), "{prompt}");
+    assert!(prompt.contains("Attempt 2 of 2."), "{prompt}");
     assert!(
         prompt.contains("Your angle: Prefer the smallest change"),
         "{prompt}"

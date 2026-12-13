@@ -1,14 +1,16 @@
 -- fanout: N sessions try the same task in their own worktrees, each from a different angle;
 -- then compare them side by side and keep one.
 --
--- Transport: h7.sessions.create/send/wait through one h7.workflow per run (each attempt is a
--- parallel branch: send the task, wait for the turn's result). When AgentTunnel lands, the
--- `ask` below becomes h7.tunnel.ask and the summary can come back as structured data.
+-- Transport: one h7.workflow per run; each attempt is a parallel branch that asks its session
+-- over AgentTunnel (h7.tunnel.ask). The agent answers with h7_reply (the summary, maybe as
+-- structured data) or, if it forgets, H7's auto-reply brings the final text of its turn.
 
 local wt = require("@worktree")
 
 local MIN_N, MAX_N = 2, 6
 local SUMMARY_CHARS = 600
+-- The longest one tunnel ask may wait.
+local ASK_MAX_MS = 1800000
 local USAGE = "usage: /fanout <N> [--backends a,b] [--from <base>] <task> | /fanout list | "
     .. "/fanout keep <n> [--rebase] | /fanout drop | /fanout stop"
 
@@ -80,7 +82,10 @@ local function angles(): { string }
 end
 
 -- The last paragraph of an agent's final text: by the prompt's request, its summary.
-local function summary_of(text: string?): string
+local function summary_of(text: string?, data: any?): string
+    if type(data) == "table" and type(data.summary) == "string" and data.summary ~= "" then
+        text = data.summary
+    end
     text = string.gsub(text or "", "%s+$", "")
     local last = string.match(text, "\n%s*\n(.-)$") or text
     last = string.gsub(last, "%s+", " ")
@@ -102,7 +107,7 @@ end
 local function prompt_for(task: string, i: number, n: number, angle: string): string
     local lines = {
         string.format(
-            "From the H7 fanout plugin: attempt %d of %d. %d agents work on the same task, each in its own git worktree; this folder and its branch are yours alone.",
+            "Attempt %d of %d. %d agents work on the same task, each in its own git worktree; this folder and its branch are yours alone.",
             i,
             n,
             n
@@ -112,9 +117,42 @@ local function prompt_for(task: string, i: number, n: number, angle: string): st
         table.insert(lines, "Your angle: " .. angle)
     end
     table.insert(lines, "Do the task completely here. Commit your work on this branch when it is done. End your reply with one short paragraph that summarises your approach and its trade-offs.")
+    table.insert(lines, "Your final answer is your reply to this message: no need to call h7_reply.")
     table.insert(lines, "")
     table.insert(lines, "Task: " .. task)
     return table.concat(lines, "\n")
+end
+
+----------------------------------------------------------------------------------------------
+-- AgentTunnel
+
+-- A reply that comes after its ask stopped waiting (a timeout, /fanout stop) lands in this
+-- plugin's inbox. Reading it keeps the inbox from filling up.
+if h7.has("tunnel") then
+    h7.tunnel.on(function(_msg) end)
+end
+
+-- ask: the attempt's answer as `(body, data)`. An attempt longer than one ask may wait is waited
+-- for, and the result of its turn is the answer.
+local function ask(session: string, text: string, i: number, timeout: number): (string, any)
+    local ok, reply = pcall(h7.tunnel.ask, "session:" .. session, text, {
+        subject = string.format("fanout attempt %d", i),
+        timeout = math.min(timeout, ASK_MAX_MS),
+    })
+    if ok then
+        if type(reply.data) == "table" and reply.data.error then
+            error({ code = "failed", message = "its turn failed: " .. reply.body }, 0)
+        end
+        return reply.body, reply.data
+    end
+    if type(reply) == "table" and reply.code == "timeout" and timeout > ASK_MAX_MS then
+        local r = h7.sessions.wait(session, { ["until"] = "idle", timeout = timeout - ASK_MAX_MS })
+        if r.is_error then
+            error({ code = "failed", message = "its turn failed: " .. tostring(r.result) }, 0)
+        end
+        return r.result or "", nil
+    end
+    error(reply, 0)
 end
 
 ----------------------------------------------------------------------------------------------
@@ -330,6 +368,9 @@ local function new_id(repo): string
 end
 
 local function start(ctx, n: number, opts)
+    if not h7.has("tunnel") then
+        invalid("/fanout needs an h7 with AgentTunnel (h7.tunnel); update h7")
+    end
     local author = ctx.session
     local info = h7.sessions.get(author)
     local repo = wt.repo(info.cwd)
@@ -366,15 +407,14 @@ local function start(ctx, n: number, opts)
         run.attempts[i] = a
         table.insert(branches, {
             name = "a" .. i,
-            run = function(cx)
+            run = function(_cx)
                 local ok, e = pcall(function()
                     local t0 = h7.now()
                     a.status = "working"
                     show(run)
-                    -- ask: the attempt's turn result (h7.tunnel.ask once AgentTunnel lands).
-                    local reply = cx.ask(a.session, prompt_for(opts.task, i, n, a.angle))
+                    local body, data = ask(a.session, prompt_for(opts.task, i, n, a.angle), i, timeout)
                     a.ms = h7.now() - t0
-                    a.summary = summary_of(reply)
+                    a.summary = summary_of(body, data)
                     a.stat = stat_of(wt.diffstat(repo, a.name))
                     a.status = "done"
                 end)
