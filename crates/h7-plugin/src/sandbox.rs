@@ -117,10 +117,16 @@ pub fn install_require(
             plugin_dir.display()
         ))
     })?;
-    // A library whose lib/ folder is missing resolves nothing (its modules are "not found").
+    // A library whose lib/ folder is missing resolves nothing (its modules are "not found"), and
+    // so does one whose lib/ is a symlink: it could lead anywhere on the machine.
     let libs: HashMap<String, Option<PathBuf>> = libraries
         .iter()
-        .map(|(name, dir)| (name.clone(), std::fs::canonicalize(dir.join("lib")).ok()))
+        .map(|(name, dir)| {
+            let lib = dir.join("lib");
+            let real_dir = std::fs::symlink_metadata(&lib).is_ok_and(|m| m.is_dir());
+            let resolved = real_dir.then(|| std::fs::canonicalize(&lib).ok()).flatten();
+            (name.clone(), resolved)
+        })
         .collect();
     // The closure captures the roots and the cache, never a `Lua`. The cached
     // values are handles, which do not keep the state alive.
@@ -140,7 +146,8 @@ pub fn install_require(
         let not_found = || mlua::Error::runtime(format!("require: module '{name}' not found"));
         let (base, file) = if let Some(rest) = name.strip_prefix('@') {
             let (lib, module) = rest.split_once('/').unwrap_or((rest, "init"));
-            if lib == "h7" {
+            // `@h7/...` names H7's own library, unless a declared library is called h7.
+            if lib == "h7" && !libs.contains_key(lib) {
                 return Err(mlua::Error::runtime(format!(
                     "require: '{name}' is not a module; H7's standard library is already loaded as h7.mailbox and h7.workflow"
                 )));
@@ -357,5 +364,36 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("not found"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_library_whose_lib_is_a_symlink_resolves_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let me = library(root.path(), "me", &[("init.luau", "")]);
+        let elsewhere = library(
+            root.path(),
+            "elsewhere",
+            &[("init.luau", "return 'outside'")],
+        );
+        let lib = library(root.path(), "l", &[("init.luau", "")]);
+        std::os::unix::fs::symlink(&elsewhere, lib.join("lib")).unwrap();
+        let lua = new_state().unwrap();
+        let _gate = Gate::install(&lua).unwrap();
+        install_require(&lua, &me, &[("l".into(), lib)]).unwrap();
+        let e = lua.load("require('@l')").exec().unwrap_err().to_string();
+        assert!(e.contains("not found"), "{e}");
+    }
+
+    #[test]
+    fn a_declared_library_named_h7_is_required_like_any_other() {
+        let root = tempfile::tempdir().unwrap();
+        let me = library(root.path(), "me", &[("init.luau", "")]);
+        let lib = library(root.path(), "h7", &[("lib/init.luau", "return 'mine'")]);
+        let lua = new_state().unwrap();
+        let _gate = Gate::install(&lua).unwrap();
+        install_require(&lua, &me, &[("h7".into(), lib)]).unwrap();
+        let out: String = lua.load("return require('@h7')").eval().unwrap();
+        assert_eq!(out, "mine");
     }
 }
