@@ -13,16 +13,20 @@
 //!
 //! So that a window that attaches mid-tool shows something at once, the
 //! session keeps a [`LiveTail`]: the last [`TOOL_TAIL_BYTES`] of each open
-//! tool call's output, and the partial reasoning and text of the turn in
-//! flight. `session.subscribe` returns it as `live`.
+//! tool call's output (for the newest [`MAX_TAIL_TOOLS`] calls), and the
+//! partial reasoning and text of the turn in flight (at most
+//! [`TEXT_TAIL_BYTES`] in all). `session.subscribe` returns it as `live`.
 
 use h7_protocol::event::{AgentEvent, OutputStream};
 
 /// The most of an open tool call's live output kept for a late subscriber.
 pub const TOOL_TAIL_BYTES: usize = 4 * 1024;
 
-/// The most partial reasoning or text kept for a late subscriber.
+/// The most partial reasoning and text kept for a late subscriber, in all.
 pub const TEXT_TAIL_BYTES: usize = 64 * 1024;
+
+/// The most open tool calls whose output is kept; the oldest goes first.
+pub const MAX_TAIL_TOOLS: usize = 16;
 
 /// Whether `event` belongs on the live channel. `live_text`: the backend's
 /// text deltas are live (see the module docs).
@@ -38,9 +42,37 @@ pub fn is_live(event: &AgentEvent, live_text: bool) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 struct ToolTail {
     id: String,
+    /// The output in runs of one stream, oldest first; at most
+    /// [`TOOL_TAIL_BYTES`] in all.
+    runs: Vec<(OutputStream, String)>,
+    /// The stream of a call with no output yet (a heartbeat).
     stream: OutputStream,
-    output: String,
     elapsed_ms: Option<u64>,
+}
+
+impl ToolTail {
+    fn push(&mut self, stream: OutputStream, chunk: &str) {
+        if chunk.is_empty() {
+            return;
+        }
+        match self.runs.last_mut() {
+            Some((last, text)) if *last == stream => text.push_str(chunk),
+            _ => self.runs.push((stream, chunk.to_owned())),
+        }
+        let mut total: usize = self.runs.iter().map(|(_, t)| t.len()).sum();
+        while total > TOOL_TAIL_BYTES {
+            let over = total - TOOL_TAIL_BYTES;
+            let first = &mut self.runs[0].1;
+            if first.len() <= over {
+                total -= first.len();
+                self.runs.remove(0);
+            } else {
+                let keep = first.len() - over;
+                keep_last(first, keep);
+                total = TOOL_TAIL_BYTES;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -86,21 +118,20 @@ impl LiveTail {
                 let tail = match self.tools.iter_mut().find(|t| t.id == *id) {
                     Some(tail) => tail,
                     None => {
+                        if self.tools.len() >= MAX_TAIL_TOOLS {
+                            self.tools.remove(0);
+                        }
                         self.tools.push(ToolTail {
                             id: id.clone(),
+                            runs: Vec::new(),
                             stream: *stream,
-                            output: String::new(),
                             elapsed_ms: None,
                         });
                         let last = self.tools.len() - 1;
                         &mut self.tools[last]
                     }
                 };
-                tail.output.push_str(chunk);
-                keep_last(&mut tail.output, TOOL_TAIL_BYTES);
-                if !chunk.is_empty() {
-                    tail.stream = *stream;
-                }
+                tail.push(*stream, chunk);
                 if elapsed_ms.is_some() {
                     tail.elapsed_ms = *elapsed_ms;
                 }
@@ -122,12 +153,38 @@ impl LiveTail {
                 };
                 tail.text.push_str(text);
                 keep_last(&mut tail.text, TEXT_TAIL_BYTES);
+                self.trim_text();
             }
             AgentEvent::AssistantText { text, .. } => {
                 self.text.push_str(text);
                 keep_last(&mut self.text, TEXT_TAIL_BYTES);
+                self.trim_text();
             }
             _ => {}
+        }
+    }
+
+    /// Keeps the reasoning and text within [`TEXT_TAIL_BYTES`] in all: the
+    /// oldest reasoning blocks go first, then the start of the text.
+    fn trim_text(&mut self) {
+        let mut total =
+            self.text.len() + self.reasoning.iter().map(|t| t.text.len()).sum::<usize>();
+        while total > TEXT_TAIL_BYTES && self.reasoning.len() > 1 {
+            total -= self.reasoning.remove(0).text.len();
+        }
+        if total > TEXT_TAIL_BYTES {
+            let over = total - TEXT_TAIL_BYTES;
+            // One block or none is left: cut the start of the text, else of that block.
+            if self.text.len() > over {
+                let keep = self.text.len() - over;
+                keep_last(&mut self.text, keep);
+            } else {
+                self.text.clear();
+                if let Some(block) = self.reasoning.first_mut() {
+                    let keep = TEXT_TAIL_BYTES.min(block.text.len());
+                    keep_last(&mut block.text, keep);
+                }
+            }
         }
     }
 
@@ -150,19 +207,30 @@ impl LiveTail {
         }
     }
 
-    /// The tail as live events, each a whole delta: tool output first, then
-    /// reasoning, then text.
+    /// The tail as live events: tool output first (one event per run of a
+    /// stream, so stdout and stderr stay apart), then reasoning, then text.
     pub fn events(&self) -> Vec<AgentEvent> {
-        let mut events: Vec<AgentEvent> = self
-            .tools
-            .iter()
-            .map(|t| AgentEvent::ToolProgress {
-                id: t.id.clone(),
-                chunk: t.output.clone(),
-                stream: t.stream,
-                elapsed_ms: t.elapsed_ms,
-            })
-            .collect();
+        let mut events: Vec<AgentEvent> = Vec::new();
+        for t in &self.tools {
+            if t.runs.is_empty() {
+                events.push(AgentEvent::ToolProgress {
+                    id: t.id.clone(),
+                    chunk: String::new(),
+                    stream: t.stream,
+                    elapsed_ms: t.elapsed_ms,
+                });
+            }
+            let last = t.runs.len().saturating_sub(1);
+            for (i, (stream, chunk)) in t.runs.iter().enumerate() {
+                events.push(AgentEvent::ToolProgress {
+                    id: t.id.clone(),
+                    chunk: chunk.clone(),
+                    stream: *stream,
+                    // The elapsed time goes with the newest output.
+                    elapsed_ms: if i == last { t.elapsed_ms } else { None },
+                });
+            }
+        }
         events.extend(self.reasoning.iter().map(|t| AgentEvent::Reasoning {
             id: t.id.clone(),
             text: t.text.clone(),
@@ -285,6 +353,87 @@ mod tests {
         };
         assert!(chunk.len() <= TOOL_TAIL_BYTES, "{}", chunk.len());
         assert!(chunk.ends_with("end"));
+    }
+
+    #[test]
+    fn stdout_and_stderr_stay_apart_in_the_tail() {
+        let mut tail = LiveTail::default();
+        tail.push(&progress("t1", "a"));
+        tail.push(&AgentEvent::ToolProgress {
+            id: "t1".into(),
+            chunk: "oops".into(),
+            stream: OutputStream::Stderr,
+            elapsed_ms: Some(5),
+        });
+        tail.push(&progress("t1", "b"));
+        tail.push(&progress("t1", "c"));
+        let got: Vec<(String, OutputStream, Option<u64>)> = tail
+            .events()
+            .into_iter()
+            .map(|e| match e {
+                AgentEvent::ToolProgress {
+                    chunk,
+                    stream,
+                    elapsed_ms,
+                    ..
+                } => (chunk, stream, elapsed_ms),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("a".into(), OutputStream::Stdout, None),
+                ("oops".into(), OutputStream::Stderr, None),
+                ("bc".into(), OutputStream::Stdout, Some(5)),
+            ]
+        );
+        // The cap counts every run; the oldest bytes go first.
+        tail.push(&progress("t1", &"x".repeat(TOOL_TAIL_BYTES)));
+        let events = tail.events();
+        assert_eq!(events.len(), 1, "{events:?}");
+    }
+
+    #[test]
+    fn the_whole_tail_is_bounded() {
+        let mut tail = LiveTail::default();
+        for n in 0..MAX_TAIL_TOOLS + 3 {
+            tail.push(&progress(&format!("t{n}"), "out"));
+        }
+        let ids: Vec<String> = tail
+            .events()
+            .into_iter()
+            .filter_map(|e| match e {
+                AgentEvent::ToolProgress { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), MAX_TAIL_TOOLS);
+        assert_eq!(ids[0], "t3");
+        let block = "r".repeat(TEXT_TAIL_BYTES / 2);
+        for n in 0..4 {
+            tail.push(&thinking(&format!("r{n}"), &block, true));
+        }
+        tail.push(&AgentEvent::AssistantText {
+            text: "hi".into(),
+            partial: true,
+        });
+        let text: usize = tail
+            .events()
+            .iter()
+            .map(|e| match e {
+                AgentEvent::Reasoning { text, .. } | AgentEvent::AssistantText { text, .. } => {
+                    text.len()
+                }
+                _ => 0,
+            })
+            .sum();
+        assert!(text <= TEXT_TAIL_BYTES, "{text}");
+        assert!(
+            tail.events()
+                .iter()
+                .any(|e| matches!(e, AgentEvent::Reasoning { id, .. } if id == "r3"))
+        );
     }
 }
 

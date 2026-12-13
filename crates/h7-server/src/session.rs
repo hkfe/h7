@@ -1811,12 +1811,9 @@ impl Session {
         }
     }
 
-    /// Runs a backend event through the `conform` stage: a violation is
-    /// replaced by a `BackendError` saying what was dropped, and an event
-    /// after `SessionExited` is dropped (`None`).
     /// A live event: kept in the tail and broadcast, never recorded and never
-    /// seen by the bus. One the stream contract does not admit (output of a
-    /// tool call that is not open) is dropped silently.
+    /// seen by the bus. An event the stream contract does not admit (output
+    /// of a tool call that is not open) is dropped silently.
     fn ingest_live(&self, event: AgentEvent) {
         let admitted = self
             .conform
@@ -1836,6 +1833,9 @@ impl Session {
         let _ = log.live.send(SessionUpdate::Live(event));
     }
 
+    /// Runs a backend event through the `conform` stage: a violation is
+    /// replaced by a `BackendError` saying what was dropped, and an event
+    /// after `SessionExited` is dropped (`None`).
     fn conformed(&self, event: AgentEvent) -> Option<AgentEvent> {
         let checked = self
             .conform
