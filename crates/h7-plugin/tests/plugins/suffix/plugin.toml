@@ -1,0 +1,4 @@
+# Test-only fixture: the second link of the pre-send chain. H7 ships no plugins.
+[plugin]
+description = "test-only: sees what gatekeeper made"
+api = 2

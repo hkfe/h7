@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use futures_util::FutureExt;
 use futures_util::future::LocalBoxFuture;
 use h7_protocol::event::AgentEvent;
+use h7_protocol::input::CompletionItem;
 use h7_protocol::plugin::{
     CommandInfo, KeyBinding, PermissionSet, SettingInfo, ToolCallResult, ToolInfo,
 };
@@ -314,7 +315,7 @@ pub(crate) enum Job {
         arg: String,
         prefix: String,
         deadline: Instant,
-        reply: oneshot::Sender<Vec<String>>,
+        reply: oneshot::Sender<Vec<CompletionItem>>,
     },
     Tool {
         session_id: Option<String>,
@@ -844,6 +845,22 @@ impl PluginHandle {
         arg: &str,
         prefix: &str,
     ) -> Vec<String> {
+        self.complete_items(session_id, command, arg, prefix)
+            .await
+            .into_iter()
+            .map(|item| item.value)
+            .collect()
+    }
+
+    /// The candidates of the `complete` function of a command's argument, with labels and details.
+    /// An error, an overrun or a bad return is an empty list, logged and not a fault.
+    pub async fn complete_items(
+        &self,
+        session_id: &str,
+        command: &str,
+        arg: &str,
+        prefix: &str,
+    ) -> Vec<CompletionItem> {
         if !self.is_running() {
             return Vec::new();
         }
@@ -1707,7 +1724,7 @@ impl Shared {
         arg: &str,
         prefix: &str,
         deadline: Instant,
-    ) -> Vec<String> {
+    ) -> Vec<CompletionItem> {
         let found = {
             let registry = self.registry.borrow();
             registry
@@ -1720,21 +1737,21 @@ impl Shared {
         let Some(handler) = found else {
             return Vec::new();
         };
-        let mut candidates = match self
+        let mut items = match self
             .complete_call(&handler, session_id, prefix, deadline)
             .await
         {
-            Ok(list) => list,
+            Ok(items) => items,
             Err(why) => {
                 tracing::warn!(plugin = %self.name, command, arg, why, "completion failed");
                 return Vec::new();
             }
         };
-        candidates.retain(|c| c.starts_with(prefix));
-        candidates.sort();
-        candidates.dedup();
-        candidates.truncate(MAX_COMPLETIONS);
-        candidates
+        items.retain(|item| item.value.starts_with(prefix));
+        items.sort_by(|a, b| a.value.cmp(&b.value));
+        items.dedup_by(|a, b| a.value == b.value);
+        items.truncate(MAX_COMPLETIONS);
+        items
     }
 
     async fn complete_call(
@@ -1743,7 +1760,7 @@ impl Shared {
         session_id: &str,
         prefix: &str,
         deadline: Instant,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<CompletionItem>, String> {
         if Instant::now() >= deadline {
             return Err("over its time budget".to_owned());
         }
@@ -1768,10 +1785,7 @@ impl Shared {
             Err(HandlerError::Poisoned) => return Err(Fault::Stopped.to_string()),
         };
         let value = out.pop_front().unwrap_or(Value::Nil);
-        match from_lua::<Vec<String>>(&self.lua, value) {
-            Ok(list) => Ok(list),
-            Err(error) => Err(format!("it must return an array of strings: {error}")),
-        }
+        crate::api::input::items_from_lua(value)
     }
 
     async fn tool(

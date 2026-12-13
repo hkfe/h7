@@ -11,6 +11,7 @@ mod devtools;
 pub mod error;
 pub mod gate;
 mod graph;
+mod input_host;
 pub mod instance;
 pub mod limits;
 pub mod link;
