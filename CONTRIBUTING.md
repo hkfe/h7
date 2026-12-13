@@ -41,7 +41,8 @@ push: against the commit before it) and only the jobs those files need run:
 | `crates/**`, `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `rustfmt.toml`, `rust-toolchain*`, `build.rs`, `.cargo/**`, `.github/workflows/ci.yml` | `fmt and clippy` (Linux), then `test` on Linux, Windows and macOS (with clippy on Windows and macOS) |
 | `.github/**` | `actionlint` |
 | `*.md`, `docs/**` | `docs`: relative links in Markdown must resolve (`.github/scripts/check-md-links.sh`) |
-| `h7-plugins/**` | nothing yet (reserved for the plugin index) |
+| `h7-plugins/plugins-source/**` | the full Rust jobs: `crates/h7-plugin/tests/first_party*.rs` load the first-party plugins and `crates/h7/tests/first_party_plugins.rs` runs every plugin's `tests/*.luau` through `h7 plugin test` |
+| other `h7-plugins/**` (the index, `h7-plugins/plugins/*.toml`) | nothing yet |
 | `scripts/**` | `actionlint` (tooling the workflows run; no Rust jobs) |
 | anything else | treated as Rust: the full Rust jobs run |
 
@@ -166,7 +167,9 @@ entry in `h7-plugins/plugins/<name>.toml`. They are optional installs
 (`h7 plugin install <name>`): the binary never embeds them and H7 never
 installs them by default. `crates/h7-plugin/tests/not_shipped.rs` checks that
 no crate embeds or names them. Their tests run with the plugin crate's
-(`crates/h7-plugin/tests/first_party.rs`), so a change under
+(`crates/h7-plugin/tests/first_party*.rs`), and
+`crates/h7/tests/first_party_plugins.rs` runs each plugin's own
+`tests/*.luau` through `h7 plugin test`, so a change under
 `h7-plugins/plugins-source/` runs the Rust CI jobs.
 
 ## Tooling

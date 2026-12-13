@@ -52,13 +52,15 @@ export type StatusCtx = {
     cost_usd: number?,
 }
 
+-- One completion: `value` is inserted, `label` (default: value) and `detail` are shown in the menu.
+export type CompletionItem = { value: string, label: string?, detail: string? }
 export type ArgSpec = {
     name: string,
     type: "string" | "enum" | "session" | "path" | "rest",
     description: string?,
     values: { string }?,
     optional: boolean?,
-    complete: ((prefix: string, ctx: CommandCtx) -> { string })?,
+    complete: ((prefix: string, ctx: CommandCtx) -> { CompletionItem | string })?,
 }
 export type CommandSpec = { name: string, description: string?, args: { ArgSpec }? }
 export type ToolSpec = { name: string, description: string, input_schema: Json, timeout_ms: number? }
