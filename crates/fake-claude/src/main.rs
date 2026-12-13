@@ -1,6 +1,7 @@
-//! A stand-in for `claude` in tests. It replays the stdout lines of a
-//! recorded fixture (`FAKE_CLAUDE_SCRIPT`) and appends its arguments and
-//! every stdin line to `FAKE_CLAUDE_LOG`.
+//! A stand-in for `claude` in tests. Everything is in its working folder
+//! (the chat's folder): it replays the stdout lines of `fake-claude.jsonl`,
+//! appends its arguments and every stdin line to `fake-claude.log`, and
+//! exits with the code in `fake-claude.exit` (default 0).
 //!
 //! It waits for input where the real CLI does: before the first line and
 //! after each `result` line it reads one user message, and after each
@@ -65,10 +66,11 @@ fn emit(line: &str) {
 }
 
 fn main() {
-    let script = std::env::var("FAKE_CLAUDE_SCRIPT").unwrap_or_default();
-    let log = std::env::var("FAKE_CLAUDE_LOG")
-        .ok()
-        .and_then(|path| OpenOptions::new().create(true).append(true).open(path).ok());
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("fake-claude.log")
+        .ok();
     let mut fake = Fake {
         stdin: io::stdin().lock().lines(),
         log,
@@ -77,12 +79,12 @@ fn main() {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let _ = writeln!(log, "{}", json!(args));
     }
-    let code = std::env::var("FAKE_CLAUDE_EXIT")
+    let code = std::fs::read_to_string("fake-claude.exit")
         .ok()
-        .and_then(|c| c.parse().ok())
+        .and_then(|c| c.trim().parse().ok())
         .unwrap_or(0);
 
-    let lines: Vec<String> = File::open(&script)
+    let lines: Vec<String> = File::open("fake-claude.jsonl")
         .map(|f| BufReader::new(f).lines().map_while(Result::ok).collect())
         .unwrap_or_default();
     let mut need_message = true;
