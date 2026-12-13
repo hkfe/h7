@@ -50,6 +50,12 @@ A file can match several rows (a change to `ci.yml` runs the Rust jobs and
 `actionlint`). A docs-only PR therefore runs `changes`, `docs` and `ci-result`
 and finishes in a minute or two.
 
+The book and the landing page have a workflow of their own,
+`.github/workflows/docs.yml`: on a change under `docs/book/`, `site/`,
+`CHANGELOG.md`, `vercel.json` or its scripts, it builds the book with the
+pinned mdBook, runs `mdbook test docs/book` on its code samples and checks the
+site's relative links.
+
 Everything runs when:
 
 - the run was started from **Actions → CI → Run workflow** (or by
