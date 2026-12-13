@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 h7-core = { path = "../h7-core" }
+h7-lua = { path = "../h7-lua" }
 h7-protocol = { path = "../h7-protocol" }
 serde.workspace = true
 serde_json.workspace = true

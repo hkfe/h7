@@ -1,0 +1,226 @@
+//! Built-in commands and plugin UI pieces through a real server.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+mod support;
+
+use std::fs;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use support::{Client, Server};
+
+fn script(server: &Server, name: &str, code: &str) {
+    let dir = server.home.join("scripts");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(name), code).unwrap();
+}
+
+async fn run(client: &mut Client, session: &Value, cwd: &std::path::Path, line: &str) -> bool {
+    let (name, args) = line.split_once(' ').unwrap_or((line, ""));
+    let mut request = json!({"type":"command.run","cwd":cwd,"name":name,"args":args});
+    if !session.is_null() {
+        request["session_id"] = session.clone();
+    }
+    client.request(request).await.unwrap()["handled"]
+        .as_bool()
+        .unwrap()
+}
+
+/// The next `ui` message's piece (events in between are skipped).
+async fn next_ui(client: &mut Client) -> Value {
+    loop {
+        let message = client.next().await.expect("connection closed");
+        if message["type"] == "ui" {
+            return message;
+        }
+    }
+}
+
+#[tokio::test]
+async fn commands_list_has_the_built_ins_first_then_scripts() {
+    let server = Server::start();
+    script(
+        &server,
+        "mine.luau",
+        r#"h7.command("model", "Mine", function() end)
+           h7.command("hello", "Say hello", function() end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let listed = client
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    let commands = listed["commands"].as_array().unwrap();
+    let names: Vec<&str> = commands
+        .iter()
+        .take(9)
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "clear", "model", "mode", "resume", "rename", "pin", "unpin", "help", "quit"
+        ]
+    );
+    assert!(commands[..9].iter().all(|c| c["source"] == "h7"));
+    assert!(commands.contains(
+        &json!({"name":"model","description":"Mine","source":"script",
+                                      "detail":"mine.luau","runs":false})
+    ));
+    assert!(
+        commands.contains(&json!({"name":"hello","description":"Say hello",
+                                      "source":"script","detail":"mine.luau","runs":true}))
+    );
+}
+
+#[tokio::test]
+async fn built_ins_ask_the_client_for_ui_actions_and_drive_the_session() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+
+    assert!(run(&mut client, &Value::Null, &dir, "quit").await);
+    let ui = next_ui(&mut client).await;
+    assert_eq!(ui["piece"], json!({"kind":"action","name":"quit"}));
+    assert!(ui.get("session_id").is_none());
+    assert!(run(&mut client, &Value::Null, &dir, "clear").await);
+    assert_eq!(next_ui(&mut client).await["piece"]["name"], "clear_screen");
+    assert!(!run(&mut client, &Value::Null, &dir, "compact").await);
+
+    assert!(run(&mut client, &Value::Null, &dir, "model haiku").await);
+    let warn = next_ui(&mut client).await;
+    assert_eq!(warn["piece"]["level"], "warn");
+
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    assert!(run(&mut client, &id, &dir, "model  haiku ").await);
+    let status = client.events_until("status").await;
+    assert_eq!(status[0]["event"]["model"], "haiku");
+
+    assert!(run(&mut client, &id, &dir, "pin").await);
+    let warn = next_ui(&mut client).await;
+    assert_eq!(warn["session_id"], id);
+    assert!(
+        warn["piece"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("no id yet")
+    );
+
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    assert!(run(&mut client, &id, &dir, "rename My chat").await);
+    assert!(run(&mut client, &id, &dir, "pin").await);
+    let extras = fs::read_to_string(server.home.join("chats.json")).unwrap();
+    assert!(extras.contains("My chat"), "{extras}");
+    assert!(extras.contains("\"pinned\": true"), "{extras}");
+}
+
+#[tokio::test]
+async fn a_pick_list_is_answered_with_ui_reply() {
+    let server = Server::start();
+    script(
+        &server,
+        "pick.luau",
+        r#"h7.command("choose", "Choose", function(args, ctx)
+             ctx.pick("Which?", {"one", {label = "two", description = "2"}}, function(index, ctx)
+               ctx.notify("chose " .. tostring(index))
+             end)
+           end)"#,
+    );
+    let dir = server.temp.path().to_path_buf();
+    let mut client = server.client().await;
+    assert!(run(&mut client, &Value::Null, &dir, "choose").await);
+    let pick = next_ui(&mut client).await;
+    assert_eq!(
+        pick["piece"],
+        json!({"kind":"pick","title":"Which?",
+               "options":[{"label":"one"},{"label":"two","description":"2"}]})
+    );
+    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":1});
+    client.request(reply.clone()).await.unwrap();
+    assert_eq!(next_ui(&mut client).await["piece"]["text"], "chose 2");
+    let again = client.request(reply).await.unwrap_err();
+    assert_eq!(again["code"], "not_found");
+}
+
+#[tokio::test]
+async fn event_handlers_show_status_to_every_client_and_late_ones_get_it() {
+    let server = Server::start();
+    script(
+        &server,
+        "done.luau",
+        r#"h7.on("turn_ended", function(event, ctx) ctx.status("turn done", {fg = "green"}) end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    let id = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap()["session"]["session_id"]
+        .clone();
+    b.request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+    a.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    let expected = json!({"kind":"status","key":"done.luau","text":"turn done",
+                          "style":{"fg":"green"}});
+    for client in [&mut a, &mut b] {
+        let ui = next_ui(client).await;
+        assert_eq!(ui["piece"], expected);
+        assert_eq!(ui["session_id"], id);
+    }
+
+    let mut late = server.client().await;
+    late.request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+    assert_eq!(next_ui(&mut late).await["piece"], expected);
+}
+
+#[tokio::test]
+async fn a_new_script_is_picked_up_while_the_server_runs() {
+    let server = Server::start();
+    let dir = server.temp.path().to_path_buf();
+    let mut client = server.client().await;
+    let has_hello = |listed: &Value| {
+        listed["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "hello")
+    };
+    let listed = client
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    assert!(!has_hello(&listed));
+    script(
+        &server,
+        "hello.luau",
+        r#"h7.command("hello", "Hi", function() end)"#,
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = client
+            .request(json!({"type":"commands.list","cwd":dir}))
+            .await
+            .unwrap();
+        if has_hello(&listed) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the script was not loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}

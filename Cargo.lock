@@ -467,7 +467,9 @@ name = "h7-lua"
 version = "0.2.0"
 dependencies = [
  "h7-core",
+ "h7-protocol",
  "mlua",
+ "serde",
  "serde_json",
  "tempfile",
 ]
@@ -487,6 +489,7 @@ name = "h7-server"
 version = "0.2.0"
 dependencies = [
  "h7-core",
+ "h7-lua",
  "h7-protocol",
  "serde",
  "serde_json",

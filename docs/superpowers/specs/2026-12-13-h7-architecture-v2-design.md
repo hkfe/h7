@@ -179,6 +179,52 @@ Event `kind`s, matching `h7-claude`'s events:
 `style`: `{fg?, bold?, dim?, italic?}`, `fg` one of `accent`, `green`,
 `red`, `yellow`, `blue`, `magenta`, `cyan`, `dim`.
 
+Who gets a piece:
+- From a `command.run` or a `ui.reply`: the client that sent it, before the
+  reply. Its `session_id` is the command's session, if any.
+- `status` and `panel` pieces of a session go to all its clients instead,
+  and the server keeps the latest per key: a client that attaches later
+  gets them right after the attach reply.
+- From an event handler: all clients of the session.
+- `ui_id`s are unique while the server runs. A pick is answered once;
+  another `ui.reply` for it gets `not_found`.
+
+### Built-in commands
+
+`builtin.luau` (in `h7-server`): `/clear` sends `action clear_screen` (the
+TUI clears its screen, detaches, and opens a new session in its folder);
+`/resume`, `/help` and `/quit` send their actions; `/model` and `/mode`
+set the session's model or mode, or with no argument show it in a notice;
+`/rename <name>`, `/pin` and `/unpin` change H7's extras for the chat and
+confirm with a notice. Without a session, or before the chat has a Claude
+id, they answer with a `warn` notice. `command.run` trims `args`.
+
+### Plugins
+
+One Luau runtime per folder, on the server: `builtin.luau`, then
+`<h7-home>/scripts/*.luau` and `<folder>/.h7/scripts/*.luau`, reloaded when
+a file changes. With a `session_id`, `commands.list` and `command.run` use
+the session's folder (and its CLI's slash commands); otherwise `cwd`.
+
+```lua
+h7.command(name, description, function(args, ctx) end)
+h7.on(kind, function(event, ctx) end)   -- protocol events, or "*"
+h7.rename_chat(chat_id, name)  h7.pin_chat(chat_id, pinned)
+
+ctx.session                    -- nil without one: send, interrupt,
+                               -- set_model, set_mode, status, history
+ctx.notify(text, level?)       -- notice; level "info" (default)|"warn"|"error"
+ctx.status(text, style?)       -- status piece, keyed by the script's file
+ctx.panel(key, title, lines)   -- lines: strings or lists of spans
+                               -- (a string or {text, style})
+ctx.pick(title, options, function(index, ctx) end)
+                               -- options: strings or {label, description};
+                               -- index counts from 1, nil if dismissed
+ctx.action(name)               -- "resume"|"help"|"quit"|"clear_screen"
+```
+
+A script error shows as an `error` notice.
+
 ### Shapes
 
 ```

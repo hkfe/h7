@@ -8,6 +8,7 @@ mod events;
 mod hub;
 mod listener;
 mod log;
+mod plugins;
 mod requests;
 
 use std::path::Path;
