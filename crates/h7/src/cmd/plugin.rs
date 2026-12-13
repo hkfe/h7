@@ -542,13 +542,20 @@ fn reloaded_line(info: &PluginInfo) -> String {
 /// The DETAIL column: what is running and a pending reload, then the plugin's detail.
 fn detail_text(info: &PluginInfo) -> String {
     let mut parts = Vec::new();
-    let busy = info.tasks.len() + info.in_flight as usize;
     if info.reload_pending {
-        let plural = if busy == 1 { "" } else { "s" };
-        parts.push(format!("reload pending ({busy} task{plural})"));
+        let tasks = info.tasks.len();
+        let plural = if tasks == 1 { "" } else { "s" };
+        parts.push(format!("reload pending ({tasks} task{plural})"));
     } else if !info.tasks.is_empty() {
         let names: Vec<&str> = info.tasks.iter().map(|t| t.name.as_str()).collect();
         parts.push(format!("running: {}", names.join(", ")));
+    }
+    if info.in_flight > 0 {
+        let plural = if info.in_flight == 1 { "" } else { "s" };
+        parts.push(format!(
+            "{} command or tool call{plural} in flight",
+            info.in_flight
+        ));
     }
     if let Some(detail) = &info.detail {
         parts.push(detail.clone());
@@ -775,5 +782,10 @@ mod tests {
         assert_eq!(detail_text(&info), "reload pending (2 tasks); note");
         info.tasks.truncate(1);
         assert_eq!(detail_text(&info), "reload pending (1 task); note");
+        // A command or tool call in flight shows apart from the tasks.
+        info.reload_pending = false;
+        info.tasks.clear();
+        info.in_flight = 1;
+        assert_eq!(detail_text(&info), "1 command or tool call in flight; note");
     }
 }

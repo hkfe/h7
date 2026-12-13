@@ -168,11 +168,14 @@ fn session_ctx(
     // and dropping that (budget, poison) aborts the server-side task.
     let send = host_async_reply(lua, move |_lua, text: Value| {
         let (id, link) = (send_id.clone(), send_link.clone());
-        super::task::note_session(&id);
         let text = match text {
             Value::String(s) => s.to_str().map(|s| s.to_string()).ok(),
             _ => None,
         };
+        // Noted only for a send that goes out.
+        if text.is_some() && link.is_some() {
+            super::task::note_session(&id);
+        }
         async move {
             let text =
                 text.ok_or_else(|| HostError::invalid_argument("ctx.send(text): a string"))?;
