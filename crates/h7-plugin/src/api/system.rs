@@ -178,6 +178,16 @@ pub(crate) async fn fire_with(
     };
     let args = match args(&lua) {
         Ok(args) => args,
+        // A full heap stays full until it is collected, as `prelude::invoke` does after one.
+        Err(mlua::Error::MemoryError(_)) => {
+            for _ in 0..2 {
+                if let Err(error) = lua.gc_collect() {
+                    tracing::warn!(plugin = %cx.name, %error, "cannot collect the heap");
+                }
+            }
+            count(Fault::Memory);
+            return true;
+        }
         Err(error) => {
             count(Fault::Invalid(error.to_string()));
             return true;
