@@ -70,10 +70,11 @@ pub(crate) enum Raw {
     Created(PathBuf),
     Modified(PathBuf),
     Removed(PathBuf),
-    /// The old name of a rename whose new name may follow (Windows, Linux).
-    RenameFrom(PathBuf),
-    /// The new name of a rename.
-    RenameTo(PathBuf),
+    /// The old name of a rename whose new name may follow (Windows, Linux), with the OS's
+    /// tracker for the pair when it gives one (inotify's cookie; Windows gives none).
+    RenameFrom(PathBuf, Option<usize>),
+    /// The new name of a rename, with its tracker.
+    RenameTo(PathBuf, Option<usize>),
     Renamed {
         from: PathBuf,
         to: PathBuf,
@@ -84,8 +85,9 @@ pub(crate) enum Raw {
 pub(crate) struct Pending {
     events: BTreeMap<PathBuf, WatchKind>,
     overflow: bool,
-    /// The last `RenameFrom`, with what its path held before it was marked removed.
-    last_from: Option<(PathBuf, Option<WatchKind>)>,
+    /// The last `RenameFrom`, with what its path held before it was marked removed, and its
+    /// tracker: a `RenameTo` pairs with it only when the trackers agree.
+    last_from: Option<(PathBuf, Option<WatchKind>, Option<usize>)>,
     max: usize,
     /// For logging only.
     root: PathBuf,
@@ -139,13 +141,14 @@ impl Pending {
                 Some(WatchKind::Renamed { from }) => self.put(from, WatchKind::Removed),
                 _ => self.put(path, WatchKind::Removed),
             },
-            Raw::RenameFrom(path) => {
+            Raw::RenameFrom(path, tracker) => {
                 let before = self.events.get(&path).cloned();
-                self.last_from = Some((path.clone(), before));
+                self.last_from = Some((path.clone(), before, tracker));
                 self.push(Raw::Removed(path));
             }
-            Raw::RenameTo(to) => match self.last_from.take() {
-                Some((from, before)) => {
+            Raw::RenameTo(to, tracker) => match self.last_from.take() {
+                // A move out of the root followed by an unrelated move in has two trackers.
+                Some((from, before, from_tracker)) if from_tracker == tracker => {
                     // Undo the tentative removal, then record the rename.
                     match before {
                         Some(kind) => {
@@ -157,10 +160,10 @@ impl Pending {
                     }
                     self.push(Raw::Renamed { from, to });
                 }
-                None => self.push(Raw::Created(to)),
+                _ => self.push(Raw::Created(to)),
             },
             Raw::Renamed { from, to } => {
-                if self.last_from.as_ref().is_some_and(|(f, _)| *f == from) {
+                if self.last_from.as_ref().is_some_and(|(f, _, _)| *f == from) {
                     self.last_from = None;
                 }
                 let kind = match self.events.remove(&from) {
@@ -223,6 +226,7 @@ impl Scope {
     }
 
     fn raw_events(&self, event: notify::Event) -> Vec<Raw> {
+        let tracker = event.attrs.tracker();
         let paths: Vec<PathBuf> = event.paths;
         let each = |make: fn(PathBuf) -> Raw| -> Vec<Raw> {
             paths
@@ -244,8 +248,16 @@ impl Scope {
                     (None, None) => Vec::new(),
                 }
             }
-            EventKind::Modify(ModifyKind::Name(RenameMode::From)) => each(Raw::RenameFrom),
-            EventKind::Modify(ModifyKind::Name(RenameMode::To)) => each(Raw::RenameTo),
+            EventKind::Modify(ModifyKind::Name(RenameMode::From)) => paths
+                .iter()
+                .filter_map(|p| self.rebase(p))
+                .map(|p| Raw::RenameFrom(p, tracker))
+                .collect(),
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)) => paths
+                .iter()
+                .filter_map(|p| self.rebase(p))
+                .map(|p| Raw::RenameTo(p, tracker))
+                .collect(),
             // A name change without a side (macOS): what the disk says now.
             EventKind::Modify(ModifyKind::Name(_)) => paths
                 .iter()
@@ -452,8 +464,8 @@ mod tests {
         );
         // From then To (Windows), then Both again (Linux): one rename.
         let mut w = pending();
-        w.push(Raw::RenameFrom(p("a")));
-        w.push(Raw::RenameTo(p("b")));
+        w.push(Raw::RenameFrom(p("a"), None));
+        w.push(Raw::RenameTo(p("b"), None));
         w.push(Raw::Renamed {
             from: p("a"),
             to: p("b"),
@@ -481,8 +493,8 @@ mod tests {
         );
         // A To without a From: created. A From without a To: removed.
         let mut w = pending();
-        w.push(Raw::RenameTo(p("x")));
-        w.push(Raw::RenameFrom(p("y")));
+        w.push(Raw::RenameTo(p("x"), None));
+        w.push(Raw::RenameFrom(p("y"), None));
         let events = w.take(|path| path == p("x"));
         assert_eq!(
             events.events,
@@ -496,6 +508,38 @@ mod tests {
                     path: p("y")
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn rename_halves_pair_only_with_the_same_tracker() {
+        // inotify: `a` moved out of the root (cookie 1), then an unrelated `b` moved in (cookie 2).
+        let mut w = pending();
+        w.push(Raw::RenameFrom(p("a"), Some(1)));
+        w.push(Raw::RenameTo(p("b"), Some(2)));
+        assert_eq!(
+            w.take(|path| path == p("b")).events,
+            [
+                WatchEvent {
+                    kind: WatchKind::Removed,
+                    path: p("a")
+                },
+                WatchEvent {
+                    kind: WatchKind::Created,
+                    path: p("b")
+                },
+            ]
+        );
+        // The same cookie on both halves: one rename.
+        let mut w = pending();
+        w.push(Raw::RenameFrom(p("a"), Some(7)));
+        w.push(Raw::RenameTo(p("b"), Some(7)));
+        assert_eq!(
+            w.take(exists_all).events,
+            [WatchEvent {
+                kind: WatchKind::Renamed { from: p("a") },
+                path: p("b")
+            }]
         );
     }
 
