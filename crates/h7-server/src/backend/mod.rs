@@ -198,6 +198,15 @@ pub trait Backend: Send + Sync {
         process::DEFAULT_SHUTDOWN_GRACE
     }
 
+    /// Whether the backend's partial `AssistantText` (text deltas) are live
+    /// only (never recorded, see `SessionUpdate::Live`). False by default:
+    /// Codex's deltas have always been recorded and older clients stream
+    /// from them. `ToolProgress` and partial `Reasoning` are live for every
+    /// backend.
+    fn live_text(&self) -> bool {
+        false
+    }
+
     async fn spawn(&self, config: SessionConfig) -> anyhow::Result<BackendHandle>;
 }
 

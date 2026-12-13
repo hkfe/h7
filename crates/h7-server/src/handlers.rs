@@ -5,7 +5,7 @@ use h7_protocol::PROTOCOL_VERSION;
 use h7_protocol::methods::{
     Empty, HelloParams, HelloResult, ServerStatusResult, SessionAnswerParams, SessionApproveParams,
     SessionCreateParams, SessionCreateResult, SessionEventParams, SessionIdParams,
-    SessionListResult, SessionSendParams, SessionSendResult, SessionStateParams,
+    SessionListResult, SessionLiveParams, SessionSendParams, SessionSendResult, SessionStateParams,
     SessionSubscribeParams, SessionSubscribeResult, capability, method,
 };
 use h7_protocol::plugin::{
@@ -723,9 +723,15 @@ async fn session_subscribe(
         .sessions()
         .subscribe(&params.session_id, params.from_seq)
         .map_err(session_error)?;
+    // The live tail only for a client that knows live events.
+    let live = if client.has_capability(capability::LIVE_EVENTS) {
+        subscription.live_tail.clone()
+    } else {
+        Vec::new()
+    };
     let result = to_value(SessionSubscribeResult {
         last_seq: subscription.last_seq,
-        live: Vec::new(),
+        live,
     })?;
     client.stop_forwarder(&params.session_id).await;
 
@@ -871,6 +877,22 @@ async fn push_status(
     push(client, method::STATUS_UPDATED, params).await
 }
 
+/// Pushes a live event to a client that listed `live_events`; others never get it.
+async fn push_live(
+    client: &ClientHandle,
+    session_id: &str,
+    event: h7_protocol::event::AgentEvent,
+) -> bool {
+    if !client.has_capability(capability::LIVE_EVENTS) {
+        return true;
+    }
+    let params = SessionLiveParams {
+        session_id: session_id.to_string(),
+        event,
+    };
+    push(client, method::SESSION_LIVE, params).await
+}
+
 /// Delivers the replay, the state at subscription time and then every live
 /// update to the client. If the broadcast receiver lags, subscribes again from
 /// the last seq delivered, so the stream has no gap and no duplicate.
@@ -920,6 +942,11 @@ async fn forward(
                 }
                 Ok(SessionUpdate::Status(segments)) => {
                     if !push_status(&client, &session_id, segments).await {
+                        return;
+                    }
+                }
+                Ok(SessionUpdate::Live(event)) => {
+                    if !push_live(&client, &session_id, event).await {
                         return;
                     }
                 }
@@ -975,6 +1002,7 @@ fn hello(state: &ServerState, client: &ClientHandle, params: Value) -> Result<Va
         capability::COMMANDS.to_string(),
         capability::COMPLETION.to_string(),
         capability::QUESTIONS.to_string(),
+        capability::LIVE_EVENTS.to_string(),
     ];
     if state.plugins().is_some() {
         capabilities.push(capability::PLUGINS.to_string());

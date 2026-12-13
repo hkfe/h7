@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use h7_protocol::PROTOCOL_VERSION;
 use h7_protocol::codec::{MessageReader, write_message};
-use h7_protocol::event::{AgentEvent, SessionState, ToolKind};
+use h7_protocol::event::{AgentEvent, OutputStream, SessionState, ToolKind};
 use h7_protocol::methods::{
     ClientInfo, ClientKind, Empty, HelloParams, HelloResult, ServerStatusResult,
-    SessionCreateResult, SessionEventParams, SessionInfo, SessionListResult, SessionSendResult,
-    SessionStateParams, SessionSubscribeResult, capability, method,
+    SessionCreateResult, SessionEventParams, SessionInfo, SessionListResult, SessionLiveParams,
+    SessionSendResult, SessionStateParams, SessionSubscribeResult, capability, method,
 };
 use h7_protocol::rpc::{Message, Notification, Outcome, Request, Response, code};
 use h7_protocol::test_support::TempHome;
@@ -170,6 +170,10 @@ impl Conn {
     }
 
     async fn hello_with(&mut self, protocol_version: u32) -> Response {
+        self.hello_caps(protocol_version, vec![]).await
+    }
+
+    async fn hello_caps(&mut self, protocol_version: u32, capabilities: Vec<String>) -> Response {
         let params = HelloParams {
             protocol_version,
             client: ClientInfo {
@@ -179,7 +183,7 @@ impl Conn {
                 pid: std::process::id(),
                 cwd: std::env::current_dir().unwrap(),
             },
-            capabilities: vec![],
+            capabilities,
         };
         self.request(method::HELLO, serde_json::to_value(params).unwrap())
             .await
@@ -1507,5 +1511,59 @@ async fn m10_methods_are_unknown_until_their_modules_answer() {
     }
 
     let _: Empty = ok(c.request(method::SERVER_SHUTDOWN, json!({})).await);
+    stop(server).await;
+}
+
+/// A scripted turn that leaves tool call `t1` open with live output.
+const OPEN_TOOL: &str = r#"script [{"type":"tool_call","id":"t1","name":"Bash","kind":"shell","input":{}},{"type":"tool_progress","id":"t1","chunk":"hi\n","stream":"stdout"}]"#;
+
+#[tokio::test]
+async fn live_events_reach_only_clients_that_ask_for_them() {
+    let _home = TempHome::new();
+    let server = start_fake();
+    let mut live = Conn::open().await;
+    let hello: HelloResult = ok(live
+        .hello_caps(PROTOCOL_VERSION, vec![capability::LIVE_EVENTS.into()])
+        .await);
+    assert!(
+        hello
+            .capabilities
+            .iter()
+            .any(|c| c == capability::LIVE_EVENTS)
+    );
+    let mut plain = Conn::open().await;
+    plain.hello().await;
+    let id = live.create(None).await;
+    live.subscribe(&id, 0).await;
+    plain.subscribe(&id, 0).await;
+    live.send_text(&id, OPEN_TOOL).await;
+    // The plain client's stream has no `session.live` (collect_until refuses unknown ones).
+    plain.collect_until(turn_done).await;
+    let mut got = None;
+    while got.is_none() {
+        let n = live.notification().await;
+        if n.method == method::SESSION_LIVE {
+            let p: SessionLiveParams = serde_json::from_value(n.params).unwrap();
+            assert_eq!(p.session_id, id);
+            got = Some(p.event);
+        }
+    }
+    let progress = AgentEvent::ToolProgress {
+        id: "t1".into(),
+        chunk: "hi\n".into(),
+        stream: OutputStream::Stdout,
+        elapsed_ms: None,
+    };
+    assert_eq!(got, Some(progress.clone()));
+    // A late subscriber gets the open call's tail, if it knows live events.
+    let mut late = Conn::open().await;
+    let _: HelloResult = ok(late
+        .hello_caps(PROTOCOL_VERSION, vec![capability::LIVE_EVENTS.into()])
+        .await);
+    assert_eq!(late.subscribe(&id, 0).await.live, [progress]);
+    let mut old = Conn::open().await;
+    old.hello().await;
+    assert!(old.subscribe(&id, 0).await.live.is_empty());
+    live.shutdown().await;
     stop(server).await;
 }

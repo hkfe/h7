@@ -235,6 +235,7 @@ use crate::backend::{
     PluginTools, SessionConfig,
 };
 use crate::bus::{AfterRecord, EventBus, Processed, Topics};
+use crate::live::{self, LiveTail};
 use crate::memory::MemoryStore;
 use crate::plugins::{PluginHost, StatusCx};
 use crate::snapshot::{self, QueuedTurn, SessionSnapshot, TunnelSessionState};
@@ -294,6 +295,8 @@ pub enum SessionUpdate {
     State(SessionState),
     /// The plugins' status segments changed. Never recorded in the log.
     Status(Vec<StatusSegment>),
+    /// A live event (see [`crate::live`]): no seq, never recorded.
+    Live(AgentEvent),
 }
 
 /// Stored events with seq > `from_seq`, and a receiver for everything after them.
@@ -306,6 +309,8 @@ pub struct Subscription {
     pub live: broadcast::Receiver<SessionUpdate>,
     /// The plugins' status segments at the moment of subscribing.
     pub status: Vec<StatusSegment>,
+    /// The live tail at the moment of subscribing (see [`crate::live`]).
+    pub live_tail: Vec<AgentEvent>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1106,6 +1111,8 @@ struct Log {
     closed: bool,
     /// Something a snapshot holds changed: one is queued when the lock is released.
     dirty: bool,
+    /// What a late subscriber needs of the live events.
+    tail: LiveTail,
 }
 
 /// What snapshots say about a session that never changes.
@@ -1216,6 +1223,7 @@ impl Log {
             // The writer only stops after `disk` is dropped, so this cannot fail.
             let _ = disk.send(WriterItem::Line(seq, event.clone()));
         }
+        self.tail.settle(&event);
         // An error only means nobody is subscribed.
         let _ = self.live.send(SessionUpdate::Event {
             seq,
@@ -1483,6 +1491,7 @@ impl Session {
                 closed: false,
                 // The first snapshot is written at once (below).
                 dirty: true,
+                tail: LiveTail::default(),
             }),
             state,
             disk_done,
@@ -1607,7 +1616,7 @@ impl Session {
                             return WaitOutcome { state, turn: None };
                         }
                     }
-                    Ok(SessionUpdate::Status(_)) => {}
+                    Ok(SessionUpdate::Status(_) | SessionUpdate::Live(_)) => {}
                     // Fell behind: subscribe again from the last seen seq.
                     Err(broadcast::error::RecvError::Lagged(_)) => break,
                     Err(broadcast::error::RecvError::Closed) => {
@@ -1640,6 +1649,7 @@ impl Session {
             replay: log.events[start..].to_vec(),
             live: log.live.subscribe(),
             status: log.status.clone(),
+            live_tail: log.tail.events(),
         }
     }
 
@@ -1671,6 +1681,10 @@ impl Session {
     /// its one `SessionExited` (the backend's may follow one recorded after a
     /// panic).
     async fn ingest(&self, event: AgentEvent) -> (Ingested, AfterRecord) {
+        if live::is_live(&event, self.describer.live_text()) {
+            self.ingest_live(event);
+            return (Ingested::Recorded, AfterRecord::default());
+        }
         // See "Conformance" in the module docs.
         let Some(event) = self.conformed(event) else {
             return (Ingested::Exited, AfterRecord::default());
@@ -1799,6 +1813,28 @@ impl Session {
     /// Runs a backend event through the `conform` stage: a violation is
     /// replaced by a `BackendError` saying what was dropped, and an event
     /// after `SessionExited` is dropped (`None`).
+    /// A live event: kept in the tail and broadcast, never recorded and never
+    /// seen by the bus. One the stream contract does not admit (output of a
+    /// tool call that is not open) is dropped silently.
+    fn ingest_live(&self, event: AgentEvent) {
+        let admitted = self
+            .conform
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .admits_live(&event);
+        if !admitted {
+            tracing::trace!(session_id = %self.id, ?event, "live event for no open tool call; dropped");
+            return;
+        }
+        let mut log = self.lock();
+        if log.state == SessionState::Exited {
+            return;
+        }
+        log.tail.push(&event);
+        // An error only means nobody is subscribed.
+        let _ = log.live.send(SessionUpdate::Live(event));
+    }
+
     fn conformed(&self, event: AgentEvent) -> Option<AgentEvent> {
         let checked = self
             .conform
@@ -4165,7 +4201,8 @@ mod tests {
             match update {
                 SessionUpdate::State(state) => states.push(state),
                 SessionUpdate::Event { event, .. } if is_turn_end(&event) => ends += 1,
-                SessionUpdate::Event { .. } | SessionUpdate::Status(_) => {}
+                SessionUpdate::Event { .. } | SessionUpdate::Status(_) | SessionUpdate::Live(_) => {
+                }
             }
         }
         wait_idle(&sessions).await;
