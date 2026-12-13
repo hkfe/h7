@@ -278,3 +278,47 @@ fn clear_starts_a_new_chat_and_rename_needs_an_id() {
     assert!(app.transcript.items.is_empty());
     assert_eq!(app.session.status().session_id, None);
 }
+
+#[test]
+fn script_commands_show_in_the_menu_run_and_set_status() {
+    let world = World::new("text.jsonl");
+    let scripts = world.temp.path().join("h7/scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(
+        scripts.join("hello.luau"),
+        r#"h7.command("hello", "Say hello", function(args, ctx)
+               ctx.notify("hello " .. args)
+               ctx.status("waved")
+             end)
+           h7.on("turn_ended", function(event, ctx) ctx.notify("turn done") end)"#,
+    )
+    .unwrap();
+    let mut app = world.app();
+    type_text(&mut app, "/hell");
+    let entries = app.menu().unwrap();
+    assert_eq!(entries[0].name, "hello");
+    assert_eq!(entries[0].description, "Say hello (script)");
+    type_text(&mut app, "o you");
+    app.key(key(KeyCode::Enter));
+    assert_eq!(app.transcript.items, [Item::Notice("hello you".into())]);
+    assert_eq!(app.scripts.status_segments(), ["waved"]);
+    type_text(&mut app, "hi");
+    app.key(key(KeyCode::Enter));
+    wait_for(&mut app, |a| {
+        a.transcript
+            .items
+            .contains(&Item::Notice("turn done".into()))
+    });
+}
+
+#[test]
+fn a_broken_script_shows_an_error_and_h7_goes_on() {
+    let world = World::new("text.jsonl");
+    let scripts = world.temp.path().join("h7/scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("bad.luau"), "not lua at all").unwrap();
+    let app = world.app();
+    assert!(
+        matches!(&app.transcript.items[..], [Item::Notice(text)] if text.starts_with("error: script bad.luau"))
+    );
+}
