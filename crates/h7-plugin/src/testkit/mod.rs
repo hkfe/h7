@@ -65,10 +65,13 @@ fn test_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Runs every test file of `dir` (tests whose name contains `filter`, if given).
+/// Runs every test file of `dir` (tests whose name contains `filter`, if given). `libraries` are
+/// the plugin's declared libraries (name, folder): test files `require("@lib")` them as the
+/// plugin does.
 pub async fn run_dir(
     dir: &Path,
     filter: Option<String>,
+    libraries: Vec<(String, PathBuf)>,
     driver: Arc<dyn Driver>,
     runtime: tokio::runtime::Handle,
 ) -> Result<Vec<TestOutcome>, String> {
@@ -83,9 +86,17 @@ pub async fn run_dir(
     for file in files {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let (filter, driver, runtime) = (filter.clone(), Arc::clone(&driver), runtime.clone());
-        let tests_dir = dir.join("tests");
+        let (tests_dir, libraries) = (dir.join("tests"), libraries.clone());
         spawn_plugin_thread("test-driver", move || async move {
-            let outcomes = run_file(&tests_dir, &file, filter.as_deref(), driver, runtime).await;
+            let outcomes = run_file(
+                &tests_dir,
+                &file,
+                filter.as_deref(),
+                &libraries,
+                driver,
+                runtime,
+            )
+            .await;
             // The receiver only goes away if the run itself was dropped.
             let _ = tx.send(outcomes);
         })
@@ -290,6 +301,7 @@ async fn run_file(
     tests_dir: &Path,
     file: &Path,
     filter: Option<&str>,
+    libraries: &[(String, PathBuf)],
     driver: Arc<dyn Driver>,
     runtime: tokio::runtime::Handle,
 ) -> Vec<TestOutcome> {
@@ -325,7 +337,7 @@ async fn run_file(
         peers: None,
     });
     let mut prelude = None;
-    let built = sandbox::build(tests_dir, &[], DEFAULT_MEMORY_BYTES, |lua| {
+    let built = sandbox::build(tests_dir, libraries, DEFAULT_MEMORY_BYTES, |lua| {
         let p = api::install(lua, cx)?;
         let raw = lua.create_table()?;
         install_raw(lua, &raw, &driver, &runtime, &collected)?;
@@ -446,6 +458,14 @@ mod tests {
     }
 
     fn run(dir: &Path, filter: Option<&str>) -> Vec<TestOutcome> {
+        run_with(dir, filter, &[])
+    }
+
+    fn run_with(
+        dir: &Path,
+        filter: Option<&str>,
+        libraries: &[(String, PathBuf)],
+    ) -> Vec<TestOutcome> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -453,6 +473,7 @@ mod tests {
         rt.block_on(run_dir(
             dir,
             filter.map(str::to_owned),
+            libraries.to_vec(),
             Arc::new(FakeDriver::default()),
             rt.handle().clone(),
         ))
@@ -523,6 +544,7 @@ end)
             .block_on(run_dir(
                 dir.path(),
                 None,
+                Vec::new(),
                 Arc::new(FakeDriver::default()),
                 rt.handle().clone(),
             ))
@@ -540,5 +562,31 @@ end)
         assert_eq!(out.len(), 1);
         assert!(!out[0].passed);
         assert!(out[0].message.as_deref().unwrap().contains("t.test"));
+    }
+
+    #[test]
+    fn test_files_require_the_declared_libraries() {
+        let lib = tempfile::tempdir().unwrap();
+        std::fs::create_dir(lib.path().join("lib")).unwrap();
+        std::fs::write(
+            lib.path().join("lib").join("init.luau"),
+            "return { twice = function(n) return n * 2 end }\n",
+        )
+        .unwrap();
+        let dir = plugin_with_tests(&[(
+            "e.luau",
+            r#"
+t.test("a declared library", function()
+    t.eq(require("@numbers").twice(21), 42)
+end)
+t.test("an undeclared one", function()
+    t.ok(not pcall(require, "@other"))
+end)
+"#,
+        )]);
+        let libraries = [("numbers".to_owned(), lib.path().to_path_buf())];
+        let out = run_with(dir.path(), None, &libraries);
+        assert!(out.iter().all(|o| o.passed), "{out:?}");
+        assert_eq!(out.len(), 2);
     }
 }

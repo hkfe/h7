@@ -2,7 +2,7 @@
 //! plugin under test, and the plugin's tests run by `h7_plugin::testkit` against it.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,7 +10,7 @@ use std::time::Duration;
 use h7_client::{Client, ClientError, ConnectOptions};
 use h7_plugin::config::PluginsFile;
 use h7_plugin::manager::{ManagerOptions, PluginManager};
-use h7_plugin::permissions::read_manifest;
+use h7_plugin::permissions::{Manifest, read_manifest};
 use h7_plugin::testkit::{Driver, run_dir};
 use h7_protocol::event::AgentEvent;
 use h7_protocol::methods::{
@@ -22,6 +22,7 @@ use h7_protocol::plugin::{
     CommandCompleteParams, CommandCompleteResult, CommandRunParams, PluginListResult, PluginState,
     is_plugin_name,
 };
+use h7_protocol::version::Version;
 
 use crate::render::printable;
 
@@ -46,35 +47,85 @@ pub fn run(dir: &Path, filter: Option<String>, yes: bool) -> anyhow::Result<Exit
             dir.display()
         ));
     }
+    // Read before H7_HOME moves: the user's installed plugins are one place libraries come from.
+    let libraries = match find_libraries(&dir, &h7_protocol::paths::plugins_dir()) {
+        Ok(libraries) => libraries,
+        Err(error) => return harness_error(error),
+    };
     let home = tempfile::tempdir()?;
     // SAFETY: no other thread exists yet (no runtime has been built); the server reads H7_HOME
     // through `paths` for the rest of this process.
     unsafe { std::env::set_var("H7_HOME", home.path()) };
-    let target = h7_protocol::paths::plugins_dir().join(&name);
+    let plugins = h7_protocol::paths::plugins_dir();
+    let target = plugins.join(&name);
     copy_dir(&dir, &target)?;
-    match read_manifest(&target) {
+    for library in &libraries {
+        copy_dir(&library.dir, &plugins.join(&library.name))?;
+    }
+    let manifest = match read_manifest(&target) {
         Err(error) => return harness_error(error),
-        Ok(Some(manifest)) if !manifest.permissions.is_empty() => {
+        Ok(manifest) => manifest,
+    };
+    // What the plugin's tests may `require("@lib")`: its own declared libraries, as the server
+    // loads them.
+    let declared: Vec<(String, PathBuf)> = manifest
+        .as_ref()
+        .map(|m| {
+            m.permissions
+                .dependencies
+                .keys()
+                .map(|lib| (lib.clone(), plugins.join(lib)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut asking: Vec<(&str, &str, &Manifest)> = Vec::new();
+    if let Some(manifest) = &manifest {
+        asking.push(("plugin", name.as_str(), manifest));
+    }
+    asking.extend(
+        libraries
+            .iter()
+            .map(|l| ("library", l.name.as_str(), &l.manifest)),
+    );
+    asking.retain(|(_, _, m)| !m.permissions.is_empty());
+    if !asking.is_empty() {
+        for (kind, who, manifest) in &asking {
             println!(
-                "plugin {} asks to (its tests run with these permissions on this machine):",
-                printable(&name)
+                "{kind} {} asks to (its tests run with these permissions on this machine):",
+                printable(who)
             );
             for line in manifest.permissions.describe() {
                 println!("  - {}", printable(&line));
             }
-            if !yes {
-                eprint!("grant them for this test run? [y/N] ");
-                let mut reply = String::new();
-                std::io::stdin().read_line(&mut reply)?;
-                if !matches!(reply.trim().to_lowercase().as_str(), "y" | "yes") {
-                    return harness_error("not granted".into());
-                }
-            }
-            let mut file = PluginsFile::default();
-            file.approved.insert(name.clone(), manifest.permissions);
-            file.save(&h7_protocol::paths::plugins_file())?;
         }
-        Ok(_) => {}
+        if !yes {
+            eprint!("grant them for this test run? [y/N] ");
+            let mut reply = String::new();
+            std::io::stdin().read_line(&mut reply)?;
+            if !matches!(reply.trim().to_lowercase().as_str(), "y" | "yes") {
+                return harness_error("not granted".into());
+            }
+        }
+        let version_of = |lib: &str| {
+            let version = libraries
+                .iter()
+                .find(|l| l.name == lib)
+                .and_then(|l| l.manifest.version)
+                .unwrap_or(Version::ZERO);
+            version.to_string()
+        };
+        let mut file = PluginsFile::default();
+        for (_, who, manifest) in &asking {
+            file.approved
+                .insert((*who).to_owned(), manifest.permissions.clone());
+            let deps = &manifest.permissions.dependencies;
+            if !deps.is_empty() {
+                let versions = deps.keys().map(|lib| (lib.clone(), version_of(lib)));
+                file.approved_libraries
+                    .insert((*who).to_owned(), versions.collect());
+            }
+        }
+        file.save(&h7_protocol::paths::plugins_file())?;
     }
     super::runtime()?.block_on(async move {
         let manager = PluginManager::new(ManagerOptions::from_home());
@@ -107,7 +158,14 @@ pub fn run(dir: &Path, filter: Option<String>, yes: bool) -> anyhow::Result<Exit
         let client = Arc::new(client);
         let driver: Arc<dyn Driver> =
             Arc::new(ClientDriver::new(Arc::clone(&client), notifications));
-        let outcomes = run_dir(&dir, filter, driver, tokio::runtime::Handle::current()).await;
+        let outcomes = run_dir(
+            &dir,
+            filter,
+            declared,
+            driver,
+            tokio::runtime::Handle::current(),
+        )
+        .await;
         let _ = client
             .request::<_, Empty>(method::SERVER_SHUTDOWN, Empty {})
             .await;
@@ -132,6 +190,51 @@ pub fn run(dir: &Path, filter: Option<String>, yes: bool) -> anyhow::Result<Exit
             ExitCode::FAILURE
         })
     })
+}
+
+/// A library the plugin under test needs, directly or through another library.
+struct Library {
+    name: String,
+    dir: PathBuf,
+    manifest: Manifest,
+}
+
+/// Every library `dir`'s plugin depends on, directly or not. Each is looked for next to the
+/// plugin's folder first (a repository of several plugins), then among the installed plugins.
+fn find_libraries(dir: &Path, installed: &Path) -> Result<Vec<Library>, String> {
+    let siblings = dir.parent();
+    let mut found: Vec<Library> = Vec::new();
+    let mut wanted: Vec<String> = match read_manifest(dir)? {
+        Some(manifest) => manifest.permissions.dependencies.into_keys().collect(),
+        None => Vec::new(),
+    };
+    while let Some(lib) = wanted.pop() {
+        if found.iter().any(|l| l.name == lib) || dir.file_name().is_some_and(|n| *n == *lib) {
+            continue;
+        }
+        let candidates = siblings.map(|s| s.join(&lib)).into_iter();
+        let Some(lib_dir) = candidates
+            .chain(std::iter::once(installed.join(&lib)))
+            .find(|d| d.join("init.luau").is_file())
+        else {
+            return Err(format!(
+                "library {lib} not found: put its folder next to the plugin's, or install it"
+            ));
+        };
+        let manifest = read_manifest(&lib_dir)?.unwrap_or(Manifest {
+            description: None,
+            permissions: Default::default(),
+            api: 1,
+            version: None,
+        });
+        wanted.extend(manifest.permissions.dependencies.keys().cloned());
+        found.push(Library {
+            name: lib,
+            dir: lib_dir,
+            manifest,
+        });
+    }
+    Ok(found)
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {

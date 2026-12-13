@@ -2183,6 +2183,73 @@ end)
 }
 
 #[test]
+fn plugin_test_files_require_the_plugins_libraries() {
+    let home = tempfile::tempdir().unwrap();
+    let root = plugin_folder(
+        r#"local s = require("@strlib")
+h7.command("hello", function(args, ctx) ctx.notice(s.shout(args)) end)"#,
+        &[(
+            "lib.luau",
+            r#"
+t.test("the library in the test", function()
+    t.eq(require("@strlib").shout("hi"), "HI!")
+end)
+t.test("the library in the plugin", function()
+    local s = t.session()
+    t.command(s, "hello", "bob")
+    t.wait_for(function() return t.notices(s)[1] == "[greeter] BOB!" end)
+end)
+"#,
+        )],
+    );
+    let dir = root.path().join("greeter");
+    std::fs::write(
+        dir.join("plugin.toml"),
+        "[plugin]\napi = 2\n\n[dependencies]\nstrlib = \"^1.0\"\n",
+    )
+    .unwrap();
+    // The library sits next to the plugin, as in a repository of several plugins.
+    let lib = root.path().join("strlib");
+    std::fs::create_dir_all(lib.join("lib")).unwrap();
+    std::fs::write(lib.join("init.luau"), "").unwrap();
+    std::fs::write(
+        lib.join("plugin.toml"),
+        "[plugin]\napi = 2\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lib.join("lib").join("init.luau"),
+        "return { shout = function(s) return string.upper(s) .. \"!\" end }\n",
+    )
+    .unwrap();
+    let out = h7(home.path())
+        .args(["plugin", "test", "--yes"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", describe(&out));
+    assert!(
+        stdout(&out).contains("2 passed, 0 failed"),
+        "{}",
+        describe(&out)
+    );
+
+    // A library found nowhere is a harness error naming it.
+    std::fs::remove_dir_all(&lib).unwrap();
+    let out = h7(home.path())
+        .args(["plugin", "test", "--yes"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", describe(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("library strlib not found"),
+        "{}",
+        describe(&out)
+    );
+}
+
+#[test]
 fn plugin_test_asks_for_permissions_unless_yes() {
     let home = tempfile::tempdir().unwrap();
     let root = plugin_folder("", &[("a.luau", "t.test('x', function() end)\n")]);
