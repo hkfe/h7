@@ -93,8 +93,10 @@
 //! (`AgentCommand::Answer`): the allow then carries the request's input plus
 //! `"answers": {"<question text>": "<label>"}` (several labels joined with
 //! ", ", or the user's own text) as `updatedInput`, which is how the Claude
-//! Agent SDK's `canUseTool` answers the tool. Not recorded against the real
-//! CLI. A deny says the user dismissed the questions.
+//! Agent SDK's `canUseTool` answers the tool. Verified against Claude Code
+//! 2.1.346: after such an answer the CLI's `tool_result` reads `Your
+//! questions have been answered: "Which colour?"="Blue". ...` and the model
+//! used the answer. A deny says the user dismissed the questions.
 //!
 //! # Permission prompts
 //!
@@ -113,26 +115,34 @@
 //! `h7-set-mode-<n>`. The CLI's `control_response` is recorded as `Raw`
 //! (the unchanged parse path).
 //!
-//! The session records a mode switch when it sends it, but the CLI may
-//! refuse it: Claude Code answers `set_permission_mode` with
-//! `{"subtype":"error","request_id","error","code"}`, the codes being
-//! `invalid_mode`, `bypass_restricted`, `bypass_disabled`,
-//! `bypass_not_launched` (bypass needs the CLI started with
-//! `--dangerously-skip-permissions` or `--allow-dangerously-skip-permissions`,
-//! which H7 passes so `/permissions bypass` works) and, for `auto`, `auto_mode_*` (from the CLI's own
-//! description of its control protocol, 2.1.x; not recorded in a fixture).
-//! The agent may also change mode itself (approving `ExitPlanMode` leaves
-//! plan mode), and every turn's `init` line reports `permissionMode`. So the
-//! codec follows the CLI's mode (started in, accepted, reported) and, when
-//! the session holds another one and no switch is on its way, emits
-//! `ModeChanged` with the CLI's: after a refusal with a `Notice` (warn) that
-//! gives the CLI's reason, after a change the CLI made with one (info).
+//! Verified against Claude Code 2.1.346 (`tests/fixtures/claude/control_responses.jsonl`,
+//! recorded answers to H7-style requests, ids shortened to `p<n>`/`m<n>`):
 //!
-//! Not yet observed against the real CLI: the manual check of milestone 5 (`/model haiku`,
-//! `/permissions plan`, `--permission-mode dontAsk` then `/permissions default`) needs a person at the
-//! TUI and was not run by the automated work. Until an owner records the `control_response`
-//! lines here, the request shapes above are the assumed ones; if the CLI rejects either
-//! request, or prompts do not arrive after `dontAsk` then `default`, that is a bug to fix.
+//! - `set_model` answers `{"subtype":"success","request_id","response":{"model":"<full id>"}}`
+//!   (e.g. `claude-haiku-5-5` for `haiku`).
+//! - `set_permission_mode` answers `{"subtype":"success","request_id","response":{"mode"}}`.
+//!   The mode in the answer is the one the CLI took, and it can differ from
+//!   the one asked: `auto` is answered with success and `"mode":"default"`
+//!   when auto mode is not available. The codec takes the mode from the
+//!   answer, with a `Notice` (warn) when it is not the one asked.
+//! - A refusal is `{"subtype":"error","request_id","error","error_code"}`
+//!   (the field is `error_code`; `code` is still read for other versions).
+//!   Recorded: `bypass_not_launched` for bypass without the launch flag. The
+//!   CLI's own description of its control protocol also lists
+//!   `invalid_mode`, `bypass_restricted`, `bypass_disabled` and, for `auto`,
+//!   `auto_mode_*` (not recorded). H7 passes
+//!   `--allow-dangerously-skip-permissions` so `/permissions bypass` works.
+//! - Answers can come out of order (the `auto` answer arrived after the
+//!   answers to two later requests), so each is matched to its request by
+//!   `request_id`, and the last answer to arrive sets the mode.
+//!
+//! The session records a mode switch when it sends it. The agent may also
+//! change mode itself (approving `ExitPlanMode` leaves plan mode), and every
+//! turn's `init` line reports `permissionMode`. So the codec follows the
+//! CLI's mode (started in, taken, reported) and, when the session holds
+//! another one and no switch is on its way, emits `ModeChanged` with the
+//! CLI's: after a refusal or a different mode taken with a `Notice` (warn)
+//! that says so, after a change the CLI made with one (info).
 //!
 //! # Fixtures
 //!
@@ -345,10 +355,27 @@ impl ClaudeCodec {
             return Vec::new();
         };
         if response["subtype"] == "success" {
-            modes.current = mode;
-            return modes.settle().into_iter().collect();
+            // The CLI says which mode it took: 2.1.346 answers `auto` with
+            // success and `"mode": "default"` when auto is not available.
+            let took = response["response"]["mode"]
+                .as_str()
+                .map_or_else(|| mode.clone(), str::to_owned);
+            let mut events = Vec::new();
+            if took != mode {
+                events.push(AgentEvent::Notice {
+                    level: NoticeLevel::Warn,
+                    text: format!("Claude took permissions {took} instead of {mode}"),
+                });
+            }
+            modes.current = took;
+            events.extend(modes.settle());
+            return events;
         }
-        let why = match (response["code"].as_str(), response["error"].as_str()) {
+        // 2.1.346 names the field `error_code`; `code` is kept for older CLIs.
+        let code = response["error_code"]
+            .as_str()
+            .or_else(|| response["code"].as_str());
+        let why = match (code, response["error"].as_str()) {
             (Some(code), Some(error)) => format!(" ({code}): {error}"),
             (None, Some(error)) => format!(": {error}"),
             (Some(code), None) => format!(" ({code})"),
@@ -1167,16 +1194,131 @@ mod tests {
         );
     }
 
-    /// What the CLI answers a `set_permission_mode` it refuses; Claude Code
-    /// documents the codes `invalid_mode`, `bypass_restricted`,
-    /// `bypass_disabled`, `bypass_not_launched` and, for `auto`,
-    /// `auto_mode_*` (the request shape is the SDK's).
+    /// What the CLI answers a `set_permission_mode` it refuses (the shape
+    /// recorded from 2.1.346: the code is in `error_code`).
     fn refused(id: &str, error: &str, code: &str) -> String {
         json!({
             "type": "control_response",
-            "response": {"subtype": "error", "request_id": id, "error": error, "code": code},
+            "response": {"subtype": "error", "request_id": id, "error": error, "error_code": code},
         })
         .to_string()
+    }
+
+    const CONTROL_RESPONSES: &str =
+        include_str!("../../tests/fixtures/claude/control_responses.jsonl");
+
+    /// The recorded answers, in the order they arrived, to `plan` (p1),
+    /// `auto` (p2), `bypassPermissions` (p3, the CLI not launched with the
+    /// bypass flag) and `default` (p4), then `set_model haiku` (m1). The
+    /// answer to `auto` came last, and said `default`.
+    #[test]
+    fn the_recorded_mode_answers_set_the_mode_the_cli_took() {
+        let mut codec = ClaudeCodec::with_mode(None);
+        let mut fixture = CONTROL_RESPONSES.to_owned();
+        for (recorded, mode) in [
+            ("p1", "plan"),
+            ("p2", "auto"),
+            ("p3", "bypassPermissions"),
+            ("p4", "default"),
+        ] {
+            let id = request_id(&codec.set_mode(mode).unwrap());
+            fixture = fixture.replace(&format!("\"{recorded}\""), &format!("\"{id}\""));
+        }
+        let lines: Vec<_> = fixture.lines().collect();
+        assert_eq!(lines.len(), 5);
+        // plan: taken, nothing to say while other switches are on their way.
+        assert!(mode_events(codec.parse_line(lines[0])).is_empty());
+        // bypass: refused, with the CLI's code and reason.
+        let refusal = mode_events(codec.parse_line(lines[1]));
+        assert!(
+            matches!(&refusal[..], [AgentEvent::Notice { level: NoticeLevel::Warn, text }]
+                if text.starts_with("Claude refused permissions bypassPermissions (bypass_not_launched): Cannot set")),
+            "{refusal:?}"
+        );
+        // default: taken.
+        assert!(mode_events(codec.parse_line(lines[2])).is_empty());
+        // auto, out of order: the CLI took default. The session already holds
+        // default (the last switch sent), so only the notice remains.
+        assert_eq!(
+            mode_events(codec.parse_line(lines[3])),
+            [AgentEvent::Notice {
+                level: NoticeLevel::Warn,
+                text: "Claude took permissions default instead of auto".into(),
+            }]
+        );
+        assert_eq!(codec.modes().current, "default");
+        assert!(codec.modes().asked.is_empty());
+        // The model answer is kept as it came.
+        assert!(matches!(
+            &codec.parse_line(lines[4])[..],
+            [AgentEvent::Raw { .. }]
+        ));
+        // Every line is kept whole as `Raw` too.
+        for line in lines {
+            assert!(
+                codec
+                    .parse_line(line)
+                    .iter()
+                    .any(|e| matches!(e, AgentEvent::Raw { .. }))
+            );
+        }
+    }
+
+    /// `auto` alone, answered with `default`: the session is told the mode
+    /// the CLI took, and why it is not the one asked.
+    #[test]
+    fn auto_answered_with_default_puts_the_session_on_default() {
+        let mut codec = ClaudeCodec::with_mode(None);
+        let auto = codec.set_mode("auto").unwrap();
+        let answer = json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": request_id(&auto), "response": {"mode": "default"}}});
+        assert_eq!(
+            mode_events(codec.parse_line(&answer.to_string())),
+            [
+                AgentEvent::Notice {
+                    level: NoticeLevel::Warn,
+                    text: "Claude took permissions default instead of auto".into(),
+                },
+                AgentEvent::ModeChanged {
+                    mode: "default".into()
+                },
+            ]
+        );
+    }
+
+    /// A refusal in the older shape (`code`) still gives the code.
+    #[test]
+    fn a_refusal_with_code_instead_of_error_code_still_says_why() {
+        let mut codec = ClaudeCodec::with_mode(None);
+        let plan = codec.set_mode("plan").unwrap();
+        let line = json!({"type": "control_response", "response": {"subtype": "error",
+            "request_id": request_id(&plan), "error": "no", "code": "invalid_mode"}});
+        let events = mode_events(codec.parse_line(&line.to_string()));
+        assert!(
+            matches!(&events[0], AgentEvent::Notice { text, .. } if text.contains("(invalid_mode): no")),
+            "{events:?}"
+        );
+    }
+
+    /// Answers to two switches arriving in reverse order are each matched by
+    /// id; the last to arrive sets the mode.
+    #[test]
+    fn mode_answers_out_of_order_are_matched_by_id() {
+        let mut codec = ClaudeCodec::with_mode(None);
+        let first = codec.set_mode("plan").unwrap();
+        let second = codec.set_mode("acceptEdits").unwrap();
+        let ok = |id: String, mode: &str| {
+            json!({"type": "control_response", "response": {"subtype": "success",
+                "request_id": id, "response": {"mode": mode}}})
+            .to_string()
+        };
+        assert!(mode_events(codec.parse_line(&ok(request_id(&second), "acceptEdits"))).is_empty());
+        assert_eq!(
+            mode_events(codec.parse_line(&ok(request_id(&first), "plan"))),
+            [AgentEvent::ModeChanged {
+                mode: "plan".into()
+            }]
+        );
     }
 
     fn init(mode: &str) -> String {
