@@ -614,7 +614,15 @@ async fn finish(cx: Rc<ApiContext>, weak: WeakLua, entry: Rc<TaskEntry>, outcome
     };
     if let (Some(finally), Some(table)) = (finally, table) {
         let deadline = Instant::now() + FINALLY_BUDGET;
-        if let Some(Err(error)) = call(&cx, &weak, &finally, table, deadline).await {
+        // Still the task: the sessions its `finally` drives are noted too.
+        let board = cx.tasks.borrow().board.clone();
+        let called = CURRENT
+            .scope(
+                (entry.id, board),
+                call(&cx, &weak, &finally, table, deadline),
+            )
+            .await;
+        if let Some(Err(error)) = called {
             tracing::warn!(plugin = %cx.name, task = entry.id, error = ?error, "a task's finally failed");
         }
     }

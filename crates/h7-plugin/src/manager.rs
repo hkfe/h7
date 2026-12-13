@@ -546,6 +546,8 @@ impl PluginManager {
         wanted: Vec<(String, PathBuf)>,
         file: &PluginsFile,
     ) -> BTreeMap<String, Result<(), String>> {
+        // These reload now: a reload waiting for their tasks is taken over.
+        self.pending().retain(|name| !affected.contains(name));
         let old = self.chain();
         let hub = self.hub();
         // What each running plugin shows, to put back or tidy up after.
@@ -1067,6 +1069,8 @@ impl PluginHost for PluginManager {
 
     async fn stop(&self) {
         let _control = self.control.lock().await;
+        // A reload waiting for tasks has nothing left to reload.
+        self.pending().clear();
         self.forwarder
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

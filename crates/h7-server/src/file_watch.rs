@@ -212,6 +212,20 @@ pub fn plugins_touched(plugins_dir: &Path, paths: &BTreeSet<PathBuf>) -> BTreeSe
         let Some(rel) = relative(plugins_dir, path) else {
             continue;
         };
+        // The directory itself: the watcher dropped what changed (an
+        // overflow), so every plugin in it may have.
+        if rel.as_os_str().is_empty() {
+            let dirs = std::fs::read_dir(plugins_dir)
+                .into_iter()
+                .flatten()
+                .flatten();
+            names.extend(
+                dirs.filter(|d| d.file_type().is_ok_and(|t| t.is_dir()))
+                    .filter_map(|d| d.file_name().to_str().map(str::to_owned))
+                    .filter(|name| !name.starts_with('.')),
+            );
+            continue;
+        }
         let mut parts = rel.components();
         let Some(Component::Normal(name)) = parts.next() else {
             continue;
@@ -393,5 +407,18 @@ mod tests {
         .collect();
         let names: Vec<_> = plugins_touched(root, &batch).into_iter().collect();
         assert_eq!(names, ["fresh", "git", "notes", "perm"]);
+    }
+
+    /// An overflowed batch names the directory itself: every plugin in it.
+    #[test]
+    fn the_plugins_directory_itself_touches_every_plugin() {
+        let root = tempfile::tempdir().unwrap();
+        for dir in ["a", "b", ".hidden"] {
+            std::fs::create_dir(root.path().join(dir)).unwrap();
+        }
+        std::fs::write(root.path().join("README.md"), "").unwrap();
+        let batch: BTreeSet<PathBuf> = [root.path().to_path_buf()].into_iter().collect();
+        let names: Vec<_> = plugins_touched(root.path(), &batch).into_iter().collect();
+        assert_eq!(names, ["a", "b"]);
     }
 }
