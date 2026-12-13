@@ -133,12 +133,21 @@ fn resolve(base: &Uri, location: &str) -> Result<Uri, HttpError> {
     let location = strip_fragment(location.trim());
     let scheme = base.scheme_str().unwrap_or("https");
     let authority = base.authority().map(|a| a.as_str()).unwrap_or_default();
-    let absolute = if location.contains("://") {
-        location.to_owned()
-    } else if let Some(rest) = location.strip_prefix("//") {
+    let absolute = if let Some(rest) = location.strip_prefix("//") {
         format!("{scheme}://{rest}")
     } else if location.starts_with('/') {
         format!("{scheme}://{authority}{location}")
+    } else if location
+        .find("://")
+        .is_some_and(|i| !location[..i].contains(['/', '?']))
+    {
+        location.to_owned()
+    } else if location.is_empty() {
+        // An empty (or fragment-only) reference is the same resource.
+        let path_and_query = base.path_and_query().map_or("/", |p| p.as_str());
+        format!("{scheme}://{authority}{path_and_query}")
+    } else if location.starts_with('?') {
+        format!("{scheme}://{authority}{}{location}", base.path())
     } else {
         let path = base.path();
         let dir = path.rfind('/').map_or("/", |i| &path[..=i]);
@@ -147,6 +156,12 @@ fn resolve(base: &Uri, location: &str) -> Result<Uri, HttpError> {
     absolute.parse().map_err(|_| {
         HttpError::Failed("the server redirected to something that is not a URL".into())
     })
+}
+
+/// Scheme, host and port, with the port filled in: `https://h` and `https://h:443` are one origin.
+fn same_origin(a: &Target, b: &Target) -> bool {
+    let port = |t: &Target| t.port.or_else(|| h7_protocol::net::default_port(&t.scheme));
+    a.scheme == b.scheme && a.host == b.host && port(a) == port(b)
 }
 
 fn check_downgrade(from: &Target, to: &Target) -> Result<(), HttpError> {
@@ -344,7 +359,7 @@ pub fn send(
         check_downgrade(&target, &next_target)?;
         allow(&next_target)
             .map_err(|why| HttpError::Refused(format!("redirect refused: {why}")))?;
-        if next_target != target {
+        if !same_origin(&next_target, &target) {
             headers.retain(|(name, _)| !CREDENTIAL_HEADERS.contains(&name.as_str()));
         }
         if matches!(answer.status, 301..=303) && method != Method::HEAD {
@@ -808,6 +823,32 @@ mod tests {
         assert_eq!(at("/root?q"), "https://a.example.com/root?q");
         assert_eq!(at("other"), "https://a.example.com/dir/other");
         assert_eq!(at("/frag#part"), "https://a.example.com/frag");
+        assert_eq!(
+            at("/login?next=https://b.example.com/"),
+            "https://a.example.com/login?next=https://b.example.com/"
+        );
+        assert_eq!(at("?y=2"), "https://a.example.com/dir/page?y=2");
+        assert_eq!(at(""), "https://a.example.com/dir/page?x=1");
+        assert_eq!(at("#top"), "https://a.example.com/dir/page?x=1");
+        let bare = Target {
+            scheme: "https".into(),
+            host: "a.example.com".into(),
+            port: None,
+        };
+        assert!(same_origin(
+            &bare,
+            &Target {
+                port: Some(443),
+                ..bare.clone()
+            }
+        ));
+        assert!(!same_origin(
+            &bare,
+            &Target {
+                port: Some(8443),
+                ..bare.clone()
+            }
+        ));
         let https = Target {
             scheme: "https".into(),
             host: "a.example.com".into(),
