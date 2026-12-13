@@ -12,6 +12,7 @@ use std::path::Path;
 
 use h7_protocol::event::AgentEvent;
 use h7_protocol::methods::SessionInfo;
+use h7_protocol::tunnel::Direction;
 use support::Harness;
 
 /// Every `UserMessage` text of the session, oldest first.
@@ -161,7 +162,7 @@ async fn findings_go_back_with_loop_and_an_unchanged_change_stops_it() {
     assert!(prompt.contains("since this branch left main"), "{prompt}");
     assert!(prompt.contains("+on a branch"), "{prompt}");
 
-    // The findings reach the author as a relay from the reviewer.
+    // The findings reach the author as a relay from the reviewer, carried by the tunnel.
     let events = h
         .wait_event(&s, |e| {
             matches!(e, AgentEvent::UserMessage { text, .. } if text.contains("the reviewer asks for changes"))
@@ -179,7 +180,13 @@ async fn findings_go_back_with_loop_and_an_unchanged_change_stops_it() {
         "{handback}"
     );
     assert!(
-        events.iter().any(|e| matches!(e, AgentEvent::Relay { .. })),
+        events.iter().any(|e| matches!(
+            e,
+            AgentEvent::Tunnel {
+                dir: Direction::In,
+                ..
+            }
+        )),
         "{events:?}"
     );
     // The fake author changes nothing, so the loop ends instead of reviewing the same diff.
