@@ -1,0 +1,105 @@
+{
+  "model": "claude-fable-5-2",
+  "chats": [
+    {
+      "id": "chat-1",
+      "title": "Earlier question",
+      "cwd": "$CWD",
+      "updated_at": 1797152400000,
+      "pinned": false,
+      "transcript": [
+        { "kind": "user", "text": "What is in this folder?" },
+        { "kind": "tool_call", "id": "t0", "name": "Bash", "input": { "command": "ls" } },
+        { "kind": "tool_result", "id": "t0", "output": "README.md\nsrc\n", "is_error": false },
+        { "kind": "text", "text": "A **README** and a `src` folder." },
+        { "kind": "turn_ended", "usage": {}, "cost_usd": 0.01, "duration_ms": 900, "context_used": 4000, "context_window": 200000 }
+      ]
+    },
+    {
+      "id": "chat-2",
+      "title": "Plan the release",
+      "cwd": "/work/other",
+      "updated_at": 1796893200000,
+      "pinned": false
+    }
+  ],
+  "commands": [
+    { "name": "clear", "description": "Clear the conversation", "source": "claude", "runs": false },
+    { "name": "compact", "description": "Compact the conversation", "source": "claude", "runs": true },
+    { "name": "deploy", "description": "Deploy to staging", "source": "project", "runs": true },
+    { "name": "tidy", "description": "Tidy up imports", "source": "skill", "detail": "user", "runs": true }
+  ],
+  "turns": [
+    {
+      "match": "pong",
+      "steps": [{ "event": { "kind": "text_delta", "text": "po" } }, { "event": { "kind": "text_delta", "text": "ng" } }, { "event": { "kind": "text", "text": "pong" } }]
+    },
+    {
+      "match": "read",
+      "steps": [
+        { "event": { "kind": "thinking_delta", "text": "" } },
+        { "delay": 600 },
+        { "event": { "kind": "tool_call", "id": "t1", "name": "Bash", "input": { "command": "echo hello" } } },
+        { "delay": 400 },
+        { "event": { "kind": "tool_result", "id": "t1", "output": "hello\n", "is_error": false } },
+        { "event": { "kind": "tool_call", "id": "t2", "name": "Read", "input": { "file_path": "$CWD/README.md" } } },
+        { "event": { "kind": "tool_result", "id": "t2", "output": "# demo", "is_error": false } },
+        { "event": { "kind": "text_delta", "text": "The file says *hello*.\n\n" } },
+        { "delay": 300 },
+        { "event": { "kind": "text_delta", "text": "```sh\necho hello\n```" } },
+        { "event": { "kind": "text", "text": "The file says *hello*.\n\n```sh\necho hello\n```" } }
+      ]
+    },
+    {
+      "match": "create|write|edit",
+      "steps": [
+        { "event": { "kind": "approval_needed", "request_id": "r1", "tool": "Write", "input": { "file_path": "probe.txt", "content": "probe\n" } } },
+        { "event": { "kind": "tool_call", "id": "t3", "name": "Write", "input": { "file_path": "probe.txt", "content": "probe\n" } } },
+        { "delay": 200 },
+        { "event": { "kind": "tool_result", "id": "t3", "output": "ok", "is_error": false } },
+        { "event": { "kind": "tool_call", "id": "t4", "name": "Edit", "input": { "file_path": "probe.txt", "old_string": "probe", "new_string": "probe\nmore" } } },
+        { "event": { "kind": "tool_result", "id": "t4", "output": "ok", "is_error": false } },
+        { "event": { "kind": "text", "text": "Created `probe.txt`." } }
+      ]
+    },
+    {
+      "match": "ask|question|choose",
+      "steps": [
+        {
+          "event": {
+            "kind": "question",
+            "request_id": "q1",
+            "questions": [
+              {
+                "question": "Which colour?",
+                "header": "Colour",
+                "multi_select": false,
+                "options": [{ "label": "Red", "description": "warm" }, { "label": "Blue", "description": "cool" }]
+              }
+            ]
+          }
+        },
+        { "event": { "kind": "text", "text": "Noted." } }
+      ]
+    },
+    {
+      "match": "slow|long",
+      "steps": [
+        { "event": { "kind": "text_delta", "text": "Here is a longer answer.\n\n" } },
+        { "delay": 800 },
+        { "event": { "kind": "text_delta", "text": "- one point\n" } },
+        { "delay": 800 },
+        { "event": { "kind": "text_delta", "text": "- another point\n" } },
+        { "delay": 800 },
+        { "event": { "kind": "text_delta", "text": "\n## Done" } },
+        { "event": { "kind": "text", "text": "Here is a longer answer.\n\n- one point\n- another point\n\n## Done" } }
+      ]
+    },
+    {
+      "steps": [
+        { "event": { "kind": "text_delta", "text": "This is the mock server. Try: *read the file*, *create a file*, *ask me*, *slow*, or `/` commands." } },
+        { "event": { "kind": "text", "text": "This is the mock server. Try: *read the file*, *create a file*, *ask me*, *slow*, or `/` commands." } }
+      ]
+    }
+  ]
+}
