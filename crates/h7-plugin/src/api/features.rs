@@ -28,6 +28,7 @@ pub(crate) const KNOWN: &[&str] = &[
     "pick_text",
     "ui_diff",
     "ui_actions",
+    "ui_focus",
     "jobs",
     "tunnel",
     "reasoning",

@@ -508,6 +508,17 @@ pub struct UiEventParams {
     pub event: UiEvent,
 }
 
+/// `ui.focus`: what a window reports of the user's attention.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiFocusParams {
+    /// The terminal has the focus (as the terminal reports it; a window whose terminal never
+    /// says counts as unfocused).
+    pub focused: bool,
+    /// The session the window shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
 /// How a custom event looks in a transcript: lines, each wrapped by the client in its style.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Block {
@@ -1171,6 +1182,21 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn focus_params_leave_out_a_missing_session() {
+        let p = UiFocusParams {
+            focused: true,
+            session_id: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&p).unwrap(),
+            json!({ "focused": true })
+        );
+        let back: UiFocusParams =
+            serde_json::from_value(json!({ "focused": false, "session_id": "s1" })).unwrap();
+        assert_eq!(back.session_id.as_deref(), Some("s1"));
     }
 
     #[test]

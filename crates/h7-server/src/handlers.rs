@@ -17,7 +17,7 @@ use h7_protocol::plugin::{
     StatusSegment, StatusUpdatedParams, ToolCallParams, ToolCallResult, ToolListResult,
 };
 use h7_protocol::rpc::{Message, Notification, Request, Response, RpcError, code};
-use h7_protocol::ui::{UiEvent, UiEventKind, UiEventParams};
+use h7_protocol::ui::{UiEvent, UiEventKind, UiEventParams, UiFocusParams};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -190,6 +190,7 @@ pub async fn dispatch(state: &ServerState, client: &ClientHandle, request: Reque
             }
             Err(error) => Err(error),
         },
+        method::UI_FOCUS => ui_focus(state, client.id, request.params),
         method::SESSION_UNSUBSCRIBE => session_unsubscribe(client, request.params).await,
         method::SESSION_INTERRUPT => session_interrupt(state, request.params).await,
         method::SESSION_APPROVE => session_approve(state, request.params).await,
@@ -383,6 +384,16 @@ fn session_facts(
         .map(|s| s.cwd.clone())
         .ok_or_else(|| session_error(SessionError::NotFound(session_id.to_string())))?;
     Ok((list.into_iter().map(|s| s.id).collect(), cwd))
+}
+
+/// `ui.focus`: notes whether the window has the user's focus and what it shows.
+fn ui_focus(state: &ServerState, client_id: u64, params: Value) -> Result<Value, RpcError> {
+    let params: UiFocusParams = parse(params)?;
+    plugins(state)?;
+    state
+        .ui()
+        .set_focus(client_id, params.focused, params.session_id);
+    to_value(Empty {})
 }
 
 async fn ui_event(state: &ServerState, client_id: u64, params: Value) -> Result<Value, RpcError> {
@@ -1138,6 +1149,7 @@ fn hello(state: &ServerState, client: &ClientHandle, params: Value) -> Result<Va
         capabilities.push(capability::UI_CHROME.to_string());
         capabilities.push(capability::UI_DIFF.to_string());
         capabilities.push(capability::UI_ACTIONS.to_string());
+        capabilities.push(capability::UI_FOCUS.to_string());
         capabilities.push(capability::BRIDGE_TOKEN.to_string());
     }
     for extra in crate::input::capabilities(state)
