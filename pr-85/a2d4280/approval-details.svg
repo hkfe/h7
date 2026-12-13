@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="924" height="594" viewBox="0 0 924 594">
+<style>text{font-family:"Cascadia Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px;white-space:pre}</style>
+<rect width="100%" height="100%" rx="6" fill="#0c0c10"/>
+<rect x="12" y="354" width="900" height="19" fill="#2a2d35"/>
+<text x="21" y="368.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#82aaff">▌</text>
+<text x="39" y="368.25" textLength="477" lengthAdjust="spacingAndGlyphs" fill="#f4f6ff" font-weight="bold">Why does the config loader ignore H7_HOME on Windows?</text>
+<text x="21" y="406.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc5c75">•</text>
+<text x="39" y="406.25" textLength="450" lengthAdjust="spacingAndGlyphs" fill="#c8cbd2">Let me look at how the home directory is resolved.</text>
+<text x="12" y="425.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">┌</text>
+<text x="21" y="425.25" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#3d4459" font-weight="bold"> Bash</text>
+<text x="75" y="425.25" textLength="837" lengthAdjust="spacingAndGlyphs" fill="#3d4459">────────────────────────────────────────────────────────────────────────────────────────────┐</text>
+<text x="12" y="444.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="30" y="444.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#c8cbd2">{</text>
+<text x="903" y="444.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="12" y="463.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="30" y="463.25" textLength="423" lengthAdjust="spacingAndGlyphs" fill="#c8cbd2">  &quot;command&quot;: &quot;rm -rf target/debug/incremental&quot;,</text>
+<text x="903" y="463.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="12" y="482.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="30" y="482.25" textLength="135" lengthAdjust="spacingAndGlyphs" fill="#c8cbd2">  &quot;timeout&quot;: 60</text>
+<text x="903" y="482.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="12" y="501.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="30" y="501.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#c8cbd2">}</text>
+<text x="903" y="501.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="12" y="520.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">└</text>
+<text x="21" y="520.25" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#3d4459" font-weight="bold"> v closes</text>
+<text x="111" y="520.25" textLength="801" lengthAdjust="spacingAndGlyphs" fill="#3d4459">────────────────────────────────────────────────────────────────────────────────────────┘</text>
+<text x="30" y="539.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#5ad48c" font-weight="bold">y</text>
+<text x="39" y="539.25" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8"> allow</text>
+<text x="138" y="539.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#ff6e6e" font-weight="bold">n</text>
+<text x="147" y="539.25" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8"> deny</text>
+<text x="237" y="539.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc5c75" font-weight="bold">v</text>
+<text x="246" y="539.25" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8"> hide full input</text>
+<text x="732" y="539.25" textLength="162" lengthAdjust="spacingAndGlyphs" fill="#868a9c">enter never allows</text>
+<text x="12" y="558.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">─</text>
+<text x="30" y="558.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c">?</text>
+<text x="48" y="558.25" textLength="135" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" font-weight="bold">waiting for you</text>
+<text x="183" y="558.25" textLength="585" lengthAdjust="spacingAndGlyphs" fill="#3d4459"> ────────────────────────────────────────────────────────────────</text>
+<text x="768" y="558.25" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#868a9c"> 2/3 sessions</text>
+<text x="894" y="558.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3d4459">──</text>
+<text x="21" y="577.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc5c75" font-weight="bold">›</text>
+<text x="39" y="577.25" textLength="324" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-style="italic">ask anything, or type / for commands</text>
+</svg>
