@@ -348,6 +348,7 @@ impl Harness {
                     // A session without a prompt stays `starting`: the first turn makes it idle.
                     prompt: Some("hello".into()),
                     permission_mode: None,
+                    model: None,
                 },
             )
             .await

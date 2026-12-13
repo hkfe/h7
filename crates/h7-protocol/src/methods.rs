@@ -157,6 +157,8 @@ pub mod capability {
     pub const LIVE_EVENTS: &str = "live_events";
     /// A window that can take typed input in a picker (`h7.ui.pick` with `text`).
     pub const UI_TEXT: &str = "ui_text";
+    /// `session.create` takes `model`, checked against the backend's models.
+    pub const SESSION_MODEL: &str = "session_model";
 }
 
 /// Where something came from: the user (a window, the CLI), a plugin, or a session.
@@ -228,6 +230,10 @@ pub struct SessionCreateParams {
     pub cwd: PathBuf,
     pub prompt: Option<String>,
     pub permission_mode: Option<String>,
+    /// The model to start with, one of the backend's models; `None`: the
+    /// agent's default. Capability `session_model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

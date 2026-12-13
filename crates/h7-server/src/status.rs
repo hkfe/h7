@@ -178,6 +178,7 @@ mod tests {
             cwd: std::env::temp_dir(),
             prompt: Some(prompt.into()),
             permission_mode: None,
+            model: None,
         }
     }
 

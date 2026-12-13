@@ -102,6 +102,7 @@ async fn serve_with(capabilities: &[&str]) -> Harness {
                 cwd: std::env::temp_dir(),
                 prompt: None,
                 permission_mode: None,
+                model: None,
             },
         )
         .await

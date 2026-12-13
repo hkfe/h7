@@ -743,6 +743,9 @@ impl SessionManager {
             .ok_or_else(|| SessionError::UnknownBackend(params.backend.clone()))?;
         let close_timeout = backend.shutdown_grace() + CLOSE_MARGIN;
         let info = backend.describe();
+        if let Some(model) = &params.model {
+            check_model(&info, model)?;
+        }
         let dir = paths::sessions_dir();
         // The id is chosen before the spawn, so that the bridge the agent
         // starts can name its session (see "Plugin tool gate").
@@ -766,7 +769,7 @@ impl SessionManager {
             session_id: id.clone(),
             cwd: params.cwd.clone(),
             permission_mode: params.permission_mode.clone(),
-            model: None,
+            model: params.model.clone(),
             instructions: tools
                 .as_ref()
                 .map(|_| crate::tunnel::tools::instructions(&id, None)),
@@ -1386,6 +1389,21 @@ impl SessionManager {
         }
         while closing.join_next().await.is_some() {}
     }
+}
+
+/// Whether a session of the backend `info` describes can start on `model`.
+/// Like a switch, the model must be one of the backend's models; a backend
+/// that does not know its models yet (Codex, before its first session lists
+/// them) takes the name as given, and the agent itself refuses a bad one.
+fn check_model(info: &BackendInfo, model: &str) -> Result<(), SessionError> {
+    if info.models.is_empty() || info.models.contains(&model) {
+        return Ok(());
+    }
+    Err(SessionError::Unsupported(format!(
+        "{} has no model '{model}' (models: {})",
+        info.name,
+        info.models.join(", ")
+    )))
 }
 
 #[derive(Clone)]
@@ -4365,6 +4383,7 @@ pub(crate) mod test_sessions {
             cwd: std::env::temp_dir(),
             prompt: prompt.map(str::to_string),
             permission_mode: None,
+            model: None,
         }
     }
 
@@ -4675,6 +4694,33 @@ mod tests {
         p.backend = "failing".into();
         assert!(sessions.create(p).await.is_err());
         assert!(sessions.sessions().tokens.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_session_starts_on_the_model_it_was_created_with() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let mut p = params(None);
+        p.model = Some("fake-2".into());
+        let id = create(&sessions, p).await;
+        let mut sub = sessions.subscribe(&id, 0).unwrap();
+        let events = follow(&mut sub, |e| matches!(e, AgentEvent::SessionStarted { .. })).await;
+        assert!(matches!(
+            &events.last().unwrap().1,
+            AgentEvent::SessionStarted { model: Some(m), .. } if m == "fake-2"
+        ));
+        let info = sessions.list().into_iter().find(|s| s.id == id).unwrap();
+        assert_eq!(info.model.as_deref(), Some("fake-2"));
+
+        // A model the backend does not have is refused, and no session is made.
+        let mut p = params(None);
+        p.model = Some("gpt-x".into());
+        let error = sessions.create(p).await.unwrap_err().to_string();
+        assert!(
+            error.contains("fake has no model 'gpt-x' (models: fake-1, fake-2)"),
+            "{error}"
+        );
+        assert_eq!(sessions.list().len(), 1);
     }
 
     #[tokio::test]

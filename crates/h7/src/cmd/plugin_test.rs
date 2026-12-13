@@ -349,6 +349,7 @@ impl Driver for ClientDriver {
                     cwd: cwd.path().to_path_buf(),
                     prompt: Some("hello".into()),
                     permission_mode: None,
+                    model: None,
                 },
             )
             .await

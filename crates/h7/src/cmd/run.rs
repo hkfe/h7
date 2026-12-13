@@ -56,6 +56,7 @@ pub fn run(args: RunArgs) -> anyhow::Result<ExitCode> {
                     cwd,
                     prompt: Some(args.prompt),
                     permission_mode: args.permission_mode,
+                    model: None,
                 },
             )
             .await?;

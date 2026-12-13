@@ -366,8 +366,13 @@ impl h7_server::plugins::SessionActions for RecordingActions {
         _plugin: &str,
         params: h7_protocol::methods::SessionCreateParams,
     ) -> Result<String, h7_server::plugins::CoreError> {
+        let model = params
+            .model
+            .as_deref()
+            .map(|m| format!(" model={m}"))
+            .unwrap_or_default();
         self.note(format!(
-            "create {} prompt={:?} mode={:?}",
+            "create {} prompt={:?} mode={:?}{model}",
             params.backend, params.prompt, params.permission_mode
         ));
         Ok("c1".into())
