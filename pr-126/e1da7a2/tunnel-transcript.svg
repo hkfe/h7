@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="924" height="594" viewBox="0 0 924 594">
+<style>text{font-family:"Cascadia Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px;white-space:pre}</style>
+<rect width="100%" height="100%" rx="6" fill="#0c0c10"/>
+<text x="21" y="292.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#82aaff">⇠</text>
+<text x="39" y="292.25" textLength="351" lengthAdjust="spacingAndGlyphs" fill="#82aaff" font-weight="bold">reviewer·2b81  tell  re: review verdict</text>
+<text x="39" y="311.25" textLength="234" lengthAdjust="spacingAndGlyphs" fill="#c8cbd2">  Two findings in home.rs:</text>
+<text x="39" y="330.25" textLength="423" lengthAdjust="spacingAndGlyphs" fill="#c8cbd2">  1. var_os is read before the override is set.</text>
+<text x="39" y="349.25" textLength="387" lengthAdjust="spacingAndGlyphs" fill="#c8cbd2">  2. The test does not cover Windows paths.</text>
+<rect x="12" y="373" width="900" height="19" fill="#2a2d35"/>
+<text x="21" y="387.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#82aaff">▌</text>
+<text x="39" y="387.25" textLength="495" lengthAdjust="spacingAndGlyphs" fill="#f4f6ff" font-weight="bold">[h7 message from reviewer·2b81] Two findings in home.rs</text>
+<text x="21" y="425.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc5c75">•</text>
+<text x="39" y="425.25" textLength="414" lengthAdjust="spacingAndGlyphs" fill="#c8cbd2">Both fixed. Asking the reviewer to look again.</text>
+<text x="21" y="463.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc5c75">⇢</text>
+<text x="39" y="463.25" textLength="270" lengthAdjust="spacingAndGlyphs" fill="#dc5c75" font-weight="bold">reviewer·2b81  tell  re: fixes</text>
+<text x="813" y="463.25" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#5ad48c">↩ answered</text>
+<text x="39" y="482.25" textLength="567" lengthAdjust="spacingAndGlyphs" fill="#c8cbd2">  Moved the read after the override; added a Windows path test.</text>
+<text x="21" y="520.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8">⠋</text>
+<text x="39" y="520.25" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">Ask</text>
+<text x="66" y="520.25" textLength="225" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8"> @reviewer  re: re-review</text>
+<text x="849" y="520.25" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#ff6e6e">2m 10s</text>
+<text x="12" y="558.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">─</text>
+<text x="30" y="558.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc5c75">⇄</text>
+<text x="48" y="558.25" textLength="261" lengthAdjust="spacingAndGlyphs" fill="#3d4459" font-weight="bold">waiting on reviewer·2b81 (2m)</text>
+<text x="309" y="558.25" textLength="459" lengthAdjust="spacingAndGlyphs" fill="#3d4459"> ──────────────────────────────────────────────────</text>
+<text x="768" y="558.25" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#868a9c"> 2/3 sessions</text>
+<text x="894" y="558.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3d4459">──</text>
+<text x="21" y="577.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc5c75" font-weight="bold">›</text>
+<text x="39" y="577.25" textLength="387" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-style="italic">type to queue a message for after this turn</text>
+</svg>

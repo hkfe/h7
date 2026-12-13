@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="924" height="594" viewBox="0 0 924 594">
+<style>text{font-family:"Cascadia Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px;white-space:pre}</style>
+<rect width="100%" height="100%" rx="6" fill="#0c0c10"/>
+<rect x="12" y="69" width="900" height="19" fill="#2a2d35"/>
+<text x="21" y="83.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#82aaff">▌</text>
+<text x="39" y="83.25" textLength="477" lengthAdjust="spacingAndGlyphs" fill="#f4f6ff" font-weight="bold">Why does the config loader ignore H7_HOME on Windows?</text>
+<text x="21" y="121.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc5c75">•</text>
+<text x="39" y="121.25" textLength="450" lengthAdjust="spacingAndGlyphs" fill="#c8cbd2">Let me look at how the home directory is resolved.</text>
+<text x="21" y="159.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#82aaff">●</text>
+<text x="39" y="159.25" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">Read</text>
+<text x="75" y="159.25" textLength="261" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8"> crates/h7-server/src/home.rs</text>
+<text x="822" y="159.25" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#868a9c">1 line</text>
+<text x="894" y="159.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c">▸</text>
+<text x="21" y="178.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#82aaff">●</text>
+<text x="39" y="178.25" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">Search</text>
+<text x="93" y="178.25" textLength="180" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8"> &quot;H7_HOME&quot; in crates</text>
+<text x="831" y="178.25" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#868a9c">1 hit</text>
+<text x="894" y="178.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c">▸</text>
+<text x="21" y="197.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#ff6e6e">●</text>
+<text x="39" y="197.25" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">Run</text>
+<text x="66" y="197.25" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff" font-weight="bold"> cargo</text>
+<text x="120" y="197.25" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff"> test</text>
+<text x="165" y="197.25" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8"> -p</text>
+<text x="192" y="197.25" textLength="135" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff"> h7-server home</text>
+<text x="894" y="197.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c">▾</text>
+<text x="39" y="216.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8">⎿</text>
+<text x="57" y="216.25" textLength="360" lengthAdjust="spacingAndGlyphs" fill="#ff6e6e">error: test failed, to rerun pass `-p h…</text>
+<text x="57" y="235.25" textLength="432" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8">error: test failed, to rerun pass `-p h7-server`</text>
+<text x="21" y="254.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc5c75">●</text>
+<text x="39" y="254.25" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">Edit</text>
+<text x="75" y="254.25" textLength="261" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8"> crates/h7-server/src/home.rs</text>
+<text x="822" y="254.25" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#868a9c">1 line</text>
+<text x="894" y="254.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c">▸</text>
+<text x="21" y="273.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c">●</text>
+<text x="39" y="273.25" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">Fetch</text>
+<text x="84" y="273.25" textLength="333" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8"> doc.rust-lang.org/.../fn.var_os.html</text>
+<text x="777" y="273.25" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#868a9c">interrupted</text>
+<text x="894" y="273.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c">▸</text>
+<text x="21" y="292.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8">●</text>
+<text x="39" y="292.25" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">Call</text>
+<text x="75" y="292.25" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff"> notes.add</text>
+<text x="165" y="292.25" textLength="324" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8"> {&quot;text&quot;:&quot;H7_HOME fixed on Windows&quot;}</text>
+<text x="822" y="292.25" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#868a9c">1 line</text>
+<text x="894" y="292.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c">▸</text>
+<text x="21" y="330.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c">·</text>
+<text x="39" y="330.25" textLength="189" lengthAdjust="spacingAndGlyphs" fill="#868a9c">plugin notes reloaded</text>
+<text x="21" y="368.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c">!</text>
+<text x="39" y="368.25" textLength="243" lengthAdjust="spacingAndGlyphs" fill="#f0c45c">plugin git-status took 1.2s</text>
+<text x="21" y="387.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">╭</text>
+<text x="39" y="387.25" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8" font-weight="bold">Mentions</text>
+<text x="111" y="387.25" textLength="792" lengthAdjust="spacingAndGlyphs" fill="#3d4459"> ──────────────────────────────────────────────────────────────────────────────────────╮</text>
+<text x="21" y="406.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="894" y="406.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="21" y="425.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="39" y="425.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc5c75" font-weight="bold">›</text>
+<text x="57" y="425.25" textLength="153" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">release checklist</text>
+<text x="228" y="425.25" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">saved 2 days ago</text>
+<text x="831" y="425.25" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#868a9c">notes</text>
+<text x="894" y="425.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="21" y="444.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="30" y="444.25" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   refactor plan</text>
+<text x="228" y="444.25" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8">saved today</text>
+<text x="831" y="444.25" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#868a9c">notes</text>
+<text x="894" y="444.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="21" y="463.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="57" y="463.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">RE</text>
+<text x="75" y="463.25" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">ADME.md</text>
+<text x="894" y="463.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="21" y="482.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="30" y="482.25" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   s</text>
+<text x="66" y="482.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">r</text>
+<text x="75" y="482.25" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">c/r</text>
+<text x="102" y="482.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">e</text>
+<text x="111" y="482.25" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">ader.rs</text>
+<text x="894" y="482.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="21" y="501.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="30" y="501.25" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   s</text>
+<text x="66" y="501.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">r</text>
+<text x="75" y="501.25" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">c/r</text>
+<text x="102" y="501.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">e</text>
+<text x="111" y="501.25" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">nder.rs</text>
+<text x="894" y="501.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="21" y="520.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="894" y="520.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="21" y="539.25" textLength="882" lengthAdjust="spacingAndGlyphs" fill="#3d4459">╰────────────────────────────────────────────────────────────────────────────────────────────────╯</text>
+<text x="12" y="558.25" textLength="756" lengthAdjust="spacingAndGlyphs" fill="#3d4459">────────────────────────────────────────────────────────────────────────────────────</text>
+<text x="768" y="558.25" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#868a9c"> 2/3 sessions</text>
+<text x="894" y="558.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3d4459">──</text>
+<text x="21" y="577.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc5c75" font-weight="bold">›</text>
+<text x="30" y="577.25" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8"> look at @re</text>
+</svg>

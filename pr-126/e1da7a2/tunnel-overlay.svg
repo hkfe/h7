@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="924" height="594" viewBox="0 0 924 594">
+<style>text{font-family:"Cascadia Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px;white-space:pre}</style>
+<rect width="100%" height="100%" rx="6" fill="#0c0c10"/>
+<text x="138" y="235.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">┌</text>
+<text x="147" y="235.25" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#3d4459" font-weight="bold"> Tunnel</text>
+<text x="219" y="235.25" textLength="567" lengthAdjust="spacingAndGlyphs" fill="#3d4459">──────────────────────────────────────────────────────────────┐</text>
+<text x="138" y="254.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="147" y="254.25" textLength="540" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8"> plugin:dispatch → c05d           tell   held      re: notes</text>
+<text x="777" y="254.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="138" y="273.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="147" y="273.25" textLength="576" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8"> reviewer·2b81   → fixer·7f3a     reply  delivered re: re-review</text>
+<text x="777" y="273.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="138" y="292.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="147" y="292.25" textLength="576" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8"> fixer·7f3a      → reviewer·2b81  ask    answered  re: re-review</text>
+<text x="777" y="292.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="138" y="311.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="147" y="311.25" textLength="621" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8"> reviewer·2b81   → fixer·7f3a     tell   delivered re: review verdict</text>
+<text x="777" y="311.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="138" y="330.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="147" y="330.25" textLength="549" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8"> user            → reviewer·2b81  tell   delivered re: review</text>
+<text x="777" y="330.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">│</text>
+<text x="138" y="349.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">└</text>
+<text x="147" y="349.25" textLength="135" lengthAdjust="spacingAndGlyphs" fill="#3d4459" font-weight="bold"> any key closes</text>
+<text x="291" y="349.25" textLength="495" lengthAdjust="spacingAndGlyphs" fill="#3d4459">──────────────────────────────────────────────────────┘</text>
+<text x="12" y="558.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">─</text>
+<text x="30" y="558.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc5c75">⠋</text>
+<text x="48" y="558.25" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#3d4459" font-weight="bold">thinking</text>
+<text x="120" y="558.25" textLength="648" lengthAdjust="spacingAndGlyphs" fill="#3d4459"> ───────────────────────────────────────────────────────────────────────</text>
+<text x="768" y="558.25" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#868a9c"> 2/3 sessions</text>
+<text x="894" y="558.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3d4459">──</text>
+<text x="21" y="577.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc5c75" font-weight="bold">›</text>
+<text x="39" y="577.25" textLength="387" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-style="italic">type to queue a message for after this turn</text>
+</svg>
