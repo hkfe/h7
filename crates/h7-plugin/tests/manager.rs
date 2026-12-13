@@ -560,9 +560,9 @@ async fn commands_and_tools_through_the_server() {
         .await
         .unwrap();
     // The built-ins come first, then the plugins' commands.
-    assert_eq!(commands.commands.len(), 3);
-    assert_eq!(commands.commands[2].name, "hello");
-    assert_eq!(commands.commands[2].plugin, "p");
+    assert_eq!(commands.commands.len(), 4);
+    assert_eq!(commands.commands[3].name, "hello");
+    assert_eq!(commands.commands[3].plugin, "p");
     let q = h.info("q").await.unwrap();
     assert_eq!(q.state, PluginState::Loaded);
     assert!(q.commands.is_empty() && q.tools.is_empty());

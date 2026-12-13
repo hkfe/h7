@@ -751,7 +751,7 @@ fn concurrent_sends_with_identical_text_each_get_their_own_answer() {
 }
 
 /// SIGTERM stops `h7 server run` by the same path as `server.shutdown`: its
-/// sessions are closed (each log ends with `session_exited`) and it exits
+/// sessions are suspended (each log ends with `session_suspended`) and it exits
 /// cleanly. Unix only: Windows has no SIGTERM, and a test cannot send Ctrl+C
 /// to just one process there.
 #[cfg(unix)]
@@ -799,10 +799,11 @@ fn sigterm_shuts_the_server_down() {
     let log = wait_for_log(home.path(), &id, |log| {
         log.lines()
             .last()
-            .is_some_and(|line| line.contains("session_exited"))
+            .is_some_and(|line| line.contains("session_suspended"))
     });
     let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
-    assert_eq!(last["event"]["type"], "session_exited", "{log}");
+    assert_eq!(last["event"]["type"], "session_suspended", "{log}");
+    assert_eq!(last["event"]["reason"], "server_stop", "{log}");
 }
 
 #[test]
