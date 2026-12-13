@@ -5,7 +5,7 @@
 //! state outside the plugin's own heap; every `h7.*` call it makes is
 //! checked against the grants of the plugin that called it. Each chunk is
 //! called once, at build time, with the `h7` table (before the sandbox
-//! freezes it) and returns its module table. Chunk names are `@h7/<module>`,
+//! freezes it) and the host's raw functions, and returns its module table. Chunk names are `@h7/<module>`,
 //! so tracebacks point into the library.
 
 use mlua::{Lua, Table};
@@ -18,10 +18,10 @@ pub(crate) const MODULES: &[(&str, &str)] = &[
     ("workflow", include_str!("std/workflow.luau")),
 ];
 
-pub(crate) fn install(lua: &Lua, h7: &Table) -> mlua::Result<()> {
+pub(crate) fn install(lua: &Lua, h7: &Table, raw: &Table) -> mlua::Result<()> {
     for (name, source) in MODULES {
         let chunk = load_text(lua, source.as_bytes(), &format!("=@h7/{name}"))?;
-        let module: Table = chunk.call(h7.clone())?;
+        let module: Table = chunk.call((h7.clone(), raw.clone()))?;
         h7.raw_set(*name, module)?;
     }
     Ok(())

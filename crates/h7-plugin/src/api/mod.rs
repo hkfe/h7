@@ -44,6 +44,7 @@ pub mod sessions;
 pub mod settings;
 pub mod system;
 pub mod task;
+pub mod tunnel;
 pub(crate) mod ui;
 pub mod watch;
 
@@ -56,6 +57,7 @@ pub struct ApiExt {
     pub input: input::InputState,
     pub peers: peers::PeerState,
     pub os: os::OsState,
+    pub tunnel: tunnel::TunnelState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,10 +140,11 @@ pub fn install(lua: &Lua, cx: Rc<ApiContext>) -> mlua::Result<Prelude> {
     peers::install(lua, &raw, &cx)?;
     os::install(lua, &raw, &cx)?;
     job::install(lua, &raw, &cx)?;
+    tunnel::install(lua, &raw, &cx)?;
     let prelude = prelude::load(lua, raw.clone())?;
     glue::install(lua, &prelude.h7, &raw, &prelude.wrap)?;
     system::set_shim(&cx, prelude.invoke.clone());
-    crate::stdlib::install(lua, &prelude.h7)?;
+    crate::stdlib::install(lua, &prelude.h7, &raw)?;
     let log: Table = prelude.h7.get("log")?;
     lua.globals().set("print", log.get::<Function>("info")?)?;
     lua.set_app_data(cx);

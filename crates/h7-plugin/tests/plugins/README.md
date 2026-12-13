@@ -46,3 +46,6 @@ and overruns.
 the harness's server has no OS fallback, so a notification or a clipboard write
 answers `no_window`, and a clipboard read raises `permission_denied` (the fixture
 only has `clipboard = "write"`).
+
+`tunnel-lab` exercises `h7.tunnel` (send, ask, reply, `on`, `recv`, inboxes,
+policy) and the mailbox's move onto the tunnel, in `tests/tunnel.rs`.

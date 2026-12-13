@@ -325,6 +325,10 @@ pub trait SessionActions: Send + Sync {
     fn memory(&self) -> Option<Arc<MemoryStore>> {
         None
     }
+    /// AgentTunnel's router (`h7.tunnel.*`), when the server has one.
+    fn tunnel(&self) -> Option<Arc<crate::tunnel::Tunnel>> {
+        None
+    }
     fn topics(&self) -> Option<broadcast::Receiver<ServerTopic>> {
         None
     }
@@ -608,6 +612,11 @@ impl SessionActions for ServerActions {
         changes: LabelChanges,
     ) -> Result<BTreeMap<String, String>, CoreError> {
         Ok(self.state()?.sessions().label(id, changes)?)
+    }
+
+    fn tunnel(&self) -> Option<Arc<crate::tunnel::Tunnel>> {
+        let state = self.0.upgrade()?;
+        Some(Arc::clone(state.sessions().tunnel()))
     }
 
     fn memory(&self) -> Option<Arc<MemoryStore>> {

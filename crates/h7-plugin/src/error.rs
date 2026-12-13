@@ -12,6 +12,10 @@ pub enum ErrorCode {
     Internal,
     Cancelled,
     Failed,
+    /// AgentTunnel: the target refused the message (its policy, the hop limit, the user).
+    Refused,
+    /// AgentTunnel: the ask would close a cycle of sessions waiting on each other.
+    Deadlock,
 }
 
 impl ErrorCode {
@@ -26,6 +30,8 @@ impl ErrorCode {
             ErrorCode::Internal => "internal",
             ErrorCode::Cancelled => "cancelled",
             ErrorCode::Failed => "failed",
+            ErrorCode::Refused => "refused",
+            ErrorCode::Deadlock => "deadlock",
         }
     }
 }

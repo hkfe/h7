@@ -1175,6 +1175,32 @@ impl Tunnel {
         Ok(messages)
     }
 
+    /// The oldest unread message to `address` (a plugin or a mailbox) that
+    /// `pick` selects, marked read; waits for one at most `timeout`, without
+    /// polling. `None` when the time is up.
+    pub async fn recv(
+        &self,
+        address: &str,
+        timeout: Duration,
+        mut pick: impl FnMut(&Envelope) -> bool,
+    ) -> Option<Envelope> {
+        let mut changes = self.store.changes();
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            // Marked seen first, so a message pushed after the look below
+            // still wakes the wait.
+            changes.borrow_and_update();
+            if let Some(envelope) = self.store.next_unread(address, &mut pick) {
+                self.set_status(&envelope.id, TunnelStatusKind::Read, None);
+                return Some(envelope);
+            }
+            match tokio::time::timeout_at(deadline, changes.changed()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) | Err(_) => return None,
+            }
+        }
+    }
+
     /// The accept policy of session `id`, set first when `accept` is given.
     pub fn policy(
         &self,

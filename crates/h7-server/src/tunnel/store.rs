@@ -132,6 +132,25 @@ impl TunnelStore {
         found
     }
 
+    /// The oldest unread message of `address` that `pick` selects, marked read.
+    pub fn next_unread(
+        &self,
+        address: &str,
+        mut pick: impl FnMut(&Envelope) -> bool,
+    ) -> Option<Envelope> {
+        let found = {
+            let mut inboxes = self.lock();
+            let stored = inboxes
+                .get_mut(address)?
+                .iter_mut()
+                .find(|s| !s.read && pick(&s.envelope))?;
+            stored.read = true;
+            stored.envelope.clone()
+        };
+        self.schedule_write();
+        Some(found)
+    }
+
     /// Removes and returns the messages of `address` that `pick` selects, oldest first.
     pub fn take(
         &self,
