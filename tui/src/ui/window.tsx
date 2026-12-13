@@ -1,41 +1,55 @@
-// The full-screen window: the frame from `screen`, drawn with OpenTUI and
-// redrawn on every change, on resize, and while the working shimmer moves.
-// The chat is its own text, so a mouse selection takes chat text only.
+// The full-screen window: the frame from `screen`, drawn with OpenTUI. It
+// redraws on every change and on resize, and runs a frame clock (about
+// 60 fps) only while something moves: the spinner, a streamed answer
+// catching up, the wheel easing. Idle, it draws nothing.
+// The chat is its own text, so a mouse selection takes chat text only;
+// popups are drawn over it.
 
-import { type MouseEvent, RGBA, type Selection, TextRenderable } from "@opentui/core"
+import { type MouseEvent, type Selection, TextRenderable } from "@opentui/core"
 import { onResize, useRenderer } from "@opentui/solid"
-import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js"
 
 import type { App } from "../state/app"
-import type { Line } from "../view/text"
-import { chatWidth, screen, SIDE } from "./screen"
+import type { Color, Line } from "../view/text"
+import { screen } from "./screen"
 import { color, styledText, type ThemeName } from "./theme"
-import { SHIMMER_STEP_MS } from "./working"
 
-/** Lines as one text node. */
+/** The frame clock's period while something moves. */
+const FRAME_MS = 16
+
+/** Lines as one text node; redrawn only when they change. */
 function Lines(props: {
   lines: Line[]
   theme: ThemeName
+  bg?: Color
   width?: number
   selectable?: boolean
   onMouseUp?: (event: MouseEvent) => void
+  onMouseDrag?: (event: MouseEvent) => void
+  onMouseDown?: (event: MouseEvent) => void
 }) {
   let node: TextRenderable | undefined
+  let last = ""
   createEffect(() => {
+    const key = JSON.stringify(props.lines)
+    if (!node || key === last) return
+    last = key
     // Solid's `content` prop takes strings only; styled text goes in directly.
-    if (node) node.content = styledText(props.lines, props.theme)
+    node.content = styledText(props.lines, props.theme, props.bg ?? "bg")
   })
   return (
     <text
       ref={node}
       fg={color("fg", props.theme)}
-      bg={color("bg", props.theme)}
+      bg={color(props.bg ?? "bg", props.theme)}
       selectionBg={color("selection", props.theme)}
       height={props.lines.length}
       flexShrink={0}
       wrapMode="none"
       selectable={props.selectable ?? false}
       onMouseUp={props.onMouseUp}
+      onMouseDrag={props.onMouseDrag}
+      onMouseDown={props.onMouseDown}
       {...(props.width !== undefined ? { width: props.width } : {})}
     />
   )
@@ -48,6 +62,23 @@ export function Window(props: { app: App; theme: ThemeName }) {
   const bump = () => setRev((n) => n + 1)
   let burstTimer: ReturnType<typeof setTimeout> | undefined
   let toastTimer: ReturnType<typeof setTimeout> | undefined
+  let frameTimer: ReturnType<typeof setTimeout> | undefined
+  let lastKey = ""
+
+  // The frame clock: runs while something moves, redraws when the frame would differ.
+  const tick = () => {
+    frameTimer = undefined
+    const { key, moving } = app.animate()
+    if (key !== lastKey) {
+      lastKey = key
+      bump()
+    }
+    if (moving) frameTimer = setTimeout(tick, FRAME_MS)
+  }
+  const wake = () => {
+    if (frameTimer === undefined) frameTimer = setTimeout(tick, FRAME_MS)
+  }
+
   const changed = () => {
     const due = app.burst.deadline()
     if (due !== undefined) {
@@ -59,18 +90,9 @@ export function Window(props: { app: App; theme: ThemeName }) {
       toastTimer = setTimeout(bump, Math.max(0, app.toast.until - app.now()) + 10)
     }
     bump()
+    wake()
   }
   app.onChange(changed)
-  // The working shimmer moves while a turn runs.
-  let step: number | undefined
-  const animation = setInterval(() => {
-    const elapsed = app.workingFor()
-    const next = elapsed === undefined ? undefined : Math.floor(elapsed / SHIMMER_STEP_MS)
-    if (next !== step) {
-      step = next
-      bump()
-    }
-  }, SHIMMER_STEP_MS / 2)
   const copy = (selection: Selection) => {
     const text = selection.getSelectedText()
     if (!text) return
@@ -84,14 +106,19 @@ export function Window(props: { app: App; theme: ThemeName }) {
   }
   renderer.on("selection", copy)
   onCleanup(() => {
-    clearInterval(animation)
+    clearTimeout(frameTimer)
     clearTimeout(burstTimer)
     clearTimeout(toastTimer)
     renderer.off("selection", copy)
   })
-  onResize(bump)
+  // A selection is of what is on screen: a new layout ends it.
+  onResize(() => {
+    renderer.clearSelection()
+    app.scroll.release()
+    bump()
+  })
   renderer.setBackgroundColor(color("bg", props.theme))
-  renderer.setCursorColor(color("fg", props.theme))
+  renderer.setCursorColor(color("accent", props.theme))
   const current = createMemo(() => {
     rev()
     return screen(app, renderer.width, renderer.height)
@@ -101,37 +128,53 @@ export function Window(props: { app: App; theme: ThemeName }) {
     if (cursor) renderer.setCursorPosition(cursor[0] + 1, cursor[1] + 1, true)
     else renderer.setCursorPosition(0, 0, false)
   })
-  const sides = (text: string) => current().chat.map((): Line => [{ text, style: { fg: "border" } }])
   // A click on a tool or a thought, without dragging a selection, folds or unfolds it.
   const click = (event: MouseEvent) => {
     if (event.button !== 0 || renderer.getSelection()?.getSelectedText()) return
     const owner = current().owners[event.y - current().chatTop]
     if (owner !== undefined) app.toggle(owner)
   }
+  const bg = () => color("bg", props.theme)
   return (
     <box
       flexDirection="column"
       width="100%"
       height="100%"
-      backgroundColor={color("bg", props.theme)}
+      backgroundColor={bg()}
       onMouseScroll={(event: MouseEvent) => {
         const direction = event.scroll?.direction
         if (direction === "up" || direction === "down") app.wheel(direction)
       }}
     >
-      <Lines lines={[current().header]} theme={props.theme} />
-      <box flexDirection="row" height={current().chat.length} flexShrink={0}>
-        <Lines lines={sides("│  ")} theme={props.theme} width={SIDE} />
+      <Lines lines={[current().bar]} theme={props.theme} bg="panel" />
+      <box height={current().chatTop - 1} flexShrink={0} backgroundColor={bg()} />
+      <box flexDirection="row" height={current().chat.length} flexShrink={0} backgroundColor={bg()}>
+        <box width={current().left} flexShrink={0} backgroundColor={bg()} />
         <Lines
           lines={current().chat}
           theme={props.theme}
-          width={chatWidth(current().columns)}
+          width={current().width}
           selectable
           onMouseUp={click}
+          // While text is selected the chat stays put, so the selection stays on its text.
+          onMouseDown={() => app.scroll.release()}
+          onMouseDrag={() => app.scroll.hold()}
         />
-        <Lines lines={sides("  │")} theme={props.theme} width={SIDE} />
+        <box flexGrow={1} backgroundColor={bg()} />
       </box>
-      <Lines lines={current().lower} theme={props.theme} />
+      <Lines lines={current().bottom} theme={props.theme} />
+      <Show when={current().overlay !== undefined}>
+        <box
+          position="absolute"
+          left={current().overlay?.x ?? 0}
+          top={current().overlay?.y ?? 0}
+          width={current().width}
+          height={current().overlay?.lines.length ?? 0}
+          zIndex={10}
+        >
+          <Lines lines={current().overlay?.lines ?? []} theme={props.theme} bg="panel" width={current().width} />
+        </box>
+      </Show>
     </box>
   )
 }

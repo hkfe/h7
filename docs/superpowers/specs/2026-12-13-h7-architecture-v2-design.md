@@ -261,50 +261,70 @@ request `result` (`ChatsListResult`, `SessionResult`,
 
 ## The TUI
 
-A full-screen app in the alternate screen, redrawn on resize, with one
-frame around the whole window:
+A full-screen app in the alternate screen, redrawn on resize. It paints
+its own colours (Tokyo Night; Tokyo Night Day for `theme = "light"`), so
+it does not depend on the terminal's. Content sits in one centred column,
+at most 100 columns wide.
 
 ```
-┌ h7 · ~\proj · main ─────────── claude-opus-5-5 · default · 3% · $0.02 ┐
-│                                                                       │
-│  ▌ hey                                                                │
-│                                                                       │
-│  Hey! What are you working on today?                                  │
-│                                                                       │
-│  ⚙ Read hello.py                                                      │
-│    └ 6 lines                                                          │
-├───────────────────────────────────────────────────────────────────────┤
-│ > Ask anything, or type / for commands                                │
-└ enter send · shift+enter newline · / commands · ctrl+r chats · ...  ──┘
+  h7                                     12% context  ·  $0.04  ·  opus 5.5
+
+  ▌ you
+  ▌ make hello.py take a name
+
+  ◆ h7
+    I'll update hello.py to read a name from the command line.
+
+    ✓ Read hello.py · 6 lines
+    ✓ Edited hello.py  +2 −1
+      │ -     print('hello')
+      │ +     name = sys.argv[1] if len(sys.argv) > 1 else 'world'
+
+    ⠋ Running cargo test… 12s · esc to interrupt
+
+╭──────────────────────────────────────────────────────────────────────╮
+│ › Ask anything…                                                      │
+╰──────────────────────────────────────────────────────────────────────╯
 ```
 
-- Header bar: `h7`, the folder (`~` for home), the git branch (read from
-  `.git/HEAD`); on the right the model, permission mode, context used,
-  the chat's cost and plugin `status` segments. While a turn runs:
-  `Working 12s · esc to interrupt` with a shimmer. Narrow windows drop
-  parts in a fixed order (branch, folder, mode, cost, ...).
-- Chat: fills the rest. It scrolls with the mouse wheel, PageUp/PageDown
-  and Ctrl+Up/Down (Ctrl+End: back down), and follows new output unless
-  the user scrolled up, which shows `↓ new messages` when more came.
-  Dragging selects chat text and copies it (OSC 52); Shift+drag is the
-  terminal's own selection.
-- Items: user messages with an accent `▌` bar on a subtle background;
-  answers in full-width Markdown (headings, lists, quotes, rules, fenced
-  code in a shaded block with light highlighting, `code`, bold, italic,
-  links); tool calls as one line with an icon and a `└` summary, edits
-  with a green/red diff; thinking as one dim italic line (redacted
-  thinking shows only in the header). Ctrl+O or a click unfolds tools and
-  thoughts.
-- Input: bordered, pinned at the bottom, up to 8 rows then scrolling;
-  Enter, Shift+Enter, Ctrl+J, recall, `[Pasted N lines]`, Windows paste
-  detection. The `/` menu, approval cards, questions, the Ctrl+R chat
-  picker and plugin picks open as popups above the input; plugin panels
-  sit above the input; notices are lines in the chat.
-- Hints in the bottom border, in plain words. Glyphs stay within what
-  Cascadia (Windows Terminal's default font) has: box drawing and
-  `▌ • └ › ⚙ ↓ ✓ ✗`.
-- Theme: dark, or light from `theme` in `config.toml`, `H7_THEME`, or
-  the terminal's reported background; one accent colour.
+- Top bar: only `h7`. Plugins fill the right side with `status` pieces,
+  in order of their keys (examples: `examples/plugins`).
+- Home screen, while a chat is empty: `h7 · <folder>`, the folder's six
+  latest chats (Up/Down from an empty input picks one, Enter opens it),
+  the input, and the keys (`/ commands`, `ctrl+r chats`). Key hints show
+  only here and in `/help`; there is no hint bar.
+- Chat: user messages under a blue rail and a dim `you`; answers under a
+  purple `◆ h7` label, indented, in Markdown (accent headings, bold,
+  italic, `code` on a subtle background, fenced code in a shaded block
+  with its language and syntax colours, lists with hanging indents, cyan
+  links). Tools: a spinner while running, a green `✓` or a red `✗`, the
+  action in bold, its target dim, `+N −M` for edits, and a dim block
+  under it (an edit's diff, a failure's first line; Ctrl+O or a click
+  shows all of the output). A short chat sits at the bottom. It scrolls
+  with the wheel (eased over a few frames), PageUp/PageDown and
+  Ctrl+Up/Down (Ctrl+End: back down), and follows new output unless the
+  user scrolled up (`↓ new messages`). Dragging selects chat text in the
+  theme's selection colour and copies it (OSC 52) on release; it stays
+  selected until the next click. Shift+drag is the terminal's own.
+- Working line, over the input, from the moment a message is sent until
+  the turn ends: braille spinner, the phase (`Thinking…`, `Writing…`,
+  `Running cargo test…`) and the time, `esc to interrupt`; `◆ Waiting
+  for you` while an approval or question waits. It has a fixed row, so
+  nothing moves when it comes or goes.
+- Input: a rounded box pinned at the bottom, up to 8 rows then
+  scrolling; Enter, Shift+Enter, Ctrl+J, recall, `[Pasted N lines]`,
+  Windows paste detection. The `/` menu, approvals, questions, the
+  Ctrl+R chat picker and plugin picks open as popups drawn over the chat
+  just above the input, so the chat does not move. Plugin panels are
+  boxes above the input; notices are lines in the chat. Toasts show
+  under the input.
+- Smoothness: a frame clock runs at about 60 fps only while something
+  moves (the spinner, a streamed answer, the wheel). Streamed text comes
+  out at an even pace, catching up within about 150 ms. Finished answers
+  keep their rendered rows, so Markdown is parsed once per answer and
+  width.
+- Glyphs stay within what Windows Terminal draws with Cascadia Mono and
+  its fallback: box drawing, braille, `▌ ▎ • ◦ ◆ › ✓ ✗ ↓ −`.
 - On quit it leaves the alternate screen and prints
   `To continue this chat: h7 --resume <id>`.
 

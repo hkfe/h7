@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import type { Chat } from "../src/protocol"
-import { age, chatPicker } from "../src/state/picker"
+import { ago, chatPicker } from "../src/state/picker"
 import { Questions } from "../src/state/questions"
 
 const chat = (id: string, title: string): Chat => ({ id, title, cwd: "/work/demo", updated_at: Date.now(), pinned: false })
@@ -26,11 +26,14 @@ test("a chat's H7 name replaces its title in the filter", () => {
   expect(picker.visible().length).toBe(1)
 })
 
-test("ages are short", () => {
+test("ages are short words", () => {
   const now = Date.now()
-  expect(age(now - 300_000, now)).toBe("5m")
-  expect(age(now - 7_200_000, now)).toBe("2h")
-  expect(age(now - 200_000_000, now)).toBe("2d")
+  expect(ago(now - 20_000, now)).toBe("now")
+  expect(ago(now - 300_000, now)).toBe("5m")
+  expect(ago(now - 7_200_000, now)).toBe("2h")
+  expect(ago(now - 100_000_000, now)).toBe("yesterday")
+  expect(ago(now - 200_000_000, now)).toBe("2d")
+  expect(ago(now - 30 * 86_400_000, now)).toBe("4w")
 })
 
 test("single and multi-select answers", () => {
