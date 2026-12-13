@@ -1,88 +1,122 @@
-// A small Markdown renderer, one source line at a time so a streaming
-// answer can be shown as it comes: headings, lists, quotes, fenced code
-// with light highlighting, `code`, **bold** and *italic*. Anything else is
-// shown as written.
+// A small Markdown renderer for answers, full width: headings, lists,
+// quotes, rules, fenced code in a shaded block with light highlighting,
+// `code`, **bold**, *italic* and links. Anything else is shown as written.
+// A half-streamed answer renders the same way: an open fence is a block
+// still being written.
 
-import { type Line, type Span, type Style, span } from "./text"
+import { type Line, type Span, type Style, fill, span, wrapHanging } from "./text"
 
-const CODE: Style = { fg: "accent" }
-const STRING: Style = { fg: "green" }
-const KEYWORD: Style = { fg: "magenta" }
-const COMMENT: Style = { dim: true, italic: true }
+const CODE_SPAN: Style = { fg: "accent", bg: "code" }
+const STRING: Style = { fg: "green", bg: "code" }
+const KEYWORD: Style = { fg: "magenta", bg: "code" }
+const COMMENT: Style = { dim: true, italic: true, bg: "code" }
+const PLAIN_CODE: Style = { bg: "code" }
+const BLOCK: Style = { bg: "code" }
 
-/** The renderer's state between lines: inside a code fence or not. */
-export class Markdown {
-  /** The fence's language while inside one. */
-  private code: string | undefined
-
-  /** Renders one source line; `undefined` for lines that show nothing (fences). */
-  line(raw: string): Line | undefined {
-    const trimmed = raw.trimStart()
+/** `text` as rows of at most `columns`. */
+export function markdownLines(text: string, columns: number): Line[] {
+  columns = Math.max(4, columns)
+  const out: Line[] = []
+  let fence: string | undefined
+  let blank = false
+  const push = (rows: Line[]) => {
+    if (blank && out.length > 0) out.push([])
+    blank = false
+    out.push(...rows)
+  }
+  for (const source of text.replace(/\r/g, "").split("\n")) {
+    const trimmed = source.trimStart()
     if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-      this.code = this.code === undefined ? trimmed.replace(/^[`~]+/, "").trim().toLowerCase() : undefined
-      return undefined
+      if (fence === undefined) {
+        fence = trimmed.replace(/^[`~]+/, "").trim().toLowerCase()
+        blank = true
+        push([fill([span(fence ? ` ${fence}` : "", { dim: true, bg: "code" })], columns, BLOCK)])
+      } else {
+        fence = undefined
+        out.push(fill([], columns, BLOCK))
+        blank = true
+      }
+      continue
     }
-    return this.code === undefined ? blockLine(raw) : codeLine(raw, this.code)
+    if (fence !== undefined) {
+      const rows = wrapHanging([span(" ", PLAIN_CODE), ...codeLine(source, fence)], columns - 1)
+      out.push(...rows.map((row) => fill([...row, span(" ", PLAIN_CODE)], columns, BLOCK)))
+      continue
+    }
+    if (trimmed === "") {
+      blank = true
+      continue
+    }
+    push(blockRows(source, columns))
   }
-
-  clone(): Markdown {
-    const copy = new Markdown()
-    copy.code = this.code
-    return copy
-  }
+  return out
 }
 
-/** A whole text, rendered. */
-export function render(text: string): Line[] {
-  const markdown = new Markdown()
-  return text.split("\n").flatMap((raw): Line[] => {
-    const line = markdown.line(raw)
-    return line ? [line] : []
-  })
-}
-
-function blockLine(raw: string): Line {
+function blockRows(raw: string, columns: number): Line[] {
   const trimmed = raw.trimStart()
-  const indent = raw.slice(0, raw.length - trimmed.length)
-  const heading = /^(#{1,6}) /.exec(trimmed)
-  if (heading) return inline(trimmed.slice(heading[1]!.length).trim(), { bold: true })
+  const indent = " ".repeat(Math.min(raw.length - trimmed.length, 8))
+  const heading = /^(#{1,6})\s+(.*)$/.exec(trimmed)
+  if (heading) {
+    const style: Style = heading[1]!.length <= 2 ? { bold: true, fg: "accent" } : { bold: true }
+    return wrapHanging([span(""), ...inline(heading[2]!.replace(/\s+#+\s*$/, ""), style)], columns)
+  }
+  if (/^([-*_])(\s*\1){2,}\s*$/.test(trimmed)) return [[span("─".repeat(columns), { fg: "border" })]]
   if (trimmed.startsWith(">")) {
-    return [span("▌ ", { dim: true }), ...inline(trimmed.slice(1).trimStart(), { dim: true, italic: true })]
+    return wrapHanging([span("▌ ", { fg: "border" }), ...inline(trimmed.replace(/^>\s?/, ""), { dim: true, italic: true })], columns)
   }
-  const marker = /^([-*+] |\d+\. )/.exec(trimmed)?.[1]
-  if (marker) {
-    return [span(indent), span(marker, { dim: true }), ...inline(trimmed.slice(marker.length), undefined)]
+  const bullet = /^[-*+]\s+/.exec(trimmed)
+  if (bullet) {
+    const rest = trimmed.slice(bullet[0].length)
+    const task = /^\[([ xX])\]\s+/.exec(rest)
+    const marker = task ? (task[1] === " " ? "[ ] " : "[x] ") : "• "
+    const body = task ? rest.slice(task[0].length) : rest
+    return wrapHanging([span(`${indent}${marker}`, { dim: true }), ...inline(body, undefined)], columns)
   }
-  return [span(indent), ...inline(trimmed, undefined)]
+  const numbered = /^(\d+[.)])\s+/.exec(trimmed)
+  if (numbered) {
+    return wrapHanging([span(`${indent}${numbered[1]} `, { dim: true }), ...inline(trimmed.slice(numbered[0].length), undefined)], columns)
+  }
+  return wrapHanging([span(indent), ...inline(trimmed, undefined)], columns)
 }
 
-/** Inline `code`, **bold** and *italic* on top of `base`. */
+/** Inline `code`, **bold**, *italic*, [links](url) and bare URLs on top of `base`. */
 export function inline(text: string, base: Style | undefined): Span[] {
   const spans: Span[] = []
   let rest = text
+  const link = (label: string, url: string) => {
+    spans.push(span(label, { ...base, fg: "accent", underline: true, link: url }))
+  }
   while (rest.length > 0) {
-    let at = -1
-    let marker = ""
-    for (const m of ["`", "**", "*"]) {
-      const i = rest.indexOf(m)
-      if (i !== -1 && (at === -1 || i < at || (i === at && m.length > marker.length))) {
-        at = i
-        marker = m
-      }
+    const m = /`|\*\*|\*|__|\[([^\]]+)\]\(([^)\s]+)\)|https?:\/\/[^\s)>\]]+/.exec(rest)
+    if (!m) break
+    const at = m.index
+    const token = m[0]
+    if (token.startsWith("[")) {
+      if (at > 0) spans.push(span(rest.slice(0, at), base))
+      link(m[1]!, m[2]!)
+      if (m[2] !== m[1]) spans.push(span(` (${m[2]})`, { ...base, dim: true }))
+      rest = rest.slice(at + token.length)
+      continue
     }
-    if (at === -1) break
-    const after = rest.slice(at + marker.length)
-    const end = after.indexOf(marker)
+    if (token.startsWith("http")) {
+      if (at > 0) spans.push(span(rest.slice(0, at), base))
+      const url = token.replace(/[.,;:!?]+$/, "")
+      link(url, url)
+      rest = rest.slice(at + url.length)
+      continue
+    }
+    const after = rest.slice(at + token.length)
+    const end = after.indexOf(token)
     if (end <= 0) {
-      spans.push(span(rest.slice(0, at + marker.length), base))
+      spans.push(span(rest.slice(0, at + token.length), base))
       rest = after
       continue
     }
     if (at > 0) spans.push(span(rest.slice(0, at), base))
     const style: Style =
-      marker === "`" ? { ...base, ...CODE } : marker === "**" ? { ...base, bold: true } : { ...base, italic: true }
+      token === "`" ? { ...base, ...CODE_SPAN } : token === "*" ? { ...base, italic: true } : { ...base, bold: true }
     spans.push(span(after.slice(0, end), style))
-    rest = after.slice(end + marker.length)
+    rest = after.slice(end + token.length)
   }
   if (rest.length > 0) spans.push(span(rest, base))
   return merge(spans)
@@ -106,17 +140,18 @@ const DASH_COMMENTS = new Set(["lua", "luau", "sql", "haskell", "hs"])
 
 /** One line of a fenced block, lightly highlighted; `+`/`-` lines of a diff. */
 export function codeLine(raw: string, lang: string): Line {
+  raw = raw.replace(/\t/g, "    ")
   if (lang === "diff") {
     const first = raw[0]
-    const style: Style | undefined =
-      first === "+" ? { fg: "green" } : first === "-" ? { fg: "red" } : first === "@" ? { dim: true } : undefined
-    return [span("  "), span(raw, style)]
+    const style: Style =
+      first === "+" ? { fg: "green", bg: "code" } : first === "-" ? { fg: "red", bg: "code" } : first === "@" ? COMMENT : PLAIN_CODE
+    return [span(raw, style)]
   }
-  const spans: Span[] = [span("  ")]
+  const spans: Span[] = []
   const chars = [...raw]
   let word = ""
   const flush = () => {
-    if (word) spans.push(span(word, KEYWORDS.has(word) ? KEYWORD : undefined))
+    if (word) spans.push(span(word, KEYWORDS.has(word) ? KEYWORD : PLAIN_CODE))
     word = ""
   }
   let i = 0
@@ -140,7 +175,7 @@ export function codeLine(raw: string, lang: string): Line {
       word += c
     } else {
       flush()
-      spans.push(span(c))
+      spans.push(span(c, PLAIN_CODE))
     }
     i++
   }

@@ -254,14 +254,58 @@ request `result` (`ChatsListResult`, `SessionResult`,
 
 ## The TUI
 
-Codex CLI's look, as the Rust TUI had it after PRs #187-#190: inline
-rendering into the terminal's scrollback, a small live viewport, `›` user
-lines, `•` answers in Markdown, one-line tool calls with a `└` preview,
-`Working (12s • esc to interrupt)` with a shimmer, a multi-line composer
-with `[Pasted N lines]`, the filtered `/` menu with sources on the right,
-inline approval cards, the chat picker on Ctrl+R, the footer. If OpenTUI
-cannot render inline into scrollback, the TUI uses a full-screen
-transcript with smooth scrolling instead and says so in its PR.
+A full-screen app in the alternate screen, redrawn on resize, with one
+frame around the whole window:
+
+```
+┌ h7 · ~\proj · main ─────────── claude-opus-5-5 · default · 3% · $0.02 ┐
+│                                                                       │
+│  ▌ hey                                                                │
+│                                                                       │
+│  Hey! What are you working on today?                                  │
+│                                                                       │
+│  ⚙ Read hello.py                                                      │
+│    └ 6 lines                                                          │
+├───────────────────────────────────────────────────────────────────────┤
+│ > Ask anything, or type / for commands                                │
+└ enter send · shift+enter newline · / commands · ctrl+r chats · ...  ──┘
+```
+
+- Header bar: `h7`, the folder (`~` for home), the git branch (read from
+  `.git/HEAD`); on the right the model, permission mode, context used,
+  the chat's cost and plugin `status` segments. While a turn runs:
+  `Working 12s · esc to interrupt` with a shimmer. Narrow windows drop
+  parts in a fixed order (branch, folder, mode, cost, ...).
+- Chat: fills the rest. It scrolls with the mouse wheel, PageUp/PageDown
+  and Ctrl+Up/Down (Ctrl+End: back down), and follows new output unless
+  the user scrolled up, which shows `↓ new messages` when more came.
+  Dragging selects chat text and copies it (OSC 52); Shift+drag is the
+  terminal's own selection.
+- Items: user messages with an accent `▌` bar on a subtle background;
+  answers in full-width Markdown (headings, lists, quotes, rules, fenced
+  code in a shaded block with light highlighting, `code`, bold, italic,
+  links); tool calls as one line with an icon and a `└` summary, edits
+  with a green/red diff; thinking as one dim italic line (redacted
+  thinking shows only in the header). Ctrl+O or a click unfolds tools and
+  thoughts.
+- Input: bordered, pinned at the bottom, up to 8 rows then scrolling;
+  Enter, Shift+Enter, Ctrl+J, recall, `[Pasted N lines]`, Windows paste
+  detection. The `/` menu, approval cards, questions, the Ctrl+R chat
+  picker and plugin picks open as popups above the input; plugin panels
+  sit above the input; notices are lines in the chat.
+- Hints in the bottom border, in plain words. Glyphs stay within what
+  Cascadia (Windows Terminal's default font) has: box drawing and
+  `▌ • └ › ⚙ ↓ ✓ ✗`.
+- Theme: dark, or light from `theme` in `config.toml`, `H7_THEME`, or
+  the terminal's reported background; one accent colour.
+- On quit it leaves the alternate screen and prints
+  `To continue this chat: h7 --resume <id>`.
+
+The first version rendered inline into the terminal's scrollback
+(OpenTUI's split footer). Its live area did not repaint reliably as it
+grew: a streaming answer stayed cut off (`• Hey! What`) until a later
+change redrew it. The full-screen app draws every frame from the
+transcript, so nothing waits for a scrollback commit.
 
 The old Rust TUI's tests were the behaviour spec while it was ported;
 `tui/test` holds it now.

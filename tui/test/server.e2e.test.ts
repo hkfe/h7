@@ -130,7 +130,7 @@ test.skipIf(!SERVER)(
       // /help is drawn by the TUI when the server asks for it.
       type(app, "/help")
       press(app, "enter")
-      await until(() => hasText(app, "esc stop the turn"), "the help")
+      await until(() => hasText(app, "stop the turn"), "the help")
 
       // server.stop: the reply, then the process exits.
       await client.request({ type: "server.stop" })

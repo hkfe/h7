@@ -1,15 +1,23 @@
 // Styled text as the TUI draws it: lines of spans, measured in terminal
 // columns, wrapped to a width. Nothing here knows about OpenTUI.
 
-/** Named colours: the terminal's own palette adapts them. */
-export type Color = "accent" | "green" | "red" | "yellow" | "blue" | "magenta" | "cyan"
+/** Named colours plugins may use; the theme picks their shades. */
+export type PluginColor = "accent" | "green" | "red" | "yellow" | "blue" | "magenta" | "cyan"
+
+/** Every named colour: the plugin ones, and the theme's own surfaces. */
+export type Color = PluginColor | "muted" | "border" | "surface" | "code"
 
 export interface Style {
   fg?: Color
+  bg?: Color
   bold?: boolean
+  /** Muted text: the theme's muted colour unless `fg` is set. */
   dim?: boolean
   italic?: boolean
   strike?: boolean
+  underline?: boolean
+  /** A link the terminal can open (OSC 8). */
+  link?: string
 }
 
 export interface Span {
@@ -33,6 +41,30 @@ export function plain(line: Line): string {
 /** Columns `text` takes in a terminal. */
 export function width(text: string): number {
   return Bun.stringWidth(text)
+}
+
+/** `line` padded with spaces in `style` to `columns`. */
+export function fill(line: Line, columns: number, style?: Style): Line {
+  const used = width(plain(line))
+  return used >= columns ? line : [...line, span(" ".repeat(columns - used), style)]
+}
+
+/** `line` cut to at most `columns`. */
+export function clip(line: Line, columns: number): Line {
+  const out: Line = []
+  let used = 0
+  for (const s of line) {
+    if (used >= columns) break
+    let text = ""
+    for (const c of s.text) {
+      const w = width(c)
+      if (used + w > columns) break
+      text += c
+      used += w
+    }
+    if (text) out.push(span(text, s.style))
+  }
+  return out
 }
 
 /** `style` added under every span's own style. */
@@ -132,13 +164,13 @@ function row(cells: Cell[]): Line {
   return spans
 }
 
-const COLORS = new Set<string>(["accent", "green", "red", "yellow", "blue", "magenta", "cyan"])
+const COLORS = new Set<string>(["accent", "green", "red", "yellow", "blue", "magenta", "cyan"] satisfies PluginColor[])
 
 /** A style a plugin sent; its `fg: "dim"` is the dim attribute. */
 export function pluginStyle(style?: { fg?: string; bold?: boolean; dim?: boolean; italic?: boolean }): Style | undefined {
   if (!style) return undefined
   const out: Style = {}
-  if (style.fg && COLORS.has(style.fg)) out.fg = style.fg as Color
+  if (style.fg && COLORS.has(style.fg)) out.fg = style.fg as PluginColor
   if (style.fg === "dim" || style.dim) out.dim = true
   if (style.bold) out.bold = true
   if (style.italic) out.italic = true

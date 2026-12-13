@@ -211,9 +211,8 @@ test("help, resume, quit and clear are actions the server asks for", async () =>
   await run("/resume", () => w.app.picker !== undefined)
   press(w.app, "escape")
   const before = w.app.session!.session_id
-  w.app.takeHistory()
   await run("/clear", () => w.app.session?.session_id !== before)
-  expect(w.app.takeHistory()[1]?.[1]?.text).toBe("h7")
+  expect(w.app.transcript.items).toEqual([])
   await run("/quit", () => w.app.quit)
 })
 
