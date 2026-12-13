@@ -15,7 +15,7 @@ pub struct CloseArgs {
 
 pub fn run(args: CloseArgs) -> anyhow::Result<ExitCode> {
     super::runtime()?.block_on(async {
-        let client = connect(false).await?;
+        let client = connect(true).await?;
         let _: Empty = client
             .request(
                 method::SESSION_CLOSE,

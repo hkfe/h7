@@ -397,6 +397,32 @@ fn run_autostarts_server() {
     assert!(status.status.success(), "{}", describe(&status));
 }
 
+/// After `h7 server stop` suspends the session, `ls` and `send` start a server
+/// again and the session resumes on its next message.
+#[test]
+fn send_to_a_suspended_session_autostarts_the_server() {
+    let home = tempfile::tempdir().unwrap();
+    let _guard = ServerGuard::new(home.path());
+
+    let (run, id) = run_fake(home.path(), "hello");
+    assert!(run.status.success(), "{}", describe(&run));
+    let stop = h7(home.path()).args(["server", "stop"]).output().unwrap();
+    assert!(stop.status.success(), "{}", describe(&stop));
+    let status = h7(home.path()).args(["server", "status"]).output().unwrap();
+    assert_eq!(status.status.code(), Some(1), "{}", describe(&status));
+
+    let ls = h7(home.path()).args(["ls", "--all"]).output().unwrap();
+    assert!(ls.status.success(), "{}", describe(&ls));
+    assert!(stdout(&ls).contains(&id), "{}", describe(&ls));
+
+    let send = h7(home.path())
+        .args(["send", &id, "again"])
+        .output()
+        .unwrap();
+    assert!(send.status.success(), "{}", describe(&send));
+    assert!(stdout(&send).contains("echo: again"), "{}", describe(&send));
+}
+
 #[test]
 fn attach_replays() {
     let home = tempfile::tempdir().unwrap();

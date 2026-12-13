@@ -15,7 +15,7 @@ use crate::render::printable;
 /// snapshots in the sessions folder (state `closed`).
 pub fn run(all: bool) -> anyhow::Result<ExitCode> {
     super::runtime()?.block_on(async {
-        let client = connect(false).await?;
+        let client = connect(true).await?;
         let list: SessionListResult = client
             .request(method::SESSION_LIST, serde_json::json!({}))
             .await?;

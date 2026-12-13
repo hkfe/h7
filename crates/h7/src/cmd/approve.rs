@@ -24,7 +24,7 @@ pub struct ApproveArgs {
 /// pending (unknown, or already answered) or the session does not exist.
 pub fn run(args: ApproveArgs) -> anyhow::Result<ExitCode> {
     super::runtime()?.block_on(async {
-        let client = connect(false).await?;
+        let client = connect(true).await?;
         let params = SessionApproveParams {
             session_id: args.session_id.clone(),
             approval_id: args.approval_id.clone(),

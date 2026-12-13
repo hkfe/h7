@@ -25,7 +25,7 @@ pub struct AttachArgs {
 pub fn run(args: AttachArgs) -> anyhow::Result<ExitCode> {
     crate::render::show_reasoning(args.reasoning);
     super::runtime()?.block_on(async {
-        let mut client = connect(false).await?;
+        let mut client = connect(true).await?;
         let session_id = match args.session_id {
             Some(id) => id,
             None => {

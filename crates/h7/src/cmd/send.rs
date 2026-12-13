@@ -28,7 +28,7 @@ pub struct SendArgs {
 pub fn run(args: SendArgs) -> anyhow::Result<ExitCode> {
     crate::render::show_reasoning(args.reasoning);
     super::runtime()?.block_on(async {
-        let mut client = connect(false).await?;
+        let mut client = connect(true).await?;
         // Subscribe from the current end of the log, before sending, so the
         // reply cannot be missed and earlier turns are not replayed. Turns
         // queued ahead of ours still arrive first; `Stop::Turn` skips them.
