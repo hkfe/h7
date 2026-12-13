@@ -69,8 +69,9 @@ function checks.list(rollup): { Check }
             if not old then
                 table.insert(order, key)
                 latest[key] = c
-            elseif (c.started or "") >= (old.started or "") then
-                -- ISO 8601 times compare as strings.
+            elseif c.started == nil or (old.started ~= nil and c.started >= old.started) then
+                -- A run that has not started (a queued rerun) is the latest; else ISO 8601 times
+                -- compare as strings.
                 latest[key] = c
             end
         end
@@ -92,10 +93,10 @@ function checks.count(list: { Check })
 end
 
 --- The overall state: "fail" as soon as one check failed, else "pending", else "pass";
---- nil without checks.
+--- nil without checks that count (skipped ones do not).
 function checks.overall(list: { Check }): string?
     local n = checks.count(list)
-    if n.total == 0 then
+    if n.total - n.skip == 0 then
         return nil
     elseif n.fail > 0 then
         return "fail"
@@ -163,7 +164,8 @@ function checks.log_tail(log: string, max_lines: number, max_bytes: number): str
     local out = table.concat(lines, "\n", first)
     if #out > max_bytes then
         out = string.sub(out, #out - max_bytes + 1)
-        out = string.match(out, "^[^\n]*\n(.*)$") or out
+        -- Drop the cut first line, or at least the cut character's continuation bytes.
+        out = string.match(out, "^[^\n]*\n(.*)$") or string.gsub(out, "^[\128-\191]+", "")
     end
     return out
 end

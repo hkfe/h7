@@ -34,6 +34,7 @@ type Repo = {
     pr: any?,          -- the last `gh pr view` answer, nil when the branch has none
     error: string?,    -- why gh failed, when it did
     overall: string?,  -- the checks' overall state at the last look
+    running: boolean,  -- some check had not finished at the last look
     timer: any?,
     busy: boolean,
     looked: number,
@@ -136,9 +137,10 @@ end
 
 local schedule
 
-local function finished(repo: Repo, before: string?)
+-- A toast once every check is done, after some were running.
+local function finished(repo: Repo, was_running: boolean)
     local now = repo.overall
-    if before ~= "pending" or (now ~= "pass" and now ~= "fail") or not h7.settings.get("notify") then
+    if not was_running or repo.running or (now ~= "pass" and now ~= "fail") or not h7.settings.get("notify") then
         return
     end
     local pr = repo.pr
@@ -167,14 +169,16 @@ local function look(repo: Repo)
     local r = run("gh", { "pr", "view", "--json", FIELDS }, repo.root, 8000)
     repo.busy = false
     repo.looked = h7.now()
-    local before = repo.overall
+    local was_running = repo.running
     if r.code == 0 then
         local ok, pr = pcall(h7.json.decode, r.stdout)
         if ok and type(pr) == "table" then
             repo.pr, repo.error = pr, nil
-            repo.overall = checks.overall(checks.list(pr.statusCheckRollup))
+            local list = checks.list(pr.statusCheckRollup)
+            repo.overall = checks.overall(list)
+            repo.running = checks.count(list).pending > 0
         else
-            repo.pr, repo.error, repo.overall = nil, "gh gave no pull request data", nil
+            repo.pr, repo.error, repo.overall, repo.running = nil, "gh gave no pull request data", nil, false
         end
     else
         local text = why(r)
@@ -183,9 +187,9 @@ local function look(repo: Repo)
         else
             repo.pr, repo.error = nil, text
         end
-        repo.overall = nil
+        repo.overall, repo.running = nil, false
     end
-    finished(repo, before)
+    finished(repo, was_running)
     for _, session in sessions_in(repo.root) do
         refresh_bar(session)
     end
@@ -204,7 +208,7 @@ schedule = function(repo: Repo, delay: number?)
     end
     if not delay then
         local poll = math.clamp(tonumber(h7.settings.get("poll_seconds")) or 60, 15, 3600) * 1000
-        delay = if repo.error then ERROR_MS elseif repo.overall == "pending" then PENDING_MS else poll
+        delay = if repo.error then ERROR_MS elseif repo.running then PENDING_MS else poll
     end
     repo.timer = h7.after(delay :: number, function()
         repo.timer = nil
@@ -222,7 +226,7 @@ local function discover(session: string, cwd: string)
     roots[session] = root
     local repo = repos[root]
     if not repo then
-        repo = { root = root, pr = nil, error = nil, overall = nil, timer = nil, busy = false, looked = 0 }
+        repo = { root = root, pr = nil, error = nil, overall = nil, running = false, timer = nil, busy = false, looked = 0 }
         repos[root] = repo
         look(repo)
     else
@@ -236,7 +240,8 @@ local function forget(session: string)
         pcall(h7.ui.clear, "statusline", bar.id)
         bars[session] = nil
     end
-    roots[session] = nil
+    -- False, not nil: a discovery still scheduled for it must not bring it back.
+    roots[session] = false
 end
 
 h7.status(function(ctx)
@@ -252,6 +257,9 @@ h7.status(function(ctx)
                 pending[session] = nil
             end)
         end
+        return nil
+    end
+    if not h7.settings.get("status") then
         return nil
     end
     local segs = segments_of(ctx.session)
