@@ -96,6 +96,20 @@ fn install(
                 .insert((*name).to_owned(), manifest.permissions);
         }
     }
+    // As approving in the UI would: the library versions in use (all installed by now).
+    let approved: Vec<String> = file.approved.keys().cloned().collect();
+    for name in approved {
+        let dependencies = file.approved[&name].dependencies.clone();
+        for lib in dependencies.keys() {
+            let dir = home.path().join("plugins").join(lib);
+            if let Some(version) = read_manifest(&dir).ok().flatten().and_then(|m| m.version) {
+                file.approved_libraries
+                    .entry(name.clone())
+                    .or_default()
+                    .insert(lib.clone(), version.to_string());
+            }
+        }
+    }
     file.save(&options.plugins_file).unwrap();
 }
 
