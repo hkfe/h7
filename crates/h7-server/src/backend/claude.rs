@@ -1342,10 +1342,11 @@ mod tests {
         assert!(!claude_args(&config(None), None).contains(&"--model".to_string()));
     }
 
-    /// Recorded with 2.1.346: a turn after `--resume` announces the same
-    /// session id, which stays the token.
+    /// Recorded with 2.1.346: a turn after `--resume` announces one session
+    /// id. (The fixture is sanitised, so this checks the parse, not that the
+    /// CLI kept the id: the recording did, before sanitising.)
     #[test]
-    fn the_resume_fixture_keeps_its_session_id() {
+    fn the_resume_fixture_announces_one_session_id() {
         const RESUME: &str = include_str!("../../tests/fixtures/claude/resume.jsonl");
         let events = parse_fixture(RESUME);
         let started: Vec<_> = events
