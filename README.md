@@ -55,3 +55,29 @@ cargo test --workspace
 Tests never run the real `claude`: they use `fake-claude`, which replays
 the recorded output in `crates/h7-claude/tests/fixtures`. Run the tests
 with `--workspace` so that binary is built.
+
+## Scripts
+
+H7 loads Luau scripts from `%USERPROFILE%\.h7\scripts\*.luau` and from
+`.h7\scripts\*.luau` in the folder you start it in, and reloads them when
+you save. A script error shows in the chat; it never stops H7.
+
+```lua
+-- %USERPROFILE%\.h7\scripts\hello.luau
+h7.command("standup", "Summarize what changed today", function(args, ctx)
+  ctx.session:send("Summarize today's commits in this repo. " .. args)
+end)
+
+h7.on("turn_ended", function(event, ctx)
+  ctx.status(string.format("turn %.1fs", event.duration_ms / 1000))
+end)
+```
+
+- `h7.command(name, description, fn(args, ctx))` adds a `/` command.
+- `h7.on(event, fn(event, ctx))` hears core events by their `type`
+  (`user_message`, `text`, `tool_call`, `tool_result`, `approval_needed`,
+  `question`, `turn_ended`, `ended`, ...; `*` for all).
+- `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
+  `:set_mode(m)`, `:status()`, `:history()`; `ctx.notify(text)` shows a
+  line in the chat; `ctx.status(text)` sets this script's status-line
+  segment.

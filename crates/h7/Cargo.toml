@@ -9,6 +9,7 @@ publish = false
 clap.workspace = true
 crossterm.workspace = true
 h7-core = { path = "../h7-core" }
+h7-lua = { path = "../h7-lua" }
 ratatui.workspace = true
 serde_json.workspace = true
 unicode-width.workspace = true

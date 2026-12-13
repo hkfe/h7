@@ -5,9 +5,11 @@ use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use h7_core::{Approval, Core, Event, Open, Scope, Session, SlashCommand};
+use h7_lua::{Output, Scripts};
 
 use super::cards::{Card, Questions};
 use super::composer::Composer;
@@ -19,6 +21,9 @@ use super::transcript::{Item, Transcript};
 const HELP: &str = "Enter send · Shift+Enter or Ctrl+J new line · Esc stop the turn · \
 Ctrl+C stop/clear/quit · Ctrl+R chats · Ctrl+O show tool output · PageUp/PageDown scroll · \
 / commands";
+
+/// How often script files are checked for changes.
+const SCRIPT_CHECK: Duration = Duration::from_millis(500);
 
 pub struct App {
     pub core: Core,
@@ -40,6 +45,8 @@ pub struct App {
     /// The highlighted `/` menu entry.
     pub menu_selected: usize,
     commands: Vec<SlashCommand>,
+    pub scripts: Scripts,
+    scripts_checked: Instant,
 }
 
 impl App {
@@ -47,6 +54,10 @@ impl App {
         let theme = Theme::named(core.config().theme.as_deref());
         let session = core.open(open)?;
         let events = session.subscribe();
+        let scripts = Scripts::load(vec![
+            core.h7_home().join("scripts"),
+            cwd.join(".h7").join("scripts"),
+        ]);
         let mut app = App {
             core,
             session,
@@ -62,8 +73,11 @@ impl App {
             picker: None,
             menu_selected: 0,
             commands: Vec::new(),
+            scripts,
+            scripts_checked: Instant::now(),
         };
         app.after_open();
+        app.script_output();
         Ok(app)
     }
 
@@ -102,9 +116,30 @@ impl App {
         while let Ok(event) = self.events.try_recv() {
             self.follow(&event);
             self.transcript.apply(&event);
+            self.scripts.dispatch(&event, &self.session);
             changed = true;
         }
-        changed
+        if self.scripts_checked.elapsed() >= SCRIPT_CHECK {
+            self.scripts_checked = Instant::now();
+            if self.scripts.reload_if_changed() {
+                self.notice("scripts reloaded");
+                changed = true;
+            }
+        }
+        self.script_output() || changed
+    }
+
+    /// Shows what scripts said. True if they said anything.
+    fn script_output(&mut self) -> bool {
+        let output = self.scripts.take_output();
+        let any = !output.is_empty();
+        for line in output {
+            match line {
+                Output::Notify(text) => self.notice(text),
+                Output::Error(text) => self.notice(format!("error: {text}")),
+            }
+        }
+        any
     }
 
     fn follow(&mut self, event: &Event) {
@@ -157,7 +192,13 @@ impl App {
             return None;
         }
         let query = menu::query(self.composer.text())?;
-        let all = menu::entries(&self.commands, &self.session.slash_commands(), &[]);
+        let scripts: Vec<(String, String)> = self
+            .scripts
+            .commands()
+            .into_iter()
+            .map(|c| (c.name, c.description))
+            .collect();
+        let all = menu::entries(&self.commands, &self.session.slash_commands(), &scripts);
         let shown: Vec<menu::Entry> = menu::filter(&all, query).into_iter().cloned().collect();
         (!shown.is_empty()).then_some(shown)
     }
@@ -374,6 +415,10 @@ impl App {
                 .unwrap_or((command, ""));
             if BUILTINS.iter().any(|(n, _)| *n == name) || name == "unpin" {
                 return self.builtin(name, args.trim());
+            }
+            if self.scripts.run_command(name, args.trim(), &self.session) {
+                self.script_output();
+                return;
             }
         }
         if let Err(e) = self.session.send(text) {
