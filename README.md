@@ -963,7 +963,9 @@ format is described in [`h7-plugins/README.md`](h7-plugins/README.md).
 - Codex warnings (configuration warnings, MCP servers that fail to start,
   retried errors) show as notices.
 - Threads are persistent, as when you use Codex directly, so H7 can resume
-  them after a server restart (`thread/resume`; see [Resume](#resume)).
+  them after a server restart (`thread/resume`; see [Resume](#resume)). This
+  follows the app-server schema and has not yet been checked against a real
+  Codex.
   `[backends.codex] ephemeral = true` in `config.toml` makes them ephemeral:
   nothing is left in the Codex home, and the sessions come back fresh.
 - Your Codex configuration applies, including the MCP servers it lists. Tool
