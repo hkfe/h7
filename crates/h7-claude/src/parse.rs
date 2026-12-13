@@ -117,6 +117,7 @@ impl Parser {
             .and_then(|models| models.values().find_map(|m| m["contextWindow"].as_u64()))
             .unwrap_or(0);
         Event::TurnEnded {
+            usage: value["usage"].clone(),
             context_tokens: self.context_tokens,
             context_window,
             cost_usd: value["total_cost_usd"].as_f64().unwrap_or(0.0),

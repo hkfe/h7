@@ -77,6 +77,8 @@ pub enum Event {
     },
     /// A turn finished.
     TurnEnded {
+        /// The CLI's `usage` object of the turn, as is.
+        usage: Value,
         context_tokens: u64,
         context_window: u64,
         cost_usd: f64,

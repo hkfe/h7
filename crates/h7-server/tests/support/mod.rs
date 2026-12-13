@@ -1,0 +1,251 @@
+//! A real `h7-server` on a temp home with `fake-claude`, and a test client.
+
+#![allow(clippy::expect_used, clippy::unwrap_used, dead_code)]
+
+use std::collections::VecDeque;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus};
+use std::time::{Duration, Instant};
+
+use h7_protocol::framing::encode;
+use h7_protocol::{ServerMessage, transport};
+use serde_json::{Value, json};
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf, WriteHalf,
+};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+pub struct Server {
+    pub temp: tempfile::TempDir,
+    pub home: PathBuf,
+    pub endpoint: PathBuf,
+    child: Child,
+}
+
+impl Server {
+    /// Starts a server on a fresh temp home whose `claude` is fake-claude.
+    pub fn start() -> Server {
+        let temp = tempfile::tempdir().unwrap();
+        let home = transport::canonical_home(&temp.path().join("h7")).unwrap();
+        fs::create_dir_all(temp.path().join("claude")).unwrap();
+        let fake = fake_claude().to_string_lossy().replace('\\', "\\\\");
+        fs::write(home.join("config.toml"), format!("claude = \"{fake}\"\n")).unwrap();
+        let endpoint = transport::endpoint(&home);
+        let child = spawn(&home, &temp.path().join("claude"));
+        Server {
+            temp,
+            home,
+            endpoint,
+            child,
+        }
+    }
+
+    /// Another server process for the same home.
+    pub fn spawn_again(&self) -> Child {
+        spawn(&self.home, &self.temp.path().join("claude"))
+    }
+
+    pub fn claude_dir(&self) -> PathBuf {
+        self.temp.path().join("claude")
+    }
+
+    /// A chat folder where fake-claude replays `fixture` from h7-claude.
+    pub fn folder(&self, name: &str, fixture: &str) -> PathBuf {
+        let dir = self.temp.path().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../h7-claude/tests/fixtures");
+        fs::copy(fixtures.join(fixture), dir.join("fake-claude.jsonl")).unwrap();
+        dir
+    }
+
+    pub async fn client(&self) -> Client {
+        let mut client = Client::connect(&self.endpoint).await;
+        client.hello().await;
+        client
+    }
+
+    /// Waits for the server to exit.
+    pub fn wait_exit(&mut self) -> ExitStatus {
+        wait_exit(&mut self.child)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub fn wait_exit(child: &mut Child) -> ExitStatus {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "the server did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn spawn(home: &Path, claude_dir: &Path) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_h7-server"))
+        .env("H7_HOME", home)
+        .env("CLAUDE_CONFIG_DIR", claude_dir)
+        .spawn()
+        .unwrap()
+}
+
+fn fake_claude() -> PathBuf {
+    let server = PathBuf::from(env!("CARGO_BIN_EXE_h7-server"));
+    let path = server
+        .parent()
+        .unwrap()
+        .join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        path.exists(),
+        "fake-claude is not built: run `cargo test --workspace`"
+    );
+    path
+}
+
+trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
+
+pub struct Client {
+    reader: BufReader<ReadHalf<Box<dyn Io>>>,
+    writer: WriteHalf<Box<dyn Io>>,
+    next_id: u64,
+    /// Messages read while waiting for something else.
+    queue: VecDeque<Value>,
+}
+
+impl Client {
+    /// Connects, retrying for a while: the server may still be starting.
+    pub async fn connect(endpoint: &Path) -> Client {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            match open(endpoint).await {
+                Ok(io) => {
+                    let (read, writer) = tokio::io::split(io);
+                    return Client {
+                        reader: BufReader::new(read),
+                        writer,
+                        next_id: 1,
+                        queue: VecDeque::new(),
+                    };
+                }
+                Err(e) if Instant::now() > deadline => panic!("cannot connect: {e}"),
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+    }
+
+    pub async fn hello(&mut self) -> Value {
+        let reply = self
+            .request(json!({"type":"hello","protocol":1,"client":"test","version":"0"}))
+            .await
+            .expect("hello");
+        assert_eq!(reply["type"], "hello_ok");
+        reply
+    }
+
+    pub async fn send_line(&mut self, line: &str) {
+        self.writer.write_all(line.as_bytes()).await.unwrap();
+        self.writer.flush().await.unwrap();
+    }
+
+    /// Sends a request; its `ok` result (or the `hello_ok`), or the error.
+    pub async fn request(&mut self, mut message: Value) -> Result<Value, Value> {
+        let id = self.next_id;
+        self.next_id += 1;
+        message["id"] = json!(id);
+        self.send_line(&encode(&message)).await;
+        loop {
+            let reply = self.read().await.expect("the server closed the connection");
+            if reply["id"] != json!(id) {
+                self.queue.push_back(reply);
+                continue;
+            }
+            return match reply["type"].as_str() {
+                Some("ok") => Ok(reply["result"].clone()),
+                Some("hello_ok") => Ok(reply),
+                _ => Err(reply),
+            };
+        }
+    }
+
+    /// The next message, or `None` when the server closed the connection.
+    pub async fn next(&mut self) -> Option<Value> {
+        match self.queue.pop_front() {
+            Some(message) => Some(message),
+            None => self.read().await,
+        }
+    }
+
+    /// Events (whole messages) up to and including the first of `kind`.
+    pub async fn events_until(&mut self, kind: &str) -> Vec<Value> {
+        let mut seen = Vec::new();
+        loop {
+            let message = self.next().await.expect("connection closed");
+            if message["type"] != "event" {
+                continue;
+            }
+            let done = message["event"]["kind"] == kind;
+            seen.push(message);
+            if done {
+                return seen;
+            }
+        }
+    }
+
+    /// Messages already queued (read while waiting for replies).
+    pub fn queued(&self) -> Vec<Value> {
+        self.queue.iter().cloned().collect()
+    }
+
+    async fn read(&mut self) -> Option<Value> {
+        let mut line = String::new();
+        let read = tokio::time::timeout(WAIT, self.reader.read_line(&mut line))
+            .await
+            .expect("no message from the server in time")
+            .ok()?;
+        if read == 0 {
+            return None;
+        }
+        let value: Value = serde_json::from_str(&line).unwrap();
+        // Every message the server sends has a protocol shape.
+        serde_json::from_value::<ServerMessage>(value.clone())
+            .unwrap_or_else(|e| panic!("not a server message: {e}: {line}"));
+        Some(value)
+    }
+}
+
+#[cfg(windows)]
+async fn open(endpoint: &Path) -> std::io::Result<Box<dyn Io>> {
+    let pipe = tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint)?;
+    Ok(Box::new(pipe))
+}
+
+#[cfg(unix)]
+async fn open(endpoint: &Path) -> std::io::Result<Box<dyn Io>> {
+    Ok(Box::new(tokio::net::UnixStream::connect(endpoint).await?))
+}
+
+/// The event kinds of a list of event messages.
+pub fn kinds(events: &[Value]) -> Vec<String> {
+    events
+        .iter()
+        .map(|e| e["event"]["kind"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// Claude's project folder name for a chat folder.
+pub fn project_key(dir: &Path) -> String {
+    dir.to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}

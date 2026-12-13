@@ -10,6 +10,7 @@ h7-core = { path = "../h7-core" }
 mlua.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

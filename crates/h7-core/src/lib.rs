@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 pub use h7_claude::{Approval, Event, Question, QuestionOption};
 pub use h7_history::{ChatSummary, Kind, SlashCommand, Source, with_cli_commands};
-pub use home::{ChatExtras, Config};
+pub use home::{AllExtras, ChatExtras, Config};
 pub use session::{Session, Status};
 
 use h7_history::Entry;
@@ -52,14 +52,13 @@ impl Core {
     /// H7's folder from `$H7_HOME` (default `~/.h7`), Claude's from
     /// `$CLAUDE_CONFIG_DIR` (default `~/.claude`).
     pub fn from_env() -> io::Result<Core> {
-        let home = std::env::home_dir().unwrap_or_default();
-        let dir = |var: &str, default: &str| {
-            std::env::var_os(var)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(default))
-        };
-        Core::new(dir("H7_HOME", ".h7"), dir("CLAUDE_CONFIG_DIR", ".claude"))
+        Core::with_home(env_dir("H7_HOME", ".h7"))
+    }
+
+    /// A core with H7's folder given and Claude's from `$CLAUDE_CONFIG_DIR`
+    /// (default `~/.claude`).
+    pub fn with_home(h7_home: PathBuf) -> io::Result<Core> {
+        Core::new(h7_home, env_dir("CLAUDE_CONFIG_DIR", ".claude"))
     }
 
     pub fn config(&self) -> &Config {
@@ -145,11 +144,24 @@ impl Core {
         self.update_extras(id, |e| e.pinned = pinned)
     }
 
+    /// H7's extras of every chat that has some, by Claude's session id.
+    pub fn chat_extras(&self) -> home::AllExtras {
+        home::load_extras(&self.h7_home)
+    }
+
     fn update_extras(&self, id: &str, change: impl FnOnce(&mut ChatExtras)) -> io::Result<()> {
         let mut extras = home::load_extras(&self.h7_home);
         change(extras.entry(id.to_string()).or_default());
         home::save_extras(&self.h7_home, &extras)
     }
+}
+
+/// `$var` if set and not empty, otherwise `~/<default>`.
+fn env_dir(var: &str, default: &str) -> PathBuf {
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(default))
 }
 
 /// A stored transcript entry as the event a live session would have sent.

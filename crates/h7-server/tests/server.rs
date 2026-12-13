@@ -1,0 +1,266 @@
+//! h7-server end to end: a real server on a temp home with fake-claude.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+mod support;
+
+use std::fs;
+
+use serde_json::{Value, json};
+use support::{Server, kinds, project_key};
+
+async fn open_new(client: &mut support::Client, cwd: &std::path::Path) -> Value {
+    client
+        .request(json!({"type":"session.open","cwd":cwd}))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_handshake_checks_the_protocol_and_bad_lines_get_errors() {
+    let server = Server::start();
+    let mut client = support::Client::connect(&server.endpoint).await;
+    let early = client.request(json!({"type":"sessions.list"})).await;
+    assert_eq!(early.unwrap_err()["code"], "bad_request");
+    let hello = client.hello().await;
+    assert_eq!(hello["protocol"], 1);
+    assert!(hello["server_version"].is_string());
+
+    client.send_line("not json\n").await;
+    let error = client.next().await.unwrap();
+    assert_eq!(error["code"], "bad_request");
+    assert!(error.get("id").is_none());
+    let unknown = client.request(json!({"type":"nope"})).await.unwrap_err();
+    assert_eq!(unknown["code"], "bad_request");
+    assert!(unknown["id"].is_u64());
+
+    let mut other = support::Client::connect(&server.endpoint).await;
+    let mismatch = other
+        .request(json!({"type":"hello","protocol":99,"client":"t","version":"0"}))
+        .await
+        .unwrap_err();
+    assert_eq!(mismatch["code"], "protocol_mismatch");
+    assert!(other.next().await.is_none(), "the connection is closed");
+
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(log.contains("listening on"));
+}
+
+#[tokio::test]
+async fn a_session_streams_numbered_events_from_claude() {
+    let server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    let mut client = server.client().await;
+    let opened = open_new(&mut client, &dir).await;
+    let session = opened["session"].clone();
+    let id = session["session_id"].as_str().unwrap().to_string();
+    assert_eq!(opened["transcript"], json!([]));
+    assert_eq!(session["attached_clients"], 1);
+    assert_eq!(session["busy"], false);
+
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    let events = client.events_until("turn_ended").await;
+    let kinds = kinds(&events);
+    assert_eq!(kinds[..2], ["user", "status"]);
+    assert!(kinds.contains(&"started".to_string()));
+    assert!(kinds.contains(&"text_delta".to_string()));
+    assert!(kinds.contains(&"text".to_string()));
+    assert_eq!(events[1]["event"]["busy"], true);
+    let seqs: Vec<u64> = events.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
+    assert_eq!(seqs, (1..=seqs.len() as u64).collect::<Vec<_>>());
+    assert!(events.iter().all(|e| e["session_id"] == json!(id)));
+
+    let after = client.events_until("status").await;
+    assert_eq!(after[0]["event"]["busy"], false);
+
+    // A client that attaches now gets the transcript without the deltas.
+    let mut late = server.client().await;
+    let attached = late
+        .request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+    let transcript: Vec<Value> = attached["transcript"].as_array().unwrap().clone();
+    let transcript_kinds: Vec<&str> = transcript
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(transcript_kinds[0], "user");
+    assert!(transcript_kinds.contains(&"text"));
+    assert!(!transcript_kinds.contains(&"text_delta"));
+    assert!(attached["session"]["chat_id"].is_string());
+    assert_eq!(attached["session"]["attached_clients"], 2);
+}
+
+#[tokio::test]
+async fn approvals_are_answered_through_the_server() {
+    let server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let mut client = server.client().await;
+    let id = open_new(&mut client, &dir).await["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"write it"}))
+        .await
+        .unwrap();
+    let events = client.events_until("approval_needed").await;
+    let approval = &events.last().unwrap()["event"];
+    assert_eq!(approval["tool"], "Write");
+    client
+        .request(json!({"type":"session.approve","session_id":id,
+                        "request_id":approval["request_id"],"decision":"allow"}))
+        .await
+        .unwrap();
+    let rest = client.events_until("turn_ended").await;
+    assert!(kinds(&rest).contains(&"tool_result".to_string()));
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert!(log.contains("\"behavior\":\"allow\""));
+}
+
+#[tokio::test]
+async fn several_clients_see_one_session_and_a_detached_one_sees_no_more() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    let mut c = server.client().await;
+    let id = open_new(&mut a, &dir).await["session"]["session_id"].clone();
+    let listed = b.request(json!({"type":"sessions.list"})).await.unwrap();
+    assert_eq!(listed["sessions"][0]["session_id"], id);
+    b.request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+    c.request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+    c.request(json!({"type":"session.detach","session_id":id}))
+        .await
+        .unwrap();
+
+    a.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    let seen_a = a.events_until("turn_ended").await;
+    let seen_b = b.events_until("turn_ended").await;
+    assert_eq!(seen_a, seen_b);
+
+    let listed = c.request(json!({"type":"sessions.list"})).await.unwrap();
+    assert_eq!(listed["sessions"][0]["attached_clients"], 2);
+    assert!(c.queued().is_empty(), "a detached client gets no events");
+}
+
+#[tokio::test]
+async fn a_session_keeps_running_when_its_client_goes() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let id = open_new(&mut a, &dir).await["session"]["session_id"].clone();
+    a.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    drop(a);
+
+    let mut b = server.client().await;
+    let attached = b
+        .request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+    let mut seen: Vec<String> = attached["transcript"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap().to_string())
+        .collect();
+    if !seen.contains(&"turn_ended".to_string()) {
+        seen.extend(kinds(&b.events_until("turn_ended").await));
+    }
+    assert!(seen.contains(&"text".to_string()));
+}
+
+#[tokio::test]
+async fn stored_chats_are_listed_and_opened_once() {
+    let server = Server::start();
+    let dir = server.temp.path().join("old");
+    fs::create_dir_all(&dir).unwrap();
+    let project = server.claude_dir().join("projects").join(project_key(&dir));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"earlier question"},
+                      "cwd":dir,"sessionId":"chat-1"});
+    let reply = json!({"type":"assistant","message":{"role":"assistant",
+                       "content":[{"type":"text","text":"earlier answer"}]}});
+    fs::write(project.join("chat-1.jsonl"), format!("{user}\n{reply}\n")).unwrap();
+
+    let mut client = server.client().await;
+    let chats = client
+        .request(json!({"type":"chats.list","cwd":dir,"scope":"here"}))
+        .await
+        .unwrap();
+    let chat = &chats["chats"][0];
+    assert_eq!(chat["id"], "chat-1");
+    assert_eq!(chat["title"], "earlier question");
+    assert_eq!(chat["pinned"], false);
+    assert!(chat["updated_at"].as_u64().unwrap() > 0);
+
+    let opened = client
+        .request(json!({"type":"session.open","chat_id":"chat-1","cwd":dir}))
+        .await
+        .unwrap();
+    assert_eq!(
+        opened["transcript"],
+        json!([{"kind":"user","text":"earlier question"},{"kind":"text","text":"earlier answer"}])
+    );
+    let again = client
+        .request(json!({"type":"session.open","chat_id":"chat-1","cwd":dir}))
+        .await
+        .unwrap();
+    assert_eq!(
+        again["session"]["session_id"],
+        opened["session"]["session_id"]
+    );
+
+    let missing = client
+        .request(json!({"type":"session.open","chat_id":"nope","cwd":dir}))
+        .await
+        .unwrap_err();
+    assert_eq!(missing["code"], "not_found");
+    let missing = client
+        .request(json!({"type":"session.attach","session_id":"s99"}))
+        .await
+        .unwrap_err();
+    assert_eq!(missing["code"], "not_found");
+}
+
+#[tokio::test]
+async fn commands_list_has_the_projects_claude_commands() {
+    let server = Server::start();
+    let dir = server.temp.path().join("repo");
+    fs::create_dir_all(dir.join(".claude/commands")).unwrap();
+    fs::write(
+        dir.join(".claude/commands/deploy.md"),
+        "---\ndescription: Deploy it\n---\nDeploy.\n",
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    let listed = client
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    assert!(listed["commands"].as_array().unwrap().contains(&json!(
+        {"name":"deploy","description":"Deploy it","source":"project","runs":true}
+    )));
+}
+
+#[tokio::test]
+async fn one_server_per_home_and_server_stop_ends_it() {
+    let mut server = Server::start();
+    let mut client = server.client().await;
+    let mut second = server.spawn_again();
+    assert!(!support::wait_exit(&mut second).success());
+
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    assert!(server.wait_exit().success());
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(log.contains("another server listens"));
+    assert!(log.contains("stopping"));
+}
