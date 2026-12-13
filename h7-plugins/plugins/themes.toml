@@ -1,0 +1,15 @@
+name = "themes"
+description = "Six themes for the terminal UI and a /theme picker that tries them live"
+source = "https://github.com/hkfe/h7.git"
+path = "h7-plugins/plugins-source/themes"
+
+[[versions]]
+version = "0.1.0"
+commit = "9f60f80abdd3616595f565ba93719468f0b3fbb8"
+sha256 = "28ed2229ca4d35fa5ede2c3063df293ee5828d7c1ee4119bab92c963ba9eeb06"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+fs_read = ["{plugin}/themes"]
+fs_write = ["{data}", "{home}/config.toml", "{home}/profile/config.toml", "{home}/themes"]
+sessions = "none"

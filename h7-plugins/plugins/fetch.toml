@@ -1,0 +1,15 @@
+name = "fetch"
+description = "A web_fetch tool for agents: readable text from pages on the hosts you approve"
+source = "https://github.com/hkfe/h7.git"
+path = "h7-plugins/plugins-source/fetch"
+
+[[versions]]
+version = "0.1.0"
+commit = "ec5321a2596c18cb715fc3310304d9a9fef08f3d"
+sha256 = "a0bc7fc5e5663b65e4f3147c89b4baefe21f846a6f3c5df96930dafdd83613b1"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+fs_read = ["{plugin}/plugin.toml"]
+sessions = "none"
+net = ["developer.mozilla.org", "doc.rust-lang.org", "docs.python.org", "docs.rs", "en.wikipedia.org", "learn.microsoft.com", "nodejs.org", "pkg.go.dev", "www.typescriptlang.org"]
