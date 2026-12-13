@@ -5,7 +5,7 @@ export type HttpRequest = {
     url: string,
     headers: { [string]: string }?,
     body: string?,
-    timeout: number?,
+    timeout: number?, -- milliseconds, 1 to 120000 (default 30000)
 }
 export type HttpResponse = {
     status: number,
