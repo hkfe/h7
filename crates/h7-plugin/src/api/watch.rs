@@ -97,6 +97,12 @@ fn plan(cx: &ApiContext, path: &Value, opts: &Value, handler: Value) -> Result<P
     match field(&opts, "ignore") {
         Value::Nil => {}
         Value::Table(list) => {
+            // A hole would silently drop the patterns after it.
+            if list.pairs::<Value, Value>().count() != list.raw_len() {
+                return Err(HostError::invalid_argument(
+                    "h7.fs.watch: opts.ignore is an array of glob strings, without holes",
+                ));
+            }
             for value in list.sequence_values::<Value>() {
                 let pattern = text_arg(
                     &value.map_err(internal)?,
@@ -429,6 +435,7 @@ mod tests {
                 table.insert(out, code(d, {{ debounce_ms = 6000 }}, f))
                 table.insert(out, code(d, {{ ignore = "x" }}, f))
                 table.insert(out, code(d, {{ ignore = {{ "" }} }}, f))
+                table.insert(out, code(d, {{ ignore = {{ "a", nil, "b" }} }}, f))
                 table.insert(out, code(d, {{ recursive = "yes" }}, f))
                 table.insert(out, code(d, {{}}, nil))
                 local ws = {{}}
@@ -443,7 +450,7 @@ mod tests {
         );
         assert_eq!(
             out,
-            "permission_denied,not_found,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,limit,ok"
+            "permission_denied,not_found,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,limit,ok"
         );
     }
 
