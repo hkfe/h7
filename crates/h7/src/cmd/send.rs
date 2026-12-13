@@ -20,9 +20,13 @@ pub struct SendArgs {
     session_id: String,
     /// The message.
     text: String,
+    /// Also print the agent's reasoning, dimmed, behind `∴`.
+    #[arg(long)]
+    reasoning: bool,
 }
 
 pub fn run(args: SendArgs) -> anyhow::Result<ExitCode> {
+    crate::render::show_reasoning(args.reasoning);
     super::runtime()?.block_on(async {
         let mut client = connect(false).await?;
         // Subscribe from the current end of the log, before sending, so the

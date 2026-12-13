@@ -53,9 +53,9 @@ use h7_client::{Client, ClientError};
 use h7_protocol::event::AgentEvent;
 use h7_protocol::methods::{
     Empty, SessionAnswerParams, SessionApproveParams, SessionCreateParams, SessionCreateResult,
-    SessionEventParams, SessionIdParams, SessionInfo, SessionListResult, SessionSendParams,
-    SessionSendResult, SessionStateParams, SessionSubscribeParams, SessionSubscribeResult,
-    capability, method,
+    SessionEventParams, SessionIdParams, SessionInfo, SessionListResult, SessionLiveParams,
+    SessionSendParams, SessionSendResult, SessionStateParams, SessionSubscribeParams,
+    SessionSubscribeResult, capability, method,
 };
 use h7_protocol::plugin::{
     CommandCompleteParams, CommandCompleteResult, CommandListResult, CommandRunParams,
@@ -262,6 +262,7 @@ pub fn run(args: TuiArgs) -> anyhow::Result<std::process::ExitCode> {
                 capability::COMPLETION.into(),
                 capability::PLUGIN_APPROVALS.into(),
                 capability::UI_TEXT.into(),
+                capability::LIVE_EVENTS.into(),
             ],
         )
         .await?;
@@ -567,9 +568,18 @@ impl Requests {
                     session_id: session_id.clone(),
                     from_seq: *from_seq,
                 };
+                let session_id = session_id.clone();
                 answer(
                     client.start_request(method::SESSION_SUBSCRIBE, params),
-                    |_: SessionSubscribeResult| None,
+                    move |result: SessionSubscribeResult| {
+                        (!result.live.is_empty()).then_some({
+                            Outcome::Action(Action::LiveTail {
+                                session_id,
+                                last_seq: result.last_seq,
+                                events: result.live,
+                            })
+                        })
+                    },
                 )
             }
             Effect::Unsubscribe { session_id } => answer(
@@ -770,6 +780,13 @@ fn notified(notification: Notification) -> Option<Action> {
             Some(Action::Event {
                 session_id: params.session_id,
                 seq: params.seq,
+                event: params.event,
+            })
+        }
+        method::SESSION_LIVE => {
+            let params: SessionLiveParams = serde_json::from_value(notification.params).ok()?;
+            Some(Action::Live {
+                session_id: params.session_id,
                 event: params.event,
             })
         }

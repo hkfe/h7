@@ -177,6 +177,19 @@ pub enum Action {
         seq: u64,
         event: AgentEvent,
     },
+    /// An event of the session's live channel (`session.live`): never
+    /// recorded, no seq.
+    Live {
+        session_id: String,
+        event: AgentEvent,
+    },
+    /// The live tail a subscription answered with, taken when the session's
+    /// log ended at `last_seq`.
+    LiveTail {
+        session_id: String,
+        last_seq: u64,
+        events: Vec<AgentEvent>,
+    },
     State {
         session_id: String,
         state: SessionState,
@@ -852,6 +865,24 @@ impl App {
                 event,
             } => {
                 self.event(&session_id, seq, &event);
+                Vec::new()
+            }
+            Action::Live { session_id, event } => {
+                let now = self.now;
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.info.id == session_id) {
+                    session.transcript.apply_unrecorded(&event, now);
+                }
+                Vec::new()
+            }
+            Action::LiveTail {
+                session_id,
+                last_seq,
+                events,
+            } => {
+                let now = self.now;
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.info.id == session_id) {
+                    session.transcript.set_tail(last_seq, events, now);
+                }
                 Vec::new()
             }
             Action::State { session_id, state } => self.state(&session_id, state),

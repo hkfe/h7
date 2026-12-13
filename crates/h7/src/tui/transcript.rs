@@ -18,7 +18,7 @@ use super::modes;
 use super::question;
 use super::rows::{self, Row, Seg};
 use super::theme::{Surface, Tone};
-use super::tools::{self, Close, Output, ToolsConfig};
+use super::tools::{self, Close, Output, ReasoningShow, ToolsConfig};
 
 /// How a tool call ended, as far as the transcript knows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +96,17 @@ pub enum Item {
         subject: Vec<Seg>,
         outcome: ApprovalOutcome,
     },
+    /// The agent's reasoning (`Reasoning` events of one block): `open` while
+    /// its live deltas are still arriving; `took` for a block seen live from
+    /// start to end.
+    Reasoning {
+        id: String,
+        text: String,
+        open: bool,
+        /// When this client saw the block begin live.
+        started: Option<Instant>,
+        took: Option<Duration>,
+    },
     /// A backend error, or the reason a turn failed.
     Error(String),
     /// The session's backend exited, with its exit code if known.
@@ -159,6 +170,15 @@ impl Expansion<'_> {
     pub fn is_open(&self, item: usize) -> bool {
         self.manual.get(&item).copied().unwrap_or(self.all)
     }
+
+    /// Whether finished reasoning item `item` shows its text: folded unless
+    /// `reasoning.show = "full"`, Ctrl+O or a toggle opens it.
+    pub fn reasoning_open(&self, item: usize) -> bool {
+        self.manual
+            .get(&item)
+            .copied()
+            .unwrap_or(self.all || self.tools.reasoning == ReasoningShow::Full)
+    }
 }
 
 impl Expansion<'static> {
@@ -216,7 +236,16 @@ pub struct Transcript {
     /// When this client saw the turn in progress begin live (None while
     /// replaying).
     started: Option<Instant>,
+    /// What each running call has printed so far (its live `ToolProgress`),
+    /// at most `LIVE_OUTPUT_BYTES` of the end; gone with its result.
+    live_output: HashMap<String, String>,
+    /// The live tail of a subscription, held until the replay reaches the
+    /// seq it was taken at: the events it belongs after.
+    tail: Option<(u64, Vec<AgentEvent>)>,
 }
+
+/// The most of a running call's live output a transcript keeps (its end).
+const LIVE_OUTPUT_BYTES: usize = 16 * 1024;
 
 impl Transcript {
     /// An empty transcript of a session working in `cwd`.
@@ -478,11 +507,89 @@ impl Transcript {
         self.apply_at(seq, event, Some(now))
     }
 
+    /// Applies an event of the session's live channel (`session.live`): never
+    /// recorded, so it has no seq. A live text delta, reasoning delta or
+    /// running call's output; anything else changes nothing (false).
+    pub fn apply_unrecorded(&mut self, event: &AgentEvent, now: Instant) -> bool {
+        match event {
+            AgentEvent::AssistantText {
+                text,
+                partial: true,
+            } => {
+                self.assistant_text(text, true);
+                true
+            }
+            AgentEvent::Reasoning {
+                id,
+                text,
+                partial: true,
+                ..
+            } => self.reasoning(id, text, true, Some(now)),
+            AgentEvent::ToolProgress { id, chunk, .. } => self.tool_progress(id, chunk),
+            _ => false,
+        }
+    }
+
+    /// Takes the live tail a subscription answered with, taken when the
+    /// session's log ended at `last_seq`. It replaces what this transcript
+    /// streamed of the same blocks, once the replay has reached `last_seq`.
+    pub fn set_tail(&mut self, last_seq: u64, events: Vec<AgentEvent>, now: Instant) {
+        if events.is_empty() {
+            return;
+        }
+        self.tail = Some((last_seq, events));
+        self.apply_tail(now);
+    }
+
+    fn apply_tail(&mut self, now: Instant) {
+        let Some((_, events)) = self.tail.take_if(|(at, _)| *at <= self.last_seq) else {
+            return;
+        };
+        // What was streamed before is in the tail again, whole.
+        for event in &events {
+            match event {
+                AgentEvent::ToolProgress { id, .. } => {
+                    self.live_output.remove(id);
+                }
+                AgentEvent::Reasoning { id, .. } => {
+                    if let Some(index) = self.reasoning_at(id)
+                        && let Some(Item::Reasoning {
+                            text, open: true, ..
+                        }) = self.items.get_mut(index)
+                    {
+                        text.clear();
+                    }
+                }
+                AgentEvent::AssistantText { partial: true, .. } => {
+                    if let Some(Item::Assistant {
+                        text,
+                        partial: true,
+                    }) = self.items.last_mut()
+                    {
+                        text.clear();
+                    }
+                }
+                _ => {}
+            }
+        }
+        for event in &events {
+            self.apply_unrecorded(event, now);
+        }
+    }
+
     fn apply_at(&mut self, seq: u64, event: &AgentEvent, now: Option<Instant>) -> bool {
         if seq <= self.last_seq {
             return false;
         }
         self.last_seq = seq;
+        let applied = self.apply_recorded(event, now);
+        if self.tail.is_some() {
+            self.apply_tail(now.unwrap_or_else(Instant::now));
+        }
+        applied
+    }
+
+    fn apply_recorded(&mut self, event: &AgentEvent, now: Option<Instant>) -> bool {
         match event {
             AgentEvent::SessionStarted { backend, model, .. } => {
                 let text = match model {
@@ -547,6 +654,7 @@ impl Transcript {
                 output,
                 is_error,
             } => {
+                self.live_output.remove(id.as_str());
                 let found = self
                     .items
                     .iter()
@@ -639,6 +747,7 @@ impl Transcript {
                 // An interrupted turn may leave streamed text without its
                 // final chunk; it is all there will be.
                 self.close_partial();
+                self.close_reasoning(now);
                 self.interrupt_running();
                 if let (true, Some(result)) = (is_error, result) {
                     self.push(Item::Error(sanitize(result)));
@@ -654,6 +763,7 @@ impl Transcript {
             }
             AgentEvent::SessionExited { code } => {
                 self.close_partial();
+                self.close_reasoning(now);
                 self.interrupt_running();
                 let open: Vec<usize> = self
                     .items
@@ -717,13 +827,16 @@ impl Transcript {
                     lines,
                 });
             }
+            AgentEvent::Reasoning {
+                id, text, partial, ..
+            } => return self.reasoning(id, text, *partial, now),
+            // Live only: a recorded one is not expected; shown all the same.
+            AgentEvent::ToolProgress { id, chunk, .. } => return self.tool_progress(id, chunk),
             // The bypass tag and live values show the mode; a refused switch comes with a notice.
             AgentEvent::Usage { .. }
             | AgentEvent::ModeChanged { .. }
             | AgentEvent::Raw { .. }
             // v1 events: shown once their tasks land.
-            | AgentEvent::Reasoning { .. }
-            | AgentEvent::ToolProgress { .. }
             | AgentEvent::Tunnel { .. }
             | AgentEvent::TunnelStatus { .. }
             | AgentEvent::SessionSuspended { .. }
@@ -754,6 +867,121 @@ impl Transcript {
             text: chunk,
             partial,
         });
+    }
+
+    /// The newest reasoning item of block `id` in the turn in progress.
+    fn reasoning_at(&self, id: &str) -> Option<usize> {
+        for (index, item) in self.items.iter().enumerate().rev() {
+            match item {
+                Item::Reasoning { id: block, .. } if block == id => return Some(index),
+                Item::User { .. } => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// A reasoning delta (`partial`) or the block's whole text. Hidden
+    /// reasoning (`reasoning.show = "hide"`) adds nothing.
+    fn reasoning(&mut self, id: &str, chunk: &str, partial: bool, now: Option<Instant>) -> bool {
+        if self.tools.reasoning == ReasoningShow::Hide {
+            return false;
+        }
+        let chunk = sanitize(chunk);
+        if let Some(index) = self.reasoning_at(id)
+            && let Some(Item::Reasoning {
+                text,
+                open,
+                started,
+                took,
+                ..
+            }) = self.items.get_mut(index)
+        {
+            if partial {
+                text.push_str(&chunk);
+            } else {
+                // The whole block; a block streamed but recorded empty (the
+                // provider kept its text) keeps what was shown.
+                if !chunk.is_empty() || !*open {
+                    *text = chunk;
+                }
+                if *open {
+                    *took = started
+                        .zip(now)
+                        .map(|(s, n)| n.saturating_duration_since(s));
+                }
+                *open = false;
+            }
+            self.touch(index);
+            return true;
+        }
+        self.close_partial();
+        self.push(Item::Reasoning {
+            id: id.to_owned(),
+            text: chunk,
+            open: partial,
+            started: if partial { now } else { None },
+            took: None,
+        });
+        true
+    }
+
+    /// Reasoning still open when the turn ends is all there will be.
+    fn close_reasoning(&mut self, now: Option<Instant>) {
+        let mut changed = Vec::new();
+        for (index, item) in self.items.iter_mut().enumerate().rev() {
+            match item {
+                Item::User { .. } => break,
+                Item::Reasoning {
+                    open: open @ true,
+                    started,
+                    took,
+                    ..
+                } => {
+                    *open = false;
+                    *took = started
+                        .zip(now)
+                        .map(|(s, n)| n.saturating_duration_since(s));
+                    changed.push(index);
+                }
+                _ => {}
+            }
+        }
+        for index in changed {
+            self.touch(index);
+        }
+    }
+
+    /// A running call's live output: shown as its output until its result
+    /// replaces it. An empty chunk (only elapsed time) or a call that is not
+    /// running changes nothing.
+    fn tool_progress(&mut self, id: &str, chunk: &str) -> bool {
+        if chunk.is_empty() {
+            return false;
+        }
+        let Some(index) = self.items.iter().rposition(|item| {
+            matches!(item, Item::Tool { id: call, status: ToolStatus::Running, .. } if call == id)
+        }) else {
+            return false;
+        };
+        let so_far = self.live_output.entry(id.to_owned()).or_default();
+        so_far.push_str(chunk);
+        if so_far.len() > LIVE_OUTPUT_BYTES {
+            let mut cut = so_far.len() - LIVE_OUTPUT_BYTES;
+            while !so_far.is_char_boundary(cut) {
+                cut += 1;
+            }
+            so_far.drain(..cut);
+        }
+        let lines: Vec<String> = so_far
+            .lines()
+            .map(|line| line.trim_end_matches('\r').to_owned())
+            .collect();
+        if let Some(Item::Tool { output, .. }) = self.items.get_mut(index) {
+            *output = Some(Output { lines, cut: false });
+        }
+        self.touch(index);
+        true
     }
 
     /// Marks the tool calls of the turn in progress that have no result as
@@ -1092,6 +1320,42 @@ fn wrap_item(
                 gutterd(rows, Seg::new(g.info, Tone::Dim), &text, Tone::Dim, false);
             }
         }
+        Item::Reasoning {
+            text,
+            open: streaming,
+            took,
+            ..
+        } => {
+            let glyph = Seg::new(g.thinking, Tone::Dim).italic();
+            let dim = |text: String| Seg::new(text, Tone::Dim).italic();
+            if *streaming {
+                // `∴ thinking…` and the newest line of what it has thought.
+                let label = format!("thinking{}", g.ellipsis);
+                let newest = text.lines().rev().find(|l| !l.trim().is_empty());
+                let mut segs = vec![dim(label.clone())];
+                if let Some(line) = newest {
+                    let room = width.saturating_sub(display_width(&label) + 2);
+                    segs.push(dim(format!("  {}", truncate(line.trim(), room, g))));
+                }
+                rows.push(Row::new(index, Some(glyph), fit_segs(segs, width, g)));
+            } else {
+                let label = match took {
+                    Some(took) => format!("thought for {}", tools::compact_duration(*took)),
+                    None => "thought".to_owned(),
+                };
+                let opened = open.reasoning_open(index);
+                let mut row = Row::new(index, Some(glyph), vec![dim(label)]);
+                if !text.trim().is_empty() {
+                    row.fold = Some(Seg::new(if opened { m.open } else { m.closed }, Tone::Dim));
+                }
+                rows.push(row);
+                if opened {
+                    for line in text.lines().flat_map(|l| wrap_text(l, width)) {
+                        rows.push(Row::new(index, None, vec![dim(line)]));
+                    }
+                }
+            }
+        }
         Item::Notice(level, text) => {
             let (glyph, tone) = match level {
                 NoticeLevel::Info => (g.info, Tone::Dim),
@@ -1229,6 +1493,7 @@ fn receipt(
 /// `CUSTOM_PREVIEW` lines.
 fn openable(item: &Item) -> bool {
     match item {
+        Item::Reasoning { text, open, .. } => !*open && !text.trim().is_empty(),
         Item::Context(text) | Item::Relay(text) => display_width(text) > LONG_ROW,
         Item::Custom { lines, .. } => lines.len() > CUSTOM_PREVIEW,
         _ => false,
@@ -1432,6 +1697,7 @@ fn shows_open(items: &[Item], target: usize, open: &Expansion) -> bool {
     }
     match (items.get(index), batch_at(items, index)) {
         (Some(Item::Tool { .. }), Some(batch)) => shown(items, index, batch, open) != Shown::Closed,
+        (Some(Item::Reasoning { .. }), _) => open.reasoning_open(index),
         _ => open.is_open(index),
     }
 }
@@ -3825,15 +4091,11 @@ mod tests {
     #[test]
     fn live_lines_are_the_end_of_what_a_running_call_printed() {
         let mut t = applied(&[go(), shell("a", "cargo test")]);
-        // No backend streams a call's output yet; a running call that has
-        // some shows its last `live_lines` under it.
-        if let Some(Item::Tool { output, .. }) = t.items.get_mut(1) {
-            *output = Some(Output {
-                lines: (1..=5).map(|n| format!("line {n}")).collect(),
-                cut: false,
-            });
+        // A running call shows the last `live_lines` of its live output.
+        let now = Instant::now();
+        for chunk in ["line 1\nline 2\n", "line 3\nli", "ne 4\r\nline 5"] {
+            assert!(t.apply_unrecorded(&progress("a", chunk), now));
         }
-        t.touch(1);
         assert_eq!(
             shown_rows(&mut t)[2..],
             ["⠋ Run cargo test", "  ⎿ line 3", "    line 4", "    line 5"]
@@ -3841,6 +4103,144 @@ mod tests {
         t.tools.live_lines = 1;
         t.touch(1);
         assert_eq!(shown_rows(&mut t)[3..], ["  ⎿ line 5"]);
+    }
+
+    fn turn_completed() -> AgentEvent {
+        AgentEvent::TurnCompleted {
+            is_error: false,
+            result: None,
+            turn: Some(1),
+        }
+    }
+
+    fn progress(id: &str, chunk: &str) -> AgentEvent {
+        AgentEvent::ToolProgress {
+            id: id.into(),
+            chunk: chunk.into(),
+            stream: h7_protocol::event::OutputStream::Stdout,
+            elapsed_ms: None,
+        }
+    }
+
+    fn thinking(id: &str, text: &str, partial: bool) -> AgentEvent {
+        AgentEvent::Reasoning {
+            id: id.into(),
+            text: text.into(),
+            partial,
+            summary: false,
+        }
+    }
+
+    #[test]
+    fn live_output_ends_with_the_result_and_is_dropped_for_other_calls() {
+        let mut t = applied(&[go(), shell("a", "make")]);
+        let now = Instant::now();
+        assert!(!t.apply_unrecorded(&progress("other", "x\n"), now));
+        // Elapsed time alone changes nothing: the client times the call.
+        assert!(!t.apply_unrecorded(&progress("a", ""), now));
+        assert!(t.apply_unrecorded(&progress("a", "building\n"), now));
+        feed(&mut t, &[result("a", "built", false)]);
+        assert!(t.live_output.is_empty());
+        // A finished call takes no more.
+        assert!(!t.apply_unrecorded(&progress("a", "late\n"), now));
+        // Recorded events are not applied as unrecorded ones.
+        assert!(!t.apply_unrecorded(&go(), now));
+    }
+
+    #[test]
+    fn live_output_keeps_only_its_end() {
+        let mut t = applied(&[go(), shell("a", "yes")]);
+        let now = Instant::now();
+        let line = format!("{}\n", "é".repeat(100));
+        for _ in 0..200 {
+            t.apply_unrecorded(&progress("a", &line), now);
+        }
+        assert!(t.live_output["a"].len() <= LIVE_OUTPUT_BYTES);
+    }
+
+    #[test]
+    fn reasoning_streams_as_thinking_then_folds_to_how_long_it_took() {
+        let t0 = Instant::now();
+        let mut t = Transcript::default();
+        t.apply_live(1, &go(), t0);
+        t.apply_unrecorded(&thinking("r", "First the path.\n", true), t0);
+        t.apply_unrecorded(&thinking("r", "Then the test.", true), t0);
+        assert_eq!(shown_rows(&mut t)[2], "∴ thinking…  Then the test.");
+        let rows = wrap_tail(t.items(), 60, 9, &t.expansion(None), &UNICODE);
+        assert!(rows[2].segs.iter().all(|s| s.italic && s.tone == Tone::Dim));
+        t.apply_live(
+            2,
+            &thinking("r", "First the path.\nThen the test.", false),
+            t0 + Duration::from_secs(12),
+        );
+        assert_eq!(shown_rows(&mut t)[2..], ["∴ thought for 12s  ▸"]);
+        // Opened, like a tool row: the whole text under it.
+        assert_eq!(t.targets(), [1]);
+        t.toggle(1);
+        assert_eq!(
+            shown_rows(&mut t)[2..],
+            [
+                "∴ thought for 12s  ▾",
+                "  First the path.",
+                "  Then the test."
+            ]
+        );
+    }
+
+    #[test]
+    fn reasoning_from_a_replay_or_without_text_has_no_time_or_fold() {
+        let mut t = applied(&[go(), thinking("r", "", false), thinking("s", "idea", false)]);
+        assert_eq!(shown_rows(&mut t)[2..], ["∴ thought", "", "∴ thought  ▸"]);
+    }
+
+    #[test]
+    fn reasoning_show_full_opens_it_and_hide_drops_it() {
+        let events = [go(), thinking("r", "idea", false)];
+        let mut full = Transcript::default().with_tools(ToolsConfig {
+            reasoning: ReasoningShow::Full,
+            ..ToolsConfig::default()
+        });
+        let mut hidden = Transcript::default().with_tools(ToolsConfig {
+            reasoning: ReasoningShow::Hide,
+            ..ToolsConfig::default()
+        });
+        for (i, event) in events.iter().enumerate() {
+            full.apply(i as u64 + 1, event);
+            hidden.apply(i as u64 + 1, event);
+        }
+        assert_eq!(shown_rows(&mut full)[2..], ["∴ thought  ▾", "  idea"]);
+        assert_eq!(shown_rows(&mut hidden).len(), 1);
+    }
+
+    #[test]
+    fn reasoning_left_open_closes_with_the_turn() {
+        let t0 = Instant::now();
+        let mut t = Transcript::default();
+        t.apply_live(1, &go(), t0);
+        t.apply_unrecorded(&thinking("r", "hmm", true), t0);
+        t.apply_live(2, &turn_completed(), t0 + Duration::from_secs(3));
+        assert_eq!(shown_rows(&mut t)[2], "∴ thought for 3.0s  ▸");
+    }
+
+    /// The live tail of a subscription waits for the replay it follows, and
+    /// replaces what was streamed of the same blocks.
+    #[test]
+    fn the_live_tail_applies_after_the_replay_and_replaces_streamed_text() {
+        let now = Instant::now();
+        let mut t = Transcript::default();
+        t.set_tail(2, vec![progress("a", "one\ntwo\n")], now);
+        assert!(t.items().is_empty());
+        feed(&mut t, &[go(), shell("a", "make")]);
+        assert_eq!(
+            shown_rows(&mut t)[2..],
+            ["⠋ Run make", "  ⎿ one", "    two"]
+        );
+        // Subscribing again: the tail holds everything, not just what is new.
+        t.set_tail(2, vec![progress("a", "one\ntwo\nthree\n")], now);
+        assert_eq!(
+            shown_rows(&mut t)[2..],
+            ["⠋ Run make", "  ⎿ one", "    two", "    three"]
+        );
     }
 
     #[test]
