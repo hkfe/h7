@@ -44,9 +44,13 @@ async fn one_plugin_calls_anothers_export_on_its_thread() {
         tool(&manager, "spin").await,
         "timeout: the call exceeded its time budget"
     );
-    // calc's stuck export counted one fault on calc, none on calc-user.
-    let faults = manager.faults_of("calc");
-    assert_eq!(faults, 1);
+    // calc's stuck export counted one fault on calc, none on calc-user. The job counts it when it
+    // ends, which can be just after the caller stopped waiting.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while manager.faults_of("calc") == 0 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(manager.faults_of("calc"), 1);
     assert_eq!(manager.faults_of("calc-user"), 0);
     PluginHost::stop(&*manager).await;
 }
