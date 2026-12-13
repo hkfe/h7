@@ -518,7 +518,8 @@ Do this:
 3. Commit, then push: `git push -u origin %s`.
 4. Open a pull request against %s:
    `gh pr create --repo %s --base %s --head %s --title "(dispatch/#%s): <short summary of the fix>" --body-file <file>`
-   The body starts with the line `Fixes #%s`, then says what changed and how you tested it.
+   The body starts with the line `Received triage from internal dispatch`, then the line `Fixes #%s`,
+   then says what changed and how you tested it.
 5. End your reply with the PR URL on its own line.
 
 %s]], job.key, REPO, job.branch, BASE, job.key, job.title, clip(job.issue_text, 20000), job.branch, BASE, REPO, BASE,
@@ -539,7 +540,8 @@ Be critical. Check:
 - tests: is there a test that fails without the fix? Are the existing tests still valid?
 - scope: no unrelated changes, refactors or formatting churn.
 - commits and PR: plain sentence-case messages, no Co-Authored-By or mention of AI; the PR targets %s,
-  its title starts with (dispatch/#%s): and its body starts with Fixes #%s.
+  its title starts with (dispatch/#%s): and its body starts with the lines
+  `Received triage from internal dispatch` and `Fixes #%s`.
 
 Finish with your verdict on the last lines: the word VERDICT, a colon, and APPROVE if it can be merged
 as it is, or CHANGES followed by a numbered list of what must change.]], tostring(job.pr), REPO, job.key, job.title,

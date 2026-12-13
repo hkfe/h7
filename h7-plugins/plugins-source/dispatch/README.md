@@ -8,7 +8,8 @@ hkfe/h7:
    are removed before anything leaves your machine.
 2. It starts a fix session in a fresh worktree on branch `dispatch/<N>`; the
    agent fixes the issue with tests and opens a PR against `staging` titled
-   `(dispatch/#N): …` with `Fixes #N`.
+   `(dispatch/#N): …`; its body opens with "Received triage from internal
+   dispatch" and `Fixes #N`.
 3. A second, fresh session reviews the PR. Requested changes go back to the
    fix session, at most 3 rounds.
 4. When the review approves and every CI check is green, the plugin merges
