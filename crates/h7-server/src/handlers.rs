@@ -725,6 +725,7 @@ async fn session_subscribe(
         .map_err(session_error)?;
     let result = to_value(SessionSubscribeResult {
         last_seq: subscription.last_seq,
+        live: Vec::new(),
     })?;
     client.stop_forwarder(&params.session_id).await;
 

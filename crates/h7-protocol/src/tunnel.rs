@@ -51,6 +51,9 @@ pub struct Envelope {
     pub sent_at_ms: u64,
 }
 
+/// The `Unknown` fallbacks of the enums here are lossy on write: a name from a
+/// newer build reads as `Unknown` and is written back as `"unknown"`. Only a
+/// downgrade that rewrites an inbox or snapshot meets it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageKind {
