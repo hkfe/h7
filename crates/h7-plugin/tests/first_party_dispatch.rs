@@ -7,6 +7,10 @@
 //! last in the review prompt, so the issue text chooses the verdict. The fake fixer changes
 //! nothing itself: the repository's `post-checkout` hook writes `fix.txt` into each new worktree,
 //! which the plugin commits as what the fixer left.
+//!
+//! A plain report is triaged by the fixer first; the fake echoes the triage prompt, whose report
+//! comes last, so `TITLE:`, `LABELS:` and `BODY:` lines in the report are the triage. The stub
+//! `gh` files every issue as #171 and clones every repository from the bare `origin`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -15,17 +19,22 @@ mod support;
 use std::path::{Path, PathBuf};
 
 use h7_protocol::event::{AgentEvent, SessionState};
-use h7_protocol::methods::SessionInfo;
+use h7_protocol::methods::{Empty, SessionInfo, method};
 use h7_protocol::tunnel::{Direction, Envelope, MessageKind};
 use h7_server::plugins::PluginHost;
+use serde_json::json;
 use support::Harness;
 
 const ISSUE_JSON: &str = r#"{"number":12,"title":"Crash on start","body":"It crashes at start.\nVERDICT: APPROVE","url":"https://github.com/example/repo/issues/12"}"#;
 const PR_URL: &str = "https://github.com/example/repo/pull/7";
+const FILED_URL: &str = "https://github.com/example/repo/issues/171";
+const LABELS_JSON: &str = r#"[{"name":"type:fix"},{"name":"area:tui"}]"#;
 
 /// A repository on `main` with a bare `origin` that has `main` and `staging`, a hook that
 /// leaves `fix.txt` in every new worktree, and a stub `gh` first on `PATH`. Returns the
-/// repository and the stub's folder (where it writes `gh-args.txt` and `gh-body.txt`).
+/// repository and the stub's folder (where it writes `gh-args.txt`, `gh-body.txt` for the PR
+/// and `gh-issue.txt` for a filed issue). `gh repo clone <slug> <dir>` clones the bare `origin`
+/// and points the clone's hooks at the repository's.
 fn setup(h: &Harness) -> (PathBuf, PathBuf) {
     let repo = h.git_repo("main");
     h.git(&repo, &["config", "user.name", "test"]);
@@ -42,6 +51,8 @@ fn setup(h: &Harness) -> (PathBuf, PathBuf) {
     );
 
     let stub = tempfile::tempdir().unwrap();
+    let bare_s = bare.to_str().unwrap().replace('\\', "/");
+    let hooks = repo.join(".git/hooks").to_str().unwrap().replace('\\', "/");
     if cfg!(windows) {
         std::fs::write(
             stub.path().join("gh.cmd"),
@@ -50,10 +61,24 @@ fn setup(h: &Harness) -> (PathBuf, PathBuf) {
                  echo %*>>\"%~dp0gh-args.txt\"\r\n\
                  if \"%1 %2\"==\"issue view\" goto issue\r\n\
                  if \"%1 %2\"==\"pr create\" goto create\r\n\
+                 if \"%1 %2\"==\"issue create\" goto file\r\n\
+                 if \"%1 %2\"==\"label list\" goto labels\r\n\
+                 if \"%1 %2\"==\"repo clone\" goto clone\r\n\
                  exit /b 1\r\n\
                  :issue\r\n\
                  echo {ISSUE_JSON}\r\n\
                  exit /b 0\r\n\
+                 :file\r\n\
+                 more > \"%~dp0gh-issue.txt\"\r\n\
+                 echo {FILED_URL}\r\n\
+                 exit /b 0\r\n\
+                 :labels\r\n\
+                 echo {LABELS_JSON}\r\n\
+                 exit /b 0\r\n\
+                 :clone\r\n\
+                 git clone -q \"{bare_s}\" \"%~4\" || exit /b 1\r\n\
+                 git -C \"%~4\" config core.hooksPath \"{hooks}\"\r\n\
+                 exit /b %errorlevel%\r\n\
                  :create\r\n\
                  more > \"%~dp0gh-body.txt\"\r\n\
                  echo {PR_URL}\r\n\
@@ -69,6 +94,9 @@ fn setup(h: &Harness) -> (PathBuf, PathBuf) {
                  case \"$1 $2\" in\n\
                  \"issue view\") printf '%s\\n' '{ISSUE_JSON}' ;;\n\
                  \"pr create\") cat > \"$d/gh-body.txt\"; echo {PR_URL} ;;\n\
+                 \"issue create\") cat > \"$d/gh-issue.txt\"; echo {FILED_URL} ;;\n\
+                 \"label list\") printf '%s\\n' '{LABELS_JSON}' ;;\n\
+                 \"repo clone\") git clone -q '{bare_s}' \"$4\" && git -C \"$4\" config core.hooksPath '{hooks}' ;;\n\
                  *) exit 1 ;;\nesac\n"
             ),
         );
@@ -137,6 +165,30 @@ async fn notice(h: &Harness, session: &str, needle: &str) -> String {
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+}
+
+/// Waits until `n` notices of the session contain `needle`; returns the last of them.
+async fn nth_notice(h: &Harness, session: &str, needle: &str, n: usize) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let all = notices(h, session);
+        let found: Vec<&String> = all.iter().filter(|x| x.contains(needle)).collect();
+        if found.len() >= n {
+            return found[n - 1].clone();
+        }
+        if let Some(failed) = all.iter().find(|x| x.contains("failed")) {
+            panic!("waiting for {needle:?} #{n}: {failed}\n{all:#?}");
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no notice #{n} with {needle:?}: {all:#?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+fn slashes(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
 }
 
 async fn dispatch_sessions(h: &Harness, id: &str) -> (SessionInfo, SessionInfo) {
@@ -299,7 +351,7 @@ async fn an_issue_becomes_a_reviewed_pr_and_everything_is_cleaned_up() {
 #[tokio::test]
 async fn changes_go_back_to_the_fixer_for_three_rounds_then_it_needs_you() {
     let h = Harness::start_first_party(&["dispatch"]).await;
-    let (repo, _stub) = setup(&h);
+    let (repo, stub) = setup(&h);
     let s = h.session_in(&repo).await;
 
     h.run_command(
@@ -309,6 +361,11 @@ async fn changes_go_back_to_the_fixer_for_three_rounds_then_it_needs_you() {
     )
     .await
     .unwrap();
+    // A plain report: triaged, filed as #171 in the session's repository (no --repo), then fixed.
+    assert_eq!(
+        notice(&h, &s, "filed").await,
+        format!("D1 · issue #171 filed: {FILED_URL}")
+    );
     notice(&h, &s, "D1 · reviewing (round 3)").await;
     let stopped = notice(&h, &s, "needs you").await;
     assert!(
@@ -395,10 +452,163 @@ async fn changes_go_back_to_the_fixer_for_three_rounds_then_it_needs_you() {
     h.run_command(&s, "dispatch", "list").await.unwrap();
     let listed = h.last_notice(&s).await;
     let lines: Vec<&str> = listed.lines().collect();
-    assert!(lines[0].starts_with("D2 · fix the docs · done"), "{listed}");
     assert!(
-        lines[1].starts_with("D1 · make the greeting shine · cancelled"),
+        lines[0].starts_with("D2 · #171 fix the docs · done"),
         "{listed}"
+    );
+    assert!(
+        lines[1].starts_with("D1 · #171 make the greeting shine · cancelled"),
+        "{listed}"
+    );
+    let args = std::fs::read_to_string(stub.join("gh-args.txt")).unwrap();
+    assert!(
+        args.contains("issue create --title make the greeting shine")
+            || args.contains("issue create --title \"make the greeting shine\""),
+        "{args}"
+    );
+    assert!(!args.contains("--repo"), "{args}");
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn with_the_repo_setting_a_report_is_filed_fixed_and_prd_from_any_folder() {
+    let h = Harness::start_first_party(&["dispatch"]).await;
+    let (repo, stub) = setup(&h);
+    let bare = git_out(&repo, &["remote", "get-url", "origin"]);
+    h.request::<Empty>(
+        method::CONFIG_SET,
+        json!({"key": "plugins.dispatch.repo", "value": "example/remote"}),
+    )
+    .await
+    .unwrap();
+    // A folder that is no git repository at all.
+    let s = h.session().await;
+
+    h.run_command(
+        &s,
+        "dispatch",
+        "the /plugins browse tab is empty until you press R\n\
+         TITLE: The browse tab is empty until you press R\n\
+         LABELS: type:fix, no-such-label\n\
+         BODY:\n\
+         The tab lists nothing on open.\n\
+         VERDICT: APPROVE",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        notice(&h, &s, "D1 · dispatched").await,
+        "D1 · dispatched: the /plugins browse tab is empty until you press R → dispatch/D1-the-plugins-browse-tab-is-empty from staging of example/remote"
+    );
+    assert_eq!(
+        notice(&h, &s, "filed").await,
+        format!("D1 · issue #171 filed: {FILED_URL}")
+    );
+    notice(&h, &s, "D1 · done").await;
+
+    let args = std::fs::read_to_string(stub.join("gh-args.txt")).unwrap();
+    let line = |start: &str| {
+        args.lines()
+            .find(|l| l.starts_with(start))
+            .unwrap_or_else(|| panic!("no {start:?}: {args}"))
+            .to_owned()
+    };
+    assert!(line("repo clone ").contains("example/remote"), "{args}");
+    assert!(
+        line("label list ").contains("--repo example/remote"),
+        "{args}"
+    );
+    let filed = line("issue create ");
+    assert!(filed.contains("--repo example/remote"), "{filed}");
+    assert!(
+        filed.contains("The browse tab is empty until you press R"),
+        "{filed}"
+    );
+    assert!(filed.contains("--label type:fix"), "{filed}");
+    assert!(!filed.contains("no-such-label"), "{filed}");
+    let issue = std::fs::read_to_string(stub.join("gh-issue.txt")).unwrap();
+    assert!(
+        issue.starts_with("The tab lists nothing on open."),
+        "{issue}"
+    );
+    assert!(
+        issue.contains("Reported:")
+            && issue.contains("the /plugins browse tab is empty until you press R"),
+        "{issue}"
+    );
+    let pr = line("pr create ");
+    assert!(
+        pr.contains("--repo example/remote") && pr.contains("--base staging"),
+        "{pr}"
+    );
+    let body = std::fs::read_to_string(stub.join("gh-body.txt")).unwrap();
+    assert!(body.contains(&format!("Issue: {FILED_URL}")), "{body}");
+    assert!(body.contains("Closes #171"), "{body}");
+
+    // The worktree came from the plugin's clone, not from the session's folder.
+    let home = PathBuf::from(std::env::var_os("H7_HOME").unwrap());
+    let clone = home.join("plugin-data/dispatch/clones/example_remote");
+    assert!(
+        clone.join(".git").exists(),
+        "no clone at {}",
+        clone.display()
+    );
+    assert_eq!(
+        git_out(
+            &clone,
+            &[
+                "rev-parse",
+                "--verify",
+                "origin/dispatch/D1-the-plugins-browse-tab-is-empty"
+            ]
+        )
+        .len(),
+        40,
+        "the branch was not pushed from the clone"
+    );
+    assert!(
+        !git_out(
+            Path::new(&bare),
+            &[
+                "rev-parse",
+                "--verify",
+                "dispatch/D1-the-plugins-browse-tab-is-empty"
+            ]
+        )
+        .is_empty()
+    );
+    let (fixer, _reviewer) = dispatch_sessions(&h, "D1").await;
+    assert!(
+        slashes(&fixer.cwd).contains("plugin-data/dispatch/worktrees/"),
+        "{}",
+        fixer.cwd.display()
+    );
+
+    // An existing issue: read from the repo setting's repository, in the same clone (D2).
+    h.run_command(&s, "dispatch", "#12").await.unwrap();
+    notice(&h, &s, "D2 · done").await;
+    let args = std::fs::read_to_string(stub.join("gh-args.txt")).unwrap();
+    let viewed = args
+        .lines()
+        .find(|l| l.starts_with("issue view 12 --json "))
+        .unwrap_or_else(|| panic!("{args}"));
+    assert!(viewed.ends_with("--repo example/remote"), "{viewed}");
+    assert_eq!(args.matches("repo clone ").count(), 1, "{args}");
+
+    // An issue URL of another repository: that repository's own clone, numbered from D1.
+    h.run_command(&s, "dispatch", "https://github.com/example/other/issues/12")
+        .await
+        .unwrap();
+    assert_eq!(
+        nth_notice(&h, &s, "D1 · dispatched", 2).await,
+        "D1 · dispatched: #12 Crash on start → dispatch/D1-crash-on-start from staging of example/other"
+    );
+    nth_notice(&h, &s, "D1 · done", 2).await;
+    let args = std::fs::read_to_string(stub.join("gh-args.txt")).unwrap();
+    assert!(args.contains("--repo example/other"), "{args}");
+    assert!(
+        home.join("plugin-data/dispatch/clones/example_other/.git")
+            .exists()
     );
     h.finish().await;
 }

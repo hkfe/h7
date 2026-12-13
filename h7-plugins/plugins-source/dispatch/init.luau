@@ -1,6 +1,7 @@
 -- dispatch: `/dispatch <issue>` and a pull request comes back. Each dispatch gets a number (D1,
 -- D2, ... per repository), a fresh git worktree on its own branch, a fixer session that fixes the
--- issue there, a reviewer session that reviews the fix (findings go back to the fixer, at most 3
+-- issue there (for a report in the user's words, it first writes the issue up and H7 files it
+-- with `gh issue create`), a reviewer session that reviews the fix (findings go back to the fixer, at most 3
 -- rounds), then a push and `gh pr create`. The fixer hears the outcome; the sessions are closed
 -- and the worktree removed.
 --
@@ -11,6 +12,13 @@
 --
 -- The records (numbers, phases, sessions, PR links) live in the plugin's data folder,
 -- `dispatches.json`; the worktrees under `worktrees/<repo id>/D<n>` next to it.
+--
+-- With the `repo` setting (or an issue URL that names a repository), the dispatch works on a
+-- GitHub repository wherever H7 is open: its own clone in `clones/<owner>_<name>` of the data
+-- folder, fetched before each dispatch, with `--repo` on every gh call. That clone is used even
+-- when the session's folder is a clone of the same repository: the plugin owns it, so its
+-- remote is the repository itself (not a fork or a renamed remote), it has no work in progress
+-- of the user's, and it is found the same way from every folder.
 
 local text = require("lib/text")
 
@@ -29,6 +37,11 @@ h7.setting("backend", {
     type = "string",
     default = "",
     description = "Backend of the fixer and reviewer (\"\" = the backend of the session that ran /dispatch)",
+})
+h7.setting("repo", {
+    type = "string",
+    default = "",
+    description = "GitHub repo (owner/name) for issues and PRs, from any folder (\"\" = the session's repository)",
 })
 h7.setting("base", {
     type = "string",
@@ -329,7 +342,7 @@ local function collect(d)
     }
 end
 
-local function gh(cwd: string, args: { string }, timeout: number?, stdin: string?)
+local function gh(cwd: string?, args: { string }, timeout: number?, stdin: string?)
     local ok, r = pcall(h7.exec, "gh", args, { cwd = cwd, timeout = timeout or 60000, stdin = stdin })
     if not ok then
         fail("cannot run gh (is the GitHub CLI installed and logged in?): " .. message_of(r))
@@ -340,8 +353,14 @@ local function gh(cwd: string, args: { string }, timeout: number?, stdin: string
     return r
 end
 
-local function fetch_issue(root: string, issue)
-    local r = gh(root, { "issue", "view", issue.url or tostring(issue.number), "--json", "number,title,body,url" })
+local function fetch_issue(root: string, issue, slug: string?)
+    local args = { "issue", "view", issue.url or tostring(issue.number), "--json", "number,title,body,url" }
+    if slug then
+        args[3] = tostring(issue.number)
+        table.insert(args, "--repo")
+        table.insert(args, slug)
+    end
+    local r = gh(root, args)
     if r.code ~= 0 then
         invalid(string.format("gh issue view %s: %s", issue.url or ("#" .. issue.number), why_of(r)))
     end
@@ -357,13 +376,180 @@ local function fetch_issue(root: string, issue)
     }
 end
 
+-- `owner/name`, or nil for anything else.
+local function valid_slug(s: string?): string?
+    if type(s) ~= "string" then
+        return nil
+    end
+    local owner, name = string.match(s, "^([%w][%w%-]*)/([%w%-%._]+)$")
+    if owner == nil or name == "." or name == ".." then
+        return nil
+    end
+    return s
+end
+
+-- The `repo` setting: `owner/name`, or nil when unset.
+local function setting_slug(): string?
+    local value = h7.settings.get("repo")
+    if type(value) ~= "string" then
+        return nil
+    end
+    value = (string.gsub(string.gsub(value, "^%s+", ""), "%s+$", ""))
+    value = (string.gsub(value, "%.git$", ""))
+    if value == "" then
+        return nil
+    end
+    local slug = valid_slug(value)
+    if slug == nil then
+        invalid("the dispatch plugin's repo setting is not owner/name: " .. value)
+    end
+    return slug
+end
+
+-- The plugin's own clone of GitHub repository `slug`: `{ root, id, slug }`. Nothing is cloned.
+local function clone_of(slug: string)
+    local root = DATA .. "/clones/" .. string.lower((string.gsub(slug, "/", "_")))
+    return { root = root, id = repo_id_of(root), slug = slug }
+end
+
+-- The clone of `slug`, cloned with `gh repo clone` on first use and fetched every time.
+local function ensure_clone(slug: string)
+    local repo = clone_of(slug)
+    if not h7.fs.exists(repo.root .. "/.git") then
+        if h7.fs.exists(repo.root) then
+            fail(repo.root .. " is not a git clone; remove it and dispatch again")
+        end
+        local r = gh(nil, { "repo", "clone", slug, repo.root }, 600000)
+        if r.code ~= 0 then
+            fail("gh repo clone " .. slug .. ": " .. why_of(r))
+        end
+    else
+        local r = run("git", repo.root, { "fetch", "--quiet", "--prune", "origin" }, 300000)
+        if r.code ~= 0 then
+            h7.log.warn("git fetch in " .. repo.root .. ": " .. why_of(r))
+        end
+    end
+    return repo
+end
+
+-- Whether the session's folder is a clone of GitHub repository `slug` (its origin names it).
+local function session_is(cwd: string?, slug: string): boolean
+    local ok, repo = pcall(repo_of, cwd)
+    if not ok then
+        return false
+    end
+    local url = git_ok(repo.root, { "remote", "get-url", "origin" }) or ""
+    local named = string.match(url, "github%.com[:/]+([^/]+/[^/]+)$")
+    named = named and (string.gsub(string.gsub(named, "/+$", ""), "%.git$", ""))
+    return named ~= nil and string.lower(named) == string.lower(slug)
+end
+
+-- The GitHub repository a dispatch works on, through the plugin's clone; nil for the
+-- session's own repository. An issue URL names its repository; else the repo setting. A URL of
+-- the session's own repository, with the setting unset, stays in the session's repository.
+local function target_slug(ctx, issue): string?
+    local slug = setting_slug()
+    if issue.repo == nil then
+        return slug
+    end
+    local named = valid_slug(issue.repo)
+    if named == nil then
+        invalid("not a GitHub repository: " .. issue.repo)
+    end
+    if slug and string.lower(slug) == string.lower(named) then
+        return slug
+    end
+    if slug == nil and session_is(ctx.cwd, named) then
+        return nil
+    end
+    return named
+end
+
+-- The repository /dispatch list and cancel look at: the `repo` setting's clone, else the
+-- session's.
+local function current_repo(ctx)
+    local slug = setting_slug()
+    return if slug then clone_of(slug) else repo_of(ctx.cwd)
+end
+
+-- `--repo <slug>` for a dispatch on a GitHub repository through the plugin's clone.
+local function with_repo(d, args: { string }): { string }
+    if d.slug then
+        table.insert(args, 3, "--repo")
+        table.insert(args, 4, d.slug)
+    end
+    return args
+end
+
+-- The labels the repository has, by lower-case name; empty when gh can't tell.
+local function repo_labels(d): { [string]: string }
+    local out = {}
+    local r = gh(d.root, with_repo(d, { "label", "list", "--json", "name", "--limit", "200" }))
+    if r.code ~= 0 then
+        return out
+    end
+    local ok, value = pcall(h7.json.decode, r.stdout)
+    if ok and type(value) == "table" then
+        for _, l in value do
+            if type(l) == "table" and type(l.name) == "string" then
+                out[string.lower(l.name)] = l.name
+            end
+        end
+    end
+    return out
+end
+
+-- The issue an earlier attempt filed with this title, if any: `(number, url)`.
+local function filed_issue(d, title: string): (number?, string?)
+    local r = gh(d.root, with_repo(d, {
+        "issue", "list", "--state", "all", "--author", "@me",
+        "--search", title .. " in:title", "--json", "number,title,url", "--limit", "20",
+    }))
+    if r.code ~= 0 then
+        return nil, nil
+    end
+    local ok, value = pcall(h7.json.decode, r.stdout)
+    if ok and type(value) == "table" then
+        for _, i in value do
+            if type(i) == "table" and i.title == title and tonumber(i.number) then
+                return tonumber(i.number), if type(i.url) == "string" then i.url else nil
+            end
+        end
+    end
+    return nil, nil
+end
+
+-- Files the triaged issue: `(number, url)`.
+local function file_issue(d, triage): (number, string)
+    local args = with_repo(d, { "issue", "create", "--title", triage.title, "--body-file", "-" })
+    for _, l in triage.labels do
+        table.insert(args, "--label")
+        table.insert(args, l)
+    end
+    local r = gh(d.root, args, 120000, triage.body)
+    if r.code ~= 0 then
+        fail("gh issue create: " .. why_of(r))
+    end
+    local url, n = nil, nil
+    for line in string.gmatch(r.stdout, "[^\r\n]+") do
+        local m = string.match(line, "^https?://%S+/issues/(%d+)")
+        if m then
+            url, n = line, tonumber(m)
+        end
+    end
+    if n == nil or url == nil then
+        fail("gh issue create printed no issue link")
+    end
+    return n, url
+end
+
 local function pr_number_of(url: string?): number?
     return url and tonumber(string.match(url, "/pull/(%d+)"))
 end
 
 -- The PR an earlier attempt opened for the branch, if any.
 local function existing_pr(d): string?
-    local r = gh(d.worktree, { "pr", "view", d.branch, "--json", "url" })
+    local r = gh(d.worktree, with_repo(d, { "pr", "view", d.branch, "--json", "url" }))
     if r.code ~= 0 then
         return nil
     end
@@ -543,23 +729,84 @@ local function needs_you(d, why: string)
 end
 
 local function steps(job, d, s, body)
-    -- The prompts read the issue text, which the records file does not keep.
-    local v = setmetatable({ issue_body = body }, { __index = d })
+    -- The prompts read the issue text, which the records file does not keep: the job's args
+    -- carry the report, its state the body of the issue filed from it.
+    local v = setmetatable({ issue_body = s.issue_body or body, report = body }, { __index = d })
     if s.step == "worktree" then
         job:checkpoint(s)
         set(d, { phase = "preparing" })
         add_worktree(d)
+        s.step = if d.triage and d.issue_number == nil then "triage" else "fixer"
+        job:checkpoint(s)
+    end
+
+    -- A plain report: the fixer writes it up as an issue first (it reads the code for that, and
+    -- keeps what it learned for the fix), then H7 files it.
+    if s.step == "triage" then
+        if not live(s.fixer) then
+            s.fixer = create_session(d, "fixer")
+            set(d, { fixer = s.fixer })
+            job:checkpoint(s)
+        end
+        set(d, { phase = "triage" })
+        job:progress(d.id .. " triage")
+        say(d, "triage in session " .. s.fixer)
+        local labels = repo_labels(d)
+        local names = {}
+        for _, name in labels do
+            table.insert(names, name)
+        end
+        table.sort(names)
+        local reply, data = ask(s.fixer, text.triage_prompt(v, names), d.id .. ": triage")
+        local t = text.parse_triage(reply, data)
+        local chosen, seen = {}, {}
+        for _, l in t.labels do
+            local name = labels[string.lower(l)]
+            if name and not seen[name] then
+                seen[name] = true
+                table.insert(chosen, name)
+            end
+        end
+        local title = text.trim(t.title or "")
+        s.triage = {
+            title = text.cut(if title ~= "" then title else (d.title or d.id), 120),
+            body = text.cut(text.issue_body(t.body, body or ""), 60000),
+            labels = chosen,
+        }
+        s.step = "issue"
+        job:checkpoint(s)
+    end
+
+    if s.step == "issue" then
+        set(d, { phase = "filing the issue" })
+        local n, url = nil, nil
+        if s.issue_tried then
+            n, url = filed_issue(d, s.triage.title)
+        end
+        if n == nil then
+            s.issue_tried = true
+            job:checkpoint(s)
+            n, url = file_issue(d, s.triage)
+        end
+        s.issue_body = s.triage.body
+        v.issue_body = s.issue_body
+        set(d, { issue_number = n, issue_url = url, title = s.triage.title })
+        say(d, string.format("issue #%d filed: %s", n, url or ""))
         s.step = "fixer"
         job:checkpoint(s)
     end
 
     if s.step == "fixer" then
-        local again = s.fixer ~= nil and live(s.fixer)
-        if not again then
+        -- Asked to fix before (and cut off by a restart): asked to finish. A fixer that only
+        -- did the triage is asked to fix.
+        local again = live(s.fixer) and (s.fix_asked or s.triage == nil)
+        if not live(s.fixer) then
             s.fixer = create_session(d, "fixer")
             set(d, { fixer = s.fixer })
             job:checkpoint(s)
         end
+        s.fix_asked = true
+        job:checkpoint(s)
         set(d, { phase = "fixing" })
         job:progress(d.id .. " fixing")
         say(d, "fixing in session " .. s.fixer .. " (" .. d.branch .. ")")
@@ -633,13 +880,13 @@ local function steps(job, d, s, body)
                 fail("the repository has no remote named origin to push to")
             end
             git(d.worktree, { "push", "--quiet", "-u", "origin", "--end-of-options", d.branch }, 300000)
-            local r = gh(d.worktree, {
+            local r = gh(d.worktree, with_repo(d, {
                 "pr", "create",
                 "--base", d.base,
                 "--head", d.branch,
                 "--title", d.title ~= "" and d.title or (d.id .. " fix"),
                 "--body-file", "-",
-            }, 120000, text.pr_body(v, s.summary, s.rounds))
+            }), 120000, text.pr_body(v, s.summary, s.rounds))
             if r.code ~= 0 then
                 fail("gh pr create: " .. why_of(r))
             end
@@ -710,21 +957,23 @@ end)
 ----------------------------------------------------------------------------------------------
 -- Starting one
 
-local function start(ctx, issue)
-    local repo = repo_of(ctx.cwd)
+local function start(ctx, issue, slug: string?)
+    local repo = if slug then ensure_clone(slug) else repo_of(ctx.cwd)
     local d = {
         repo_id = repo.id,
         root = repo.root,
+        slug = slug,
         origin = ctx.session,
         started = h7.now(),
         round = 0,
         phase = "starting",
     }
     if issue.kind == "github" then
-        local got = fetch_issue(repo.root, issue)
+        local got = fetch_issue(repo.root, issue, slug)
         d.issue_number, d.issue_url, d.title, d.issue_body = got.number, got.url, got.title, got.body
     else
-        d.title, d.issue_body = issue.title, text.cut(issue.body, 16000)
+        -- A report in the user's words: the job triages it and files the issue.
+        d.title, d.issue_body, d.triage = issue.title, text.cut(issue.body, 16000), true
     end
     d.base, d.start = integration_base(repo.root)
     local setting = h7.settings.get("backend")
@@ -743,7 +992,7 @@ local function start(ctx, issue)
     r.items[d.id] = d
     save()
     ctxs[key(d)] = ctx
-    say(d, "dispatched: " .. text.issue_label(d) .. " → " .. d.branch .. " from " .. d.base)
+    say(d, "dispatched: " .. text.issue_label(d) .. " → " .. d.branch .. " from " .. d.base .. (if slug then " of " .. slug else ""))
     local ok, job_id = pcall(h7.job.start, "dispatch", {
         repo_id = repo.id,
         id = d.id,
@@ -797,7 +1046,7 @@ local function details(d): string
         string.format("%s · %s", d.id, text.issue_label(d)),
         "phase: " .. phase_of(d) .. (if d.note then " · " .. d.note else ""),
         "sessions: " .. sessions_of(d),
-        "branch: " .. d.branch .. " from " .. tostring(d.base),
+        "branch: " .. d.branch .. " from " .. tostring(d.base) .. (if d.slug then " of " .. d.slug else ""),
         "worktree: " .. d.worktree,
     }
     if d.issue_url then
@@ -830,9 +1079,22 @@ local function find(ctx, id: string)
     if n == nil then
         invalid("not a dispatch number: " .. id .. " (D1, D2, ...)")
     end
-    local repo = repo_of(ctx.cwd)
-    local d = get(repo.id, "D" .. n)
+    local ok, repo = pcall(current_repo, ctx)
+    local d = if ok then get(repo.id, "D" .. n) else nil
     if d == nil then
+        -- One started from an issue URL of another repository: found when its number is unique.
+        local found = {}
+        for _, r in db.repos do
+            if r.items["D" .. n] then
+                table.insert(found, r.items["D" .. n])
+            end
+        end
+        if #found == 1 then
+            return found[1]
+        end
+        if not ok then
+            error(repo, 0)
+        end
         invalid("no dispatch D" .. n .. " in this repository")
     end
     return d
@@ -890,7 +1152,7 @@ local function show_details(d, client)
 end
 
 local function overlay(ctx)
-    local ok, repo = pcall(repo_of, ctx.cwd)
+    local ok, repo = pcall(current_repo, ctx)
     local list = all(if ok then repo.id else nil)
     if #list == 0 then
         ctx.notice("no dispatches yet; /dispatch <issue> starts one")
@@ -927,7 +1189,7 @@ local function overlay(ctx)
 end
 
 local function list_text(ctx): string
-    local ok, repo = pcall(repo_of, ctx.cwd)
+    local ok, repo = pcall(current_repo, ctx)
     local list = all(if ok then repo.id else nil)
     if #list == 0 then
         return "no dispatches yet; /dispatch <issue> starts one"
@@ -972,9 +1234,12 @@ h7.command({
     if issue == nil then
         invalid(USAGE)
     end
-    repo_of(ctx.cwd) -- not a repository: an error of the command itself
+    local slug = target_slug(ctx, issue)
+    if slug == nil then
+        repo_of(ctx.cwd) -- not a repository: an error of the command itself
+    end
     h7.task.spawn(function()
-        local ok, e = pcall(start, ctx, issue)
+        local ok, e = pcall(start, ctx, issue, slug)
         if not ok then
             ctx.notice("/dispatch failed: " .. message_of(e), "error")
         end

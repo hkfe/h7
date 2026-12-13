@@ -18,7 +18,8 @@ t.test("outside a repository nothing is dispatched", function()
     local s = t.session()
     refused(s, "the login button does nothing", "not a git repository")
     refused(s, "#12", "not a git repository")
-    refused(s, "https://github.com/example/repo/issues/12", "not a git repository")
+    -- An issue URL names its repository, so it needs no folder (and is tested with a stub gh in
+    -- first_party_dispatch.rs).
 end)
 
 t.test("cancel needs a known dispatch number", function()
