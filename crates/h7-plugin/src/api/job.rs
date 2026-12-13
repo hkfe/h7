@@ -32,6 +32,7 @@ fn job_error(error: JobError) -> HostError {
         JobError::TooLarge(_) => ErrorCode::Limit,
         JobError::KeyTaken(_) => ErrorCode::InvalidArgument,
         JobError::NotFound(_) => ErrorCode::NotFound,
+        JobError::Full => ErrorCode::Limit,
         JobError::Io(_) => ErrorCode::Internal,
     };
     HostError::new(code, error.to_string())
@@ -183,7 +184,7 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
                         Ok(())
                     })
                     .map_err(job_error)?;
-                if job.resumes_since_checkpoint > MAX_RESUMES_WITHOUT_CHECKPOINT {
+                if job.resumes_since_checkpoint >= MAX_RESUMES_WITHOUT_CHECKPOINT {
                     let why = format!(
                         "job {} was resumed {} times without a new checkpoint",
                         job.info.name, MAX_RESUMES_WITHOUT_CHECKPOINT

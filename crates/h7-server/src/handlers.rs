@@ -101,7 +101,7 @@ async fn long_running(
         method::COMMAND_RUN => command_run(state, client_id, params).await,
         method::UI_EVENT => ui_event(state, client_id, params).await,
         method::PLUGIN_RELOAD => plugin_reload(state, params).await,
-        method::PLUGIN_JOBS => plugin_jobs(params),
+        method::PLUGIN_JOBS => plugin_jobs(state, params),
         method::PLUGIN_JOB_CANCEL => plugin_job_cancel(state, params),
         method::PLUGIN_ENABLE => plugin_set_enabled(state, params, true).await,
         method::PLUGIN_DISABLE => plugin_set_enabled(state, params, false).await,
@@ -495,8 +495,19 @@ async fn plugin_reload(state: &ServerState, params: Value) -> Result<Value, RpcE
     to_value(PluginListResult { plugins })
 }
 
-fn plugin_jobs(params: Value) -> Result<Value, RpcError> {
+fn plugin_jobs(state: &ServerState, params: Value) -> Result<Value, RpcError> {
+    let host = plugins(state)?;
     let params: PluginJobsParams = parse(params)?;
+    // A name is a known plugin or one with a job store; anything else (a typo) is not found.
+    if let Some(name) = &params.plugin
+        && !host.list().iter().any(|p| p.name == *name)
+        && !crate::jobs::plugins_with_jobs().contains(name)
+    {
+        return Err(RpcError::new(
+            code::PLUGIN_NOT_FOUND,
+            format!("no plugin named {name}"),
+        ));
+    }
     let jobs = crate::jobs::all_jobs(params.plugin.as_deref())
         .into_iter()
         .map(|j| j.info)
@@ -509,6 +520,7 @@ fn plugin_jobs(params: Value) -> Result<Value, RpcError> {
 /// ends cancelled at once.
 fn plugin_job_cancel(state: &ServerState, params: Value) -> Result<Value, RpcError> {
     use h7_protocol::plugin::JobStatus;
+    let host = plugins(state)?;
     let params: PluginJobCancelParams = parse(params)?;
     let job = crate::jobs::all_jobs(None)
         .into_iter()
@@ -518,11 +530,10 @@ fn plugin_job_cancel(state: &ServerState, params: Value) -> Result<Value, RpcErr
     if job.info.status.is_final() {
         return to_value(job.info);
     }
-    let running = state.plugins().is_some_and(|host| {
-        host.list()
-            .iter()
-            .any(|p| p.name == job.info.plugin && p.state == PluginState::Loaded)
-    });
+    let running = host
+        .list()
+        .iter()
+        .any(|p| p.name == job.info.plugin && p.state == PluginState::Loaded);
     let written = if running {
         store.update(&params.id, |j| {
             j.cancel_requested = true;

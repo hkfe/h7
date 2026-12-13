@@ -7,6 +7,7 @@ type Job = {
     key: string?,
     state: any,
     resumed: boolean,
+    -- Both raise { code = "cancelled" } once a cancel was asked: let it through, do not pcall it away.
     checkpoint: (self: Job, state: any) -> (),
     progress: (self: Job, text: string) -> (),
 }

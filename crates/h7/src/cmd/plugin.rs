@@ -195,11 +195,12 @@ pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
                     "usage: h7 plugin jobs [name] | jobs cancel <id>"
                 );
                 let plugin = args.first().cloned();
+                let wanted = plugin.clone();
                 let Some(list) = call::<_, PluginJobsResult>(
                     &client,
                     method::PLUGIN_JOBS,
                     PluginJobsParams { plugin },
-                    None,
+                    wanted.as_deref(),
                 )
                 .await?
                 else {

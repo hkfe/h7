@@ -886,12 +886,14 @@ impl PluginManager {
     /// Names each running task of `handle` in a warning notice in every session it sent to:
     /// the tasks are about to be cancelled because `why`.
     fn announce_cancelled(&self, handle: &PluginHandle, why: &str) {
-        // A durable job resumes in the next instance: no notice.
+        // A durable job resumes after a reload or a server restart: no notice then. A plugin
+        // that stops for good leaves its jobs unfinished until it loads again: say so.
+        let resumes = why == "the plugin reloaded" || why == "the server stopped";
         let tasks: Vec<_> = handle
             .board()
             .tasks()
             .into_iter()
-            .filter(|t| !t.durable)
+            .filter(|t| !(resumes && t.durable))
             .collect();
         if tasks.is_empty() {
             return;

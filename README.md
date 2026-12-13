@@ -599,8 +599,10 @@ in the sessions it sent to.
 **Durable jobs** (`h7.job`) are long workflows that outlive a reload and a
 server restart: a job checkpoints its state, and the next instance resumes it
 from there. Jobs do not hold up a reload. `h7 plugin jobs [name]` lists them
-with their status and progress; `h7 plugin jobs cancel <id>` ends one. They
-run at least once, not exactly once: see the plugin book.
+with their status and progress; `h7 plugin jobs cancel <id>` asks one to end
+(its plugin stops it within a second). They run at least once, not exactly
+once: see the `h7.job` section of
+[the API reference](docs/book/src/plugins/api.md#h7job).
 
 **Budgets and faults.** A hook has 100 ms per event, a command 10 s and a tool
 60 s. A hook that raises or overruns passes the event on unchanged and counts

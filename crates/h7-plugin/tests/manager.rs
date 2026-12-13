@@ -1577,7 +1577,8 @@ async fn a_server_start_resumes_jobs_fails_undefined_ones_and_stops_a_crash_loop
         .unwrap();
     store
         .update(&looping.info.id, |j| {
-            j.resumes_since_checkpoint = h7_server::jobs::MAX_RESUMES_WITHOUT_CHECKPOINT;
+            // The next resume is the one that fails it.
+            j.resumes_since_checkpoint = h7_server::jobs::MAX_RESUMES_WITHOUT_CHECKPOINT - 1;
             Ok(())
         })
         .unwrap();
