@@ -173,6 +173,16 @@ async fn read_loop<R: AsyncRead + Unpin>(
                     send(state, client, Response::err(request.id, error)).await;
                     break;
                 }
+                // A user action: this window is where the user is, so it does plugins' OS actions.
+                if matches!(
+                    request.method.as_str(),
+                    method::SESSION_SEND
+                        | method::COMMAND_RUN
+                        | method::SESSION_APPROVE
+                        | method::SESSION_INTERRUPT
+                ) {
+                    state.os().note_active(client);
+                }
                 // Greeted by now: `hello` is not long-running.
                 if handlers::is_long_running(&request.method) {
                     let ticket =

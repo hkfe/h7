@@ -274,6 +274,8 @@ pub struct RecordingActions {
     pub ui: Option<h7_server::ui::UiHub>,
     /// Every `emit`, as (session, plugin, name, data); answered with seq 7.
     pub emitted: std::sync::Mutex<Vec<(String, String, String, serde_json::Value)>>,
+    /// What `os` answers next, oldest first; empty: `{ ok = true }`.
+    pub os_results: std::sync::Mutex<std::collections::VecDeque<h7_protocol::os::OsResult>>,
 }
 
 impl RecordingActions {
@@ -554,6 +556,21 @@ impl h7_server::plugins::SessionActions for RecordingActions {
             .unwrap()
             .push((session_id.into(), plugin.into(), name.into(), data));
         Ok(7)
+    }
+
+    async fn os(&self, plugin: &str, op: h7_protocol::os::OsOp) -> h7_protocol::os::OsResult {
+        use h7_protocol::os::OsOp;
+        let call = match &op {
+            OsOp::Notify { title, body } => format!("os {plugin} notify {title} {body}"),
+            OsOp::ClipboardGet => format!("os {plugin} clipboard_get"),
+            OsOp::ClipboardSet { text } => format!("os {plugin} clipboard_set {text}"),
+        };
+        self.note(call);
+        self.os_results
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(h7_protocol::os::OsResult::done)
     }
 }
 

@@ -662,6 +662,30 @@ The server makes the request, never the plugin.
 
 **Tokens.** H7 has no secrets store. If a plugin needs a token, put it in a file in the plugin's data folder (`<h7 home>/plugin-data/<name>/token`). Let the plugin read it with `h7.fs.read` (`fs.read = ["{data}"]`). That folder never leaves the machine. A token in `config.toml` works too, but `config.toml` belongs to your profile and `h7 profile push` commits it. H7 never logs header values or bodies.
 
+### Desktop (`h7.os`)
+
+A plugin that asks for `notify` or `clipboard` (with `api = 2`) can show desktop notifications and use the clipboard:
+
+```toml
+[plugin]
+api = 2
+[permissions]
+notify = true
+clipboard = "write"   # "read" | "write" | "read-write"
+```
+
+```lua
+local r = h7.os.notify{ title = "Build", body = "done" }   -- r.ok, r.reason
+h7.os.clipboard.set("text")
+local c = h7.os.clipboard.get()                           -- c.text when c.ok
+```
+
+Each call returns `{ ok, text?, reason? }` and never raises for an outcome: `reason` is `unsupported`, `failed`, `rate_limited`, `no_window` or `timeout`. A missing grant or a bad argument raises.
+
+- A window that can do OS actions does them where you are. Until the terminal window does them itself, the server does: notifications and clipboard writes go through the desktop of the machine the server runs on, when it has one (not over SSH, not headless). With no window, the clipboard is never read.
+- Windows shows a toast from the notification area; macOS uses `osascript`, `pbcopy` and `pbpaste`; Linux uses `notify-send` (or `gdbus`) and `wl-copy`/`wl-paste` or `xclip`/`xsel`. Without those tools the answer is `unsupported`.
+- Limits per plugin: 3 notifications per 10 s and 30 an hour, 10 clipboard reads and 30 writes a minute; a title of at most 100 characters, a body of at most 500, 1 MiB of clipboard text.
+
 ### Settings
 
 A plugin declares settings while it loads (`h7.setting(key, { type, default,

@@ -295,6 +295,10 @@ pub trait SessionActions: Send + Sync {
     ) -> Result<u64, SessionError> {
         Err(SessionError::ShuttingDown)
     }
+    /// Does an OS action for `plugin` (`h7.os`) where the user is; see `os_bridge`.
+    async fn os(&self, _plugin: &str, _op: h7_protocol::os::OsOp) -> h7_protocol::os::OsResult {
+        h7_protocol::os::OsResult::fail(h7_protocol::os::reason::UNSUPPORTED)
+    }
 }
 
 /// Who acted: the window (when the request came from one) and its session.
@@ -559,6 +563,13 @@ impl SessionActions for ServerActions {
             .sessions()
             .emit_custom(session_id, plugin, name, data)
             .await
+    }
+
+    async fn os(&self, plugin: &str, op: h7_protocol::os::OsOp) -> h7_protocol::os::OsResult {
+        match self.0.upgrade() {
+            Some(state) => state.os().request(&state, plugin, op).await,
+            None => h7_protocol::os::OsResult::fail(h7_protocol::os::reason::UNSUPPORTED),
+        }
     }
 }
 

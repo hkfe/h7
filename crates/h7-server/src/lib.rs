@@ -76,6 +76,9 @@ pub struct ServerConfig {
     /// the server process; tests that place plugin files and reload them by
     /// hand leave it off.
     pub watch_plugins: bool,
+    /// OS actions with no window to do them (`h7.os`): off unless set; the `h7` server uses
+    /// `Native`.
+    pub os_fallback: os_bridge::OsFallback,
 }
 
 /// Runs the server until a client sends `server.shutdown` (or, with
@@ -98,7 +101,7 @@ pub async fn run(config: ServerConfig) -> anyhow::Result<()> {
     serve(config).with_subscriber(subscriber).await
 }
 
-async fn serve(config: ServerConfig) -> anyhow::Result<()> {
+async fn serve(mut config: ServerConfig) -> anyhow::Result<()> {
     let listener = {
         // Held until the socket is bound (or binding has failed).
         let _start_lock = if config.take_start_lock {
@@ -129,6 +132,9 @@ async fn serve(config: ServerConfig) -> anyhow::Result<()> {
         SessionManager::with_options(backends(&config), bus, options),
         plugins.clone(),
     );
+    state
+        .os()
+        .configure(std::mem::take(&mut config.os_fallback));
     if let Some(plugins) = plugins {
         spawn_change_watcher(&state, Arc::clone(&plugins));
         let actions: Arc<dyn SessionActions> = Arc::new(ServerActions(state.downgrade()));
