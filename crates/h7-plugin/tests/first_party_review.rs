@@ -140,7 +140,22 @@ async fn a_review_of_uncommitted_work_without_a_verdict() {
     notice(&h, &s, "no verdict").await;
     h.wait_session(|i| i.id == reviewer.id && i.state != h7_protocol::event::SessionState::Running)
         .await;
-    h.run_command(&s, "review", "reset").await.unwrap();
+    // The review's workflow ends just after the notice (it tells the author first): until then
+    // reset refuses, so ask again until it is over.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match h.run_command(&s, "review", "reset").await {
+            Ok(()) => break,
+            Err(e) if e.message.contains("a review is running") => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the review never ended"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Err(e) => panic!("{e:?}"),
+        }
+    }
     assert_eq!(h.last_notice(&s).await, "closed 1 reviewer session");
     h.finish().await;
 }
