@@ -1,6 +1,0 @@
-[plugin]
-description = "Test-only: drives h7.task, h7.workflow, h7.mailbox and session labels"
-
-[permissions]
-sessions = "drive"
-memory = ["project"]

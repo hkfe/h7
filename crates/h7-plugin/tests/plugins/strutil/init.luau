@@ -1,1 +1,0 @@
--- A library plugin registers nothing; its code is in lib/.

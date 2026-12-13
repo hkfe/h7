@@ -1,8 +1,0 @@
-[plugin]
-description = "The agent's plan as a live todo panel, kept through a tool, the same for Claude and Codex"
-api = 2
-version = "0.1.0"
-
-[permissions]
-# Each session's list, kept for the session's life (and across plugin reloads).
-memory = ["session"]

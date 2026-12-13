@@ -1,4 +1,0 @@
-# Test-only fixture: an @ provider and rich completion items. H7 ships no plugins.
-[plugin]
-description = "test-only: mention provider and rich completion"
-api = 2

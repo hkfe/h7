@@ -12,7 +12,7 @@
 
 ## Tests
 
-<!-- What covers this change, and what you ran (fmt, clippy -D warnings, cargo test --workspace). -->
+<!-- What covers this change, and what you ran (the checks you ran). -->
 
 ## Follow-ups
 

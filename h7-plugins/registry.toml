@@ -1,3 +1,0 @@
-# The default H7 plugin registry: index files only. H7 ships no plugins and
-# installs nothing from here unless a user runs `h7 plugin install`.
-format = 1
