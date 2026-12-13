@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use futures_util::FutureExt;
-use mlua::{FromLuaMulti, Function, IntoLuaMulti, Lua, MultiValue, Table};
+use mlua::{FromLuaMulti, Function, IntoLuaMulti, Lua, MultiValue, Table, Thread};
 
 use h7_server::memory::MemoryError;
 use h7_server::plugins::CoreError;
@@ -149,6 +149,25 @@ pub fn install(lua: &Lua, cx: Rc<ApiContext>) -> mlua::Result<Prelude> {
     lua.globals().set("print", log.get::<Function>("info")?)?;
     lua.set_app_data(cx);
     Ok(prelude)
+}
+
+/// Luau's own `coroutine.running`, kept as app data for [`running_thread`] by `sandbox::build`
+/// before it takes the function away from plugins.
+pub(crate) struct Running(pub(crate) Function);
+
+/// The Luau thread running now, for the tables that key on it (the call depth of
+/// `h7.plugins.call`, the hop of `h7.tunnel`).
+///
+/// Not `Lua::current_thread`: for a coroutine mlua made for `call_async` (every handler and task
+/// runs on one) it returns the thread the call was started from, the main thread, so every
+/// handler of a plugin would share one entry and concurrent chains would see each other's depth.
+/// Called from a host function, `coroutine.running` runs on the calling thread and returns it;
+/// on the main thread it returns nil, and the main thread is then the current one.
+pub(crate) fn running_thread(lua: &Lua) -> Thread {
+    let running = lua
+        .app_data_ref::<Running>()
+        .and_then(|running| running.0.call::<Option<Thread>>(()).ok().flatten());
+    running.unwrap_or_else(|| lua.current_thread())
 }
 
 /// The gate of a state made by `sandbox::build`, which installs it before
