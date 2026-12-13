@@ -11,6 +11,8 @@ futures-util.workspace = true
 # Per-session bridge tokens, from the OS. Already in the dependency tree.
 getrandom.workspace = true
 h7-protocol = { path = "../h7-protocol" }
+# OS file-change notifications for h7.fs.watch and plugin dev mode.
+notify.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
