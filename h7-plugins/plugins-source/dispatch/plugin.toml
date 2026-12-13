@@ -1,7 +1,7 @@
 [plugin]
 description = "An issue in, a reviewed pull request out: a fixer and a reviewer in a fresh worktree, numbered D1, D2, ..."
 api = 2
-version = "0.2.0"
+version = "0.3.0"
 
 [permissions]
 # git makes the worktree and the branch, commits what the fixer left, pushes and cleans up; gh reads

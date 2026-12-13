@@ -4,7 +4,16 @@
 local M = {}
 
 M.MAX_ROUNDS = 3
-M.PR_HEADER = "Received triage from internal dispatch"
+
+-- The two lines both the issue and the pull request start with: where they come from.
+-- `version`: H7's version, if known.
+function M.header(d, version: string?): { string }
+    local v = if type(version) == "string" and version ~= "" then " v" .. version else ""
+    return {
+        string.format("> Sent from H7%s · /dispatch", v),
+        string.format("From Internal Dispatch (#%s)", tostring(d.id)),
+    }
+end
 
 local function trim(s: string): string
     return (string.gsub(string.gsub(s, "^%s+", ""), "%s+$", ""))
@@ -199,9 +208,33 @@ function M.parse_triage(text: string?, data: any?)
     return out
 end
 
--- The body of the issue a dispatch files: the triage, then the user's words verbatim.
-function M.issue_body(triaged: string?, report: string): string
-    local lines = {}
+-- The "Debug info" section that ends a filed issue. `info`: `{ version, os, arch, backend,
+-- model, mode, session, git, gh }`, each a string or nil (shown as unknown). No user names,
+-- host names, paths or emails: the repository may be public.
+function M.debug_info(info): { string }
+    local function v(x)
+        x = if type(x) == "string" then trim((string.gsub(x, "[\r\n]+", " "))) else ""
+        return if x ~= "" then x else "unknown"
+    end
+    return {
+        "## Debug info",
+        "",
+        "- h7 version: " .. v(info.version),
+        "- os / arch: " .. v(info.os) .. " / " .. v(info.arch),
+        "- backend: " .. v(info.backend),
+        "- model: " .. v(info.model),
+        "- permission mode: " .. v(info.mode),
+        "- session: " .. v(info.session),
+        "- git: " .. v(info.git),
+        "- gh: " .. v(info.gh),
+    }
+end
+
+-- The body of the issue a dispatch files: where it comes from, the triage, the user's words
+-- verbatim, then the debug info. `info`: as `debug_info` takes it.
+function M.issue_body(d, triaged: string?, report: string, info): string
+    local lines = M.header(d, info and info.version)
+    table.insert(lines, "")
     local t = trim(triaged or "")
     if t ~= "" then
         table.insert(lines, t)
@@ -211,7 +244,11 @@ function M.issue_body(triaged: string?, report: string): string
     table.insert(lines, "")
     table.insert(lines, trim(report))
     table.insert(lines, "")
-    table.insert(lines, "Filed by dispatch in H7.")
+    for _, l in M.debug_info(info or {}) do
+        table.insert(lines, l)
+    end
+    table.insert(lines, "")
+    table.insert(lines, "_Filed with the /dispatch plugin._")
     return table.concat(lines, "\n")
 end
 
@@ -348,9 +385,10 @@ function M.round_line(r): string
     return string.format("Round %d: no clear verdict", r.round)
 end
 
--- The pull request body; it starts with `PR_HEADER`.
-function M.pr_body(d, summary: string?, rounds): string
-    local lines = { M.PR_HEADER, "" }
+-- The pull request body; it starts with `header`.
+function M.pr_body(d, summary: string?, rounds, version: string?): string
+    local lines = M.header(d, version)
+    table.insert(lines, "")
     if d.issue_number then
         table.insert(lines, string.format("Issue: %s", d.issue_url or ("#" .. d.issue_number)))
     else
