@@ -37,7 +37,9 @@ h7 plugin install tests
   output (its first 40 lines). When the run breaks before any test runs (a
   compile error, say), it keeps the diagnostic.
 - **Hands them to the agent.** `/test fix` sends the last run's failures to
-  the session as one message (8 KiB at most). The `run_tests` tool lets the
+  the session's agent as one AgentTunnel message from `plugin:tests` (8 KiB
+  at most), so the transcript shows who sent it. An idle agent starts on it at
+  once; a busy one gets it with your next message, or after its turn. The `run_tests` tool lets the
   agent run the tests itself and get the result as data.
 
 ## Commands
@@ -97,9 +99,16 @@ other program fails with a message that says so; add it to `exec` in
 | `exec = ["cargo", "npm", "pnpm", "yarn", "pytest", "python", "go", "make"]` | The runners it can start. Remove the ones you never use. Add the program a custom command starts with. |
 | `fs.read = ["{project}"]` | Detection reads the project's manifest files; `/test watch` watches the project. |
 | `memory = ["project"]` | `/test use` keeps the project's command in project memory. |
+| `sessions = "drive"` | `/test fix` sends the failures to the agent of the session it runs in, over AgentTunnel. |
 
-It writes no files, uses no network and drives no session. `/test fix` is a
-message you send yourself.
+It writes no files and uses no network. The only session it messages is the
+one you run `/test fix` in. It needs an h7 with AgentTunnel (`h7.tunnel`).
+
+## Tests
+
+`h7 plugin test h7-plugins/plugins-source/tests --yes` runs `tests/fix.luau`
+(it needs `python` on the PATH). The parser and real `cargo test` runs are
+tested in `crates/h7-plugin/tests/first_party.rs`.
 
 ## Notes
 
@@ -112,8 +121,6 @@ message you send yourself.
 
 ## Waiting for
 
-- **Agent tunnel messages**: failures sent as a message recorded as coming
-  from the plugin, instead of a user message that says so.
 - **Asking for a program on first use**: approving a runner the first time a
   project needs it, instead of listing every runner in `exec` up front.
 - **Status line actions**: running the tests with a click or a key on the

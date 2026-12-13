@@ -34,8 +34,8 @@ It needs [`gh`](https://cli.github.com) on your `PATH`, logged in
   `h7 run`, the same list comes as a notice, with the pull request's URL.
 - **`/pr fix`.** Fetches the failed GitHub Actions jobs' logs (the last 120
   lines of each, for up to three jobs) and sends them to the agent with the
-  pull request's number and branch. The message says it comes from the gh
-  plugin. Checks from other CI systems are listed with their link.
+  pull request's number and branch, as an AgentTunnel message from
+  `plugin:gh`, so the transcript shows who sent it. Checks from other CI systems are listed with their link.
 - **`pr_status` tool.** Gives the agent the pull request's state, review
   decision, mergeability and each check's state as data.
 
@@ -77,10 +77,12 @@ h7 config set plugins.gh.poll_seconds 120
 | Permission | Why |
 |---|---|
 | `exec = ["gh", "git"]` | `gh pr view` and `gh run view --log-failed`; `git rev-parse` to find the repository. |
+| `sessions = "drive"` | `/pr fix` sends the failed logs to the agent of the session it runs in, over AgentTunnel. |
 
 `gh` reaches GitHub with your own gh login: the plugin itself makes no
-network requests and never sees your token. It reads and writes no files,
-and drives no session (`/pr fix` sends to the session it runs in).
+network requests and never sees your token. It reads and writes no files.
+The only session it messages is the one you run `/pr fix` in. It needs an h7
+with AgentTunnel (`h7.tunnel`).
 
 ## Tests
 
@@ -91,8 +93,6 @@ No test calls gh or reaches the network.
 
 ## Waiting for
 
-- **Agent tunnel messages**: `/pr fix` failures sent as a message recorded as
-  coming from the plugin, instead of a user message that says so.
 - **Status line actions**: clicking the segment to open `/pr`.
 - **Opening links**: Enter on a check opening it in the browser (the OS
   bridge, `h7.os`).

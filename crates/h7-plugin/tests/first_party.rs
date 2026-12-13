@@ -10,6 +10,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use h7_protocol::event::AgentEvent;
+use h7_protocol::tunnel::{Direction, MessageKind};
 use h7_server::plugins::PluginHost;
 use mlua::{Lua, Table};
 use serde_json::json;
@@ -118,12 +119,25 @@ mod tests {
         h.wait_status(&s, |segs| segs.iter().any(|seg| seg.text == "✗ 1 failed"))
             .await;
 
+        // The failures reach the agent over AgentTunnel, as a message from the plugin.
         h.run_command(&s, "test", "fix").await.unwrap();
         let events = h
             .wait_event(&s, |e| {
-                matches!(e, AgentEvent::UserMessage { text, .. } if text.starts_with("From the tests plugin"))
+                matches!(e, AgentEvent::UserMessage { text, .. } if text.contains("re: test failures: cargo test"))
             })
             .await;
+        let envelope = events
+            .iter()
+            .find_map(|e| match e {
+                AgentEvent::Tunnel {
+                    dir: Direction::In,
+                    envelope,
+                    ..
+                } if envelope.from == "plugin:tests" => Some(envelope.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(envelope.kind, MessageKind::Tell);
         let sent = events
             .iter()
             .rev()
@@ -132,6 +146,7 @@ mod tests {
                 _ => None,
             })
             .unwrap();
+        assert!(sent.contains("The last test run failed"), "{sent}");
         assert!(sent.contains("### tests::breaks"), "{sent}");
         assert!(sent.contains("two and two"), "{sent}");
         assert!(!sent.contains("tests::adds"), "{sent}");
