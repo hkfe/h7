@@ -159,7 +159,8 @@ export type Workflow = {
 export type StyleToken = "text" | "dim" | "accent" | "title" | "code" | "ok" | "warn" | "error"
 export type Span = string | { text: string, style: StyleToken? }
 export type Line = Span | { Span }
-export type Widget = { type: "text" | "list" | "picker" | "table" | "progress", [string]: any }
+export type Widget = { type: "text" | "list" | "picker" | "table" | "progress" | "diff", [string]: any }
+export type FormatterResult = string | { Line } | { lines: { Line }?, diff: string }
 export type PanelSpec = {
     id: string,
     region: ("sidebar" | "bottom" | "overlay")?,
@@ -274,7 +275,7 @@ ui.panel: (spec: PanelSpec) -> ()
 ui.update: (id: string, widget: Widget) -> ()
 ui.remove: (id: string) -> boolean
 ui.notify: (text: string, opts: ToastOptions?) -> boolean
-ui.formatter: (name: string, fn: (data: Json) -> (string | { Line })?) -> ()
+ui.formatter: (name: string, fn: (data: Json) -> FormatterResult?) -> ()
 ui.header: (segments: { Segment }, opts: BarOptions?) -> ()
 ui.statusline: (segments: { Segment }, opts: BarOptions?) -> ()
 ui.pick: (spec: PickSpec) -> ()

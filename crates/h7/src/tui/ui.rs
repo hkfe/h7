@@ -13,7 +13,7 @@ use h7_protocol::ui::{
 };
 
 use super::layout::{BOTTOM_DEFAULT_ROWS, Demand, SIDEBAR_DEFAULT};
-use super::widgets::{filter, natural_rows};
+use super::widgets::{diff_height, filter, natural_rows};
 
 pub const SELECT_EVERY: Duration = Duration::from_millis(100);
 pub const MAX_TOASTS: usize = 3;
@@ -112,6 +112,8 @@ fn items_of(widget: &Widget) -> usize {
     match widget {
         Widget::List { items, .. } | Widget::Picker { items, .. } => items.len(),
         Widget::Table { rows, .. } => rows.len(),
+        // Its rows: the selection is the top row shown.
+        Widget::Diff { text } => diff_height(text),
         _ => 0,
     }
 }
@@ -297,8 +299,10 @@ impl UiState {
             .into_iter()
             .flat_map(|r| self.visible(r, session))
             .filter(|p| {
-                matches!(p.widget, Widget::List { .. } | Widget::Table { .. })
-                    && items_of(&p.widget) > 0
+                matches!(
+                    p.widget,
+                    Widget::List { .. } | Widget::Table { .. } | Widget::Diff { .. }
+                ) && items_of(&p.widget) > 0
             })
             .map(|p| p.id.clone())
             .collect()
@@ -702,6 +706,61 @@ mod tests {
         );
         assert!(ui.top_overlay(Some("s")).is_none());
         assert_eq!(ui.query(), "");
+    }
+
+    fn diff(local: &str, region: Region, changes: usize) -> PanelSpec {
+        let mut p = list(
+            local,
+            region,
+            0,
+            vec![UiEventKind::Submit, UiEventKind::Select],
+        );
+        let mut text = format!("@@ -1,{changes} +1,{changes} @@\n");
+        for i in 0..changes {
+            text.push_str(&format!("-a{i}\n+b{i}\n"));
+        }
+        p.widget = Widget::Diff { text };
+        p
+    }
+
+    #[test]
+    fn a_diff_overlay_scrolls_with_the_arrows_and_closes_without_an_item() {
+        let now = Instant::now();
+        let mut ui = with(vec![diff("d", Region::Overlay, 20)]);
+        assert_eq!(
+            ui.key(&key(KeyCode::Down), None, now),
+            UiKey::Handled(vec![]),
+            "scrolling sends no select: a diff has no items"
+        );
+        ui.key(&key(KeyCode::PageDown), None, now);
+        assert_eq!(ui.selected("p/d@1"), 11);
+        ui.key(&key(KeyCode::End), None, now);
+        assert_eq!(ui.selected("p/d@1"), 39, "40 rows: 20 removed, 20 added");
+        let UiKey::Handled(events) = ui.key(&key(KeyCode::Enter), None, now) else {
+            panic!()
+        };
+        assert_eq!(
+            events[0].event,
+            UiEvent::Submit {
+                item: None,
+                text: None
+            }
+        );
+        assert!(ui.top_overlay(None).is_none());
+    }
+
+    #[test]
+    fn a_diff_panel_takes_the_focus_to_scroll() {
+        let now = Instant::now();
+        let mut ui = with(vec![diff("d", Region::Bottom, 3)]);
+        ui.focus_next(None);
+        assert_eq!(ui.focus(), Some("p/d"));
+        ui.key(&key(KeyCode::Down), None, now);
+        assert_eq!(ui.selected("p/d"), 1);
+        assert_eq!(
+            ui.key(&key(KeyCode::Enter), None, now),
+            UiKey::Handled(vec![])
+        );
     }
 
     fn with_text(mut p: PanelSpec, initial: &str) -> PanelSpec {

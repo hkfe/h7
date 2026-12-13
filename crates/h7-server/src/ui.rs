@@ -65,6 +65,8 @@ struct HubState {
     attached: HashSet<u64>,
     /// The attached windows with the `ui_text` capability.
     text: HashSet<u64>,
+    /// The UI capabilities each attached window listed in its hello (`ui_diff`, ...).
+    caps: HashMap<u64, HashSet<String>>,
 }
 
 impl UiHub {
@@ -237,6 +239,19 @@ impl UiHub {
         self.lock().text.insert(client);
     }
 
+    /// Records the capabilities `client` listed in its hello, for `client_has`.
+    pub fn attach_caps(&self, client: u64, caps: impl IntoIterator<Item = String>) {
+        self.lock().caps.insert(client, caps.into_iter().collect());
+    }
+
+    /// True if `client` is attached and listed `capability` in its hello.
+    pub fn client_has(&self, client: u64, capability: &str) -> bool {
+        self.lock()
+            .caps
+            .get(&client)
+            .is_some_and(|caps| caps.contains(capability))
+    }
+
     /// True if `client` takes typed input in a picker.
     pub fn takes_text(&self, client: u64) -> bool {
         self.lock().text.contains(&client)
@@ -257,6 +272,7 @@ impl UiHub {
     pub fn remove_client(&self, client: u64) {
         self.lock().attached.remove(&client);
         self.lock().text.remove(&client);
+        self.lock().caps.remove(&client);
         self.remove_where(|p| p.client == Some(client));
     }
 

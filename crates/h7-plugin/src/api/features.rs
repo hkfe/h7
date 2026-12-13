@@ -26,6 +26,7 @@ pub(crate) const KNOWN: &[&str] = &[
     "os_notify",
     "os_clipboard",
     "pick_text",
+    "ui_diff",
     "jobs",
     "tunnel",
     "reasoning",

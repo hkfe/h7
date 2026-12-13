@@ -124,11 +124,13 @@ pub enum Item {
     Relay(String),
     /// An AgentTunnel message this session got (`In`) or sent (`Out`).
     Tunnel(Box<TunnelItem>),
-    /// A plugin's own event: the lines its formatter made (empty: the fallback line).
+    /// A plugin's own event: the lines its formatter made (empty: the fallback line),
+    /// and the diff it showed under them.
     Custom {
         plugin: String,
         name: String,
         lines: Vec<Span>,
+        diff: Vec<FileDiff>,
     },
 }
 
@@ -877,10 +879,16 @@ impl Transcript {
             } => {
                 self.close_partial();
                 let lines = view.as_ref().map(|v| v.lines.clone()).unwrap_or_default();
+                let diff = view
+                    .as_ref()
+                    .and_then(|v| v.diff.as_deref())
+                    .map(diff::parse)
+                    .unwrap_or_default();
                 self.push(Item::Custom {
                     plugin: sanitize(plugin),
                     name: sanitize(name),
                     lines,
+                    diff,
                 });
             }
             AgentEvent::Reasoning {
@@ -1506,6 +1514,7 @@ fn wrap_item(
             plugin,
             name,
             lines: view,
+            diff,
         } => {
             // Under a dim row naming the plugin, each row behind a gutter: a
             // plugin's rows never pass for the user's or the agent's, whatever
@@ -1541,6 +1550,11 @@ fn wrap_item(
                     Some(Seg::new(g.custom, Tone::Dim)),
                     vec![Seg::new(text, Tone::Dim)],
                 ));
+            }
+            let limit = (!opened).then_some(diff::PREVIEW_ROWS);
+            for mut row in plugin_diff_rows(diff, width, limit, index, g) {
+                row.gutter = Some(Seg::new(g.custom, Tone::Dim));
+                rows.push(row);
             }
         }
     }
@@ -1732,7 +1746,12 @@ fn openable(item: &Item) -> bool {
     match item {
         Item::Reasoning { text, open, .. } => !*open && !text.trim().is_empty(),
         Item::Context(text) | Item::Relay(text) => display_width(text) > LONG_ROW,
-        Item::Custom { lines, .. } => lines.len() > CUSTOM_PREVIEW,
+        Item::Custom { lines, diff, .. } => {
+            lines.len() > CUSTOM_PREVIEW
+                || diff
+                    .iter()
+                    .any(|f| diff::body_lines(f) > diff::PREVIEW_ROWS)
+        }
         Item::Tunnel(t) => t.body.lines().count() > TUNNEL_PREVIEW,
         _ => false,
     }
@@ -2433,6 +2452,31 @@ fn tool_rows(
     }
 }
 
+/// Rows for a plugin's diff (`Widget::Diff`, a custom event's diff), drawn
+/// like an edit tool's: the path and its counts when the file is named or
+/// there are several, then the tinted rows, at most `limit` changed lines a
+/// file.
+pub fn plugin_diff_rows(
+    files: &[FileDiff],
+    width: usize,
+    limit: Option<usize>,
+    index: usize,
+    g: &Glyphs,
+) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let many = files.len() > 1;
+    for file in files {
+        if many || !file.path.is_empty() {
+            let mut segs =
+                vec![Seg::new(tools::spell_move(&sanitize(&file.path), g), Tone::Text).bold()];
+            segs.extend(counts(file.added, file.removed, "  ", g));
+            rows.push(Row::new(index, None, fit_segs(segs, width, g)));
+        }
+        rows.extend(diff::rows(file, width, limit, index, g));
+    }
+    rows
+}
+
 /// `  +A −R` after a path.
 fn counts(added: usize, removed: usize, lead: &str, g: &Glyphs) -> Vec<Seg> {
     vec![
@@ -2884,7 +2928,7 @@ mod tests {
             plugin: "build".into(),
             name: "result".into(),
             data: json!({}),
-            view: view.map(|lines| Block { lines }),
+            view: view.map(|lines| Block { lines, diff: None }),
         }
     }
 
@@ -2907,6 +2951,34 @@ mod tests {
             (rows[2].segs[0].tone, rows[2].segs[0].bold),
             (Tone::Text, true)
         );
+    }
+
+    #[test]
+    fn a_custom_event_shows_its_diff_tinted_under_its_lines() {
+        let event = AgentEvent::Custom {
+            plugin: "git".into(),
+            name: "diff".into(),
+            data: json!({}),
+            view: Some(Block {
+                lines: vec![Span::plain("staged")],
+                diff: Some("--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n keep\n-old\n+new\n".into()),
+            }),
+        };
+        let t = applied(&[event]);
+        let rows = wrap(t.items(), 40);
+        let text = texts(&rows);
+        assert_eq!(
+            text[..3],
+            ["  [git/diff]", "◇ staged", "◇ a.rs  +1 −1"],
+            "{text:?}"
+        );
+        assert!(text[3].contains("keep") && text[4].contains("old") && text[5].contains("new"));
+        assert_eq!(rows[4].bg, Some(crate::tui::theme::Surface::Del));
+        assert_eq!(rows[5].bg, Some(crate::tui::theme::Surface::Add));
+        for row in &rows[1..] {
+            let gutter = row.gutter.as_ref().map(|g| g.text.as_str());
+            assert_eq!(gutter, Some("◇"), "every plugin row behind the gutter");
+        }
     }
 
     #[test]

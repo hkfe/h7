@@ -154,6 +154,16 @@ pub fn scenes() -> Vec<Scene> {
             caption: "/tunnel: the last messages between sessions",
             app: tunnel_overlay(),
         },
+        Scene {
+            name: "plugin-diff",
+            caption: "A plugin's diff overlay (h7.ui diff widget), in the transcript's diff colours",
+            app: plugin_diff_overlay(),
+        },
+        Scene {
+            name: "plugin-diff-event",
+            caption: "A plugin's custom event with a diff under its lines",
+            app: plugin_diff_event(),
+        },
     ]
 }
 
@@ -849,6 +859,84 @@ fn tunnel_inbox() -> App {
             ),
         ],
     });
+    app
+}
+
+const PLUGIN_DIFF: &str = "diff --git a/src/config.rs b/src/config.rs
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -12,5 +12,6 @@ pub struct Config {
+     pub theme: String,
+-    pub idle_secs: u32,
++    pub idle_secs: u64,
++    pub bell: bool,
+ }
+ 
+ impl Config {
+@@ -40,3 +41,3 @@ impl Config {
+     fn load(path: &Path) -> Result<Config> {
+-        let text = fs::read_to_string(path)?;
++        let text = fs::read_to_string(path).context(\"cannot read the config\")?;
+         toml::from_str(&text).map_err(Into::into)
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -3,1 +3,1 @@
+-H7 wraps the agents.
++H7 wraps the coding agents you already use.
+";
+
+fn plugin_diff_overlay() -> App {
+    use h7_protocol::ui::{PanelSpec, Region, UiSnapshot, Widget};
+    let mut app = attached(&[capability::UI, capability::COMMANDS]);
+    feed(&mut app, conversation());
+    app.update(Action::UiSnapshot(UiSnapshot {
+        rev: 1,
+        panels: vec![PanelSpec {
+            id: "git/diff@1".into(),
+            plugin: "git".into(),
+            region: Region::Overlay,
+            title: "git diff".into(),
+            order: 0,
+            width: None,
+            height: None,
+            session: None,
+            client: Some(1),
+            events: vec![],
+            widget: Widget::Diff {
+                text: PLUGIN_DIFF.into(),
+            },
+        }],
+    }));
+    app
+}
+
+fn plugin_diff_event() -> App {
+    use h7_protocol::ui::{Block, Span, StyleToken};
+    let mut app = attached(&[capability::COMMANDS]);
+    feed(
+        &mut app,
+        vec![
+            AgentEvent::UserMessage {
+                text: "Make the idle timeout a u64".into(),
+                turn: Some(1),
+            },
+            AgentEvent::Custom {
+                plugin: "review".into(),
+                name: "suggestion".into(),
+                data: json!({}),
+                view: Some(Block {
+                    lines: vec![
+                        Span::styled("Suggested change", StyleToken::Title),
+                        Span::styled("src/config.rs: widen idle_secs", StyleToken::Dim),
+                    ],
+                    diff: Some(
+                        "--- a/src/config.rs\n+++ b/src/config.rs\n@@ -12,3 +12,3 @@\n     pub theme: String,\n-    pub idle_secs: u32,\n+    pub idle_secs: u64,\n }\n".into(),
+                    ),
+                }),
+            },
+        ],
+    );
     app
 }
 

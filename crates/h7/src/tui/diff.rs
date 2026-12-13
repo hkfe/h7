@@ -253,6 +253,46 @@ pub fn from_input(name: &str, input: &Value) -> Vec<FileDiff> {
     Vec::new()
 }
 
+/// The files of a diff a plugin sent (`Widget::Diff`, a custom event's
+/// diff): a Codex patch, a unified diff (with or without its `---`/`+++`
+/// header), else bare `+`, `-` and ` ` lines as one hunk without numbers.
+pub fn parse(text: &str) -> Vec<FileDiff> {
+    if text.contains("*** Begin Patch") {
+        let files = codex_patch(text);
+        if !files.is_empty() {
+            return files;
+        }
+    }
+    let files = unified_patch(text);
+    if !files.is_empty() {
+        return files;
+    }
+    if text.lines().any(|l| hunk_header(l).is_some()) {
+        return unified_patch(&format!("--- \n{text}"));
+    }
+    let lines: Vec<DiffLine> = text
+        .lines()
+        .filter_map(|line| match line.chars().next() {
+            Some('+') => Some(DiffLine::Add(line[1..].to_owned())),
+            Some('-') => Some(DiffLine::Del(line[1..].to_owned())),
+            Some(' ') => Some(DiffLine::Same(line[1..].to_owned())),
+            None => Some(DiffLine::Same(String::new())),
+            _ => None,
+        })
+        .collect();
+    if lines.iter().all(|l| matches!(l, DiffLine::Same(_))) {
+        return Vec::new();
+    }
+    vec![FileDiff::new(
+        String::new(),
+        vec![Hunk {
+            old_start: None,
+            new_start: None,
+            lines,
+        }],
+    )]
+}
+
 /// `*** Add File:` / `*** Update File:` (+ `*** Move to:`) / `*** Delete File:`.
 fn codex_patch(text: &str) -> Vec<FileDiff> {
     let mut files: Vec<(String, Vec<Hunk>)> = Vec::new();
@@ -724,6 +764,33 @@ mod tests {
             ]
         );
         assert_eq!((h[0].old_start, h[0].new_start), (Some(2), Some(2)));
+    }
+
+    #[test]
+    fn a_plugin_diff_parses_as_git_output_a_bare_hunk_a_patch_or_signed_lines() {
+        let git = "diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -3,2 +3,2 @@\n keep\n-old\n+new\n";
+        let files = parse(git);
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            (files[0].path.as_str(), files[0].added, files[0].removed),
+            ("src/a.rs", 1, 1)
+        );
+        assert_eq!(files[0].hunks[0].new_start, Some(3));
+
+        let bare = parse("@@ -1,1 +1,1 @@\n-a\n+b\n");
+        assert_eq!((bare.len(), bare[0].path.as_str()), (1, ""));
+        assert_eq!((bare[0].added, bare[0].removed), (1, 1));
+
+        let patch =
+            parse("*** Begin Patch\n*** Update File: s.rs\n@@\n-old\n+new\n*** End Patch\n");
+        assert_eq!(patch[0].path, "s.rs");
+
+        let signed = parse("+one\n two\n-three\nnot a diff line\n");
+        assert_eq!((signed[0].added, signed[0].removed), (1, 1));
+        assert_eq!(signed[0].hunks[0].lines.len(), 3);
+
+        assert!(parse("just some text\n").is_empty());
+        assert!(parse("").is_empty());
     }
 
     #[test]
