@@ -93,15 +93,20 @@ h7 config set plugins.git.status false
 | `fs.read = ["{project}"]` | Watching the project's files and its `.git` folder. |
 | `sessions = "drive"` | The helper session that writes a commit message: started, asked, closed. |
 
-It reads no file contents except `.gitignore` (to skip ignored folders when
-watching), writes nothing itself and uses no network. It drives no session
-but its own message writers.
+It reads no file itself except `.gitignore` (to skip ignored folders when
+watching). File contents reach it only through git's diff output: `/diff`
+shows it, and `/commit` without a message sends the diff to the message
+writer's backend. It writes nothing itself and uses no network. The only
+sessions it drives are its own message writers.
 
 ## Limits
 
 - Up to three repositories are watched at once; more are checked every 3
   seconds.
 - A diff shows its first 480 lines; longer lines are cut at 400 bytes.
+- The watch skips folders matched by `.gitignore`. An edit to a tracked file
+  inside such a folder shows at the next refresh that something else
+  triggers.
 - The message writer sees the first 48 KiB of the diff and has 3 minutes.
 
 ## Waiting for

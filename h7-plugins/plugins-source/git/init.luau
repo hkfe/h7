@@ -119,10 +119,17 @@ end
 -- The status line
 
 local function shorten(text: string, max: number): string
-    if utf8.len(text) and (utf8.len(text) :: number) <= max then
+    local n = utf8.len(text)
+    if n == nil then
+        -- Not UTF-8: bytes it is.
+        return if #text <= max then text else string.sub(text, 1, max - 1) .. "…"
+    end
+    if n <= max then
         return text
     end
-    return string.sub(text, 1, max - 1) .. "…"
+    -- Cut at a character boundary: the byte where character `max` starts.
+    local cut = utf8.offset(text, max) or (#text + 1)
+    return string.sub(text, 1, cut - 1) .. "…"
 end
 
 -- Segments for the bar ({ text, tone } each); nil outside a repository.
@@ -370,6 +377,9 @@ h7.status(function(ctx)
         end
         return nil
     end
+    if not h7.settings.get("status") then
+        return nil
+    end
     return status_text(ctx.session)
 end)
 
@@ -607,7 +617,9 @@ end
 
 -- A helper session in a mode that asks before any change writes the message; it is closed after.
 local function write_message(ctx, root: string, all: boolean): string
-    local diff_args = if all then { "diff", "HEAD", "--stat", "--patch", "--no-ext-diff" } else { "diff", "--cached", "--stat", "--patch", "--no-ext-diff" }
+    -- Before the first commit there is no HEAD: everything to commit is in the index.
+    local born = git(root, { "rev-parse", "--verify", "--quiet", "HEAD" }).code == 0
+    local diff_args = if all and born then { "diff", "HEAD", "--stat", "--patch", "--no-ext-diff" } else { "diff", "--cached", "--stat", "--patch", "--no-ext-diff" }
     local d = git(root, diff_args, 30000)
     if d.code ~= 0 then
         error({ code = "failed", message = failed("git diff", d) })
