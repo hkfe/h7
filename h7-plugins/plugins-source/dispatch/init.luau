@@ -289,12 +289,19 @@ local function integration_base(root: string): (string, string)
     return name, name
 end
 
+-- Whether git knows the dispatch's worktree: by its path, or by its branch being checked out
+-- (git may spell the path another way than H7's home does, e.g. a Windows 8.3 short name).
 local function worktree_exists(d): boolean
     local list = git_ok(d.root, { "worktree", "list", "--porcelain" }) or ""
     local want = string.lower(norm(d.worktree))
+    local branch = "refs/heads/" .. d.branch
     for _, line in string.split(list, "\n") do
+        line = (string.gsub(line, "\r$", ""))
         local path = string.match(line, "^worktree (.+)$")
-        if path and string.lower(norm((string.gsub(path, "\r$", "")))) == want then
+        if path and string.lower(norm(path)) == want then
+            return true
+        end
+        if string.match(line, "^branch (.+)$") == branch then
             return true
         end
     end
@@ -318,7 +325,15 @@ local function commit_leftovers(d)
     local status = git(d.worktree, { "status", "--porcelain" })
     if status ~= "" then
         git(d.worktree, { "add", "-A" })
-        git(d.worktree, { "commit", "-q", "-m", d.id .. ": " .. (d.title or "dispatch fix") })
+        local r = run("git", d.worktree, { "commit", "-q", "-m", d.id .. ": " .. (d.title or "dispatch fix") })
+        if r.code ~= 0 then
+            local out = (r.stderr or "") .. (r.stdout or "")
+            if string.find(out, "Author identity unknown", 1, true) or string.find(out, "tell me who you are", 1, true) then
+                fail("git has no user to commit the fix as in " .. d.root
+                    .. ": set one with git config --global user.name and user.email, then dispatch again")
+            end
+            fail("git commit: " .. why_of(r))
+        end
     end
 end
 
