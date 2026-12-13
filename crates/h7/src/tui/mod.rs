@@ -232,6 +232,8 @@ pub struct Look {
     /// Each change of the theme files (`theme_file::watch`); none in tests
     /// that do not ask.
     pub updates: Option<tokio::sync::watch::Receiver<theme_file::ThemeNews>>,
+    /// Where the theme files are, for the previews plugins ask for (`UiOp::Theme`).
+    pub themes: PathBuf,
 }
 
 /// The time, as `drive` reads it. Tests substitute one they can move.
@@ -282,6 +284,7 @@ pub fn run(args: TuiArgs) -> anyhow::Result<std::process::ExitCode> {
             capability::UI_DIFF.into(),
             capability::UI_ACTIONS.into(),
             capability::UI_FOCUS.into(),
+            capability::UI_THEME.into(),
             capability::LIVE_EVENTS.into(),
             capability::TUNNEL.into(),
             capability::OS.into(),
@@ -296,6 +299,7 @@ pub fn run(args: TuiArgs) -> anyhow::Result<std::process::ExitCode> {
         let (updates, _theme_watcher) = theme_file::watch(live, theme_warning);
         let caps = glyphs::Caps::detect(|k| std::env::var(k).ok(), args.ascii, cfg!(windows));
         let look = Look {
+            themes: theme_file::themes_dir(&h7_protocol::paths::home_dir()),
             palette,
             depth: theme::ColorDepth::detect(|k| std::env::var(k).ok(), caps.truecolor),
             updates: Some(updates),
@@ -1168,6 +1172,9 @@ where
             options.look.depth,
         )
     };
+    // A plugin's preview (`UiOp::Theme`), drawn instead of `palette` until it ends or the
+    // configured theme changes.
+    let mut preview: Option<Arc<theme::Palette>> = None;
     let mut theme = paint(&palette, clock.hour());
     let mut animation = Animation::new(Grain::Braille);
     let mut showing: Option<Showing> = None;
@@ -1354,7 +1361,7 @@ where
             }
             Wake::Tick => {
                 actions.push(Action::Tick(clock.now()));
-                let current = paint(&palette, clock.hour());
+                let current = paint(preview.as_ref().unwrap_or(&palette), clock.hour());
                 if current != theme {
                     theme = current;
                     dirty = true;
@@ -1375,6 +1382,7 @@ where
             }
             Wake::Theme(Some(news)) => {
                 palette = news.palette;
+                preview = None;
                 theme = paint(&palette, clock.hour());
                 app.set_keymap(news.keys);
                 if let Some(warning) = news.warning {
@@ -1407,6 +1415,20 @@ where
                     return Ok(());
                 }
                 requests.start(effect);
+            }
+            if let Some(request) = app.take_theme_request() {
+                preview = match request {
+                    None => None,
+                    Some(name) => match theme_file::load(&name, &options.look.themes) {
+                        Ok(shown) => Some(Arc::new(shown)),
+                        Err(error) => {
+                            app.flash(&format!("theme: {error}"));
+                            preview
+                        }
+                    },
+                };
+                theme = paint(preview.as_ref().unwrap_or(&palette), clock.hour());
+                dirty = true;
             }
         }
     }

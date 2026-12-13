@@ -69,6 +69,9 @@ pub struct UiState {
     /// server answers before it sends a patch, but the answer reaches the model by another
     /// path than notifications and can come in after patches: they are applied again over it.
     since_attach: Option<Vec<UiOp>>,
+    /// The theme preview a plugin asked for last (`UiOp::Theme`), until the runtime takes it:
+    /// `Some(None)` ends the preview.
+    theme_request: Option<Option<String>>,
 }
 
 /// The branch checked out in the repository `dir` is in (`.git` a directory,
@@ -124,6 +127,11 @@ impl UiState {
         self.since_attach = Some(Vec::new());
     }
 
+    /// The theme preview asked for since the last call, if any (`Some(None)`: end it).
+    pub fn take_theme_request(&mut self) -> Option<Option<String>> {
+        self.theme_request.take()
+    }
+
     pub fn snapshot(&mut self, snapshot: UiSnapshot) {
         let replay = self.since_attach.take().unwrap_or_default();
         let top = self.overlays.last().cloned();
@@ -132,8 +140,10 @@ impl UiState {
         let toasts = std::mem::take(&mut self.toasts);
         let focus = self.focus.take();
         let selected = std::mem::take(&mut self.selected);
+        let theme_request = self.theme_request.take();
         *self = UiState {
             toasts,
+            theme_request,
             ..UiState::default()
         };
         for panel in snapshot.panels {
@@ -189,6 +199,7 @@ impl UiState {
                     self.toasts.drain(..excess);
                 }
                 UiOp::SwitchSession { session_id } => switches.push(session_id),
+                UiOp::Theme { name } => self.theme_request = Some(name),
                 UiOp::Unknown => {}
             }
         }
@@ -958,6 +969,30 @@ mod tests {
         assert_eq!(ui.focus(), None);
         ui.tick(now + Duration::from_millis(1001));
         assert!(ui.toasts().is_empty());
+    }
+
+    #[test]
+    fn a_theme_preview_is_kept_for_the_runtime_latest_wins() {
+        let now = Instant::now();
+        let mut ui = UiState::default();
+        assert_eq!(ui.take_theme_request(), None);
+        let theme = |name: Option<&str>| UiOp::Theme {
+            name: name.map(str::to_owned),
+        };
+        ui.patch(vec![theme(Some("dusk")), theme(Some("paper"))], now);
+        ui.attaching();
+        ui.snapshot(UiSnapshot {
+            rev: 2,
+            panels: vec![],
+        });
+        assert_eq!(
+            ui.take_theme_request(),
+            Some(Some("paper".into())),
+            "a snapshot keeps it"
+        );
+        assert_eq!(ui.take_theme_request(), None, "taken once");
+        ui.patch(vec![theme(None)], now);
+        assert_eq!(ui.take_theme_request(), Some(None), "the preview ends");
     }
 
     #[test]

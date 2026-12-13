@@ -376,6 +376,15 @@ impl UiHub {
         });
     }
 
+    /// Shows the theme `name` on `client`'s window (every window without one) until told
+    /// otherwise; `None` ends the preview there (`UiOp::Theme`).
+    pub fn preview_theme(&self, client: Option<u64>, name: Option<String>) {
+        let _ = self.inner.directed.send(Directed {
+            client,
+            op: UiOp::Theme { name },
+        });
+    }
+
     /// The revision watch and the one-shot ops: for the per-client forwarders, and for tests
     /// in other crates that check what a plugin sent.
     pub fn subscribe(&self) -> (watch::Receiver<u64>, broadcast::Receiver<Directed>) {

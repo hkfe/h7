@@ -189,6 +189,7 @@ export type Segment = string | {
     priority: number?,
     command: string?,
 }
+export type ThemeInfo = { name: string, description: string?, builtin: boolean }
 export type BarOptions = { id: string?, priority: number?, session: string? }
 export type PickItem = string | { label: string, hint: string?, value: any }
 export type PickText = { placeholder: string?, initial: string?, label: string? }
@@ -283,3 +284,7 @@ ui.pick: (spec: PickSpec) -> ()
 ui.prompt: (spec: PromptSpec) -> ()
 ui.clear: (region: "header" | "statusline" | "inline" | "pick", id: string?) -> boolean
 ui.focused: (session: string?) -> boolean
+ui.theme.list: () -> { ThemeInfo }
+ui.theme.get: () -> string
+ui.theme.preview: (name: string?, opts: { client: number? }?) -> ()
+ui.theme.set: (name: string) -> ()

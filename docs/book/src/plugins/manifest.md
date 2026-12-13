@@ -24,6 +24,7 @@ memory = ["project"]
 net = ["api.github.com"]          # api = 2
 notify = true                     # api = 2
 clipboard = "write"               # api = 2
+themes = true                     # api = 2
 plugins = ["gitlib"]              # api = 2
 
 [dependencies]                    # api = 2
@@ -32,7 +33,7 @@ gitlib = "^1.0"
 
 `[plugin] api` is the plugin API version the plugin needs. This H7 has API
 2; a plugin that needs a newer one is refused with a message saying to
-update H7. `net`, `notify`, `clipboard`, `plugins` and `[dependencies]` need
+update H7. `net`, `notify`, `clipboard`, `themes`, `plugins` and `[dependencies]` need
 `api = 2`.
 
 | Key | Value | Grants |
@@ -44,6 +45,7 @@ update H7. `net`, `notify`, `clipboard`, `plugins` and `[dependencies]` need
 | `net` | host patterns: `api.example.com`, `*.example.com`, `127.0.0.1:11434` | `h7.http.request` to these hosts (see [h7.http](system.md#h7http)). The old `network = true` fails the load: list the hosts instead. |
 | `notify` | `true` or `false` | `h7.os.notify`. |
 | `clipboard` | `"none"` (default), `"read"`, `"write"` or `"read-write"` | `h7.os.clipboard.get` and `set`. |
+| `themes` | `true` or `false` | `h7.ui.theme.preview` and `set` (see [Themes](ui.md#themes)). Listing and reading the theme need nothing. |
 | `plugins` | plugin names | `h7.plugins.call` to them, hearing their events, and sending to their `plugin:` inbox (see [Libraries, calls and events](peers.md)). |
 | `[dependencies]` | library name = version requirement | `require("@<library>")`; the library loads first (at most 16). |
 

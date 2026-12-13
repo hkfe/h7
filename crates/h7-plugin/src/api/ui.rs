@@ -952,7 +952,7 @@ mod tests {
             .await;
             assert_eq!(
                 got,
-                "clear,focused,formatter,header,notify,panel,pick,prompt,remove,statusline,update"
+                "clear,focused,formatter,header,notify,panel,pick,prompt,remove,statusline,theme,update"
             );
             assert!(!got.contains("mode") && !got.contains("permission"));
         });

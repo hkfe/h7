@@ -29,6 +29,7 @@ pub(crate) const KNOWN: &[&str] = &[
     "ui_diff",
     "ui_actions",
     "ui_focus",
+    "ui_theme",
     "jobs",
     "tunnel",
     "reasoning",
@@ -53,6 +54,7 @@ pub(crate) fn all() -> Vec<&'static str> {
         super::job::FEATURES,
         super::tunnel::FEATURES,
         super::text::FEATURES,
+        super::theme::FEATURES,
         CORE,
     ]
     .concat()

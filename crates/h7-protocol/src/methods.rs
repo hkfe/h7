@@ -141,6 +141,9 @@ pub mod capability {
     /// `ui.focus`: a window says when it gains or loses the user's focus, so plugins can
     /// tell whether anyone is watching a session (`h7.ui.focused`). Advertised with `ui`.
     pub const UI_FOCUS: &str = "ui_focus";
+    /// `UiOp::Theme`: a window that lists it previews the themes plugins name. Advertised
+    /// with `ui`, which is when plugins can read and set the theme (`h7.ui.theme`).
+    pub const UI_THEME: &str = "ui_theme";
     /// `session.answer`: a client may answer an agent's questions (an
     /// `ApprovalRequested` for `AskUserQuestion`) itself; without it a client
     /// shows them as an ordinary approval.

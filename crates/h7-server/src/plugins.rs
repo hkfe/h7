@@ -353,6 +353,14 @@ pub trait SessionActions: Send + Sync {
     fn ui(&self) -> Option<UiHub> {
         None
     }
+    /// The theme `config.toml` picks, if it names one.
+    fn theme(&self) -> Option<String> {
+        None
+    }
+    /// Writes `theme = "<name>"` into `config.toml`; every window redraws with it.
+    fn set_theme(&self, _name: &str) -> Result<(), CoreError> {
+        Err(CoreError::Unavailable)
+    }
     /// Records `AgentEvent::Custom` from `plugin` in the session; returns its seq.
     async fn emit(
         &self,
@@ -635,6 +643,17 @@ impl SessionActions for ServerActions {
 
     fn ui(&self) -> Option<UiHub> {
         self.0.upgrade().map(|state| state.ui().clone())
+    }
+
+    fn theme(&self) -> Option<String> {
+        self.0.upgrade()?.config().theme()
+    }
+
+    fn set_theme(&self, name: &str) -> Result<(), CoreError> {
+        self.state()?
+            .config()
+            .set_theme(name)
+            .map_err(|e| CoreError::Invalid(e.to_string()))
     }
 
     async fn emit(
