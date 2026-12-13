@@ -51,6 +51,7 @@ use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use futures_core::Stream;
 use h7_client::{Client, ClientError};
 use h7_protocol::event::AgentEvent;
+use h7_protocol::input::{MentionCompleteParams, MentionCompleteResult};
 use h7_protocol::methods::{
     Empty, SessionAnswerParams, SessionApproveParams, SessionCreateParams, SessionCreateResult,
     SessionEventParams, SessionIdParams, SessionInfo, SessionListResult, SessionSendParams,
@@ -62,7 +63,7 @@ use h7_protocol::plugin::{
     PluginApprovalNeededParams, PluginApproveParams, PluginListResult, PluginState,
     StatusUpdatedParams,
 };
-use h7_protocol::rpc::Notification;
+use h7_protocol::rpc::{Notification, code};
 use h7_protocol::ui::{UiOp, UiPatchParams, UiSnapshot};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
@@ -83,6 +84,10 @@ const TICK: Duration = Duration::from_millis(250);
 /// How often it does while something works: the spinner moves at 10 frames
 /// a second.
 pub const TICK_FAST: Duration = Duration::from_millis(100);
+
+/// How long a mention query waits for the next key before it is asked: only
+/// the newest is, so typing never queues work on the plugins.
+const MENTION_DEBOUNCE: Duration = Duration::from_millis(80);
 
 /// How often the model is told the time now: fast while the session on screen
 /// works (the spinner and the clocks move), unless the terminal asked for less
@@ -260,6 +265,7 @@ pub fn run(args: TuiArgs) -> anyhow::Result<std::process::ExitCode> {
             vec![
                 capability::COMMANDS.into(),
                 capability::COMPLETION.into(),
+                capability::INPUT_HOOKS.into(),
                 capability::PLUGIN_APPROVALS.into(),
                 capability::UI_TEXT.into(),
             ],
@@ -439,6 +445,8 @@ struct Requests {
     outcomes: mpsc::UnboundedSender<Outcome>,
     /// Session lists asked for so far.
     lists: Arc<AtomicU64>,
+    /// The newest mention query asked for (`Effect::MentionComplete`).
+    mentions: Arc<AtomicU64>,
     #[cfg(test)]
     fault: Option<fn(&Effect)>,
 }
@@ -452,6 +460,7 @@ impl Requests {
             tasks: JoinSet::new(),
             outcomes,
             lists: Arc::new(AtomicU64::new(0)),
+            mentions: Arc::new(AtomicU64::new(0)),
             #[cfg(test)]
             fault: options.fault,
         }
@@ -476,6 +485,12 @@ impl Requests {
             }
             let outcome = match answer.await {
                 Ok(outcome) => outcome,
+                Err(ClientError::Rpc(error)) if error.code == code::MESSAGE_REFUSED => {
+                    Some(Outcome::Action(Action::Refused {
+                        effect: Box::new(effect),
+                        reason: error.message,
+                    }))
+                }
                 Err(error) => {
                     let message = failure(&effect, &error);
                     Some(Outcome::Action(Action::RequestFailed { effect, message }))
@@ -498,11 +513,15 @@ impl Requests {
             session_id: session_id.clone(),
         };
         match effect {
-            Effect::Send { session_id, text } => {
+            Effect::Send {
+                session_id,
+                text,
+                mentions,
+            } => {
                 let params = SessionSendParams {
                     session_id: session_id.clone(),
                     text: text.clone(),
-                    mentions: Vec::new(),
+                    mentions: mentions.clone(),
                 };
                 answer(
                     client.start_request(method::SESSION_SEND, params),
@@ -622,6 +641,7 @@ impl Requests {
                     Some(Outcome::Action(Action::Commands {
                         commands: listed.commands,
                         keys: listed.keys,
+                        mentions: listed.mentions,
                     }))
                 },
             ),
@@ -646,9 +666,36 @@ impl Requests {
                             session_id: reply_session,
                             input,
                             candidates: done.candidates,
+                            items: done.items,
                         }))
                     },
                 )
+            }
+            Effect::MentionComplete {
+                session_id,
+                query,
+                generation,
+            } => {
+                self.mentions.store(*generation, Ordering::Relaxed);
+                let (client, latest, generation) =
+                    (Arc::clone(client), Arc::clone(&self.mentions), *generation);
+                let params = MentionCompleteParams {
+                    session_id: session_id.clone(),
+                    query: query.clone(),
+                };
+                Box::pin(async move {
+                    tokio::time::sleep(MENTION_DEBOUNCE).await;
+                    if latest.load(Ordering::Relaxed) != generation {
+                        return Ok(None);
+                    }
+                    let found: MentionCompleteResult = client
+                        .start_request(method::MENTION_COMPLETE, params)
+                        .await?;
+                    Ok(Some(Outcome::Action(Action::Mentions {
+                        generation,
+                        items: found.items,
+                    })))
+                })
             }
             Effect::Walk { root } => {
                 let root = root.clone();
@@ -750,6 +797,7 @@ fn failure(effect: &Effect, error: &ClientError) -> String {
             return format!("could not approve plugin {name}: {error}");
         }
         Effect::Walk { .. } => "could not list files",
+        Effect::MentionComplete { .. } => "could not ask for mentions",
         Effect::ListPlugins => "could not list plugins",
         Effect::AttachUi => "could not show plugin panels",
         // The plugin's own toast already names what went wrong.

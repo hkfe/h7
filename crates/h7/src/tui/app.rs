@@ -14,6 +14,9 @@ use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use h7_protocol::event::{AgentEvent, SessionState, ToolKind};
+use h7_protocol::input::{
+    CompletionItem, MAX_MENTION_QUERY_CHARS, MentionInfo, MentionItem, MentionRef,
+};
 use h7_protocol::methods::ROLE_LABEL;
 use h7_protocol::methods::{SessionInfo, capability};
 use h7_protocol::plugin::{
@@ -195,12 +198,26 @@ pub enum Action {
     Commands {
         commands: Vec<CommandInfo>,
         keys: Vec<KeyBinding>,
+        /// The `@` providers of the plugins (`input_hooks`).
+        mentions: Vec<MentionInfo>,
     },
     /// The server's `command.complete` answer for the input as it was asked.
     Completions {
         session_id: String,
         input: String,
         candidates: Vec<String>,
+        /// The candidates with labels and details (`input_hooks`).
+        items: Vec<CompletionItem>,
+    },
+    /// The server's `mention.complete` answer to query number `generation`.
+    Mentions {
+        generation: u64,
+        items: Vec<MentionItem>,
+    },
+    /// A plugin's pre-send hook refused what `effect` sent (`MESSAGE_REFUSED`).
+    Refused {
+        effect: Box<Effect>,
+        reason: String,
     },
     /// The paths under `root` (`Effect::Walk`'s answer).
     Walked {
@@ -235,6 +252,8 @@ pub enum Effect {
     Send {
         session_id: String,
         text: String,
+        /// The accepted mentions still in `text` (`input_hooks`).
+        mentions: Vec<MentionRef>,
     },
     Create {
         text: Option<String>,
@@ -282,6 +301,13 @@ pub enum Effect {
     /// List the paths under `root` for `@` mentions, off the UI thread.
     Walk {
         root: PathBuf,
+    },
+    /// Ask the plugins' `@` providers (`mention.complete`). The runtime waits
+    /// `MENTION_DEBOUNCE` first and drops it if a newer one came meanwhile.
+    MentionComplete {
+        session_id: String,
+        query: String,
+        generation: u64,
     },
     /// Answer a plugin's request for permissions (`plugin.approve`).
     ApprovePlugin {
@@ -472,6 +498,21 @@ type Ranked = Vec<(usize, Vec<usize>)>;
 /// How long a walk is reused before the popup asks for a fresh one.
 const WALK_MAX_AGE: Duration = Duration::from_secs(10);
 
+/// Files listed under the plugins' mention items, at most.
+const FILES_WITH_MENTIONS: usize = 50;
+
+/// Accepted mentions kept for the next send, at most (the oldest go first).
+const MAX_ACCEPTED_MENTIONS: usize = 16;
+
+/// What picking a popup entry puts in the input instead of its label: a
+/// rich item's value, or a plugin's `@value` mention.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pick {
+    text: String,
+    /// The mention to send with the message while `text` is still in it.
+    mention: Option<MentionRef>,
+}
+
 /// The completion popup: what `App::popup` says the view should list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PopupModel {
@@ -485,6 +526,8 @@ pub struct PopupModel {
     pub completion: Completion,
     /// Where the token being completed starts, in the input's bytes.
     start: usize,
+    /// What picking entry `i` puts in the input, when not its label.
+    picks: Vec<Option<Pick>>,
 }
 
 impl PopupModel {
@@ -526,6 +569,19 @@ pub struct App {
     arg_values: Option<(String, String, Vec<String>)>,
     /// (session id, input) being fetched for `arg_values`.
     arg_asked: Option<(String, String)>,
+    /// The rich candidates of a plugin's `string` or `rest` argument, from
+    /// `command.complete` (`input_hooks`): (session id, input asked at, items).
+    arg_items: Option<(String, String, Vec<CompletionItem>)>,
+    /// The plugins' `@` providers, from the last `command.list`.
+    mention_providers: Vec<MentionInfo>,
+    /// (session id, query) of the newest `mention.complete` asked.
+    mention_asked: Option<(String, String)>,
+    /// Bumped on every mention query; an answer to an older one is dropped.
+    mention_generation: u64,
+    /// The answer to the newest mention query: (session id, query, items).
+    mention_items: Option<(String, String, Vec<MentionItem>)>,
+    /// Mentions picked from the popup, sent while their `@value` is in the text.
+    accepted_mentions: Vec<MentionRef>,
     /// What to do with the modes once they arrive: the picker or Shift+Tab
     /// asked while the session's modes were not known yet.
     modes_wanted: Option<(String, ModesFor)>,
@@ -624,6 +680,12 @@ impl App {
             arg_values: None,
             arg_asked: None,
             modes_wanted: None,
+            arg_items: None,
+            mention_providers: Vec::new(),
+            mention_asked: None,
+            mention_generation: 0,
+            mention_items: None,
+            accepted_mentions: Vec::new(),
             typed_command: None,
             capabilities,
             commands: Vec::new(),
@@ -760,21 +822,38 @@ impl App {
                 }
                 effects
             }
-            Action::Commands { commands, keys } => {
+            Action::Commands {
+                commands,
+                keys,
+                mentions,
+            } => {
                 self.arg_values = None;
                 self.arg_asked = None;
+                self.arg_items = None;
                 self.commands = commands
                     .into_iter()
                     .filter(|c| !is_tui_command(&c.name))
                     .collect();
                 self.keys = keys;
+                self.mention_providers = mentions;
                 Vec::new()
             }
+            Action::Mentions { generation, items } => {
+                // Only the answer to the newest query; typing on made the rest stale.
+                if generation == self.mention_generation
+                    && let Some((session_id, query)) = self.mention_asked.clone()
+                {
+                    self.mention_items = Some((session_id, query, items));
+                }
+                Vec::new()
+            }
+            Action::Refused { effect, reason } => self.refused(*effect, &reason),
             Action::CommandsChanged => vec![Effect::ListCommands],
             Action::Completions {
                 session_id,
                 input,
                 candidates,
+                items,
             } => {
                 // Asked for the permissions picker or Shift+Tab: the backend's
                 // modes, kept for the popup's `/permissions ` too.
@@ -796,6 +875,9 @@ impl App {
                     .is_some_and(|(s, i)| *s == session_id && *i == input)
                 {
                     self.arg_asked = None;
+                    if self.has_capability(capability::INPUT_HOOKS) {
+                        self.arg_items = Some((session_id.clone(), input.clone(), items));
+                    }
                     self.arg_values = Some((session_id, input, candidates));
                 } else {
                     self.completions(&input, &candidates);
@@ -856,6 +938,11 @@ impl App {
             }
             Action::State { session_id, state } => self.state(&session_id, state),
             Action::RequestFailed { effect, message } => {
+                // The popup goes on with the files: a provider that cannot
+                // answer is not worth a line in the status bar on every key.
+                if let Effect::MentionComplete { .. } = effect {
+                    return Vec::new();
+                }
                 // A failed fetch for the popup can be asked again.
                 if let Effect::Complete {
                     session_id,
@@ -1070,6 +1157,7 @@ impl App {
         }
         effects.extend(self.popup_fetch());
         effects.extend(self.walk_fetch());
+        effects.extend(self.mention_fetch());
         effects
     }
 
@@ -1904,7 +1992,22 @@ impl App {
             }
             Command::Complete => {
                 let (entry, _) = popup.picked()?;
-                self.popup_pick(popup, &entry.label);
+                let index = popup.ranked.get(popup.selected).map(|(i, _)| *i)?;
+                match popup.picks.get(index).cloned().flatten() {
+                    Some(pick) => {
+                        self.popup_pick(popup, &pick.text);
+                        if let Some(mention) = pick.mention {
+                            self.accepted_mentions.retain(|m| *m != mention);
+                            self.accepted_mentions.push(mention);
+                            let over = self
+                                .accepted_mentions
+                                .len()
+                                .saturating_sub(MAX_ACCEPTED_MENTIONS);
+                            self.accepted_mentions.drain(..over);
+                        }
+                    }
+                    None => self.popup_pick(popup, &entry.label),
+                }
                 let refresh = matches!(popup.completion, Completion::Commands { .. });
                 Some(if refresh {
                     vec![Effect::ListCommands]
@@ -1953,6 +2056,10 @@ impl App {
             return None;
         }
         let facts = self.status_facts();
+        // Rich items and mentions: kept in the order given, picked as `picks` says.
+        let mut keep_order = false;
+        let mut picks: Vec<Option<Pick>> = Vec::new();
+        let mut file_matches: Ranked = Vec::new();
         let (title, entries, query) = match &completion {
             Completion::Commands { query } => (
                 "Commands".to_owned(),
@@ -2043,34 +2150,98 @@ impl App {
                         .collect(),
                     // The path walker comes later.
                     ArgKind::Path => return None,
-                    ArgKind::Rest | ArgKind::String => vec![hint(spec)],
+                    ArgKind::Rest | ArgKind::String => {
+                        let items = self.rich_items(command, *index, query);
+                        if items.is_empty() {
+                            vec![hint(spec)]
+                        } else {
+                            // The plugin matched them already: its order stays.
+                            keep_order = true;
+                            picks = items
+                                .iter()
+                                .map(|item| {
+                                    Some(Pick {
+                                        text: item.value.clone(),
+                                        mention: None,
+                                    })
+                                })
+                                .collect();
+                            items
+                                .into_iter()
+                                .map(|item| Entry {
+                                    label: transcript::sanitize(item.shown()),
+                                    detail: transcript::sanitize(&item.detail),
+                                    tag: String::new(),
+                                    current: false,
+                                    disabled: None,
+                                    danger: false,
+                                    lead: Vec::new(),
+                                    tag_tone: None,
+                                })
+                                .collect()
+                        }
+                    }
                 };
                 (title, entries.into(), query.clone())
             }
             Completion::Path { query } => {
-                let cache = self
-                    .walk
-                    .as_ref()
-                    .filter(|w| w.root == self.mention_root())?;
-                (
-                    "Files".to_owned(),
-                    Arc::clone(&cache.entries),
-                    query.clone(),
-                )
-            }
-        };
-        let ranked = if let Completion::Path { .. } = completion
-            && let Some(cache) = &self.walk
-        {
-            let mut memo = cache.memo.lock().unwrap_or_else(|e| e.into_inner());
-            match memo.as_ref().filter(|(q, _)| *q == query) {
-                Some((_, ranked)) => ranked.clone(),
-                None => {
-                    let ranked = popup::rank(&entries, &query);
-                    *memo = Some((query.clone(), ranked.clone()));
-                    ranked
+                let cache = self.walk.as_ref().filter(|w| w.root == self.mention_root());
+                let mentions = self.mention_matches(query);
+                if mentions.is_empty() {
+                    (
+                        "Files".to_owned(),
+                        Arc::clone(&cache?.entries),
+                        query.clone(),
+                    )
+                } else {
+                    // The plugins' items first, in their order, then the best files.
+                    keep_order = true;
+                    let files = cache
+                        .map(|cache| self.ranked_walk(cache, query))
+                        .unwrap_or_default();
+                    let mut entries = Vec::new();
+                    for item in mentions {
+                        entries.push(Entry {
+                            label: transcript::sanitize(item.shown()),
+                            detail: transcript::sanitize(&item.detail),
+                            tag: transcript::sanitize(&item.provider),
+                            current: false,
+                            disabled: None,
+                            danger: false,
+                            lead: Vec::new(),
+                            tag_tone: None,
+                        });
+                        picks.push(Some(Pick {
+                            text: format!("@{}", item.value),
+                            mention: Some(MentionRef {
+                                provider: item.provider,
+                                value: item.value,
+                            }),
+                        }));
+                    }
+                    let cache_entries = cache.map(|c| Arc::clone(&c.entries));
+                    for (i, matched) in files.into_iter().take(FILES_WITH_MENTIONS) {
+                        if let Some(entry) = cache_entries.as_ref().and_then(|e| e.get(i)) {
+                            file_matches.push((entries.len(), matched));
+                            entries.push(entry.clone());
+                        }
+                    }
+                    ("Mentions".to_owned(), entries.into(), query.clone())
                 }
             }
+        };
+        let ranked = if keep_order {
+            let mut ranked: Ranked = (0..entries.len()).map(|i| (i, Vec::new())).collect();
+            for (i, matched) in file_matches {
+                if let Some(slot) = ranked.get_mut(i) {
+                    slot.1 = matched;
+                }
+            }
+            ranked
+        } else if let Completion::Path { .. } = completion
+            && let Some(cache) = &self.walk
+        {
+            self.ranked_walk(cache, &query)
         } else if entries.iter().all(|e| e.disabled.is_some()) {
             (0..entries.len()).map(|i| (i, Vec::new())).collect()
         } else {
@@ -2098,7 +2269,138 @@ impl App {
             selected,
             completion,
             start,
+            picks,
         })
+    }
+
+    /// The rich items of argument `index` of `/command` that still fit
+    /// `query`: from the newest answer for this argument of this session,
+    /// so that the list follows typing while the next answer is on its way.
+    fn rich_items(&self, command: &str, index: usize, query: &str) -> Vec<CompletionItem> {
+        let Some((session_id, asked, items)) = &self.arg_items else {
+            return Vec::new();
+        };
+        if Some(session_id.as_str()) != self.active.as_deref()
+            || !asked.starts_with(&self.popup_asked(command, index))
+        {
+            return Vec::new();
+        }
+        items
+            .iter()
+            .filter(|item| item.value.starts_with(query))
+            .cloned()
+            .collect()
+    }
+
+    /// The plugins' mention items for `@query`: the newest answer, if it was
+    /// for this query or one it grew from (then only the items still fitting).
+    fn mention_matches(&self, query: &str) -> Vec<MentionItem> {
+        let Some((session_id, asked, items)) = &self.mention_items else {
+            return Vec::new();
+        };
+        if Some(session_id.as_str()) != self.active.as_deref() || !query.starts_with(asked.as_str())
+        {
+            return Vec::new();
+        }
+        items
+            .iter()
+            .filter(|item| {
+                asked == query
+                    || popup::fuzzy(&item.value, query).is_some()
+                    || popup::fuzzy(item.shown(), query).is_some()
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Asks the plugins' `@` providers when `@query` is being typed: once per
+    /// query, the runtime holding each back a moment while typing goes on.
+    fn mention_fetch(&mut self) -> Vec<Effect> {
+        let query = match popup::completion_at(self.input.text(), self.input.cursor) {
+            Some(Completion::Path { query }) if self.popup_open() => query,
+            _ => return Vec::new(),
+        };
+        if self.mention_providers.is_empty()
+            || !self.has_capability(capability::INPUT_HOOKS)
+            || query.chars().count() > MAX_MENTION_QUERY_CHARS
+        {
+            return Vec::new();
+        }
+        let Some(session_id) = self.active.clone() else {
+            return Vec::new();
+        };
+        let wanted = (session_id.clone(), query.clone());
+        if self.mention_asked.as_ref() == Some(&wanted) {
+            return Vec::new();
+        }
+        self.mention_generation += 1;
+        self.mention_asked = Some(wanted);
+        vec![Effect::MentionComplete {
+            session_id,
+            query,
+            generation: self.mention_generation,
+        }]
+    }
+
+    /// The accepted mentions whose `@value` is still in `text`; forgets them all.
+    fn take_mentions(&mut self, text: &str) -> Vec<MentionRef> {
+        self.accepted_mentions
+            .drain(..)
+            .filter(|m| {
+                let token = format!("@{}", m.value);
+                text.split_whitespace().any(|word| word == token)
+            })
+            .collect()
+    }
+
+    /// A plugin refused what was sent: the text comes back into the input,
+    /// unless something new was typed meanwhile, and the reason shows.
+    fn refused(&mut self, effect: Effect, reason: &str) -> Vec<Effect> {
+        let text = match effect {
+            Effect::Send {
+                session_id, text, ..
+            } => {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.info.id == session_id)
+                    && let Some(at) = session.queued.iter().position(|q| *q == text)
+                {
+                    session.queued.remove(at);
+                }
+                Some(text)
+            }
+            Effect::Create { text } => {
+                self.awaiting_create = false;
+                if self
+                    .status
+                    .as_ref()
+                    .is_some_and(|s| s.text == self.starting_message())
+                {
+                    self.status = None;
+                }
+                text
+            }
+            _ => None,
+        };
+        if let Some(text) = text
+            && self.input.text().trim().is_empty()
+        {
+            self.input.set_text(text);
+        }
+        let until = self.now + FAILURE_SHOWN_FOR;
+        self.set_status(reason, Some(until));
+        Vec::new()
+    }
+
+    /// The walk ranked for `query`, from its memo when the query is the same.
+    fn ranked_walk(&self, cache: &WalkCache, query: &str) -> Ranked {
+        let mut memo = cache.memo.lock().unwrap_or_else(|e| e.into_inner());
+        match memo.as_ref().filter(|(q, _)| q == query) {
+            Some((_, ranked)) => ranked.clone(),
+            None => {
+                let ranked = popup::rank(&cache.entries, query);
+                *memo = Some((query.to_owned(), ranked.clone()));
+                ranked
+            }
+        }
     }
 
     /// Whether a popup may open now (it still needs something to complete).
@@ -2217,16 +2519,28 @@ impl App {
         let Some(session_id) = self.active.clone() else {
             return Vec::new();
         };
-        let missing = self
-            .commands
-            .iter()
-            .find(|c| c.name == command)
+        let info = self.commands.iter().find(|c| c.name == command);
+        let missing = info
             .and_then(|c| c.args.get(index))
             .is_some_and(|a| a.kind == ArgKind::Enum && a.values.is_empty());
-        if !missing || !self.has_capability(capability::COMPLETION) {
+        // A plugin's free-text argument may have a `complete` function: its
+        // items are asked for as the word grows (`input_hooks`).
+        let rich = self.has_capability(capability::INPUT_HOOKS)
+            && info.is_some_and(|c| {
+                c.plugin != BUILTIN_PLUGIN
+                    && c.args
+                        .get(index)
+                        .or_else(|| c.args.last().filter(|a| a.kind == ArgKind::Rest))
+                        .is_some_and(|a| matches!(a.kind, ArgKind::String | ArgKind::Rest))
+            });
+        if !(missing || rich) || !self.has_capability(capability::COMPLETION) {
             return Vec::new();
         }
-        let asked = self.popup_asked(&command, index);
+        let asked = if rich {
+            self.input.text()[..self.input.cursor].to_owned()
+        } else {
+            self.popup_asked(&command, index)
+        };
         if self
             .arg_values
             .as_ref()
@@ -2441,9 +2755,18 @@ impl App {
                         session.queued.push(text.clone());
                     }
                 }
-                vec![Effect::Send { session_id, text }]
+                let mentions = self.take_mentions(&text);
+                vec![Effect::Send {
+                    session_id,
+                    text,
+                    mentions,
+                }]
             }
-            None => self.create(Some(text)),
+            None => {
+                // A new session: nothing was asked of its providers.
+                self.accepted_mentions.clear();
+                self.create(Some(text))
+            }
         }
     }
 
@@ -4531,6 +4854,7 @@ mod model_tests {
         Action::Commands {
             commands,
             keys: Vec::new(),
+            mentions: Vec::new(),
         }
     }
 
@@ -5265,6 +5589,7 @@ mod model_tests {
         Effect::Send {
             session_id: id.into(),
             text: text.into(),
+            mentions: Vec::new(),
         }
     }
 
@@ -6881,7 +7206,8 @@ mod model_tests {
                 app.update(key(KeyCode::Enter)),
                 vec![Effect::Send {
                     session_id: "s1".into(),
-                    text: line.into()
+                    text: line.into(),
+                    mentions: Vec::new(),
                 }],
                 "{line}"
             );
@@ -6976,7 +7302,8 @@ mod model_tests {
             app.update(key(KeyCode::Enter)),
             vec![Effect::Send {
                 session_id: "s1".into(),
-                text: "/notes".into()
+                text: "/notes".into(),
+                mentions: Vec::new(),
             }]
         );
     }
@@ -7163,6 +7490,7 @@ mod model_tests {
             session_id: "s1".into(),
             input: "/pick ".into(),
             candidates: vec!["alpha".into(), "beta".into()],
+            items: Vec::new(),
         });
         assert_eq!(app.input_text(), "/pick ");
         let popup = app.popup().expect("popup");
@@ -7187,6 +7515,7 @@ mod model_tests {
             session_id: "s1".into(),
             input: "/pick ".into(),
             candidates: vec!["alpha".into()],
+            items: Vec::new(),
         });
         assert!(app.popup().is_some_and(|p| !p.is_hint()));
         app.switch_to("s2");
@@ -7323,6 +7652,7 @@ mod model_tests {
             session_id: "s1".into(),
             input: input.into(),
             candidates: candidates.iter().map(|c| (*c).to_owned()).collect(),
+            items: Vec::new(),
         }
     }
 
@@ -7407,6 +7737,7 @@ mod model_tests {
         app.update(Action::Commands {
             commands: vec![review_command()],
             keys: vec![binding("ctrl+g", "review", "README.md bugs")],
+            mentions: Vec::new(),
         });
         assert_eq!(
             app.update(Action::Key(KeyEvent::new(
@@ -7425,6 +7756,7 @@ mod model_tests {
         app.update(Action::Commands {
             commands: vec![review_command()],
             keys: vec![binding("ctrl+n", "review", "")],
+            mentions: Vec::new(),
         });
         let effects = app.update(ctrl('n'));
         assert!(
@@ -7442,6 +7774,7 @@ mod model_tests {
         app.update(Action::Commands {
             commands: vec![review_command()],
             keys: vec![binding("ctrl+n", "review", ""), binding("f1", "review", "")],
+            mentions: Vec::new(),
         });
         let review = vec![Effect::RunCommand {
             session_id: "s1".into(),
@@ -7526,6 +7859,7 @@ mod model_tests {
                 binding("ctrl+t", "model", "x"),
                 binding("ctrl+g", "help", ""),
             ],
+            mentions: Vec::new(),
         });
         for c in ['q', 't', 'g'] {
             assert_eq!(app.update(ctrl(c)), [], "ctrl+{c}");
@@ -8069,6 +8403,7 @@ mod model_tests {
             app.update(Action::Commands {
                 commands: vec![],
                 keys: vec![binding("f2", "mine", "")],
+                mentions: Vec::new(),
             });
             app.update(snapshot(vec![list(
                 "a",
@@ -8187,6 +8522,297 @@ mod model_tests {
             app.update(snapshot(vec![]));
             assert_eq!(app.ui().toasts().len(), 1);
         }
+    }
+
+    // ----- M10 Task 15: rich completion, @ mentions, refusals -----
+
+    fn item(value: &str, label: &str, detail: &str) -> CompletionItem {
+        CompletionItem {
+            value: value.into(),
+            label: label.into(),
+            detail: detail.into(),
+        }
+    }
+
+    fn mention(value: &str) -> MentionItem {
+        MentionItem {
+            provider: "notes".into(),
+            value: value.into(),
+            label: format!("{value} note"),
+            detail: "kept".into(),
+        }
+    }
+
+    /// A plugin command whose one argument is free text.
+    fn note_command() -> CommandInfo {
+        CommandInfo {
+            name: "note".into(),
+            description: "Show a note".into(),
+            plugin: "p".into(),
+            args: vec![h7_protocol::plugin::ArgSpec {
+                name: "title".into(),
+                kind: ArgKind::String,
+                description: String::new(),
+                values: vec![],
+                optional: false,
+            }],
+        }
+    }
+
+    /// An app on "s1" whose server has input hooks, `/note` and one `@` provider.
+    fn hooked_app() -> App {
+        let mut app = attached_with(&["commands", "completion", "input_hooks"]);
+        app.update(Action::Commands {
+            commands: vec![note_command()],
+            keys: vec![],
+            mentions: vec![MentionInfo {
+                name: "notes".into(),
+                description: "Notes".into(),
+                plugin: "p".into(),
+            }],
+        });
+        app
+    }
+
+    /// Types `text` key by key and returns every effect.
+    fn type_keys(app: &mut App, text: &str) -> Vec<Effect> {
+        text.chars()
+            .flat_map(|c| app.update(key(KeyCode::Char(c))))
+            .collect()
+    }
+
+    fn mention_asks(effects: &[Effect]) -> Vec<(String, u64)> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::MentionComplete {
+                    query, generation, ..
+                } => Some((query.clone(), *generation)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn labels(app: &App) -> Vec<String> {
+        let popup = app.popup().expect("a popup");
+        popup
+            .ranked
+            .iter()
+            .map(|(i, _)| popup.entries[*i].label.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_plugin_argument_asks_for_rich_items_as_it_grows() {
+        let mut app = hooked_app();
+        let effects = type_keys(&mut app, "/note a");
+        let asks: Vec<&str> = effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Complete { args, .. } => Some(args.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asks, ["", "a"]);
+        app.update(Action::Completions {
+            session_id: "s1".into(),
+            input: "/note a".into(),
+            candidates: vec!["alpha".into(), "april".into()],
+            items: vec![item("alpha", "Alpha", "the first"), item("april", "", "")],
+        });
+        assert_eq!(labels(&app), ["Alpha", "april"]);
+        let popup = app.popup().unwrap();
+        assert_eq!(popup.entries[0].detail, "the first");
+        // Typing on narrows the answer at once, before the next one comes.
+        type_keys(&mut app, "p");
+        assert_eq!(labels(&app), ["april"]);
+        app.update(key(KeyCode::Backspace));
+        // Tab puts in the value, not the label.
+        app.update(key(KeyCode::Tab));
+        assert_eq!(app.input_text(), "/note alpha ");
+    }
+
+    #[test]
+    fn without_input_hooks_a_free_text_argument_stays_a_hint() {
+        let mut app = attached_with(&["commands", "completion"]);
+        app.update(commands_action(vec![note_command()]));
+        typed(&mut app, "/note a");
+        assert!(app.popup().is_some_and(|p| p.is_hint()));
+        // Tab is M5's completion of the last word.
+        assert_eq!(
+            app.update(key(KeyCode::Tab)),
+            vec![Effect::Complete {
+                session_id: "s1".into(),
+                name: "note".into(),
+                args: "a".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn typing_after_at_asks_the_providers_and_drops_stale_answers() {
+        let mut app = hooked_app();
+        let asks = mention_asks(&type_keys(&mut app, "look @no"));
+        assert_eq!(
+            asks.iter().map(|(q, _)| q.as_str()).collect::<Vec<_>>(),
+            ["", "n", "no"]
+        );
+        let (old, new) = (asks[1].1, asks[2].1);
+        assert!(new > old);
+        app.update(Action::Mentions {
+            generation: old,
+            items: vec![mention("nope")],
+        });
+        assert!(app.popup().is_none(), "a stale answer is dropped");
+        app.update(Action::Mentions {
+            generation: new,
+            items: vec![mention("notes"), mention("now")],
+        });
+        assert_eq!(labels(&app), ["notes note", "now note"]);
+        assert_eq!(app.popup().unwrap().title, "Mentions");
+        assert_eq!(app.popup().unwrap().entries[0].tag, "notes");
+        // Tab puts the mention in, `@` and all.
+        app.update(key(KeyCode::Tab));
+        assert_eq!(app.input_text(), "look @notes ");
+        type_keys(&mut app, "please");
+        assert_eq!(
+            app.update(key(KeyCode::Enter)),
+            vec![Effect::Send {
+                session_id: "s1".into(),
+                text: "look @notes please".into(),
+                mentions: vec![MentionRef {
+                    provider: "notes".into(),
+                    value: "notes".into()
+                }],
+            }]
+        );
+    }
+
+    #[test]
+    fn a_query_already_asked_is_not_asked_again() {
+        let mut app = hooked_app();
+        let asks = mention_asks(&type_keys(&mut app, "@n"));
+        assert_eq!(asks.len(), 2);
+        // A key that leaves the query as it is asks nothing.
+        let back = app.update(key(KeyCode::End));
+        assert!(mention_asks(&back).is_empty(), "{back:?}");
+    }
+
+    #[test]
+    fn a_mention_deleted_from_the_text_is_not_sent() {
+        let mut app = hooked_app();
+        let asks = mention_asks(&type_keys(&mut app, "@no"));
+        app.update(Action::Mentions {
+            generation: asks[asks.len() - 1].1,
+            items: vec![mention("notes")],
+        });
+        app.update(key(KeyCode::Tab));
+        assert_eq!(app.input_text(), "@notes ");
+        for _ in 0.."@notes ".len() {
+            app.update(key(KeyCode::Backspace));
+        }
+        type_keys(&mut app, "plain");
+        assert_eq!(
+            app.update(key(KeyCode::Enter)),
+            vec![Effect::Send {
+                session_id: "s1".into(),
+                text: "plain".into(),
+                mentions: vec![]
+            }]
+        );
+    }
+
+    #[test]
+    fn esc_closes_the_mention_popup_and_typing_goes_on() {
+        let mut app = hooked_app();
+        let asks = mention_asks(&type_keys(&mut app, "@n"));
+        app.update(Action::Mentions {
+            generation: asks[1].1,
+            items: vec![mention("notes")],
+        });
+        assert!(app.popup().is_some());
+        assert_eq!(app.update(key(KeyCode::Esc)), []);
+        assert!(app.popup().is_none());
+        assert_eq!(app.input_text(), "@n");
+        // A space ends the mention: no more asks.
+        assert!(mention_asks(&type_keys(&mut app, " x")).is_empty());
+        assert_eq!(app.input_text(), "@n x");
+    }
+
+    #[test]
+    fn no_providers_or_no_capability_no_asks() {
+        let mut app = attached_with(&["commands", "input_hooks"]);
+        assert!(mention_asks(&type_keys(&mut app, "mail @x")).is_empty());
+        let mut app = attached_with(&["commands", "completion"]);
+        app.update(Action::Commands {
+            commands: vec![],
+            keys: vec![],
+            mentions: vec![MentionInfo {
+                name: "notes".into(),
+                description: String::new(),
+                plugin: "p".into(),
+            }],
+        });
+        assert!(mention_asks(&type_keys(&mut app, "mail @x")).is_empty());
+        // An address is no mention.
+        let mut app = hooked_app();
+        assert!(mention_asks(&type_keys(&mut app, "me@x")).is_empty());
+    }
+
+    #[test]
+    fn a_failed_mention_query_says_nothing() {
+        let mut app = hooked_app();
+        let asks = mention_asks(&type_keys(&mut app, "@a"));
+        app.update(Action::RequestFailed {
+            effect: Effect::MentionComplete {
+                session_id: "s1".into(),
+                query: "a".into(),
+                generation: asks[1].1,
+            },
+            message: "no".into(),
+        });
+        assert_eq!(app.status_message(), None);
+    }
+
+    #[test]
+    fn a_refused_message_comes_back_into_an_empty_input() {
+        let mut app = hooked_app();
+        let sent = send_msg(&mut app, "my password");
+        assert_eq!(app.input_text(), "");
+        app.update(Action::Refused {
+            effect: Box::new(sent[0].clone()),
+            reason: "refused by gatekeeper: that looks like a password".into(),
+        });
+        assert_eq!(app.input_text(), "my password");
+        assert_eq!(
+            app.status_message(),
+            Some("refused by gatekeeper: that looks like a password")
+        );
+        // Typed again meanwhile: the new text stays.
+        app.update(key(KeyCode::Enter));
+        type_keys(&mut app, "other");
+        app.update(Action::Refused {
+            effect: Box::new(sent[0].clone()),
+            reason: "no".into(),
+        });
+        assert_eq!(app.input_text(), "other");
+    }
+
+    #[test]
+    fn a_refused_first_prompt_comes_back_too() {
+        let (mut app, _) = app_with(&["commands", "input_hooks"]);
+        app.update(Action::Sessions(vec![]));
+        let sent = send_msg(&mut app, "secret plan");
+        assert!(
+            matches!(sent.as_slice(), [Effect::Create { text: Some(t) }] if t == "secret plan"),
+            "{sent:?}"
+        );
+        app.update(Action::Refused {
+            effect: Box::new(sent[0].clone()),
+            reason: "refused by g: no".into(),
+        });
+        assert_eq!(app.input_text(), "secret plan");
+        assert_eq!(app.status_message(), Some("refused by g: no"));
     }
 }
 
@@ -8455,6 +9081,7 @@ mod permissions_tests {
         app.update(Action::Commands {
             commands: vec![permissions],
             keys: Vec::new(),
+            mentions: Vec::new(),
         });
         app.update(Action::Sessions(vec![SessionInfo {
             id: "s1".into(),
@@ -8568,6 +9195,7 @@ mod permissions_tests {
             session_id: "s1".into(),
             input: "/permissions ".into(),
             candidates: Vec::new(),
+            items: Vec::new(),
         });
         assert!(effects.is_empty());
         let message = codex.status_message().expect("a message");
@@ -8687,6 +9315,7 @@ mod permissions_tests {
             session_id: "s1".into(),
             input: "/permissions ".into(),
             candidates: CLAUDE.map(String::from).to_vec(),
+            items: Vec::new(),
         });
         assert!(effects.is_empty());
         assert!(matches!(app.mode(), Mode::Pick { entries, .. } if entries.len() == 4));
@@ -8709,6 +9338,7 @@ mod permissions_tests {
         app.update(Action::Commands {
             commands: [permissions, vec![model]].concat(),
             keys: Vec::new(),
+            mentions: Vec::new(),
         });
         type_text(&mut app, "/model");
         let asked = app.update(plain(KeyCode::Enter));
@@ -8725,12 +9355,14 @@ mod permissions_tests {
             session_id: "s1".into(),
             input: "/permissions ".into(),
             candidates: CLAUDE.map(String::from).to_vec(),
+            items: Vec::new(),
         });
         assert_eq!(*app.mode(), Mode::Normal);
         app.update(Action::Completions {
             session_id: "s1".into(),
             input: "/model ".into(),
             candidates: vec!["opus".into(), "sonnet".into()],
+            items: Vec::new(),
         });
         let Mode::Pick {
             command, entries, ..
@@ -8757,6 +9389,7 @@ mod permissions_tests {
             session_id: "s1".into(),
             input: "/model ".into(),
             candidates: vec![],
+            items: Vec::new(),
         });
         assert_eq!(*app.mode(), Mode::Normal);
         assert!(
@@ -8797,6 +9430,7 @@ mod permissions_tests {
             session_id: "s1".into(),
             input: "/permissions ".into(),
             candidates: CLAUDE.map(String::from).to_vec(),
+            items: Vec::new(),
         };
         assert!(app.update(late).is_empty());
         assert_eq!(*app.mode(), Mode::Help, "help stays, nothing is switched");
@@ -8847,6 +9481,7 @@ mod permissions_tests {
                 args: "bypassPermissions".into(),
                 plugin: "p".into(),
             }],
+            mentions: Vec::new(),
         });
         let effects = app.update(press(KeyCode::Char('q'), KeyModifiers::CONTROL));
         assert!(effects.is_empty(), "{effects:?}");

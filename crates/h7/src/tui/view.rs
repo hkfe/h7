@@ -1928,6 +1928,7 @@ mod tests {
         app.update(Action::Commands {
             commands: vec![command("permissions", "choose", "h7")],
             keys: Vec::new(),
+            mentions: Vec::new(),
         });
         app.set_caps(ascii);
         app.update(Action::Resize(100, 30));
@@ -4652,6 +4653,7 @@ mod tests {
         app.update(Action::Commands {
             commands: list,
             keys: Vec::new(),
+            mentions: Vec::new(),
         });
         app
     }
