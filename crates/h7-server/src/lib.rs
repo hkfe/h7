@@ -24,6 +24,7 @@ pub mod snapshot;
 pub mod state;
 pub mod status;
 mod tree;
+pub mod tunnel;
 pub mod ui;
 pub mod watch;
 

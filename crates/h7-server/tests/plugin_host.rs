@@ -956,7 +956,7 @@ async fn core_actions_reach_the_sessions() {
     assert!(
         history
             .iter()
-            .any(|(_, e)| matches!(e, AgentEvent::Relay { hop: 1, .. }))
+            .any(|(_, e)| matches!(e, AgentEvent::Tunnel { envelope, .. } if envelope.hop == 1))
     );
     assert!(matches!(
         actions.set_model(&a, "nope".into()).await,

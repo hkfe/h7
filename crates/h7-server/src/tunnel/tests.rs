@@ -1,0 +1,717 @@
+//! The router with the fake backend. A target is kept busy with the fake's
+//! `hold 4` turn, which stops halfway for approval `a1` until a test answers.
+
+use std::time::Duration;
+
+use h7_protocol::event::AgentEvent;
+use h7_protocol::test_support::TempHome;
+use h7_protocol::tunnel::{AcceptPolicy, Direction, MessageKind, TunnelStatusKind, Via};
+use serde_json::json;
+
+use super::*;
+use crate::backend::fake::APPROVAL_ID;
+use crate::session::test_sessions::*;
+use crate::session::{SessionManager, Subscription};
+
+fn s(id: &str) -> String {
+    format!("session:{id}")
+}
+
+fn tell(from: &str, to: &str, body: &str) -> Outgoing {
+    Outgoing::new(from, to, body)
+}
+
+/// Starts `hold 4` in `id` and returns once its turn waits for approval.
+async fn hold(sessions: &SessionManager, id: &str) -> Subscription {
+    let mut sub = sessions.subscribe(id, 0).unwrap();
+    sessions.send(id, "hold 4".into()).await.unwrap();
+    follow(&mut sub, |e| {
+        matches!(e, AgentEvent::ApprovalRequested { .. })
+    })
+    .await;
+    sub
+}
+
+async fn release(sessions: &SessionManager, id: &str) {
+    sessions
+        .approve(id, APPROVAL_ID.into(), true)
+        .await
+        .unwrap();
+}
+
+/// Waits until `check` holds, at most `WAIT`.
+async fn eventually(mut check: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !check() {
+        assert!(tokio::time::Instant::now() < deadline, "timed out");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// The id of the newest open ask the router remembers.
+async fn newest_ask(sessions: &SessionManager) -> String {
+    let mut id = None;
+    eventually(|| {
+        id = sessions
+            .tunnel()
+            .recent(50)
+            .into_iter()
+            .rev()
+            .find(|r| r.envelope.kind == MessageKind::Ask)
+            .map(|r| r.envelope.id);
+        id.is_some()
+    })
+    .await;
+    id.unwrap()
+}
+
+fn is_tunnel_in(e: &AgentEvent) -> bool {
+    matches!(
+        e,
+        AgentEvent::Tunnel {
+            dir: Direction::In,
+            ..
+        }
+    )
+}
+
+#[tokio::test]
+async fn an_idle_target_starts_a_turn_with_the_rendered_message() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let b = create(&sessions, params(None)).await;
+    let mut sub = sessions.subscribe(&b, 0).unwrap();
+    let mut out = tell("user", &b, "please look");
+    out.subject = Some("a look".into());
+    let sent = sessions.tunnel().send(out).await.unwrap();
+    assert_eq!(sent.via, Via::Turn);
+    assert!(sent.id.starts_with("msg_") && sent.id.len() == 20);
+    assert_eq!(sent.correlation, sent.id);
+    let events = follow(&mut sub, is_turn_end).await;
+    let at = events.iter().position(|(_, e)| is_tunnel_in(e)).unwrap();
+    let AgentEvent::UserMessage { text, .. } = &events[at + 1].1 else {
+        panic!("{events:?}");
+    };
+    assert_eq!(
+        text,
+        &format!(
+            "[h7 message {} · tell · from the user · re: a look]\nplease look",
+            sent.id
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_busy_target_batches_waiting_messages_into_one_turn() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let b = create(&sessions, params(None)).await;
+    let mut sub = hold(&sessions, &b).await;
+    let one = sessions
+        .tunnel()
+        .send(tell("user", &b, "one"))
+        .await
+        .unwrap();
+    let two = sessions
+        .tunnel()
+        .send(tell("user", &b, "two"))
+        .await
+        .unwrap();
+    release(&sessions, &b).await;
+    follow(&mut sub, is_turn_end).await; // the held turn
+    let events = follow(&mut sub, is_turn_end).await;
+    let tunnels: Vec<&str> = events
+        .iter()
+        .filter_map(|(_, e)| match e {
+            AgentEvent::Tunnel {
+                dir: Direction::In,
+                via: Via::Turn,
+                envelope,
+            } => Some(envelope.id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tunnels, [one.id.as_str(), two.id.as_str()]);
+    let messages: Vec<&String> = events
+        .iter()
+        .filter_map(|(_, e)| match e {
+            AgentEvent::UserMessage { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(messages.len(), 1, "one batched turn");
+    assert!(messages[0].contains("\none\n\n[h7 message") && messages[0].ends_with("\ntwo"));
+}
+
+#[tokio::test]
+async fn a_queued_user_message_goes_first_with_the_messages_as_context() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let b = create(&sessions, params(None)).await;
+    let mut sub = hold(&sessions, &b).await;
+    let sent = sessions
+        .tunnel()
+        .send(tell("user", &b, "news"))
+        .await
+        .unwrap();
+    sessions.send(&b, "mine".into()).await.unwrap();
+    release(&sessions, &b).await;
+    follow(&mut sub, is_turn_end).await;
+    let events = follow(&mut sub, is_turn_end).await;
+    let kinds: Vec<&str> = events.iter().map(|(_, e)| e.type_name()).collect();
+    let at = kinds.iter().position(|k| *k == "tunnel").unwrap();
+    assert_eq!(&kinds[at..at + 3], ["tunnel", "context", "user_message"]);
+    assert!(matches!(
+        &events[at].1,
+        AgentEvent::Tunnel { via: Via::Context, envelope, .. } if envelope.id == sent.id
+    ));
+    assert!(matches!(&events[at + 1].1, AgentEvent::Context { from, .. } if from == "tunnel"));
+    assert!(matches!(&events[at + 2].1, AgentEvent::UserMessage { text, .. } if text == "mine"));
+    // The agent was sent both.
+    let result = events.iter().find_map(|(_, e)| match e {
+        AgentEvent::TurnCompleted { result, .. } => result.clone(),
+        _ => None,
+    });
+    assert!(result.unwrap().ends_with("news\n\nmine"));
+}
+
+#[tokio::test]
+async fn an_inbox_message_records_a_notice_and_the_next_turn_hears_of_it() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let b = create(&sessions, params(None)).await;
+    let mut sub = sessions.subscribe(&b, 0).unwrap();
+    let mut out = tell("user", &b, "for later");
+    out.deliver = Deliver::Inbox;
+    out.subject = Some("fyi".into());
+    let sent = sessions.tunnel().send(out).await.unwrap();
+    assert_eq!(sent.via, Via::Inbox);
+    let events = follow(&mut sub, |e| matches!(e, AgentEvent::Notice { .. })).await;
+    assert!(matches!(
+        &events.last().unwrap().1,
+        AgentEvent::Notice { text, .. } if text == "\u{2709} message from the user: fyi"
+    ));
+    sessions.send(&b, "hi".into()).await.unwrap();
+    let events = follow(&mut sub, is_turn_end).await;
+    assert!(events.iter().any(|(_, e)| matches!(
+        e,
+        AgentEvent::Context { text, from } if from == "tunnel"
+            && text == "You have 1 unread H7 message; read them with h7_inbox."
+    )));
+    let inbox = sessions.tunnel().inbox(&s(&b), false, 20, true).unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].envelope.body, "for later");
+    assert!(
+        sessions
+            .tunnel()
+            .inbox(&s(&b), true, 20, true)
+            .unwrap()
+            .is_empty()
+    );
+    let recent = sessions.tunnel().recent(10);
+    assert_eq!(recent.last().unwrap().status, TunnelStatusKind::Read);
+}
+
+#[tokio::test]
+async fn on_done_tells_the_sender_when_the_turn_ends_and_wake_counts_a_hop() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let a = create(&sessions, params(None)).await;
+    let b = create(&sessions, params(None)).await;
+    let mut sub_a = sessions.subscribe(&a, 0).unwrap();
+    let sent = sessions
+        .tunnel()
+        .send(tell(&s(&a), &b, "do it"))
+        .await
+        .unwrap();
+    let events = follow(&mut sub_a, |e| {
+        matches!(
+            e,
+            AgentEvent::Tunnel {
+                dir: Direction::In,
+                via: Via::Inbox,
+                ..
+            }
+        )
+    })
+    .await;
+    let AgentEvent::Tunnel { envelope, .. } = &events.last().unwrap().1 else {
+        unreachable!()
+    };
+    assert_eq!(envelope.kind, MessageKind::System);
+    assert_eq!(envelope.reply_to.as_deref(), Some(sent.id.as_str()));
+    assert_eq!(envelope.data.as_ref().unwrap()["event"], "done");
+    assert_eq!(envelope.data.as_ref().unwrap()["is_error"], false);
+    assert!(envelope.body.starts_with("echo: [h7 message"));
+
+    let mut out = tell(&s(&a), &b, "and wake me");
+    out.on_done = OnDone::Wake;
+    sessions.tunnel().send(out).await.unwrap();
+    let events = follow(&mut sub_a, |e| {
+        matches!(
+            e,
+            AgentEvent::Tunnel {
+                dir: Direction::In,
+                via: Via::Turn,
+                ..
+            }
+        )
+    })
+    .await;
+    let AgentEvent::Tunnel { envelope, .. } = &events.last().unwrap().1 else {
+        unreachable!()
+    };
+    // a (hop 0) -> b at hop 1; the notification back is hop 2.
+    assert_eq!((envelope.kind, envelope.hop), (MessageKind::System, 2));
+}
+
+#[tokio::test]
+async fn an_explicit_reply_returns_through_the_ask_and_no_auto_reply_follows() {
+    let _home = TempHome::new();
+    let sessions = std::sync::Arc::new(manager());
+    let a = create(&sessions, params(None)).await;
+    let b = create(&sessions, params(None)).await;
+    let mut sub_b = hold(&sessions, &b).await;
+    let asking = {
+        let (sessions, a, b) = (sessions.clone(), a.clone(), b.clone());
+        tokio::spawn(async move {
+            sessions
+                .tunnel()
+                .ask(tell(&s(&a), &b, "verdict?"), WAIT)
+                .await
+        })
+    };
+    let ask = newest_ask(&sessions).await;
+    let mut answer = tell(&s(&b), "", "APPROVE");
+    answer.data = Some(json!({"verdict": "approve"}));
+    let sent = sessions.tunnel().reply(answer, &ask, false).await.unwrap();
+    assert_eq!(sent.via, Via::ToolResult);
+    let reply = asking.await.unwrap().unwrap();
+    assert_eq!(
+        (reply.kind, reply.body.as_str(), reply.auto),
+        (MessageKind::Reply, "APPROVE", false)
+    );
+    assert_eq!(reply.reply_to.as_deref(), Some(ask.as_str()));
+    assert_eq!(reply.correlation, ask);
+    release(&sessions, &b).await;
+    follow(&mut sub_b, is_turn_end).await;
+    follow(&mut sub_b, is_turn_end).await; // the turn that delivered the ask
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let replies = sessions
+        .tunnel()
+        .recent(50)
+        .into_iter()
+        .filter(|r| r.envelope.kind == MessageKind::Reply)
+        .count();
+    assert_eq!(replies, 1, "answered exactly once");
+    assert!(
+        sessions
+            .tunnel()
+            .inbox(&s(&a), false, 20, false)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// The `/dispatch` regression: a reviewer session approved and the session
+/// that asked was never told. Session A asks session B; B's turn ends without
+/// an explicit `h7_reply`; A still gets B's final text as the reply.
+#[tokio::test]
+async fn dispatch_regression_an_ask_without_h7_reply_gets_the_turns_final_text() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let a = create(&sessions, params(None)).await;
+    let b = create(&sessions, params(None)).await;
+    let mut sub_a = sessions.subscribe(&a, 0).unwrap();
+    let mut out = tell(&s(&a), &b, "review the fix; APPROVE or REJECT");
+    out.subject = Some("review verdict".into());
+    let reply = sessions.tunnel().ask(out, WAIT).await.unwrap();
+    assert!(reply.auto, "made by H7 from the turn's final text");
+    assert_eq!(reply.kind, MessageKind::Reply);
+    assert_eq!(reply.from, s(&b));
+    assert_eq!(reply.to, s(&a));
+    assert!(reply.data.is_none(), "the turn did not fail");
+    // The fake's final text is its echo of what it was sent: the rendered ask.
+    let ask = reply.reply_to.clone().unwrap();
+    assert_eq!(
+        reply.body,
+        format!(
+            "echo: [h7 message {ask} · ask · from session {a} · re: review verdict]\n\
+             review the fix; APPROVE or REJECT\n[answer with h7_reply id={ask}]"
+        )
+    );
+    // A's log: the ask out, the reply in as a tool result, the ask answered.
+    let events = follow(&mut sub_a, |e| {
+        matches!(
+            e,
+            AgentEvent::TunnelStatus {
+                status: TunnelStatusKind::Answered,
+                ..
+            }
+        )
+    })
+    .await;
+    let tunnel: Vec<(Direction, Via, MessageKind)> = events
+        .iter()
+        .filter_map(|(_, e)| match e {
+            AgentEvent::Tunnel { dir, via, envelope } => Some((*dir, *via, envelope.kind)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tunnel,
+        [
+            (Direction::Out, Via::Turn, MessageKind::Ask),
+            (Direction::In, Via::ToolResult, MessageKind::Reply)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_ask_behind_an_interrupted_turn_is_still_answered() {
+    let _home = TempHome::new();
+    let sessions = std::sync::Arc::new(manager());
+    let a = create(&sessions, params(None)).await;
+    let b = create(&sessions, params(None)).await;
+    let _sub = hold(&sessions, &b).await;
+    let asking = {
+        let (sessions, a, b) = (sessions.clone(), a.clone(), b.clone());
+        tokio::spawn(async move { sessions.tunnel().ask(tell(&s(&a), &b, "q"), WAIT).await })
+    };
+    newest_ask(&sessions).await;
+    // The held turn ends in error once interrupted; the ask waits behind it,
+    // then its own turn runs and answers.
+    sessions.interrupt(&b).await.unwrap();
+    let reply = asking.await.unwrap().unwrap();
+    assert!(reply.auto);
+}
+
+#[tokio::test]
+async fn an_ask_that_times_out_expires_and_the_late_reply_lands_in_the_inbox() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let a = create(&sessions, params(None)).await;
+    let b = create(&sessions, params(None)).await;
+    let mut sub_b = hold(&sessions, &b).await;
+    let error = sessions
+        .tunnel()
+        .ask(tell(&s(&a), &b, "slowly"), Duration::from_millis(100))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "timeout");
+    let ask = newest_ask(&sessions).await;
+    let status = sessions
+        .tunnel()
+        .recent(50)
+        .into_iter()
+        .find(|r| r.envelope.id == ask)
+        .unwrap()
+        .status;
+    assert_eq!(status, TunnelStatusKind::Expired);
+    release(&sessions, &b).await;
+    follow(&mut sub_b, is_turn_end).await;
+    follow(&mut sub_b, is_turn_end).await;
+    let tunnel = sessions.tunnel().clone();
+    let a_box = s(&a);
+    eventually(|| !tunnel.inbox(&a_box, false, 20, false).unwrap().is_empty()).await;
+    let inbox = tunnel.inbox(&a_box, false, 20, false).unwrap();
+    assert_eq!(inbox[0].envelope.reply_to.as_deref(), Some(ask.as_str()));
+    assert!(inbox[0].envelope.auto);
+}
+
+#[tokio::test]
+async fn interrupting_the_asker_ends_its_ask() {
+    let _home = TempHome::new();
+    let sessions = std::sync::Arc::new(manager());
+    let a = create(&sessions, params(None)).await;
+    let b = create(&sessions, params(None)).await;
+    let _sub = hold(&sessions, &b).await;
+    let asking = {
+        let (sessions, a, b) = (sessions.clone(), a.clone(), b.clone());
+        tokio::spawn(async move { sessions.tunnel().ask(tell(&s(&a), &b, "q"), WAIT).await })
+    };
+    newest_ask(&sessions).await;
+    sessions.interrupt(&a).await.unwrap();
+    let error = asking.await.unwrap().unwrap_err();
+    assert_eq!(error.code(), "expired");
+}
+
+#[tokio::test]
+async fn asking_a_session_that_waits_on_you_is_a_deadlock() {
+    let _home = TempHome::new();
+    let sessions = std::sync::Arc::new(manager());
+    let a = create(&sessions, params(None)).await;
+    let b = create(&sessions, params(None)).await;
+    let _sub = hold(&sessions, &b).await;
+    let _asking = {
+        let (sessions, a, b) = (sessions.clone(), a.clone(), b.clone());
+        tokio::spawn(async move { sessions.tunnel().ask(tell(&s(&a), &b, "q"), WAIT).await })
+    };
+    newest_ask(&sessions).await;
+    assert_eq!(sessions.tunnel().waiting_on(&a), vec![b.clone()]);
+    let error = sessions
+        .tunnel()
+        .ask(tell(&s(&b), &a, "back at you"), WAIT)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "deadlock");
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("{a} is waiting on you")),
+        "{error}"
+    );
+    // So is waiting for it.
+    assert!(sessions.tunnel().open_wait(&b, &a).is_err());
+    assert!(sessions.tunnel().open_wait(&a, &b).is_ok());
+}
+
+#[tokio::test]
+async fn hop_five_is_refused_for_a_turn_but_accepted_for_the_inbox() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let b = create(&sessions, params(None)).await;
+    let mut out = tell("plugin:loop", &b, "again");
+    out.hop = Some(5);
+    let error = sessions.tunnel().send(out.clone()).await.unwrap_err();
+    assert_eq!(error.code(), "refused");
+    assert!(error.to_string().contains("hop limit"));
+    out.deliver = Deliver::Inbox;
+    assert_eq!(sessions.tunnel().send(out).await.unwrap().via, Via::Inbox);
+}
+
+#[tokio::test]
+async fn a_session_message_is_one_hop_past_its_turn_and_a_user_message_resets_it() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let a = create(&sessions, params(None)).await;
+    let b = create(&sessions, params(None)).await;
+    let mut sub_b = sessions.subscribe(&b, 0).unwrap();
+    let mut out = tell("plugin:p", &b, "x");
+    out.hop = Some(3);
+    sessions.tunnel().send(out).await.unwrap();
+    follow(&mut sub_b, is_turn_end).await;
+    // b's last turn has hop 3: what it sends has hop 4.
+    let mut to_a = tell(&s(&b), &a, "y");
+    to_a.deliver = Deliver::Inbox;
+    let sent = sessions.tunnel().send(to_a).await.unwrap();
+    let hop = |id: &str| {
+        sessions
+            .tunnel()
+            .recent(50)
+            .into_iter()
+            .find(|r| r.envelope.id == id)
+            .unwrap()
+            .envelope
+            .hop
+    };
+    assert_eq!(hop(&sent.id), 4);
+    sessions.send(&b, "user".into()).await.unwrap();
+    follow(&mut sub_b, is_turn_end).await;
+    let mut to_a = tell(&s(&b), &a, "z");
+    to_a.deliver = Deliver::Inbox;
+    let sent = sessions.tunnel().send(to_a).await.unwrap();
+    assert_eq!(hop(&sent.id), 1);
+}
+
+#[tokio::test]
+async fn sizes_and_rates_are_limited() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let a = create(&sessions, params(None)).await;
+    let big = tell("user", &a, &"x".repeat(BODY_BYTES + 1));
+    assert_eq!(
+        sessions.tunnel().send(big).await.unwrap_err().code(),
+        "limit"
+    );
+    let mut data = tell("user", &a, "x");
+    data.data = Some(json!("y".repeat(DATA_BYTES)));
+    assert_eq!(
+        sessions.tunnel().send(data).await.unwrap_err().code(),
+        "limit"
+    );
+    let mut subject = tell("user", &a, "x");
+    subject.subject = Some("two\nlines".into());
+    assert_eq!(
+        sessions.tunnel().send(subject).await.unwrap_err().code(),
+        "invalid_argument"
+    );
+    for _ in 0..SENDS_PER_TURN {
+        sessions
+            .tunnel()
+            .send(tell(&s(&a), "plugin:sink", "x"))
+            .await
+            .unwrap();
+    }
+    let error = sessions
+        .tunnel()
+        .send(tell(&s(&a), "plugin:sink", "x"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "limit");
+}
+
+#[tokio::test]
+async fn a_closed_session_takes_only_replies_to_its_own_asks() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let b = create(&sessions, params(None)).await;
+    let error = sessions
+        .tunnel()
+        .ask(
+            tell(&s(&b), "plugin:oracle", "?"),
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "timeout");
+    let ask = newest_ask(&sessions).await;
+    assert_eq!(
+        sessions
+            .tunnel()
+            .policy(&b, Some(AcceptPolicy::Closed))
+            .unwrap(),
+        AcceptPolicy::Closed
+    );
+    let refused = sessions
+        .tunnel()
+        .send(tell("user", &b, "hi"))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), "refused");
+    let sent = sessions
+        .tunnel()
+        .reply(tell("plugin:oracle", "", "42"), &ask, false)
+        .await
+        .unwrap();
+    assert_eq!(sent.via, Via::Inbox, "nobody waits any more");
+    let inbox = sessions.tunnel().inbox(&s(&b), false, 20, false).unwrap();
+    assert_eq!(inbox[0].envelope.body, "42");
+}
+
+#[tokio::test]
+async fn a_role_resolves_to_the_one_session_that_has_it() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let a = create(&sessions, params(None)).await;
+    let b = create(&sessions, params(None)).await;
+    let error = sessions
+        .tunnel()
+        .send(tell(&s(&a), "@reviewer", "x"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "not_found");
+    let role = |id: &str| {
+        sessions
+            .label(
+                id,
+                [("role".to_owned(), Some("reviewer".to_owned()))].into(),
+            )
+            .unwrap();
+    };
+    role(&b);
+    let sent = sessions
+        .tunnel()
+        .send(tell(&s(&a), "@reviewer", "x"))
+        .await
+        .unwrap();
+    let recent = sessions.tunnel().recent(50);
+    let found = recent.iter().find(|r| r.envelope.id == sent.id).unwrap();
+    assert_eq!(found.envelope.to, s(&b));
+    role(&a);
+    let error = sessions
+        .tunnel()
+        .send(tell("user", "@reviewer", "x"))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("several"), "{error}");
+}
+
+#[tokio::test]
+async fn a_target_that_exits_expires_its_waiting_messages() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let a = create(&sessions, params(None)).await;
+    let b = create(&sessions, params(None)).await;
+    let _sub = hold(&sessions, &b).await;
+    let sent = sessions
+        .tunnel()
+        .send(tell(&s(&a), &b, "later"))
+        .await
+        .unwrap();
+    sessions.close(&b).await.unwrap();
+    let tunnel = sessions.tunnel().clone();
+    let a_box = s(&a);
+    eventually(|| !tunnel.inbox(&a_box, false, 20, false).unwrap().is_empty()).await;
+    let inbox = tunnel.inbox(&a_box, false, 20, false).unwrap();
+    assert_eq!(inbox[0].envelope.data.as_ref().unwrap()["event"], "exited");
+    let status = tunnel
+        .recent(50)
+        .into_iter()
+        .find(|r| r.envelope.id == sent.id)
+        .unwrap()
+        .status;
+    assert_eq!(status, TunnelStatusKind::Expired);
+    let error = tunnel.send(tell("user", &b, "x")).await.unwrap_err();
+    assert_eq!(error.code(), "exited");
+}
+
+#[tokio::test]
+async fn plugin_and_box_inboxes_store_messages() {
+    let _home = TempHome::new();
+    let sessions = manager();
+    let a = create(&sessions, params(None)).await;
+    let mut changes = sessions.tunnel().store().changes();
+    let sent = sessions
+        .tunnel()
+        .send(tell(&s(&a), "plugin:review", "done"))
+        .await
+        .unwrap();
+    assert_eq!(sent.via, Via::Inbox);
+    changes.changed().await.unwrap();
+    sessions
+        .tunnel()
+        .send(tell("plugin:review", "box:global/jobs/worker", "job 1"))
+        .await
+        .unwrap();
+    let inbox = sessions
+        .tunnel()
+        .inbox("plugin:review", true, 20, true)
+        .unwrap();
+    assert_eq!(inbox[0].envelope.body, "done");
+    assert_eq!(
+        sessions
+            .tunnel()
+            .inbox("box:global/jobs/worker", true, 20, false)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn addresses_parse_and_render() {
+    for (text, address) in [
+        ("session:3f2a", Address::Session("3f2a".into())),
+        ("3f2a", Address::Session("3f2a".into())),
+        ("@reviewer", Address::Role("reviewer".into())),
+        ("plugin:dispatch", Address::Plugin("dispatch".into())),
+        (
+            "box:global/jobs/worker",
+            Address::Box("global/jobs/worker".into()),
+        ),
+        ("user", Address::User),
+    ] {
+        assert_eq!(Address::parse(text).unwrap(), address, "{text}");
+    }
+    assert_eq!(Address::Session("x".into()).render(), "session:x");
+    for bad in ["", "session:", "@", "box:a/b", "has space", "plugin:a/b"] {
+        assert!(Address::parse(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn text_is_cut_on_a_character_boundary() {
+    assert_eq!(cut("héllo", 2), "h");
+    assert_eq!(cut("abc", 10), "abc");
+}
