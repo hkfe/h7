@@ -78,7 +78,7 @@ mod tests {
             let values: Vec<String> = out.into_iter().map(|v| format!("{v:?}")).collect();
             assert_eq!(values[0], "Integer(2)");
             assert_eq!(values[1], "Integer(2)");
-            assert_eq!(values[2], "Boolean(false)"); // no module answers yet
+            assert_eq!(values[2], "Boolean(true)"); // h7.http answers for itself
             assert_eq!(values[3], "Boolean(false)");
             assert_eq!(values[4], "Boolean(false)"); // a non-string is an error
         });

@@ -296,6 +296,9 @@ pub(crate) async fn approve(client: &Client, name: &str, yes: bool) -> anyhow::R
     for line in asked.describe() {
         println!("  - {}", printable(&line));
     }
+    if let Some(note) = net_note(name, &asked) {
+        println!("{}", printable(&note));
+    }
     if !yes {
         eprint!("approve? [y/N] ");
         let mut reply = String::new();
@@ -314,6 +317,18 @@ pub(crate) async fn approve(client: &Client, name: &str, yes: bool) -> anyhow::R
         state_name(info.state)
     );
     Ok(ExitCode::SUCCESS)
+}
+
+/// Printed under the permission lines of a plugin that asks for network access: H7 has no
+/// secrets store, so say where a token is safe.
+fn net_note(name: &str, asked: &PermissionSet) -> Option<String> {
+    if asked.net.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "note: H7 has no secrets store. A token in config.toml travels with your profile (h7 profile push); \
+         keep tokens for {name} in a file in its data folder (plugin-data/{name}/), which never leaves this machine."
+    ))
 }
 
 /// One request. A refusal the user can act on is printed as `h7: ...` and
@@ -476,6 +491,20 @@ mod tests {
                 && text.contains("needs mylib ^1.2: not installed"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn network_approvals_say_where_tokens_belong() {
+        let asked = PermissionSet {
+            net: vec!["api.example.com".into()],
+            ..Default::default()
+        };
+        let note = net_note("gh", &asked).unwrap();
+        assert!(
+            note.contains("plugin-data/gh/") && note.contains("config.toml"),
+            "{note}"
+        );
+        assert_eq!(net_note("gh", &PermissionSet::default()), None);
     }
 
     #[test]

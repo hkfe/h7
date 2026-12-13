@@ -21,6 +21,8 @@ tracing.workspace = true
 [dev-dependencies]
 h7-client = { path = "../h7-client" }
 tempfile.workspace = true
+# The local HTTP test server (h7_server::http::test_server).
+h7-server = { path = "../h7-server", features = ["test-support"] }
 
 [lints]
 workspace = true

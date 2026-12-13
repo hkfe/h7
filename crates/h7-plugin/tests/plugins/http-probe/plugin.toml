@@ -1,0 +1,7 @@
+# Test-only. Port 9 is a placeholder: tests write the port of their local server (Harness::start_with).
+[plugin]
+description = "test-only: h7.http against a local server"
+api = 2
+
+[permissions]
+net = ["127.0.0.1:9"]
