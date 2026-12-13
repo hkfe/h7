@@ -18,7 +18,7 @@ use crossterm::{
 };
 pub use life::{Animation, FRAME_TIME, Grain, Px};
 // For the TUI, which draws the caption and the dots in its own theme.
-pub use life::{CaptionBox, caption as caption_text};
+pub use life::{CaptionBox, Census, caption as caption_text};
 use life::{DEFAULT_FG, caption, overlay_caption};
 
 use crate::palette::palette_at;
@@ -99,7 +99,11 @@ pub fn run(args: ScreensaverArgs) -> anyhow::Result<()> {
         Grain::Ascii
     };
     let hour = args.hour.unwrap_or_else(local_hour);
-    let text = caption(args.sessions, grain == Grain::Ascii);
+    let census = args.sessions.map(|sessions| Census {
+        sessions,
+        ..Census::default()
+    });
+    let text = caption(census, grain == Grain::Ascii);
 
     if print {
         let frame = frame_text(args.rows, hour, color, grain, &text, args.seed);
@@ -310,13 +314,18 @@ mod tests {
 
     #[test]
     fn a_printed_frame_is_ascii_unless_braille_is_asked_for() {
-        let text = caption(Some(2), true);
+        let two = Some(Census {
+            sessions: 2,
+            running: 1,
+            waiting: 0,
+        });
+        let text = caption(two, true);
         let ascii = frame_text(16, 12.0, false, Grain::Ascii, &text, Some(1));
         assert!(ascii.is_ascii() && ascii.contains('#'), "{ascii}");
-        assert!(ascii.contains("h7 - 2 sessions running - any key"));
+        assert!(ascii.contains("h7 - 2 sessions - 1 running - any key"));
         assert_eq!(ascii.lines().count(), 16);
 
-        let text = caption(Some(2), false);
+        let text = caption(two, false);
         let braille = frame_text(16, 12.0, false, Grain::Braille, &text, Some(1));
         assert!(
             braille
@@ -324,7 +333,7 @@ mod tests {
                 .any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)),
             "{braille}"
         );
-        assert!(braille.contains("h7 \u{b7} 2 sessions running \u{b7} any key"));
+        assert!(braille.contains("h7 \u{b7} 2 sessions \u{b7} 1 running \u{b7} any key"));
         assert!(!braille.contains('\x1b'));
         let coloured = frame_text(16, 12.0, true, Grain::Braille, &text, Some(1));
         assert!(coloured.contains("\x1b[38;2;") && coloured.contains("\x1b[39m"));

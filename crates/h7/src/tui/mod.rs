@@ -1243,7 +1243,7 @@ where
                         exit,
                         caps: options.caps,
                         theme: &theme,
-                        sessions: app.saver_sessions(),
+                        census: app.saver_census(),
                     };
                     terminal.draw(|frame| draw_screensaver(frame, &mut animation, &saver))?;
                     shown.next_frame = (shown.next_frame + screensaver::FRAME_TIME).max(due);
@@ -1543,8 +1543,9 @@ struct SaverFrame<'a> {
     /// The dots are drawn in its accent; without colour, in the terminal's
     /// own foreground.
     theme: &'a Theme,
-    /// Sessions the caption names as running (`App::saver_sessions`).
-    sessions: usize,
+    /// The sessions the caption counts (`App::saver_census`), read from the
+    /// model at every frame so it follows them while the screensaver shows.
+    census: screensaver::Census,
 }
 
 /// Draws one frame of the screensaver over the whole screen: the scene in
@@ -1602,7 +1603,7 @@ fn draw_screensaver(frame: &mut ratatui::Frame, animation: &mut Animation, saver
     }
 
     if saver.exit.is_none() {
-        let text = screensaver::caption_text(Some(saver.sessions), saver.caps.ascii);
+        let text = screensaver::caption_text(Some(saver.census), saver.caps.ascii);
         let text_width = transcript::display_width(&text);
         if let Some(at) =
             screensaver::CaptionBox::centred(width, usize::from(area.height), text_width)

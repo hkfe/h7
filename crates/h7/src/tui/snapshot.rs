@@ -36,9 +36,10 @@ use ratatui::style::{Color, Modifier};
 use serde_json::json;
 use unicode_width::UnicodeWidthStr;
 
-use super::app::{Action, App, Effect};
+use super::app::{Action, App, Effect, Mode};
 use super::theme::Theme;
 use super::view;
+use crate::screensaver::{Animation, Grain};
 
 const COLUMNS: u16 = 100;
 const ROWS: u16 = 30;
@@ -175,6 +176,11 @@ pub fn scenes() -> Vec<Scene> {
             app: plugin_diff_overlay(),
         },
         Scene {
+            name: "screensaver",
+            caption: "The idle screensaver: every session, those at work and those waiting for an approval",
+            app: screensaver(),
+        },
+        Scene {
             name: "plugin-diff-event",
             caption: "A plugin's custom event with a diff under its lines",
             app: plugin_diff_event(),
@@ -182,13 +188,28 @@ pub fn scenes() -> Vec<Scene> {
     ]
 }
 
-/// Draws `app` with the real view and theme.
+/// Draws `app` with the real view and theme, or, in its screensaver mode,
+/// one frame of the real screensaver from a fixed board.
 pub fn draw(app: &App) -> Buffer {
     let theme = Theme::for_hour(HOUR, false);
     let mut terminal = Terminal::new(TestBackend::new(COLUMNS, ROWS)).unwrap();
-    terminal
-        .draw(|frame| view::draw(frame, app, &theme))
-        .unwrap();
+    if *app.mode() == Mode::Screensaver {
+        let mut animation = Animation::with_seed(Grain::Braille, 7);
+        let saver = super::SaverFrame {
+            running: Duration::from_secs(6),
+            exit: None,
+            caps: app.caps(),
+            theme: &theme,
+            census: app.saver_census(),
+        };
+        terminal
+            .draw(|frame| super::draw_screensaver(frame, &mut animation, &saver))
+            .unwrap();
+    } else {
+        terminal
+            .draw(|frame| view::draw(frame, app, &theme))
+            .unwrap();
+    }
     terminal.backend().buffer().clone()
 }
 
@@ -201,6 +222,11 @@ fn epoch() -> Instant {
 }
 
 fn app(extra: &[&str]) -> App {
+    app_idle(extra, None)
+}
+
+/// `app`, with the screensaver after `idle_after` without input.
+fn app_idle(extra: &[&str], idle_after: Option<Duration>) -> App {
     let mut capabilities: Vec<String> = [
         capability::TURNS,
         capability::APPROVALS,
@@ -211,7 +237,7 @@ fn app(extra: &[&str]) -> App {
     .map(|c| (*c).to_owned())
     .collect();
     capabilities.dedup();
-    App::new(PathBuf::from(CWD), capabilities, None, epoch())
+    App::new(PathBuf::from(CWD), capabilities, idle_after, epoch())
 }
 
 fn sized(mut app: App) -> App {
@@ -679,6 +705,25 @@ fn plugins(scene: PluginsScene) -> App {
             app.update(key(KeyCode::Char('a')));
         }
     }
+    app
+}
+
+/// Idle for five minutes with four sessions listed: one at work, one
+/// waiting for an approval, the one on screen idle and one exited (not
+/// counted).
+fn screensaver() -> App {
+    let idle = Duration::from_secs(300);
+    let mut app = sized(app_idle(&[], Some(idle)));
+    let mut waiting = info("9d12aa", "/work/api", 4, SessionState::Running);
+    waiting.pending_approvals = 1;
+    app.update(Action::Sessions(vec![
+        info("2b81e0", "/work/other", 1, SessionState::Running),
+        info(SESSION, CWD, 2, SessionState::Idle),
+        info("c05d44", "/home/dev/notes", 3, SessionState::Exited),
+        waiting,
+    ]));
+    feed(&mut app, conversation());
+    app.update(Action::Tick(epoch() + idle));
     app
 }
 
@@ -1418,6 +1463,19 @@ mod tests {
             assert_well_formed(&svg);
             assert!(svg.contains("<text"), "{} has no text", scene.name);
         }
+    }
+
+    #[test]
+    fn the_screensaver_scene_counts_the_sessions() {
+        let scene = scenes()
+            .into_iter()
+            .find(|s| s.name == "screensaver")
+            .unwrap();
+        let text = text_of(&draw(&scene.app));
+        assert!(
+            text.contains("h7 \u{b7} 3 sessions \u{b7} 1 running \u{b7} 1 waiting \u{b7} any key"),
+            "{text}"
+        );
     }
 
     #[test]

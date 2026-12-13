@@ -43,6 +43,7 @@ use super::tools::ToolsConfig;
 use super::transcript::{self, Expansion, Item, Transcript, display_width};
 use super::tunnel::{self, TunnelBook, TunnelCommand};
 use super::ui::{ShownSegment, UiKey, UiState};
+use crate::screensaver::Census;
 
 /// How long a failed request's message stays in the status line.
 const FAILURE_SHOWN_FOR: Duration = Duration::from_secs(5);
@@ -76,6 +77,11 @@ pub const MAX_INPUT_LINES: u16 = 8;
 
 /// The most completion candidates the status line lists.
 const MAX_LISTED_CANDIDATES: usize = 8;
+
+/// How often the screensaver asks for a fresh session list while it shows,
+/// so its count follows sessions other windows start, close or run
+/// (`session.state` reaches subscribers only).
+pub const SAVER_REFRESH: Duration = Duration::from_secs(5);
 
 /// The most hints the `hints` live value holds.
 pub const MAX_HINTS: usize = 3;
@@ -779,6 +785,8 @@ pub struct App {
     mode: Mode,
     /// The mode to return to when the screensaver ends.
     before_screensaver: Mode,
+    /// When the screensaver last asked for a session list.
+    saver_listed: Instant,
     status: Option<Status>,
     /// The time of the last `Tick` (or of `new`): the model's clock.
     now: Instant,
@@ -868,6 +876,7 @@ impl App {
             input: Input::default(),
             mode: Mode::Normal,
             before_screensaver: Mode::Normal,
+            saver_listed: now,
             status: None,
             now,
             born: now,
@@ -965,8 +974,9 @@ impl App {
             Action::FocusLost => Vec::new(),
             Action::Created { session_id } => self.created(session_id),
             Action::Tick(now) => {
-                self.tick(now);
-                self.ui.tick(now).into_iter().map(Effect::UiEvent).collect()
+                let mut effects = self.tick(now);
+                effects.extend(self.ui.tick(now).into_iter().map(Effect::UiEvent));
+                effects
             }
             Action::UiSnapshot(snapshot) => {
                 self.ui.snapshot(snapshot);
@@ -1402,7 +1412,9 @@ impl App {
         self.mode = mode;
     }
 
-    fn tick(&mut self, now: Instant) {
+    /// Takes the time: ends a timed status, starts the screensaver after
+    /// the idle time and, while it shows, keeps its session count fresh.
+    fn tick(&mut self, now: Instant) -> Vec<Effect> {
         self.now = now;
         if self
             .status
@@ -1421,7 +1433,17 @@ impl App {
             && self.active_pending().is_none()
         {
             self.before_screensaver = std::mem::replace(&mut self.mode, Mode::Screensaver);
+            self.saver_listed = now;
+            return vec![Effect::RefreshSessions];
         }
+        if self.mode == Mode::Screensaver
+            && !self.disconnected
+            && now.saturating_duration_since(self.saver_listed) >= SAVER_REFRESH
+        {
+            self.saver_listed = now;
+            return vec![Effect::RefreshSessions];
+        }
+        Vec::new()
     }
 
     fn key(&mut self, key: KeyEvent) -> Vec<Effect> {
@@ -4009,13 +4031,28 @@ impl App {
         self.caps
     }
 
-    /// Sessions the screensaver's caption names as running: those whose
-    /// agent is starting or at work.
-    pub fn saver_sessions(&self) -> usize {
-        self.sessions
+    /// What the screensaver's caption counts: the sessions that have not
+    /// exited, those waiting for an approval, and the others whose agent is
+    /// starting or at work.
+    pub fn saver_census(&self) -> Census {
+        let mut census = Census::default();
+        for s in self
+            .sessions
             .iter()
-            .filter(|s| matches!(s.info.state, SessionState::Running | SessionState::Starting))
-            .count()
+            .filter(|s| s.info.state != SessionState::Exited)
+        {
+            census.sessions += 1;
+            let waiting = s.info.pending_approvals > 0
+                || s.approvals
+                    .iter()
+                    .any(|a| !self.is_answered(&s.info.id, &a.id));
+            if waiting {
+                census.waiting += 1;
+            } else if matches!(s.info.state, SessionState::Running | SessionState::Starting) {
+                census.running += 1;
+            }
+        }
+        census
     }
 
     /// The active session's transcript items (empty without one).
@@ -7365,19 +7402,66 @@ mod model_tests {
         let (mut app, t0) = attached();
         assert_eq!(tick(&mut app, t0, 299_999), []);
         assert_eq!(app.mode(), &Mode::Normal);
-        assert_eq!(tick(&mut app, t0, 300_000), []);
+        // It asks for a fresh list at once, for its count.
+        assert_eq!(tick(&mut app, t0, 300_000), [Effect::RefreshSessions]);
         assert_eq!(app.mode(), &Mode::Screensaver);
     }
 
     #[test]
-    fn the_screensaver_counts_the_sessions_at_work() {
+    fn the_screensaver_counts_every_session_and_those_at_work_or_waiting() {
         let (mut app, _) = attached();
-        assert_eq!(app.saver_sessions(), 0);
+        let census = |sessions, running, waiting| Census {
+            sessions,
+            running,
+            waiting,
+        };
+        assert_eq!(app.saver_census(), census(2, 0, 0));
         app.update(Action::State {
             session_id: "s1".into(),
             state: SessionState::Running,
         });
-        assert_eq!(app.saver_sessions(), 1);
+        assert_eq!(app.saver_census(), census(2, 1, 0));
+        // A running session that waits for an approval counts as waiting.
+        app.update(event("s1", 1, request("a1")));
+        assert_eq!(app.saver_census(), census(2, 0, 1));
+        app.update(event("s1", 2, resolved("a1", true)));
+        assert_eq!(app.saver_census(), census(2, 1, 0));
+        // Other sessions are known from the list; exited ones do not count.
+        let mut waiting = info("s3", CWD, 3, SessionState::Running);
+        waiting.pending_approvals = 1;
+        app.update(Action::Sessions(vec![
+            info("s1", CWD, 2, SessionState::Running),
+            info("s2", CWD, 1, SessionState::Exited),
+            waiting,
+            info("s4", CWD, 4, SessionState::Starting),
+        ]));
+        assert_eq!(app.saver_census(), census(3, 2, 1));
+    }
+
+    #[test]
+    fn the_screensaver_keeps_its_count_fresh_while_it_shows() {
+        let (mut app, t0) = attached();
+        assert_eq!(tick(&mut app, t0, 300_000), [Effect::RefreshSessions]);
+        assert_eq!(tick(&mut app, t0, 304_999), []);
+        assert_eq!(tick(&mut app, t0, 305_000), [Effect::RefreshSessions]);
+        assert_eq!(tick(&mut app, t0, 305_250), []);
+        // A session another window started shows up in the count.
+        app.update(Action::Sessions(vec![
+            idle("s1", 2),
+            idle("s2", 1),
+            info("s3", CWD, 3, SessionState::Running),
+        ]));
+        assert_eq!(app.mode(), &Mode::Screensaver);
+        assert_eq!(app.saver_census().sessions, 3);
+        assert_eq!(app.saver_census().running, 1);
+        // Back from it, no more lists.
+        app.update(key(KeyCode::Enter));
+        assert_eq!(app.mode(), &Mode::Normal);
+        let mut later = Vec::new();
+        for millis in (305_250..309_000).step_by(250) {
+            later.extend(tick(&mut app, t0, millis));
+        }
+        assert_eq!(later, []);
     }
 
     #[test]

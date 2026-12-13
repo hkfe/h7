@@ -823,10 +823,10 @@ async fn the_screensaver_shows_when_idle_and_a_key_brings_the_transcript_back() 
     let rows = ui
         .wait("the screensaver", |rows| !has(rows, "echo: hello"))
         .await;
-    // The session line is gone; the caption counts the sessions at work.
+    // The session line is gone; the caption counts the sessions.
     assert!(!has(&rows, "1/1 sessions"), "{rows:#?}");
     assert!(
-        has(&rows, "h7 \u{b7} 0 sessions running \u{b7} any key"),
+        has(&rows, "h7 \u{b7} 1 session \u{b7} any key"),
         "{rows:#?}"
     );
     let drawn: usize = rows.iter().map(|row| row.trim().len()).sum();
@@ -2167,7 +2167,11 @@ fn screensaver_screen(
                     exit: None,
                     caps,
                     theme,
-                    sessions: 2,
+                    census: screensaver::Census {
+                        sessions: 2,
+                        running: 1,
+                        waiting: 0,
+                    },
                 },
             );
         })
@@ -2193,12 +2197,12 @@ fn the_screensaver_draws_braille_in_the_accent_with_one_caption_in_the_middle() 
     let theme = Theme::build(&palette, 12.0, Variant::Dark, false, ColorDepth::TrueColor);
     let (rows, buffer) = screensaver_screen(Default::default(), 213, 60, &theme);
     assert!(
-        rows[30].contains("h7 \u{b7} 2 sessions running \u{b7} any key"),
+        rows[30].contains("h7 \u{b7} 2 sessions \u{b7} 1 running \u{b7} any key"),
         "{rows:#?}"
     );
     // Centred: as many columns free on either side, give or take one.
     let start = rows[30].find("h7").unwrap();
-    let text = "h7 · 2 sessions running · any key";
+    let text = "h7 · 2 sessions · 1 running · any key";
     let left = rows[30][..start].chars().count();
     let right = 213 - left - text.chars().count();
     assert!(left.abs_diff(right) <= 1, "{left} {right}");
@@ -2243,7 +2247,7 @@ fn the_screensaver_draws_braille_in_the_accent_with_one_caption_in_the_middle() 
             .all(|r| r.chars().all(|c| (' '..='~').contains(&c)))
     );
     assert!(
-        rows[12].contains("h7 - 2 sessions running - any key"),
+        rows[12].contains("h7 - 2 sessions - 1 running - any key"),
         "{rows:#?}"
     );
     assert!(buffer.content().iter().all(|c| c.bg == Color::Reset));
