@@ -12,7 +12,7 @@ one server, one terminal UI and one plugin system on top of both.
 - **Sessions outlive everything.** A server owns the sessions, not your
   terminal. Close the window, open another, attach from a script: the
   session is still there. `h7 server restart`, an upgrade or a crash
-  suspends sessions; they come back on their next message, Claude with
+  suspends sessions; by default each comes back on its next message, Claude with
   `--resume` and Codex with `thread/resume`.
 - **Agents talk to each other.** AgentTunnel is built in: every session gets
   tools to list other sessions, send them messages, ask and wait for an
@@ -378,7 +378,9 @@ few; everything else is a command, or a key you bind yourself (below):
 | mouse click | open or close the tool call or `Worked` line clicked |
 | f1 | help: the keys in use and the commands, on screen |
 
-Commands built into H7 (no plugin can take their names):
+Commands built into H7. No plugin can register `/help`, `/model`,
+`/permissions` or `/retry`; a plugin command named like one of the others is
+hidden behind it in the window.
 
 | Command | What it does |
 |---|---|
