@@ -6,6 +6,7 @@ pub mod devtools;
 pub mod event;
 pub mod input;
 pub mod methods;
+pub mod net;
 pub mod os;
 pub mod paths;
 pub mod plugin;
