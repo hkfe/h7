@@ -323,6 +323,7 @@ impl<'a> Installer<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // short-lived return value, never stored in bulk
 pub enum UpdateOutcome {
     UpToDate {
         version: String,
