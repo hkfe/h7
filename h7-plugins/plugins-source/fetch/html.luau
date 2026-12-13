@@ -117,14 +117,17 @@ function M.resolve(href: string, base: string?): string?
     if origin == nil then
         return nil
     end
+    -- The query and fragment are not path: they ride along unchanged.
+    local suffix = string.match(href, "[?#].*$") or ""
+    href = string.sub(href, 1, #href - #suffix)
     if string.sub(href, 1, 2) == "//" then
-        return (string.match(base, "^(%a[%w+.-]*:)") or "https:") .. href
+        return (string.match(base, "^(%a[%w+.-]*:)") or "https:") .. href .. suffix
+    end
+    if href == "" then
+        return origin .. (if path == "" then "/" else path) .. suffix
     end
     if string.sub(href, 1, 1) == "/" then
-        return origin .. href
-    end
-    if string.sub(href, 1, 1) == "?" then
-        return origin .. (if path == "" then "/" else path) .. href
+        return origin .. href .. suffix
     end
     local dir = string.match(path, "^(.*/)") or "/"
     local parts = {}
@@ -141,8 +144,8 @@ function M.resolve(href: string, base: string?): string?
             table.insert(out, part)
         end
     end
-    local tail = if string.sub(href, -1) == "/" then "/" else ""
-    return origin .. "/" .. table.concat(out, "/") .. tail
+    local tail = if string.sub(href, -1) == "/" and #out > 0 then "/" else ""
+    return origin .. "/" .. table.concat(out, "/") .. tail .. suffix
 end
 
 -- The end of the tag that starts at `lt` (the index of its `>`), quotes respected; nil when the
@@ -462,6 +465,10 @@ function M.to_text(html: string, opts: { base: string?, links: boolean? }?): Pag
         if name == nil then
             -- A lone `<` is text.
             if drop == nil then
+                if pre > 0 and not fence_open then
+                    emit("```" .. (fence_lang or "") .. "\n")
+                    fence_open = true
+                end
                 text("<")
             end
             i = lt + 1
