@@ -11,3 +11,6 @@ review in another, hand the findings back once).
 
 `sessions-panel` exercises the UI API (a sidebar list of sessions) in
 `tests/sessions_panel.rs`.
+
+`logger` logs when it loads and when `/say` runs, for the plugin log tests in
+`tests/devtools.rs`.
