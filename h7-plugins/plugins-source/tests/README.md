@@ -5,6 +5,7 @@ the result stays in the status line, and the failures go to the agent in a
 compact form, the same way for Claude and Codex.
 
 ```
+h7 registry update
 h7 plugin install tests
 ```
 
@@ -109,16 +110,16 @@ message you send yourself.
 - Other plugins can use the output parser as a library:
   `require("@tests/parse")` after declaring `tests` under `[dependencies]`.
 
-## Follow-ups
+## Waiting for
 
-These wait for H7 APIs that have not landed yet:
-
-- Sending failures as a tunnel message (`h7.tunnel.send`, core T11) instead of
-  a user message, so they are recorded as coming from the plugin.
-- Asking for a runner the first time a project needs it, instead of listing
-  every runner in `exec` up front (GAP-7).
-- Running the tests from the status line with a click or a key (GAP-14).
-- A `run` export for other plugins (`h7.plugins.call("tests", "run", ...)`,
-  M10 plugin calls), for `fanout`.
-- Built-in ANSI stripping (`h7.text.strip_ansi`, GAP-12) instead of the
+- **Agent tunnel messages**: failures sent as a message recorded as coming
+  from the plugin, instead of a user message that says so.
+- **Asking for a program on first use**: approving a runner the first time a
+  project needs it, instead of listing every runner in `exec` up front.
+- **Status line actions**: running the tests with a click or a key on the
+  segment.
+- **Text helpers in the host**: built-in ANSI stripping instead of the
   plugin's own patterns.
+
+Planned next: a `run` export (`h7.plugins.call("tests", "run", ...)`) so
+that `fanout` can run each worker's tests.

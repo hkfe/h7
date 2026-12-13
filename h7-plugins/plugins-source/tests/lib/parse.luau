@@ -178,7 +178,8 @@ local function jest(self, text: string): boolean
     end
     -- Jest failure headers: `  ● Suite › does a thing`
     local name = string.match(text, "^%s*● (.+)$")
-    if name then
+    -- `● Console` heads logged output, not a failure.
+    if name and name ~= "Console" then
         self.runner = self.runner or "jest"
         self:open(name)
         return true
@@ -289,7 +290,7 @@ function Parser:finish(code: number?)
         code = code,
         ok = code == 0 and failed == 0,
         -- Non-zero exit without a single test summary: the build or collection broke.
-        broken = code ~= 0 and self.summaries == 0 and #self.failures == 0,
+        broken = code ~= nil and code ~= 0 and self.summaries == 0 and #self.failures == 0,
     }
 end
 
