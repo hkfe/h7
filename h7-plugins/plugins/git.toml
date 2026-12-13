@@ -1,0 +1,15 @@
+name = "git"
+description = "Branch and changes in the status line, /diff, and /commit with an agent-written message"
+source = "https://github.com/hkfe/h7.git"
+path = "h7-plugins/plugins-source/git"
+
+[[versions]]
+version = "0.1.0"
+commit = "3754bc02c3c7ccb6076279f5ce41ffb2cdbed916"
+sha256 = "ad1d9b69f38a9469f3be496f64f8d1a5171d958973589022cba0df4a480c70a4"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+fs_read = ["{project}"]
+exec = ["git"]
+sessions = "drive"

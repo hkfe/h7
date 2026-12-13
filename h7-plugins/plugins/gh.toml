@@ -1,0 +1,14 @@
+name = "gh"
+description = "The branch's pull request: CI in the status line, a toast when it finishes, /pr and /pr fix"
+source = "https://github.com/hkfe/h7.git"
+path = "h7-plugins/plugins-source/gh"
+
+[[versions]]
+version = "0.1.0"
+commit = "32c9614c437a5ddc93310cf2dc21c75de42f63da"
+sha256 = "3d5383e9f7e46f0479d01a579caa409414dd8d150dc4d0ba326b67ee8e169488"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+exec = ["gh", "git"]
+sessions = "none"
