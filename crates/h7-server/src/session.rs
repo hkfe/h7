@@ -169,9 +169,22 @@
 //! the hop of `from`'s turn in flight (or of its last delivered turn when
 //! idle); a message from a user has hop 0. Past [`MAX_HOPS`] nothing is
 //! delivered, `from` records a warning `Notice` and the call fails with
-//! `HopLimit`. Otherwise `from` records a `Relay`, and `to` queues the message
-//! with that hop and records the same `Relay` under the same lock, so it
-//! precedes the `UserMessage`. `from == to` is allowed: the hops end the loop.
+//! `HopLimit`. Otherwise it goes through AgentTunnel as a `tell`: `from`
+//! records `Tunnel { dir: out }`, and `to` queues the message as a turn of
+//! its own with that hop and records `Tunnel { dir: in }` right before its
+//! `UserMessage`. `from == to` is allowed: the hops end the loop. `Relay`
+//! events are only read from old logs now.
+//!
+//! # AgentTunnel
+//!
+//! Each session keeps a tunnel queue (turn messages waiting for the end of
+//! the turn in flight), an inbox and an accept policy; the router in
+//! `tunnel.rs` decides, the session records. At each turn boundary, the
+//! user's queued message goes first with the waiting tunnel messages
+//! prepended as `Context { from: "tunnel" }`; with no user message queued,
+//! the waiting ones run as one batched turn. When a turn that delivered tunnel
+//! messages ends, the router is told (in a task of its own) so it can
+//! auto-reply to unanswered asks and notify senders.
 //!
 //! # Exited sessions
 //!
@@ -240,7 +253,10 @@ use crate::memory::MemoryStore;
 use crate::plugins::{PluginHost, StatusCx};
 use crate::snapshot::{self, QueuedTurn, SessionSnapshot, TunnelSessionState};
 use crate::status;
+use crate::tunnel::store::{TunnelStore, make_room_in};
+use crate::tunnel::{Incoming, Tunnel, TunnelError, TurnEnded};
 use h7_protocol::plugin::StatusSegment;
+use h7_protocol::tunnel::{AcceptPolicy, Direction, Envelope, StoredEnvelope, Via};
 
 /// The least time between two snapshot writes of one session.
 pub const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(50);
@@ -371,7 +387,7 @@ pub struct WaitOutcome {
 
 /// What the session list mutex guards.
 #[derive(Default)]
-struct Registry {
+pub(crate) struct Registry {
     /// Oldest first. Sessions stay listed after they exit, until evicted.
     all: Vec<Arc<Session>>,
     /// The ids of the exited sessions in `all`, in the order they exited.
@@ -414,6 +430,21 @@ fn lock_registry(registry: &Mutex<Registry>) -> MutexGuard<'_, Registry> {
     registry.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The session `id` in `registry`, if it is still in memory.
+pub(crate) fn find_session(registry: &Mutex<Registry>, id: &str) -> Option<Arc<Session>> {
+    lock_registry(registry)
+        .all
+        .iter()
+        .find(|s| s.id == id)
+        .cloned()
+}
+
+/// The sessions in `registry` that have not exited, oldest first.
+pub(crate) fn live_sessions(registry: &Mutex<Registry>) -> Vec<Arc<Session>> {
+    let all = lock_registry(registry).all.clone();
+    all.into_iter().filter(|s| !s.is_exited()).collect()
+}
+
 pub struct SessionManager {
     registry: BackendRegistry,
     bus: Arc<EventBus>,
@@ -430,6 +461,8 @@ pub struct SessionManager {
     ready_timeout: Duration,
     /// How long a gated plugin tool call waits for its approval.
     tool_approval_timeout: Duration,
+    /// AgentTunnel's router.
+    tunnel: Arc<Tunnel>,
 }
 
 impl SessionManager {
@@ -471,12 +504,18 @@ impl SessionManager {
             h7_protocol::paths::memory_dir(),
             topics.clone(),
         ));
+        let sessions = Arc::new(Mutex::new(Registry::default()));
+        let tunnel = Arc::new(Tunnel::new(
+            Arc::downgrade(&sessions),
+            TunnelStore::open(Some(paths::home_dir().join("tunnel").join("inboxes.json"))),
+        ));
         Self {
             registry,
             topics,
             memory,
+            tunnel,
             bus: Arc::new(bus),
-            sessions: Arc::new(Mutex::new(Registry::default())),
+            sessions,
             max_exited,
             backstop: BUS_BACKSTOP,
             options,
@@ -517,18 +556,25 @@ impl SessionManager {
         &self.topics
     }
 
+    /// AgentTunnel's router.
+    pub fn tunnel(&self) -> &Arc<Tunnel> {
+        &self.tunnel
+    }
+
     fn sessions(&self) -> MutexGuard<'_, Registry> {
         lock_registry(&self.sessions)
     }
 
     /// Notes the session's exit as soon as it happens, so that exited
     /// sessions are evicted promptly, oldest exit first.
-    fn watch_exit(&self, session: &Session) {
+    fn watch_exit(&self, session: &Arc<Session>) {
         let mut state = session.state.clone();
         let registry = Arc::downgrade(&self.sessions);
         let id = session.id.clone();
         let max_exited = self.max_exited;
         let memory = Arc::clone(&self.memory);
+        let tunnel = Arc::clone(&self.tunnel);
+        let session_ref = Arc::downgrade(session);
         tokio::spawn(
             async move {
                 // Fails only if the session was dropped, which it is not
@@ -542,6 +588,11 @@ impl SessionManager {
                 }
                 if exited {
                     memory.drop_session(&id);
+                    let (undelivered, in_flight) = session_ref
+                        .upgrade()
+                        .map(|s| s.tunnel_take_all())
+                        .unwrap_or_default();
+                    tunnel.session_exited(&id, undelivered, in_flight).await;
                 }
             }
             .with_current_subscriber(),
@@ -704,6 +755,7 @@ impl SessionManager {
                 self.bus.clone(),
                 close_timeout,
                 self.backstop,
+                Arc::clone(&self.tunnel),
             ));
             sessions.all.push(session.clone());
             session
@@ -925,8 +977,10 @@ impl SessionManager {
     }
 
     /// Sends `text` from session `from` to session `to` as a message of `to`,
-    /// one hop further along the chain than `from`'s turn. Returns the turn
-    /// of the message in `to`.
+    /// one hop further along the chain than `from`'s turn, through the
+    /// tunnel (a `tell`, recorded as `Tunnel` in both logs). Unlike other
+    /// tunnel messages it is queued as a turn of its own, so the caller gets
+    /// its turn number. Returns the turn of the message in `to`.
     pub async fn relay(&self, from: &str, to: &str, text: String) -> Result<u64, SessionError> {
         let source = self.get(from)?;
         let target = self.get(to)?;
@@ -948,14 +1002,21 @@ impl SessionManager {
                 hop,
             });
         }
-        let relay = AgentEvent::Relay {
-            from: from.to_string(),
-            to: to.to_string(),
-            hop,
+        let envelope = self
+            .tunnel
+            .relay_envelope(from, to, &text, hop)
+            .map_err(|e| SessionError::Unsupported(e.to_string()))?;
+        source.lock().append(AgentEvent::Tunnel {
+            dir: Direction::Out,
+            via: Via::Turn,
+            envelope: Box::new(envelope.clone()),
+        });
+        let incoming = Incoming {
             text: text.clone(),
+            envelope,
+            on_done: crate::tunnel::OnDone::None,
         };
-        source.lock().append(relay.clone());
-        target.send_with(text, hop, Some(relay)).await
+        target.send_queued(text, hop, vec![incoming]).await
     }
 
     /// Asks the backend to shut down and waits for it to exit. Closing an
@@ -1022,6 +1083,8 @@ pub(crate) struct Session {
     state: watch::Receiver<SessionState>,
     /// Never sent to; `changed()` fails once the disk writer has finished.
     disk_done: watch::Receiver<()>,
+    /// AgentTunnel's router, told when a turn that delivered messages ends.
+    tunnel: Arc<Tunnel>,
 }
 
 /// The turn being dispatched or worked on by the backend.
@@ -1045,12 +1108,14 @@ enum Ingested {
 }
 
 /// A message waiting for its turn.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Queued {
     turn: u64,
     text: String,
     /// 0 for a user's (or a plugin's own) message; n for the n-th relay in a chain.
     hop: u32,
+    /// The tunnel messages this turn delivers (a batched tunnel turn, a relay).
+    incoming: Vec<Incoming>,
 }
 
 /// Everything the session lock guards. See the module docs.
@@ -1106,14 +1171,25 @@ struct Log {
     /// The message of the current turn, once it was taken from the queue.
     /// Only meaningful while `current` names its turn.
     in_flight: Option<Queued>,
-    /// The session's AgentTunnel state; kept for snapshots.
-    tunnel: TunnelSessionState,
     /// Set by `close`: the session is never resumed.
     closed: bool,
     /// Something a snapshot holds changed: one is queued when the lock is released.
     dirty: bool,
     /// What a late subscriber needs of the live events.
     tail: LiveTail,
+    /// Tunnel turn messages waiting for the next turn boundary, oldest first.
+    tunnel_waiting: Vec<Incoming>,
+    /// The tunnel messages the turn in flight delivered (as its message or as context).
+    turn_incoming: Vec<Incoming>,
+    /// The last final assistant text of the turn in flight.
+    last_text: Option<String>,
+    /// Tunnel inbox messages, with their flags.
+    inbox: Vec<StoredEnvelope>,
+    /// An inbox message arrived since the last delivered turn.
+    inbox_news: bool,
+    accept: AcceptPolicy,
+    /// Tunnel sends made in the turn in flight.
+    tunnel_sends: u32,
 }
 
 /// What snapshots say about a session that never changes.
@@ -1180,6 +1256,10 @@ impl Log {
                 }
                 self.dirty = true;
             }
+            AgentEvent::AssistantText {
+                text,
+                partial: false,
+            } => self.last_text = Some(text.clone()),
             // The backend refused a switch, or changed mode itself.
             AgentEvent::ModeChanged { mode } => {
                 self.mode = Some(mode.clone());
@@ -1301,14 +1381,44 @@ impl Log {
     }
 
     /// Ends the current turn and every queued one in error, in turn order.
-    /// Queued messages are dropped unrecorded.
+    /// Queued messages are dropped unrecorded; the tunnel messages among them
+    /// join the waiting ones (the tunnel expires them).
     fn fail_all_turns(&mut self, reason: &str) {
         if let Some(current) = self.current.take() {
             self.fail_turn(current.turn, reason);
         }
-        while let Some(Queued { turn, .. }) = self.queue.pop_front() {
+        while let Some(Queued { turn, incoming, .. }) = self.queue.pop_front() {
             self.fail_turn(turn, reason);
+            self.tunnel_waiting.extend(incoming);
         }
+    }
+
+    /// With no turn in flight and no user message queued, the waiting
+    /// tunnel messages become one batched turn: one message holding them
+    /// all, at the highest of their hops.
+    fn queue_tunnel_batch(&mut self) {
+        if self.state == SessionState::Exited
+            || self.current.is_some()
+            || !self.queue.is_empty()
+            || self.tunnel_waiting.is_empty()
+        {
+            return;
+        }
+        let incoming = std::mem::take(&mut self.tunnel_waiting);
+        let hop = incoming.iter().map(|i| i.envelope.hop).max().unwrap_or(0);
+        let text = incoming
+            .iter()
+            .map(|i| i.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let turn = self.next_turn;
+        self.next_turn += 1;
+        self.queue.push_back(Queued {
+            turn,
+            text,
+            hop,
+            incoming,
+        });
     }
 
     /// True if no dispatch is running and a message is waiting.
@@ -1323,7 +1433,7 @@ impl Log {
             text: q.text.clone(),
             hop: q.hop,
             gate: None,
-            envelopes: Vec::new(),
+            envelopes: q.incoming.iter().map(|i| i.envelope.id.clone()).collect(),
         };
         let in_flight = self
             .in_flight
@@ -1349,7 +1459,17 @@ impl Log {
             in_flight,
             queue: self.queue.iter().map(queued).collect(),
             attached: self.context.clone(),
-            tunnel: self.tunnel.clone(),
+            // Open asks live in the router; a restart fails them (spec §2.9).
+            tunnel: TunnelSessionState {
+                inbox: self.inbox.clone(),
+                waiting: self
+                    .tunnel_waiting
+                    .iter()
+                    .map(|i| i.envelope.clone())
+                    .collect(),
+                asks: Vec::new(),
+                accept: self.accept,
+            },
             closed: self.closed,
         }
     }
@@ -1422,6 +1542,7 @@ impl Session {
         bus: Arc<EventBus>,
         close_timeout: Duration,
         backstop: Duration,
+        tunnel: Arc<Tunnel>,
     ) -> Self {
         let (live, _) = broadcast::channel(LIVE_CAPACITY);
         let (state_watch, state) = watch::channel(SessionState::Starting);
@@ -1488,14 +1609,21 @@ impl Session {
                 creator,
                 mode_origin,
                 in_flight: None,
-                tunnel: TunnelSessionState::default(),
                 closed: false,
                 // The first snapshot is written at once (below).
                 dirty: true,
                 tail: LiveTail::default(),
+                tunnel_waiting: Vec::new(),
+                turn_incoming: Vec::new(),
+                last_text: None,
+                inbox: Vec::new(),
+                inbox_news: false,
+                accept: AcceptPolicy::Open,
+                tunnel_sends: 0,
             }),
             state,
             disk_done,
+            tunnel,
         };
         // Releasing the guard queues the first snapshot, so a session that
         // never has an event still comes back after a restart.
@@ -1575,7 +1703,7 @@ impl Session {
         }
     }
 
-    async fn wait(&self, until: WaitFor) -> WaitOutcome {
+    pub(crate) async fn wait(&self, until: WaitFor) -> WaitOutcome {
         let mut from_seq = 0;
         loop {
             let Subscription {
@@ -1702,12 +1830,13 @@ impl Session {
                     }
                     log.current.filter(|c| c.delivered).map(|c| c.turn)
                 };
+                let end = (turn, is_error, result.clone());
                 let event = AgentEvent::TurnCompleted {
                     is_error,
                     result,
                     turn,
                 };
-                (event, Some(turn))
+                (event, Some(end))
             }
             other => {
                 if self.is_exited() {
@@ -1749,10 +1878,11 @@ impl Session {
             log.set_state(SessionState::Exited);
             return (Ingested::Exited, after);
         }
-        let Some(turn) = ends_turn else {
+        let Some((turn, is_error, result)) = ends_turn else {
             return (Ingested::Recorded, after);
         };
         // Only if it is still current: an exit may have ended it meanwhile.
+        let mut ended = None;
         if let Some(turn) = turn
             && log.current
                 == Some(Current {
@@ -1761,6 +1891,18 @@ impl Session {
                 })
         {
             log.current = None;
+            let incoming = std::mem::take(&mut log.turn_incoming);
+            let text = result.or_else(|| log.last_text.take());
+            if !incoming.is_empty() {
+                ended = Some(TurnEnded {
+                    session: self.id.clone(),
+                    turn: Some(turn),
+                    is_error,
+                    text,
+                    incoming,
+                });
+            }
+            log.queue_tunnel_batch();
         }
         log.settle();
         let ingested = if log.ready_to_dispatch() {
@@ -1768,6 +1910,10 @@ impl Session {
         } else {
             Ingested::Recorded
         };
+        drop(log);
+        if let Some(ended) = ended {
+            self.tunnel.spawn_turn_ended(ended);
+        }
         (ingested, after)
     }
 
@@ -1925,28 +2071,30 @@ impl Session {
     /// disconnects mid-request, say), the dispatch still finishes, instead of
     /// leaving its turn current forever and the queue stalled behind it.
     async fn send(self: &Arc<Self>, text: String) -> Result<u64, SessionError> {
-        self.send_with(text, 0, None).await
+        self.send_queued(text, 0, Vec::new()).await
     }
 
-    /// [`Self::send`] for a message at `hop`; `relay`, if any, is recorded in
-    /// the log under the same lock as the queueing, so it precedes the message.
-    async fn send_with(
+    /// [`Self::send`] for a message at `hop` that delivers the tunnel
+    /// messages `incoming` (recorded as `Tunnel` right before its `UserMessage`).
+    async fn send_queued(
         self: &Arc<Self>,
         text: String,
         hop: u32,
-        relay: Option<AgentEvent>,
+        incoming: Vec<Incoming>,
     ) -> Result<u64, SessionError> {
         let turn = {
             let mut log = self.lock();
             if log.state == SessionState::Exited {
                 return Err(SessionError::Exited(self.id.clone()));
             }
-            if let Some(relay) = relay {
-                log.append(relay);
-            }
             let turn = log.next_turn;
             log.next_turn += 1;
-            log.queue.push_back(Queued { turn, text, hop });
+            log.queue.push_back(Queued {
+                turn,
+                text,
+                hop,
+                incoming,
+            });
             log.settle();
             log.dirty = true;
             turn
@@ -1981,7 +2129,7 @@ impl Session {
     /// dispatch or turn is under way, or the session exits.
     async fn dispatch(self: &Arc<Self>) {
         loop {
-            let (turn, text, hop) = {
+            let (turn, text, hop, incoming, context) = {
                 let mut log = self.lock();
                 if !log.ready_to_dispatch() {
                     return;
@@ -1989,7 +2137,12 @@ impl Session {
                 let Some(queued) = log.queue.pop_front() else {
                     return;
                 };
-                let Queued { turn, text, hop } = queued.clone();
+                let Queued {
+                    turn,
+                    text,
+                    hop,
+                    incoming,
+                } = queued.clone();
                 log.in_flight = Some(queued);
                 // The turn is in flight: a crash from here interrupts it.
                 log.dirty = true;
@@ -1997,7 +2150,9 @@ impl Session {
                     turn,
                     delivered: false,
                 });
-                (turn, text, hop)
+                // Tunnel messages still waiting ride along as context.
+                let context = std::mem::take(&mut log.tunnel_waiting);
+                (turn, text, hop, incoming, context)
             };
             let message = AgentEvent::UserMessage {
                 text,
@@ -2046,10 +2201,13 @@ impl Session {
                     delivered: false,
                 })
             {
-                // The session exited meanwhile and ended the turn.
+                // The session exited meanwhile and ended the turn; its
+                // tunnel messages are expired with the waiting ones.
+                log.tunnel_waiting.extend(incoming);
+                log.tunnel_waiting.extend(context);
                 return;
             }
-            match (recorded, permit) {
+            let failure = match (recorded, permit) {
                 (Some(text), Some(permit)) => {
                     let contexts = std::mem::take(&mut log.context);
                     log.context_bytes = 0;
@@ -2062,6 +2220,44 @@ impl Session {
                             from,
                         });
                     }
+                    let mut handed = Vec::new();
+                    for message in &context {
+                        log.append(AgentEvent::Tunnel {
+                            dir: Direction::In,
+                            via: Via::Context,
+                            envelope: Box::new(message.envelope.clone()),
+                        });
+                        log.append(AgentEvent::Context {
+                            text: message.text.clone(),
+                            from: "tunnel".into(),
+                        });
+                        delivered.push_str(&message.text);
+                        delivered.push_str("\n\n");
+                        handed.push((message.clone(), Via::Context));
+                    }
+                    if std::mem::take(&mut log.inbox_news) {
+                        let unread = log.inbox.iter().filter(|m| !m.read).count();
+                        if unread > 0 {
+                            let note = format!(
+                                "You have {unread} unread H7 message{}; read them with h7_inbox.",
+                                if unread == 1 { "" } else { "s" }
+                            );
+                            delivered.push_str(&note);
+                            delivered.push_str("\n\n");
+                            log.append(AgentEvent::Context {
+                                text: note,
+                                from: "tunnel".into(),
+                            });
+                        }
+                    }
+                    for message in &incoming {
+                        log.append(AgentEvent::Tunnel {
+                            dir: Direction::In,
+                            via: Via::Turn,
+                            envelope: Box::new(message.envelope.clone()),
+                        });
+                        handed.push((message.clone(), Via::Turn));
+                    }
                     delivered.push_str(&text);
                     for event in events {
                         log.append(event);
@@ -2069,16 +2265,25 @@ impl Session {
                     self.apply_after(after);
                     permit.send(AgentCommand::UserMessage(delivered));
                     log.hop = hop;
+                    log.tunnel_sends = 0;
+                    log.last_text = None;
+                    log.turn_incoming = context.into_iter().chain(incoming).collect();
                     log.current = Some(Current {
                         turn,
                         delivered: true,
                     });
+                    drop(log);
+                    if !handed.is_empty() {
+                        self.tunnel.delivered(&handed);
+                    }
                     return;
                 }
                 (Some(_), None) => {
                     let error = undeliverable.unwrap_or_else(|| self.deaf_error());
                     tracing::warn!(session_id = %self.id, turn, %error, "cannot deliver a message");
-                    log.fail_turn(turn, &format!("cannot deliver the message: {error}"));
+                    let reason = format!("cannot deliver the message: {error}");
+                    log.fail_turn(turn, &reason);
+                    reason
                 }
                 (None, _) => {
                     for event in events {
@@ -2086,10 +2291,23 @@ impl Session {
                     }
                     self.apply_after(after);
                     log.fail_turn(turn, DROPPED);
+                    DROPPED.to_owned()
                 }
-            }
+            };
             log.current = None;
+            log.queue_tunnel_batch();
             log.settle();
+            drop(log);
+            let failed: Vec<Incoming> = context.into_iter().chain(incoming).collect();
+            if !failed.is_empty() {
+                self.tunnel.spawn_turn_ended(TurnEnded {
+                    session: self.id.clone(),
+                    turn: Some(turn),
+                    is_error: true,
+                    text: Some(failure),
+                    incoming: failed,
+                });
+            }
         }
     }
 
@@ -2177,6 +2395,9 @@ impl Session {
         log.interrupts += 1;
         log.cancel_approvals();
         permit.send(AgentCommand::Interrupt);
+        drop(log);
+        // An ask the agent is waiting in ends with its turn.
+        self.tunnel.asker_interrupted(&self.id);
         Ok(())
     }
 
@@ -2404,6 +2625,187 @@ impl Session {
             })?;
         tracing::info!(session_id = %self.id, "session closed");
         Ok(())
+    }
+}
+
+/// AgentTunnel: what the router asks of a session (see `tunnel.rs`).
+impl Session {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    /// The session's `role` label.
+    pub(crate) fn tunnel_role(&self) -> Option<String> {
+        self.lock().labels.get("role").cloned()
+    }
+
+    pub(crate) fn tunnel_is_exited(&self) -> bool {
+        self.is_exited()
+    }
+
+    /// Records a tunnel event (or a notice) unless the session has exited.
+    pub(crate) fn tunnel_record(&self, event: AgentEvent) -> Result<u64, SessionError> {
+        self.record_direct(event)
+    }
+
+    /// Counts one send of the turn in flight against its limit; returns the
+    /// hop the message gets: one more than the turn's.
+    pub(crate) fn tunnel_send_hop(&self) -> Result<u32, TunnelError> {
+        let mut log = self.lock();
+        if log.state == SessionState::Exited {
+            return Err(TunnelError::Exited(format!(
+                "session {} has exited",
+                self.id
+            )));
+        }
+        if log.tunnel_sends >= crate::tunnel::SENDS_PER_TURN {
+            return Err(TunnelError::Limit(format!(
+                "at most {} tunnel messages per turn",
+                crate::tunnel::SENDS_PER_TURN
+            )));
+        }
+        log.tunnel_sends += 1;
+        Ok(log.hop.saturating_add(1))
+    }
+
+    /// Takes a turn message: it starts a turn now if the session is idle,
+    /// else it waits for the end of the turn in flight (see `tunnel.rs`).
+    pub(crate) async fn tunnel_deliver_turn(
+        self: &Arc<Self>,
+        incoming: Incoming,
+    ) -> Result<(), TunnelError> {
+        let start = {
+            let mut log = self.lock();
+            if log.state == SessionState::Exited {
+                return Err(TunnelError::Exited(format!(
+                    "session {} has exited",
+                    self.id
+                )));
+            }
+            log.tunnel_waiting.push(incoming);
+            log.dirty = true;
+            let idle = log.current.is_none() && log.queue.is_empty();
+            if idle {
+                log.queue_tunnel_batch();
+                log.settle();
+            }
+            idle
+        };
+        if start {
+            let dispatch = tokio::spawn(self.clone().dispatch_in_task().with_current_subscriber());
+            if let Err(error) = dispatch.await {
+                tracing::error!(session_id = %self.id, %error, "dispatch supervisor failed");
+            }
+        }
+        Ok(())
+    }
+
+    /// Stores an inbox message, records it and says so in a notice.
+    pub(crate) fn tunnel_deliver_inbox(
+        &self,
+        envelope: &Envelope,
+        from: &str,
+    ) -> Result<(), TunnelError> {
+        let mut log = self.lock();
+        if log.state == SessionState::Exited {
+            return Err(TunnelError::Exited(format!(
+                "session {} has exited",
+                self.id
+            )));
+        }
+        make_room_in(&mut log.inbox, &self.id)?;
+        log.inbox.push(StoredEnvelope {
+            envelope: envelope.clone(),
+            read: false,
+            answered: false,
+        });
+        log.inbox_news = true;
+        log.dirty = true;
+        log.append(AgentEvent::Tunnel {
+            dir: Direction::In,
+            via: Via::Inbox,
+            envelope: Box::new(envelope.clone()),
+        });
+        let about = envelope.subject.clone().unwrap_or_else(|| {
+            envelope
+                .body
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(80)
+                .collect()
+        });
+        log.append(AgentEvent::Notice {
+            level: NoticeLevel::Info,
+            text: format!("\u{2709} message from {from}: {about}"),
+        });
+        Ok(())
+    }
+
+    /// Up to `limit` inbox messages, oldest first, as they were before this
+    /// call; marked read unless `mark_read` is false.
+    pub(crate) fn tunnel_inbox(
+        &self,
+        unread_only: bool,
+        limit: usize,
+        mark_read: bool,
+    ) -> Vec<StoredEnvelope> {
+        let mut log = self.lock();
+        let mut found = Vec::new();
+        let mut changed = false;
+        for stored in log.inbox.iter_mut().filter(|s| !unread_only || !s.read) {
+            if found.len() >= limit {
+                break;
+            }
+            found.push(stored.clone());
+            if mark_read && !stored.read {
+                stored.read = true;
+                changed = true;
+            }
+        }
+        log.dirty |= changed;
+        found
+    }
+
+    pub(crate) fn tunnel_find(&self, id: &str) -> Option<Envelope> {
+        self.lock()
+            .inbox
+            .iter()
+            .find(|s| s.envelope.id == id)
+            .map(|s| s.envelope.clone())
+    }
+
+    pub(crate) fn tunnel_mark_answered(&self, id: &str) {
+        let mut log = self.lock();
+        if let Some(stored) = log.inbox.iter_mut().find(|s| s.envelope.id == id) {
+            stored.answered = true;
+            log.dirty = true;
+        }
+    }
+
+    pub(crate) fn tunnel_accept(&self) -> AcceptPolicy {
+        self.lock().accept
+    }
+
+    pub(crate) fn tunnel_set_accept(&self, accept: AcceptPolicy) {
+        let mut log = self.lock();
+        log.accept = accept;
+        log.dirty = true;
+    }
+
+    /// The tunnel messages an exited session leaves: those still waiting
+    /// (or queued), and those of the turn that was in flight.
+    pub(crate) fn tunnel_take_all(&self) -> (Vec<Incoming>, Vec<Incoming>) {
+        let mut log = self.lock();
+        (
+            std::mem::take(&mut log.tunnel_waiting),
+            std::mem::take(&mut log.turn_incoming),
+        )
     }
 }
 
@@ -4710,6 +5112,7 @@ mod tests {
                 turn: 2,
                 text: "queued".into(),
                 hop: 0,
+                incoming: Vec::new(),
             });
             log.settle();
         }
@@ -6684,16 +7087,34 @@ mod tests {
         let mut sub_a = sessions.subscribe(&a, 0).unwrap();
         let mut sub_b = sessions.subscribe(&b, 0).unwrap();
         let turn = sessions.relay(&a, &b, "ping".into()).await.unwrap();
-        let relay = AgentEvent::Relay {
-            from: a.clone(),
-            to: b.clone(),
-            hop: 1,
-            text: "ping".into(),
+        let in_a = follow(&mut sub_a, |e| matches!(e, AgentEvent::Tunnel { .. })).await;
+        let AgentEvent::Tunnel {
+            dir: Direction::Out,
+            via: Via::Turn,
+            envelope: sent,
+        } = &in_a.last().unwrap().1
+        else {
+            panic!("{in_a:?}");
         };
-        let in_a = follow(&mut sub_a, |e| matches!(e, AgentEvent::Relay { .. })).await;
-        assert_eq!(in_a.last().unwrap().1, relay);
+        assert_eq!(
+            (
+                sent.from.as_str(),
+                sent.to.as_str(),
+                sent.hop,
+                sent.body.as_str()
+            ),
+            (
+                format!("session:{a}").as_str(),
+                format!("session:{b}").as_str(),
+                1,
+                "ping"
+            )
+        );
         let in_b = follow(&mut sub_b, is_turn_end).await;
-        let at = in_b.iter().position(|(_, e)| *e == relay).unwrap();
+        let at = in_b
+            .iter()
+            .position(|(_, e)| matches!(e, AgentEvent::Tunnel { dir: Direction::In, via: Via::Turn, envelope } if envelope.id == sent.id))
+            .unwrap();
         assert!(
             matches!(&in_b[at + 1].1, AgentEvent::UserMessage { text, turn: Some(t) } if text == "ping" && *t == turn)
         );

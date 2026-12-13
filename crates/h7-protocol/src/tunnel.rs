@@ -139,6 +139,22 @@ pub struct StoredEnvelope {
     pub answered: bool,
 }
 
+/// A tunnel message moved: the `tunnel.activity` notification, sent to every
+/// window with the `tunnel` capability, so it can badge sessions it does not
+/// follow.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TunnelActivity {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub kind: MessageKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<Via>,
+    pub status: TunnelStatusKind,
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
