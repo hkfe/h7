@@ -1,0 +1,9 @@
+[plugin]
+description = "/dispatch: file an issue on hkfe/h7, then fix, review and merge it with agent sessions"
+
+[permissions]
+# gh: issues, labels, the clone, PR lookup, CI checks and the merge. git: the checkout and its worktrees.
+exec = ["gh", "git"]
+# Creates the fix and review sessions, sends them messages, waits for their turns and reads the
+# notices of the session /dispatch was typed in (for the debug info).
+sessions = "drive"
