@@ -50,14 +50,14 @@ use crossterm::event::{
 use crossterm::style::ResetColor;
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use futures_core::Stream;
-use h7_client::{Client, ClientError};
+use h7_client::{Client, ClientError, ConnectOptions};
 use h7_protocol::event::AgentEvent;
 use h7_protocol::input::{MentionCompleteParams, MentionCompleteResult};
 use h7_protocol::methods::{
-    Empty, SessionAnswerParams, SessionApproveParams, SessionCreateParams, SessionCreateResult,
-    SessionEventParams, SessionIdParams, SessionInfo, SessionListResult, SessionLiveParams,
-    SessionSendParams, SessionSendResult, SessionStateParams, SessionSubscribeParams,
-    SessionSubscribeResult, capability, method,
+    ClientKind, Empty, SessionAnswerParams, SessionApproveParams, SessionCreateParams,
+    SessionCreateResult, SessionEventParams, SessionIdParams, SessionInfo, SessionListResult,
+    SessionLiveParams, SessionResumeResult, SessionSendParams, SessionSendResult,
+    SessionStateParams, SessionSubscribeParams, SessionSubscribeResult, capability, method,
 };
 use h7_protocol::plugin::{
     CommandCompleteParams, CommandCompleteResult, CommandListResult, CommandRunParams,
@@ -209,6 +209,9 @@ pub struct Options {
     /// The keymap at start (`[keys]` in `config.toml`); the config watch
     /// (`Look::updates`) brings its changes.
     pub keymap: keys::Keymap,
+    /// How to connect again when the connection closes, if the server has
+    /// the `resume` capability; `None`: a closed connection ends the UI.
+    pub reconnect: Option<ConnectOptions>,
     /// Called with each effect on the task that awaits its answer: lets a
     /// test make that task panic.
     #[cfg(test)]
@@ -265,19 +268,16 @@ pub fn run(args: TuiArgs) -> anyhow::Result<std::process::ExitCode> {
         );
         // Before the terminal is taken over, so that a server that cannot be
         // reached or started is reported like in any other command.
-        let client = crate::cmd::connect_with(
-            true,
-            vec![
-                capability::COMMANDS.into(),
-                capability::COMPLETION.into(),
-                capability::INPUT_HOOKS.into(),
-                capability::PLUGIN_APPROVALS.into(),
-                capability::UI_TEXT.into(),
-                capability::LIVE_EVENTS.into(),
-                capability::TUNNEL.into(),
-            ],
-        )
-        .await?;
+        let offered: Vec<String> = vec![
+            capability::COMMANDS.into(),
+            capability::COMPLETION.into(),
+            capability::INPUT_HOOKS.into(),
+            capability::PLUGIN_APPROVALS.into(),
+            capability::UI_TEXT.into(),
+            capability::LIVE_EVENTS.into(),
+            capability::TUNNEL.into(),
+        ];
+        let client = crate::cmd::connect_with(true, offered.clone()).await?;
 
         // Read before the terminal is taken over; a mistake shows in the
         // status line once the UI is up, and ember is used meanwhile.
@@ -317,6 +317,13 @@ pub fn run(args: TuiArgs) -> anyhow::Result<std::process::ExitCode> {
             session: args.session,
             tools: tools::ToolsConfig::load(&h7_protocol::paths::config_file()),
             keymap,
+            // A restarting server starts on its own: no autostart that
+            // could race it.
+            reconnect: Some(ConnectOptions {
+                autostart: false,
+                kind: ClientKind::Cli,
+                capabilities: offered,
+            }),
             #[cfg(test)]
             fault: None,
         };
@@ -611,6 +618,15 @@ impl Requests {
                 client.start_request(method::SESSION_UNSUBSCRIBE, by_id(session_id)),
                 |_: Empty| None,
             ),
+            Effect::Resume { session_id } => {
+                let session_id = session_id.clone();
+                answer(
+                    client.start_request(method::SESSION_RESUME, by_id(&session_id)),
+                    move |_: SessionResumeResult| {
+                        Some(Outcome::Action(Action::Resumed { session_id }))
+                    },
+                )
+            }
             Effect::Close { session_id } => {
                 let closed =
                     client.start_request::<_, Empty>(method::SESSION_CLOSE, by_id(session_id));
@@ -862,6 +878,7 @@ fn failure(effect: &Effect, error: &ClientError) -> String {
         Effect::Subscribe { .. } => "could not follow the session",
         Effect::Unsubscribe { .. } => "could not leave the session",
         Effect::Close { .. } => "could not close the session",
+        Effect::Resume { .. } => "could not resume the session",
         Effect::RefreshSessions => "could not list the sessions",
         Effect::ListCommands => "could not list commands",
         Effect::Complete { .. } => return format!("could not complete: {error}"),
@@ -1011,6 +1028,8 @@ enum Wake {
     Theme(Option<theme_file::ThemeNews>),
     /// Under `--dev`, the binary was rebuilt.
     Rebuilt,
+    /// The try to connect again ended.
+    Reconnected(Result<Result<Client, ClientError>, JoinError>),
 }
 
 /// The UI's event loop: owns the model, feeds it terminal events, server
@@ -1091,6 +1110,8 @@ where
     let mut animation = Animation::new(Grain::Braille);
     let mut showing: Option<Showing> = None;
     let mut dirty = true;
+    // The try to connect again after the connection closed.
+    let mut reconnecting: Option<tokio::task::JoinHandle<Result<Client, ClientError>>> = None;
 
     loop {
         // Keep the screensaver in step with the model's mode.
@@ -1154,6 +1175,7 @@ where
             () = frame_due(next_frame) => Wake::Frame,
             news = theme_news(&mut theme_updates) => Wake::Theme(news),
             () = rebuilt_binary(&mut rebuilt) => Wake::Rebuilt,
+            done = reconnect_done(&mut reconnecting) => Wake::Reconnected(done),
         };
 
         let mut actions = Vec::new();
@@ -1189,7 +1211,27 @@ where
             }
             Wake::Notification(None) => {
                 notifications = None;
-                actions.push(Action::Disconnected);
+                match &options.reconnect {
+                    Some(connect) if app.has_capability(capability::RESUME) => {
+                        actions.push(Action::Reconnecting);
+                        reconnecting = Some(tokio::spawn(h7_client::reconnect(
+                            connect.clone(),
+                            h7_client::RECONNECT_WINDOW,
+                        )));
+                    }
+                    _ => actions.push(Action::Disconnected),
+                }
+            }
+            Wake::Reconnected(done) => {
+                reconnecting = None;
+                match done {
+                    Ok(Ok(mut client)) => {
+                        notifications = client.take_notifications();
+                        requests.client = Arc::new(client);
+                        actions.push(Action::Reconnected);
+                    }
+                    _ => actions.push(Action::Disconnected),
+                }
             }
             Wake::Notification(Some(first)) => {
                 // The clock again: an approval arriving here starts the
@@ -1308,6 +1350,16 @@ where
     S: Stream<Item = io::Result<TermEvent>> + Unpin,
 {
     poll_fn(|cx| Pin::new(&mut *input).poll_next(cx)).await
+}
+
+/// The end of the try to connect again; never resolves when there is none.
+async fn reconnect_done(
+    trying: &mut Option<tokio::task::JoinHandle<Result<Client, ClientError>>>,
+) -> Result<Result<Client, ClientError>, JoinError> {
+    match trying {
+        Some(handle) => handle.await,
+        None => std::future::pending().await,
+    }
 }
 
 /// The next notification; `None` when the connection has closed. Never

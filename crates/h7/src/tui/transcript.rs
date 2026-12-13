@@ -112,6 +112,9 @@ pub enum Item {
     Error(String),
     /// The session's backend exited, with its exit code if known.
     Exited(Option<i32>),
+    /// A rule across the width with words in it: the server stopped, the
+    /// session resumed (`warn` when without the agent's memory).
+    Rule { text: String, warn: bool },
     /// Something worth a line that is not part of the conversation.
     Notice(NoticeLevel, String),
     /// Context a plugin attached to a message: `context from <from>: <first line>` behind the context glyph.
@@ -889,10 +892,28 @@ impl Transcript {
             AgentEvent::Usage { .. }
             | AgentEvent::ModeChanged { .. }
             | AgentEvent::Raw { .. }
-            // v1 events: shown once their tasks land.
-            | AgentEvent::SessionSuspended { .. }
-            | AgentEvent::SessionResumed { .. }
             | AgentEvent::Unknown => {}
+            AgentEvent::SessionSuspended { .. } => {
+                // The backend has gone: what it was doing will not end.
+                self.close_partial();
+                self.interrupt_running();
+                self.end_turn();
+                self.push(Item::Rule {
+                    text: "server stopped".into(),
+                    warn: false,
+                });
+            }
+            AgentEvent::SessionResumed { fresh, .. } => {
+                self.close_partial();
+                self.push(Item::Rule {
+                    text: if *fresh {
+                        "resumed without the agent's memory (recap attached)".into()
+                    } else {
+                        "resumed".into()
+                    },
+                    warn: *fresh,
+                });
+            }
         }
         true
     }
@@ -1380,16 +1401,11 @@ fn wrap_item(
                 Some(code) => format!("session exited (code {code})"),
                 None => "session exited".to_owned(),
             };
-            // `── session exited (code 1) ───────` across the width.
-            let lead = g.h.repeat(2);
-            let label = truncate(&text, width.saturating_sub(5).max(1), g);
-            let used = 2 + 1 + display_width(&label) + 1;
-            let fill = g.h.repeat(width.saturating_sub(used));
-            rows.push(Row::new(
-                index,
-                None,
-                vec![Seg::new(format!("{lead} {label} {fill}"), Tone::Dim)],
-            ));
+            rows.push(rule_row(index, &text, Tone::Dim, width, g));
+        }
+        Item::Rule { text, warn } => {
+            let tone = if *warn { Tone::Warn } else { Tone::Dim };
+            rows.push(rule_row(index, text, tone, width, g));
         }
         // The server's `permissions: <mode>` notice, in plain words; a switch
         // to a mode that never asks warns in the error colour (spec §4.8).
@@ -1694,6 +1710,19 @@ fn tunnel_rows(
             )],
         ));
     }
+}
+
+/// `── <text> ───────` across the width, in `tone`.
+fn rule_row(index: usize, text: &str, tone: Tone, width: usize, g: &Glyphs) -> Row {
+    let lead = g.h.repeat(2);
+    let label = truncate(text, width.saturating_sub(5).max(1), g);
+    let used = 2 + 1 + display_width(&label) + 1;
+    let fill = g.h.repeat(width.saturating_sub(used));
+    Row::new(
+        index,
+        None,
+        vec![Seg::new(format!("{lead} {label} {fill}"), tone)],
+    )
 }
 
 /// Whether an item other than a call hides rows that opening it shows: a
@@ -3936,6 +3965,17 @@ mod tests {
                 text: "x".into(),
             },
             custom(Some(vec![Span::plain("built")])),
+            AgentEvent::SessionSuspended {
+                reason: "server_stop".into(),
+            },
+            AgentEvent::SessionResumed {
+                backend_session_id: None,
+                fresh: false,
+            },
+            AgentEvent::SessionResumed {
+                backend_session_id: None,
+                fresh: true,
+            },
             AgentEvent::SessionExited { code: None },
         ]);
         let texts = glyph_texts(&wrap_tail(
@@ -3956,6 +3996,16 @@ mod tests {
         assert!(texts.iter().any(|t| t == "o built"), "{texts:?}");
         assert_eq!(texts[0], "| hi");
         assert_eq!(texts[2], "* yo");
+        for rule in [
+            "  -- server stopped -",
+            "  -- resumed -",
+            "  -- resumed without the agent's",
+        ] {
+            assert!(
+                texts.iter().any(|t| t.starts_with(rule)),
+                "{rule}: {texts:?}"
+            );
+        }
         assert!(
             texts.iter().any(|t| t.starts_with("  -- session exited -")),
             "{texts:?}"

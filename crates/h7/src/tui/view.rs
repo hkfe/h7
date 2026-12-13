@@ -749,6 +749,9 @@ fn session_state(
     if info.pending_approvals > 0 && info.state != SessionState::Exited {
         return ("needs you", Tone::Warn, g.pending.to_owned());
     }
+    if info.suspended && info.state != SessionState::Exited {
+        return ("suspended", Tone::Dim, g.paused.to_owned());
+    }
     match info.state {
         SessionState::Running => (
             "running",
@@ -3569,6 +3572,24 @@ mod tests {
             "{}",
             s.text()
         );
+    }
+
+    #[test]
+    fn a_suspended_session_says_so_in_the_switcher() {
+        let mut session = info("s9", "/x", 9, SessionState::Idle);
+        session.suspended = true;
+        let mut app = attached_with(vec![session]);
+        app.update(ctrl('s'));
+        let s = resized(&mut app, 100, 30);
+        assert!(s.has("▎ ⏸ s9") && s.has("suspended"), "{}", s.text());
+    }
+
+    #[test]
+    fn the_rule_says_reconnecting() {
+        let mut app = attached();
+        app.update(Action::Reconnecting);
+        let s = resized(&mut app, 80, 20);
+        assert!(s.has("reconnecting"), "{}", s.text());
     }
 
     #[test]

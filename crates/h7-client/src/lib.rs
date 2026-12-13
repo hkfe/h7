@@ -460,6 +460,37 @@ async fn write_loop(
     }
 }
 
+/// How long a client that lost its server tries to connect again (a server
+/// restart takes a moment), and the waits between the tries.
+pub const RECONNECT_WINDOW: Duration = Duration::from_secs(10);
+const RECONNECT_FIRST: Duration = Duration::from_millis(100);
+const RECONNECT_MOST: Duration = Duration::from_secs(2);
+
+/// The waits before each try to connect again: 100 ms, doubling up to 2 s.
+pub fn reconnect_delays() -> impl Iterator<Item = Duration> {
+    std::iter::successors(Some(RECONNECT_FIRST), |d| {
+        Some((*d * 2).min(RECONNECT_MOST))
+    })
+}
+
+/// Connects again after the connection closed: waits (see
+/// [`reconnect_delays`]) and tries, for `window`, then fails with the last
+/// error. `options.autostart` is the caller's choice; a server that is being
+/// restarted starts on its own.
+pub async fn reconnect(options: ConnectOptions, window: Duration) -> Result<Client, ClientError> {
+    let deadline = tokio::time::Instant::now() + window;
+    let mut delays = reconnect_delays();
+    loop {
+        let delay = delays.next().unwrap_or(RECONNECT_MOST);
+        tokio::time::sleep(delay).await;
+        match Client::connect(options.clone()).await {
+            Ok(client) => return Ok(client),
+            Err(error) if tokio::time::Instant::now() >= deadline => return Err(error),
+            Err(_) => {}
+        }
+    }
+}
+
 /// Whether a failed connect means that no server is listening: the socket (or
 /// pipe) does not exist, or nothing accepts on it (`transport::connect` also
 /// reports a non-socket file at the socket path, `ENOTSOCK` on macOS, as
@@ -593,6 +624,36 @@ mod tests {
             .await
             .unwrap();
         (reader, write)
+    }
+
+    #[test]
+    fn reconnect_waits_double_up_to_two_seconds() {
+        let ms: Vec<u128> = reconnect_delays().take(7).map(|d| d.as_millis()).collect();
+        assert_eq!(ms, [100, 200, 400, 800, 1600, 2000, 2000]);
+    }
+
+    #[tokio::test]
+    async fn reconnect_finds_a_server_that_comes_back_and_gives_up_on_one_that_does_not() {
+        let _home = TempHome::new();
+        let options = ConnectOptions {
+            autostart: false,
+            kind: ClientKind::Other,
+            capabilities: vec![],
+        };
+        let gone = reconnect(options.clone(), Duration::from_millis(250)).await;
+        assert!(
+            matches!(gone, Err(ClientError::NotRunning)),
+            "{:?}",
+            gone.err()
+        );
+
+        let trying = tokio::spawn(reconnect(options, RECONNECT_WINDOW));
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let server = mute_server();
+        let client = within(trying).await.unwrap().unwrap();
+        assert_eq!(client.hello().server_version, "test");
+        drop(client);
+        server.abort();
     }
 
     /// `future`, failing the test if it takes more than 10 s.

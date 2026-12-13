@@ -265,6 +265,8 @@ fn phase_text(phase: &Phase) -> (String, Tone) {
         ),
         Phase::Waiting => ("waiting for you".to_owned(), Tone::Warn),
         Phase::Stopping => ("stopping".to_owned(), Tone::Accent),
+        Phase::Resuming => ("resuming".to_owned(), Tone::Accent),
+        Phase::Reconnecting => ("reconnecting".to_owned(), Tone::Warn),
     }
 }
 
