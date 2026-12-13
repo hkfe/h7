@@ -1,16 +1,21 @@
 import { afterEach, expect, test } from "bun:test"
+import type { RGBA } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 
 import { ctrl, key } from "../src/input/key"
 import { duration } from "../src/state/picker"
 import { frameText, screen } from "../src/ui/screen"
 import { shimmer, working } from "../src/ui/working"
+import { palette } from "../src/ui/theme"
 import { Window } from "../src/ui/window"
 import { plain, width } from "../src/view/text"
 import { demo, press, type, waitFor, type World, world } from "./helpers"
 
 let w: World
 afterEach(() => w?.close())
+
+/** `#rrggbb` of a captured colour. */
+const hex = (c: RGBA) => `#${c.toInts().slice(0, 3).map((n) => n.toString(16).padStart(2, "0")).join("")}`
 
 /** The whole window as text. */
 const shown = (w: World, columns: number, rows: number) => frameText(screen(w.app, columns, rows))
@@ -376,6 +381,54 @@ test("on a terminal: a streaming answer is drawn delta by delta, and whole when 
     expect(done).toContain("│  Hey! What are you working on today?")
     expect(done).not.toMatch(/Working|Thinking/)
     expect(done.split("\n")[0]).toContain("claude-fable-5-2 · default")
+  } finally {
+    setup.renderer.destroy()
+  }
+})
+
+// The owner: "selecting text makes it disappear for a minute". The chat was
+// drawn in the terminal's default colours and no selection colour was set,
+// so OpenTUI's selection swapped them: the default foreground went to the
+// background slot (the terminal's background) and the transparent
+// background became black text, black on dark until the next click.
+test("on a terminal: selected text keeps its colour on the theme's selection background", async () => {
+  w = await world()
+  w.app.transcript.apply({ kind: "user", text: "hello there" })
+  w.app.transcript.apply({ kind: "text", text: "the quick brown fox jumps over" })
+  const setup = await testRender(() => <Window app={w.app} theme="dark" />, { width: 60, height: 14, useMouse: true })
+  try {
+    w.app.changed()
+    await setup.renderOnce()
+    const row = setup.captureCharFrame().split("\n").findIndex((r) => r.includes("quick"))
+    const cells = () => {
+      const out: { c: string; fg: string; bg: string }[] = []
+      for (const s of setup.captureSpans().lines[row]!.spans) {
+        for (const c of s.text) out.push({ c, fg: hex(s.fg), bg: hex(s.bg) })
+      }
+      return out
+    }
+    const selected = () => cells().filter((cell) => cell.bg === palette("dark").selection)
+    const text = () => selected().map((cell) => cell.c).join("")
+    expect(selected()).toEqual([])
+    for (const cell of cells()) expect(cell.bg).toBe(palette("dark").bg)
+
+    // While dragging.
+    const at = setup.captureCharFrame().split("\n")[row]!.indexOf("quick")
+    await setup.mockMouse.pressDown(at, row)
+    await setup.mockMouse.emitMouseEvent("drag", at + 10, row)
+    await setup.renderOnce()
+    expect(text()).toBe("quick brown")
+    for (const cell of selected()) expect(cell.fg).toBe(palette("dark").fg)
+
+    // Released: copied, and still shown through redraws and the toast.
+    await setup.mockMouse.release(at + 10, row)
+    await setup.renderOnce()
+    expect(w.app.toast?.text).toBe("Shift+drag to copy with the terminal")
+    w.app.changed()
+    await setup.renderOnce()
+    await setup.renderOnce()
+    expect(text()).toBe("quick brown")
+    for (const cell of selected()) expect(cell.fg).toBe(palette("dark").fg)
   } finally {
     setup.renderer.destroy()
   }
