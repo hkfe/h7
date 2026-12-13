@@ -87,6 +87,8 @@ pub(crate) struct TaskEntry {
     ending: Cell<bool>,
     outcome: RefCell<Option<Outcome>>,
     done: watch::Sender<bool>,
+    /// A durable job's task or one of its children (see [`BoardTask::durable`]).
+    durable: bool,
 }
 
 impl TaskEntry {
@@ -104,8 +106,9 @@ pub struct BoardTask {
     pub started_at_ms: u64,
     /// The sessions it sent to (`h7.sessions.send`, `create`), for the notice when it is cancelled.
     pub sessions: BTreeSet<String>,
-    /// A durable job's task (`h7.job`), or one of its children: it resumes after a reload, so
-    /// it does not hold one up and its cancel needs no notice.
+    /// A durable job's task (`h7.job`), or one of its children: it does not hold up a reload,
+    /// and a reload cancels it without a notice. Only the job resumes, from its record; its
+    /// children are cancelled with it and come back only if the job's code spawns them again.
     pub durable: bool,
 }
 
@@ -476,6 +479,7 @@ fn spawn(lua: &Lua, cx: &Rc<ApiContext>, f: Value, opts: Value) -> Result<u64, H
     };
     tasks.next_id += 1;
     let id = tasks.next_id;
+    let durable = options.durable || parent.as_ref().is_some_and(|p| p.durable);
     let entry = Rc::new(TaskEntry {
         id,
         deadline,
@@ -485,17 +489,10 @@ fn spawn(lua: &Lua, cx: &Rc<ApiContext>, f: Value, opts: Value) -> Result<u64, H
         ending: Cell::new(false),
         outcome: RefCell::default(),
         done: watch::channel(false).0,
+        durable,
     });
     tasks.entries.insert(id, Rc::clone(&entry));
     let name = options.name.unwrap_or_else(|| format!("task {id}"));
-    let durable = options.durable
-        || parent.as_ref().is_some_and(|p| {
-            tasks
-                .board
-                .tasks()
-                .iter()
-                .any(|t| t.id == p.id && t.durable)
-        });
     tasks.board.add(id, name, durable);
     drop(tasks);
     if let Some(parent) = parent {

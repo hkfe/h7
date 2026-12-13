@@ -340,12 +340,16 @@ local function run_job(rec, resumed)
     local t = task_handle(tid)
     job_tasks[id] = t
     -- A cancel from outside (h7 plugin jobs cancel) is seen within a second.
-    watch = h7.every(1000, function()
+    -- Without a timer to spare, the job still sees a cancel at its next checkpoint or progress.
+    local ok, timer = pcall(h7.every, 1000, function()
         local now = job_get(id)
         if now ~= nil and now.cancel_requested and job_tasks[id] then
             job_tasks[id].cancel()
         end
     end)
+    if ok then
+        watch = timer
+    end
 end
 
 h7.job = {
@@ -361,7 +365,12 @@ h7.job = {
                 if info.name == name and info.status == "running" and job_tasks[info.id] == nil then
                     local rec = job_resume(info.id)
                     if rec ~= nil then
-                        run_job(rec, true)
+                        local ok, err = pcall(run_job, rec, true)
+                        if not ok then
+                            -- Not ended: the next load tries again (the crash-loop guard counts it).
+                            log("warn", "job " .. name .. " " .. info.id .. " did not resume: "
+                                .. (if type(err) == "table" then tostring(err.message) else tostring(err)))
+                        end
                     end
                 end
             end
@@ -375,7 +384,13 @@ h7.job = {
             job_error("h7.job.start(name, args, opts): opts must be a table")
         end
         local rec = job_create(name, opts and opts.key, args)
-        run_job(rec, false)
+        -- A job that cannot start (the task limit) is not left running with nothing to end it.
+        local ok, err = pcall(run_job, rec, false)
+        if not ok then
+            local message = if type(err) == "table" then err.message else tostring(err)
+            job_finish(rec.id, "failed", nil, message)
+            error(err, 2)
+        end
         return rec.id
     end,
     list = function()

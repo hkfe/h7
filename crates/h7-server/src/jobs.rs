@@ -9,6 +9,11 @@
 //!
 //! Jobs run at least once: a crash between a side effect and the checkpoint
 //! after it replays that step. The store only keeps what it is told.
+//!
+//! A file that does not parse is never written over: the next change moves it
+//! aside to `jobs.json.damaged-<ms>` (logged) and starts an empty store.
+//!
+//! A job id is `<plugin>-<started ms>-<n>`, unique across plugins.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -21,10 +26,11 @@ use serde_json::Value;
 /// The most a job's `args`, a checkpoint or a result may take, as JSON.
 pub const MAX_JOB_JSON_BYTES: usize = 64 * 1024;
 
-/// The most jobs a plugin keeps; the oldest finished ones go first.
+/// The most jobs a plugin keeps: the oldest finished ones make room, and a
+/// start is refused when all of them are unfinished.
 pub const MAX_JOBS: usize = 200;
 
-/// A job resumed this many times without a new checkpoint fails.
+/// The resume that makes this many without a new checkpoint fails the job.
 pub const MAX_RESUMES_WITHOUT_CHECKPOINT: u32 = 3;
 
 /// One job as stored.
@@ -68,6 +74,8 @@ pub enum JobError {
     KeyTaken(String),
     #[error("no job {0}")]
     NotFound(String),
+    #[error("{MAX_JOBS} jobs are unfinished; one must end before another starts")]
+    Full,
     #[error("cannot write the job store: {0}")]
     Io(String),
 }
@@ -145,11 +153,20 @@ impl JobStore {
             {
                 return Err(JobError::KeyTaken(key.clone()));
             }
+            if file.jobs.len() >= MAX_JOBS {
+                // The oldest finished job makes room.
+                let at = file
+                    .jobs
+                    .iter()
+                    .position(|j| j.info.status.is_final())
+                    .ok_or(JobError::Full)?;
+                file.jobs.remove(at);
+            }
             file.next += 1;
             let record = JobRecord {
                 info: JobInfo {
                     plugin: self.plugin.clone(),
-                    id: format!("{}-{}", now_ms, file.next),
+                    id: format!("{}-{}-{}", self.plugin, now_ms, file.next),
                     name: name.to_owned(),
                     key,
                     status: JobStatus::Running,
@@ -165,15 +182,6 @@ impl JobStore {
                 resumes_since_checkpoint: 0,
             };
             file.jobs.push(record.clone());
-            // The oldest finished jobs make room.
-            while file.jobs.len() > MAX_JOBS {
-                match file.jobs.iter().position(|j| j.info.status.is_final()) {
-                    Some(at) => {
-                        file.jobs.remove(at);
-                    }
-                    None => break,
-                }
-            }
             Ok(record)
         })
     }
@@ -233,11 +241,22 @@ impl JobStore {
         })
     }
 
+    /// The store; a missing file is empty. `Err` holds why a file that is
+    /// there cannot be read.
+    fn try_read(&self) -> Result<JobsFile, String> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(text) => serde_json::from_str(&text).map_err(|e| e.to_string()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(JobsFile::default()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    /// The store for reading: one that cannot be read lists no jobs.
     fn read(&self) -> JobsFile {
-        std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        self.try_read().unwrap_or_else(|error| {
+            tracing::warn!(path = %self.path.display(), %error, "cannot read the job store");
+            JobsFile::default()
+        })
     }
 
     fn change<T>(
@@ -246,7 +265,25 @@ impl JobStore {
     ) -> Result<T, JobError> {
         let lock = lock_for(&self.path);
         let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut file = self.read();
+        let mut file = match self.try_read() {
+            Ok(file) => file,
+            Err(error) => {
+                // Kept for whoever wants to recover it; never written over.
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis());
+                let mut aside = self.path.clone().into_os_string();
+                aside.push(format!(".damaged-{now}"));
+                std::fs::rename(&self.path, &aside).map_err(|e| {
+                    JobError::Io(format!(
+                        "{} cannot be read ({error}) nor moved aside: {e}",
+                        self.path.display()
+                    ))
+                })?;
+                tracing::warn!(path = %self.path.display(), %error, aside = ?aside, "the job store could not be read; moved aside, starting empty");
+                JobsFile::default()
+            }
+        };
         let out = edit(&mut file)?;
         self.write(&file)?;
         Ok(out)
@@ -272,19 +309,28 @@ impl JobStore {
 
 /// Every plugin's jobs under the H7 home (`plugin-data/*/jobs.json`), or
 /// only `plugin`'s; oldest first within a plugin.
-pub fn all_jobs(plugin: Option<&str>) -> Vec<JobRecord> {
+/// The plugins with a job store; only names read from the directory, so a
+/// name given by a client never becomes a path.
+pub fn plugins_with_jobs() -> Vec<String> {
     let root = h7_protocol::paths::home_dir().join("plugin-data");
-    let mut names: Vec<String> = match plugin {
-        Some(name) => vec![name.to_owned()],
-        None => std::fs::read_dir(&root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|d| d.path().join("jobs.json").is_file())
-            .filter_map(|d| d.file_name().to_str().map(str::to_owned))
-            .collect(),
-    };
+    let mut names: Vec<String> = std::fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|d| d.path().join("jobs.json").is_file())
+        .filter_map(|d| d.file_name().to_str().map(str::to_owned))
+        .collect();
     names.sort();
+    names
+}
+
+/// Every plugin's jobs, or only `plugin`'s (when it has a store); oldest
+/// first within a plugin.
+pub fn all_jobs(plugin: Option<&str>) -> Vec<JobRecord> {
+    let names: Vec<String> = plugins_with_jobs()
+        .into_iter()
+        .filter(|n| plugin.is_none_or(|p| p == n))
+        .collect();
     names
         .iter()
         .flat_map(|name| JobStore::for_plugin(name).list())
@@ -369,5 +415,49 @@ mod tests {
             store.update("nope", |_| Ok(())),
             Err(JobError::NotFound("nope".into()))
         );
+    }
+
+    #[test]
+    fn ids_name_the_plugin_and_a_full_store_refuses_a_start() {
+        let (_dir, store) = store();
+        let first = store.create("ship", None, Value::Null, 9).unwrap();
+        assert!(first.info.id.starts_with("p-9-"), "{}", first.info.id);
+        for n in 1..MAX_JOBS {
+            store.create("ship", None, Value::Null, n as u64).unwrap();
+        }
+        assert_eq!(
+            store.create("ship", None, Value::Null, 0),
+            Err(JobError::Full)
+        );
+        // A finished job makes room, and is the one that goes.
+        store
+            .finish(&first.info.id, JobStatus::Done, Value::Null, None)
+            .unwrap();
+        store.create("ship", None, Value::Null, 0).unwrap();
+        assert_eq!(store.list().len(), MAX_JOBS);
+        assert!(store.get(&first.info.id).is_none());
+    }
+
+    #[test]
+    fn a_damaged_store_is_moved_aside_not_written_over() {
+        let (dir, store) = store();
+        std::fs::write(&store.path, "{ not json").unwrap();
+        assert!(store.list().is_empty());
+        store.create("ship", None, Value::Null, 1).unwrap();
+        let aside: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("jobs.json.damaged-")
+            })
+            .collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(aside[0].path()).unwrap(),
+            "{ not json"
+        );
+        assert_eq!(store.list().len(), 1);
     }
 }

@@ -3,7 +3,8 @@
 Every plugin sees one global table, `h7`. Calls that fail raise an error
 table `{ code = ..., message = ... }`, where `code` is one of
 `invalid_argument`, `permission_denied`, `not_found`, `timeout`, `limit`,
-`exited` or `internal`. Catch them with `pcall`.
+`exited` or `internal` (tasks and jobs add `cancelled` and `failed`). Catch
+them with `pcall`.
 
 The **Grant** column says what `plugin.toml` must allow (see
 [plugin.toml and permissions](manifest.md)); "none" needs no grant.
@@ -253,20 +254,22 @@ its args, last checkpoint, progress and end are kept in
 
 | Function | Description |
 |---|---|
-| `h7.job.define(name, fn)` | While loading: `fn(job, args)` runs each job of that name. `job` has `id`, `name`, `key`, `state` (the last checkpoint, nil at first), `resumed`, `job:checkpoint(state)` and `job:progress(text)`. What `fn` returns is the job's result. |
-| `h7.job.start(name, args, { key? })` | Start a job; returns its id. At most one unfinished job per `key`. |
-| `h7.job.list()` | `{ { id, name, key, status, progress, started_at, resumes } }`; `status` is `running`, `done`, `failed` or `cancelled`. |
+| `h7.job.define(name, fn)` | While loading: `fn(job, args)` runs each job of that name. `job` has `id`, `name`, `key`, `state` (the last checkpoint, nil at first), `resumed`, `job:checkpoint(state)` and `job:progress(text)`; both raise `cancelled` once a cancel was asked, so let that error through rather than catching it. What `fn` returns is the job's result. |
+| `h7.job.start(name, args, { key? })` | Start a job; returns its id. At most one unfinished job per `key`, and at most 200 unfinished jobs (`limit`). |
+| `h7.job.list()` | `{ { id, name, key, status, progress, started_at, resumes } }`; `status` is `running`, `done`, `failed` or `cancelled`; `started_at` is Unix time in milliseconds. |
 | `h7.job.get(id)` | One job, with its `result` or `error`; nil if unknown. |
 | `h7.job.cancel(id)` | End it cancelled. |
-| `h7.job.wait(id, { timeout? })` | Its result, or raises `failed`, `cancelled` or `timeout`. |
+| `h7.job.wait(id, { timeout? })` | Its result, or raises `failed`, `cancelled` or `timeout`; `timeout` is in milliseconds. |
 
-After a reload or a server start, `h7.job.define(name)` resumes every
+After a reload or a server start, the definition made by `h7.job.define(name, fn)` resumes every
 unfinished job of that name from its last checkpoint, with `job.resumed =
 true`; a job whose name is not defined during the load fails with `job <name>
-is no longer defined`. A job resumed more than 3 times without a new
-checkpoint fails. A job does not hold up a reload (it shows in `h7 plugin
-list` but is not counted as busy): the reload stops it and the new instance
-resumes it.
+is no longer defined`. A job resumed 3 times without a new checkpoint fails
+(its third resume does not run). A job does not hold up a reload (it shows in
+`h7 plugin list` but is not counted as busy): the reload stops it and the new
+instance resumes it. A plugin that is disabled or fails leaves its jobs
+unfinished, with a warning in the sessions they sent to; they resume when it
+loads again.
 
 **Jobs run at least once, not exactly once.** A crash between a side effect
 and the checkpoint after it replays that step. Checkpoint the intent before
