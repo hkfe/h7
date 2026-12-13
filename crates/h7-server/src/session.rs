@@ -263,7 +263,7 @@ use crate::backend::{
     AgentCommand, Backend, BackendHandle, BackendInfo, BackendRegistry, H7_MCP_SERVER, McpLaunch,
     PluginTools, ResumeError, SessionConfig,
 };
-use crate::bus::{AfterRecord, EventBus, Processed, Topics};
+use crate::bus::{AfterRecord, EventBus, Processed, ServerTopic, SessionCreated, Topics};
 use crate::live::{self, LiveTail};
 use crate::memory::MemoryStore;
 use crate::plugins::{Gate as SendRule, PluginHost, Provenance, SendGate, StatusCx, send_gate};
@@ -783,6 +783,15 @@ impl SessionManager {
             .spawn(config)
             .await
             .map_err(|e| SessionError::Backend(format!("{e:#}")))?;
+        let created = SessionCreated {
+            session: id.clone(),
+            backend: params.backend.clone(),
+            cwd: params.cwd.clone(),
+            model: params.model.clone(),
+            permission_mode: params.permission_mode.clone(),
+            prompt: params.prompt.clone(),
+            creator: creator.clone(),
+        };
 
         let session = {
             let mut sessions = self.sessions();
@@ -818,6 +827,7 @@ impl SessionManager {
             tokio::spawn(status::drive(session.clone(), plugins.clone()).with_current_subscriber());
         }
         tracing::info!(session_id = %session.id, backend = %session.backend, "session created");
+        self.topics.publish(ServerTopic::SessionCreated(created));
 
         // Record what the backend has emitted so far before the prompt. Best
         // effort: `spawn` returns before the backend has said anything, so
@@ -4743,6 +4753,31 @@ mod tests {
             "{error}"
         );
         assert_eq!(sessions.list().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_new_session_is_published_as_a_server_topic() {
+        let _home = TempHome::new();
+        let sessions = manager();
+        let mut topics = sessions.topics().subscribe();
+        let mut p = params(Some("hello"));
+        p.model = Some("fake-2".into());
+        let id = sessions
+            .create_by(p, Origin::Plugin("memo".into()))
+            .await
+            .unwrap()
+            .session_id;
+        let ServerTopic::SessionCreated(created) = topics.recv().await.unwrap() else {
+            panic!("not a session_created topic")
+        };
+        assert_eq!(created.session, id);
+        assert_eq!(created.backend, "fake");
+        assert_eq!(created.model.as_deref(), Some("fake-2"));
+        assert_eq!(created.prompt.as_deref(), Some("hello"));
+        assert_eq!(created.creator, Origin::Plugin("memo".into()));
+        let wire = serde_json::to_value(ServerTopic::SessionCreated(created)).unwrap();
+        assert_eq!(wire["type"], "session_created");
+        assert_eq!(wire["creator"]["by"], "plugin");
     }
 
     #[tokio::test]

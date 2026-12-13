@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use h7_protocol::event::NOT_HOOKABLE;
 use h7_protocol::plugin::{
-    ArgKind, ArgSpec, BUILTIN_COMMANDS, KeyBinding, ToolInfo, is_command_name, is_setting_key,
-    is_tool_name, normalize_key,
+    ArgKind, ArgSpec, BUILTIN_COMMANDS, KeyBinding, SessionAccess, ToolInfo, is_command_name,
+    is_setting_key, is_tool_name, normalize_key,
 };
 use h7_server::bus::TOPIC_NAMES;
 use mlua::{Lua, Table, Value};
@@ -131,8 +131,11 @@ fn on(
         )));
     }
     if TOPIC_NAMES.contains(&kind.as_str()) {
-        // Topics carry the keys of every scope: some memory grant is needed to hear them.
-        if !grants.any_memory() {
+        if kind == "session_created" {
+            // It tells about every session, as `h7.sessions.list` does.
+            grants.sessions(SessionAccess::Read)?;
+        } else if !grants.any_memory() {
+            // Memory topics carry the keys of every scope: some memory grant is needed to hear them.
             return Err(HostError::new(
                 ErrorCode::PermissionDenied,
                 format!(
@@ -902,6 +905,47 @@ mod tests {
                 code_of(&granted, r#"h7.on("memory_changed", 42)"#).await,
                 "invalid_argument"
             );
+        });
+    }
+
+    #[test]
+    fn session_created_needs_a_sessions_grant() {
+        use h7_protocol::plugin::{MemoryScope, PermissionSet, SessionAccess};
+        on_plugin_thread(|| async {
+            // A memory grant is not enough: the topic tells about sessions.
+            let memory = TestState::with_parts(
+                Grants::new(
+                    "test-plugin",
+                    std::path::Path::new("."),
+                    PermissionSet {
+                        memory: vec![MemoryScope::Global],
+                        ..PermissionSet::default()
+                    },
+                ),
+                None,
+            );
+            memory.open_registry();
+            assert_eq!(
+                code_of(&memory, r#"h7.on("session_created", function() end)"#).await,
+                "permission_denied"
+            );
+            let granted = TestState::with_parts(
+                Grants::new(
+                    "test-plugin",
+                    std::path::Path::new("."),
+                    PermissionSet {
+                        sessions: SessionAccess::Read,
+                        ..PermissionSet::default()
+                    },
+                ),
+                None,
+            );
+            granted.open_registry();
+            granted
+                .run(r#"h7.on("session_created", function() end)"#, SECOND)
+                .await
+                .unwrap();
+            assert_eq!(granted.registry.borrow().topics[0].name, "session_created");
         });
     }
 

@@ -94,6 +94,17 @@ export type CreateOptions = {
     role: string?,
     labels: { [string]: string }?,
 }
+-- What `h7.on("session_created", fn)` hands `fn` (needs `sessions = "read"`).
+export type SessionCreatedInfo = {
+    type: "session_created",
+    session: string,
+    backend: string,
+    cwd: string,
+    model: string?,
+    permission_mode: string?,
+    prompt: string?,
+    creator: { by: "user" | "plugin" | "session", name: string? },
+}
 export type WaitOptions = { ["until"]: ("idle" | "turn" | "exited")?, turn: number?, timeout: number? }
 
 export type TaskStatus = "running" | "done" | "failed" | "cancelled" | "timeout"

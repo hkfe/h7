@@ -538,11 +538,15 @@ mod tests {
             &ALL,
             r#"h7.memory.set("global", "k", 1) h7.memory.delete("global", "k") return "ok""#,
         );
-        let ServerTopic::MemoryChanged(change) = topics.try_recv().unwrap();
+        let ServerTopic::MemoryChanged(change) = topics.try_recv().unwrap() else {
+            panic!("not a memory change")
+        };
         assert_eq!(change.by.as_deref(), Some("test-plugin"));
         assert_eq!(change.key, "k");
         assert!(!change.deleted);
-        let ServerTopic::MemoryChanged(change) = topics.try_recv().unwrap();
+        let ServerTopic::MemoryChanged(change) = topics.try_recv().unwrap() else {
+            panic!("not a memory change")
+        };
         assert!(change.deleted);
     }
 }

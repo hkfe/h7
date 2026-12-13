@@ -74,10 +74,30 @@ impl EventBus {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerTopic {
     MemoryChanged(MemoryChange),
+    SessionCreated(SessionCreated),
+}
+
+/// A session was created, by the user, a plugin or a session. Published
+/// once it is listed, before its prompt is sent; never for a session that
+/// comes back after a restart.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SessionCreated {
+    pub session: String,
+    pub backend: String,
+    pub cwd: std::path::PathBuf,
+    /// The model it was created with; `None`: the agent's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    /// Its first message, if it was created with one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    pub creator: h7_protocol::methods::Origin,
 }
 
 /// The names a plugin can pass to `h7.on` for server topics.
-pub const TOPIC_NAMES: [&str; 1] = ["memory_changed"];
+pub const TOPIC_NAMES: [&str; 2] = ["memory_changed", "session_created"];
 
 const TOPIC_CAPACITY: usize = 256;
 
