@@ -51,14 +51,44 @@
 //! - `system` / `subtype: "thinking_tokens"`: thinking progress. Mapped to
 //!   `Raw`.
 //!
-//! In an `assistant` or `user` line any other block (`thinking`, images, user
-//! text, ...) is not mapped on its own: if a line has at least one such block,
-//! one `Raw` carrying the whole line follows the mapped events, so nothing is
-//! lost.
+//! In an `assistant` line a `{"type":"thinking","thinking","signature"}`
+//! block is a recorded `Reasoning { partial: false }` (the signature is not
+//! kept; its id is `<message id>:<block index>`), and `redacted_thinking`
+//! is one with the text `[redacted by the model provider]`. In an
+//! `assistant` or `user` line any other block (images, user text, ...) is not
+//! mapped on its own: if a line has at least one such block, one `Raw`
+//! carrying the whole line follows the mapped events, so nothing is lost.
 //!
-//! `--include-partial-messages` is not passed, so the CLI sends whole messages
-//! only and this adapter never produces `AssistantText { partial: true }` in
-//! this milestone.
+//! # Live events (`--include-partial-messages`)
+//!
+//! [`claude_args`] passes `--include-partial-messages`. Recorded with 2.1.346
+//! (`tests/fixtures/claude/partial_thinking_tool.jsonl`: a thinking block, a
+//! `Bash` call and a text block), the CLI then also sends
+//! `{"type":"stream_event","event":{..},"parent_tool_use_id","session_id","api_message_id"}`
+//! lines wrapping the Messages API stream, and in that mode every
+//! `assistant` line holds one block, sent before that block's
+//! `content_block_stop`. They map to live events (see `crate::live`; never
+//! recorded):
+//!
+//! - `content_block_start` of a `thinking` block opens a reasoning block
+//!   `<message id>:<index>` (the message id from `api_message_id`, or the
+//!   preceding `message_start`);
+//! - `content_block_delta` with `thinking_delta` is `Reasoning { partial:
+//!   true }` (an empty delta is dropped: the recorded CLI sent only empty
+//!   ones, with `thinking_display: "updates"`, so the recorded reasoning
+//!   text is empty too), with `text_delta` it is `AssistantText { partial:
+//!   true }`, live only for Claude ([`ClaudeBackend::live_text`]);
+//! - `signature_delta`, `input_json_delta`, `message_start`,
+//!   `message_delta`, `message_stop`, `content_block_stop` and `ping` are
+//!   dropped, not even `Raw` (volume); so is a subagent's stream
+//!   (`parent_tool_use_id` set), whose final messages map as before.
+//!
+//! **Tool output is not streamed**: the recording has no line between the
+//! `Bash` call and its `tool_result`, which arrives whole. A
+//! `{"type":"tool_progress","tool_use_id","elapsed_time_seconds"}` line (the
+//! Agent SDK documents one; the recording has none) maps to `ToolProgress {
+//! chunk: "", elapsed_ms }`. Clients time an open tool row from the
+//! `ToolCall` themselves.
 //!
 //! Any other type is passed through as `Raw`; a line that is not JSON becomes
 //! `BackendError`.
@@ -215,7 +245,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use std::collections::BTreeMap;
 
-use h7_protocol::event::{AgentEvent, NoticeLevel, QUESTION_TOOL, ToolKind};
+use h7_protocol::event::{AgentEvent, NoticeLevel, OutputStream, QUESTION_TOOL, ToolKind};
 use serde_json::{Value, json};
 
 use super::process::{
@@ -279,7 +309,21 @@ pub fn tool_kind(name: &str) -> ToolKind {
 pub struct ClaudeCodec {
     open: Arc<Mutex<HashMap<String, Asked>>>,
     modes: Arc<Mutex<Modes>>,
+    stream: Arc<Mutex<Stream>>,
 }
+
+/// Where the partial-message stream is: the message being streamed and its
+/// open thinking block.
+#[derive(Debug, Default)]
+struct Stream {
+    /// The id of the last `message_start`.
+    message: Option<String>,
+    /// The reasoning id of the thinking block being streamed.
+    thinking: Option<String>,
+}
+
+/// What `redacted_thinking` is recorded as.
+const REDACTED_THINKING: &str = "[redacted by the model provider]";
 
 /// An open permission request: its tool and input.
 #[derive(Debug, Clone)]
@@ -491,6 +535,12 @@ impl Backend for ClaudeBackend {
         }
     }
 
+    /// Claude's text deltas (`--include-partial-messages`) are live only: the
+    /// final text is all a Claude session ever recorded.
+    fn live_text(&self) -> bool {
+        true
+    }
+
     /// Starts `claude` from PATH. On Windows a `.cmd` shim is run through
     /// `cmd.exe /c` (see [`super::process::spawn_json_lines`]).
     async fn spawn(&self, config: SessionConfig) -> anyhow::Result<BackendHandle> {
@@ -539,6 +589,7 @@ pub fn claude_args(config: &SessionConfig, resume: Option<&str>) -> Vec<String> 
         "--input-format",
         "stream-json",
         "--verbose",
+        "--include-partial-messages",
     ]
     .map(String::from)
     .to_vec();
@@ -583,22 +634,61 @@ impl ClaudeCodec {
                 }
                 (events, true)
             }
-            Some("assistant") => map_blocks(&value, |block| match block["type"].as_str() {
-                Some("text") => Some(AgentEvent::AssistantText {
-                    text: string(&block["text"])?,
-                    partial: false,
-                }),
-                Some("tool_use") => {
-                    let name = string(&block["name"])?;
-                    Some(AgentEvent::ToolCall {
-                        id: string(&block["id"])?,
-                        kind: tool_kind(&name),
-                        name,
-                        input: block["input"].clone(),
+            Some("stream_event") => return self.stream_event(&value),
+            Some("tool_progress") => {
+                return string(&value["tool_use_id"])
+                    .map(|id| AgentEvent::ToolProgress {
+                        id,
+                        chunk: String::new(),
+                        stream: OutputStream::Text,
+                        elapsed_ms: value["elapsed_time_seconds"]
+                            .as_f64()
+                            .filter(|s| s.is_finite() && *s >= 0.0)
+                            .map(|s| (s * 1000.0) as u64),
                     })
-                }
-                _ => None,
-            }),
+                    .into_iter()
+                    .collect();
+            }
+            Some("assistant") => {
+                let message = string(&value["message"]["id"]).unwrap_or_default();
+                let streamed = self.take_thinking(&message);
+                let mut index = 0usize;
+                map_blocks(&value, |block| {
+                    let at = index;
+                    index += 1;
+                    match block["type"].as_str() {
+                        Some("text") => Some(AgentEvent::AssistantText {
+                            text: string(&block["text"])?,
+                            partial: false,
+                        }),
+                        Some(kind @ ("thinking" | "redacted_thinking")) => {
+                            let text = if kind == "thinking" {
+                                string(&block["thinking"]).unwrap_or_default()
+                            } else {
+                                REDACTED_THINKING.to_owned()
+                            };
+                            Some(AgentEvent::Reasoning {
+                                id: streamed
+                                    .clone()
+                                    .unwrap_or_else(|| format!("{message}:{at}")),
+                                text,
+                                partial: false,
+                                summary: false,
+                            })
+                        }
+                        Some("tool_use") => {
+                            let name = string(&block["name"])?;
+                            Some(AgentEvent::ToolCall {
+                                id: string(&block["id"])?,
+                                kind: tool_kind(&name),
+                                name,
+                                input: block["input"].clone(),
+                            })
+                        }
+                        _ => None,
+                    }
+                })
+            }
             Some("user") => map_blocks(&value, |block| match block["type"].as_str() {
                 Some("tool_result") => Some(AgentEvent::ToolResult {
                     id: string(&block["tool_use_id"])?,
@@ -639,6 +729,72 @@ impl ClaudeCodec {
         events
     }
 
+    /// The live events of a `stream_event` line (see "Live events" in the
+    /// module docs); never `Raw`.
+    fn stream_event(&self, value: &Value) -> Vec<AgentEvent> {
+        if !value["parent_tool_use_id"].is_null() {
+            return Vec::new();
+        }
+        let event = &value["event"];
+        let mut stream = self.stream.lock().unwrap_or_else(PoisonError::into_inner);
+        match event["type"].as_str() {
+            Some("message_start") => {
+                stream.message = string(&event["message"]["id"]);
+                stream.thinking = None;
+                Vec::new()
+            }
+            Some("content_block_start") => {
+                if event["content_block"]["type"] == "thinking" {
+                    let message = string(&value["api_message_id"])
+                        .or_else(|| stream.message.clone())
+                        .unwrap_or_default();
+                    let index = event["index"].as_u64().unwrap_or(0);
+                    stream.thinking = Some(format!("{message}:{index}"));
+                } else {
+                    stream.thinking = None;
+                }
+                Vec::new()
+            }
+            Some("content_block_delta") => {
+                let delta = &event["delta"];
+                match delta["type"].as_str() {
+                    Some("thinking_delta") => {
+                        let text = delta["thinking"].as_str().unwrap_or_default();
+                        match (&stream.thinking, text.is_empty()) {
+                            (Some(id), false) => vec![AgentEvent::Reasoning {
+                                id: id.clone(),
+                                text: text.to_owned(),
+                                partial: true,
+                                summary: false,
+                            }],
+                            _ => Vec::new(),
+                        }
+                    }
+                    Some("text_delta") => match delta["text"].as_str() {
+                        Some(text) if !text.is_empty() => vec![AgentEvent::AssistantText {
+                            text: text.to_owned(),
+                            partial: true,
+                        }],
+                        _ => Vec::new(),
+                    },
+                    _ => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The id of the thinking block of `message` being streamed, if any; the
+    /// block is then complete (its whole text is in this `assistant` line).
+    fn take_thinking(&self, message: &str) -> Option<String> {
+        let mut stream = self.stream.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = stream.thinking.as_ref()?;
+        if !id.starts_with(&format!("{message}:")) {
+            return None;
+        }
+        stream.thinking.take()
+    }
+
     /// `ApprovalRequested` for a `can_use_tool` control request, whose input is
     /// kept for the answer; `None` for any other control request, or one missing
     /// its id or tool name.
@@ -664,7 +820,7 @@ impl ClaudeCodec {
 /// some block was not mapped.
 fn map_blocks(
     value: &Value,
-    map: impl Fn(&Value) -> Option<AgentEvent>,
+    mut map: impl FnMut(&Value) -> Option<AgentEvent>,
 ) -> (Vec<AgentEvent>, bool) {
     let mut events = Vec::new();
     let mut complete = true;
@@ -1008,7 +1164,7 @@ mod tests {
 
     #[test]
     fn unmapped_blocks_beside_mapped_ones_add_one_raw_with_the_whole_line() {
-        let line = r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hmm","signature":"s"},{"type":"text","text":"hi"}]}}"#;
+        let line = r#"{"type":"assistant","message":{"content":[{"type":"image","source":{}},{"type":"text","text":"hi"}]}}"#;
         assert_eq!(
             parse_line(line),
             vec![
@@ -1201,13 +1357,14 @@ mod tests {
         assert_eq!(claude_args(&cfg, None), claude_args(&config(None), None));
     }
 
-    const BASE_ARGS: [&str; 6] = [
+    const BASE_ARGS: [&str; 7] = [
         "-p",
         "--output-format",
         "stream-json",
         "--input-format",
         "stream-json",
         "--verbose",
+        "--include-partial-messages",
     ];
 
     const PROMPT_ARGS: [&str; 3] = [
@@ -2005,6 +2162,158 @@ mod tests {
         assert_eq!(
             decision(line)["updatedInput"]["answers"]["Which tools?"],
             "mine"
+        );
+    }
+
+    fn reasoning(id: &str, text: &str, partial: bool) -> AgentEvent {
+        AgentEvent::Reasoning {
+            id: id.into(),
+            text: text.into(),
+            partial,
+            summary: false,
+        }
+    }
+
+    fn stream(event: Value) -> String {
+        json!({"type": "stream_event", "event": event, "parent_tool_use_id": null, "session_id": "s"})
+            .to_string()
+    }
+
+    #[test]
+    fn thinking_blocks_are_recorded_reasoning_without_the_signature() {
+        let codec = ClaudeCodec::default();
+        let line = r#"{"type":"assistant","message":{"id":"msg_1","content":[{"type":"thinking","thinking":"hmm","signature":"s"},{"type":"redacted_thinking","data":"x"},{"type":"text","text":"hi"}]}}"#;
+        assert_eq!(
+            codec.parse_line(line),
+            [
+                reasoning("msg_1:0", "hmm", false),
+                reasoning("msg_1:1", "[redacted by the model provider]", false),
+                AgentEvent::AssistantText {
+                    text: "hi".into(),
+                    partial: false
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn stream_events_map_to_live_deltas_and_the_rest_is_dropped() {
+        let codec = ClaudeCodec::default();
+        let none: Vec<AgentEvent> = Vec::new();
+        assert_eq!(
+            codec.parse_line(&stream(
+                json!({"type": "message_start", "message": {"id": "msg_2"}})
+            )),
+            none
+        );
+        assert_eq!(
+            codec.parse_line(&stream(json!({"type": "content_block_start", "index": 0,
+                "content_block": {"type": "thinking", "thinking": ""}}))),
+            none
+        );
+        assert_eq!(
+            codec.parse_line(&stream(json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "thinking_delta", "thinking": "let me"}}))),
+            [reasoning("msg_2:0", "let me", true)]
+        );
+        // An empty delta, a signature: nothing.
+        for delta in [
+            json!({"type": "thinking_delta", "thinking": ""}),
+            json!({"type": "signature_delta", "signature": "s"}),
+            json!({"type": "input_json_delta", "partial_json": "{"}),
+        ] {
+            let line = stream(json!({"type": "content_block_delta", "index": 0, "delta": delta}));
+            assert_eq!(codec.parse_line(&line), none, "{line}");
+        }
+        // The whole block: recorded under the streamed id.
+        let line = r#"{"type":"assistant","message":{"id":"msg_2","content":[{"type":"thinking","thinking":"let me","signature":"s"}]}}"#;
+        assert_eq!(
+            codec.parse_line(line),
+            [reasoning("msg_2:0", "let me", false)]
+        );
+        for event in [
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta", "delta": {}}),
+            json!({"type": "message_stop"}),
+            json!({"type": "ping"}),
+        ] {
+            assert_eq!(codec.parse_line(&stream(event)), none);
+        }
+        // Text deltas are partial texts.
+        assert_eq!(
+            codec.parse_line(&stream(json!({"type": "content_block_delta", "index": 1,
+                "delta": {"type": "text_delta", "text": "Hel"}}))),
+            [AgentEvent::AssistantText {
+                text: "Hel".into(),
+                partial: true
+            }]
+        );
+        // A subagent's stream is dropped.
+        let sub = json!({"type": "stream_event", "parent_tool_use_id": "toolu_x",
+            "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "x"}}});
+        assert_eq!(codec.parse_line(&sub.to_string()), none);
+    }
+
+    #[test]
+    fn a_tool_progress_line_is_live_elapsed_time() {
+        let line = r#"{"type":"tool_progress","tool_use_id":"toolu_1","tool_name":"Bash","elapsed_time_seconds":2.5}"#;
+        assert_eq!(
+            parse_line(line),
+            [AgentEvent::ToolProgress {
+                id: "toolu_1".into(),
+                chunk: String::new(),
+                stream: OutputStream::Text,
+                elapsed_ms: Some(2500),
+            }]
+        );
+    }
+
+    const PARTIAL: &str = include_str!("../../tests/fixtures/claude/partial_thinking_tool.jsonl");
+
+    /// The recorded run with `--include-partial-messages`: the stream adds only live
+    /// events (here a text delta; the thinking deltas were empty), the recorded events are
+    /// the reasoning, the call, its result, the text and the end, and no stream line is `Raw`.
+    #[test]
+    fn the_partial_messages_fixture_records_the_same_turn_plus_reasoning() {
+        let codec = ClaudeCodec::default();
+        let events: Vec<AgentEvent> = PARTIAL.lines().flat_map(|l| codec.parse_line(l)).collect();
+        let live: Vec<&AgentEvent> = events
+            .iter()
+            .filter(|e| crate::live::is_live(e, true))
+            .collect();
+        assert_eq!(
+            live,
+            [&AgentEvent::AssistantText {
+                text: "Done.".into(),
+                partial: true
+            }]
+        );
+        let recorded: Vec<&AgentEvent> = events
+            .iter()
+            .filter(|e| !crate::live::is_live(e, true) && !matches!(e, AgentEvent::Raw { .. }))
+            .collect();
+        let names: Vec<&str> = recorded.iter().map(|e| e.type_name()).collect();
+        assert_eq!(
+            names,
+            [
+                "session_started",
+                "reasoning",
+                "tool_call",
+                "tool_result",
+                "assistant_text",
+                "usage",
+                "turn_completed"
+            ]
+        );
+        assert_eq!(
+            recorded[1],
+            &reasoning("msg_011Chy7omSx9nazujgXimvFL:0", "", false)
+        );
+        assert!(
+            events.iter().all(
+                |e| !matches!(e, AgentEvent::Raw { data, .. } if data["type"] == "stream_event")
+            ),
+            "stream lines are never Raw"
         );
     }
 }
