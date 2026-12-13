@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use h7_claude::{Approval, Event, Question, QuestionOption};
-pub use h7_history::{ChatSummary, Kind, SlashCommand, Source};
+pub use h7_history::{ChatSummary, Kind, SlashCommand, Source, with_cli_commands};
 pub use home::{ChatExtras, Config};
 pub use session::{Session, Status};
 

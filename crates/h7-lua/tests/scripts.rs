@@ -84,6 +84,7 @@ fn a_command_registers_and_runs_with_its_args() {
     let commands = scripts.commands();
     assert_eq!(commands[0].name, "hello");
     assert_eq!(commands[0].description, "Say hello");
+    assert_eq!(commands[0].script, "hello.luau");
     assert!(scripts.run_command("hello", "you", &world.session));
     assert!(!scripts.run_command("nope", "", &world.session));
     assert_eq!(scripts.take_output(), [Output::Notify("hello you".into())]);

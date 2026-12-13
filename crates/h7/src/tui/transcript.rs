@@ -26,11 +26,19 @@ const PREVIEW_WIDTH: usize = 160;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
     User(String),
-    Assistant { text: String, done: bool },
-    Thinking { text: String, done: bool },
+    Assistant {
+        text: String,
+        done: bool,
+    },
+    Thinking {
+        text: String,
+        done: bool,
+    },
     Tool(Tool),
     Notice(String),
     Compacted,
+    /// Lines H7 shows as they are (help).
+    Info(Vec<Line<'static>>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -360,6 +368,7 @@ fn cell_lines(item: &Item, cwd: &Path, theme: &Theme) -> Vec<Line<'static>> {
                 Span::styled(text.clone(), style),
             ])]
         }
+        Item::Info(lines) => lines.clone(),
         Item::Compacted => vec![Line::from(vec![
             Span::styled("• ", theme.dim()),
             Span::styled("Conversation compacted", theme.dim()),

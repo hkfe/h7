@@ -1,14 +1,20 @@
-//! The user's slash commands and skills, for the `/` menu.
+//! The user's slash commands and skills, and the CLI's own, for the `/`
+//! menu.
 
 use std::fs;
 use std::path::Path;
 
+/// Where a slash command comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     /// From `~/.claude`.
     User,
     /// From the project's `.claude`.
     Project,
+    /// Claude Code's own (`/compact`, `/review`, ...).
+    Claude,
+    /// A Claude Code plugin's (`plugin:command`).
+    Plugin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +45,30 @@ pub fn find_commands(claude_dir: &Path, repo: &Path) -> Vec<SlashCommand> {
     }
     found.sort_by(|a, b| a.name.cmp(&b.name));
     found
+}
+
+/// `found` and the commands the CLI reported (by name only) that are not
+/// among them: those named `plugin:command` are a plugin's, the others
+/// Claude Code's own.
+pub fn with_cli_commands(found: &[SlashCommand], cli: &[String]) -> Vec<SlashCommand> {
+    let mut all = found.to_vec();
+    for name in cli {
+        if all.iter().any(|c| c.name == *name) {
+            continue;
+        }
+        let source = if name.contains(':') {
+            Source::Plugin
+        } else {
+            Source::Claude
+        };
+        all.push(SlashCommand {
+            name: name.clone(),
+            description: String::new(),
+            source,
+            kind: Kind::Command,
+        });
+    }
+    all
 }
 
 fn commands_in(dir: &Path, prefix: &str, source: Source, found: &mut Vec<SlashCommand>) {

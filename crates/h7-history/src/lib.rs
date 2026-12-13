@@ -10,7 +10,7 @@ mod transcript;
 use std::path::Path;
 
 pub use chats::{ChatSummary, find_chat, list_chats};
-pub use commands::{Kind, SlashCommand, Source, find_commands};
+pub use commands::{Kind, SlashCommand, Source, find_commands, with_cli_commands};
 pub use transcript::{Entry, load_transcript};
 
 /// The folder name Claude Code uses for a project: the folder's path with

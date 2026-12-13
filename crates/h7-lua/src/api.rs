@@ -20,9 +20,15 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>) -> Result<()> {
                 let mut registry = r.borrow_mut();
                 let script = registry.loading.clone();
                 registry.commands.retain(|(c, ..)| c.name != name);
-                registry
-                    .commands
-                    .push((ScriptCommand { name, description }, script, f));
+                registry.commands.push((
+                    ScriptCommand {
+                        name,
+                        description,
+                        script: script.clone(),
+                    },
+                    script,
+                    f,
+                ));
                 Ok(())
             },
         )?,
