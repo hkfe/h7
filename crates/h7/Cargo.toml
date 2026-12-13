@@ -1,0 +1,20 @@
+[package]
+name = "h7"
+description = "A terminal app for working with Claude Code."
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+clap.workspace = true
+crossterm.workspace = true
+h7-core = { path = "../h7-core" }
+ratatui.workspace = true
+serde_json.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

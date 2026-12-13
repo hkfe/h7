@@ -1,0 +1,427 @@
+//! The TUI's state and what keys do. It talks to H7 only through the
+//! core API.
+
+use std::collections::VecDeque;
+use std::io;
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use h7_core::{Approval, Core, Event, Open, Scope, Session, SlashCommand};
+
+use super::cards::{Card, Questions};
+use super::composer::Composer;
+use super::menu::{self, BUILTINS};
+use super::picker::Picker;
+use super::theme::Theme;
+use super::transcript::{Item, Transcript};
+
+const HELP: &str = "Enter send · Shift+Enter or Ctrl+J new line · Esc stop the turn · \
+Ctrl+C stop/clear/quit · Ctrl+R chats · Ctrl+O show tool output · PageUp/PageDown scroll · \
+/ commands";
+
+pub struct App {
+    pub core: Core,
+    pub session: Session,
+    events: Receiver<Event>,
+    pub transcript: Transcript,
+    pub composer: Composer,
+    pub theme: Theme,
+    /// Lines scrolled up from the bottom of the transcript.
+    pub scroll: usize,
+    pub quit: bool,
+    /// The folder H7 was started in.
+    pub cwd: PathBuf,
+    /// Approvals and questions Claude waits for; the first is shown.
+    pub cards: VecDeque<Card>,
+    /// The input holds an approval's input being edited.
+    pub editing: Option<String>,
+    pub picker: Option<Picker>,
+    /// The highlighted `/` menu entry.
+    pub menu_selected: usize,
+    commands: Vec<SlashCommand>,
+}
+
+impl App {
+    pub fn new(core: Core, open: Open, cwd: PathBuf) -> io::Result<App> {
+        let theme = Theme::named(core.config().theme.as_deref());
+        let session = core.open(open)?;
+        let events = session.subscribe();
+        let mut app = App {
+            core,
+            session,
+            events,
+            transcript: Transcript::default(),
+            composer: Composer::default(),
+            theme,
+            scroll: 0,
+            quit: false,
+            cwd,
+            cards: VecDeque::new(),
+            editing: None,
+            picker: None,
+            menu_selected: 0,
+            commands: Vec::new(),
+        };
+        app.after_open();
+        Ok(app)
+    }
+
+    /// Switches to another chat (or a new one).
+    pub fn open(&mut self, open: Open) -> io::Result<()> {
+        let session = self.core.open(open)?;
+        self.events = session.subscribe();
+        self.session = session;
+        self.transcript = Transcript {
+            tools_open: self.transcript.tools_open,
+            ..Transcript::default()
+        };
+        self.after_open();
+        Ok(())
+    }
+
+    fn after_open(&mut self) {
+        self.scroll = 0;
+        self.cards.clear();
+        self.editing = None;
+        self.commands = self.core.commands(&self.session.status().cwd);
+        for event in self.session.history() {
+            self.transcript.apply(&event);
+        }
+    }
+
+    pub fn open_picker(&mut self) {
+        self.picker = Some(Picker::new(
+            self.core.list_chats(Scope::All(self.cwd.clone())),
+        ));
+    }
+
+    /// Takes in the session's new events. True when something changed.
+    pub fn tick(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(event) = self.events.try_recv() {
+            self.follow(&event);
+            self.transcript.apply(&event);
+            changed = true;
+        }
+        changed
+    }
+
+    fn follow(&mut self, event: &Event) {
+        match event {
+            Event::ApprovalNeeded {
+                request_id,
+                tool,
+                input,
+            } => self.cards.push_back(Card::Approval {
+                request_id: request_id.clone(),
+                tool: tool.clone(),
+                input: input.clone(),
+            }),
+            Event::Question {
+                request_id,
+                questions,
+                ..
+            } => self.cards.push_back(Card::Questions(Questions::new(
+                request_id.clone(),
+                questions.clone(),
+            ))),
+            Event::ApprovalCancelled { request_id } => {
+                self.cards.retain(|c| c.request_id() != request_id)
+            }
+            Event::TurnEnded { .. } | Event::Ended { .. } => {
+                self.cards.clear();
+                self.editing = None;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn notice(&mut self, text: impl Into<String>) {
+        self.transcript.items.push(Item::Notice(text.into()));
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        match &mut self.picker {
+            Some(picker) => text
+                .chars()
+                .filter(|c| !c.is_control())
+                .for_each(|c| picker.type_char(c)),
+            None => self.composer.insert(text),
+        }
+    }
+
+    /// The `/` menu entries for what is typed, if the menu is open.
+    pub fn menu(&self) -> Option<Vec<menu::Entry>> {
+        if self.editing.is_some() || !self.cards.is_empty() {
+            return None;
+        }
+        let query = menu::query(self.composer.text())?;
+        let all = menu::entries(&self.commands, &self.session.slash_commands(), &[]);
+        let shown: Vec<menu::Entry> = menu::filter(&all, query).into_iter().cloned().collect();
+        (!shown.is_empty()).then_some(shown)
+    }
+
+    pub fn key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && key.code == KeyCode::Char('c') {
+            return self.cancel();
+        }
+        if self.picker.is_some() {
+            return self.picker_key(key);
+        }
+        if self.editing.is_none() {
+            match self.cards.front() {
+                Some(Card::Approval { .. }) => return self.approval_key(key),
+                Some(Card::Questions(_)) => return self.question_key(key),
+                None => {}
+            }
+        }
+        if let Some(entries) = self.menu()
+            && self.menu_key(key, &entries)
+        {
+            return;
+        }
+        self.input_key(key);
+    }
+
+    fn input_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let newline = key
+            .modifiers
+            .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Char('d') if ctrl && self.composer.is_empty() => self.quit = true,
+            KeyCode::Char('o') if ctrl => self.transcript.tools_open = !self.transcript.tools_open,
+            KeyCode::Char('r') if ctrl => self.open_picker(),
+            KeyCode::Char('j') if ctrl => self.composer.insert("\n"),
+            KeyCode::Enter if newline => self.composer.insert("\n"),
+            KeyCode::Enter => self.submit(),
+            KeyCode::Esc if self.editing.is_some() => {
+                self.editing = None;
+                self.composer.clear();
+            }
+            KeyCode::Esc if self.session.status().busy => self.interrupt(),
+            KeyCode::Char(c) if !ctrl => {
+                self.composer.insert(c.encode_utf8(&mut [0; 4]));
+                self.menu_selected = 0;
+            }
+            KeyCode::Backspace => {
+                self.composer.backspace();
+                self.menu_selected = 0;
+            }
+            KeyCode::Delete => self.composer.delete(),
+            KeyCode::Left => self.composer.left(),
+            KeyCode::Right => self.composer.right(),
+            KeyCode::Up => self.composer.up(),
+            KeyCode::Down => self.composer.down(),
+            KeyCode::Home => self.composer.home(),
+            KeyCode::End => self.composer.end(),
+            KeyCode::PageUp => self.scroll += 10,
+            KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(10),
+            _ => {}
+        }
+    }
+
+    /// Keys of the open `/` menu. False when the key is not the menu's.
+    fn menu_key(&mut self, key: KeyEvent, entries: &[menu::Entry]) -> bool {
+        let selected = self.menu_selected.min(entries.len() - 1);
+        match key.code {
+            KeyCode::Up => self.menu_selected = selected.saturating_sub(1),
+            KeyCode::Down => self.menu_selected = (selected + 1).min(entries.len() - 1),
+            KeyCode::Tab => self.composer.set(&format!("/{} ", entries[selected].name)),
+            KeyCode::Enter => {
+                self.composer.set(&format!("/{}", entries[selected].name));
+                self.submit();
+            }
+            KeyCode::Esc => self.composer.clear(),
+            _ => return false,
+        }
+        true
+    }
+
+    fn approval_key(&mut self, key: KeyEvent) {
+        let Some(Card::Approval {
+            request_id, input, ..
+        }) = self.cards.front().cloned()
+        else {
+            return;
+        };
+        match key.code {
+            KeyCode::Char('y') => self.answer_approval(&request_id, Approval::Allow),
+            KeyCode::Char('n') => {
+                self.answer_approval(&request_id, Approval::Deny("The user denied this.".into()))
+            }
+            KeyCode::Char('e') => {
+                self.composer
+                    .set(&serde_json::to_string_pretty(&input).unwrap_or_default());
+                self.editing = Some(request_id);
+            }
+            KeyCode::Esc if self.session.status().busy => self.interrupt(),
+            _ => {}
+        }
+    }
+
+    fn answer_approval(&mut self, request_id: &str, approval: Approval) {
+        self.cards.retain(|c| c.request_id() != request_id);
+        if let Err(e) = self.session.approve(request_id, approval) {
+            self.notice(format!("could not answer: {e}"));
+        }
+    }
+
+    fn question_key(&mut self, key: KeyEvent) {
+        let Some(Card::Questions(questions)) = self.cards.front_mut() else {
+            return;
+        };
+        match key.code {
+            KeyCode::Up => questions.move_by(-1),
+            KeyCode::Down => questions.move_by(1),
+            KeyCode::Char(' ') => questions.toggle(),
+            KeyCode::Enter => self.choose_option(),
+            KeyCode::Esc => {
+                let id = questions.request_id.clone();
+                self.answer_approval(
+                    &id,
+                    Approval::Deny("The user dismissed the questions.".into()),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// Enter on a question: records the answer; after the last one, sends
+    /// them all.
+    fn choose_option(&mut self) {
+        let Some(Card::Questions(questions)) = self.cards.front_mut() else {
+            return;
+        };
+        if !questions.choose() {
+            return;
+        }
+        let (id, answers) = (questions.request_id.clone(), questions.answers.clone());
+        self.cards.pop_front();
+        if let Err(e) = self.session.answer(&id, answers) {
+            self.notice(format!("could not answer: {e}"));
+        }
+    }
+
+    fn picker_key(&mut self, key: KeyEvent) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc => self.picker = None,
+            KeyCode::Up => picker.move_by(-1),
+            KeyCode::Down => picker.move_by(1),
+            KeyCode::PageUp => picker.move_by(-10),
+            KeyCode::PageDown => picker.move_by(10),
+            KeyCode::Backspace => picker.backspace(),
+            KeyCode::Char(c) => picker.type_char(c),
+            KeyCode::Enter => {
+                let chosen = picker.chosen().map(|c| c.id.clone());
+                self.picker = None;
+                if let Some(id) = chosen
+                    && let Err(e) = self.open(Open::Chat(id))
+                {
+                    self.notice(format!("could not open the chat: {e}"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Ctrl+C: close the picker, stop the turn, clear the input, or quit.
+    fn cancel(&mut self) {
+        if self.picker.take().is_some() {
+        } else if self.session.status().busy {
+            self.interrupt();
+        } else if !self.composer.is_empty() {
+            self.composer.clear();
+            self.editing = None;
+        } else {
+            self.quit = true;
+        }
+    }
+
+    fn interrupt(&mut self) {
+        if let Err(e) = self.session.interrupt() {
+            self.notice(format!("could not interrupt: {e}"));
+        }
+    }
+
+    fn submit(&mut self) {
+        if self.composer.text().trim().is_empty() {
+            return;
+        }
+        let text = self.composer.take();
+        let text = text.trim_end();
+        self.scroll = 0;
+        self.menu_selected = 0;
+        if let Some(request_id) = self.editing.take() {
+            match serde_json::from_str(text) {
+                Ok(input) => self.answer_approval(&request_id, Approval::AllowEdited(input)),
+                Err(e) => {
+                    self.notice(format!("that input is not valid JSON: {e}"));
+                    self.composer.set(text);
+                    self.editing = Some(request_id);
+                }
+            }
+            return;
+        }
+        if let Some(command) = text.strip_prefix('/') {
+            let (name, args) = command
+                .split_once(char::is_whitespace)
+                .unwrap_or((command, ""));
+            if BUILTINS.iter().any(|(n, _)| *n == name) || name == "unpin" {
+                return self.builtin(name, args.trim());
+            }
+        }
+        if let Err(e) = self.session.send(text) {
+            self.notice(format!("could not send: {e}"));
+        }
+    }
+
+    fn builtin(&mut self, name: &str, args: &str) {
+        let status = self.session.status();
+        let result = match (name, args) {
+            ("clear", _) => self.open(Open::New(self.cwd.clone())),
+            ("model", "") => {
+                let model = status.model.unwrap_or_else(|| "the default".into());
+                self.notice(format!("model: {model}"));
+                Ok(())
+            }
+            ("model", model) => self.session.set_model(model),
+            ("mode", "") => {
+                self.notice(format!("permission mode: {}", status.mode));
+                Ok(())
+            }
+            ("mode", mode) => self.session.set_mode(mode),
+            ("resume", _) => {
+                self.open_picker();
+                Ok(())
+            }
+            ("rename" | "pin" | "unpin", _) => match status.session_id {
+                None => {
+                    self.notice("send a message first: the chat has no id yet");
+                    Ok(())
+                }
+                Some(id) if name == "rename" => self.core.rename_chat(&id, args),
+                Some(id) => self.core.pin_chat(&id, name == "pin"),
+            },
+            ("help", _) => {
+                self.notice(HELP);
+                Ok(())
+            }
+            _ => {
+                self.quit = true;
+                Ok(())
+            }
+        };
+        if let Err(e) = result {
+            self.notice(format!("/{name}: {e}"));
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;
