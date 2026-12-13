@@ -6,13 +6,14 @@
 //! another type reads as the default.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use h7_protocol::plugin::{SettingInfo, SettingKind, is_setting_key};
 use h7_server::config;
 use mlua::{Lua, Table, Value};
 
-use super::{ApiContext, LogLevel, host_fn};
-use crate::convert::to_lua;
+use super::{ApiContext, LogLevel, host_async_reply, host_fn};
+use crate::convert::JsonValue;
 use crate::error::{ErrorCode, HostError};
 use crate::limits::{COMMAND_DESCRIPTION_CHARS, MAX_SETTINGS};
 use crate::prelude::reply;
@@ -165,7 +166,8 @@ fn declare(cx: &ApiContext, key: Value, spec: Value) -> Result<(), HostError> {
     Ok(())
 }
 
-fn current(cx: &ApiContext, key: Value) -> Result<serde_json::Value, HostError> {
+/// The declaration of setting `key`, checked on the plugin's thread.
+fn declared(cx: &ApiContext, key: Value) -> Result<SettingInfo, HostError> {
     let Value::String(key) = key else {
         return Err(invalid("h7.settings.get: the key must be a string"));
     };
@@ -173,8 +175,7 @@ fn current(cx: &ApiContext, key: Value) -> Result<serde_json::Value, HostError> 
         .to_str()
         .map_err(|_| invalid("h7.settings.get: the key is not UTF-8"))?
         .to_string();
-    let info = cx
-        .registry
+    cx.registry
         .borrow()
         .settings
         .iter()
@@ -184,24 +185,26 @@ fn current(cx: &ApiContext, key: Value) -> Result<serde_json::Value, HostError> 
             invalid(format!(
                 "h7.settings.get: '{key}' is not a declared setting"
             ))
-        })?;
-    let stored = cx
-        .link
-        .as_ref()
-        .and_then(|link| link.actions.setting(&cx.name, &key));
+        })
+}
+
+/// The value of declared setting `info`: the stored one if it fits, else the default.
+fn value_of(
+    info: SettingInfo,
+    stored: Option<serde_json::Value>,
+    log: impl FnOnce(String),
+) -> serde_json::Value {
     match stored {
-        Some(value) if config::fits(&info, &value) => Ok(value),
+        Some(value) if config::fits(&info, &value) => value,
         Some(value) => {
-            (cx.log)(
-                LogLevel::Warn,
-                format!(
-                    "the stored value of setting '{key}' ({value}) is not a valid {kind:?}; using the default",
-                    kind = info.kind
-                ),
-            );
-            Ok(info.default)
+            log(format!(
+                "the stored value of setting '{key}' ({value}) is not a valid {kind:?}; using the default",
+                key = info.key,
+                kind = info.kind
+            ));
+            info.default
         }
-        None => Ok(info.default),
+        None => info.default,
     }
 }
 
@@ -214,13 +217,29 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
         })?,
     )?;
     let c = Rc::clone(cx);
+    // config.toml is read (when it changed) on the blocking pool, never on the plugin's
+    // thread: a slow disk must not hold a poll of plugin code.
     raw.set(
         "settings_get",
-        host_fn(lua, move |lua, key: Value| {
-            let result = current(&c, key).and_then(|value| {
-                to_lua(lua, &value).map_err(|e| HostError::new(ErrorCode::Internal, e.to_string()))
-            });
-            reply(lua, result)
+        host_async_reply(lua, move |_lua, key: Value| {
+            let info = declared(&c, key);
+            let actions = c.link.as_ref().map(|link| Arc::clone(&link.actions));
+            let (name, cx) = (c.name.clone(), Rc::clone(&c));
+            async move {
+                let info = info?;
+                let key = info.key.clone();
+                let stored = match actions {
+                    Some(actions) => {
+                        tokio::task::spawn_blocking(move || actions.setting(&name, &key))
+                            .await
+                            .map_err(|e| HostError::new(ErrorCode::Internal, e.to_string()))?
+                    }
+                    None => None,
+                };
+                Ok(JsonValue(value_of(info, stored, |line| {
+                    (cx.log)(LogLevel::Warn, line)
+                })))
+            }
         })?,
     )?;
     Ok(())
