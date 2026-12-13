@@ -1,0 +1,6 @@
+[plugin]
+description = "Test-only: h7.fs.watch end to end, from the plugin's load"
+api = 2
+
+[permissions]
+fs = { read = ["{plugin}"] }

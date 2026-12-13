@@ -20,3 +20,6 @@ in `tests/process.rs`; its `/gitver` and `/gitfault` commands exist only here.
 
 `http-probe` exercises `h7.http.request` against a server the test binds to
 127.0.0.1 (`tests/http.rs`); its `/fetch` command exists only here.
+
+`watch-inbox` exercises `h7.fs.watch` from a plugin's load in `tests/watch.rs`;
+its `/inbox` command exists only here.

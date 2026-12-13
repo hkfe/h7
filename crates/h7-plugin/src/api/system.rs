@@ -355,7 +355,7 @@ pub(crate) fn internal(error: impl std::fmt::Display) -> HostError {
 }
 
 /// The project roots of the open sessions, for the `{project}` grants.
-fn project_roots(cx: &ApiContext) -> Vec<PathBuf> {
+pub(crate) fn project_roots(cx: &ApiContext) -> Vec<PathBuf> {
     let Some(link) = &cx.link else {
         return Vec::new();
     };
