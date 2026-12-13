@@ -33,7 +33,7 @@ async fn ask_agent_starts_a_helper_and_returns_its_answer() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, AgentEvent::Relay { hop: 1, text, .. } if text == "2+2?")),
+            .any(|e| matches!(e, AgentEvent::Tunnel { envelope, .. } if envelope.hop == 1 && envelope.body == "2+2?")),
         "{events:?}"
     );
     // The helper was closed.
@@ -108,7 +108,7 @@ async fn a_plugin_cannot_loop_sessions_past_four_hops() {
     let hops = events
         .iter()
         .filter_map(|e| match e {
-            AgentEvent::Relay { hop, .. } => Some(*hop),
+            AgentEvent::Tunnel { envelope, .. } => Some(envelope.hop),
             _ => None,
         })
         .collect::<std::collections::BTreeSet<_>>();

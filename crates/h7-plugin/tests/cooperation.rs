@@ -5,6 +5,7 @@
 mod support;
 
 use h7_protocol::event::{AgentEvent, SessionState};
+use h7_protocol::tunnel::Direction;
 use std::time::Duration;
 
 use support::Harness;
@@ -247,12 +248,15 @@ async fn review_loop_implements_reviews_and_hands_the_findings_back_once() {
     let into_reviewer: Vec<_> = review_events
         .iter()
         .filter_map(|e| match e {
-            AgentEvent::Relay {
-                from,
-                to,
-                hop,
-                text,
-            } if *to == reviewer.id => Some((from.clone(), *hop, text.clone())),
+            AgentEvent::Tunnel {
+                dir: Direction::In,
+                envelope,
+                ..
+            } if envelope.to == format!("session:{}", reviewer.id) => Some((
+                envelope.from.trim_start_matches("session:").to_owned(),
+                envelope.hop,
+                envelope.body.clone(),
+            )),
             _ => None,
         })
         .collect();
@@ -272,12 +276,15 @@ async fn review_loop_implements_reviews_and_hands_the_findings_back_once() {
     let into_implementer: Vec<_> = implement_events
         .iter()
         .filter_map(|e| match e {
-            AgentEvent::Relay {
-                from,
-                to,
-                hop,
-                text,
-            } if *to == implementer.id => Some((from.clone(), *hop, text.clone())),
+            AgentEvent::Tunnel {
+                dir: Direction::In,
+                envelope,
+                ..
+            } if envelope.to == format!("session:{}", implementer.id) => Some((
+                envelope.from.trim_start_matches("session:").to_owned(),
+                envelope.hop,
+                envelope.body.clone(),
+            )),
             _ => None,
         })
         .collect();
