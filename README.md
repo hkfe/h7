@@ -30,9 +30,9 @@ signed in (`codex login`); `H7_CODEX_BIN` names another executable.
 
 ```
 h7 [--idle-secs N] [--no-color] [--ascii] [--theme dark|light] [--session ID]
-h7 run [--backend claude|codex] [--cwd DIR] [--permission-mode MODE] <PROMPT>
-h7 attach [SESSION_ID] [--no-follow]
-h7 send <SESSION_ID> <TEXT>
+h7 run [--backend claude|codex] [--cwd DIR] [--permission-mode MODE] [--reasoning] <PROMPT>
+h7 attach [SESSION_ID] [--no-follow] [--reasoning]
+h7 send <SESSION_ID> <TEXT> [--reasoning]
 h7 ls
 h7 close <SESSION_ID>
 h7 approve <SESSION_ID> <APPROVAL_ID> [--deny]
@@ -206,7 +206,19 @@ fold_batches = true       # fold a finished batch into one `Worked` line
 keep_failures_open = true # a failure stays open until a rerun passes
 keep_edits_open = false   # edits stay open, showing their diff
 live_lines = 3            # lines of live output under a running call
+
+[reasoning]
+show = "fold"             # the agent's reasoning: "fold" | "full" | "hide"
 ```
+
+A running call shows the last `live_lines` lines of what it prints, as the
+backend streams them (Codex streams command output; Claude Code sends a
+tool's output only when it ends, so its rows show the elapsed time). The
+agent's reasoning shows as a dim `∴ thinking…` row with its newest line,
+folding to `∴ thought for 12s ▸` when the block ends; open it like a call.
+Live output and partial reasoning are never written to the session's log;
+`h7 run`, `h7 attach` and `h7 send` print the recorded reasoning, dimmed
+behind `∴`, with `--reasoning`.
 
 The mouse is captured (for the wheel and clicks), so selecting text with the
 mouse takes Shift in most terminals (Option on macOS Terminal and iTerm2).

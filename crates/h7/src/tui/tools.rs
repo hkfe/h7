@@ -92,6 +92,20 @@ pub struct ToolsConfig {
     pub keep_edits_open: bool,
     /// Lines of live output under a running call.
     pub live_lines: usize,
+    /// How the agent's reasoning shows (`[reasoning] show`).
+    pub reasoning: ReasoningShow,
+}
+
+/// How the agent's reasoning shows (`reasoning.show` in `config.toml`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReasoningShow {
+    /// One `∴ thought for 12s ▸` row once the block ends, opened by hand.
+    #[default]
+    Fold,
+    /// The whole text under that row.
+    Full,
+    /// Nothing.
+    Hide,
 }
 
 impl Default for ToolsConfig {
@@ -102,6 +116,7 @@ impl Default for ToolsConfig {
             keep_failures_open: true,
             keep_edits_open: false,
             live_lines: 3,
+            reasoning: ReasoningShow::Fold,
         }
     }
 }
@@ -110,13 +125,22 @@ impl Default for ToolsConfig {
 const MAX_LIVE_LINES: usize = 50;
 
 impl ToolsConfig {
-    /// The `[tools]` table of a `config.toml` text. A key that is missing,
-    /// or whose value does not fit, keeps its default; so does everything
-    /// when the text is not TOML.
+    /// The `[tools]` table and `reasoning.show` of a `config.toml` text. A
+    /// key that is missing, or whose value does not fit, keeps its default;
+    /// so does everything when the text is not TOML.
     pub fn from_toml(text: &str) -> ToolsConfig {
         let mut config = ToolsConfig::default();
         let Ok(table) = text.parse::<toml::Table>() else {
             return config;
+        };
+        config.reasoning = match table
+            .get("reasoning")
+            .and_then(|r| r.get("show"))
+            .and_then(toml::Value::as_str)
+        {
+            Some("full") => ReasoningShow::Full,
+            Some("hide") => ReasoningShow::Hide,
+            _ => ReasoningShow::Fold,
         };
         let Some(tools) = table.get("tools").and_then(toml::Value::as_table) else {
             return config;
@@ -686,6 +710,15 @@ mod tests {
     #[test]
     fn the_tools_config_reads_its_table_and_keeps_defaults_otherwise() {
         assert_eq!(ToolsConfig::from_toml(""), ToolsConfig::default());
+        assert_eq!(ToolsConfig::default().reasoning, ReasoningShow::Fold);
+        for (text, show) in [
+            ("[reasoning]\nshow = \"full\"", ReasoningShow::Full),
+            ("[reasoning]\nshow = \"hide\"", ReasoningShow::Hide),
+            ("[reasoning]\nshow = \"loud\"", ReasoningShow::Fold),
+            ("reasoning = 1", ReasoningShow::Fold),
+        ] {
+            assert_eq!(ToolsConfig::from_toml(text).reasoning, show, "{text}");
+        }
         assert_eq!(
             ToolsConfig::from_toml("not = [toml"),
             ToolsConfig::default()

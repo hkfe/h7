@@ -17,9 +17,13 @@ pub struct AttachArgs {
     /// Exit after the replay instead of following live events.
     #[arg(long)]
     no_follow: bool,
+    /// Also print the agent's reasoning, dimmed, behind `∴`.
+    #[arg(long)]
+    reasoning: bool,
 }
 
 pub fn run(args: AttachArgs) -> anyhow::Result<ExitCode> {
+    crate::render::show_reasoning(args.reasoning);
     super::runtime()?.block_on(async {
         let mut client = connect(false).await?;
         let session_id = match args.session_id {

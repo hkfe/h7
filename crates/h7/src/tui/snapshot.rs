@@ -76,6 +76,11 @@ pub fn scenes() -> Vec<Scene> {
             app: transcript(),
         },
         Scene {
+            name: "live",
+            caption: "Live events: a folded reasoning row and a running command's last lines",
+            app: live(),
+        },
+        Scene {
             name: "approval",
             caption: "A pending approval: the bar above the input",
             app: approval(false),
@@ -314,6 +319,79 @@ fn transcript() -> App {
             },
         ],
     });
+    app
+}
+
+fn live() -> App {
+    let mut app = attached(&[]);
+    let t0 = epoch();
+    app.update(Action::Tick(t0));
+    let thought = "The loader joins H7_HOME before checking it is absolute; \
+                   the Windows test should show it.";
+    let live = |app: &mut App, event: AgentEvent| {
+        app.update(Action::Live {
+            session_id: SESSION.into(),
+            event,
+        });
+    };
+    feed(
+        &mut app,
+        vec![AgentEvent::UserMessage {
+            text: "Run the server tests and fix what fails".into(),
+            turn: Some(1),
+        }],
+    );
+    live(
+        &mut app,
+        AgentEvent::Reasoning {
+            id: "r1".into(),
+            text: thought.into(),
+            partial: true,
+            summary: false,
+        },
+    );
+    app.update(Action::Tick(t0 + Duration::from_millis(4200)));
+    let events = vec![
+        AgentEvent::Reasoning {
+            id: "r1".into(),
+            text: thought.into(),
+            partial: false,
+            summary: false,
+        },
+        AgentEvent::AssistantText {
+            text: "Running the server tests first.".into(),
+            partial: false,
+        },
+        tool(
+            "t1",
+            "Bash",
+            ToolKind::Shell,
+            json!({"command": "cargo test -p h7-server"}),
+        ),
+    ];
+    for (seq, event) in (2..).zip(events) {
+        app.update(Action::Event {
+            session_id: SESSION.into(),
+            seq,
+            event,
+        });
+    }
+    for chunk in [
+        "running 438 tests\ntest backend::claude::tests::args ... ok\n",
+        "test live::tests::the_tail_keeps_open_calls ... ok\n",
+        "test home::tests::h7_home_on_windows ... ",
+    ] {
+        live(
+            &mut app,
+            AgentEvent::ToolProgress {
+                id: "t1".into(),
+                chunk: chunk.into(),
+                stream: h7_protocol::event::OutputStream::Stdout,
+                elapsed_ms: None,
+            },
+        );
+    }
+    app.update(Action::Tick(t0 + Duration::from_millis(7400)));
     app
 }
 

@@ -42,11 +42,26 @@ fn is_bidi_or_separator(c: char) -> bool {
     )
 }
 
-/// Which of the two streams `render` writes to are terminals.
+/// Which of the two streams `render` writes to are terminals, and whether
+/// reasoning is printed (`--reasoning`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Terminals {
     pub out: bool,
     pub err: bool,
+    pub reasoning: bool,
+}
+
+/// `--reasoning` of the command this process runs.
+static SHOW_REASONING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets whether the events this process prints include reasoning.
+pub fn show_reasoning(on: bool) {
+    SHOW_REASONING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `--reasoning` was given.
+pub fn reasoning_shown() -> bool {
+    SHOW_REASONING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Writes one event: normal output to `out`, errors to `err`. Events the
@@ -108,6 +123,19 @@ pub fn render(
             result: Some(result),
             ..
         } => writeln!(err, "[error] {}", text(result, on_err)),
+        // A recorded block, with `--reasoning`: dimmed on a terminal.
+        AgentEvent::Reasoning {
+            text: said,
+            partial: false,
+            ..
+        } if terminals.reasoning && !said.trim().is_empty() => {
+            let said = text(said.trim_end(), on_out).replace('\n', "\n  ");
+            if on_out {
+                writeln!(out, "\x1b[2m∴ {said}\x1b[0m")
+            } else {
+                writeln!(out, "∴ {said}")
+            }
+        }
         AgentEvent::SessionExited { code: Some(code) } => writeln!(out, "[exited {code}]"),
         AgentEvent::SessionExited { code: None } => writeln!(out, "[exited]"),
         // Partial chunks are ignored in M1; the final text carries the whole message.
@@ -121,9 +149,10 @@ pub fn render(
         | AgentEvent::Raw { .. }
         // A refused switch comes with a notice of its own.
         | AgentEvent::ModeChanged { .. }
-        // v1 events: shown once their tasks land.
+        // Reasoning without `--reasoning`; live output never reaches here.
         | AgentEvent::Reasoning { .. }
         | AgentEvent::ToolProgress { .. }
+        // v1 events: shown once their tasks land.
         | AgentEvent::Tunnel { .. }
         | AgentEvent::TunnelStatus { .. }
         | AgentEvent::SessionSuspended { .. }
@@ -371,7 +400,32 @@ mod tests {
     const BOTH: Terminals = Terminals {
         out: true,
         err: true,
+        reasoning: false,
     };
+
+    #[test]
+    fn reasoning_prints_only_with_the_flag_dimmed_on_a_terminal() {
+        let event = AgentEvent::Reasoning {
+            id: "r".into(),
+            text: "first\nsecond\n".into(),
+            partial: false,
+            summary: false,
+        };
+        assert_eq!(rendered(&event).0, "");
+        let file = Terminals {
+            reasoning: true,
+            ..Terminals::default()
+        };
+        assert_eq!(rendered_to(&event, file).0, "∴ first\n  second\n");
+        let tty = Terminals {
+            reasoning: true,
+            ..BOTH
+        };
+        assert_eq!(
+            rendered_to(&event, tty).0,
+            "\x1b[2m∴ first\n  second\x1b[0m\n"
+        );
+    }
 
     /// On a terminal, text from the backend cannot carry out escape
     /// sequences (a clipboard write, a title change): control characters
@@ -452,6 +506,7 @@ mod tests {
         let err_only = Terminals {
             out: false,
             err: true,
+            reasoning: false,
         };
         assert_eq!(
             rendered_to(&error, err_only).1,
@@ -460,6 +515,7 @@ mod tests {
         let out_only = Terminals {
             out: true,
             err: false,
+            reasoning: false,
         };
         assert_eq!(
             rendered_to(&error, out_only).1,

@@ -296,6 +296,7 @@ fn render_event(event: &AgentEvent) -> io::Result<()> {
     let terminals = Terminals {
         out: out.is_terminal(),
         err: err.is_terminal(),
+        reasoning: crate::render::reasoning_shown(),
     };
     render(event, &mut out, &mut err, terminals)?;
     out.flush()

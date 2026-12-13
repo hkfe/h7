@@ -23,11 +23,15 @@ pub struct RunArgs {
     /// Permission mode to pass to the backend.
     #[arg(long)]
     permission_mode: Option<String>,
+    /// Also print the agent's reasoning, dimmed, behind `∴`.
+    #[arg(long)]
+    reasoning: bool,
     /// The first message to send.
     prompt: String,
 }
 
 pub fn run(args: RunArgs) -> anyhow::Result<ExitCode> {
+    crate::render::show_reasoning(args.reasoning);
     super::runtime()?.block_on(async {
         let cwd = match args.cwd {
             Some(cwd) => cwd,
