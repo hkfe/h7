@@ -1,0 +1,112 @@
+//! A stand-in for `claude` in tests. It replays the stdout lines of a
+//! recorded fixture (`FAKE_CLAUDE_SCRIPT`) and appends its arguments and
+//! every stdin line to `FAKE_CLAUDE_LOG`.
+//!
+//! It waits for input where the real CLI does: before the first line and
+//! after each `result` line it reads one user message, and after each
+//! `control_request` it reads until a `control_response`. Control requests
+//! H7 sends (interrupt, set_model, ...) are answered with success.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Lines, StdinLock, Write};
+
+use serde_json::{Value, json};
+
+struct Fake {
+    stdin: Lines<StdinLock<'static>>,
+    log: Option<File>,
+}
+
+impl Fake {
+    /// Reads one stdin line, logging it. `None` at end of input.
+    fn read(&mut self) -> Option<Value> {
+        let line = self.stdin.next()?.ok()?;
+        if let Some(log) = &mut self.log {
+            let _ = writeln!(log, "{line}");
+        }
+        Some(serde_json::from_str(&line).unwrap_or(Value::Null))
+    }
+
+    /// Reads until a line of type `wanted` arrives, answering H7's control
+    /// requests on the way. `false` at end of input.
+    fn wait_for(&mut self, wanted: &str) -> bool {
+        while let Some(value) = self.read() {
+            let kind = value["type"].as_str().unwrap_or_default();
+            if kind == "control_request" {
+                answer_control(&value);
+            }
+            if kind == wanted {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn answer_control(request: &Value) {
+    let mut response = json!({});
+    if let Some(model) = request["request"]["model"].as_str() {
+        response["model"] = json!(model);
+    }
+    if let Some(mode) = request["request"]["mode"].as_str() {
+        response["mode"] = json!(mode);
+    }
+    let line = json!({
+        "type": "control_response",
+        "response": {"subtype": "success", "request_id": request["request_id"], "response": response}
+    });
+    emit(&line.to_string());
+}
+
+fn emit(line: &str) {
+    let mut out = io::stdout().lock();
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+}
+
+fn main() {
+    let script = std::env::var("FAKE_CLAUDE_SCRIPT").unwrap_or_default();
+    let log = std::env::var("FAKE_CLAUDE_LOG")
+        .ok()
+        .and_then(|path| OpenOptions::new().create(true).append(true).open(path).ok());
+    let mut fake = Fake {
+        stdin: io::stdin().lock().lines(),
+        log,
+    };
+    if let Some(log) = &mut fake.log {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let _ = writeln!(log, "{}", json!(args));
+    }
+    let code = std::env::var("FAKE_CLAUDE_EXIT")
+        .ok()
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+
+    let lines: Vec<String> = File::open(&script)
+        .map(|f| BufReader::new(f).lines().map_while(Result::ok).collect())
+        .unwrap_or_default();
+    let mut need_message = true;
+    for line in lines.iter().filter(|l| !l.trim().is_empty()) {
+        if need_message && !fake.wait_for("user") {
+            std::process::exit(code);
+        }
+        need_message = false;
+        emit(line);
+        let kind = serde_json::from_str::<Value>(line)
+            .ok()
+            .and_then(|v| v["type"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        if kind == "result" {
+            need_message = true;
+        } else if kind == "control_request" && !fake.wait_for("control_response") {
+            std::process::exit(code);
+        }
+    }
+    while fake.read().is_some_and(|v| {
+        if v["type"] == "control_request" {
+            answer_control(&v);
+        }
+        true
+    }) {}
+    std::process::exit(code);
+}
