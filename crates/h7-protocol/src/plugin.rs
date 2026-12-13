@@ -65,6 +65,75 @@ pub struct PluginTask {
     pub started_at_ms: u64,
 }
 
+/// Where a durable job (`h7.job`) is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+    #[serde(other)]
+    Unknown,
+}
+
+impl JobStatus {
+    /// True once the job has ended (it never runs again).
+    pub fn is_final(self) -> bool {
+        matches!(
+            self,
+            JobStatus::Done | JobStatus::Failed | JobStatus::Cancelled
+        )
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JobStatus::Running => "running",
+            JobStatus::Done => "done",
+            JobStatus::Failed => "failed",
+            JobStatus::Cancelled => "cancelled",
+            JobStatus::Unknown => "unknown",
+        }
+    }
+}
+
+/// A plugin's durable job, as `h7 plugin jobs` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobInfo {
+    pub plugin: String,
+    pub id: String,
+    /// The `h7.job.define` name.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    pub status: JobStatus,
+    /// The last `job:progress` text.
+    #[serde(default)]
+    pub progress: String,
+    /// Unix time in milliseconds.
+    pub started_at_ms: u64,
+    /// How many times it was resumed after a reload or a server start.
+    #[serde(default)]
+    pub resumes: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PluginJobsParams {
+    /// Only this plugin's jobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginJobsResult {
+    pub jobs: Vec<JobInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginJobCancelParams {
+    pub id: String,
+}
+
 /// How far a plugin may reach into other sessions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

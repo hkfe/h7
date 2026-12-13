@@ -53,6 +53,8 @@ pub struct MentionEntry {
 pub struct Registry {
     /// True only while `init.luau` runs.
     pub open: bool,
+    /// The `h7.job.define` names.
+    pub jobs: std::collections::BTreeSet<String>,
     pub hooks: Vec<Hook>,
     pub commands: Vec<CommandEntry>,
     pub tools: Vec<ToolEntry>,

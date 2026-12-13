@@ -11,9 +11,9 @@ use h7_protocol::methods::{
 use h7_protocol::plugin::{
     CommandCompleteParams, CommandCompleteResult, CommandListResult, CommandRunParams, ConfigEntry,
     ConfigGetParams, ConfigListResult, ConfigSetParams, PluginApprovalNeededParams,
-    PluginApproveParams, PluginListResult, PluginNameParams, PluginReloadParams, PluginState,
-    SettingInfo, StatusSegment, StatusUpdatedParams, ToolCallParams, ToolCallResult,
-    ToolListResult,
+    PluginApproveParams, PluginJobCancelParams, PluginJobsParams, PluginJobsResult,
+    PluginListResult, PluginNameParams, PluginReloadParams, PluginState, SettingInfo,
+    StatusSegment, StatusUpdatedParams, ToolCallParams, ToolCallResult, ToolListResult,
 };
 use h7_protocol::rpc::{Message, Notification, Request, Response, RpcError, code};
 use h7_protocol::ui::{UiEvent, UiEventKind, UiEventParams};
@@ -62,6 +62,8 @@ pub fn is_long_running(method: &str) -> bool {
             | method::SERVER_SHUTDOWN
             | method::COMMAND_RUN
             | method::PLUGIN_RELOAD
+            | method::PLUGIN_JOBS
+            | method::PLUGIN_JOB_CANCEL
             | method::PLUGIN_ENABLE
             | method::PLUGIN_DISABLE
             | method::PLUGIN_APPROVE
@@ -99,6 +101,8 @@ async fn long_running(
         method::COMMAND_RUN => command_run(state, client_id, params).await,
         method::UI_EVENT => ui_event(state, client_id, params).await,
         method::PLUGIN_RELOAD => plugin_reload(state, params).await,
+        method::PLUGIN_JOBS => plugin_jobs(params),
+        method::PLUGIN_JOB_CANCEL => plugin_job_cancel(state, params),
         method::PLUGIN_ENABLE => plugin_set_enabled(state, params, true).await,
         method::PLUGIN_DISABLE => plugin_set_enabled(state, params, false).await,
         method::PLUGIN_APPROVE => plugin_approve(state, params).await,
@@ -489,6 +493,46 @@ async fn plugin_reload(state: &ServerState, params: Value) -> Result<Value, RpcE
         .await
         .map_err(plugin_error)?;
     to_value(PluginListResult { plugins })
+}
+
+fn plugin_jobs(params: Value) -> Result<Value, RpcError> {
+    let params: PluginJobsParams = parse(params)?;
+    let jobs = crate::jobs::all_jobs(params.plugin.as_deref())
+        .into_iter()
+        .map(|j| j.info)
+        .collect();
+    to_value(PluginJobsResult { jobs })
+}
+
+/// Asks job `id` to end cancelled: its plugin ends it at its next checkpoint
+/// or progress (and checks every second); a job whose plugin is not running
+/// ends cancelled at once.
+fn plugin_job_cancel(state: &ServerState, params: Value) -> Result<Value, RpcError> {
+    use h7_protocol::plugin::JobStatus;
+    let params: PluginJobCancelParams = parse(params)?;
+    let job = crate::jobs::all_jobs(None)
+        .into_iter()
+        .find(|j| j.info.id == params.id)
+        .ok_or_else(|| RpcError::new(code::INVALID_PARAMS, format!("no job {}", params.id)))?;
+    let store = crate::jobs::JobStore::for_plugin(&job.info.plugin);
+    if job.info.status.is_final() {
+        return to_value(job.info);
+    }
+    let running = state.plugins().is_some_and(|host| {
+        host.list()
+            .iter()
+            .any(|p| p.name == job.info.plugin && p.state == PluginState::Loaded)
+    });
+    let written = if running {
+        store.update(&params.id, |j| {
+            j.cancel_requested = true;
+            Ok(())
+        })
+    } else {
+        store.finish(&params.id, JobStatus::Cancelled, Value::Null, None)
+    }
+    .map_err(|e| RpcError::new(code::INTERNAL_ERROR, e.to_string()))?;
+    to_value(written.info)
 }
 
 async fn plugin_set_enabled(

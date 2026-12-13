@@ -1155,6 +1155,8 @@ async fn load(
     let (loaded, mask) = {
         let mut registry = registry.borrow_mut();
         registry.open = false;
+        // Unfinished jobs nobody defined this time can never resume.
+        api::job::after_load(&name, &registry.jobs);
         let mask = registry.hooks.iter().fold(0, |mask, hook| mask | hook.mask);
         (Loaded::from(&*registry), mask)
     };

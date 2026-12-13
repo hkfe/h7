@@ -34,6 +34,7 @@ pub mod features;
 pub(crate) mod glue;
 pub mod http;
 pub mod input;
+pub mod job;
 pub mod memory;
 pub mod os;
 pub mod peers;
@@ -136,6 +137,7 @@ pub fn install(lua: &Lua, cx: Rc<ApiContext>) -> mlua::Result<Prelude> {
     input::install(lua, &raw, &cx)?;
     peers::install(lua, &raw, &cx)?;
     os::install(lua, &raw, &cx)?;
+    job::install(lua, &raw, &cx)?;
     let prelude = prelude::load(lua, raw.clone())?;
     glue::install(lua, &prelude.h7, &raw, &prelude.wrap)?;
     system::set_shim(&cx, prelude.invoke.clone());

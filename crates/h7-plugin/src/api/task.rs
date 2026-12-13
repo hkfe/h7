@@ -104,6 +104,9 @@ pub struct BoardTask {
     pub started_at_ms: u64,
     /// The sessions it sent to (`h7.sessions.send`, `create`), for the notice when it is cancelled.
     pub sessions: BTreeSet<String>,
+    /// A durable job's task (`h7.job`), or one of its children: it resumes after a reload, so
+    /// it does not hold one up and its cancel needs no notice.
+    pub durable: bool,
 }
 
 #[derive(Default)]
@@ -150,7 +153,7 @@ impl TaskBoard {
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    fn add(&self, id: u64, name: String) {
+    fn add(&self, id: u64, name: String, durable: bool) {
         let started_at_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -162,6 +165,7 @@ impl TaskBoard {
                     name,
                     started_at_ms,
                     sessions: BTreeSet::new(),
+                    durable,
                 },
             );
         });
@@ -196,16 +200,22 @@ impl TaskBoard {
         self.lock().in_flight
     }
 
-    /// True while a task runs or a command or tool call is in flight.
+    /// True while a task other than a durable job runs or a command or tool call is in flight.
     pub fn busy(&self) -> bool {
         let inner = self.lock();
-        !inner.tasks.is_empty() || inner.in_flight > 0
+        inner.tasks.values().any(|t| !t.durable) || inner.in_flight > 0
     }
 
-    /// What is running, for messages: the task names, then `N commands or tool calls`.
+    /// What holds up a reload, for messages: the task names (durable jobs left out), then
+    /// `N commands or tool calls`.
     pub fn describe(&self) -> Vec<String> {
         let inner = self.lock();
-        let mut items: Vec<String> = inner.tasks.values().map(|t| t.name.clone()).collect();
+        let mut items: Vec<String> = inner
+            .tasks
+            .values()
+            .filter(|t| !t.durable)
+            .map(|t| t.name.clone())
+            .collect();
         match inner.in_flight {
             0 => {}
             1 => items.push("1 command or tool call".into()),
@@ -281,6 +291,7 @@ struct Options {
     parent: Option<u64>,
     finally: Option<Function>,
     name: Option<String>,
+    durable: bool,
 }
 
 /// The longest task name kept, in bytes.
@@ -292,6 +303,7 @@ fn options(value: Value) -> Result<Options, HostError> {
         parent: None,
         finally: None,
         name: None,
+        durable: false,
     };
     let table = match value {
         Value::Nil => return Ok(options),
@@ -353,6 +365,8 @@ fn options(value: Value) -> Result<Options, HostError> {
             ));
         }
     }
+    // Set only by the prelude's `h7.job`; `h7.task.spawn` never passes it.
+    options.durable = matches!(table.raw_get::<Value>("durable"), Ok(Value::Boolean(true)));
     Ok(options)
 }
 
@@ -474,7 +488,15 @@ fn spawn(lua: &Lua, cx: &Rc<ApiContext>, f: Value, opts: Value) -> Result<u64, H
     });
     tasks.entries.insert(id, Rc::clone(&entry));
     let name = options.name.unwrap_or_else(|| format!("task {id}"));
-    tasks.board.add(id, name);
+    let durable = options.durable
+        || parent.as_ref().is_some_and(|p| {
+            tasks
+                .board
+                .tasks()
+                .iter()
+                .any(|t| t.id == p.id && t.durable)
+        });
+    tasks.board.add(id, name, durable);
     drop(tasks);
     if let Some(parent) = parent {
         parent.children.borrow_mut().push(id);
