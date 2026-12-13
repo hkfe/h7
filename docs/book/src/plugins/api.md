@@ -62,7 +62,7 @@ events (`tool_progress`) do not pass through plugins.
 | `tool_result` | `id`, `output`, `is_error` |
 | `approval_requested` | `id`, `tool`, `kind`, `input` |
 | `approval_resolved` | `id`, `approved` |
-| `usage` | `input_tokens`, `output_tokens`, `cost_usd` |
+| `usage` | `input_tokens`, `output_tokens`, `cost_usd`, `context_tokens?` (how full the context is after the turn: the last model call's input, cached input and output), `context_window?` (the model's window). Claude and Codex both report the context. |
 | `turn_completed` | `is_error`, `result`, `turn` |
 | `backend_error` | `message` |
 | `session_exited` | `code` |

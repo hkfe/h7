@@ -1657,6 +1657,7 @@ impl Log {
                 input_tokens,
                 output_tokens,
                 cost_usd,
+                ..
             } => {
                 self.input_tokens = self.input_tokens.saturating_add(*input_tokens);
                 self.output_tokens = self.output_tokens.saturating_add(*output_tokens);
@@ -5002,6 +5003,8 @@ mod tests {
                 input_tokens: 1,
                 output_tokens: 1,
                 cost_usd: None,
+                context_tokens: None,
+                context_window: None,
             },
             AgentEvent::TurnCompleted {
                 is_error: false,

@@ -858,10 +858,26 @@ fn map_blocks(
 }
 
 /// `Usage` and `TurnCompleted` for a `result` line. Input tokens include the
-/// cached ones, so the figure is what the turn actually consumed.
+/// cached ones, so the figure is what the turn actually consumed. The context
+/// is the last model call of the turn (`usage.iterations`, last entry); the
+/// window is the model's in `modelUsage` (see [`context_window`]).
 fn result_events(value: &Value) -> Vec<AgentEvent> {
     let usage = &value["usage"];
     let tokens = |key: &str| usage[key].as_u64().unwrap_or(0);
+    let context_tokens = usage["iterations"]
+        .as_array()
+        .and_then(|calls| calls.last())
+        .map(|last| {
+            [
+                "input_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+                "output_tokens",
+            ]
+            .iter()
+            .map(|key| last[*key].as_u64().unwrap_or(0))
+            .fold(0u64, u64::saturating_add)
+        });
     vec![
         AgentEvent::Usage {
             input_tokens: tokens("input_tokens")
@@ -869,6 +885,8 @@ fn result_events(value: &Value) -> Vec<AgentEvent> {
                 + tokens("cache_read_input_tokens"),
             output_tokens: tokens("output_tokens"),
             cost_usd: value["total_cost_usd"].as_f64(),
+            context_tokens,
+            context_window: context_window(&value["modelUsage"]),
         },
         AgentEvent::TurnCompleted {
             is_error: value["is_error"].as_bool().unwrap_or(true),
@@ -876,6 +894,28 @@ fn result_events(value: &Value) -> Vec<AgentEvent> {
             turn: None,
         },
     ]
+}
+
+/// The context window of the session's model, from `result.modelUsage`
+/// (cumulative, by model). Subagents can use other models, so the model is
+/// the one that has read the most input; its `contextWindow` is the window.
+fn context_window(models: &Value) -> Option<u64> {
+    let read = |m: &Value| {
+        [
+            "inputTokens",
+            "cacheReadInputTokens",
+            "cacheCreationInputTokens",
+        ]
+        .iter()
+        .map(|key| m[*key].as_u64().unwrap_or(0))
+        .fold(0u64, u64::saturating_add)
+    };
+    models
+        .as_object()?
+        .values()
+        .filter(|m| m["contextWindow"].as_u64().is_some())
+        .max_by_key(|m| read(m))?["contextWindow"]
+        .as_u64()
 }
 
 /// The blocks of `message.content`, if it is a list.
@@ -1089,12 +1129,55 @@ mod tests {
             input_tokens,
             output_tokens,
             cost_usd,
+            context_tokens,
+            context_window,
         } = usage
         else {
             unreachable!()
         };
         assert!(*input_tokens > 0 && *output_tokens > 0, "{usage:?}");
         assert!(cost_usd.is_some_and(|c| c > 0.0), "{usage:?}");
+        // The last call: 2 input + 23561 cache creation + 18079 cache read + 4 output.
+        assert_eq!(*context_tokens, Some(41_646));
+        assert_eq!(*context_window, Some(1_000_000));
+    }
+
+    #[test]
+    fn the_context_is_the_last_call_and_the_window_the_main_model() {
+        let line = json!({
+            "type": "result", "is_error": false, "result": "ok",
+            "usage": {"input_tokens": 9, "output_tokens": 50, "iterations": [
+                {"input_tokens": 3, "cache_read_input_tokens": 1000, "output_tokens": 20},
+                {"input_tokens": 1, "cache_read_input_tokens": 1200, "cache_creation_input_tokens": 30, "output_tokens": 30},
+            ]},
+            "modelUsage": {
+                "claude-haiku-x": {"inputTokens": 500, "contextWindow": 200_000},
+                "claude-opus-x": {"inputTokens": 4, "cacheReadInputTokens": 2200, "contextWindow": 1_000_000},
+            },
+        });
+        let events = result_events(&line);
+        assert!(
+            matches!(
+                events[0],
+                AgentEvent::Usage {
+                    context_tokens: Some(1261),
+                    context_window: Some(1_000_000),
+                    ..
+                }
+            ),
+            "{:?}",
+            events[0]
+        );
+        // An older CLI without these fields: nothing is guessed.
+        let events = result_events(&json!({"type": "result", "usage": {"input_tokens": 1}}));
+        assert!(matches!(
+            events[0],
+            AgentEvent::Usage {
+                context_tokens: None,
+                context_window: None,
+                ..
+            }
+        ));
     }
 
     #[test]

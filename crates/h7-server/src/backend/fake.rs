@@ -349,6 +349,8 @@ async fn script(
                 input_tokens: 1,
                 output_tokens: 1,
                 cost_usd: None,
+                context_tokens: None,
+                context_window: None,
             },
             AgentEvent::TurnCompleted {
                 is_error: false,
@@ -952,7 +954,9 @@ mod tests {
                 AgentEvent::Usage {
                     input_tokens: 1,
                     output_tokens: 1,
-                    cost_usd: None
+                    cost_usd: None,
+                    context_tokens: None,
+                    context_window: None,
                 },
                 AgentEvent::TurnCompleted {
                     is_error: false,
@@ -1044,7 +1048,9 @@ mod tests {
                 AgentEvent::Usage {
                     input_tokens: 1,
                     output_tokens: 1,
-                    cost_usd: None
+                    cost_usd: None,
+                    context_tokens: None,
+                    context_window: None,
                 },
                 AgentEvent::TurnCompleted {
                     is_error: false,

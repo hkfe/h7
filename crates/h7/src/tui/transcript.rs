@@ -3214,6 +3214,8 @@ mod tests {
                 input_tokens: 1,
                 output_tokens: 2,
                 cost_usd: None,
+                context_tokens: None,
+                context_window: None,
             },
             AgentEvent::Unknown,
         ]);
@@ -4029,6 +4031,8 @@ mod tests {
                 input_tokens: 3100,
                 output_tokens: 412,
                 cost_usd: Some(0.01),
+                context_tokens: None,
+                context_window: None,
             },
             AgentEvent::TurnCompleted {
                 is_error: false,

@@ -393,6 +393,8 @@ mod tests {
                 input_tokens: 1,
                 output_tokens: 2,
                 cost_usd: None,
+                context_tokens: None,
+                context_window: None,
             },
             AgentEvent::TurnCompleted {
                 is_error: false,

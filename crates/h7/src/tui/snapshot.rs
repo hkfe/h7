@@ -328,6 +328,8 @@ fn conversation() -> Vec<AgentEvent> {
             input_tokens: 48_210,
             output_tokens: 3_904,
             cost_usd: Some(0.42),
+            context_tokens: None,
+            context_window: None,
         },
         AgentEvent::TurnCompleted {
             is_error: false,

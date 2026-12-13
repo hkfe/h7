@@ -3730,6 +3730,8 @@ mod tests {
                     input_tokens: 1200,
                     output_tokens: 300,
                     cost_usd: Some(0.5),
+                    context_tokens: None,
+                    context_window: None,
                 },
             ],
         );
@@ -4277,6 +4279,8 @@ mod tests {
                     input_tokens: u64::MAX,
                     output_tokens: 12_345,
                     cost_usd: Some(1234.5),
+                    context_tokens: None,
+                    context_window: None,
                 },
                 AgentEvent::SessionExited { code: Some(1) },
             ],

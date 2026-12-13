@@ -1127,6 +1127,7 @@ fn hello(state: &ServerState, client: &ClientHandle, params: Value) -> Result<Va
         capability::TUNNEL.to_string(),
         capability::RESUME.to_string(),
         capability::SESSION_MODEL.to_string(),
+        capability::CONTEXT_USAGE.to_string(),
     ];
     if state.plugins().is_some() {
         capabilities.push(capability::PLUGINS.to_string());

@@ -52,6 +52,17 @@ export type StatusCtx = {
     cost_usd: number?,
 }
 
+-- What `h7.on("usage", fn)` hands `fn`: one turn's tokens and cost, and how full the context is
+-- after it (absent when the backend does not say).
+export type UsageEvent = {
+    type: "usage",
+    input_tokens: number,
+    output_tokens: number,
+    cost_usd: number?,
+    context_tokens: number?,
+    context_window: number?,
+}
+
 -- One completion: `value` is inserted, `label` (default: value) and `detail` are shown in the menu.
 export type CompletionItem = { value: string, label: string?, detail: string? }
 export type ArgSpec = {

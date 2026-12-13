@@ -759,11 +759,15 @@ mod tests {
                 input_tokens: 12,
                 output_tokens: 3_000_000_000,
                 cost_usd: Some(0.25),
+                context_tokens: None,
+                context_window: None,
             },
             AgentEvent::Usage {
                 input_tokens: 0,
                 output_tokens: 0,
                 cost_usd: None,
+                context_tokens: None,
+                context_window: None,
             },
             AgentEvent::TurnCompleted {
                 is_error: false,

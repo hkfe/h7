@@ -159,6 +159,8 @@ pub mod capability {
     pub const UI_TEXT: &str = "ui_text";
     /// `session.create` takes `model`, checked against the backend's models.
     pub const SESSION_MODEL: &str = "session_model";
+    /// `Usage` events carry `context_tokens` and `context_window` when the backend reports them.
+    pub const CONTEXT_USAGE: &str = "context_usage";
 }
 
 /// Where something came from: the user (a window, the CLI), a plugin, or a session.
