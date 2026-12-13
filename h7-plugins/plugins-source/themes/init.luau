@@ -107,6 +107,11 @@ local function install(force: { [string]: boolean }?): InstallReport
         local target = join(THEMES_DIR, name .. ".toml")
         local copy = join(DATA_DIR, name .. ".toml")
         local current = try_read(target)
+        if current == nil and try_exists(target) then
+            -- There but unreadable: never write over it.
+            table.insert(report.kept, name)
+            continue
+        end
         local last = try_read(copy)
         local write = false
         local list = report.installed
@@ -155,7 +160,9 @@ end
 ----------------------------------------------------------------------------------------------
 -- config.toml
 
--- The config.toml h7 reads: in the profile folder when there is one.
+-- The config.toml h7 reads: in the profile folder when there is one. The server writes a starter
+-- config.toml there when it starts, so a profile folder in use holds one; the plugin may not
+-- look into the folder itself.
 local function config_path(): string
     local profile = join(join(h7.home, "profile"), "config.toml")
     if try_exists(profile) then
@@ -164,33 +171,37 @@ local function config_path(): string
     return join(h7.home, "config.toml")
 end
 
--- The theme config.toml picks: its top-level `theme`, before any [table].
-local function configured(text: string?): string
-    if text == nil then
-        return BUILTIN
-    end
-    for line in string.gmatch(text .. "\n", "([^\n]*)\n") do
+-- Calls `visit(i, line)` for each top-level line of a TOML text, before its first [table], skipping
+-- the inside of multi-line strings; stops when `visit` returns true. Returns where it stopped.
+local MULTILINE = { string.rep('"', 3), string.rep("'", 3) }
+local function top_lines(lines: { string }, visit: (number, string) -> boolean?): number
+    local quote: string? = nil
+    for i, line in lines do
+        if quote then
+            local _, n = string.gsub(line, quote, "")
+            if n % 2 == 1 then
+                quote = nil
+            end
+            continue
+        end
         if string.match(line, "^%s*%[") then
-            break
+            return i
         end
-        local value = string.match(line, "^%s*theme%s*=%s*\"([^\"]*)\"")
-            or string.match(line, "^%s*theme%s*=%s*'([^']*)'")
-        if value then
-            value = string.gsub(value, "^%s+", "")
-            value = string.gsub(value, "%s+$", "")
-            return if value == "" then BUILTIN else value
+        if visit(i, line) then
+            return i
+        end
+        for _, q in MULTILINE do
+            local _, n = string.gsub(line, q, "")
+            if n % 2 == 1 then
+                quote = q
+                break
+            end
         end
     end
-    return BUILTIN
+    return #lines + 1
 end
 
-local function current_theme(): string
-    return configured(try_read(config_path()))
-end
-
--- `text` with its top-level `theme` set to `name`: the line replaced where there is one, else
--- added after a commented-out `# theme = ...`, else before the first [table], else at the end.
-local function with_theme(text: string, name: string): string
+local function split_lines(text: string): { string }
     local lines = {}
     for line in string.gmatch(text .. "\n", "([^\n]*)\n") do
         table.insert(lines, line)
@@ -198,28 +209,64 @@ local function with_theme(text: string, name: string): string
     if lines[#lines] == "" then
         table.remove(lines)
     end
-    local crlf = string.find(text, "\r\n", 1, true) ~= nil
-    local setting = "theme = \"" .. name .. "\"" .. (if crlf then "\r" else "")
-    local first_table = #lines + 1
-    local commented = nil
-    for i, line in lines do
-        if string.match(line, "^%s*%[") then
-            first_table = i
-            break
+    return lines
+end
+
+-- The theme config.toml picks: its top-level `theme`, before any [table].
+local function configured(text: string?): string
+    if text == nil then
+        return BUILTIN
+    end
+    local found = BUILTIN
+    top_lines(split_lines(text), function(_, line)
+        local value = string.match(line, "^%s*theme%s*=%s*\"([^\"]*)\"")
+            or string.match(line, "^%s*theme%s*=%s*'([^']*)'")
+        if value then
+            value = string.gsub(value, "^%s+", "")
+            value = string.gsub(value, "%s+$", "")
+            found = if value == "" then BUILTIN else value
+            return true
         end
-        if string.match(line, "^%s*theme%s*=") then
-            lines[i] = setting
-            return table.concat(lines, "\n") .. "\n"
+        return false
+    end)
+    return found
+end
+
+local function current_theme(): string
+    return configured(try_read(config_path()))
+end
+
+-- `text` with its top-level `theme` set to `name`: the value of an existing line replaced (its
+-- comment kept), else a line added after a commented-out `# theme = ...`, else before the first
+-- [table], else at the end.
+local function with_theme(text: string, name: string): string
+    local lines = split_lines(text)
+    local crlf = string.find(text, "\r\n", 1, true) ~= nil
+    local eol = if crlf then "\r" else ""
+    local setting = "theme = \"" .. name .. "\"" .. eol
+    local replaced = false
+    local commented = nil
+    local first_table = top_lines(lines, function(i, line)
+        local head, rest = string.match(line, "^(%s*theme%s*=%s*)(.*)$")
+        if head then
+            local tail = string.match(rest, "^\"[^\"]*\"(.*)$") or string.match(rest, "^'[^']*'(.*)$")
+            lines[i] = head .. "\"" .. name .. "\"" .. (tail or eol)
+            replaced = true
+            return true
         end
         if commented == nil and string.match(line, "^%s*#%s*theme%s*=") then
             commented = i
         end
+        return false
+    end)
+    if replaced then
+        return table.concat(lines, "\n") .. "\n"
     end
     if commented then
         table.insert(lines, commented + 1, setting)
     elseif first_table <= #lines then
         table.insert(lines, first_table, setting)
-        table.insert(lines, first_table + 1, if crlf then "\r" else "")
+        table.insert(lines, first_table + 1, eol)
     else
         table.insert(lines, setting)
     end

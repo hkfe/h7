@@ -13,7 +13,8 @@ h7 plugin install themes
 Every theme has a dark and a light shade; h7 picks the one that suits your
 terminal (`--theme`, `H7_THEME` or `COLORFGBG`). They colour text only: the
 background stays your terminal's own, so each colour was checked against
-both a near-black and a mid-grey background (light: white and off-white).
+two dark backgrounds (`#0f1117` and `#1e1e1e`) and, for the light shade,
+white and off-white (`#f5f5f5`).
 
 | Theme | What it is |
 |---|---|
@@ -22,7 +23,7 @@ both a near-black and a mid-grey background (light: white and off-white).
 | `paper` | Ink on cream for light terminals (vermilion accent, blue marker), sepia tones at night. |
 | `contrast` | High contrast: every text colour at least 7:1 (WCAG AAA), white or black text, pure signal colours. |
 | `moss` | Earthy greens and browns, after Gruvbox. |
-| `mono` | Greys and one quiet blue. Colour only where it means something: errors, diffs, the accent. |
+| `mono` | Greys and one quiet blue. Colour only where it means something: errors, diffs, the accent, and soft tints for the six session colours, which must tell sessions apart. |
 
 Every text colour (agent prose, your messages, dim text, code, the ok,
 warning, error and diff colours, the accent and the six session colours)
@@ -40,9 +41,10 @@ built-in `ember`, and your message stays above 7:1 on its band.
   the theme on screen at once, in every open window, then asks: **Keep**,
   **Try another…** or **Back to** the one you had. Esc goes back to the one
   you had.
-- Choosing writes the one top-level line `theme = "<name>"` of `config.toml`
-  (in your profile folder when you use one). Nothing else in the file
-  changes: comments, order and every table stay as they were.
+- Choosing sets the top-level `theme = "<name>"` of `config.toml` (in your
+  profile folder when you use one). An existing line keeps its comment;
+  without one, the line goes under a commented-out `# theme = ...`, else
+  before the first table with a blank line after it. Nothing else changes.
 
 ## Commands
 

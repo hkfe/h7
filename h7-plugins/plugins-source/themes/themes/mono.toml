@@ -1,4 +1,4 @@
-# mono: Greys and one quiet blue: colour only where it means something.
+# mono: Greys and one quiet blue: colour only where it means something (session colours softly tinted).
 # From the h7 themes plugin. Edit freely: once you change this file the plugin
 # never overwrites it (/theme reset mono brings the original back).
 # Every token is listed; `h7 theme dump ember` shows what each one is.
