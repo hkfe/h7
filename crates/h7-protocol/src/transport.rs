@@ -126,8 +126,10 @@ fn socket_name() -> io::Result<Name<'static>> {
     let username = std::env::var("USERNAME").unwrap_or_else(|_| "user".to_string());
     // The absolute home, as in `paths::home_dir`: the auto-started server is
     // handed it in that form, and a relative one means a different home in
-    // each working directory.
-    let home = crate::paths::explicit_home();
+    // each working directory. `H7_HOME` set to the default home counts as
+    // unset: sessions' bridges are always handed it, also by a server that
+    // runs on the default home without it.
+    let home = crate::paths::non_default_home();
     let name = pipe_name(&username, home.as_deref().map(std::path::Path::as_os_str));
     name.to_ns_name::<GenericNamespaced>()
 }

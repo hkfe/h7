@@ -11,9 +11,38 @@ pub fn home_dir() -> PathBuf {
     if let Some(dir) = explicit_home() {
         return dir;
     }
+    default_home()
+}
+
+/// `<user home>/.h7`, the home when `H7_HOME` is not set.
+fn default_home() -> PathBuf {
     // `std::env::home_dir` only returns None when no home can be determined;
     // fall back to `.h7` in the working directory rather than failing.
     absolute(std::env::home_dir().unwrap_or_default().join(".h7"))
+}
+
+/// `$H7_HOME` when it names another folder than the default home, else
+/// `None`. What names the server's address: `H7_HOME` set to the default
+/// home is the same home as `H7_HOME` unset, and must reach the same
+/// server. The server hands sessions' bridges `H7_HOME` explicitly even
+/// when it runs on the default home.
+pub fn non_default_home() -> Option<PathBuf> {
+    explicit_home().filter(|dir| !same_dir(dir, &default_home()))
+}
+
+/// The same folder written two ways: a trailing separator, and on Windows
+/// letter case and `/` for `\`, do not make another folder.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    fn key(p: &Path) -> String {
+        let s = p.to_string_lossy();
+        let s = if cfg!(windows) {
+            s.replace('/', "\\").to_lowercase()
+        } else {
+            s.into_owned()
+        };
+        s.trim_end_matches(['\\', '/']).to_owned()
+    }
+    key(a) == key(b)
 }
 
 /// `$H7_HOME` as an absolute path, or `None` if it is unset or empty (an
@@ -135,6 +164,40 @@ mod tests {
             plugin_data_dir("git-status"),
             home.path().join("plugin-data").join("git-status")
         );
+    }
+
+    /// A session's bridge is handed `H7_HOME` even by a server on the
+    /// default home: the default home given explicitly names the same server
+    /// as no `H7_HOME` at all (the address is chosen from this).
+    #[test]
+    fn h7_home_set_to_the_default_home_counts_as_unset() {
+        let _lock = env_lock();
+        let default = default_home();
+        let mut spelled = vec![default.clone()];
+        let mut trailing = default.clone().into_os_string();
+        trailing.push(std::path::MAIN_SEPARATOR_STR);
+        spelled.push(PathBuf::from(trailing));
+        if cfg!(windows) {
+            spelled.push(PathBuf::from(default.to_string_lossy().to_uppercase()));
+        }
+        let mut seen = Vec::new();
+        for dir in &spelled {
+            // SAFETY: the env lock is held.
+            unsafe { std::env::set_var("H7_HOME", dir) };
+            seen.push((dir.clone(), non_default_home()));
+        }
+        let other = default.with_file_name(".h7-other");
+        // SAFETY: the env lock is held.
+        unsafe { std::env::set_var("H7_HOME", &other) };
+        let elsewhere = non_default_home();
+        // SAFETY: the env lock is held.
+        unsafe { std::env::remove_var("H7_HOME") };
+        let unset = non_default_home();
+        for (dir, home) in seen {
+            assert_eq!(home, None, "H7_HOME={dir:?}");
+        }
+        assert_eq!(elsewhere, Some(other));
+        assert_eq!(unset, None);
     }
 
     #[test]
