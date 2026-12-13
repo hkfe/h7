@@ -21,11 +21,6 @@ h7.setting("status", {
     default = true,
     description = "Show the branch and the counts of changed files in the status line",
 })
-h7.setting("message_backend", {
-    type = "string",
-    default = "",
-    description = "Backend that writes commit messages (claude, codex); empty: the session's own",
-})
 
 local repos = {}    -- root -> repository record
 local roots = {}    -- session -> root, or false outside a repository
@@ -551,11 +546,11 @@ end)
 ----------------------------------------------------------------------------------------------
 -- /commit
 
-local MESSAGE_DIFF = 48 * 1024      -- bytes of diff the message writer sees
-local MESSAGE_TIMEOUT = 180 * 1000  -- how long the message writer may take
+local MESSAGE_DIFF = 48 * 1024      -- bytes of diff the agent is shown
+local MESSAGE_TIMEOUT = 600 * 1000  -- how long the agent may take, a turn in flight included
 local MESSAGE_BYTES = 4096          -- the longest message kept
 
-local WRITER_PROMPT = [[From the git plugin: write a git commit message for the change below, and nothing else: no preamble, no code fences, no tool calls.
+local WRITER_PROMPT = [[From the git plugin: write a git commit message for the change below. You made this change, so say why it was made, not only what it does. Reply with the message and nothing else: no preamble, no code fences, no tool calls other than h7_reply. You may answer with h7_reply and data = { "message": "<the message>" }.
 
 - First line: a summary of at most 72 characters, in the style of the recent subjects below.
 - Then, only if the change needs it, a blank line and a short body saying why.
@@ -593,9 +588,18 @@ local function commit(ctx, root: string, all: boolean, message: string)
     end)
 end
 
--- The message as the writer gave it, cleaned: no fences or quotes around it, no trailing space.
+-- The message as the agent gave it, cleaned: no fences around it, no trailing space, and none of
+-- the tunnel's own lines (an auto-reply is the turn's final text, which may echo them).
 local function clean_message(text: string): string?
     text = string.gsub(text, "\r", "")
+    local kept = {}
+    for line in string.gmatch(text .. "\n", "([^\n]*)\n") do
+        if not string.find(line, "%[h7 message msg_%x+ · .-%]%s*$")
+            and not string.match(line, "^%s*%[answer with h7_reply id=msg_%x+%]%s*$") then
+            table.insert(kept, line)
+        end
+    end
+    text = table.concat(kept, "\n")
     text = string.match(text, "^%s*(.-)%s*$") or ""
     local fenced = string.match(text, "^```[%w-]*\n(.-)\n```$")
     if fenced then
@@ -615,8 +619,26 @@ local function clean_message(text: string): string?
     return text
 end
 
--- A helper session in a mode that asks before any change writes the message; it is closed after.
+local function message_of(e: any): string
+    return tostring(if type(e) == "table" then e.message else e)
+end
+
+-- What a failed ask says to the user.
+local ASK_ERRORS = {
+    timeout = "the agent did not answer in time",
+    exited = "the session has exited",
+    refused = "the message was refused",
+    deadlock = "the session is waiting on another session that waits on it",
+    limit = "too many messages at once; try again shortly",
+}
+
+-- Asks the session that made the change for the message, over AgentTunnel. The ask waits for the
+-- turn boundary if a turn is in flight; an agent that does not call h7_reply is answered for by
+-- H7 with its turn's final text.
 local function write_message(ctx, root: string, all: boolean): string
+    if not h7.has("tunnel") then
+        error({ code = "failed", message = "this h7 has no AgentTunnel; update h7, or use /commit -m <message>" })
+    end
     -- Before the first commit there is no HEAD: everything to commit is in the index.
     local born = git(root, { "rev-parse", "--verify", "--quiet", "HEAD" }).code == 0
     local diff_args = if all and born then { "diff", "HEAD", "--stat", "--patch", "--no-ext-diff" } else { "diff", "--cached", "--stat", "--patch", "--no-ext-diff" }
@@ -634,37 +656,22 @@ local function write_message(ctx, root: string, all: boolean): string
     local log = git(root, { "log", "-10", "--format=%s" })
     local subjects = if log.code == 0 and log.stdout ~= "" then log.stdout else "(no commits yet)\n"
     local prompt = string.format(WRITER_PROMPT, subjects, if all then "every tracked change" else "the staged files", diff)
-    local backend = h7.settings.get("message_backend")
-    if type(backend) ~= "string" or backend == "" then
-        backend = h7.sessions.get(ctx.session).backend
-    end
-    local helper = nil
-    for _, mode in { "plan", "read-only" } do
-        local ok, id = pcall(h7.sessions.create, {
-            backend = backend, cwd = root, permission_mode = mode, labels = { role = "commit-message" },
-        })
-        if ok then
-            helper = id
-            break
-        end
-    end
-    if not helper then
-        error({ code = "failed", message = "no " .. backend .. " session could start in a mode that asks first" })
-    end
-    local ok, done = pcall(function()
-        local turn = h7.sessions.send(helper, prompt)
-        return h7.sessions.wait(helper, { turn = turn, timeout = MESSAGE_TIMEOUT })
-    end)
-    pcall(h7.sessions.close, helper)
+    local ok, reply = pcall(h7.tunnel.ask, "session:" .. ctx.session, prompt, {
+        subject = "commit message",
+        timeout = MESSAGE_TIMEOUT,
+    })
     if not ok then
-        error(done)
+        local code = if type(reply) == "table" then reply.code else nil
+        error({ code = "failed", message = (code and ASK_ERRORS[code]) or message_of(reply) })
     end
-    if done.is_error or type(done.result) ~= "string" then
-        error({ code = "failed", message = "the message writer failed" .. (if done.result then ": " .. tostring(done.result) else "") })
+    local data = if type(reply.data) == "table" then reply.data else {}
+    if data.error then
+        error({ code = "failed", message = "the agent's turn failed: " .. string.sub(tostring(reply.body), 1, 300) })
     end
-    local message = clean_message(done.result)
+    local text = if type(data.message) == "string" then data.message else reply.body
+    local message = clean_message(tostring(text or ""))
     if not message then
-        error({ code = "failed", message = "the message writer gave an empty message" })
+        error({ code = "failed", message = "the agent gave an empty message" })
     end
     return message
 end
@@ -733,7 +740,7 @@ h7.command("commit", {
         commit(ctx, root, all, message)
         return
     end
-    ctx.notice("writing a commit message…")
+    ctx.notice("asking the agent for a commit message…")
     h7.task.spawn(function()
         local ok, written = pcall(write_message, ctx, root, all)
         if not ok then
@@ -744,6 +751,12 @@ h7.command("commit", {
         confirm(ctx, root, all, written)
     end, { timeout = MESSAGE_TIMEOUT + 60 * 1000 })
 end)
+
+-- An answer that comes after its ask gave up lands in this plugin's inbox: drop it there, so
+-- the inbox never fills up.
+if h7.has("tunnel") then
+    pcall(h7.tunnel.on, function(_msg) end)
+end
 
 ----------------------------------------------------------------------------------------------
 -- The agent's tool

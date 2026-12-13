@@ -1,12 +1,11 @@
 [plugin]
 description = "Branch and changes in the status line, /diff, and /commit with an agent-written message"
 api = 2
-version = "0.1.0"
+version = "0.2.0"
 
 [permissions]
 exec = ["git"]
 # The status line follows the project's files and its .git folder (h7.fs.watch).
 fs = { read = ["{project}"] }
-# /commit without a message: a short-lived helper session, in a mode that asks before any change,
-# writes one from the diff.
+# /commit without a message asks the current session for one over AgentTunnel (h7.tunnel.ask).
 sessions = "drive"
