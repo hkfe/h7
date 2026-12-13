@@ -1,0 +1,7 @@
+[plugin]
+description = "A desktop notification when a long turn ends, an approval waits or a session fails"
+api = 2
+version = "0.1.0"
+
+[permissions]
+notify = true
