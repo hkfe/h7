@@ -1,0 +1,14 @@
+name = "todo"
+description = "The agent's plan as a live todo panel, kept through a tool, the same for Claude and Codex"
+source = "https://github.com/hkfe/h7.git"
+path = "h7-plugins/plugins-source/todo"
+
+[[versions]]
+version = "0.1.0"
+commit = "e5599f87372a47686df37ef7d043723ee4cb624b"
+sha256 = "87385053e49408cfdd9713e1e8afed761183cec63621774bcfd6fe13f221da4b"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+sessions = "none"
+memory = ["session"]

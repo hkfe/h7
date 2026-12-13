@@ -1,0 +1,14 @@
+name = "memory"
+description = "Project notes and decisions, kept by H7 and given to every session, Claude or Codex"
+source = "https://github.com/hkfe/h7.git"
+path = "h7-plugins/plugins-source/memory"
+
+[[versions]]
+version = "0.1.0"
+commit = "e5599f87372a47686df37ef7d043723ee4cb624b"
+sha256 = "6455207038bcea83a2bbb96846ebc44c655202f439a31ff391e494d68e5f46b6"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+sessions = "none"
+memory = ["project", "session"]
