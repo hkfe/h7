@@ -150,6 +150,32 @@ export type PanelSpec = {
     on_cancel: ((ctx: CommandCtx) -> ())?,
 }
 export type ToastOptions = { level: NoticeLevel?, timeout_ms: number? }
+export type Segment = string | {
+    text: string?,
+    value: string?,
+    tone: StyleToken?,
+    style: StyleToken?,
+    fg: string?,
+    bg: string?,
+    bold: boolean?,
+    italic: boolean?,
+    underline: boolean?,
+    align: ("left" | "center" | "right")?,
+    priority: number?,
+}
+export type BarOptions = { id: string?, priority: number?, session: string? }
+export type PickItem = string | { label: string, hint: string?, value: any }
+export type PickSpec = {
+    items: { PickItem },
+    id: string?,
+    title: string?,
+    placeholder: string?,
+    session: string?,
+    client: number?,
+    order: number?,
+    on_pick: ((value: any, ctx: CommandCtx) -> ())?,
+    on_cancel: ((ctx: CommandCtx) -> ())?,
+}
 --- members
 api: number
 api_version: number
@@ -207,3 +233,7 @@ ui.update: (id: string, widget: Widget) -> ()
 ui.remove: (id: string) -> boolean
 ui.notify: (text: string, opts: ToastOptions?) -> boolean
 ui.formatter: (name: string, fn: (data: Json) -> (string | { Line })?) -> ()
+ui.header: (segments: { Segment }, opts: BarOptions?) -> ()
+ui.statusline: (segments: { Segment }, opts: BarOptions?) -> ()
+ui.pick: (spec: PickSpec) -> ()
+ui.clear: (region: "header" | "statusline" | "inline" | "pick", id: string?) -> boolean
