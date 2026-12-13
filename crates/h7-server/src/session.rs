@@ -4102,6 +4102,9 @@ fn reconcile(snap: &SessionSnapshot, events: &[(u64, AgentEvent)]) -> Reconciled
             hop: q.hop,
             // The text carries the messages; their senders were told at the stop.
             incoming: Vec::new(),
+            // The snapshot keeps no sender: the restored turn comes back as the user's.
+            origin: Origin::User,
+            cleared: false,
         })
         .collect();
     let mut attached = snap.attached.clone();
