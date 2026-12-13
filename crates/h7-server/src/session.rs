@@ -1013,6 +1013,9 @@ impl SessionManager {
             cwd: session.cwd.clone(),
             permission_mode: mode,
             model,
+            instructions: tools.as_ref().map(|_| {
+                crate::tunnel::tools::instructions(&session.id, session.tunnel_role().as_deref())
+            }),
             tools,
         };
         let spawn_error = |e: anyhow::Error| SessionError::Backend(format!("{e:#}"));
