@@ -123,6 +123,21 @@ impl JobStore {
         }
     }
 
+    /// Holds the store's lock on another thread for `time`, from the moment this returns: what
+    /// a slow disk (or a virus scanner busy with a build) does to everyone who reads or writes
+    /// the store. For tests.
+    #[doc(hidden)]
+    pub fn stall_for(&self, time: std::time::Duration) {
+        let lock = lock_for(&self.path);
+        let (held, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = held.send(());
+            std::thread::sleep(time);
+        });
+        let _ = wait.recv();
+    }
+
     /// Every job, oldest first. A missing or unreadable file is no jobs.
     pub fn list(&self) -> Vec<JobRecord> {
         let lock = lock_for(&self.path);

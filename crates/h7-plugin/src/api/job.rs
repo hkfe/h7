@@ -13,8 +13,8 @@ use h7_server::jobs::{JobError, JobRecord, JobStore, MAX_RESUMES_WITHOUT_CHECKPO
 use mlua::{Lua, Table, Value};
 
 use super::sessions::text_arg;
-use super::{ApiContext, host_fn};
-use crate::convert::{from_lua, to_lua};
+use super::{ApiContext, host_async_reply, host_fn};
+use crate::convert::{JsonValue, from_lua};
 use crate::error::{ErrorCode, HostError};
 use crate::prelude::reply;
 
@@ -42,8 +42,23 @@ fn json(lua: &Lua, value: Value, what: &str) -> Result<serde_json::Value, HostEr
     from_lua(lua, value).map_err(|e| HostError::invalid_argument(format!("{what}: {e}")))
 }
 
-fn record(lua: &Lua, record: &JobRecord) -> Result<Value, HostError> {
-    to_lua(lua, record).map_err(|e| HostError::new(ErrorCode::Internal, e.to_string()))
+fn as_json(value: &impl serde::Serialize) -> Result<JsonValue, HostError> {
+    serde_json::to_value(value)
+        .map(JsonValue)
+        .map_err(|e| HostError::new(ErrorCode::Internal, e.to_string()))
+}
+
+fn record(record: &JobRecord) -> Result<JsonValue, HostError> {
+    as_json(record)
+}
+
+/// Runs store work on the blocking pool and waits for it without holding the plugin's thread.
+async fn on_disk<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, HostError> + Send + 'static,
+) -> Result<T, HostError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| HostError::new(ErrorCode::Internal, e.to_string()))?
 }
 
 /// Fails every unfinished job of `plugin` whose name `defined` does not hold.
@@ -92,81 +107,109 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
         })?,
     )?;
 
+    // Every call below reads or writes `jobs.json`. The file work runs on the blocking pool,
+    // never on the plugin's thread: a slow disk (a virus scanner busy with a build, say) must
+    // not hold a poll of plugin code past UNRESPONSIVE_AFTER. The Luau values are converted
+    // here, before the call yields.
     let s = store();
     raw.set(
         "job_create",
-        host_fn(lua, move |lua, (name, key, args): (Value, Value, Value)| {
-            let result = (|| {
+        host_async_reply(lua, move |lua, (name, key, args): (Value, Value, Value)| {
+            let plan = (|| {
                 let name = text_arg(&name, "h7.job.start(name, args, opts): the name")?;
                 let key = match key {
                     Value::Nil => None,
                     other => Some(text_arg(&other, "h7.job.start: opts.key")?),
                 };
                 let args = json(lua, args, "h7.job.start: args")?;
-                let created = s.create(&name, key, args, now_ms()).map_err(job_error)?;
-                record(lua, &created)
+                Ok((name, key, args))
             })();
-            reply(lua, result)
+            let s = s.clone();
+            async move {
+                let (name, key, args) = plan?;
+                on_disk(move || {
+                    s.create(&name, key, args, now_ms())
+                        .map_err(job_error)
+                        .and_then(|job| record(&job))
+                })
+                .await
+            }
         })?,
     )?;
 
     let s = store();
     raw.set(
         "job_get",
-        host_fn(lua, move |lua, id: Value| {
-            let result = (|| {
-                let id = text_arg(&id, "h7.job: the job id")?;
-                match s.get(&id) {
-                    Some(job) => record(lua, &job),
-                    None => Ok(Value::Nil),
-                }
-            })();
-            reply(lua, result)
+        host_async_reply(lua, move |_lua, id: Value| {
+            let id = text_arg(&id, "h7.job: the job id");
+            let s = s.clone();
+            async move {
+                let id = id?;
+                on_disk(move || s.get(&id).map(|job| record(&job)).transpose()).await
+            }
         })?,
     )?;
 
     let s = store();
     raw.set(
         "job_list",
-        host_fn(lua, move |lua, ()| {
-            let jobs: Vec<_> = s.list().into_iter().map(|j| j.info).collect();
-            let result =
-                to_lua(lua, &jobs).map_err(|e| HostError::new(ErrorCode::Internal, e.to_string()));
-            reply(lua, result)
+        host_async_reply(lua, move |_lua, ()| {
+            let s = s.clone();
+            async move {
+                on_disk(move || {
+                    let jobs: Vec<_> = s.list().into_iter().map(|j| j.info).collect();
+                    as_json(&jobs)
+                })
+                .await
+            }
         })?,
     )?;
 
     let s = store();
     raw.set(
         "job_checkpoint",
-        host_fn(lua, move |lua, (id, state): (Value, Value)| {
-            let result = (|| {
+        host_async_reply(lua, move |lua, (id, state): (Value, Value)| {
+            let plan = (|| {
                 let id = text_arg(&id, "job:checkpoint: the job id")?;
                 let state = json(lua, state, "job:checkpoint(state)")?;
-                let job = s.checkpoint(&id, state).map_err(job_error)?;
-                Ok(job.cancel_requested)
+                Ok((id, state))
             })();
-            reply(lua, result)
+            let s = s.clone();
+            async move {
+                let (id, state) = plan?;
+                on_disk(move || {
+                    let job = s.checkpoint(&id, state).map_err(job_error)?;
+                    Ok(job.cancel_requested)
+                })
+                .await
+            }
         })?,
     )?;
 
     let s = store();
     raw.set(
         "job_progress",
-        host_fn(lua, move |lua, (id, text): (Value, Value)| {
-            let result = (|| {
+        host_async_reply(lua, move |_lua, (id, text): (Value, Value)| {
+            let plan = (|| {
                 let id = text_arg(&id, "job:progress: the job id")?;
                 let text = text_arg(&text, "job:progress(text)")?;
                 let text: String = text.chars().take(200).collect();
-                let job = s
-                    .update(&id, |j| {
-                        j.info.progress = text;
-                        Ok(())
-                    })
-                    .map_err(job_error)?;
-                Ok(job.cancel_requested)
+                Ok((id, text))
             })();
-            reply(lua, result)
+            let s = s.clone();
+            async move {
+                let (id, text) = plan?;
+                on_disk(move || {
+                    let job = s
+                        .update(&id, |j| {
+                            j.info.progress = text;
+                            Ok(())
+                        })
+                        .map_err(job_error)?;
+                    Ok(job.cancel_requested)
+                })
+                .await
+            }
         })?,
     )?;
 
@@ -174,47 +217,55 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
     let s = store();
     raw.set(
         "job_resume",
-        host_fn(lua, move |lua, id: Value| {
-            let result = (|| {
-                let id = text_arg(&id, "h7.job: the job id")?;
-                let job = s
-                    .update(&id, |j| {
-                        j.info.resumes += 1;
-                        j.resumes_since_checkpoint += 1;
-                        Ok(())
-                    })
-                    .map_err(job_error)?;
-                if job.resumes_since_checkpoint >= MAX_RESUMES_WITHOUT_CHECKPOINT {
-                    let why = format!(
-                        "job {} was resumed {} times without a new checkpoint",
-                        job.info.name, MAX_RESUMES_WITHOUT_CHECKPOINT
-                    );
-                    s.finish(&id, JobStatus::Failed, serde_json::Value::Null, Some(why))
+        host_async_reply(lua, move |_lua, id: Value| {
+            let id = text_arg(&id, "h7.job: the job id");
+            let s = s.clone();
+            async move {
+                let id = id?;
+                on_disk(move || {
+                    let job = s
+                        .update(&id, |j| {
+                            j.info.resumes += 1;
+                            j.resumes_since_checkpoint += 1;
+                            Ok(())
+                        })
                         .map_err(job_error)?;
-                    return Ok(Value::Nil);
-                }
-                record(lua, &job)
-            })();
-            reply(lua, result)
+                    if job.resumes_since_checkpoint >= MAX_RESUMES_WITHOUT_CHECKPOINT {
+                        let why = format!(
+                            "job {} was resumed {} times without a new checkpoint",
+                            job.info.name, MAX_RESUMES_WITHOUT_CHECKPOINT
+                        );
+                        s.finish(&id, JobStatus::Failed, serde_json::Value::Null, Some(why))
+                            .map_err(job_error)?;
+                        return Ok(None);
+                    }
+                    record(&job).map(Some)
+                })
+                .await
+            }
         })?,
     )?;
 
     let s = store();
     raw.set(
         "job_cancel_request",
-        host_fn(lua, move |lua, id: Value| {
-            let result = (|| {
-                let id = text_arg(&id, "h7.job.cancel(id)")?;
-                s.update(&id, |j| {
-                    if !j.info.status.is_final() {
-                        j.cancel_requested = true;
-                    }
+        host_async_reply(lua, move |_lua, id: Value| {
+            let id = text_arg(&id, "h7.job.cancel(id)");
+            let s = s.clone();
+            async move {
+                let id = id?;
+                on_disk(move || {
+                    s.update(&id, |j| {
+                        if !j.info.status.is_final() {
+                            j.cancel_requested = true;
+                        }
+                        Ok(())
+                    })
+                    .map_err(job_error)?;
                     Ok(())
                 })
-                .map_err(job_error)?;
-                Ok(())
-            })();
-            reply(lua, result)
+                .await
+            }
         })?,
     )?;
 
@@ -222,10 +273,10 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
     let s = store();
     raw.set(
         "job_finish",
-        host_fn(
+        host_async_reply(
             lua,
             move |lua, (id, status, value, error): (Value, Value, Value, Value)| {
-                let result = (|| {
+                let plan = (|| {
                     let id = text_arg(&id, "h7.job: the job id")?;
                     let status = match text_arg(&status, "h7.job: the status")?.as_str() {
                         "done" => JobStatus::Done,
@@ -253,10 +304,17 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
                     } else {
                         status
                     };
-                    s.finish(&id, status, value, error).map_err(job_error)?;
-                    Ok(())
+                    Ok((id, status, value, error))
                 })();
-                reply(lua, result)
+                let s = s.clone();
+                async move {
+                    let (id, status, value, error) = plan?;
+                    on_disk(move || {
+                        s.finish(&id, status, value, error).map_err(job_error)?;
+                        Ok(())
+                    })
+                    .await
+                }
             },
         )?,
     )?;

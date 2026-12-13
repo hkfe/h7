@@ -1563,6 +1563,38 @@ async fn a_job_checkpoints_survives_a_reload_and_resumes_from_its_checkpoint() {
     h.finish().await;
 }
 
+/// The job store is a file: a slow disk must not hold the plugin's thread. While the store is
+/// stalled for longer than a poll may last (UNRESPONSIVE_AFTER), the job's once-a-second cancel
+/// check reads it; the plugin stays up and its commands still answer.
+#[tokio::test]
+async fn a_stalled_job_store_does_not_make_the_plugin_unresponsive() {
+    use h7_protocol::plugin::JobStatus;
+    let home = TempHome::new();
+    place(
+        &home,
+        "j",
+        &format!("{JOBS}\nh7.command(\"ping\", function(_, ctx) ctx.notice(\"pong\") end)"),
+    );
+    let h = serve().await;
+    h.command("start").await;
+    until_job("the checkpoint", |j| j.info.progress == "waiting for CI").await;
+    let stall = h7_plugin::limits::UNRESPONSIVE_AFTER + Duration::from_secs(2);
+    let stalled_at = Instant::now();
+    jobs().stall_for(stall);
+    // Answered while the store is still stalled.
+    h.command("ping").await;
+    assert!(
+        stalled_at.elapsed() < stall,
+        "the command waited for the store"
+    );
+    tokio::time::sleep(stall - stalled_at.elapsed() + Duration::from_millis(500)).await;
+    let info = h.info("j").await.unwrap();
+    assert_eq!(info.state, PluginState::Loaded, "{info:?}");
+    let job = until_job("the job", |j| j.info.progress == "waiting for CI").await;
+    assert_eq!(job.info.status, JobStatus::Running);
+    h.finish().await;
+}
+
 /// What a server start finds in the store: a job to resume, one nobody
 /// defines any more, one in a crash loop.
 #[tokio::test]
