@@ -61,8 +61,14 @@ fn clean(text: &str, max: usize) -> String {
 }
 
 /// `ESC ] 9 ; <title>: <body> BEL` (just the title when the body is empty).
+///
+/// ConEmu and Windows Terminal read `ESC ] 9 ; <digits> ;` as a command (progress, cwd), not a
+/// notification: a title that starts with a digit gets a leading space, so it is never one.
 pub fn osc9_notify(title: &str, body: &str) -> String {
-    let title = clean(title, TITLE_MAX_CHARS);
+    let mut title = clean(title, TITLE_MAX_CHARS);
+    if title.starts_with(|c: char| c.is_ascii_digit()) {
+        title.insert(0, ' ');
+    }
     let body = clean(body, BODY_MAX_CHARS);
     if body.is_empty() {
         format!("\x1b]9;{title}\x07")
@@ -174,6 +180,8 @@ mod tests {
             "\x1b]9;a ]x: b c d\x07"
         );
         assert_eq!(osc9_notify("t", ""), "\x1b]9;t\x07");
+        // Not a ConEmu command (`9;4;...` is progress).
+        assert_eq!(osc9_notify("4;3;50", "x"), "\x1b]9; 4;3;50: x\x07");
         let long = osc9_notify(&"t".repeat(500), &"b".repeat(5000));
         assert_eq!(
             long.chars().filter(|c| *c == 't').count(),
