@@ -1,0 +1,15 @@
+[plugin]
+description = "N sessions try the same task in their own worktrees; compare them and keep one"
+api = 2
+version = "0.1.0"
+
+[permissions]
+# The @worktree library runs with this plugin's grants: git makes, merges and removes worktrees.
+exec = ["git"]
+# The library writes one .gitignore into the worktree folder.
+fs = { write = ["{project}/.h7/worktrees"] }
+# Starts the attempt sessions, sends them the task and waits for them.
+sessions = "drive"
+
+[dependencies]
+worktree = "^0.1"
