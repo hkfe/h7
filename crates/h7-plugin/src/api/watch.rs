@@ -57,9 +57,13 @@ impl Drop for LiveWatch {
 /// The `h7.has` names this module answers for.
 pub(crate) const FEATURES: &[&str] = &["fs_watch"];
 
-/// A path as the plugin can use it again: without Windows' `\\?\` verbatim prefix.
+/// A path as the plugin can use it again: without Windows' `\\?\` verbatim prefix
+/// (`\\?\C:\x` is `C:\x`, `\\?\UNC\server\share\x` is `\\server\share\x`).
 pub(crate) fn display_path(path: &Path) -> String {
     let text = path.display().to_string();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
     match text.strip_prefix(r"\\?\") {
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
         _ => text,
@@ -115,7 +119,8 @@ fn plan(cx: &ApiContext, path: &Value, opts: &Value, handler: Value) -> Result<P
                 }
                 ignore.push(pattern);
             }
-            if ignore.len() > WATCH_MAX_IGNORES + DEFAULT_IGNORES.len() {
+            // Counted without the defaults, whether they are on or not.
+            if list.raw_len() > WATCH_MAX_IGNORES {
                 return Err(HostError::new(
                     ErrorCode::Limit,
                     format!("h7.fs.watch: at most {WATCH_MAX_IGNORES} ignore patterns"),
@@ -183,6 +188,13 @@ fn granted(cx: &ApiContext, batch: WatchBatch) -> WatchBatch {
     let events = batch
         .events
         .into_iter()
+        // A name that is not UTF-8 cannot reach Luau as it is, and a lossy copy would name
+        // another file: such events are dropped.
+        .filter(|event| match &event.kind {
+            WatchKind::Renamed { from } => from.to_str().is_some(),
+            _ => true,
+        })
+        .filter(|event| event.path.to_str().is_some())
         .filter(|event| match event.kind {
             // Gone: there is nothing to read through it any more.
             WatchKind::Removed => true,
@@ -385,7 +397,8 @@ mod tests {
                 h7.sleep(500) -- FSEvents reports a moment after the watch starts
                 h7.fs.write(d .. "/.git/HEAD", "x")
                 h7.fs.write(d .. "/a.txt", "x")
-                local seen = wait_for(got, "a%.txt")
+                -- Anchored: h7.fs.write goes through a temporary file named after the target.
+                local seen = wait_for(got, " a%.txt$")
                 for _, line in got do assert(not string.find(line, "HEAD"), line) end
                 w:close()
                 w:close()
@@ -393,7 +406,12 @@ mod tests {
                 dir.path().display()
             ),
         );
-        assert_eq!(out, "created a.txt");
+        // h7.fs.write renames a temporary file into place: paired as a rename where the OS
+        // pairs them (Linux, Windows), a created (or, with sticky flags, modified) file on macOS.
+        assert!(
+            ["created a.txt", "renamed a.txt", "modified a.txt"].contains(&out.as_str()),
+            "{out}"
+        );
     }
 
     #[test]
@@ -436,6 +454,8 @@ mod tests {
                 table.insert(out, code(d, {{ ignore = "x" }}, f))
                 table.insert(out, code(d, {{ ignore = {{ "" }} }}, f))
                 table.insert(out, code(d, {{ ignore = {{ "a", nil, "b" }} }}, f))
+                local many = {{}} for i = 1, 33 do many[i] = "p" .. i end
+                table.insert(out, code(d, {{ ignore = many, ignore_defaults = false }}, f))
                 table.insert(out, code(d, {{ recursive = "yes" }}, f))
                 table.insert(out, code(d, {{}}, nil))
                 local ws = {{}}
@@ -450,7 +470,7 @@ mod tests {
         );
         assert_eq!(
             out,
-            "permission_denied,not_found,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,limit,ok"
+            "permission_denied,not_found,invalid_argument,invalid_argument,invalid_argument,invalid_argument,invalid_argument,limit,invalid_argument,invalid_argument,limit,ok"
         );
     }
 
@@ -464,6 +484,10 @@ mod tests {
         assert_eq!(
             super::display_path(Path::new(r"\\?\C:\work\a.txt")),
             r"C:\work\a.txt"
+        );
+        assert_eq!(
+            super::display_path(Path::new(r"\\?\UNC\server\share\a.txt")),
+            r"\\server\share\a.txt"
         );
         assert_eq!(super::display_path(Path::new("/work/a.txt")), "/work/a.txt");
     }
