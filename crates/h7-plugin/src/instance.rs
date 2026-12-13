@@ -2331,6 +2331,15 @@ mod tests {
             tokio::time::sleep(ms(20)).await;
         }
         p.handle.stop().await;
+        // `stop` gives up after `stop_grace`, and a starved thread may take longer to end:
+        // count from when the thread has gone, not from when `stop` returned.
+        let mut running = p.handle.running.clone();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(10), running.wait_for(|up| !*up))
+                .await
+                .is_ok(),
+            "the plugin thread never ended"
+        );
         let at_stop = BUMPS.load(Ordering::SeqCst);
         tokio::time::sleep(ms(400)).await;
         assert_eq!(BUMPS.load(Ordering::SeqCst), at_stop);

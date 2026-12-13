@@ -65,6 +65,10 @@ pub struct UiState {
     toasts: Vec<ShownToast>,
     last_select: Option<Instant>,
     pending_select: Option<UiEventParams>,
+    /// The panel ops applied since `ui.attach` was asked, while its snapshot is not in. The
+    /// server answers before it sends a patch, but the answer reaches the model by another
+    /// path than notifications and can come in after patches: they are applied again over it.
+    since_attach: Option<Vec<UiOp>>,
 }
 
 /// The branch checked out in the repository `dir` is in (`.git` a directory,
@@ -113,7 +117,16 @@ fn items_of(widget: &Widget) -> usize {
 }
 
 impl UiState {
+    /// `ui.attach` was asked: panel ops are kept until its snapshot is in.
+    pub fn attaching(&mut self) {
+        self.since_attach = Some(Vec::new());
+    }
+
     pub fn snapshot(&mut self, snapshot: UiSnapshot) {
+        let replay = self.since_attach.take().unwrap_or_default();
+        let top = self.overlays.last().cloned();
+        let query = std::mem::take(&mut self.query);
+        let typing = self.typing;
         let toasts = std::mem::take(&mut self.toasts);
         let focus = self.focus.take();
         let selected = std::mem::take(&mut self.selected);
@@ -123,6 +136,19 @@ impl UiState {
         };
         for panel in snapshot.panels {
             self.upsert(panel);
+        }
+        // Patches that came in before the snapshot are newer than it.
+        for op in replay {
+            match op {
+                UiOp::Upsert { panel } => self.upsert(panel),
+                UiOp::Remove { id } => self.remove(&id),
+                _ => {}
+            }
+        }
+        // What was typed into an overlay still on top stays.
+        if top.is_some() && self.overlays.last() == top.as_ref() {
+            self.query = query;
+            self.typing = typing;
         }
         self.focus = focus.filter(|id| self.panels.contains_key(id));
         self.selected = selected
@@ -134,6 +160,13 @@ impl UiState {
 
     pub fn patch(&mut self, ops: Vec<UiOp>, now: Instant) -> Vec<String> {
         let mut switches = Vec::new();
+        if let Some(log) = &mut self.since_attach {
+            log.extend(
+                ops.iter()
+                    .filter(|op| matches!(op, UiOp::Upsert { .. } | UiOp::Remove { .. }))
+                    .cloned(),
+            );
+        }
         for op in ops {
             match op {
                 UiOp::Upsert { panel } => self.upsert(panel),

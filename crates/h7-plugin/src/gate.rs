@@ -195,10 +195,21 @@ impl Gate {
     /// raise-after instant (`deadline + GATE_GRACE`), and on the way out puts back what it found (nothing,
     /// unless this poll runs inside another one) and disarms the interrupt.
     pub fn guard<F: Future>(self: &Arc<Self>, deadline: Instant, future: F) -> Guarded<F> {
+        self.guard_with_grace(deadline, GATE_GRACE, future)
+    }
+
+    /// [`Gate::guard`] with another grace than `GATE_GRACE`. Tests use a long one, so that what
+    /// they check does not depend on the watchdog thread getting the CPU within the grace.
+    pub(crate) fn guard_with_grace<F: Future>(
+        self: &Arc<Self>,
+        deadline: Instant,
+        grace: Duration,
+        future: F,
+    ) -> Guarded<F> {
         Guarded {
             gate: Arc::clone(self),
             deadline: self.nanos_at(deadline),
-            raise_after: self.nanos_at(deadline + GATE_GRACE),
+            raise_after: self.nanos_at(deadline + grace),
             fired: Arc::new(AtomicBool::new(false)),
             inner: Box::pin(future),
         }

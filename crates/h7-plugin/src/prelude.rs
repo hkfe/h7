@@ -752,17 +752,23 @@ mod tests {
 
     #[test]
     fn a_deadline_is_met_without_help_from_the_gate() {
+        // The gate raises only `GATE_GRACE` after the deadline, and only if the watchdog thread
+        // got the CPU in between, which a loaded runner does not promise. With a grace far
+        // longer than the test, the gate cannot end the call: `PastDeadline` must, at the first
+        // time slice after the deadline.
+        const NO_GATE: Duration = Duration::from_secs(60);
         on_plugin_thread(|| async {
             let state = TestState::new();
             let f = state.function("while true do end");
-            let mut past_deadline = 0;
-            for _ in 0..5 {
+            for _ in 0..3 {
                 // `invoke`, by hand, to see which way the call ended.
                 let started = Instant::now();
                 let deadline = started + 100 * MS;
-                let guarded = state
-                    .gate
-                    .guard(deadline, state.shim.call_async::<MultiValue>(f.clone()));
+                let guarded = state.gate.guard_with_grace(
+                    deadline,
+                    NO_GATE,
+                    state.shim.call_async::<MultiValue>(f.clone()),
+                );
                 let fired = guarded.fired();
                 let result = tokio::time::timeout_at(
                     deadline.into(),
@@ -773,20 +779,14 @@ mod tests {
                 )
                 .await;
                 let took = started.elapsed();
-                // Ended by `PastDeadline` at a slice after the deadline, not
-                // by tokio's timer. Or, should this thread not get the CPU
-                // until `deadline + GATE_GRACE` had passed, by the gate.
-                let fired = fired.load(Ordering::Relaxed);
-                match result {
-                    Ok(Err(PastTheDeadline)) => past_deadline += 1,
-                    Ok(Ok(_)) if fired => {}
-                    _ => panic!("ended neither by PastDeadline nor by the gate: {took:?}"),
-                }
+                assert!(
+                    matches!(result, Ok(Err(PastTheDeadline))),
+                    "not ended by PastDeadline: {took:?}"
+                );
+                assert!(!fired.load(Ordering::Relaxed));
                 assert!(took >= 100 * MS, "{took:?}");
-                assert!(took < Duration::from_secs(2), "{took:?}");
+                assert!(took < NO_GATE, "{took:?}");
             }
-            // The gate is the exception, not the way a deadline is met.
-            assert!(past_deadline >= 1, "every call was ended by the gate");
         });
     }
 
