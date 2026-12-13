@@ -225,6 +225,15 @@ pub enum Action {
         message: String,
     },
     Disconnected,
+    /// The connection closed and the runtime tries to connect again (the
+    /// server has the `resume` capability): `reconnecting` on the rule.
+    Reconnecting,
+    /// Connected again to a server: follow the session from where it was.
+    Reconnected,
+    /// A `Resume` was answered: the session's backend is back.
+    Resumed {
+        session_id: String,
+    },
     /// The server's `command.list` answer.
     Commands {
         commands: Vec<CommandInfo>,
@@ -331,6 +340,10 @@ pub enum Effect {
     Close {
         session_id: String,
     },
+    /// Bring a suspended session's backend back now (`session.resume`).
+    Resume {
+        session_id: String,
+    },
     RefreshSessions,
     /// Fetch the plugin commands (`command.list`).
     ListCommands,
@@ -428,6 +441,10 @@ pub enum Phase {
     },
     Waiting,
     Stopping,
+    /// A suspended session's backend is coming back (`session.resume`).
+    Resuming,
+    /// The connection to the server closed; the runtime tries again.
+    Reconnecting,
 }
 
 /// The approval waiting for an answer in the active session.
@@ -517,6 +534,8 @@ struct Session {
     /// Messages sent while a turn ran, oldest first, until the agent starts
     /// them (their `UserMessage` arrives).
     queued: Vec<String>,
+    /// A `Resume` was sent and the backend is not back yet.
+    resuming: bool,
 }
 
 impl Session {
@@ -533,6 +552,7 @@ impl Session {
             interrupting: false,
             segments: Vec::new(),
             queued: Vec::new(),
+            resuming: false,
         }
     }
 }
@@ -717,6 +737,8 @@ pub struct App {
     answered: HashSet<(String, String)>,
     show_full_input: bool,
     disconnected: bool,
+    /// The connection closed and the runtime is connecting again.
+    reconnecting: bool,
     /// (columns, rows) from the last `Resize`.
     size: (u16, u16),
     /// How the tool tree folds itself (`[tools]` in `config.toml`).
@@ -793,6 +815,7 @@ impl App {
             answered: HashSet::new(),
             show_full_input: false,
             disconnected: false,
+            reconnecting: false,
             size: (80, 24),
             caps: Caps::default(),
             tools: ToolsConfig::default(),
@@ -1135,6 +1158,13 @@ impl App {
                         self.answered.remove(&(session_id, approval_id));
                     }
                     Effect::Create { .. } => self.awaiting_create = false,
+                    Effect::Resume { session_id } => {
+                        if let Some(session) =
+                            self.sessions.iter_mut().find(|s| s.info.id == session_id)
+                        {
+                            session.resuming = false;
+                        }
+                    }
                     // The prompt is gone: the server asks again with what it
                     // wants now (a stale set), or not at all.
                     _ => {}
@@ -1143,7 +1173,23 @@ impl App {
                 self.set_status(&message, Some(until));
                 Vec::new()
             }
+            Action::Reconnecting => {
+                self.reconnecting = true;
+                Vec::new()
+            }
+            Action::Reconnected => {
+                self.reconnecting = false;
+                self.reconnected()
+            }
+            Action::Resumed { session_id } => {
+                if let Some(session) = self.sessions.iter_mut().find(|s| s.info.id == session_id) {
+                    session.resuming = false;
+                    session.info.suspended = false;
+                }
+                Vec::new()
+            }
             Action::Disconnected => {
+                self.reconnecting = false;
                 self.cancel_close();
                 self.set_status(DISCONNECTED_MESSAGE, None);
                 self.disconnected = true;
@@ -3140,9 +3186,53 @@ impl App {
             session_id: id.to_owned(),
             from_seq,
         });
+        effects.extend(self.wake(id));
         self.active = Some(id.to_owned());
         self.show_full_input = false;
         self.cancel_close();
+        effects
+    }
+
+    /// Opening a suspended session brings its backend back now, so the
+    /// first message does not wait for it (when the server can).
+    fn wake(&mut self, id: &str) -> Option<Effect> {
+        let resume = self.has_capability(capability::RESUME);
+        let session = self.sessions.iter_mut().find(|s| s.info.id == id)?;
+        if !resume
+            || !session.info.suspended
+            || session.resuming
+            || session.info.state == SessionState::Exited
+        {
+            return None;
+        }
+        session.resuming = true;
+        Some(Effect::Resume {
+            session_id: id.to_owned(),
+        })
+    }
+
+    /// After a reconnection: the list again, the active session from its
+    /// last event (and woken if the server suspended it), and what the
+    /// first list fetched.
+    fn reconnected(&mut self) -> Vec<Effect> {
+        let mut effects = vec![Effect::RefreshSessions];
+        if let Some(id) = self.active.clone() {
+            let from_seq = self
+                .sessions
+                .iter()
+                .find(|s| s.info.id == id)
+                .map_or(0, |s| s.transcript.last_seq());
+            effects.push(Effect::Subscribe {
+                session_id: id.clone(),
+                from_seq,
+            });
+        }
+        if self.has_capability(capability::UI) {
+            effects.push(Effect::AttachUi);
+        }
+        if self.has_capability(capability::COMMANDS) {
+            effects.push(Effect::ListCommands);
+        }
         effects
     }
 
@@ -3232,6 +3322,11 @@ impl App {
             // The backend's own word on its mode: the status follows it at
             // once, before the list says so.
             AgentEvent::ModeChanged { mode } => session.info.mode = Some(mode.clone()),
+            AgentEvent::SessionSuspended { .. } => session.info.suspended = true,
+            AgentEvent::SessionResumed { .. } => {
+                session.info.suspended = false;
+                session.resuming = false;
+            }
             // The cost is not shown anywhere in the TUI.
             AgentEvent::Usage {
                 input_tokens,
@@ -3472,6 +3567,9 @@ impl App {
 
     /// What the session on screen is doing.
     pub fn phase(&self) -> Phase {
+        if self.reconnecting {
+            return Phase::Reconnecting;
+        }
         let Some(session) = self.active_entry() else {
             return Phase::Idle;
         };
@@ -3487,6 +3585,9 @@ impl App {
         }
         if state == SessionState::Starting {
             return Phase::Starting;
+        }
+        if session.resuming {
+            return Phase::Resuming;
         }
         if state != SessionState::Running {
             return Phase::Idle;
@@ -7081,6 +7182,105 @@ mod model_tests {
     }
 
     // ----- Step 7: failures -----
+
+    fn suspended(id: &str, created_at_ms: u64) -> SessionInfo {
+        SessionInfo {
+            suspended: true,
+            resumable: true,
+            ..idle(id, created_at_ms)
+        }
+    }
+
+    #[test]
+    fn opening_a_suspended_session_resumes_it_and_says_so_until_it_is_back() {
+        let (mut app, _) = app_with(&["turns", "approvals", "unsubscribe", "resume"]);
+        let effects = app.update(Action::Sessions(vec![suspended("s1", 2), idle("s2", 1)]));
+        let resume = Effect::Resume {
+            session_id: "s1".into(),
+        };
+        assert_eq!(effects, [subscribe("s1", 0), resume.clone()]);
+        assert_eq!(app.phase(), Phase::Resuming);
+        assert!(app.animating());
+        app.update(event(
+            "s1",
+            1,
+            AgentEvent::SessionResumed {
+                backend_session_id: None,
+                fresh: false,
+            },
+        ));
+        assert_eq!(app.phase(), Phase::Idle);
+        assert!(!app.sessions()[0].suspended);
+
+        // The server stops again: the session is suspended once more, and
+        // opening it again resumes it again.
+        app.update(event(
+            "s1",
+            2,
+            AgentEvent::SessionSuspended {
+                reason: "server_stop".into(),
+            },
+        ));
+        assert!(app.sessions()[0].suspended);
+        assert_eq!(app.wake("s1"), Some(resume));
+        assert_eq!(app.wake("s1"), None, "asked once");
+    }
+
+    #[test]
+    fn a_failed_or_answered_resume_stops_the_spinner() {
+        let (mut app, _) = app_with(&["turns", "resume"]);
+        app.update(Action::Sessions(vec![suspended("s1", 2)]));
+        assert_eq!(app.phase(), Phase::Resuming);
+        app.update(failed(
+            Effect::Resume {
+                session_id: "s1".into(),
+            },
+            "boom",
+        ));
+        assert_eq!(app.phase(), Phase::Idle);
+        assert_eq!(app.status_message(), Some("boom"));
+
+        let (mut app, _) = app_with(&["turns", "resume"]);
+        app.update(Action::Sessions(vec![suspended("s1", 2)]));
+        app.update(Action::Resumed {
+            session_id: "s1".into(),
+        });
+        assert_eq!(app.phase(), Phase::Idle);
+        assert!(!app.sessions()[0].suspended);
+    }
+
+    #[test]
+    fn without_the_capability_a_suspended_session_is_only_followed() {
+        let (mut app, _) = app();
+        let effects = app.update(Action::Sessions(vec![suspended("s1", 2)]));
+        assert_eq!(effects, [subscribe("s1", 0)]);
+        assert_eq!(app.phase(), Phase::Idle);
+    }
+
+    #[test]
+    fn a_reconnection_follows_the_session_from_its_last_event() {
+        let (mut app, _) = app_with(&["turns", "unsubscribe", "resume", "commands"]);
+        app.update(Action::Sessions(vec![idle("s1", 2)]));
+        app.update(event("s1", 1, user("hi")));
+        app.update(event("s1", 2, user("again")));
+        assert_eq!(app.update(Action::Reconnecting), []);
+        assert_eq!(app.phase(), Phase::Reconnecting);
+        assert!(!app.disconnected());
+        assert_eq!(
+            app.update(Action::Reconnected),
+            [
+                Effect::RefreshSessions,
+                subscribe("s1", 2),
+                Effect::ListCommands
+            ]
+        );
+        assert_eq!(app.phase(), Phase::Idle);
+        // A reconnection that gave up is a disconnection.
+        app.update(Action::Reconnecting);
+        app.update(Action::Disconnected);
+        assert!(app.disconnected());
+        assert_ne!(app.phase(), Phase::Reconnecting);
+    }
 
     #[test]
     fn disconnection_is_sticky_and_the_next_key_quits() {

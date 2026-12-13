@@ -274,6 +274,7 @@ impl Ui {
             session: None,
             tools: Default::default(),
             keymap: crate::tui::keys::Keymap::classic(),
+            reconnect: None,
             fault: None,
         };
         adjust(&mut options);
@@ -1080,6 +1081,7 @@ async fn a_failed_request_comes_back_with_the_effect_that_failed() {
         session: None,
         tools: Default::default(),
         keymap: Default::default(),
+        reconnect: None,
         fault: None,
     };
     let (outcomes, mut answered) = mpsc::unbounded_channel();
@@ -1315,6 +1317,7 @@ async fn a_failed_list_after_a_close_is_reported_as_a_failed_list() {
         session: None,
         tools: Default::default(),
         keymap: Default::default(),
+        reconnect: None,
         fault: None,
     };
     let (outcomes, mut answered) = mpsc::unbounded_channel();
