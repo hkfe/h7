@@ -671,7 +671,7 @@ A plugin that asks for `notify` or `clipboard` (with `api = 2`) can show desktop
 api = 2
 [permissions]
 notify = true
-clipboard = "write"   # "read" | "write" | "read-write"
+clipboard = "read-write"   # "read" | "write" | "read-write"
 ```
 
 ```lua
