@@ -663,6 +663,7 @@ impl SessionManager {
             session_id: id.clone(),
             cwd: params.cwd.clone(),
             permission_mode: params.permission_mode.clone(),
+            model: None,
             tools,
         };
         let describer = Arc::clone(&backend);
@@ -2836,6 +2837,7 @@ mod tests {
                 models: &[],
                 modes: &[],
                 asking_modes: &[],
+                resumable: false,
             }
         }
 
@@ -2967,6 +2969,7 @@ mod tests {
                     models: &[],
                     modes: &[],
                     asking_modes: &[],
+                    resumable: false,
                 }
             }
             async fn spawn(&self, _: SessionConfig) -> anyhow::Result<BackendHandle> {
@@ -3222,11 +3225,16 @@ mod tests {
 
     /// The seven events of a fake session created with prompt `hi`.
     fn hi_turn() -> Vec<AgentEvent> {
+        hi_turn_of(None)
+    }
+
+    /// [`hi_turn`] of session `id`: the fake's resume token is its session id.
+    fn hi_turn_of(id: Option<&str>) -> Vec<AgentEvent> {
         vec![
             AgentEvent::SessionStarted {
                 backend: "fake".into(),
                 model: Some("fake-1".into()),
-                backend_session_id: None,
+                backend_session_id: id.map(str::to_owned),
             },
             AgentEvent::UserMessage {
                 text: "hi".into(),
@@ -3262,7 +3270,7 @@ mod tests {
         let events = events_until(&sessions, &id, is_turn_end).await;
         assert_eq!(seqs(&events), (1..=7).collect::<Vec<_>>());
         let events: Vec<_> = events.into_iter().map(|(_, e)| e).collect();
-        assert_eq!(events, hi_turn());
+        assert_eq!(events, hi_turn_of(Some(&id)));
 
         let list = sessions.list();
         assert_eq!(list.len(), 1);
@@ -3702,7 +3710,7 @@ mod tests {
         let id = create(&sessions, params(Some("hi"))).await;
         let events = events_until(&sessions, &id, is_turn_end).await;
         assert_eq!(seqs(&events), (1..=5).collect::<Vec<_>>());
-        let expected: Vec<_> = hi_turn()
+        let expected: Vec<_> = hi_turn_of(Some(&id))
             .into_iter()
             .filter(|e| !matches!(e, AgentEvent::AssistantText { partial: true, .. }))
             .collect();
@@ -3807,7 +3815,7 @@ mod tests {
         let fresh = create(&sessions, params(Some("hi"))).await;
         let events = events_until(&sessions, &fresh, is_turn_end).await;
         let events: Vec<_> = events.into_iter().map(|(_, e)| e).collect();
-        assert_eq!(events, hi_turn());
+        assert_eq!(events, hi_turn_of(Some(&fresh)));
     }
 
     #[test]
@@ -6159,6 +6167,7 @@ mod tests {
                 models: &[],
                 modes: &[],
                 asking_modes: &[],
+                resumable: false,
             }
         }
 

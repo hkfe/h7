@@ -153,6 +153,7 @@ async fn fake_session(
         session_id: "test".into(),
         cwd: std::env::temp_dir(),
         permission_mode: None,
+        model: None,
         tools,
     };
     let mut handle = FakeBackend.spawn(config).await.unwrap();
@@ -262,6 +263,7 @@ async fn codex_session(messages: &[&str], approved: bool) -> Vec<AgentEvent> {
         session_id: "test".into(),
         cwd: std::env::temp_dir(),
         permission_mode: None,
+        model: None,
         tools: None,
     };
     let backend = CodexBackend::with_program(testing::example("fake_codex"), vec![]);
@@ -319,6 +321,7 @@ async fn every_codex_script_conforms() {
         session_id: "test".into(),
         cwd: std::env::temp_dir(),
         permission_mode: None,
+        model: None,
         tools: None,
     };
     let backend = CodexBackend::with_program(testing::example("fake_codex"), vec![]);

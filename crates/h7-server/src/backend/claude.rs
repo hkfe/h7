@@ -144,6 +144,24 @@
 //! CLI's: after a refusal or a different mode taken with a `Notice` (warn)
 //! that says so, after a change the CLI made with one (info).
 //!
+//! # Resume
+//!
+//! A session comes back after a server restart with `claude -p --resume
+//! <session_id> ...` (the `session_id` of its `init` line is the resume
+//! token), `--resume` right after `-p`, and `--model <m>` when the session had
+//! one; every other flag is as for a new session. Recorded with 2.1.346
+//! (`tests/fixtures/claude/resume.jsonl`, a turn after `--resume`): the `init`
+//! line keeps the same `session_id`, and the model remembers the earlier
+//! turns. Should a later CLI fork on resume, its new `session_id` simply
+//! becomes the token (the session records every `SessionStarted`'s id).
+//!
+//! In streaming-input mode the CLI says nothing until its first message, so
+//! a failed resume shows only as the process exiting at startup. That form
+//! (an unknown or deleted conversation) has not been recorded: H7 takes an
+//! exit within [`RESUME_PROBE`] of the start, before any `init`, to mean the
+//! conversation is gone (`ResumeError::Lost`), and silence for that long to
+//! mean it was found.
+//!
 //! # Fixtures
 //!
 //! `tests/fixtures/claude/{text,tool}.jsonl` are real output of
@@ -203,7 +221,9 @@ use serde_json::{Value, json};
 use super::process::{
     CodecOutput, DEFAULT_SHUTDOWN_GRACE, LineCodec, ProcessSpec, spawn_json_lines, unparseable_line,
 };
-use super::{Backend, BackendHandle, BackendInfo, SessionConfig};
+use super::{
+    Backend, BackendHandle, BackendInfo, RESUME_PROBE, ResumeError, SessionConfig, probe_resume,
+};
 
 const BACKEND: &str = "claude";
 /// The model aliases a session can switch to.
@@ -467,6 +487,7 @@ impl Backend for ClaudeBackend {
             models: MODELS,
             modes: MODES,
             asking_modes: ASKING_MODES,
+            resumable: true,
         }
     }
 
@@ -479,16 +500,38 @@ impl Backend for ClaudeBackend {
         spawn_json_lines(ProcessSpec {
             backend: BACKEND,
             program,
-            args: claude_args(&config),
+            args: claude_args(&config, None),
             cwd: config.cwd,
             codec: Box::new(codec),
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
         })
     }
+
+    /// `claude -p --resume <token> ...`, otherwise as `spawn`. See "Resume"
+    /// in the module docs.
+    async fn resume(
+        &self,
+        config: SessionConfig,
+        token: &str,
+    ) -> Result<BackendHandle, ResumeError> {
+        let program =
+            which::which("claude").map_err(|_| anyhow::anyhow!("claude CLI not found on PATH"))?;
+        let codec = ClaudeCodec::with_mode(config.permission_mode.as_deref());
+        let handle = spawn_json_lines(ProcessSpec {
+            backend: BACKEND,
+            program,
+            args: claude_args(&config, Some(token)),
+            cwd: config.cwd,
+            codec: Box::new(codec),
+            shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
+        })?;
+        probe_resume(handle, token, RESUME_PROBE).await
+    }
 }
 
-/// The `claude` command line for a session (without the program name).
-pub fn claude_args(config: &SessionConfig) -> Vec<String> {
+/// The `claude` command line for a session (without the program name);
+/// with `resume`, one that picks up that conversation.
+pub fn claude_args(config: &SessionConfig, resume: Option<&str>) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
         "--output-format",
@@ -502,6 +545,10 @@ pub fn claude_args(config: &SessionConfig) -> Vec<String> {
     if let Some(launch) = config.tools.as_ref().and_then(|t| t.launch.as_ref()) {
         args.splice(1..1, ["--mcp-config".to_string(), launch.config_json()]);
     }
+    // Before `--mcp-config`, whose variadic values the next flag closes.
+    if let Some(token) = resume {
+        args.splice(1..1, ["--resume".to_string(), token.to_string()]);
+    }
     args.extend(["--permission-prompt-tool".to_string(), "stdio".to_string()]);
     // Lets `/permissions bypass` switch a running session to bypass. It does
     // not turn bypass on: the session starts in its configured mode, and only
@@ -509,6 +556,9 @@ pub fn claude_args(config: &SessionConfig) -> Vec<String> {
     args.push("--allow-dangerously-skip-permissions".to_string());
     if let Some(mode) = &config.permission_mode {
         args.extend(["--permission-mode".to_string(), mode.clone()]);
+    }
+    if let Some(model) = &config.model {
+        args.extend(["--model".to_string(), model.clone()]);
     }
     args
 }
@@ -1036,6 +1086,7 @@ mod tests {
             session_id: "test".into(),
             cwd: std::env::temp_dir(),
             permission_mode: permission_mode.map(str::to_string),
+            model: None,
             tools: None,
         }
     }
@@ -1052,7 +1103,7 @@ mod tests {
             launch: Some(launch.clone()),
             host: stub_host(),
         });
-        let args = claude_args(&cfg);
+        let args = claude_args(&cfg, None);
         assert_eq!(
             &args[..3],
             [
@@ -1070,13 +1121,84 @@ mod tests {
     }
 
     #[test]
+    fn resume_args_put_the_token_before_the_mcp_config_and_keep_every_flag() {
+        let launch = McpLaunch {
+            command: "/bin/h7".into(),
+            args: vec!["mcp-bridge".into()],
+            env: vec![],
+        };
+        let mut cfg = config(Some("plan"));
+        cfg.tools = Some(PluginTools {
+            launch: Some(launch.clone()),
+            host: stub_host(),
+        });
+        let fresh = claude_args(&cfg, None);
+        let resumed = claude_args(&cfg, Some("5d0c"));
+        assert_eq!(
+            &resumed[..5],
+            [
+                "-p".to_string(),
+                "--resume".into(),
+                "5d0c".into(),
+                "--mcp-config".into(),
+                launch.config_json()
+            ]
+        );
+        // Every other flag as for a new session.
+        let mut without: Vec<String> = resumed.clone();
+        without.drain(1..3);
+        assert_eq!(without, fresh);
+    }
+
+    #[test]
+    fn a_saved_model_is_passed_at_start() {
+        let mut cfg = config(None);
+        cfg.model = Some("opus".into());
+        let args = claude_args(&cfg, Some("t"));
+        assert_eq!(&args[args.len() - 2..], ["--model", "opus"]);
+        assert!(!claude_args(&config(None), None).contains(&"--model".to_string()));
+    }
+
+    /// Recorded with 2.1.346: a turn after `--resume` announces the same
+    /// session id, which stays the token.
+    #[test]
+    fn the_resume_fixture_keeps_its_session_id() {
+        const RESUME: &str = include_str!("../../tests/fixtures/claude/resume.jsonl");
+        let events = parse_fixture(RESUME);
+        let started: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::SessionStarted {
+                    backend_session_id, ..
+                } => Some(backend_session_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            started,
+            [Some("00000000-0000-0000-0000-000000000000".to_string())]
+        );
+        assert!(events.contains(&AgentEvent::AssistantText {
+            text: "lantern".into(),
+            partial: false,
+        }));
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::TurnCompleted {
+                is_error: false,
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn args_without_a_launch_are_unchanged() {
         let mut cfg = config(None);
         cfg.tools = Some(PluginTools {
             launch: None,
             host: stub_host(),
         });
-        assert_eq!(claude_args(&cfg), claude_args(&config(None)));
+        assert_eq!(claude_args(&cfg, None), claude_args(&config(None), None));
     }
 
     const BASE_ARGS: [&str; 6] = [
@@ -1098,7 +1220,7 @@ mod tests {
     fn args_without_a_permission_mode_route_prompts_over_stdio() {
         let mut expected = BASE_ARGS.map(String::from).to_vec();
         expected.extend(PROMPT_ARGS.map(String::from));
-        assert_eq!(claude_args(&config(None)), expected);
+        assert_eq!(claude_args(&config(None), None), expected);
     }
 
     #[test]
@@ -1106,7 +1228,7 @@ mod tests {
         let mut expected = BASE_ARGS.map(String::from).to_vec();
         expected.extend(PROMPT_ARGS.map(String::from));
         expected.extend(["--permission-mode".into(), "acceptEdits".into()]);
-        assert_eq!(claude_args(&config(Some("acceptEdits"))), expected);
+        assert_eq!(claude_args(&config(Some("acceptEdits")), None), expected);
     }
 
     /// A session may switch from a mode that never prompts to one that does, so
@@ -1119,7 +1241,7 @@ mod tests {
             Some("bypassPermissions"),
             Some("dontAsk"),
         ] {
-            let args = claude_args(&config(mode));
+            let args = claude_args(&config(mode), None);
             let at = args
                 .iter()
                 .position(|a| a == "--permission-prompt-tool")
@@ -1146,9 +1268,9 @@ mod tests {
         );
         assert!(MODES.iter().all(|m| !m.is_empty()));
         // The mode reaches the CLI as given.
-        let mut expected: Vec<String> = claude_args(&config(None));
+        let mut expected: Vec<String> = claude_args(&config(None), None);
         expected.extend(["--permission-mode".into(), "auto".into()]);
-        assert_eq!(claude_args(&config(Some("auto"))), expected);
+        assert_eq!(claude_args(&config(Some("auto")), None), expected);
     }
 
     #[test]

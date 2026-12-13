@@ -1315,6 +1315,7 @@ impl Backend for CodexBackend {
             models: self.models.get().unwrap_or(&[]),
             modes: MODES,
             asking_modes: ASKING_MODES,
+            resumable: false,
         }
     }
 
@@ -3247,6 +3248,7 @@ mod backend_tests {
             session_id: "test".into(),
             cwd: std::env::temp_dir(),
             permission_mode: None,
+            model: None,
             tools: None,
         }
     }

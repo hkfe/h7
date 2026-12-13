@@ -32,6 +32,12 @@
 //! then the end of the turn.
 //! After the message `stubborn` it takes [`STUBBORN_DELAY`] to obey
 //! `Shutdown`, ignoring every command meanwhile, so closing it takes time.
+//!
+//! Its resume token is the H7 session id (`backend_session_id` of its
+//! `SessionStarted`). `resume` takes any token, announces it as its
+//! `SessionStarted` and adds `Notice "resumed <token>"`, then runs as after
+//! `spawn`; the token [`LOST_TOKEN`] makes it answer `ResumeError::Lost`. A
+//! model given in the config is the one it announces.
 //! The message `script <json>` emits the JSON array of `AgentEvent`s as given,
 //! then ends the turn unless the last one did; a bad array is an error turn.
 //! `h7 plugin test` uses it for scripted agent events.
@@ -45,7 +51,14 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tracing::instrument::WithSubscriber;
 
-use super::{AgentCommand, Backend, BackendHandle, BackendInfo, PluginTools, SessionConfig};
+use h7_protocol::event::NoticeLevel;
+
+use super::{
+    AgentCommand, Backend, BackendHandle, BackendInfo, PluginTools, ResumeError, SessionConfig,
+};
+
+/// The resume token the fake no longer has a conversation for.
+pub const LOST_TOKEN: &str = "lost";
 
 /// The models the fake can switch to.
 pub const MODELS: &[&str] = &["fake-1", "fake-2"];
@@ -87,23 +100,46 @@ impl Backend for FakeBackend {
             models: MODELS,
             modes: MODES,
             asking_modes: MODES,
+            resumable: true,
         }
     }
 
     async fn spawn(&self, config: SessionConfig) -> anyhow::Result<BackendHandle> {
-        let (commands, command_rx) = mpsc::channel(CHANNEL_CAPACITY);
-        let (event_tx, events) = mpsc::channel(CHANNEL_CAPACITY);
-        // Queued before `spawn` returns, so it is always the first event a caller sees.
-        event_tx.try_send(AgentEvent::SessionStarted {
-            backend: "fake".into(),
-            model: Some("fake-1".into()),
-            backend_session_id: None,
-        })?;
-        tokio::spawn(
-            script(command_rx, event_tx, config.tools, config.session_id).with_current_subscriber(),
-        );
-        Ok(BackendHandle { commands, events })
+        start(config, None)
     }
+
+    async fn resume(
+        &self,
+        config: SessionConfig,
+        token: &str,
+    ) -> Result<BackendHandle, ResumeError> {
+        if token == LOST_TOKEN {
+            return Err(ResumeError::Lost(token.to_owned()));
+        }
+        Ok(start(config, Some(token))?)
+    }
+}
+
+/// Starts the script; `resumed`: the token of the conversation it picks up.
+fn start(config: SessionConfig, resumed: Option<&str>) -> anyhow::Result<BackendHandle> {
+    let (commands, command_rx) = mpsc::channel(CHANNEL_CAPACITY);
+    let (event_tx, events) = mpsc::channel(CHANNEL_CAPACITY);
+    // Queued before `spawn` returns, so it is always the first event a caller sees.
+    event_tx.try_send(AgentEvent::SessionStarted {
+        backend: "fake".into(),
+        model: Some(config.model.clone().unwrap_or_else(|| "fake-1".into())),
+        backend_session_id: Some(resumed.map_or_else(|| config.session_id.clone(), str::to_owned)),
+    })?;
+    if let Some(token) = resumed {
+        event_tx.try_send(AgentEvent::Notice {
+            level: NoticeLevel::Info,
+            text: format!("resumed {token}"),
+        })?;
+    }
+    tokio::spawn(
+        script(command_rx, event_tx, config.tools, config.session_id).with_current_subscriber(),
+    );
+    Ok(BackendHandle { commands, events })
 }
 
 /// Runs until `Shutdown`, `crash`, or the command channel closes, then emits
@@ -740,6 +776,7 @@ mod tests {
             session_id: "test".into(),
             cwd: std::env::temp_dir(),
             permission_mode: None,
+            model: None,
             tools,
         };
         let mut handle = FakeBackend.spawn(config).await.unwrap();
@@ -748,10 +785,43 @@ mod tests {
             Some(AgentEvent::SessionStarted {
                 backend: "fake".into(),
                 model: Some("fake-1".into()),
-                backend_session_id: None,
+                backend_session_id: Some("test".into()),
             })
         );
         handle
+    }
+
+    #[tokio::test]
+    async fn resume_announces_the_token_and_runs_as_before() {
+        let config = SessionConfig {
+            session_id: "new".into(),
+            cwd: std::env::temp_dir(),
+            permission_mode: None,
+            model: Some("fake-2".into()),
+            tools: None,
+        };
+        let mut h = FakeBackend.resume(config.clone(), "old").await.unwrap();
+        assert_eq!(
+            next_n(&mut h, 2).await,
+            vec![
+                AgentEvent::SessionStarted {
+                    backend: "fake".into(),
+                    model: Some("fake-2".into()),
+                    backend_session_id: Some("old".into()),
+                },
+                AgentEvent::Notice {
+                    level: NoticeLevel::Info,
+                    text: "resumed old".into(),
+                },
+            ]
+        );
+        send(&h, AgentCommand::UserMessage("hi".into())).await;
+        assert_eq!(next(&mut h).await, Some(partial("echo: ")));
+        assert!(matches!(
+            FakeBackend.resume(config, LOST_TOKEN).await,
+            Err(ResumeError::Lost(token)) if token == LOST_TOKEN
+        ));
+        assert!(FakeBackend.describe().resumable);
     }
 
     async fn next(handle: &mut BackendHandle) -> Option<AgentEvent> {
