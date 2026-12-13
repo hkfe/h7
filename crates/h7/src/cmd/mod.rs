@@ -8,6 +8,7 @@ pub mod install;
 pub mod ls;
 pub mod mcp_bridge;
 pub mod plugin;
+pub mod plugin_test;
 pub mod profile;
 pub mod registry;
 pub mod run;
