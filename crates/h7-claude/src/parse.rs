@@ -1,0 +1,267 @@
+//! Turns the CLI's stdout lines into [`Event`]s.
+//!
+//! The line format was recorded from Claude Code 2.1.346 (see
+//! `tests/fixtures/README.md`). Lines this parser does not know are
+//! skipped; a line that is not JSON becomes a [`Event::Notice`].
+
+use serde_json::Value;
+
+use crate::event::{Event, Question, QuestionOption};
+
+/// The tool Claude uses to ask the user questions.
+pub const QUESTION_TOOL: &str = "AskUserQuestion";
+
+/// Parses one session's stdout, line by line.
+#[derive(Debug, Default)]
+pub struct Parser {
+    session_id: Option<String>,
+    context_tokens: u64,
+}
+
+impl Parser {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The events in one stdout line.
+    pub fn line(&mut self, line: &str) -> Vec<Event> {
+        let line = line.trim();
+        if line.is_empty() {
+            return Vec::new();
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return vec![Event::Notice {
+                text: format!(
+                    "skipped a line from claude that is not JSON: {}",
+                    cut(line, 120)
+                ),
+            }];
+        };
+        match value["type"].as_str().unwrap_or_default() {
+            "system" => self.system(&value),
+            "stream_event" => stream_event(&value),
+            "assistant" => self.assistant(&value),
+            "user" => tool_results(&value),
+            "control_request" => control_request(&value),
+            "control_cancel_request" => vec![Event::ApprovalCancelled {
+                request_id: string(&value["request_id"]),
+            }],
+            "control_response" => control_response(&value["response"]),
+            "result" => vec![self.result(&value)],
+            _ => Vec::new(),
+        }
+    }
+
+    fn system(&mut self, value: &Value) -> Vec<Event> {
+        match value["subtype"].as_str().unwrap_or_default() {
+            "init" => {
+                let session_id = string(&value["session_id"]);
+                if self.session_id.as_deref() == Some(session_id.as_str()) {
+                    return Vec::new();
+                }
+                self.session_id = Some(session_id.clone());
+                vec![Event::Started {
+                    session_id,
+                    model: string(&value["model"]),
+                    cwd: string(&value["cwd"]),
+                    permission_mode: string(&value["permissionMode"]),
+                    tools: strings(&value["tools"]),
+                    mcp_servers: names(&value["mcp_servers"]),
+                    slash_commands: strings(&value["slash_commands"]),
+                }]
+            }
+            "compact_boundary" => {
+                let meta = &value["compact_metadata"];
+                vec![Event::Compacted {
+                    pre_tokens: meta["pre_tokens"].as_u64().unwrap_or(0),
+                    post_tokens: meta["post_tokens"].as_u64().unwrap_or(0),
+                }]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn assistant(&mut self, value: &Value) -> Vec<Event> {
+        if !value["parent_tool_use_id"].is_null() {
+            return Vec::new();
+        }
+        let usage = &value["message"]["usage"];
+        if usage.is_object() {
+            self.context_tokens = [
+                "input_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+            ]
+            .iter()
+            .map(|k| usage[k].as_u64().unwrap_or(0))
+            .sum();
+        }
+        blocks(value)
+            .filter_map(|block| match block["type"].as_str()? {
+                "text" => Some(Event::Text {
+                    text: string(&block["text"]),
+                }),
+                "tool_use" => Some(Event::ToolCall {
+                    id: string(&block["id"]),
+                    name: string(&block["name"]),
+                    input: block["input"].clone(),
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn result(&mut self, value: &Value) -> Event {
+        let context_window = value["modelUsage"]
+            .as_object()
+            .and_then(|models| models.values().find_map(|m| m["contextWindow"].as_u64()))
+            .unwrap_or(0);
+        Event::TurnEnded {
+            context_tokens: self.context_tokens,
+            context_window,
+            cost_usd: value["total_cost_usd"].as_f64().unwrap_or(0.0),
+            duration_ms: value["duration_ms"].as_u64().unwrap_or(0),
+            is_error: value["is_error"].as_bool().unwrap_or(false),
+        }
+    }
+}
+
+fn stream_event(value: &Value) -> Vec<Event> {
+    let event = &value["event"];
+    if !value["parent_tool_use_id"].is_null() || event["type"] != "content_block_delta" {
+        return Vec::new();
+    }
+    let delta = &event["delta"];
+    match delta["type"].as_str().unwrap_or_default() {
+        "text_delta" => vec![Event::TextDelta {
+            text: string(&delta["text"]),
+        }],
+        "thinking_delta" => vec![Event::ThinkingDelta {
+            text: string(&delta["thinking"]),
+        }],
+        _ => Vec::new(),
+    }
+}
+
+fn tool_results(value: &Value) -> Vec<Event> {
+    if !value["parent_tool_use_id"].is_null() {
+        return Vec::new();
+    }
+    blocks(value)
+        .filter(|block| block["type"] == "tool_result")
+        .map(|block| Event::ToolResult {
+            id: string(&block["tool_use_id"]),
+            output: content_text(&block["content"]),
+            is_error: block["is_error"].as_bool().unwrap_or(false),
+        })
+        .collect()
+}
+
+fn control_request(value: &Value) -> Vec<Event> {
+    let request = &value["request"];
+    if request["subtype"] != "can_use_tool" {
+        return Vec::new();
+    }
+    let request_id = string(&value["request_id"]);
+    let tool = string(&request["tool_name"]);
+    let input = request["input"].clone();
+    if tool == QUESTION_TOOL {
+        let questions = input["questions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(question)
+            .collect();
+        return vec![Event::Question {
+            request_id,
+            questions,
+            input,
+        }];
+    }
+    vec![Event::ApprovalNeeded {
+        request_id,
+        tool,
+        input,
+    }]
+}
+
+fn question(value: &Value) -> Question {
+    Question {
+        question: string(&value["question"]),
+        header: string(&value["header"]),
+        multi_select: value["multiSelect"].as_bool().unwrap_or(false),
+        options: value["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|o| QuestionOption {
+                label: string(&o["label"]),
+                description: string(&o["description"]),
+            })
+            .collect(),
+    }
+}
+
+fn control_response(response: &Value) -> Vec<Event> {
+    if response["subtype"] == "error" {
+        return vec![Event::Notice {
+            text: format!("claude refused: {}", string(&response["error"])),
+        }];
+    }
+    let answer = &response["response"];
+    if let Some(model) = answer["model"].as_str() {
+        return vec![Event::ModelChanged {
+            model: model.into(),
+        }];
+    }
+    if let Some(mode) = answer["mode"].as_str() {
+        return vec![Event::ModeChanged { mode: mode.into() }];
+    }
+    Vec::new()
+}
+
+/// A tool result's content as text: a string, or its text blocks joined.
+pub fn content_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| item["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn blocks(value: &Value) -> impl Iterator<Item = &Value> {
+    value["message"]["content"].as_array().into_iter().flatten()
+}
+
+fn string(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_owned()
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn names(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn cut(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
+#[cfg(test)]
+mod tests;

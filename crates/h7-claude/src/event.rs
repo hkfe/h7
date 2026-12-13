@@ -1,0 +1,105 @@
+//! What H7 sees of a running `claude`: the only output type of this crate.
+
+use serde::Serialize;
+use serde_json::Value;
+
+/// One thing that happened in a Claude session.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    /// The CLI started (or switched to) a session.
+    Started {
+        session_id: String,
+        model: String,
+        cwd: String,
+        permission_mode: String,
+        tools: Vec<String>,
+        mcp_servers: Vec<String>,
+        slash_commands: Vec<String>,
+    },
+    /// A message the user sent.
+    UserMessage {
+        text: String,
+    },
+    /// A piece of assistant text while it streams.
+    TextDelta {
+        text: String,
+    },
+    /// A piece of thinking while it streams (often empty: the CLI only says
+    /// that the model is thinking).
+    ThinkingDelta {
+        text: String,
+    },
+    /// A finished block of assistant text.
+    Text {
+        text: String,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    ToolResult {
+        id: String,
+        output: String,
+        is_error: bool,
+    },
+    /// Claude asks whether it may run a tool.
+    ApprovalNeeded {
+        request_id: String,
+        tool: String,
+        input: Value,
+    },
+    /// Claude asks the user questions (its AskUserQuestion tool).
+    Question {
+        request_id: String,
+        questions: Vec<Question>,
+        input: Value,
+    },
+    /// Claude withdrew an approval or question (e.g. after an interrupt).
+    ApprovalCancelled {
+        request_id: String,
+    },
+    /// The conversation was compacted.
+    Compacted {
+        pre_tokens: u64,
+        post_tokens: u64,
+    },
+    ModelChanged {
+        model: String,
+    },
+    ModeChanged {
+        mode: String,
+    },
+    /// Something worth telling the user that is not part of the chat.
+    Notice {
+        text: String,
+    },
+    /// A turn finished.
+    TurnEnded {
+        context_tokens: u64,
+        context_window: u64,
+        cost_usd: f64,
+        duration_ms: u64,
+        is_error: bool,
+    },
+    /// The `claude` process exited.
+    Ended {
+        reason: String,
+    },
+}
+
+/// One question of an AskUserQuestion call.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Question {
+    pub question: String,
+    pub header: String,
+    pub multi_select: bool,
+    pub options: Vec<QuestionOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct QuestionOption {
+    pub label: String,
+    pub description: String,
+}
