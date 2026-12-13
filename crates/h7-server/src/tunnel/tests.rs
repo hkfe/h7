@@ -1386,3 +1386,41 @@ async fn a_restored_ask_past_its_deadline_expires() {
         .unwrap();
     assert_eq!(sent.via, Via::Inbox);
 }
+
+#[tokio::test]
+async fn a_turn_message_wakes_a_suspended_session_and_an_inbox_message_does_not() {
+    let _home = TempHome::new();
+    let target = {
+        let old = manager();
+        let b = create(&old, params(None)).await;
+        old.suspend_all("server_stop").await;
+        b
+    };
+    let new = waking_manager();
+    let loaded = new.load_suspended();
+    new.respawn_loaded(&loaded, ResumePolicy::Off).await;
+    let suspended = |sessions: &SessionManager| {
+        sessions
+            .list()
+            .into_iter()
+            .find(|i| i.id == target)
+            .unwrap()
+            .suspended
+    };
+    assert!(suspended(&new));
+    // An inbox message is stored; the session sleeps on.
+    let mut note = tell("plugin:p", &target, "fyi");
+    note.deliver = Deliver::Inbox;
+    assert_eq!(new.tunnel().send(note).await.unwrap().via, Via::Inbox);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(suspended(&new));
+    // An ask starts a turn: the session resumes and answers it.
+    let reply = new
+        .tunnel()
+        .ask(tell("plugin:p", &target, "verdict?"), WAIT)
+        .await
+        .unwrap();
+    assert!(!suspended(&new));
+    assert!(reply.auto);
+    assert!(reply.body.contains("verdict?"), "{}", reply.body);
+}
