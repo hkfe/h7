@@ -1,6 +1,7 @@
 //! Agent events -> transcript items -> wrapped lines.
 
 use h7_protocol::event::{AgentEvent, NoticeLevel, ToolKind};
+use h7_protocol::tunnel::{Direction, Envelope, MessageKind, TunnelStatusKind, Via};
 use h7_protocol::ui::{Span, StyleToken};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -116,13 +117,50 @@ pub enum Item {
     /// Context a plugin attached to a message: `context from <from>: <first line>` behind the context glyph.
     Context(String),
     /// A message relayed between sessions: `<from> to <to> (hop <n>): <first line>` behind the relay glyph.
+    /// Old logs only: AgentTunnel records `Tunnel` events now.
     Relay(String),
+    /// An AgentTunnel message this session got (`In`) or sent (`Out`).
+    Tunnel(Box<TunnelItem>),
     /// A plugin's own event: the lines its formatter made (empty: the fallback line).
     Custom {
         plugin: String,
         name: String,
         lines: Vec<Span>,
     },
+}
+
+/// An AgentTunnel message as the transcript shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TunnelItem {
+    pub id: String,
+    pub dir: Direction,
+    /// The other party as shown: `reviewer·3f2a`, `3f2a`, `user`, `plugin:x`.
+    pub peer: String,
+    pub kind: MessageKind,
+    pub subject: Option<String>,
+    pub body: String,
+    /// It came as context of the user's message rather than as a turn.
+    pub with_message: bool,
+    /// What last became of an outgoing message, with why (a refusal).
+    pub status: Option<(TunnelStatusKind, Option<String>)>,
+}
+
+/// A tunnel message's body shows this many lines until opened.
+pub const TUNNEL_PREVIEW: usize = 6;
+
+/// How the transcript names a tunnel address: a session by its role (if it
+/// has one) and the first four characters of its id, anything else as it is.
+pub fn peer_label(address: &str, roles: &HashMap<String, String>) -> String {
+    match address.strip_prefix("session:") {
+        Some(id) => {
+            let short: String = id.chars().take(4).collect();
+            match roles.get(id) {
+                Some(role) => sanitize(&format!("{role}\u{b7}{short}")),
+                None => sanitize(&short),
+            }
+        }
+        None => sanitize(address),
+    }
 }
 
 /// The most items a transcript keeps. A session can run for days; what the
@@ -242,6 +280,8 @@ pub struct Transcript {
     /// The live tail of a subscription, held until the replay reaches the
     /// seq it was taken at: the events it belongs after.
     tail: Option<(u64, Vec<AgentEvent>)>,
+    /// Session id -> role label, for naming tunnel peers.
+    roles: HashMap<String, String>,
 }
 
 /// The most of a running call's live output a transcript keeps (its end).
@@ -260,6 +300,12 @@ impl Transcript {
     pub fn with_tools(mut self, tools: ToolsConfig) -> Transcript {
         self.tools = tools;
         self
+    }
+
+    /// The role labels of the sessions this client knows (id -> role), for
+    /// naming the peers of tunnel messages that arrive from now on.
+    pub fn set_roles(&mut self, roles: HashMap<String, String>) {
+        self.roles = roles;
     }
 
     /// The items, oldest first.
@@ -816,6 +862,13 @@ impl Transcript {
                 );
                 self.push(Item::Relay(sanitize(&line)));
             }
+            AgentEvent::Tunnel { dir, via, envelope } => {
+                self.close_partial();
+                self.tunnel(*dir, *via, envelope);
+            }
+            AgentEvent::TunnelStatus { id, status, detail } => {
+                self.tunnel_status(id, *status, detail.as_deref());
+            }
             AgentEvent::Custom {
                 plugin, name, view, ..
             } => {
@@ -837,13 +890,57 @@ impl Transcript {
             | AgentEvent::ModeChanged { .. }
             | AgentEvent::Raw { .. }
             // v1 events: shown once their tasks land.
-            | AgentEvent::Tunnel { .. }
-            | AgentEvent::TunnelStatus { .. }
             | AgentEvent::SessionSuspended { .. }
             | AgentEvent::SessionResumed { .. }
             | AgentEvent::Unknown => {}
         }
         true
+    }
+
+    fn tunnel(&mut self, dir: Direction, via: Via, envelope: &Envelope) {
+        let peer = match dir {
+            Direction::In => &envelope.from,
+            Direction::Out => &envelope.to,
+        };
+        let status = match (dir, via) {
+            (Direction::Out, Via::Held) => Some((TunnelStatusKind::Held, None)),
+            _ => None,
+        };
+        self.push(Item::Tunnel(Box::new(TunnelItem {
+            id: envelope.id.clone(),
+            dir,
+            peer: peer_label(peer, &self.roles),
+            kind: envelope.kind,
+            subject: envelope.subject.as_deref().map(sanitize),
+            body: sanitize(&envelope.body),
+            with_message: dir == Direction::In && via == Via::Context,
+            status,
+        })));
+    }
+
+    /// Puts `status` on the outgoing message `id`, if it is shown. A later
+    /// `delivered` or `read` never hides an `answered`.
+    fn tunnel_status(&mut self, id: &str, status: TunnelStatusKind, detail: Option<&str>) {
+        let found = self.items.iter().rposition(
+            |item| matches!(item, Item::Tunnel(t) if t.id == id && t.dir == Direction::Out),
+        );
+        let Some(index) = found else { return };
+        if let Item::Tunnel(t) = &mut self.items[index] {
+            let rank = |s: TunnelStatusKind| match s {
+                TunnelStatusKind::Sent => 0,
+                TunnelStatusKind::Delivered | TunnelStatusKind::Held => 1,
+                TunnelStatusKind::Read => 2,
+                _ => 3,
+            };
+            if t.status
+                .as_ref()
+                .is_some_and(|(old, _)| rank(*old) > rank(status))
+            {
+                return;
+            }
+            t.status = Some((status, detail.map(sanitize)));
+        }
+        self.touch(index);
     }
 
     fn assistant_text(&mut self, chunk: &str, partial: bool) {
@@ -1388,6 +1485,7 @@ fn wrap_item(
                 ));
             }
         }
+        Item::Tunnel(t) => tunnel_rows(index, t, opened, width, rows, g),
         Item::Custom {
             plugin,
             name,
@@ -1490,6 +1588,114 @@ fn receipt(
     Some(Row::new(index, Some(Seg::new(gutter, tone)), segs))
 }
 
+/// The words of a message kind.
+fn kind_word(kind: MessageKind) -> &'static str {
+    match kind {
+        MessageKind::Tell => "tell",
+        MessageKind::Ask => "ask",
+        MessageKind::Reply => "reply",
+        MessageKind::System => "system",
+        MessageKind::Unknown => "message",
+    }
+}
+
+/// What an outgoing message's status says on the right of its header, and
+/// in what tone.
+fn status_segs(t: &TunnelItem, g: &Glyphs) -> Vec<Seg> {
+    let Some((status, detail)) = &t.status else {
+        return Vec::new();
+    };
+    let ascii = g.is_ascii();
+    let (text, tone) = match status {
+        TunnelStatusKind::Sent => ("sent".to_owned(), Tone::Dim),
+        TunnelStatusKind::Delivered => ("delivered".to_owned(), Tone::Dim),
+        TunnelStatusKind::Read => ("read".to_owned(), Tone::Dim),
+        TunnelStatusKind::Answered => (
+            format!("{} answered", if ascii { "<-" } else { "\u{21a9}" }),
+            Tone::Ok,
+        ),
+        TunnelStatusKind::Held => (format!("held: waiting for you in {}", t.peer), Tone::Warn),
+        TunnelStatusKind::Refused => (
+            match detail {
+                Some(why) => format!("{} refused: {why}", g.failed),
+                None => format!("{} refused", g.failed),
+            },
+            Tone::Err,
+        ),
+        TunnelStatusKind::Expired => ("expired".to_owned(), Tone::Warn),
+        TunnelStatusKind::Unknown => return Vec::new(),
+    };
+    vec![Seg::new(text, tone)]
+}
+
+/// A tunnel message: `⇠ reviewer·3f2a  ask  re: verdict` (or `⇢` for one
+/// sent, with its status on the right), then the body under a two-space
+/// indent, folded after `TUNNEL_PREVIEW` lines.
+fn tunnel_rows(
+    index: usize,
+    t: &TunnelItem,
+    opened: bool,
+    width: usize,
+    rows: &mut Vec<Row>,
+    g: &Glyphs,
+) {
+    let ascii = g.is_ascii();
+    let (arrow, tone) = match t.dir {
+        Direction::In => (if ascii { "<" } else { "\u{21e0}" }, Tone::Marker),
+        Direction::Out => (if ascii { ">" } else { "\u{21e2}" }, Tone::Accent),
+    };
+    let mut head = format!("{}  {}", t.peer, kind_word(t.kind));
+    if let Some(subject) = &t.subject {
+        head.push_str(&format!("  re: {subject}"));
+    }
+    if t.with_message {
+        head.push_str("  (with your message)");
+    }
+    let mut row = Row::new(
+        index,
+        Some(Seg::new(arrow, tone)),
+        vec![Seg::new(truncate(&head, width, g), tone).bold()],
+    );
+    row.meta = status_segs(t, g);
+    let lines: Vec<&str> = t.body.lines().collect();
+    let foldable = lines.len() > TUNNEL_PREVIEW;
+    if foldable {
+        let m = rows::marks(g);
+        row.fold = Some(Seg::new(if opened { m.open } else { m.closed }, Tone::Dim));
+    }
+    rows.push(row);
+    let shown = if opened || !foldable {
+        lines.len()
+    } else {
+        TUNNEL_PREVIEW
+    };
+    let body_width = width.saturating_sub(2).max(1);
+    for line in lines.iter().take(shown) {
+        for wrapped in wrap_text(line, body_width) {
+            rows.push(Row::new(
+                index,
+                None,
+                vec![Seg::new(format!("  {wrapped}"), Tone::Assistant)],
+            ));
+        }
+    }
+    if shown < lines.len() {
+        let hidden = lines.len() - shown;
+        rows.push(Row::new(
+            index,
+            None,
+            vec![Seg::new(
+                format!(
+                    "  {} {hidden} more line{}",
+                    g.fold,
+                    if hidden == 1 { "" } else { "s" }
+                ),
+                Tone::Dim,
+            )],
+        ));
+    }
+}
+
 /// Whether an item other than a call hides rows that opening it shows: a
 /// long context or relay line, a plugin event with more than
 /// `CUSTOM_PREVIEW` lines.
@@ -1498,6 +1704,7 @@ fn openable(item: &Item) -> bool {
         Item::Reasoning { text, open, .. } => !*open && !text.trim().is_empty(),
         Item::Context(text) | Item::Relay(text) => display_width(text) > LONG_ROW,
         Item::Custom { lines, .. } => lines.len() > CUSTOM_PREVIEW,
+        Item::Tunnel(t) => t.body.lines().count() > TUNNEL_PREVIEW,
         _ => false,
     }
 }
@@ -3449,6 +3656,122 @@ mod tests {
                 "↪ relay from abcdefgh to s2 (hop 1): hi",
             ]
         );
+    }
+
+    fn tunnel_event(dir: Direction, via: Via, from: &str, to: &str, body: &str) -> AgentEvent {
+        AgentEvent::Tunnel {
+            dir,
+            via,
+            envelope: Box::new(Envelope {
+                id: "msg_1".into(),
+                from: from.into(),
+                to: to.into(),
+                kind: MessageKind::Ask,
+                reply_to: None,
+                correlation: "msg_1".into(),
+                hop: 1,
+                subject: Some("review verdict".into()),
+                body: body.into(),
+                data: None,
+                auto: false,
+                sent_at_ms: 0,
+            }),
+        }
+    }
+
+    #[test]
+    fn tunnel_messages_show_who_what_and_how_it_went() {
+        let mut t = Transcript::default();
+        t.set_roles(HashMap::from([(
+            "3f2a99".to_owned(),
+            "reviewer".to_owned(),
+        )]));
+        t.apply(
+            1,
+            &tunnel_event(
+                Direction::In,
+                Via::Turn,
+                "session:3f2a99",
+                "session:b1",
+                "approve?",
+            ),
+        );
+        t.apply(
+            2,
+            &tunnel_event(
+                Direction::Out,
+                Via::Turn,
+                "session:b1",
+                "session:a1b2c3",
+                "fixed it",
+            ),
+        );
+        let lines =
+            |t: &Transcript| texts(&wrap_tail(t.items(), 80, 20, &Expansion::none(), &UNICODE));
+        assert_eq!(
+            lines(&t),
+            [
+                "\u{21e0} reviewer\u{b7}3f2a  ask  re: review verdict",
+                "    approve?",
+                "",
+                "\u{21e2} a1b2  ask  re: review verdict",
+                "    fixed it",
+            ]
+        );
+        let status = |status, detail: Option<&str>| AgentEvent::TunnelStatus {
+            id: "msg_1".into(),
+            status,
+            detail: detail.map(str::to_owned),
+        };
+        t.apply(3, &status(TunnelStatusKind::Delivered, None));
+        assert_eq!(
+            lines(&t)[3],
+            "\u{21e2} a1b2  ask  re: review verdict  delivered"
+        );
+        t.apply(4, &status(TunnelStatusKind::Answered, None));
+        // A late `read` never hides the answer.
+        t.apply(5, &status(TunnelStatusKind::Read, None));
+        assert_eq!(
+            lines(&t)[3],
+            "\u{21e2} a1b2  ask  re: review verdict  \u{21a9} answered"
+        );
+        t.apply(6, &status(TunnelStatusKind::Refused, Some("hop limit")));
+        assert_eq!(
+            lines(&t)[3],
+            "\u{21e2} a1b2  ask  re: review verdict  \u{2717} refused: hop limit"
+        );
+    }
+
+    #[test]
+    fn a_long_tunnel_body_folds_after_six_lines_and_context_says_so() {
+        let mut t = Transcript::default();
+        let body: Vec<String> = (1..=9).map(|n| format!("line {n}")).collect();
+        t.apply(
+            1,
+            &tunnel_event(
+                Direction::In,
+                Via::Context,
+                "user",
+                "session:b1",
+                &body.join("\n"),
+            ),
+        );
+        let closed = texts(&wrap_tail(t.items(), 80, 20, &Expansion::none(), &UNICODE));
+        assert_eq!(
+            closed[0],
+            "\u{21e0} user  ask  re: review verdict  (with your message)  \u{25b8}"
+        );
+        assert_eq!(closed.len(), 8);
+        assert_eq!(closed[7], "    \u{22ef} 3 more lines");
+        let manual = HashMap::from([(0, true)]);
+        let open = Expansion {
+            manual: &manual,
+            ..Expansion::none()
+        };
+        let opened = texts(&wrap_tail(t.items(), 80, 20, &open, &UNICODE));
+        assert_eq!(opened.len(), 10);
+        assert!(opened[0].ends_with('\u{25be}'));
+        assert_eq!(t.targets(), [0]);
     }
 
     fn tool_call(id: &str, name: &str, kind: ToolKind, input: Value) -> AgentEvent {

@@ -28,6 +28,9 @@ pub struct Output {
 /// The word that starts a tool row, in the imperative (`Read`, `Run`); a
 /// tool of no known kind is called by its own name.
 pub fn verb(kind: ToolKind, name: &str) -> String {
+    if let Some(words) = tunnel_words(kind, name) {
+        return words.0.to_owned();
+    }
     match kind {
         ToolKind::Other if name == super::question::QUESTION_TOOL => "Ask",
         ToolKind::Read => "Read",
@@ -41,9 +44,30 @@ pub fn verb(kind: ToolKind, name: &str) -> String {
     .to_owned()
 }
 
+/// AgentTunnel's built-in tools (`h7_ask`, or `mcp__h7__h7_ask` as Claude
+/// names it) in words: (imperative, `-ing`).
+fn tunnel_words(kind: ToolKind, name: &str) -> Option<(&'static str, &'static str)> {
+    if kind != ToolKind::Tunnel {
+        return None;
+    }
+    let (_, bare) = name.rsplit_once("h7_")?;
+    Some(match bare {
+        "send" => ("Send", "Sending"),
+        "ask" => ("Ask", "Asking"),
+        "reply" => ("Reply", "Replying"),
+        "wait" => ("Wait", "Waiting"),
+        "inbox" => ("Inbox", "Reading the inbox"),
+        "sessions" => ("Sessions", "Listing sessions"),
+        _ => return None,
+    })
+}
+
 /// What a running call is doing, for the working label (`Running`,
 /// `Reading`); a tool of no known kind is called by its own name.
 pub fn verb_ing(kind: ToolKind, name: &str) -> String {
+    if let Some(words) = tunnel_words(kind, name) {
+        return words.1.to_owned();
+    }
     match kind {
         ToolKind::Other if name == super::question::QUESTION_TOOL => "Asking",
         ToolKind::Read => "Reading",
@@ -381,7 +405,21 @@ pub fn subject(kind: ToolKind, input: &Value, cwd: &Path) -> Vec<Seg> {
                 return vec![Seg::new(sanitize(&short_url(url)), Tone::Text)];
             }
         }
-        ToolKind::Plugin | ToolKind::Tunnel | ToolKind::Other => {}
+        // To whom, and about what: `@reviewer re: verdict`.
+        ToolKind::Tunnel => {
+            let to = str_of(input, &["to", "id", "from"]);
+            let about = str_of(input, &["subject"]);
+            let text = match (to, about) {
+                (Some(to), Some(about)) => Some(format!("{to}  re: {about}")),
+                (Some(to), None) => Some(to.to_owned()),
+                (None, Some(about)) => Some(format!("re: {about}")),
+                (None, None) => None,
+            };
+            if let Some(text) = text {
+                return vec![Seg::new(sanitize(&text), Tone::Text)];
+            }
+        }
+        ToolKind::Plugin | ToolKind::Other => {}
     }
     vec![Seg::new(summarize(input), Tone::Text)]
 }

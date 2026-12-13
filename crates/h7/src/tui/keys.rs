@@ -630,7 +630,7 @@ pub fn map(key: &KeyEvent, mode: &Mode, keymap: &Keymap) -> Option<Command> {
         // The app reads the keys of the question picker itself.
         Mode::Question(_) => None,
         Mode::Browse { .. } => browse(key),
-        Mode::Help | Mode::Screensaver => Some(Command::Dismiss),
+        Mode::Help | Mode::Tunnel { .. } | Mode::Screensaver => Some(Command::Dismiss),
     }
 }
 
