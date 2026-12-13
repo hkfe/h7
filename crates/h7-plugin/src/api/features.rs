@@ -27,6 +27,7 @@ pub(crate) const KNOWN: &[&str] = &[
     "os_clipboard",
     "pick_text",
     "jobs",
+    "tunnel",
 ];
 
 /// What this build answers `true` for.
@@ -40,6 +41,7 @@ pub(crate) fn all() -> Vec<&'static str> {
         super::os::FEATURES,
         super::ui::FEATURES,
         super::job::FEATURES,
+        super::tunnel::FEATURES,
     ]
     .concat()
 }

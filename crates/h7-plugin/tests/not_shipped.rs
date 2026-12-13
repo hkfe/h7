@@ -7,9 +7,9 @@
 
 const STD_MODULES: usize = 2;
 /// `api/glue.rs`: one glue chunk per M10 module (watch, process, http, input, peers, os).
-const GLUE_MODULES: usize = 6;
+const GLUE_MODULES: usize = 7;
 /// `types.rs`: one Luau definitions part per module (`types/*.d.luau`), not code.
-const TYPE_PARTS: usize = 8;
+const TYPE_PARTS: usize = 9;
 /// `testkit/mod.rs`: the `t` table of `h7 plugin test`, library code.
 const TESTKIT_CHUNKS: usize = 1;
 

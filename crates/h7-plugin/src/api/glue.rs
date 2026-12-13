@@ -13,6 +13,7 @@ pub(crate) const GLUE: &[(&str, &str)] = &[
     ("input", include_str!("input.luau")),
     ("peers", include_str!("peers.luau")),
     ("os", include_str!("os.luau")),
+    ("tunnel", include_str!("tunnel.luau")),
 ];
 
 pub(crate) fn install(lua: &Lua, h7: &Table, raw: &Table, wrap: &Function) -> mlua::Result<()> {

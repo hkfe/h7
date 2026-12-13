@@ -22,6 +22,7 @@ pub const PARTS: &[(&str, &str)] = &[
     ("peers", include_str!("../types/peers.d.luau")),
     ("os", include_str!("../types/os.d.luau")),
     ("job", include_str!("../types/job.d.luau")),
+    ("tunnel", include_str!("../types/tunnel.d.luau")),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,7 +252,7 @@ mod tests {
         assert_eq!(
             names,
             [
-                "core", "watch", "process", "http", "input", "peers", "os", "job"
+                "core", "watch", "process", "http", "input", "peers", "os", "job", "tunnel"
             ]
         );
         let text = definitions().unwrap();

@@ -161,6 +161,8 @@ pub const WATCH_MAX_DEBOUNCE: Duration = Duration::from_secs(5);
 pub const WATCH_MAX_BATCH: usize = 1000;
 pub const WATCH_MAX_IGNORES: usize = 32;
 pub const WATCH_CALLBACK_BUDGET: Duration = Duration::from_secs(1);
+/// How long one `h7.tunnel.on` or `h7.tunnel.watch` handler call may take.
+pub const TUNNEL_HANDLER_BUDGET: Duration = Duration::from_secs(30);
 
 /// Input hooks (Task 14).
 pub const SUBMIT_BUDGET: Duration = Duration::from_millis(100);
