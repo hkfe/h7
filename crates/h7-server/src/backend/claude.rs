@@ -292,7 +292,13 @@ pub fn tool_kind(name: &str) -> ToolKind {
         "Bash" => ToolKind::Shell,
         "Grep" => ToolKind::Search,
         "WebFetch" | "WebSearch" => ToolKind::Web,
-        name if name.starts_with(PLUGIN_TOOL_PREFIX) => ToolKind::Plugin,
+        name if name.starts_with(PLUGIN_TOOL_PREFIX) => {
+            if crate::tunnel::tools::is_builtin(&name[PLUGIN_TOOL_PREFIX.len()..]) {
+                ToolKind::Tunnel
+            } else {
+                ToolKind::Plugin
+            }
+        }
         _ => ToolKind::Other,
     }
 }
@@ -551,6 +557,7 @@ impl Backend for ClaudeBackend {
             backend: BACKEND,
             program,
             args: claude_args(&config, None),
+            env: claude_env(&config),
             cwd: config.cwd,
             codec: Box::new(codec),
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
@@ -571,6 +578,7 @@ impl Backend for ClaudeBackend {
             backend: BACKEND,
             program,
             args: claude_args(&config, Some(token)),
+            env: claude_env(&config),
             cwd: config.cwd,
             codec: Box::new(codec),
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
@@ -611,7 +619,22 @@ pub fn claude_args(config: &SessionConfig, resume: Option<&str>) -> Vec<String> 
     if let Some(model) = &config.model {
         args.extend(["--model".to_string(), model.clone()]);
     }
+    if let Some(instructions) = &config.instructions {
+        args.extend(["--append-system-prompt".to_string(), instructions.clone()]);
+    }
     args
+}
+
+/// The environment `claude` runs with: `MCP_TOOL_TIMEOUT` long enough for an
+/// `h7_ask` or `h7_wait` call, when the session has H7's bridge.
+pub fn claude_env(config: &SessionConfig) -> Vec<(String, String)> {
+    match config.tools.as_ref().and_then(|t| t.launch.as_ref()) {
+        Some(_) => vec![(
+            "MCP_TOOL_TIMEOUT".to_string(),
+            super::BRIDGE_TOOL_TIMEOUT.as_millis().to_string(),
+        )],
+        None => Vec::new(),
+    }
 }
 
 impl ClaudeCodec {
@@ -1245,6 +1268,7 @@ mod tests {
             permission_mode: permission_mode.map(str::to_string),
             model: None,
             tools: None,
+            instructions: None,
         }
     }
 
@@ -1258,7 +1282,8 @@ mod tests {
         let mut cfg = config(None);
         cfg.tools = Some(PluginTools {
             launch: Some(launch.clone()),
-            host: stub_host(),
+            host: Some(stub_host()),
+            builtins: None,
         });
         let args = claude_args(&cfg, None);
         assert_eq!(
@@ -1287,7 +1312,8 @@ mod tests {
         let mut cfg = config(Some("plan"));
         cfg.tools = Some(PluginTools {
             launch: Some(launch.clone()),
-            host: stub_host(),
+            host: Some(stub_host()),
+            builtins: None,
         });
         let fresh = claude_args(&cfg, None);
         let resumed = claude_args(&cfg, Some("5d0c"));
@@ -1349,11 +1375,36 @@ mod tests {
     }
 
     #[test]
+    fn the_session_instruction_and_the_tool_timeout_reach_the_cli() {
+        let mut cfg = config(None);
+        assert!(claude_env(&cfg).is_empty());
+        cfg.instructions = Some("You are running inside H7".into());
+        cfg.tools = Some(PluginTools {
+            launch: Some(McpLaunch::bridge("/bin/h7".into())),
+            host: None,
+            builtins: None,
+        });
+        let args = claude_args(&cfg, None);
+        let at = args
+            .iter()
+            .position(|a| a == "--append-system-prompt")
+            .unwrap();
+        assert_eq!(args[at + 1], "You are running inside H7");
+        assert_eq!(
+            claude_env(&cfg),
+            [("MCP_TOOL_TIMEOUT".to_string(), "1900000".to_string())]
+        );
+        assert_eq!(tool_kind("mcp__h7__h7_send"), ToolKind::Tunnel);
+        assert_eq!(tool_kind("mcp__h7__echo"), ToolKind::Plugin);
+    }
+
+    #[test]
     fn args_without_a_launch_are_unchanged() {
         let mut cfg = config(None);
         cfg.tools = Some(PluginTools {
             launch: None,
-            host: stub_host(),
+            host: Some(stub_host()),
+            builtins: None,
         });
         assert_eq!(claude_args(&cfg, None), claude_args(&config(None), None));
     }

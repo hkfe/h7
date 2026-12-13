@@ -511,19 +511,24 @@ async fn call_tool(
         None => (spec.trim(), json!({})),
     };
     let tool = format!("mcp__h7__{name}");
+    let kind = if crate::tunnel::tools::is_builtin(name) {
+        ToolKind::Tunnel
+    } else {
+        ToolKind::Plugin
+    };
     send_all(
         events,
         [
             AgentEvent::ToolCall {
                 id: CALL_ID.into(),
                 name: tool.clone(),
-                kind: ToolKind::Plugin,
+                kind,
                 input: input.clone(),
             },
             AgentEvent::ApprovalRequested {
                 id: CALL_ID.into(),
                 tool,
-                kind: ToolKind::Plugin,
+                kind,
                 input: input.clone(),
             },
         ],
@@ -531,7 +536,7 @@ async fn call_tool(
     .await;
     match wait_answer(commands, events, CALL_ID).await {
         ApprovalOutcome::Answered(true) => {
-            let result = tools.host.call_tool(Some(session_id), name, input).await;
+            let result = tools.call(session_id, name, input).await;
             let reply = format!("tool: {}", result.text);
             send_all(
                 events,
@@ -778,6 +783,7 @@ mod tests {
             permission_mode: None,
             model: None,
             tools,
+            instructions: None,
         };
         let mut handle = FakeBackend.spawn(config).await.unwrap();
         assert_eq!(
@@ -799,6 +805,7 @@ mod tests {
             permission_mode: None,
             model: Some("fake-2".into()),
             tools: None,
+            instructions: None,
         };
         let mut h = FakeBackend.resume(config.clone(), "old").await.unwrap();
         assert_eq!(
@@ -1205,7 +1212,8 @@ mod tests {
     fn tools() -> Option<PluginTools> {
         Some(PluginTools {
             launch: None,
-            host: stub_host(),
+            host: Some(stub_host()),
+            builtins: None,
         })
     }
 

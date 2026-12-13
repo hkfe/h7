@@ -39,8 +39,9 @@ use crate::{
     bus::{AfterRecord, Interceptor},
     plugins::{CommandArgs, PluginError, SessionActions, StatusCx},
 };
+use h7_protocol::plugin::ToolCallResult;
 #[cfg(test)]
-use h7_protocol::plugin::{CommandInfo, PluginInfo, StatusSegment, ToolCallResult, ToolInfo};
+use h7_protocol::plugin::{CommandInfo, PluginInfo, StatusSegment, ToolInfo};
 
 /// What a backend needs to start a session.
 #[derive(Debug, Clone)]
@@ -52,18 +53,52 @@ pub struct SessionConfig {
     /// The model to start with (a resumed session's saved model); `None`:
     /// the agent's default.
     pub model: Option<String>,
-    /// The plugin tools the session's agent is given; `None`: none.
+    /// The tools the session's agent is given; `None`: none.
     pub tools: Option<PluginTools>,
+    /// A short instruction for the agent: who it is inside H7 and how to
+    /// talk to other sessions (Claude: `--append-system-prompt`, Codex:
+    /// `developerInstructions`).
+    pub instructions: Option<String>,
 }
 
-/// The plugin tools of a session: how its agent reaches them (`launch`, for
-/// a backend that starts `h7 mcp-bridge` itself) and the host that runs them
-/// (for a backend that is not a separate process, like the fake).
+/// The tools of a session: how its agent reaches them (`launch`, for a
+/// backend that starts `h7 mcp-bridge` itself) and what runs them (for a
+/// backend that is not a separate process, like the fake): the plugin host
+/// for plugin tools, `builtins` for H7's own `h7_*` tools.
 #[derive(Clone)]
 pub struct PluginTools {
     pub launch: Option<McpLaunch>,
-    pub host: Arc<dyn PluginHost>,
+    pub host: Option<Arc<dyn PluginHost>>,
+    pub builtins: Option<Arc<dyn ToolRunner>>,
 }
+
+/// Runs H7's built-in tools (AgentTunnel's `h7_*`) for a session's agent.
+#[async_trait::async_trait]
+pub trait ToolRunner: Send + Sync {
+    async fn call_tool(&self, session_id: &str, name: &str, input: Value) -> ToolCallResult;
+}
+
+impl PluginTools {
+    /// Runs tool `name` for session `session_id`: a built-in by `builtins`,
+    /// anything else by the plugin host.
+    pub async fn call(&self, session_id: &str, name: &str, input: Value) -> ToolCallResult {
+        if crate::tunnel::tools::is_builtin(name) {
+            if let Some(builtins) = &self.builtins {
+                return builtins.call_tool(session_id, name, input).await;
+            }
+        } else if let Some(host) = &self.host {
+            return host.call_tool(Some(session_id), name, input).await;
+        }
+        ToolCallResult {
+            text: format!("unknown tool: {name}"),
+            is_error: true,
+        }
+    }
+}
+
+/// How long an agent CLI waits for one call to H7's bridge: an `h7_ask` or
+/// `h7_wait` may hold a call for up to 30 minutes, plus a margin.
+pub const BRIDGE_TOOL_TIMEOUT: Duration = Duration::from_secs(1900);
 
 impl std::fmt::Debug for PluginTools {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -503,6 +503,11 @@ fn tool(
             "h7.tool: '{name}' is not a tool name (a-z, A-Z, 0-9, _ and -, at most 64)"
         )));
     }
+    if h7_server::tunnel::tools::is_builtin(&name) {
+        return Err(HostError::invalid_argument(format!(
+            "h7.tool: '{name}': names starting with h7_ are H7's own tools"
+        )));
+    }
     let Ok(Value::String(description)) = spec.raw_get::<Value>("description") else {
         return Err(HostError::invalid_argument(
             "h7.tool: the description must be a string",
@@ -707,6 +712,7 @@ mod tests {
                 r#"h7.command({ name = "a", description = string.rep("x", 121) }, f)"#,
                 r#"h7.tool({ name = "a.b", description = "", input_schema = {} }, f)"#,
                 r#"h7.tool({ name = "t", description = "d", input_schema = "x" }, f)"#,
+                r#"h7.tool({ name = "h7_x", description = "d", input_schema = {} }, f)"#,
             ];
             for body in invalid {
                 assert_eq!(code_of(&st, body).await, "invalid_argument", "{body}");

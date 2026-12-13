@@ -110,7 +110,13 @@ async fn answer(tools: &dyn Tools, token: Option<&str>, id: Value, message: &Val
         "ping" => ok_reply(id, json!({})),
         "tools/list" => match tools.list().await {
             Ok(mut list) => {
-                list.sort_by(|a, b| a.name.cmp(&b.name));
+                // The server lists H7's own `h7_*` tools first, in their
+                // order; the plugin tools after them are sorted by name.
+                let own = list
+                    .iter()
+                    .take_while(|t| t.name.starts_with("h7_"))
+                    .count();
+                list[own..].sort_by(|a, b| a.name.cmp(&b.name));
                 let tools: Vec<Value> = list
                     .into_iter()
                     .map(|t| {
@@ -237,6 +243,16 @@ mod tests {
         async fn list(&self) -> anyhow::Result<Vec<ToolInfo>> {
             Ok(vec![
                 ToolInfo {
+                    name: "h7_send".into(),
+                    description: "t".into(),
+                    input_schema: json!({"type":"object"}),
+                },
+                ToolInfo {
+                    name: "h7_ask".into(),
+                    description: "t".into(),
+                    input_schema: json!({"type":"object"}),
+                },
+                ToolInfo {
                     name: "slow".into(),
                     description: "s".into(),
                     input_schema: json!({"type":"object"}),
@@ -326,7 +342,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_are_listed_sorted() {
+    async fn tools_are_listed_h7_first_then_sorted() {
         let out = exchange(&[r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#]).await;
         let names: Vec<&str> = out[0]["result"]["tools"]
             .as_array()
@@ -334,9 +350,9 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["echo", "slow"]);
+        assert_eq!(names, ["h7_send", "h7_ask", "echo", "slow"]);
         assert_eq!(
-            out[0]["result"]["tools"][0]["inputSchema"],
+            out[0]["result"]["tools"][2]["inputSchema"],
             json!({"type":"object"})
         );
     }

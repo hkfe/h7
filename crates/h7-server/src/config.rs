@@ -101,6 +101,26 @@ impl ConfigStore {
         serde_json::to_value(value).ok()
     }
 
+    /// The classes of tunnel tools (`read`, `send`) the user lets H7 approve
+    /// itself: `[tunnel] auto_approve = ["read", "send"]`. Only the user
+    /// writes it; no plugin can.
+    pub fn tunnel_auto_approve(&self) -> Vec<String> {
+        let mut cache = self.lock();
+        self.refresh(&mut cache);
+        cache
+            .table
+            .get("tunnel")
+            .and_then(|t| t.as_table())
+            .and_then(|t| t.get("auto_approve"))
+            .and_then(|v| v.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Sets (`Some`) or removes (`None`) a value, writing the file.
     pub fn set_plugin_value(
         &self,

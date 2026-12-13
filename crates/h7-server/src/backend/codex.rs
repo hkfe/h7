@@ -279,6 +279,8 @@ pub struct CodexOptions {
     pub policy: Policy,
     /// The executable, for error messages only.
     pub program: String,
+    /// `developerInstructions` for `thread/start` (H7's session instruction).
+    pub instructions: Option<String>,
 }
 
 /// The kind of a Codex thread item that is a tool use, by its type; `None`
@@ -288,7 +290,12 @@ pub fn item_kind(item: &Value) -> Option<ToolKind> {
         "commandExecution" => Some(ToolKind::Shell),
         "fileChange" => Some(ToolKind::Edit),
         "mcpToolCall" if item.get("server").and_then(Value::as_str) == Some(H7_MCP_SERVER) => {
-            Some(ToolKind::Plugin)
+            let tool = item.get("tool").and_then(Value::as_str).unwrap_or_default();
+            Some(if crate::tunnel::tools::is_builtin(tool) {
+                ToolKind::Tunnel
+            } else {
+                ToolKind::Plugin
+            })
         }
         "mcpToolCall" | "dynamicToolCall" => Some(ToolKind::Other),
         "webSearch" => Some(ToolKind::Web),
@@ -693,16 +700,18 @@ impl CodexCodec {
         }
         events.push(raw(message));
         self.phase = Phase::StartingThread;
-        let thread_start = self.request(
-            Sent::ThreadStart,
-            "thread/start",
-            json!({
-                "cwd": self.options.cwd,
-                "sandbox": self.options.policy.sandbox,
-                "approvalPolicy": self.options.policy.approval_policy,
-                "ephemeral": true,
-            }),
-        );
+        let mut params = json!({
+            "cwd": self.options.cwd,
+            "sandbox": self.options.policy.sandbox,
+            "approvalPolicy": self.options.policy.approval_policy,
+            "ephemeral": true,
+        });
+        // Checked against the app-server schema of codex-cli 0.162.1
+        // (`ThreadStartParams.developerInstructions`, a string).
+        if let Some(instructions) = &self.options.instructions {
+            params["developerInstructions"] = json!(instructions);
+        }
+        let thread_start = self.request(Sent::ThreadStart, "thread/start", params);
         CodecOutput {
             events,
             lines: vec![json!({"method": "initialized"}).to_string(), thread_start],
@@ -1269,7 +1278,7 @@ pub struct McpServer {
 /// approval ([`crate::session::TOOL_APPROVAL_TIMEOUT`], 60 s), the plugin's
 /// budget for the call (60 s) and a margin. Codex's default (60 s) would give
 /// up on a call while its approval is still pending.
-pub const H7_TOOL_TIMEOUT_SECS: u64 = 130;
+pub const H7_TOOL_TIMEOUT_SECS: u64 = super::BRIDGE_TOOL_TIMEOUT.as_secs();
 
 /// The MCP servers a session's plugin tools ask Codex to start: H7's bridge
 /// under the name [`H7_MCP_SERVER`], when the session has a launch for it.
@@ -1458,12 +1467,14 @@ impl Backend for CodexBackend {
             backend: BACKEND,
             program: program.clone(),
             args,
+            env: Vec::new(),
             cwd: config.cwd,
             codec: Box::new(
                 CodexCodec::new(CodexOptions {
                     cwd,
                     policy,
                     program: program.display().to_string(),
+                    instructions: config.instructions.clone(),
                 })
                 .with_model_cache(self.models.clone()),
             ),
@@ -1483,6 +1494,7 @@ pub(super) fn replay(transcript: &str, policy: Policy) -> (Vec<AgentEvent>, Vec<
         cwd: "REDACTED_PATH".into(),
         policy,
         program: "codex".into(),
+        instructions: None,
     });
     let mut events = Vec::new();
     let mut written = Vec::new();
@@ -1556,6 +1568,7 @@ mod tests {
             cwd: "REDACTED_PATH".into(),
             policy,
             program: "codex".into(),
+            instructions: None,
         }
     }
 
@@ -2800,6 +2813,31 @@ mod tests {
     }
 
     #[test]
+    fn the_session_instruction_goes_in_developer_instructions() {
+        let mut told = CodexCodec::new(CodexOptions {
+            instructions: Some("You are running inside H7".into()),
+            ..options(NEVER)
+        });
+        told.start();
+        let lines = parsed(&told.on_stdout(INITIALIZED).lines);
+        assert_eq!(
+            lines[1]["params"]["developerInstructions"],
+            "You are running inside H7"
+        );
+        let mut plain = codec();
+        plain.start();
+        let lines = parsed(&plain.on_stdout(INITIALIZED).lines);
+        assert!(lines[1]["params"].get("developerInstructions").is_none());
+    }
+
+    #[test]
+    fn h7_builtin_tools_are_of_kind_tunnel() {
+        let call = |tool: &str| json!({"type": "mcpToolCall", "server": "h7", "tool": tool});
+        assert_eq!(item_kind(&call("h7_ask")), Some(ToolKind::Tunnel));
+        assert_eq!(item_kind(&call("echo")), Some(ToolKind::Plugin));
+    }
+
+    #[test]
     fn a_second_message_waits_for_the_turn_to_end() {
         let mut codec = ready();
         assert_eq!(codec.user_message("one").lines.len(), 1);
@@ -3336,12 +3374,14 @@ mod backend_tests {
         assert_eq!(bridge_servers(None), []);
         let tools = PluginTools {
             launch: None,
-            host: crate::backend::stub_host(),
+            host: Some(crate::backend::stub_host()),
+            builtins: None,
         };
         assert_eq!(bridge_servers(Some(&tools)), []);
         let tools = PluginTools {
             launch: Some(launch),
-            host: crate::backend::stub_host(),
+            host: Some(crate::backend::stub_host()),
+            builtins: None,
         };
         let servers = bridge_servers(Some(&tools));
         assert_eq!(
@@ -3359,7 +3399,7 @@ mod backend_tests {
                 "-c",
                 "mcp_servers.h7.env.H7_BRIDGE_TOKEN=\"k1\"",
                 "-c",
-                "mcp_servers.h7.tool_timeout_sec=130",
+                "mcp_servers.h7.tool_timeout_sec=1900",
             ]
         );
     }
@@ -3475,6 +3515,7 @@ mod backend_tests {
             permission_mode: None,
             model: None,
             tools: None,
+            instructions: None,
         }
     }
 

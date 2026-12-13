@@ -271,10 +271,13 @@ async fn plugin_list(state: &ServerState) -> Result<Value, RpcError> {
     })
 }
 
+/// H7's built-in tools (AgentTunnel's `h7_*`) first, then the plugins'.
 async fn tool_list(state: &ServerState) -> Result<Value, RpcError> {
-    to_value(ToolListResult {
-        tools: loaded_plugins(state).await?.tools(),
-    })
+    let mut tools = crate::tunnel::tools::builtin_tools();
+    if state.plugins().is_some() {
+        tools.extend(loaded_plugins(state).await?.tools());
+    }
+    to_value(ToolListResult { tools })
 }
 
 fn invalid_setting(message: String) -> RpcError {
@@ -571,7 +574,6 @@ fn pending_approvals(state: &ServerState, client: &ClientHandle) -> Option<onesh
 /// tool is answered by the host without asking.
 async fn tool_call(state: &ServerState, params: Value) -> Result<Value, RpcError> {
     let params: ToolCallParams = parse(params)?;
-    let host = loaded_plugins(state).await?;
     let session_id = match (&params.bridge_token, &params.session_id) {
         (Some(token), _) => state.sessions().session_for_token(token).ok_or_else(|| {
             RpcError::new(
@@ -594,6 +596,29 @@ async fn tool_call(state: &ServerState, params: Value) -> Result<Value, RpcError
         }
     };
     let session_id = &session_id;
+    if crate::tunnel::tools::is_builtin(&params.name) {
+        // AgentTunnel's own tools: gated like a plugin tool (kind `tunnel`),
+        // run by the router for the session of the token.
+        let allowed = state
+            .sessions()
+            .authorize_tool(session_id, &params.name, params.input.clone())
+            .await
+            .map_err(session_error)?;
+        if !allowed {
+            return to_value(ToolCallResult {
+                text: format!("not approved: {} did not run", params.name),
+                is_error: true,
+            });
+        }
+        return to_value(
+            state
+                .sessions()
+                .tunnel()
+                .call_tool(session_id, &params.name, params.input)
+                .await,
+        );
+    }
+    let host = loaded_plugins(state).await?;
     if host.tools().iter().any(|t| t.name == params.name) {
         let allowed = state
             .sessions()
@@ -1096,6 +1121,53 @@ mod tests {
         let result: ToolCallResult =
             serde_json::from_value(tool_call(state, params).await?).unwrap();
         Ok(result.text)
+    }
+
+    #[tokio::test]
+    async fn the_builtin_tools_are_listed_first_even_without_plugins() {
+        let _home = TempHome::new();
+        let names = |value: Value| -> Vec<String> {
+            serde_json::from_value::<ToolListResult>(value)
+                .unwrap()
+                .tools
+                .into_iter()
+                .map(|t| t.name)
+                .collect()
+        };
+        let bare = ServerState::new(SessionManager::new(BackendRegistry::new(), EventBus::new()));
+        let builtins = [
+            "h7_sessions",
+            "h7_send",
+            "h7_ask",
+            "h7_reply",
+            "h7_wait",
+            "h7_inbox",
+        ];
+        assert_eq!(names(tool_list(&bare).await.unwrap()), builtins);
+        let listed = names(tool_list(&bridged_state()).await.unwrap());
+        assert_eq!(listed[..6], builtins);
+        assert_eq!(listed[6..], ["echo", "whoami"]);
+    }
+
+    #[tokio::test]
+    async fn a_builtin_tool_call_runs_for_the_session_of_its_token() {
+        let _home = TempHome::new();
+        let state = bridged_state();
+        let a = new_session(&state).await;
+        let token = state.sessions().bridge_token_of(&a).expect("a token");
+        let result: ToolCallResult = serde_json::from_value(
+            tool_call(
+                &state,
+                json!({"name": "h7_sessions", "input": {}, "bridge_token": token}),
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(!result.is_error, "{}", result.text);
+        let list: Value = serde_json::from_str(&result.text).unwrap();
+        assert_eq!(list[0]["id"], a.as_str());
+        assert_eq!(list[0]["is_you"], true);
     }
 
     #[tokio::test]

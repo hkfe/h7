@@ -19,7 +19,9 @@ use crate::link::{AbortOnDrop, SessionLink};
 use crate::prelude::reply;
 use crate::ui_spec::panel_from_lua;
 
-/// `{ session, approve, attach }`; approvals land in `approvals`.
+/// `{ session, approve, attach }`; approvals land in `approvals`. The ids in
+/// `protected` may be denied but never allowed: they are the user's.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn hook_ctx(
     lua: &Lua,
     wrap: &Function,
@@ -28,10 +30,16 @@ pub(crate) fn hook_ctx(
     session: &str,
     approvals: Rc<RefCell<Vec<(String, bool)>>>,
     link: Option<SessionLink>,
+    protected: Vec<String>,
 ) -> mlua::Result<Table> {
     let approve = host_fn(lua, move |lua, (id, allowed): (Value, Value)| {
         let result = match (id, allowed) {
             (Value::String(id), Value::Boolean(allowed)) => match id.to_str() {
+                // Only the human allows a tunnel request (or a held message).
+                Ok(id) if allowed && protected.iter().any(|p| *p == *id) => Err(HostError::new(
+                    ErrorCode::PermissionDenied,
+                    format!("ctx.approve: approval {} is the user's to allow", &*id),
+                )),
                 Ok(id) => {
                     approvals.borrow_mut().push((id.to_string(), allowed));
                     Ok(())
@@ -494,18 +502,26 @@ mod tests {
                 "s1",
                 Rc::clone(&approvals),
                 None,
+                vec!["t1".into()],
             )
             .unwrap();
             let f = st.function(
                 r#"local ctx = ...
                    ctx.approve("a1", true) ctx.approve("a2", false)
+                   ctx.approve("t1", false)
+                   local _, e = pcall(ctx.approve, "t1", true)
+                   assert(e.code == "permission_denied", e.code)
                    return ctx.session"#,
             );
             let values = st.call(&f, ctx.clone(), SECOND).await.unwrap();
             assert_eq!(values[0].to_string().unwrap(), "s1");
             assert_eq!(
                 *approvals.borrow(),
-                [("a1".to_string(), true), ("a2".to_string(), false)]
+                [
+                    ("a1".to_string(), true),
+                    ("a2".to_string(), false),
+                    ("t1".to_string(), false)
+                ]
             );
             let f = st.function(
                 r#"local ctx = ...
@@ -791,6 +807,7 @@ mod tests {
                 "s1",
                 Rc::clone(&approvals),
                 Some(link),
+                Vec::new(),
             )
             .unwrap();
             let f = st.function(
