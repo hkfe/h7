@@ -253,9 +253,12 @@ pub trait Backend: Send + Sync {
 
     /// Starts the agent again on the conversation named by `token` (the
     /// `backend_session_id` of its `SessionStarted`), with `config` as for
-    /// `spawn`. The first event is `SessionStarted` with the (possibly new)
-    /// token. `Err(ResumeError::Lost)`: the agent no longer has that
-    /// conversation; the caller starts the session fresh instead.
+    /// `spawn`. Its `SessionStarted` carries the (possibly new) token; it is
+    /// the first event the backend maps, but may come only with the first
+    /// turn (Claude Code announces its session then; see [`probe_resume`]).
+    /// `Err(ResumeError::Lost)`: the agent no longer has that conversation,
+    /// or the process ended before it could say; the caller starts the
+    /// session fresh instead.
     async fn resume(
         &self,
         config: SessionConfig,
