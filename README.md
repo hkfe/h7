@@ -607,7 +607,7 @@ in the book.
   message, a model or mode switch): Claude with `--resume <id>`, Codex with
   `thread/resume`.
 - `[sessions] resume` in `config.toml` decides what happens at start:
-  `"lazy"` (default) respawns only sessions with a message of yours queued, `"eager"`
+  `"lazy"` (default) respawns only sessions with messages queued (not tunnel messages waiting), `"eager"`
   respawns all, `"off"` respawns none until a message arrives.
 - A turn the stop cut short is never run again on its own (it may have half
   applied an edit): it ends in error with `interrupted: the H7 server
