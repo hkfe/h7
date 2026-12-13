@@ -1,0 +1,8 @@
+[plugin]
+description = "Summarise a long session into a fresh one and switch to it"
+api = 2
+version = "0.1.0"
+
+[permissions]
+# Asks the current session for the summary, starts the new session and labels both.
+sessions = "drive"

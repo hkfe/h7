@@ -810,3 +810,109 @@ mod memory_plugin {
         h.finish().await;
     }
 }
+
+mod handoff_plugin {
+    use super::*;
+
+    fn user_messages(h: &Harness, session: &str) -> Vec<String> {
+        h.events
+            .lock()
+            .unwrap()
+            .get(session)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| match e {
+                AgentEvent::UserMessage { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_summary_starts_a_new_session_in_the_same_folder() {
+        let h = Harness::start_first_party(&["handoff"]).await;
+        let project = h.project_dir();
+        let old = h.session_in(&project).await;
+        h.run_command(&old, "handoff", "mind the flaky test")
+            .await
+            .unwrap();
+        assert_eq!(
+            h.last_notice(&old).await,
+            "handoff: asking this session for a summary"
+        );
+
+        let new = h
+            .wait_session(|s| s.labels.get("handed-off-from") == Some(&old))
+            .await;
+        assert_eq!(new.labels.get("role").map(String::as_str), Some("handoff"));
+        assert_eq!(new.cwd, project);
+        assert_eq!(new.backend, "fake");
+        let info = h
+            .wait_session(|s| s.id == old && s.labels.contains_key("handed-off-to"))
+            .await;
+        assert_eq!(info.labels["handed-off-to"], new.id);
+
+        // The old session was asked for the summary in the fixed shape.
+        let asked = user_messages(&h, &old);
+        assert!(
+            asked[1].starts_with("From the handoff plugin: the user is moving this work"),
+            "{asked:?}"
+        );
+        assert!(asked[1].contains("## Next step"));
+
+        // The new session starts from it (the fake agent's answer is its echo), and the note.
+        h.watch(&new.id).await;
+        let events = h
+            .wait_event(&new.id, |e| matches!(e, AgentEvent::UserMessage { .. }))
+            .await;
+        let opening = events
+            .iter()
+            .find_map(|e| match e {
+                AgentEvent::UserMessage { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            opening.starts_with(&format!("From the handoff plugin: you are taking over work from another session ({old}, fake)")),
+            "{opening}"
+        );
+        assert!(
+            opening.contains("echo: From the handoff plugin: the user is moving this work"),
+            "{opening}"
+        );
+        assert!(
+            opening.ends_with("The user adds: mind the flaky test"),
+            "{opening}"
+        );
+
+        let done = eventually(
+            || {
+                format!(
+                    "the handoff notice; the notices: {:?}",
+                    all_notices(&h, &old)
+                )
+            },
+            Duration::from_secs(10),
+            || notice_matching(&h, &old, "handed off to "),
+        )
+        .await;
+        assert_eq!(done, format!("handed off to {} (fake)", new.id));
+        h.finish().await;
+    }
+
+    #[tokio::test]
+    async fn a_handoff_during_a_turn_waits_for_it_and_only_one_runs() {
+        let h = Harness::start_first_party(&["handoff"]).await;
+        let old = h.session_in(&h.project_dir()).await;
+        // `slow` keeps the fake agent busy, so the summary is asked for after it.
+        h.send(&old, "slow").await;
+        h.run_command(&old, "handoff", "").await.unwrap();
+        assert_eq!(
+            h.last_notice(&old).await,
+            "handoff: the summary is asked for once the current turn ends"
+        );
+        let error = h.run_command(&old, "handoff", "").await.unwrap_err();
+        assert!(error.message.contains("already in progress"), "{error:?}");
+        h.finish().await;
+    }
+}
