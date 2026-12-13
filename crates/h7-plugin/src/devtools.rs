@@ -41,21 +41,23 @@ impl DevTools for PluginManager {
             }
             dirs.insert(name.to_owned(), dir.clone());
         }
+        // Claimed: if this future is dropped while it loads (the client went), the claim goes too.
+        let mut claim = Claim {
+            manager: self,
+            name,
+            dir: &dir,
+            kept: false,
+        };
         match PluginHost::reload(self, Some(name)).await {
             // A plugin that fails to load is `failed`, with its detail in the info.
             Ok(_) | Err(PluginError::Failed(_)) => {}
-            Err(other) => {
-                self.dev_unload(name, &dir).await;
-                return Err(other);
-            }
+            Err(other) => return Err(other),
         }
-        match self.info(name) {
-            Some(info) => Ok(info),
-            None => {
-                self.dev_unload(name, &dir).await;
-                Err(PluginError::NotFound(name.to_owned()))
-            }
-        }
+        let info = self
+            .info(name)
+            .ok_or_else(|| PluginError::NotFound(name.to_owned()))?;
+        claim.kept = true;
+        Ok(info)
     }
 
     async fn dev_unload(&self, name: &str, dir: &Path) {
@@ -76,5 +78,30 @@ impl DevTools for PluginManager {
 
     fn installed(&self, name: &str) -> bool {
         self.installed_dirs().iter().any(|(n, _)| n == name)
+    }
+}
+
+/// A dev name claimed by `dev_load` and not yet handed to its caller: released when dropped
+/// unless kept.
+struct Claim<'a> {
+    manager: &'a PluginManager,
+    name: &'a str,
+    dir: &'a Path,
+    kept: bool,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        if self.kept {
+            return;
+        }
+        let (Some(manager), Ok(runtime)) = (
+            self.manager.me.upgrade(),
+            tokio::runtime::Handle::try_current(),
+        ) else {
+            return;
+        };
+        let (name, dir) = (self.name.to_owned(), self.dir.to_path_buf());
+        runtime.spawn(async move { manager.dev_unload(&name, &dir).await });
     }
 }
