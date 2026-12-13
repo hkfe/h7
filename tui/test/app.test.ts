@@ -1,0 +1,252 @@
+import { afterEach, expect, test } from "bun:test"
+
+import { ctrl, key } from "../src/input/key"
+import type { ClientMessage } from "../src/protocol"
+import { hasText, press, type, waitFor, type World, world } from "./helpers"
+
+let w: World
+afterEach(() => w?.close())
+
+const sent = (w: World, type: ClientMessage["type"]) => w.server.received.filter((m) => m.type === type)
+/** True once `n` turns ended and the app shows no turn running. */
+const idle =
+  (w: World, n = 1) =>
+  () =>
+    w.turns() >= n && w.app.session?.busy === false && w.app.workingFor() === undefined
+
+test("Enter sends the message and the reply streams in", async () => {
+  w = await world()
+  type(w.app, "Reply with exactly: pong")
+  press(w.app, "enter")
+  expect(w.app.composer.isEmpty()).toBe(true)
+  await waitFor(() => hasText(w.app, "pong") && idle(w)(), "the reply")
+  expect(w.app.transcript.items[0]).toEqual({ kind: "user", text: "Reply with exactly: pong" })
+  expect(w.app.context).toEqual({ used: 8000, window: 200000 })
+})
+
+test("Shift+Enter makes a new line and Ctrl+C clears, then quits", async () => {
+  w = await world()
+  type(w.app, "a")
+  press(w.app, key("enter", { shift: true }))
+  type(w.app, "b")
+  expect(w.app.composer.text()).toBe("a\nb")
+  press(w.app, ctrl("c"))
+  expect(w.app.composer.isEmpty()).toBe(true)
+  expect(w.app.quit).toBe(false)
+  press(w.app, ctrl("c"))
+  expect(w.app.quit).toBe(true)
+})
+
+test("composer keys make new lines and recall sent messages", async () => {
+  w = await world()
+  type(w.app, "a")
+  press(w.app, key("enter", { shift: true }))
+  type(w.app, "b")
+  press(w.app, ctrl("j"))
+  type(w.app, "c")
+  expect(w.app.composer.text()).toBe("a\nb\nc")
+  press(w.app, "enter")
+  await waitFor(idle(w), "the turn")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "a\nb\nc" })
+  press(w.app, "up")
+  expect(w.app.composer.text()).toBe("a\nb\nc")
+  press(w.app, "down")
+  expect(w.app.composer.text()).toBe("")
+})
+
+test("a large paste shows as a placeholder and is sent whole", async () => {
+  w = await world()
+  const big = Array.from({ length: 40 }, (_, i) => `row ${i + 1}\n`).join("")
+  w.app.pasted(big)
+  expect(w.app.composer.text()).toBe("[Pasted 40 lines]")
+  type(w.app, " summarize")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: `${big} summarize` })
+})
+
+test("a paste that arrives as fast keys is not sent line by line", async () => {
+  w = await world()
+  let now = 0
+  Object.assign(w.app, { now: () => now })
+  for (const c of "one\rtwo") {
+    w.app.input(c === "\r" ? key("enter") : { name: "char", char: c })
+    now += 1
+  }
+  now += 200
+  w.app.tick()
+  expect(w.app.composer.text()).toBe("one\ntwo")
+  expect(sent(w, "session.send")).toEqual([])
+})
+
+test("an empty message is not sent", async () => {
+  w = await world()
+  type(w.app, "   ")
+  press(w.app, "enter")
+  await Bun.sleep(20)
+  expect(sent(w, "session.send")).toEqual([])
+  expect(sent(w, "command.run")).toEqual([])
+})
+
+async function approval(w: World) {
+  type(w.app, "create a file")
+  press(w.app, "enter")
+  await waitFor(() => w.app.cards.length > 0, "the approval")
+}
+
+test("y allows the tool and the turn goes on", async () => {
+  w = await world()
+  await approval(w)
+  // Typing goes to the card, not the input.
+  press(w.app, { name: "char", char: "x" })
+  expect(w.app.composer.isEmpty()).toBe(true)
+  press(w.app, { name: "char", char: "y" })
+  expect(w.app.cards).toEqual([])
+  await waitFor(idle(w), "the turn")
+  expect(sent(w, "session.approve")[0]).toMatchObject({ request_id: "r1", decision: "allow" })
+  expect(hasText(w.app, "Created `probe.txt`.")).toBe(true)
+})
+
+test("arrow keys choose an approval option; n denies", async () => {
+  w = await world()
+  await approval(w)
+  press(w.app, "down")
+  press(w.app, "down")
+  expect(w.app.cardChoice).toBe(2)
+  press(w.app, "enter")
+  await waitFor(idle(w), "the turn")
+  expect(sent(w, "session.approve")[0]).toMatchObject({ decision: "deny", reason: "The user denied this." })
+  expect(hasText(w.app, "OK, I won't.")).toBe(true)
+})
+
+test("e edits the input before allowing", async () => {
+  w = await world()
+  await approval(w)
+  press(w.app, { name: "char", char: "e" })
+  expect(w.app.composer.text()).toContain('"content": "probe\\n"')
+  w.app.composer.set('{"file_path": "x.txt", "content": "edited"}')
+  press(w.app, "enter")
+  await waitFor(idle(w), "the turn")
+  expect(sent(w, "session.approve")[0]).toMatchObject({
+    decision: "allow",
+    input: { file_path: "x.txt", content: "edited" },
+  })
+})
+
+test("questions are answered from the card", async () => {
+  w = await world()
+  type(w.app, "ask me")
+  press(w.app, "enter")
+  await waitFor(() => w.app.cards.length > 0, "the question")
+  press(w.app, "down")
+  press(w.app, "enter")
+  expect(w.app.cards).toEqual([])
+  await waitFor(idle(w), "the turn")
+  expect(sent(w, "session.answer")[0]).toMatchObject({ request_id: "q1", answers: { "Which colour?": "Blue" } })
+})
+
+test("the slash menu completes and runs commands on the server", async () => {
+  w = await world()
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/mod")
+  expect(w.app.menu()?.map((c) => c.name)).toEqual(["model", "mode"])
+  press(w.app, "down")
+  press(w.app, "tab")
+  expect(w.app.composer.text()).toBe("/mode ")
+  expect(w.app.menu()).toBeUndefined()
+  type(w.app, "plan")
+  press(w.app, "enter")
+  await waitFor(() => w.app.session?.mode === "plan", "the mode")
+  expect(sent(w, "command.run")[0]).toMatchObject({ name: "mode", args: "plan" })
+  expect(sent(w, "session.send")).toEqual([])
+})
+
+test("a command the server does not handle goes to Claude as typed", async () => {
+  w = await world()
+  type(w.app, "/h7probe alpha")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "command.run")[0]).toMatchObject({ name: "h7probe", args: "alpha" })
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/h7probe alpha" })
+})
+
+test("Ctrl+R opens the chat picker and Enter opens a chat", async () => {
+  w = await world()
+  press(w.app, ctrl("r"))
+  await waitFor(() => w.app.picker !== undefined, "the picker")
+  const picker = w.app.picker!
+  expect(picker.kind === "chats" && picker.picker.items[0]?.title).toBe("Earlier question")
+  press(w.app, "enter")
+  expect(w.app.picker).toBeUndefined()
+  await waitFor(() => w.app.session?.chat_id === "chat-1", "the chat")
+  expect(w.app.transcript.items[0]).toEqual({ kind: "user", text: "What is in this folder?" })
+  expect(sent(w, "session.detach").length).toBe(1)
+})
+
+test("help, resume, quit and clear are actions the server asks for", async () => {
+  w = await world()
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  const run = async (text: string, done: () => boolean) => {
+    type(w.app, text)
+    press(w.app, key("enter"))
+    await waitFor(done, text)
+  }
+  await run("/help", () => w.app.transcript.items.some((i) => i.kind === "info"))
+  await run("/resume", () => w.app.picker !== undefined)
+  press(w.app, "escape")
+  const before = w.app.session!.session_id
+  w.app.takeHistory()
+  await run("/clear", () => w.app.session?.session_id !== before)
+  expect(w.app.takeHistory()[1]?.[1]?.text).toBe("h7")
+  await run("/quit", () => w.app.quit)
+})
+
+test("plugin pieces: footer status, notice, panel and a pick-list answered with ui.reply", async () => {
+  w = await world()
+  const run = async (text: string, done: () => boolean) => {
+    type(w.app, text)
+    press(w.app, "enter")
+    await waitFor(done, text)
+  }
+  await run("/status", () => w.app.segments.get("demo")?.text === "demo on")
+  expect(w.app.segments.get("demo")?.style).toEqual({ fg: "green" })
+  await run("/status", () => !w.app.segments.has("demo"))
+  await run("/panel", () => w.app.panels.has("demo"))
+  await run("/hello", () => hasText(w.app, "Hello from hello.luau"))
+  await run("/pick", () => w.app.picker?.kind === "pick")
+  press(w.app, "down")
+  press(w.app, "enter")
+  await waitFor(() => hasText(w.app, "you picked Banana"), "the pick")
+  expect(sent(w, "ui.reply")[0]).toMatchObject({ value: 1 })
+  await run("/pick", () => w.app.picker?.kind === "pick")
+  press(w.app, "escape")
+  await waitFor(() => hasText(w.app, "nothing picked"), "the dismissal")
+  expect(sent(w, "ui.reply")[1]).toMatchObject({ value: null })
+})
+
+test("Esc interrupts a running turn", async () => {
+  w = await world()
+  type(w.app, "slow")
+  press(w.app, "enter")
+  await waitFor(() => w.app.session?.busy === true, "the turn to start")
+  press(w.app, "escape")
+  await waitFor(idle(w), "the interrupt")
+  expect(sent(w, "session.interrupt").length).toBe(1)
+})
+
+test("an approval Claude withdraws leaves the screen", async () => {
+  w = await world()
+  await approval(w)
+  press(w.app, "escape")
+  await waitFor(idle(w), "the interrupt")
+  expect(w.app.cards).toEqual([])
+  expect(sent(w, "session.interrupt").length).toBe(1)
+})
+
+test("a session opened with a transcript shows it, and --resume of a missing chat fails", async () => {
+  w = await world()
+  await w.app.open("chat-1")
+  expect(w.app.transcript.items.map((i) => i.kind)).toEqual(["user", "tool", "assistant"])
+  expect(w.app.session?.chat_id).toBe("chat-1")
+  expect(String(await w.app.open("nope").catch((e) => e))).toContain("no chat nope")
+})
