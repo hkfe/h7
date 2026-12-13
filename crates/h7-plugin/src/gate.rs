@@ -565,6 +565,39 @@ mod tests {
         );
     }
 
+    /// Every call runs through the shim's `xpcall`, which Luau compiles as a fast protected call,
+    /// and so does a plugin's own `pcall`. The gate armed when a call starts (a slice that ended
+    /// as the last job did, say) yields right at that instruction, and the call then resumes on
+    /// its slow path: that must stay a protected call that can yield, or the first async host
+    /// function inside fails with "attempt to yield across metamethod/C-call boundary".
+    #[test]
+    fn a_protected_call_resumed_after_a_slice_can_still_yield() {
+        on_plugin_thread(|| async {
+            let state = TestState::new();
+            for (source, expected) in [
+                ("h7.sleep(1) return 'ok'", "ok"),
+                (
+                    "local ok, e = pcall(function() h7.sleep(1) return 'ok' end) return tostring(ok) .. ' ' .. tostring(e)",
+                    "true ok",
+                ),
+                (
+                    "local function run(f) local ok, e = pcall(f) return tostring(ok) .. ' ' .. tostring(e) end
+                     return run(function() h7.sleep(1) return 'ok' end)",
+                    "true ok",
+                ),
+            ] {
+                let f = state.function(source);
+                state.gate.arm();
+                let values = state
+                    .call(&f, (), Duration::from_secs(5))
+                    .await
+                    .unwrap_or_else(|e| panic!("{source}: {e:?}"));
+                let first = values.front().and_then(|v| v.to_string().ok());
+                assert_eq!(first.as_deref(), Some(expected), "{source}");
+            }
+        });
+    }
+
     #[test]
     fn a_spinning_handler_is_stopped_at_its_deadline() {
         on_plugin_thread(|| async {

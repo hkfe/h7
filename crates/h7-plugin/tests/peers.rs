@@ -32,17 +32,14 @@ async fn one_plugin_calls_anothers_export_on_its_thread() {
         "not_found: plugin calc exports no function nope"
     );
     assert_eq!(
+        tool(&manager, "spin").await,
+        "timeout: the call exceeded its time budget"
+    );
+    // Right after an overrun: the next export must still be able to yield.
+    assert_eq!(
         tool(&manager, "ping").await,
         // The limit hits inside the chain; each export re-raises it as its own failure.
         "failed: h7.plugins.call: calls nest at most 4 deep"
-    );
-    // Last: an export that runs right after one ended by its budget can, rarely (about 1 in 300
-    // locally, more on Windows CI), start on a Luau thread that cannot yield, and its own
-    // h7.plugins.call then fails with "attempt to yield across metamethod/C-call boundary".
-    // That is a host bug still open; it must not make this test flaky.
-    assert_eq!(
-        tool(&manager, "spin").await,
-        "timeout: the call exceeded its time budget"
     );
     // calc's stuck export counted one fault on calc, none on calc-user. The job counts it when it
     // ends, which can be just after the caller stopped waiting.

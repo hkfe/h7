@@ -16,18 +16,14 @@ use crate::limits::MAX_MODULE_BYTES;
 
 /// A bare state: no sandbox yet. The thread pool makes `call_async` cheaper.
 ///
-/// `catch_rust_panics(false)` makes mlua's own `pcall` and `xpcall` refuse to
-/// catch a panic that crossed into Luau. That alone does not protect the
-/// host: Luau compiles a call of the global `pcall` to its own fast protected
-/// call, which catches everything. What does is that no host panic ever
-/// crosses into Luau (see `api::host_fn`); this is a second layer.
+/// `pcall` and `xpcall` stay Luau's own. (mlua's `catch_rust_panics(false)` would replace them by
+/// versions that cannot yield, and Luau reaches those only on the slow path of a call it compiled
+/// as a fast protected call: after the interrupt yielded right at that call, the time slicing of
+/// the gate. The protected call then could not yield, and an async host function inside it failed
+/// with "attempt to yield across metamethod/C-call boundary".) What protects the host from a panic
+/// is that none ever crosses into Luau (see `api::host_fn`).
 pub fn new_state() -> mlua::Result<Lua> {
-    Lua::new_with(
-        StdLib::ALL_SAFE,
-        LuaOptions::new()
-            .catch_rust_panics(false)
-            .thread_pool_size(16),
-    )
+    Lua::new_with(StdLib::ALL_SAFE, LuaOptions::new().thread_pool_size(16))
 }
 
 /// The only way a chunk is compiled: text mode, explicit name.
