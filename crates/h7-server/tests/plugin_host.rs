@@ -9,11 +9,16 @@ use std::time::Duration;
 use h7_protocol::PROTOCOL_VERSION;
 use h7_protocol::codec::{MessageReader, write_message};
 use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState};
+use h7_protocol::input::{
+    CompletionItem, MentionCompleteResult, MentionInfo, MentionItem, MentionRef, MessageRefused,
+};
+use h7_protocol::methods::SessionSendResult;
 use h7_protocol::methods::{
     ClientInfo, ClientKind, Empty, HelloParams, HelloResult, ROLE_LABEL, ServerStatusResult,
     SessionCreateParams, SessionCreateResult, SessionEventParams, SessionListResult,
     SessionSubscribeResult, method,
 };
+use h7_protocol::plugin::{ArgKind, ArgSpec, CommandCompleteResult};
 use h7_protocol::plugin::{
     CommandInfo, CommandListResult, ConfigEntry, ConfigListResult, PluginInfo, PluginListResult,
     PluginState, SettingInfo, SettingKind, StatusSegment, StatusUpdatedParams, ToolCallResult,
@@ -23,6 +28,7 @@ use h7_protocol::rpc::{Message, Notification, Outcome, Request, Response, code};
 use h7_protocol::test_support::TempHome;
 use h7_protocol::transport::{Stream, connect};
 use h7_server::bus::{AfterRecord, Interceptor, ServerTopic};
+use h7_server::input::{InputHooks, SubmitOutcome};
 use h7_server::memory::{MemoryChange, Scope};
 use h7_server::plugins::{
     CommandArgs, CoreError, PluginError, PluginHost, SessionActions, StatusCx,
@@ -67,6 +73,8 @@ struct StubHost {
     status_dirty: watch::Sender<u64>,
     /// Status computations so far, per (session, state).
     calls: Mutex<HashMap<(String, String), u32>>,
+    /// Whether the host has input hooks (`HookStub`).
+    hooks: bool,
 }
 
 impl StubHost {
@@ -146,7 +154,22 @@ impl PluginHost for StubHost {
             return Vec::new();
         }
         // `model` is a built-in's name: the server must not list it twice.
-        vec![info("hello"), info("model")]
+        let mut list = vec![info("hello"), info("model")];
+        if self.hooks {
+            list.push(CommandInfo {
+                name: "pick".into(),
+                description: "picks".into(),
+                plugin: "stub".into(),
+                args: vec![ArgSpec {
+                    name: "thing".into(),
+                    kind: ArgKind::String,
+                    description: String::new(),
+                    values: vec![],
+                    optional: false,
+                }],
+            });
+        }
+        list
     }
 
     async fn run_command(
@@ -273,6 +296,11 @@ impl PluginHost for StubHost {
 
     fn status_dirty(&self) -> watch::Receiver<u64> {
         self.status_dirty.subscribe()
+    }
+
+    fn input_hooks(&self) -> Option<Arc<dyn InputHooks>> {
+        self.hooks
+            .then(|| Arc::new(HookStub) as Arc<dyn InputHooks>)
     }
 }
 
@@ -1275,5 +1303,276 @@ async fn status_dirty_recomputes_the_segments() {
             }
         }
     }
+    shutdown(c, server).await;
+}
+
+/// Input hooks with fixed answers: refuses "secret", rewrites "shout x" to "X", takes 300 ms for "slow…".
+struct HookStub;
+
+#[async_trait::async_trait]
+impl InputHooks for HookStub {
+    fn mentions(&self) -> Vec<MentionInfo> {
+        vec![MentionInfo {
+            name: "files".into(),
+            description: "Files".into(),
+            plugin: "stub".into(),
+        }]
+    }
+
+    async fn mention_complete(&self, _session_id: &str, query: &str) -> Vec<MentionItem> {
+        ["notes", "readme"]
+            .iter()
+            .filter(|v| v.starts_with(query))
+            .map(|v| MentionItem {
+                provider: "files".into(),
+                value: (*v).into(),
+                label: format!("{v}.md"),
+                detail: String::new(),
+            })
+            .collect()
+    }
+
+    async fn complete_items(
+        &self,
+        _s: &str,
+        _c: &str,
+        _a: &str,
+        prefix: &str,
+    ) -> Vec<CompletionItem> {
+        vec![CompletionItem {
+            value: format!("{prefix}x"),
+            label: "X".into(),
+            detail: "an x".into(),
+        }]
+    }
+
+    async fn on_submit(&self, _session_id: Option<&str>, text: String) -> SubmitOutcome {
+        if text.contains("secret") {
+            return SubmitOutcome::Refused {
+                plugin: "stub".into(),
+                reason: "no secrets".into(),
+            };
+        }
+        if let Some(rest) = text.strip_prefix("shout ") {
+            return SubmitOutcome::Rewritten {
+                text: rest.to_uppercase(),
+                by: vec!["stub".into()],
+            };
+        }
+        if text.starts_with("slow") {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        SubmitOutcome::Keep(text)
+    }
+
+    async fn expand(&self, _session_id: &str, mentions: &[MentionRef]) -> Vec<(String, String)> {
+        mentions
+            .iter()
+            .map(|m| ("stub".to_string(), format!("about {}", m.value)))
+            .collect()
+    }
+}
+
+fn hooked() -> Arc<StubHost> {
+    Arc::new(StubHost {
+        hooks: true,
+        ..Default::default()
+    })
+}
+
+#[tokio::test]
+async fn the_pre_send_chain_refuses_and_rewrites_before_anything_is_recorded() {
+    let _home = TempHome::new();
+    let server = start(Some(hooked()));
+    let mut c = Conn::open().await;
+    let hello = c.hello(&["input_hooks"]).await;
+    assert!(hello.capabilities.iter().any(|x| x == "input_hooks"));
+    let id = c.create(None).await;
+    c.subscribe(&id).await;
+    let resp = c
+        .request(
+            method::SESSION_SEND,
+            json!({"session_id": id, "text": "my secret"}),
+        )
+        .await;
+    let Outcome::Err(error) = resp.outcome else {
+        panic!("the refused message was accepted")
+    };
+    assert_eq!(error.code, code::MESSAGE_REFUSED);
+    assert_eq!(error.message, "refused by stub: no secrets");
+    let data: MessageRefused = serde_json::from_value(error.data.unwrap()).unwrap();
+    assert_eq!(
+        data,
+        MessageRefused {
+            plugin: "stub".into(),
+            reason: "no secrets".into()
+        }
+    );
+    let sent: SessionSendResult = ok(c
+        .request(
+            method::SESSION_SEND,
+            json!({"session_id": id, "text": "shout hi"}),
+        )
+        .await);
+    assert_eq!(sent.rewritten_by.as_deref(), Some("stub"));
+    let events = c.events_until(is_turn_end).await;
+    let lines: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::UserMessage { text, .. } => Some(format!("user: {text}")),
+            AgentEvent::Notice { text, .. } => Some(format!("notice: {text}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines, ["notice: message rewritten by stub", "user: HI"]);
+    assert!(
+        !format!("{events:?}").contains("secret"),
+        "nothing of the refused message is recorded"
+    );
+    shutdown(c, server).await;
+}
+
+#[tokio::test]
+async fn a_refused_prompt_creates_no_session() {
+    let _home = TempHome::new();
+    let server = start(Some(hooked()));
+    let mut c = Conn::open().await;
+    c.hello(&[]).await;
+    let params = json!({"backend": "fake", "cwd": std::env::temp_dir(), "prompt": "a secret"});
+    let (code_, message) = err(c.request(method::SESSION_CREATE, params).await);
+    assert_eq!(
+        (code_, message.as_str()),
+        (code::MESSAGE_REFUSED, "refused by stub: no secrets")
+    );
+    let list: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
+    assert!(list.sessions.is_empty());
+    shutdown(c, server).await;
+}
+
+#[tokio::test]
+async fn mentions_and_rich_items_reach_the_hooks() {
+    let _home = TempHome::new();
+    let server = start(Some(hooked()));
+    let mut c = Conn::open().await;
+    c.hello(&["commands", "completion", "input_hooks"]).await;
+    let list: CommandListResult = ok(c.request(method::COMMAND_LIST, json!({})).await);
+    assert_eq!(
+        list.mentions,
+        [MentionInfo {
+            name: "files".into(),
+            description: "Files".into(),
+            plugin: "stub".into()
+        }]
+    );
+    let id = c.create(None).await;
+    let found: MentionCompleteResult = ok(c
+        .request(
+            method::MENTION_COMPLETE,
+            json!({"session_id": id, "query": "no"}),
+        )
+        .await);
+    assert_eq!(found.items.len(), 1);
+    assert_eq!(
+        (found.items[0].value.as_str(), found.items[0].label.as_str()),
+        ("notes", "notes.md")
+    );
+    let (code_, _) = err(c
+        .request(
+            method::MENTION_COMPLETE,
+            json!({"session_id": "nope", "query": ""}),
+        )
+        .await);
+    assert_eq!(code_, code::SESSION_NOT_FOUND);
+    let done: CommandCompleteResult = ok(c
+        .request(
+            method::COMMAND_COMPLETE,
+            json!({"session_id": id, "name": "pick", "args": "ab"}),
+        )
+        .await);
+    assert_eq!(done.candidates, ["abx"]);
+    assert_eq!(done.items[0].label, "X");
+    c.subscribe(&id).await;
+    let _: SessionSendResult = ok(c
+        .request(
+            method::SESSION_SEND,
+            json!({"session_id": id, "text": "look at @notes",
+                   "mentions": [{"provider": "files", "value": "notes"}]}),
+        )
+        .await);
+    let events = c.events_until(is_turn_end).await;
+    assert!(events.iter().any(|e| matches!(e,
+        AgentEvent::Context { text, from } if text == "about notes" && from == "stub")));
+    // The fake echoes the context it was given before the message (the stub host upper-cases it).
+    assert!(events.iter().any(|e| matches!(e,
+        AgentEvent::AssistantText { text, .. }
+            if text.contains("ABOUT NOTES") && text.contains("LOOK AT @NOTES"))));
+    shutdown(c, server).await;
+}
+
+#[tokio::test]
+async fn sends_keep_their_order_and_an_interrupt_does_not_wait_for_hooks() {
+    let _home = TempHome::new();
+    let server = start(Some(hooked()));
+    let mut c = Conn::open().await;
+    c.hello(&[]).await;
+    let id = c.create(None).await;
+    c.subscribe(&id).await;
+    let slow = c
+        .start(
+            method::SESSION_SEND,
+            json!({"session_id": id, "text": "slow one"}),
+        )
+        .await;
+    let fast = c
+        .start(
+            method::SESSION_SEND,
+            json!({"session_id": id, "text": "fast two"}),
+        )
+        .await;
+    let _: Empty = ok(c
+        .request(method::SESSION_INTERRUPT, json!({"session_id": id}))
+        .await);
+    assert!(
+        !c.responses.contains_key(&slow),
+        "the interrupt was answered while the slow hook still ran"
+    );
+    let _: SessionSendResult = ok(c.response(slow).await);
+    let _: SessionSendResult = ok(c.response(fast).await);
+    let mut users = Vec::new();
+    while users.len() < 2 {
+        let n = c.notification().await;
+        if n.method == method::SESSION_EVENT {
+            let p: SessionEventParams = serde_json::from_value(n.params).unwrap();
+            if let AgentEvent::UserMessage { text, .. } = p.event {
+                users.push(text);
+            }
+        }
+    }
+    assert_eq!(users, ["slow one", "fast two"]);
+    shutdown(c, server).await;
+}
+
+#[tokio::test]
+async fn without_hooks_mentions_are_ignored_and_mention_complete_is_unknown() {
+    let _home = TempHome::new();
+    let server = start(Some(Arc::new(StubHost::default())));
+    let mut c = Conn::open().await;
+    let hello = c.hello(&["input_hooks"]).await;
+    assert!(!hello.capabilities.iter().any(|x| x == "input_hooks"));
+    let id = c.create(None).await;
+    let (code_, _) = err(c
+        .request(
+            method::MENTION_COMPLETE,
+            json!({"session_id": id, "query": ""}),
+        )
+        .await);
+    assert_eq!(code_, code::METHOD_NOT_FOUND);
+    let sent: SessionSendResult = ok(c
+        .request(
+            method::SESSION_SEND,
+            json!({"session_id": id, "text": "hi @x", "mentions": [{"provider": "files", "value": "x"}]}),
+        )
+        .await);
+    assert_eq!(sent.rewritten_by, None);
     shutdown(c, server).await;
 }

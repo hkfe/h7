@@ -292,6 +292,9 @@ pub struct CommandListResult {
     pub commands: Vec<CommandInfo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<KeyBinding>,
+    /// The `@` providers of the plugins (`input_hooks`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<crate::input::MentionInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -306,6 +309,9 @@ pub struct CommandCompleteParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommandCompleteResult {
     pub candidates: Vec<String>,
+    /// The same candidates with labels and details, when the plugin gave some (`input_hooks`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<crate::input::CompletionItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -722,6 +728,18 @@ mod tests {
         assert!(info.args.is_empty());
         let list: CommandListResult = serde_json::from_value(json!({"commands": []})).unwrap();
         assert!(list.keys.is_empty());
+        assert!(list.mentions.is_empty());
+        let done: CommandCompleteResult =
+            serde_json::from_value(json!({"candidates": ["a"]})).unwrap();
+        assert!(done.items.is_empty());
+        assert_eq!(
+            serde_json::to_value(CommandCompleteResult {
+                candidates: vec!["a".into()],
+                items: vec![]
+            })
+            .unwrap(),
+            json!({"candidates": ["a"]})
+        );
         let call: ToolCallParams = serde_json::from_value(json!({"name": "t"})).unwrap();
         assert_eq!(call.session_id, None);
         let plugin: PluginInfo =

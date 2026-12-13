@@ -184,6 +184,7 @@ impl Harness {
                 SessionSendParams {
                     session_id: self.session.clone(),
                     text: text.into(),
+                    mentions: Vec::new(),
                 },
             )
             .await

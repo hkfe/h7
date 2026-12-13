@@ -501,6 +501,7 @@ impl Requests {
                 let params = SessionSendParams {
                     session_id: session_id.clone(),
                     text: text.clone(),
+                    mentions: Vec::new(),
                 };
                 answer(
                     client.start_request(method::SESSION_SEND, params),
