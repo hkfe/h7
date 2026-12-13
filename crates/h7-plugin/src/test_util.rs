@@ -392,6 +392,7 @@ impl h7_server::plugins::SessionActions for RecordingActions {
             } else {
                 &["default", "plan"]
             },
+            resumable: false,
         })
     }
 
@@ -407,6 +408,7 @@ impl h7_server::plugins::SessionActions for RecordingActions {
             models: &[],
             modes: &[],
             asking_modes,
+            resumable: false,
         })
     }
 

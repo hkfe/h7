@@ -20,6 +20,7 @@ use h7_protocol::event::AgentEvent;
 use h7_protocol::paths;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use tracing::instrument::WithSubscriber;
 
 /// The name H7's own MCP server (the plugin bridge) goes by in an agent's
 /// configuration; tool names and kinds derive from it.
@@ -48,6 +49,9 @@ pub struct SessionConfig {
     pub session_id: String,
     pub cwd: PathBuf,
     pub permission_mode: Option<String>,
+    /// The model to start with (a resumed session's saved model); `None`:
+    /// the agent's default.
+    pub model: Option<String>,
     /// The plugin tools the session's agent is given; `None`: none.
     pub tools: Option<PluginTools>,
 }
@@ -166,6 +170,8 @@ pub struct BackendInfo {
     /// switch one to, or send a message into: in any other the agent would act
     /// on the plugin's words without asking anyone (empty: none).
     pub asking_modes: &'static [&'static str],
+    /// Whether [`Backend::resume`] can bring a session back from its token.
+    pub resumable: bool,
 }
 
 /// A running backend session. Its `events` stream ends with `SessionExited`,
@@ -188,6 +194,7 @@ pub trait Backend: Send + Sync {
             models: &[],
             modes: &[],
             asking_modes: &[],
+            resumable: false,
         }
     }
 
@@ -199,6 +206,106 @@ pub trait Backend: Send + Sync {
     }
 
     async fn spawn(&self, config: SessionConfig) -> anyhow::Result<BackendHandle>;
+
+    /// Starts the agent again on the conversation named by `token` (the
+    /// `backend_session_id` of its `SessionStarted`), with `config` as for
+    /// `spawn`. The first event is `SessionStarted` with the (possibly new)
+    /// token. `Err(ResumeError::Lost)`: the agent no longer has that
+    /// conversation; the caller starts the session fresh instead.
+    async fn resume(
+        &self,
+        config: SessionConfig,
+        token: &str,
+    ) -> Result<BackendHandle, ResumeError> {
+        let _ = (config, token);
+        Err(ResumeError::Unsupported)
+    }
+}
+
+/// Why [`Backend::resume`] did not bring a conversation back.
+#[derive(Debug, thiserror::Error)]
+pub enum ResumeError {
+    #[error("this backend cannot resume sessions")]
+    Unsupported,
+    #[error("the agent no longer has conversation {0}")]
+    Lost(String),
+    #[error(transparent)]
+    Spawn(#[from] anyhow::Error),
+}
+
+/// How long [`probe_resume`] watches a resumed agent before it takes the
+/// resume to have worked.
+pub const RESUME_PROBE: Duration = Duration::from_millis(1500);
+
+/// Watches the first events of an agent started on conversation `token` for
+/// at most `window`: if it exits before it announces its session, the resume
+/// failed (`Lost`, with what it said logged); a `SessionStarted`, or silence
+/// for the whole window, means it is running. The events seen are passed on,
+/// in order, ahead of the rest.
+///
+/// For a CLI that only announces its session once it gets its first message
+/// (Claude Code in streaming-input mode), the window is the only signal; a
+/// CLI that rejects an unknown conversation does so at startup.
+pub async fn probe_resume(
+    handle: BackendHandle,
+    token: &str,
+    window: Duration,
+) -> Result<BackendHandle, ResumeError> {
+    let BackendHandle {
+        commands,
+        mut events,
+    } = handle;
+    let mut seen = Vec::new();
+    let deadline = tokio::time::Instant::now() + window;
+    loop {
+        match tokio::time::timeout_at(deadline, events.recv()).await {
+            // Quiet for the whole window: running.
+            Err(_) => break,
+            Ok(None) | Ok(Some(AgentEvent::SessionExited { .. })) => {
+                let said: Vec<String> = seen
+                    .iter()
+                    .filter_map(|e| match e {
+                        AgentEvent::BackendError { message } => Some(message.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                tracing::info!(token, said = %said.join(" | "), "the agent could not resume");
+                return Err(ResumeError::Lost(token.to_owned()));
+            }
+            Ok(Some(event)) => {
+                let started = matches!(event, AgentEvent::SessionStarted { .. });
+                seen.push(event);
+                if started {
+                    break;
+                }
+            }
+        }
+    }
+    if seen.is_empty() {
+        return Ok(BackendHandle { commands, events });
+    }
+    // Replays what was seen, then forwards the rest, through a channel of
+    // the same capacity as the agent's own.
+    let (tx, rx) = mpsc::channel(events.max_capacity().max(seen.len()));
+    tokio::spawn(
+        async move {
+            for event in seen {
+                if tx.send(event).await.is_err() {
+                    return;
+                }
+            }
+            while let Some(event) = events.recv().await {
+                if tx.send(event).await.is_err() {
+                    return;
+                }
+            }
+        }
+        .with_current_subscriber(),
+    );
+    Ok(BackendHandle {
+        commands,
+        events: rx,
+    })
 }
 
 /// Backends by name.
@@ -417,7 +524,8 @@ mod tests {
                 gate_tools: false,
                 models: claude::MODELS,
                 modes: claude::MODES,
-                asking_modes: &["default", "plan"]
+                asking_modes: &["default", "plan"],
+                resumable: true,
             }
         );
         assert_eq!(
@@ -432,7 +540,8 @@ mod tests {
                 modes: codex::MODES,
                 // `default` is Codex's workspace-write sandbox, where it edits
                 // and runs commands in its folder without asking.
-                asking_modes: &["read-only", "plan"]
+                asking_modes: &["read-only", "plan"],
+                resumable: false,
             }
         );
         assert_eq!(
@@ -447,7 +556,8 @@ mod tests {
                 gate_tools: false,
                 models: &["fake-1", "fake-2"],
                 modes: &["default", "plan"],
-                asking_modes: &["default", "plan"]
+                asking_modes: &["default", "plan"],
+                resumable: true,
             }
         );
         assert_eq!(
@@ -458,7 +568,8 @@ mod tests {
                 gate_tools: false,
                 models: &[],
                 modes: &[],
-                asking_modes: &[]
+                asking_modes: &[],
+                resumable: false,
             }
         );
         for grace in [
