@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use h7_history::{
     Entry, Kind, Source, find_chat, find_commands, list_chats, load_transcript, project_key,
+    with_cli_commands,
 };
 use serde_json::json;
 
@@ -185,6 +186,24 @@ fn commands_and_skills_come_from_the_user_and_the_project() {
                 Source::User,
                 Kind::Skill
             ),
+        ]
+    );
+}
+
+#[test]
+fn cli_commands_that_are_not_found_are_claude_s_or_a_plugin_s() {
+    let found = find_commands(&fixtures().join("claude-home"), &fixtures().join("repo"));
+    let cli = ["review", "compact", "example-plugin:hello", "git:commit"].map(String::from);
+    let all = with_cli_commands(&found, &cli);
+    let extra: Vec<_> = all[found.len()..]
+        .iter()
+        .map(|c| (c.name.as_str(), c.source))
+        .collect();
+    assert_eq!(
+        extra,
+        [
+            ("compact", Source::Claude),
+            ("example-plugin:hello", Source::Plugin)
         ]
     );
 }

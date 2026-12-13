@@ -12,6 +12,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::app::App;
 use super::cards::{Card, Questions};
+use super::menu::Origin;
 use super::picker::{Picker, age};
 use super::theme::Theme;
 use super::transcript::tool_summary;
@@ -246,12 +247,24 @@ fn menu_lines(
                 Style::new()
             };
             let pad = name_width.saturating_sub(name.width()) + 2;
-            let room = width.saturating_sub(2 + name.width() + pad);
+            let tag = entry.tag();
+            let tag_style = if entry.origin == Origin::H7 {
+                theme.accent()
+            } else {
+                theme.dim()
+            };
+            let room = width.saturating_sub(2 + name.width() + pad + tag.width() + 3);
+            let description = cut_to(&entry.description, room);
+            let gap = width
+                .saturating_sub(2 + name.width() + pad + description.width() + tag.width())
+                .max(1);
             Line::from(vec![
                 Span::raw("  "),
                 Span::styled(name, style),
                 Span::raw(" ".repeat(pad)),
-                Span::styled(cut_to(&entry.description, room), theme.dim()),
+                Span::styled(description, theme.dim()),
+                Span::raw(" ".repeat(gap)),
+                Span::styled(tag, tag_style),
             ])
         })
         .collect()
@@ -663,5 +676,78 @@ pub(crate) mod tests {
         assert!(all.contains("› Read the file"), "{all}");
         assert!(all.contains("• Ran echo hello\n  └ hello"), "{all}");
         assert!(rows.last().unwrap().ends_with("· default"), "{all}");
+    }
+
+    /// A world with a project command, a user skill and a script.
+    fn world_with_commands() -> World {
+        let world = World::new("text.jsonl");
+        let commands = world.dir.join(".claude/commands");
+        std::fs::create_dir_all(&commands).unwrap();
+        std::fs::write(commands.join("deploy.md"), "Deploy to staging\n").unwrap();
+        std::fs::write(commands.join("clear.md"), "Clear the caches\n").unwrap();
+        let skill = world.temp.path().join("claude/skills/tidy");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: tidy\ndescription: Tidy up imports\n---\n",
+        )
+        .unwrap();
+        let scripts = world.temp.path().join("h7/scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::write(
+            scripts.join("hello.luau"),
+            r#"h7.command("hello", "Say hello", function() end)"#,
+        )
+        .unwrap();
+        world
+    }
+
+    #[test]
+    fn menu_rows_say_where_each_command_comes_from_on_the_right() {
+        let world = world_with_commands();
+        let mut app = world.app();
+        type_text(&mut app, "/");
+        let rows = viewport(&app, 80, 30);
+        println!("{}", rows.join("\n"));
+        let row = |name: &str| {
+            rows.iter()
+                .find(|r| r.starts_with(&format!("  /{name} ")))
+                .cloned()
+                .unwrap_or_default()
+        };
+        assert!(row("clear").ends_with("h7 · runs"), "{rows:?}");
+        assert_eq!(row("clear").width(), 80, "{rows:?}");
+        type_text(&mut app, "d");
+        let rows = viewport(&app, 80, 30);
+        assert!(rows[2].starts_with("  /deploy"), "{rows:?}");
+        assert!(rows[2].ends_with("   project"), "{rows:?}");
+        app.composer.set("/");
+        app.key(key(KeyCode::Char('h')));
+        let rows = viewport(&app, 80, 30);
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("/hello") && r.ends_with("script · hello.luau")),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn help_lists_commands_grouped_by_where_they_come_from() {
+        let world = world_with_commands();
+        let mut app = world.app();
+        type_text(&mut app, "/help");
+        app.key(key(KeyCode::Enter));
+        let rows = screen(&mut app, 80, 30);
+        println!("{}", rows.join("\n"));
+        let at = |text: &str| rows.iter().position(|r| r == text).unwrap_or(usize::MAX);
+        assert!(at("  h7") < at("  script"), "{rows:?}");
+        assert!(at("  script") < at("  skill"), "{rows:?}");
+        assert!(at("  skill") < at("  project"), "{rows:?}");
+        assert!(
+            rows.iter()
+                .any(|r| r.starts_with("    /clear") && r.ends_with("Clear the caches (shadowed)")),
+            "{rows:?}"
+        );
+        assert!(rows.iter().any(|r| r.contains("Say hello (hello.luau)")));
     }
 }

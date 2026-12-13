@@ -8,8 +8,10 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use h7_core::{Approval, Core, Event, Open, Scope, Session, SlashCommand};
+use h7_core::{Approval, Core, Event, Open, Scope, Session, SlashCommand, with_cli_commands};
 use h7_lua::{Output, Scripts};
+use ratatui::style::Modifier;
+use ratatui::text::{Line, Span};
 
 use super::cards::{Card, Questions};
 use super::composer::Composer;
@@ -212,15 +214,58 @@ impl App {
             return None;
         }
         let query = menu::query(self.composer.text())?;
-        let scripts: Vec<(String, String)> = self
-            .scripts
-            .commands()
-            .into_iter()
-            .map(|c| (c.name, c.description))
-            .collect();
-        let all = menu::entries(&self.commands, &self.session.slash_commands(), &scripts);
+        let all = self.all_commands();
         let shown: Vec<menu::Entry> = menu::filter(&all, query).into_iter().cloned().collect();
         (!shown.is_empty()).then_some(shown)
+    }
+
+    /// Every `/` command, in the order a name is resolved in.
+    pub fn all_commands(&self) -> Vec<menu::Entry> {
+        let commands = with_cli_commands(&self.commands, &self.session.slash_commands());
+        menu::entries(&commands, &self.scripts.commands())
+    }
+
+    /// `/help`: the keys, then the commands grouped by where they come from.
+    fn help(&mut self) {
+        let theme = self.theme;
+        let mut lines = vec![Line::from(vec![
+            Span::styled("• ", theme.dim()),
+            Span::styled(HELP, theme.dim()),
+        ])];
+        let all = self.all_commands();
+        for group in menu::GROUPS {
+            let entries: Vec<&menu::Entry> =
+                all.iter().filter(|e| e.origin.group() == *group).collect();
+            if entries.is_empty() {
+                continue;
+            }
+            let style = if *group == "h7" {
+                theme.accent().add_modifier(Modifier::BOLD)
+            } else {
+                theme.bold()
+            };
+            lines.push(Line::default());
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled(*group, style),
+            ]));
+            let width = entries.iter().map(|e| e.name.len() + 1).max().unwrap_or(0);
+            for entry in entries {
+                let mut note = entry.description.clone();
+                if let menu::Origin::Script(file) = &entry.origin {
+                    note = format!("{note} ({file})");
+                }
+                if entry.runs == Some(false) {
+                    note = format!("{note} (shadowed)").trim_start().to_string();
+                }
+                lines.push(Line::from(vec![
+                    Span::raw("    "),
+                    Span::raw(format!("{:<width$}  ", format!("/{}", entry.name))),
+                    Span::styled(note, theme.dim()),
+                ]));
+            }
+        }
+        self.transcript.items.push(Item::Info(lines));
     }
 
     pub fn key(&mut self, key: KeyEvent) {
@@ -478,7 +523,7 @@ impl App {
                 Some(id) => self.core.pin_chat(&id, name == "pin"),
             },
             ("help", _) => {
-                self.notice(HELP);
+                self.help();
                 Ok(())
             }
             _ => {

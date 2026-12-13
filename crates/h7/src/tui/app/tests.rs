@@ -350,7 +350,8 @@ fn script_commands_show_in_the_menu_run_and_set_status() {
     type_text(&mut app, "/hell");
     let entries = app.menu().unwrap();
     assert_eq!(entries[0].name, "hello");
-    assert_eq!(entries[0].description, "Say hello (script)");
+    assert_eq!(entries[0].description, "Say hello");
+    assert_eq!(entries[0].tag(), "script · hello.luau");
     type_text(&mut app, "o you");
     app.key(key(KeyCode::Enter));
     assert_eq!(app.transcript.items, [Item::Notice("hello you".into())]);

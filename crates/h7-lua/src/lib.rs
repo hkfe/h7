@@ -36,6 +36,8 @@ pub enum Output {
 pub struct ScriptCommand {
     pub name: String,
     pub description: String,
+    /// The file that added it, e.g. `hello.luau`.
+    pub script: String,
 }
 
 /// What scripts registered, shared with the Lua callbacks.
