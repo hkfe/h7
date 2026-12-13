@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="924" height="594" viewBox="0 0 924 594">
+<style>text{font-family:"Cascadia Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px;white-space:pre}</style>
+<rect width="100%" height="100%" rx="6" fill="#0c0c10"/>
+<text x="12" y="26.25" textLength="495" lengthAdjust="spacingAndGlyphs" fill="#dc7085" font-weight="bold">&gt; Why does the config loader ignore H7_HOME on Windows?</text>
+<text x="12" y="45.25" textLength="450" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">Let me look at how the home directory is resolved.</text>
+<text x="12" y="64.25" textLength="387" lengthAdjust="spacingAndGlyphs" fill="#7c7ef6">⏵ Read (read)  crates/h7-server/src/home.rs</text>
+<text x="12" y="83.25" textLength="207" lengthAdjust="spacingAndGlyphs" fill="#7c7ef6">⏵ Grep (search)  crates</text>
+<text x="12" y="102.25" textLength="405" lengthAdjust="spacingAndGlyphs" fill="#caa27d" font-weight="bold">? Allow Bash: rm -rf target/debug/incremental</text>
+<text x="12" y="425.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">┌</text>
+<text x="21" y="425.25" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#dc7085" font-weight="bold"> Bash</text>
+<text x="75" y="425.25" textLength="837" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">────────────────────────────────────────────────────────────────────────────────────────────┐</text>
+<text x="12" y="444.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">│</text>
+<text x="21" y="444.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8"> {</text>
+<text x="903" y="444.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">│</text>
+<text x="12" y="463.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">│</text>
+<text x="21" y="463.25" textLength="432" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   &quot;command&quot;: &quot;rm -rf target/debug/incremental&quot;,</text>
+<text x="903" y="463.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">│</text>
+<text x="12" y="482.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">│</text>
+<text x="21" y="482.25" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8">   &quot;timeout&quot;: 60</text>
+<text x="903" y="482.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">│</text>
+<text x="12" y="501.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">│</text>
+<text x="21" y="501.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8"> }</text>
+<text x="903" y="501.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">│</text>
+<text x="12" y="520.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">└</text>
+<text x="21" y="520.25" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#dc7085" font-weight="bold"> v closes</text>
+<text x="111" y="520.25" textLength="801" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">────────────────────────────────────────────────────────────────────────────────────────┘</text>
+<rect x="12" y="525" width="900" height="19" fill="#caa27d"/>
+<text x="12" y="539.25" textLength="711" lengthAdjust="spacingAndGlyphs" fill="#000000">Allow Bash: rm -rf target/debug/incremental ?  [y] allow  [n] deny  [v] details</text>
+<text x="12" y="558.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc7085" font-weight="bold">›</text>
+<text x="12" y="577.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#7c7ef6">●</text>
+<text x="21" y="577.25" textLength="252" lengthAdjust="spacingAndGlyphs" fill="#a25fa3"> 7f3a9c  claude · opus  idle</text>
+<text x="714" y="577.25" textLength="198" lengthAdjust="spacingAndGlyphs" fill="#a25fa3">2/3 sessions   F1 help</text>
+</svg>
