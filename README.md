@@ -29,7 +29,7 @@ signed in (`codex login`); `H7_CODEX_BIN` names another executable.
 ## Commands
 
 ```
-h7 [--idle-secs N] [--no-color] [--session ID]
+h7 [--idle-secs N] [--no-color] [--ascii] [--theme dark|light] [--session ID]
 h7 run [--backend claude|codex] [--cwd DIR] [--permission-mode MODE] <PROMPT>
 h7 attach [SESSION_ID] [--no-follow]
 h7 send <SESSION_ID> <TEXT>
@@ -45,7 +45,8 @@ h7 profile init|status|clone <URL>|pull|push [-m MESSAGE]
 h7 registry add <NAME> <URL> [--path DIR] [--branch B] | remove <NAME> | list | update [NAME]
 h7 registry entry <NAME> <SOURCE> <COMMIT> --version V [--path DIR]
 h7 config get [key] | set <key> <value> | unset <key>
-h7 screensaver [--print] [--rows N] [--aspect R] [--hour H] [--no-color]
+h7 theme list | dump [NAME]
+h7 screensaver [--print] [--rows N] [--hour H] [--no-color] [--braille] [--sessions N] [--seed N]
 ```
 
 - `h7` without a command opens the interactive UI (see below). It needs a
@@ -90,8 +91,11 @@ h7 screensaver [--print] [--rows N] [--aspect R] [--hour H] [--no-color]
   (`logs/server.log` in the H7 home); with `-f` it then keeps printing what
   the server logs, until Ctrl+C. It reads the file, so it works whether or
   not a server is running; it exits 1 if no server has ever run for the home.
-- `h7 screensaver` runs the animated H7 logo full-screen; any key exits.
+- `h7 screensaver` runs Conway's Game of Life full-screen; any key exits.
   `--print` prints a single frame.
+- `h7 theme list` lists the built-in themes and the theme files (`*` marks
+  the one in use); `h7 theme dump [NAME]` prints every token of a theme as a
+  theme file to start from (see Colours).
 - `h7 profile init` makes `<home>/profile` a git repository holding
   `config.toml`, `plugins/` and `plugins.lock`; `status` shows where H7 reads
   its shareable files and the profile's git state; `clone <url>` fetches a
@@ -112,32 +116,168 @@ h7 screensaver [--print] [--rows N] [--aspect R] [--hour H] [--no-color]
 
 Bare `h7` opens a full-screen terminal UI on the session most recently
 created in the current directory that has not exited, or on the one named
-with `--session`. With no such session it shows an empty screen: type a
-message and press Enter, and a session starts in the current directory with
-that message as its first prompt. Like every other command, it starts the
+with `--session`. With no such session it shows the start screen, centred and
+alone: the H7 logo, `h7 v0.1.0 · claude · <model> · ~/dir`, and four keys
+(type a message to start, `/` for commands, shift+tab for the permission
+mode, F1 for help). Type a message and press Enter, and a session starts in
+the current directory with that message as its first prompt. Like every other command, it starts the
 server if none is running.
 
+The UI is made for 80x24 and up and scales to a full-screen 213x60. A
+terminal smaller than 40 columns by 8 rows shows only `terminal too small`.
+H7 draws no header, no status line and no background colour apart from your
+messages' band and the tint of diff lines: the transcript reads like a log and
+a small stack sits at the bottom. The top bar and the status line are slots
+that plugins fill (see Plugin UI); empty, they take no rows.
+
 ```
- > user text
- assistant text, wrapped to the width
- ⏵ tool name (kind)  one-line summary of its input
- · notice (from H7 or a plugin)
- ✗ tool error, first line
- Allow shell: echo hi ?  [y] allow  [n] deny  [v] ...      (only while one is pending)
+ ▌ fix the flaky test in tests/plugin_host.rs
+
+ • The race is in the plugin load. I will run the tests first.
+
+ ● Worked  read 2 files · ran 1×                      ✓ 214 passed  ▸
+
+ ● Run cargo test --workspace                     214 passed · 4.2s  ▸
+ ⠋ Edit host.rs                                                    2.0s
+     12 − let ready = false;
+     12 + let ready = wait_for_load();
+
+ ╭ Permission needed ─────────────────────────────────────────────────────╮
+ │  Allow Claude to run ls?                                               │
+ │  y allow     n deny     v show full input         keys unlock ▰▰▱▱▱    │
+ ╰────────────────────────────────────────────────────────────────────────╯
+ ↳ queued · bump the changelog
+─ ⠹ Running cargo test ─────────────────────────────────────── 2/3 sessions ─
  › the input, 1 to 8 rows
- ● a1b2c3  claude · opus  running  +2 queued  1.2k↑ 3.4k↓ $0.04      2/3 sessions   F1 help
 ```
 
-The transcript fills the screen above the input. The last row is the status
-line: the session's id, backend and model, its state, the tokens and cost
-reported so far, and which of how many sessions this is. A message (a failed
-request, a question such as the `y/n` of Ctrl+W) takes the status line's
-place while it is shown. A terminal smaller than 40 columns by 8 rows shows
-only `terminal too small`.
+From top to bottom:
 
-A tool call shows the agent's name for the tool and, in parentheses, its kind
-(`read`, `edit`, `shell`, `search`, `web`, `plugin`); a tool of kind `other`
-shows its name only.
+- **The top bar**: nothing, unless a plugin fills it (`h7.ui.header`).
+- **The transcript** fills the screen above the bottom stack. A short one
+  sits at the bottom, against the status rule. Its text wraps at 120 columns
+  at most, and there is one blank row between two items.
+- **The approval card** (only while a request waits), **the popup** (slash
+  commands, argument and `@file` completion) or **an inline picker**
+  (`/permissions`, `/model`, a plugin's `h7.ui.pick`), which takes over the
+  area just above the input while it is open.
+- **Queued preview**: up to two rows of the messages you sent that still wait
+  behind the running turn (`↳ queued · text`, then `+N more`).
+- **The status rule**: one row, always there. It carries the working
+  indicator while a turn runs (a spinner and what the agent is doing; no
+  time and no cost, here or anywhere),
+  `↓ N lines below` when you scrolled up, `history › query` during a history
+  search, and `n/m sessions` at the right. A message (a failed request, the
+  `y/n` of `/close`, `ctrl+c again to quit`) takes the right side for a few seconds.
+- **The input**: 1 to 8 rows, `›` in the accent colour, with a placeholder
+  that says what Enter will do. While the session's permission mode is
+  bypass, a bold red `bypass` tag sits at the right of its first row, always,
+  whatever plugins draw.
+- **The status line**: nothing, unless a plugin fills it
+  (`h7.ui.statusline`). The session's state, model and mode, and the keys,
+  are live values a plugin can show there.
+
+Your messages are a full-width band with `▌` in the user colour; the agent's
+text has an accent `•` and is rendered as markdown (headings, lists, quotes,
+tables, code blocks, bold, italic, inline code, links).
+
+Tool calls are a tree that folds itself. Each call is one row, `● Verb
+subject` with its result at the right (`2 lines`, `3 hits`, `+2 −1`,
+`604 passed`); the dot is in the user colour for reads and searches, the
+accent for edits, green for runs and red for a failure. A running call is
+open: a spinner, its elapsed time, and the last lines of its output under
+`⎿`. When the next call starts, a finished one closes to its row (`▸`). When
+the agent writes again, the batch of calls folds into one line,
+`● Worked  read 2 files · searched 1× · edited bottom.rs · ran 1×  +2 −1
+✓ 604 passed  ▸`. A failure stays open, showing the error, until a later run
+of the same command passes; its batch then folds and says `✗ 1 failed, fixed
+below`. A click on any row of a call or of a `Worked` line opens or closes
+it (so does Enter in browse mode); `ctrl+o` opens everything, and pressing it
+again goes back to the automatic folding. Diffs are a tinted block: each
+changed line on a faint green or red background, a dim line number, the sign
+in the add or delete colour and the code in normal text.
+
+The folding is set in `config.toml` (defaults shown):
+
+```toml
+[tools]
+close = "next"            # when a finished call closes: "next" | "reply" | "never"
+fold_batches = true       # fold a finished batch into one `Worked` line
+keep_failures_open = true # a failure stays open until a rerun passes
+keep_edits_open = false   # edits stay open, showing their diff
+live_lines = 3            # lines of live output under a running call
+```
+
+The mouse is captured (for the wheel and clicks), so selecting text with the
+mouse takes Shift in most terminals (Option on macOS Terminal and iTerm2).
+
+### Glyphs
+
+Every glyph is one cell wide and has an ASCII form. The UI uses the ASCII set
+only with `--ascii` or `H7_ASCII=1`, and with `TERM=linux` (the Linux
+virtual console). Windows 10 and later draw the Unicode set in both the
+console host and Windows Terminal, whatever the code page. A test draws
+every state in ASCII mode and checks that every cell is a printable ASCII
+character.
+
+| Meaning | Unicode | ASCII |
+|---|---|---|
+| prompt, list selection | `›` | `>` |
+| your message (on each row of its band) | `▌` | `\|` |
+| assistant | `•` | `*` |
+| a tool call, a `Worked` line | `●` | `*` |
+| closed, open | `▸` `▾` | `>` `v` |
+| under an open call | `⎿` | `` ` `` |
+| thinking | `∴` | `~` |
+| plugin item | `◇` | `o` |
+| child row | `╰` | `` ` `` |
+| spinner | `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` | `\|/-\` |
+| spinner under reduced motion | `◌` | `o` |
+| done, allowed | `✓` | `+` |
+| failed, denied, error | `✗` | `x` |
+| interrupted | `■` | `#` |
+| needs you | `?` | `?` |
+| warning | `!` | `!` |
+| notice, separator | `·` | `-`, `\|` |
+| context added | `+` | `+` |
+| relayed message | `↪` | `>` |
+| queued | `↳` | `>` |
+| state dots (running, starting, off) | `●` `◌` `○` | `*` `.` `o` |
+| diff added, removed | `+` `−` | `+` `-` |
+| diff gap, folded | `⋮` `⋯` | `:` `...` |
+| scroll, move | `↑` `↓` `↑↓` | `^` `v` `up/down` |
+| frames | `╭ ╮ ╰ ╯ ─ │` | `+ + + + - \|` |
+| guard bar | `▰ ▱` | `# .` |
+| input cursor | `▍` | `_` |
+
+In the ASCII set a text that is cut ends in `...` (three cells) instead of `…`. Without `--ascii`
+the UI never shows an emoji.
+
+### Colours
+
+The UI draws on your terminal's own background and sets text colours; the
+only backgrounds are your messages' band (`bg.user`) and the faint tint of
+diff lines (`diff.add_bg`, `diff.del_bg`). Colours come in a dark and a light
+variant, chosen by
+`--theme dark|light`, else `H7_THEME`, else `COLORFGBG` (light when it ends in
+`7` or `15`), else dark. Every text colour keeps a contrast of at least 4.6:1
+against both a dark (`#0f1117`, `#1e1e1e`) and a light (`#ffffff`, `#f5f5f5`)
+background. The accent follows the hour of the day. H7 does not query the
+terminal for its background. With `--no-color` or `NO_COLOR` nothing is
+coloured: the selection still shows as `›`, your messages still have their
+bar, and bold and underline stay.
+
+Themes are TOML files, `$H7_HOME/themes/<name>.toml`, picked by
+`theme = "<name>"` at the top of `config.toml`; the built-in `ember` is the
+default. A file sets any token by name (`fg.user = "#f4f6ff"`, `bg.user`,
+`diff.add_bg`, the six `swatch.N`...): keys at the top apply to both
+variants, a `[dark]` or `[light]` table to one. What it leaves out comes from
+`extends` (another theme file or a built-in, `ember` by default). Values are
+`#rrggbb` or `#rgb`; `fg.text` and `fg.accent` may be `"auto"` (the
+terminal's text colour, the accent of the hour). The UI reloads a theme file
+or `config.toml` when it changes; a file with a mistake is refused whole, the
+colours stay as they were and the status rule says why. `h7 theme dump`
+prints every token, ready to edit.
 
 Flags:
 
@@ -145,41 +285,90 @@ Flags:
 |---|---|
 | `--idle-secs N` | seconds without input before the screensaver shows (default 300; 0 disables it) |
 | `--no-color` | no colours; also when `NO_COLOR` is set |
+| `--ascii` | ASCII glyphs only; also when `H7_ASCII` is set |
+| `--theme dark\|light` | the colour variant; also `H7_THEME` |
 | `--session ID` | attach to this session instead of the most recent one for the current directory |
+| `--backend NAME` | the backend new sessions run on (default `claude`) |
 
-Keys:
+Environment variables: `H7_ASCII=1` (as `--ascii`), `H7_THEME=dark|light`
+(as `--theme`), `COLORFGBG` (read for the theme, as above),
+`H7_REDUCED_MOTION=1` (a still `◌` instead of the spinner, no shimmer),
+`COLORTERM=truecolor` (the working text shimmers; otherwise it is plain bold),
+`H7_BELL=1` (ring the terminal bell when a turn ends or an approval is asked
+while the terminal is not focused) and `NO_COLOR`. A value of `0` or an empty
+one counts as unset.
+
+Keys, all spelled lower case with `+` between modifiers. The defaults are
+few; everything else is a command, or a key you bind yourself (below):
 
 | Key | What it does |
 |---|---|
-| Enter | send the input (starts a session if there is none) |
-| Shift+Enter, Alt+Enter, Ctrl+J | new line in the input |
-| Esc | interrupt the running turn; if idle, clear the input |
-| Ctrl+C | interrupt the running turn; when idle, press twice within 2 s to quit |
-| Ctrl+D | quit when the input is empty |
-| Ctrl+N | new session in the current directory |
-| Ctrl+S | open the session switcher |
-| Ctrl+W | close this session (asks `y/n` in the status line) |
-| PageUp, PageDown, mouse wheel | scroll the transcript |
-| End, Ctrl+End | back to the bottom, following new lines again |
-| Up, Down | input history (the line above or below in a multi-line input) |
-| Ctrl+Left, Ctrl+Right | move by word |
-| F1 | help: these keys, on screen |
-| F2 | focus the plugin panels (Esc returns to the input) |
+| enter | send the input (starts a session if there is none; queues while a turn runs) |
+| shift+enter, alt+enter | new line in the input |
+| esc | close the popup; leave browse; interrupt the running turn; else clear the input |
+| ctrl+c | interrupt the running turn; when idle, press twice within 2 s to quit |
+| tab | complete a `/command`, its argument, or an `@file` |
+| shift+tab | switch to the next permission mode, skipping bypass (only `/permissions` switches to it) |
+| up, down | input history (or the row above or below in a multi-line input; the popup's selection) |
+| pageup, pagedown, mouse wheel | scroll the transcript; end goes back to the bottom |
+| ctrl+o | open every tool call and `Worked` line; again, back to the automatic folding |
+| mouse click | open or close the tool call or `Worked` line clicked |
+| f1 | help: the keys in use and the commands, on screen |
 
-In the session switcher: Up/Down or `k`/`j` move the selection, Enter
-switches to the selected session, `n` starts a new one, `x` closes the
-selected one, Esc goes back. Pasted text goes into the input, line breaks
-included.
+The UI's own commands: `/sessions` (the session switcher), `/new` (a new
+session in the current directory), `/close` (close this session, asks `y/n`),
+`/panels` (focus the next plugin panel; esc returns to the input) and
+`/help`.
 
-Input that starts with `/name` runs an H7 command, not a message: `/help`
-(built in; it shows the keys and the commands there are) or a command a
-plugin added (see Plugins below). Tab completes a command's name. A name that
-is neither is an error (`unknown command: /name` in the status line) and
-nothing reaches the agent, even with no plugin installed. To send a line that
-starts with a slash, such as an agent's own `/compact`, type `//`: `//text`
-sends `/text` to the agent as it is. This holds on every server with plugins
-on, which is the default; on a server started with `H7_DISABLE_PLUGINS=1`
-(see Plugins) input goes to the agent unchanged, slash and all.
+**Binding keys.** A `[keys]` table in `config.toml` maps keys to actions, and
+`"none"` frees a default (F1 or Ctrl+O; the other keys above are fixed).
+`emacs = true` binds the text-editing keys at once: ctrl+a, ctrl+e (line
+start, end), ctrl+u, ctrl+k (delete to the start, to the end), alt+b, alt+f,
+ctrl+left, ctrl+right (by word) and alt+backspace (delete a word back).
+Changes apply at once in every open UI; a mistake is named in the status rule
+and that entry is ignored. F1 lists exactly the keys in use.
+
+```toml
+[keys]
+emacs = true
+"ctrl+n" = "new_session"
+"ctrl+s" = "sessions"
+"alt+up" = "prev_session"
+"alt+down" = "next_session"
+"f1" = "none"
+```
+
+The actions: `help`, `expand_all`, `new_session`, `sessions`,
+`close_session`, `prev_session`, `next_session`, `quit` (when the input is
+empty), `newline`, `history_search` (search the input history; again for
+older matches, enter puts the match in the input, esc restores the draft),
+`line_start`, `line_end`, `kill_to_start`, `kill_to_end`, `kill_word_back`,
+`word_left`, `word_right`, `bottom` (back to the bottom, following again),
+`browse` (up and down pick a call, a `Worked` line or another item that
+opens, enter or space opens or closes it, esc or typing leaves),
+`prev_prompt`, `next_prompt` (your previous, next prompt) and
+`focus_panels`. While an approval waits, keys bound to `sessions`,
+`focus_panels` and `newline` still work. A plugin's `h7.key` binding gets a
+key only if `[keys]` and the defaults leave it free.
+
+In the session switcher: up/down or `k`/`j` move the selection, enter
+switches to the selected session, `/` filters by id, directory or model, `n`
+starts a new session, `x` closes the selected one, esc goes back (it clears a
+filter first). Pasted text goes into the input; a paste of more than 5 lines
+or 1000 characters shows as one token, `[paste 1 · 120 lines]`, that Backspace
+deletes whole and that is sent in full.
+
+A line is an H7 command only when its first word is a command H7 knows:
+`/help` (built in; it shows the keys and the commands there are), `/model`,
+`/permissions`, or a command a plugin added (see Plugins below), and only when
+you typed its full name. Tab completes a name, and Enter on a half-typed name
+sends the line as a message. Anything else, such as `/usr/bin is missing` or
+an agent's own `/compact`, is sent to the agent unchanged; there is no `//`
+escape, because none is needed. When nothing matches what you typed after the
+slash, the popup says `enter sends this as a message`. Typing `@` and part of
+a path in a message completes a file under the session's directory. On a
+server started with `H7_DISABLE_PLUGINS=1` (see Plugins) input goes to the
+agent unchanged, slash and all.
 
 Quitting the UI leaves its sessions running on the server; `h7`, `h7 attach`
 or another `h7` in a second terminal picks them up again. Two UIs on the same
@@ -196,11 +385,14 @@ with `server connection closed — press any key to quit`.
 ### Idle screensaver
 
 After `--idle-secs` seconds without a key, a mouse event or a paste, the UI
-shows the animated H7 logo (the one `h7 screensaver` runs) in place of the
-transcript. Any key, mouse movement, paste or the terminal regaining focus
-brings the UI back as it was; the key that does so is not typed into the
-input. Sessions keep running meanwhile. The screensaver does not start
-while an approval of the session on screen is waiting for an answer.
+shows Conway's Game of Life (the one `h7 screensaver` runs) over the whole
+screen, in braille dots in the theme's accent at reduced intensity, with one
+caption in the middle: `h7 · 2 sessions running · any key`, counting the
+sessions whose agent is at work. Any key, mouse movement, paste or the
+terminal regaining focus brings the UI back as it was; the key that does so
+is not typed into the input. Sessions keep running meanwhile. The
+screensaver does not start while an approval of the session on screen is
+waiting for an answer.
 
 ### Queueing
 
@@ -215,7 +407,7 @@ and several clients can send to one session without their messages mixing.
   progress only; queued messages stay queued and run next.
 - If the session exits, the turn in progress and every queued one end in
   error with `session exited`; queued messages never reach the backend.
-- The status line's `+N queued` is the count from the last session list the
+- The status rule's `· N queued` is the count from the last session list the
   UI fetched: at start, when the switcher opens, after a session is created
   or closed, and whenever a session's state changes. A message queued behind
   a turn that is already running changes no state, so the count can be
@@ -235,16 +427,18 @@ does not show pending approvals yet; `session.list` reports how many each
 session has (`pending_approvals`).
 
 In the interactive UI a pending approval of the session on screen shows as a
-bar above the input, `Allow <tool>: <summary> ?  [y] allow  [n] deny  [v]`:
-`y` allows, `n` or Esc denies, `v` shows or hides the request's whole input,
-pretty-printed. Enter never allows, so a message being typed when the bar
-appears cannot answer it; for the same reason `y`, `n`, Esc and `v` do
-nothing until one second has passed without typing since a request
-appeared (or the next one replaced it), and letters typed meanwhile go into
-the input, so a `y` in the middle of a word never answers. Other
-typing and pastes go on into the input while the bar is up (Enter does not
-send meanwhile); Ctrl+S and PageUp/PageDown still work. An approval answered
-elsewhere (another UI, `h7 approve`) clears the bar in every UI.
+card above the input (`Permission needed`, then `Allow Claude to run ls?` and
+the keys `y allow   n deny   v show full input`, with a bar showing how long
+until the keys work): `y` allows, `n` or Esc denies, `v` shows or hides the
+request's whole input, pretty-printed. Enter never allows, so a message being
+typed when the card appears cannot answer it; for the same reason `y`, `n`,
+Esc and `v` do nothing until one second has passed without typing since a
+request appeared (or the next one replaced it), and letters typed meanwhile go
+into the input, so a `y` in the middle of a word never answers. Other typing
+and pastes go on into the input while the card is up (Enter does not send
+meanwhile); PageUp/PageDown, and keys bound to `sessions`, still work. While one waits the
+status rule says `waiting for you`. An approval answered
+elsewhere (another UI, `h7 approve`) clears the card in every UI.
 
 With the Claude Code backend, every permission prompt the CLI would show in a
 terminal becomes an approval, for example
@@ -254,7 +448,21 @@ running commands, and reads in the working directory need no answer. The turn
 waits until someone answers; a denial is passed to Claude as "denied by user".
 `--permission-mode` changes what Claude Code asks about (`acceptEdits`,
 `plan`, ...); `bypassPermissions` and `dontAsk` never ask, so no approval
-appears in those modes.
+appears in those modes. In the terminal UI, `/permissions` with no argument
+opens a list of the backend's modes (Claude: `default`, `acceptEdits`, `plan`,
+`auto`, `bypassPermissions`) and Enter switches at once, with no confirmation,
+also for `bypassPermissions`. `/permissions <mode>` switches without the list,
+and Shift+Tab switches to the next mode in the backend's order, skipping
+bypass: only the list or `/permissions <mode>` switch to it. `/model` with
+no argument opens the same inline list with the backend's models. While the
+mode is bypass the input row always shows a red `bypass` tag. A backend that
+cannot switch (Codex) says `cannot switch permissions`.
+
+When the agent asks you something (Claude Code's `AskUserQuestion`), the UI
+opens an inline picker over the input instead of the card: the question, its
+options and `Other…` for a typed answer. Up and Down choose, Enter picks
+(Space ticks in a question that takes several answers), Esc dismisses it.
+The answer goes back to the agent as the tool's result.
 
 If the server stops while `run`, `attach` or `send` is following a session,
 the command exits with status 1 and reports `server connection closed`.
@@ -292,7 +500,7 @@ refused and logged, and the event goes on as the plugin received it.
 A hook on `approval_resolved` may turn a user's allow into a deny, never a
 deny into an allow, and cannot change an answer the backend gave itself (a
 cancellation, say). Interrupt, close and shutdown never pass through
-plugins, and there is no hook for `notice`.
+plugins, and there is no hook for `notice` or `mode_changed`.
 
 ```lua
 h7.on("tool_call", function(event, ctx)
@@ -309,15 +517,16 @@ end)
 
 **`h7.command(name, fn)`** adds `/name`. Typing `/name args` in the UI calls
 `fn(args, ctx)`. `ctx.session` is the session's id, `ctx.send(text)` sends a
-user message to it and `ctx.notice(text)` puts a notice in it. A plugin cannot
+user message to it and `ctx.notice(text)` puts a notice in it, shown as
+`[plugin] text`. A plugin cannot
 register `/help`, which is built into H7 (nor any other built-in command;
 later built-ins join that list), and a name an earlier plugin holds is not
 available to a later one. Pass `{ name = ..., description = ... }` instead of
 a name to give the command the line `/help` shows.
 
-While plugins are on, the UI takes every `/name ...` input as a command,
-whether or not a plugin added that name: an unknown name is an error and is
-not sent to the agent. `//text` sends `/text` to the agent as it is.
+While plugins are on, the UI takes a `/name ...` input as a command only when
+`name` is a command H7 knows (a built-in or one a plugin added); any other
+input is sent to the agent as it is.
 
 ```lua
 h7.command({ name = "shout", description = "Send a message in capitals" }, function(args, ctx)
@@ -347,9 +556,11 @@ h7.tool({
 end)
 ```
 
-**`h7.status(fn)`** adds one segment to the status line. `fn(ctx)` returns a
-short string (at most 32 characters) or `nil` for no segment; it is called
-when the session's state or usage changes.
+**`h7.status(fn)`** adds one segment to the session's status. `fn(ctx)`
+returns a short string (at most 32 characters) or `nil` for no segment; it is
+called when the session's state or usage changes. H7 draws no status line of
+its own: a status line segment `{ value = "status" }` (see Plugin UI) shows
+these segments, joined.
 
 ```lua
 h7.status(function(ctx)
@@ -456,14 +667,19 @@ event's text. A client that does not advertise `ui` sees nothing of this.
 **Regions.** `sidebar`: a column at the right edge, shown only when the
 terminal is at least 80 columns wide (it hides below that). `bottom`: rows
 between the transcript and the input. `overlay`: a modal on one window, opened
-with `ctx.overlay`. The transcript, input, status line and approval bar are
-unchanged; panels only take space beside them. Every panel's title carries the
-name of the plugin that owns it, so a panel cannot pass for part of H7.
+with `ctx.overlay`. `header` and `statusline`: the top bar and the row under
+the input, one row of segments each (`h7.ui.header`, `h7.ui.statusline`),
+zero rows while no plugin fills them. `inline`: a picker that takes over the
+area above the input like `/permissions` does (`h7.ui.pick`). The transcript,
+input and approval card are unchanged; panels only take space beside them.
+Every panel's title, and every inline picker's, carries the name of the plugin
+that owns it (a picker's starts with `[plugin]`), so neither can pass for part
+of H7.
 
 **Widgets.** A *line* is a string, a span `{ text, style? }`, or an array of
 either. A style is one of the tokens `text dim accent title code ok warn error`
 (never a colour; the theme chooses). With `--no-color` nothing is styled and
-the selected row is marked with `▸`.
+the selected row is marked with `›` (ASCII `>`).
 
 ```lua
 { type = "text", lines = { "hello", { { text = "ok", style = "ok" }, " done" } } }
@@ -483,6 +699,63 @@ the selected row is marked with `▸`.
 | `h7.ui.remove(id)` | removes a panel. |
 | `h7.ui.notify(text, { level?, timeout_ms? })` | a toast in every window; level `info`, `warn` or `error`. Returns false past 3 per 5 s. |
 | `h7.ui.formatter(name, fn)` | while loading: `fn(data)` returns a string or an array of lines, to show the plugin's custom event `name` in transcripts. |
+| `h7.ui.header(segments, { id?, priority?, session? })` | sets this plugin's part of the top bar (`id` defaults to `header`; one plugin may hold several). An empty list removes it. Call it again any time: a call that changes nothing sends nothing. |
+| `h7.ui.statusline(segments, { id?, priority?, session? })` | the same for the status line (`id` defaults to `statusline`). |
+| `h7.ui.pick{ title?, items, on_pick?, on_cancel?, client?, id?, placeholder?, session? }` | opens an inline picker. `items` are strings or `{ label, hint?, value? }`; `on_pick(value, ctx)` gets the item's `value` (any Luau value; the label when there is none). With `client = ctx.client` it shows on that window only; without, on every window, and the first answer closes it everywhere. Typing filters, Enter picks, Esc cancels. |
+| `h7.ui.clear(region, id?)` | removes this plugin's `header`, `statusline` or `inline` picker (`id` as above; a picker's defaults to `pick`). Returns whether something went. |
+
+**Bars.** A segment is a string or a table:
+
+| Field | Meaning |
+|---|---|
+| `text` | what it says. With `value`, a template: `{}` stands for the value (without `{}` the value follows the text). |
+| `value` | a live value the window keeps current, with no plugin code running: `session_id`, `session_name` (its `role` label, else its short id), `cwd`, `cwd_name`, `model`, `mode` (`ask first`, `bypass`, ...), `backend`, `state`, `git_branch`, `sessions` (how many), `running` (how many work on a turn), `queued`, `status` (the `h7.status` segments), `hints` (the keys that do something now) and `version`. A segment whose value is empty is not shown. |
+| `tone` | a style token (`text dim accent title code ok warn error`); `fg` and `bg` take a token or `#rrggbb` (ignored with `--no-color`). |
+| `bold`, `italic`, `underline` | booleans. |
+| `align` | `left` (default), `center` or `right`. |
+| `priority` | which segments stay when the row is too narrow: the lowest go first. Defaults to the call's `priority`. |
+
+Segments are drawn as they are, with no space between them: plugins choose
+their own spacing. Several plugins' bars share the row in order of `priority`
+(highest first, then by plugin name): within each alignment their segments
+follow one another in that order. A newer server may add fields; an older
+window ignores them. Plugins never draw over the `bypass` tag: it is on the
+input row, not in a bar.
+
+An example (it would go in `$H7_HOME/plugins/chrome/init.luau`; H7 ships
+none):
+
+```lua
+h7.ui.header({
+    { text = " h7.dev ", tone = "accent", bold = true },
+    { value = "session_name", text = " {} ", tone = "dim" },
+    { value = "model", text = " {} ", align = "right" },
+}, { priority = 10 })
+
+h7.ui.statusline({
+    { value = "mode", text = " {} ", tone = "dim" },
+    { value = "git_branch", text = " on {} ", tone = "accent" },
+    { value = "hints", text = "{} ", align = "right", tone = "dim", priority = -1 },
+})
+
+h7.command("colour", function(_, ctx)
+    h7.ui.pick({
+        client = ctx.client,
+        title = "Header colour",
+        items = {
+            { label = "Red", hint = "warm", value = "#ff5f5f" },
+            { label = "Blue", hint = "cool", value = "#5f87ff" },
+        },
+        on_pick = function(colour, ctx)
+            h7.ui.header({ { text = " h7.dev ", fg = colour, bold = true } }, { priority = 10 })
+            ctx.notify("header is " .. colour)
+        end,
+    })
+end)
+```
+
+Neither a picker nor any other UI call can change the permission mode: only
+you do, with `/permissions`, Shift+Tab or `--permission-mode`.
 
 A handler receives `(item, ctx)`, and a command receives `(args, ctx)`. Besides
 the usual `ctx` functions, `ctx` has `ctx.overlay(spec)` (a panel for that
@@ -506,7 +779,7 @@ h7.command("build", function(_, ctx)
 end)
 ```
 
-**Keys.** F2 moves focus to the next plugin panel; Esc returns to the input. In a focused list, picker or
+**Keys.** `/panels` (or a key bound to `focus_panels`) moves focus to the next plugin panel; Esc returns to the input. In a focused list, picker or
 table: Up and Down, PageUp and PageDown move; Enter chooses the row. In a
 picker, typing filters the rows. An overlay takes the keys at once, and Esc
 cancels it. Ctrl+C cancels it too and then does what it always does
@@ -514,7 +787,8 @@ cancels it. Ctrl+C cancels it too and then does what it always does
 never keep a window from interrupting or quitting.
 
 **Limits.** A panel is at most 64 KiB, with at most 2000 items or rows, 500
-text lines, 16 spans per line, 8 table columns and a 64-character title. A
+text lines, 16 spans per line, 32 bar segments, 8 table columns and a
+64-character title. Bars and inline pickers count as panels. A
 plugin has at most 8 panels and a window at most 4 overlays; a toast is at most
 200 characters and lasts 0.5 to 30 seconds. Over a limit or with an invalid
 spec the call raises an error in the plugin; `h7.ui.update` on an unknown panel raises `not_found`. A handler runs with a 10 second
@@ -694,6 +968,7 @@ Everything lives in the H7 home: `$H7_HOME` if set, otherwise `~/.h7`.
   repositories.
 - `install.lock` (machine-only): held while `h7 plugin install`, `update`,
   `remove` or `sync` runs, so two of them never overlap.
+- `themes/`: theme files, `<name>.toml` (see Colours).
 - `memory/`: the memory store (`global.json`, `project/`, `session/`).
 - `plugin-data/<name>/`: a plugin's own data directory (`{data}`), created on
   first use.
@@ -783,8 +1058,8 @@ Every backend now speaks the same vocabulary inside H7:
   `plugin` or `other`. The agent's own tool name stays beside it.
 - A new event, `notice` (`level` `info`, `warn` or `error`, and a `text`),
   carries messages from H7 itself or from plugins.
-- The UI shows the kind next to each tool call (`⏵ Write (edit)  probe.txt`),
-  and shows notices: `info` and `warn` as `·` lines, `error` as a `✗` line.
+- The UI uses the kind to name and colour each tool call, and shows
+  notices: `info` and `warn` as `·` lines, `error` as a `✗` line.
   `run`, `attach` and `send` print `[notice] ...` on stdout and
   `[warning] ...` or `[error] ...` on stderr; their `[tool]` and
   `[approval]` lines are unchanged.
@@ -805,9 +1080,10 @@ no plugins.** The examples in `crates/h7-plugin/tests/plugins/` (`ask`,
 never installs, embeds or documents them as something to install. They are
 there to read as examples of the API.
 
-**Built-in commands.** `/model [name]` and `/mode [name]` switch the model and
-the permission mode of the session (without a name they list what the backend
-offers). Together with `/help` they are the only built-in commands, and a
+**Built-in commands.** `/model [name]` and `/permissions [mode]` switch the
+model and the permission mode of the session (without a name they list what
+the backend offers; the terminal UI opens an inline picker for both). There
+is no `/mode`. Together with `/help` they are the only built-in commands, and a
 plugin cannot register their names. H7 has no memory, ask or git-status
 feature of its own: `crates/h7-plugin/tests/plugins/` shows how to write them.
 
@@ -827,7 +1103,7 @@ network = false                                           # reserved: true fails
 
 Unknown keys fail the load. A plugin without permissions loads as before. One
 that asks for permissions does not run at all until you approve exactly that
-list: the TUI shows an approval bar (`a` approve, `d` deny, `Esc` later), and
+list: the TUI shows an approval card (`a` approve, `d` deny, `Esc` later), and
 `h7 plugin approve <name>` (asks y/N; `--yes` skips it) and `h7 plugin deny
 <name>` do it from a script. Any change of the list, even a narrower one,
 asks again. A call outside the grant raises `permission_denied`.
@@ -837,10 +1113,10 @@ asks again. A call outside the grant raises `permission_denied`.
 | Call | Grant | Meaning |
 |---|---|---|
 | `ctx.attach(text)` | none | Queues `text` for the session's next user message; it is recorded as a `context` line. |
-| `ctx.set_model(name)`, `ctx.set_mode(name)` | none | Switches the plugin's own session; checked against `ctx.backend.models` / `.modes`. Only a mode in which the agent asks before it edits a file or runs a command (Claude `default`, `plan`; Codex `read-only`, `plan`): any other (`acceptEdits`, `bypassPermissions`, `dontAsk`, `full-access`, ...) raises `permission_denied`. Only you pick those, with `/mode` or `--permission-mode`. |
+| `ctx.set_model(name)` | none | Switches the plugin's own session model; checked against `ctx.backend.models`. There is no function that changes the permission mode: only you do, with `/permissions` or `--permission-mode`. |
 | `ctx.backend`, `ctx.model`, `ctx.mode`, `ctx.cwd` | none | What the session runs on. |
 | `h7.sessions.list()`, `get(id)`, `history(id, from_seq, limit)`, `wait(id, { until, turn, timeout })` | `sessions = "read"` | Look at sessions and wait for a turn. |
-| `h7.sessions.create`, `send`, `interrupt`, `close` | `sessions = "drive"` | Run other sessions, in any folder (the `fs` grants do not limit `cwd`), and steer their agents with the plugin's own messages. Only in a mode in which the agent asks before it edits a file or runs a command, as for `ctx.set_mode`; no mode means the backend's default, which for Codex does not ask, so a Codex session needs `permission_mode = "read-only"`. Another `permission_mode` raises `permission_denied`, and so does `send` into a session you put in another mode. This does not promise that you are asked: your own allow rules still apply, and any plugin's hook can answer with `ctx.approve`. Plugins are trusted code. |
+| `h7.sessions.create`, `send`, `interrupt`, `close` | `sessions = "drive"` | Run other sessions, in any folder (the `fs` grants do not limit `cwd`), and steer their agents with the plugin's own messages. Only in a mode in which the agent asks before it edits a file or runs a command, as for the sessions a plugin may create; no mode means the backend's default, which for Codex does not ask, so a Codex session needs `permission_mode = "read-only"`. Another `permission_mode` raises `permission_denied`, and so does `send` into a session you put in another mode. This does not promise that you are asked: your own allow rules still apply, and any plugin's hook can answer with `ctx.approve`. Plugins are trusted code. You can lift the mode rule for one plugin (below). |
 | `h7.memory.get / set / delete / list / update` and `ctx.memory.*` | `memory = [scopes]` | The memory store. |
 | `h7.on("memory_changed", fn)` | any memory scope | Told when a memory entry changes. |
 | `h7.fs.read / write / list / exists` | `fs.read`, `fs.write` | Files under granted prefixes. |
@@ -849,8 +1125,30 @@ asks again. A call outside the grant raises `permission_denied`.
 | `h7.status_changed()` | none | Asks for the status segments to be recomputed. |
 | `h7.setting(key, spec)`, `h7.settings.get(key)` | none | Settings (see Settings). |
 | `h7.command(name, { description, args }, fn)` | none | Declared arguments (`path`, `enum`, `rest`, ...) with `complete = fn(prefix, ctx)`. |
-| `h7.key(key, command, args)` | none | Binds a key in clients to a plugin command (at load time); not to the built-ins /help, /model, /mode. |
+| `h7.key(key, command, args)` | none | Binds a key in clients to a plugin command (at load time); not to the built-ins /help, /model, /permissions. |
 | `h7.tool({ ..., timeout_ms }, fn(input, ctx))` | none | Tools get a `ctx` and a timeout up to 600 000 ms. |
+
+**Granting a mode that never asks.** To let one plugin start sessions in
+such a mode, and send into sessions that run in it, list the modes in its
+table of `config.toml`, by hand:
+
+```toml
+[plugins.dispatch]
+allow_modes = ["bypassPermissions"]
+```
+
+The grant is for that plugin only, by its name; `bypassPermissions` and
+Codex's `full-access` grant each other. Each session started this way says
+`dispatch started a session in bypass (granted in config.toml)` in its
+transcript and in the server log, and carries the usual red `bypass` tag.
+Only you can write the grant: no plugin can declare `allow_modes` as a
+setting, and `h7 config set` refuses it.
+
+> **Warning.** In these modes the agent edits files and runs commands
+> without asking anyone. A granted plugin can start such agents in any
+> folder and tell them what to do: grant it only to a plugin whose code you
+> have read and trust as much as yourself, and remove the line when you no
+> longer need it.
 
 Examples, all from the test plugins:
 
@@ -1058,16 +1356,15 @@ reaches Claude as one user message.
 
 - Two real backends: Claude Code and Codex.
 - No network API for plugins, and path grants are prefixes, not globs.
-- No plugin UI beyond commands, status segments and key bindings (M8). The
-  UI's command list refreshes on start, on `/help`, on Tab and when a plugin
-  changes it.
-- One UI theme, no configuration file: the keys and colours are fixed.
-- The UI shows text as plain wrapped text: no Markdown rendering, no syntax
-  highlighting, no diffs.
+- The UI's command list refreshes on start, on `/help`, on Tab and when a
+  plugin changes it.
+- Enter, Esc, Ctrl+C, Tab, Shift+Tab, the arrows, PageUp/PageDown, Home, End,
+  Backspace and Delete cannot be rebound.
+- No syntax highlighting in code blocks or diffs.
 - A transcript in the UI holds at most 10 000 items, and the UI has no key
   that jumps to its top: PageUp and the mouse wheel are the only way up.
 - `h7 ls` does not show queued messages or pending approvals.
-- Every session keeps its backend process running until it is closed (Ctrl+W
+- Every session keeps its backend process running until it is closed (`/close`
   in the UI, `h7 close <id>`) or `h7 server stop`; nothing reaps idle
   sessions yet.
 - Sessions are not restored after a server restart: the `.jsonl` logs are

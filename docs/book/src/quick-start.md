@@ -35,7 +35,7 @@ Press `y` to allow, `n` or Esc to deny, `v` to see the whole request. See
 
 ## Leave and come back
 
-Press **Ctrl+D** (on an empty input) or **Ctrl+C** twice to quit the window.
+Press **Ctrl+C** twice to quit the window.
 The session keeps running on the server. Run `h7` again in the same directory
 and you are back where you were.
 
