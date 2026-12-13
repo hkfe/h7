@@ -1866,6 +1866,18 @@ impl Log {
                     .chain(&self.queue)
                     .flat_map(|q| q.incoming.iter().map(|i| i.envelope.clone()))
                     .collect(),
+                on_done: self
+                    .tunnel_waiting
+                    .iter()
+                    .chain(
+                        self.held
+                            .iter()
+                            .chain(&self.queue)
+                            .flat_map(|q| q.incoming.iter()),
+                    )
+                    .filter(|i| !i.on_done.is_default())
+                    .map(|i| (i.envelope.id.clone(), i.on_done))
+                    .collect(),
             },
             closed: self.closed,
         }
@@ -2042,8 +2054,13 @@ impl Session {
                 .into_iter()
                 .map(|envelope| Incoming {
                     text: crate::tunnel::render(&envelope, &tunnel.describe(&envelope.from)),
+                    on_done: snap
+                        .tunnel
+                        .on_done
+                        .get(&envelope.id)
+                        .copied()
+                        .unwrap_or_default(),
                     envelope,
-                    on_done: crate::tunnel::OnDone::default(),
                 })
                 .collect();
             log.inbox = snap.tunnel.inbox;
@@ -4193,7 +4210,12 @@ fn reconcile(snap: &SessionSnapshot, events: &[(u64, AgentEvent)]) -> Reconciled
                 .map(|envelope| Incoming {
                     text: crate::tunnel::render(envelope, &envelope.from),
                     envelope: envelope.clone(),
-                    on_done: crate::tunnel::OnDone::default(),
+                    on_done: snap
+                        .tunnel
+                        .on_done
+                        .get(&envelope.id)
+                        .copied()
+                        .unwrap_or_default(),
                 })
                 .collect(),
             // A turn the snapshot gates comes back from its sender, so the

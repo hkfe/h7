@@ -1341,6 +1341,51 @@ async fn a_held_message_is_held_again_after_a_restart() {
 }
 
 #[tokio::test]
+async fn a_waiting_message_keeps_its_on_done_across_a_restart() {
+    let _home = TempHome::new();
+    let (sender, sent) = {
+        let old = manager();
+        let a = create(&old, params(None)).await;
+        let b = create(&old, params(None)).await;
+        let _busy = hold(&old, &b).await;
+        let mut out = tell(&s(&a), &b, "and wake me");
+        out.on_done = OnDone::Wake;
+        let sent = old.tunnel().send(out).await.unwrap();
+        old.suspend_all("server_stop").await;
+        let saved = crate::snapshot::read(&crate::snapshot::path(
+            &h7_protocol::paths::sessions_dir(),
+            &b,
+        ))
+        .unwrap();
+        assert_eq!(saved.tunnel.on_done.get(&sent.id), Some(&OnDone::Wake));
+        (a, sent.id)
+    };
+
+    let new = waking_manager();
+    let loaded = new.load_suspended();
+    let mut sub = new.subscribe(&sender, 0).unwrap();
+    // The target has a message waiting, so it respawns at load; when its turn
+    // ends the sender is woken with a turn message, not told in its inbox.
+    new.respawn_loaded(&loaded, ResumePolicy::Lazy).await;
+    let events = follow(&mut sub, |e| {
+        matches!(
+            e,
+            AgentEvent::Tunnel {
+                dir: Direction::In,
+                ..
+            }
+        )
+    })
+    .await;
+    let Some((_, AgentEvent::Tunnel { envelope, via, .. })) = events.last() else {
+        unreachable!()
+    };
+    assert_eq!(envelope.kind, MessageKind::System);
+    assert_eq!(envelope.reply_to.as_deref(), Some(sent.as_str()));
+    assert_eq!(*via, Via::Turn);
+}
+
+#[tokio::test]
 async fn a_restored_ask_past_its_deadline_expires() {
     let _home = TempHome::new();
     let sessions = Arc::new(manager());
