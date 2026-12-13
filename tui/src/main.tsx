@@ -44,7 +44,7 @@ async function run(args: Extract<Args, { kind: "run" }>) {
     exitOnCtrlC: false,
     useMouse: false,
     autoFocus: false,
-    clearOnShutdown: false,
+    clearOnShutdown: true,
     targetFps: 60,
     useKittyKeyboard: { events: process.platform === "win32" },
   })

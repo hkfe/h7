@@ -80,6 +80,21 @@ test("a paste that arrives as fast keys is not sent line by line", async () => {
   expect(sent(w, "session.send")).toEqual([])
 })
 
+test("a key held back for paste detection still tells the screen, which then ticks it in", async () => {
+  w = await world()
+  let now = 0
+  Object.assign(w.app, { now: () => now })
+  let changes = 0
+  w.app.onChange(() => changes++)
+  w.app.input({ name: "char", char: "y" })
+  // The screen schedules the tick when told of a change; without one the key waits for the next.
+  expect(changes).toBe(1)
+  expect(w.app.composer.text()).toBe("")
+  now = w.app.burst.deadline()!
+  w.app.tick()
+  expect(w.app.composer.text()).toBe("y")
+})
+
 test("an empty message is not sent", async () => {
   w = await world()
   type(w.app, "   ")
