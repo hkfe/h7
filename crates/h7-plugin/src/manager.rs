@@ -46,6 +46,7 @@ use crate::instance::{Budgets, Health, HookResult, InstanceConfig, PluginHandle}
 use crate::limits::DEFAULT_MEMORY_BYTES;
 use crate::link::AbortOnDrop;
 use crate::link::SessionLink;
+use crate::logbook::LogBook;
 use crate::permissions::{Grants, Manifest, read_manifest};
 
 pub struct ManagerOptions {
@@ -221,6 +222,8 @@ pub struct PluginManager {
     forwarder: Mutex<Option<AbortOnDrop<()>>>,
     /// Plugins loaded from folders outside `plugins/` by `h7 plugin dev` (Task 5), by name.
     pub(crate) dev_dirs: Mutex<BTreeMap<String, PathBuf>>,
+    /// Every plugin's recent log lines, for `h7 plugin logs` (Task 4).
+    pub(crate) logbook: Arc<LogBook>,
 }
 
 impl PluginManager {
@@ -241,6 +244,7 @@ impl PluginManager {
             status_dirty: Arc::new(watch::channel(0).0),
             forwarder: Mutex::new(None),
             dev_dirs: Mutex::new(BTreeMap::new()),
+            logbook: LogBook::new(),
         })
     }
 
@@ -304,6 +308,7 @@ impl PluginManager {
         let mut config = InstanceConfig::new(name, dir, self.link.get().cloned());
         config.grants = grants;
         config.manifest = manifest.map(|m| *m);
+        config.log_sink = Some(self.logbook.sink(name));
         let dirty = Arc::clone(&self.status_dirty);
         config.status_dirty = Some(Arc::new(move || {
             dirty.send_modify(|n| *n += 1);
@@ -462,7 +467,7 @@ impl PluginManager {
         outcome
     }
 
-    fn info(&self, name: &str) -> Option<PluginInfo> {
+    pub(crate) fn info(&self, name: &str) -> Option<PluginInfo> {
         self.infos().get(name).cloned()
     }
 
@@ -503,6 +508,12 @@ impl PluginManager {
 
 #[async_trait::async_trait]
 impl PluginHost for PluginManager {
+    fn devtools(&self) -> Option<Arc<dyn h7_server::devtools::DevTools>> {
+        self.me
+            .upgrade()
+            .map(|me| me as Arc<dyn h7_server::devtools::DevTools>)
+    }
+
     async fn start(&self, actions: Arc<dyn SessionActions>) {
         let _control = self.control.lock().await;
         let _ = self.link.set(SessionLink {

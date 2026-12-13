@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use h7_client::{Client, ClientError};
+use h7_protocol::devtools::{PluginLogLine, PluginLogsParams, PluginLogsResult};
 use h7_protocol::methods::{Empty, capability, method};
 use h7_protocol::paths::plugins_dir;
 use h7_protocol::plugin::{
@@ -56,6 +57,16 @@ pub enum PluginCommand {
     },
     /// Remove a plugin installed from a registry (its data in plugin-data/ stays).
     Remove { name: String },
+    /// Show a plugin's recent log lines.
+    Logs {
+        name: String,
+        /// Only the last N lines.
+        #[arg(short = 'n', long = "lines")]
+        lines: Option<usize>,
+        /// Keep printing new lines until Ctrl+C.
+        #[arg(long)]
+        follow: bool,
+    },
     /// Make plugins/ match plugins.lock: install what is missing, remove what h7 installed and the lock dropped.
     Sync {
         /// Also replace plugin folders that were edited by hand.
@@ -76,7 +87,7 @@ pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
         other => other,
     };
     super::runtime()?.block_on(async {
-        let client = connect(true).await?;
+        let mut client = connect(true).await?;
         if !client.has_capability(capability::PLUGINS) {
             eprintln!("h7: the server runs without plugins (H7_DISABLE_PLUGINS=1?)");
             return Ok(ExitCode::FAILURE);
@@ -147,6 +158,11 @@ pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
                 Ok(ExitCode::SUCCESS)
             }
             PluginCommand::Approve { name, yes } => approve(&client, &name, yes).await,
+            PluginCommand::Logs {
+                name,
+                lines,
+                follow,
+            } => logs(&mut client, &name, lines, follow).await,
             PluginCommand::Deny { name } => {
                 let list: PluginListResult = client.request(method::PLUGIN_LIST, Empty {}).await?;
                 let set = list
@@ -175,6 +191,70 @@ pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
             }
         }
     })
+}
+
+/// One line of `h7 plugin logs`: local time, level, text, with control characters escaped.
+pub(crate) fn log_line_text(line: &PluginLogLine) -> String {
+    let time = i64::try_from(line.at_ms)
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|| "--:--:--".into());
+    format!(
+        "{time} {:<5} {}",
+        printable(&line.level),
+        printable(&line.text)
+    )
+}
+
+async fn logs(
+    client: &mut Client,
+    name: &str,
+    last: Option<usize>,
+    follow: bool,
+) -> anyhow::Result<ExitCode> {
+    if !client.has_capability(capability::PLUGIN_LOGS) {
+        eprintln!("h7: this server keeps no plugin logs (it predates them)");
+        return Ok(ExitCode::FAILURE);
+    }
+    let mut notes = client.take_notifications();
+    let params = PluginLogsParams {
+        name: name.to_owned(),
+        last,
+        follow,
+    };
+    let Some(result) =
+        call::<_, PluginLogsResult>(client, method::PLUGIN_LOGS, params, Some(name)).await?
+    else {
+        return Ok(ExitCode::FAILURE);
+    };
+    for line in &result.lines {
+        println!("{}", log_line_text(line));
+    }
+    let Some(notes) = notes.as_mut().filter(|_| follow) else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    loop {
+        tokio::select! {
+            note = notes.recv() => match note {
+                Some(n) if n.method == method::PLUGIN_LOG => {
+                    if let Ok(line) = serde_json::from_value::<PluginLogLine>(n.params) {
+                        println!("{}", log_line_text(&line));
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    eprintln!("h7: the server went away");
+                    return Ok(ExitCode::FAILURE);
+                }
+            },
+            _ = tokio::signal::ctrl_c() => return Ok(ExitCode::SUCCESS),
+        }
+    }
 }
 
 async fn answer(
@@ -356,6 +436,25 @@ pub fn list_text(infos: &[PluginInfo], dir: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_log_line_prints_time_level_and_text() {
+        let line = PluginLogLine {
+            plugin: "p".into(),
+            seq: 1,
+            at_ms: 0,
+            level: "warn".into(),
+            text: "bad\u{1b}[31m thing".into(),
+        };
+        let text = log_line_text(&line);
+        assert!(text.ends_with(" warn  bad\\u{1b}[31m thing"), "{text}");
+        let time = text.split(' ').next().unwrap_or_default();
+        assert_eq!(time.len(), 8, "{text}");
+        assert!(
+            time.chars().all(|c| c.is_ascii_digit() || c == ':'),
+            "{text}"
+        );
+    }
 
     #[test]
     fn list_aligns_columns() {
