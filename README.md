@@ -389,6 +389,7 @@ hidden behind it in the window.
 | `/new` | a new session in the current directory |
 | `/close` | close this session (asks `y/n`) |
 | `/panels` | focus the next plugin panel; esc returns to the input |
+| `/jobs` | the plugins' durable jobs with state, plugin and age; enter shows one, `c` cancels it after `y/n` |
 | `/model [name]` | switch the model; without a name, an inline list |
 | `/permissions [mode]` | switch the permission mode; without a mode, an inline list |
 | `/retry` | send the session's last failed message again (see [Resume](#resume)) |
@@ -801,7 +802,7 @@ in the sessions it sent to), and a changed file waits for them, at most 10
 minutes (`h7 plugin list` shows `reload pending`). Durable jobs do not hold up
 a reload: they resume from their last checkpoint. They run at least once, not
 exactly once. `h7 plugin jobs [name]` lists them; `h7 plugin jobs cancel <id>`
-asks one to end.
+asks one to end; in the window, `/jobs` does both.
 
 **Writing plugins.** `h7 plugin dev <dir>` loads a plugin from a folder until
 Ctrl+C, reloads it on every save and prints its log. `h7 plugin test <dir>`
