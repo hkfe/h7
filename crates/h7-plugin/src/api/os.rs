@@ -112,6 +112,14 @@ async fn ask(
         Ok(actions.os(&plugin, op).await)
     })
     .await?;
+    // A window (or a newer server) is not trusted with the limit: too much text is a failure.
+    if result
+        .text
+        .as_ref()
+        .is_some_and(|text| text.len() > CLIPBOARD_MAX_BYTES)
+    {
+        return Ok(Reply(OsResult::fail(reason::FAILED)));
+    }
     Ok(Reply(result))
 }
 
@@ -277,6 +285,24 @@ mod tests {
                 "os test-plugin clipboard_set new"
             ]
         );
+    }
+
+    #[test]
+    fn too_much_clipboard_text_is_a_failure() {
+        let actions = Arc::new(RecordingActions::default());
+        let huge = "x".repeat(crate::limits::CLIPBOARD_MAX_BYTES + 1);
+        actions
+            .os_results
+            .lock()
+            .unwrap()
+            .push_back(OsResult::with_text(huge));
+        let out = run(
+            grants(false, ClipboardAccess::Read),
+            actions,
+            r#"local r = h7.os.clipboard.get()
+               return tostring(r.ok), r.reason, tostring(r.text)"#,
+        );
+        assert_eq!(out, ["false", "failed", "nil"]);
     }
 
     #[test]

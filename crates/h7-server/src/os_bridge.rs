@@ -128,18 +128,25 @@ impl OsRouter {
                 return OsResult::fail(reason::FAILED);
             }
         };
-        if !window.send(Message::Notification(note)).await {
-            self.pending().remove(&id);
-            return OsResult::fail(reason::NO_WINDOW);
-        }
-        match tokio::time::timeout(OS_REQUEST_TIMEOUT, answer).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => OsResult::fail(reason::NO_WINDOW),
-            Err(_) => {
-                self.pending().remove(&id);
-                OsResult::fail(reason::TIMEOUT)
+        // One deadline for delivering the request and getting the answer; a window that leaves
+        // at any point (also before `forget_client` could see this request) is `no_window`.
+        let deadline = tokio::time::Instant::now() + OS_REQUEST_TIMEOUT;
+        let exchange = async {
+            if !window.send(Message::Notification(note)).await {
+                return OsResult::fail(reason::NO_WINDOW);
             }
-        }
+            answer
+                .await
+                .unwrap_or_else(|_| OsResult::fail(reason::NO_WINDOW))
+        };
+        let result = tokio::select! {
+            done = tokio::time::timeout_at(deadline, exchange) => {
+                done.unwrap_or_else(|_| OsResult::fail(reason::TIMEOUT))
+            }
+            () = window.wait_disconnected() => OsResult::fail(reason::NO_WINDOW),
+        };
+        self.pending().remove(&id);
+        result
     }
 
     async fn on_server(&self, op: OsOp) -> OsResult {
