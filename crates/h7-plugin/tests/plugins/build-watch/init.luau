@@ -5,8 +5,8 @@ end)
 h7.ui.formatter("done", function(data)
     return { { text = "build done: " .. tostring(data.ok) } }
 end)
-h7.tool({ name = "build", description = "emits", input_schema = { type = "object" } }, function(input)
-    h7.emit("build-watch:done", { ok = true }, input.session and { session = input.session } or nil)
+h7.tool({ name = "build", description = "emits", input_schema = { type = "object" } }, function()
+    h7.emit("build-watch:done", { ok = true })
     return "emitted"
 end)
 h7.tool({ name = "heard-self", description = "what build-watch heard", input_schema = { type = "object" } }, function()
