@@ -11,7 +11,7 @@ use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::FutureExt;
@@ -294,10 +294,14 @@ fn lua_fault(error: mlua::Error) -> Fault {
 }
 
 pub(crate) enum Job {
+    /// A bus event for the plugin's hooks. The caller waits until `deadline` and then goes on
+    /// without the plugin; `started` says whether the job got to run before that, so time spent
+    /// queued behind the plugin's other work is not counted as an overrun.
     Hook {
         session_id: String,
         event: AgentEvent,
         deadline: Instant,
+        started: Arc<AtomicBool>,
         reply: oneshot::Sender<Result<HookResult, Fault>>,
     },
     Command {
@@ -725,17 +729,26 @@ impl PluginHandle {
             return unchanged(event);
         }
         let deadline = Instant::now() + self.budgets.hook;
+        let started = Arc::new(AtomicBool::new(false));
         let answer = self
             .submit(deadline, |reply| Job::Hook {
                 session_id: session_id.to_owned(),
                 event: event.clone(),
                 deadline,
+                started: Arc::clone(&started),
                 reply,
             })
             .await
             .and_then(|result| result);
         match answer {
             Ok(result) => result,
+            // The bus keeps its time limit, so the hook is skipped; but it never ran, so it
+            // waited behind the plugin's other jobs and did not overrun.
+            Err(Fault::Timeout) if !started.load(Ordering::SeqCst) => {
+                tracing::warn!(plugin = %self.name, event = event.type_name(),
+                    "hook skipped: still queued behind the plugin's other jobs at its deadline");
+                unchanged(event)
+            }
             Err(fault) => {
                 self.note_fault(&fault);
                 unchanged(event)
@@ -1259,8 +1272,12 @@ impl Shared {
                 session_id,
                 event,
                 deadline,
+                started,
                 reply,
             } => {
+                if Instant::now() < deadline {
+                    started.store(true, Ordering::SeqCst);
+                }
                 let _ = reply.send(self.hook(&session_id, event, deadline).await);
             }
             Job::Command {
@@ -1912,7 +1929,6 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicBool;
 
     use h7_protocol::event::NoticeLevel;
     use h7_server::plugins::SessionActions;
@@ -2067,6 +2083,7 @@ mod tests {
                 session_id: "s".into(),
                 event: text("a"),
                 deadline: past,
+                started: Arc::default(),
                 reply,
             })
             .unwrap();
@@ -2106,6 +2123,7 @@ mod tests {
                 session_id: "s".into(),
                 event: text("a"),
                 deadline: Instant::now() + Duration::from_secs(30),
+                started: Arc::default(),
                 reply,
             };
             p.handle.jobs.try_send(job).unwrap();
@@ -2118,6 +2136,44 @@ mod tests {
         for answer in replies {
             assert!(answer.await.is_ok());
         }
+    }
+
+    #[tokio::test]
+    async fn a_hook_queued_behind_a_busy_thread_is_skipped_but_no_fault() {
+        let p = start(
+            r#"local seen = 0
+               h7.on("assistant_text", function() seen = seen + 1 end)
+               h7.command("block", function() test_block(300) end)
+               h7.tool({ name = "seen", description = "seen", input_schema = { type = "object" } },
+                       function() return tostring(seen) end)"#,
+            None,
+            |_| {},
+        )
+        .await;
+        let blocker = Arc::clone(&p.handle);
+        let blocked = tokio::spawn(async move { blocker.command("s", "block", "").await });
+        // The thread is now inside a poll that does not return: the hooks wait in the queue for
+        // longer than the hook budget, and the bus goes on without them.
+        tokio::time::sleep(ms(50)).await;
+        let hooks = (0..FAULT_LIMIT).map(|_| p.handle.hook("s", text("a")));
+        for result in futures_util::future::join_all(hooks).await {
+            assert_eq!(result.event, Some(text("a")));
+        }
+        blocked.await.unwrap().unwrap();
+        // They never ran (a job past its deadline runs nothing), and none counted as a fault.
+        assert_eq!(p.handle.tool("seen", serde_json::json!({})).await.text, "0");
+        assert_eq!(p.handle.faults(), 0);
+        assert!(p.handle.is_running());
+        // A hook that starts and overruns still counts.
+        let slow = start(
+            r#"h7.on("assistant_text", function() test_block(300) end)"#,
+            None,
+            |_| {},
+        )
+        .await;
+        let result = slow.handle.hook("s", text("a")).await;
+        assert_eq!(result.event, Some(text("a")));
+        assert_eq!(slow.handle.faults(), 1);
     }
 
     #[tokio::test]
