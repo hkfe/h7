@@ -1,7 +1,7 @@
 [plugin]
 description = "A web_fetch tool for agents: readable text from pages on the hosts you approve"
 api = 2
-version = "0.1.0"
+version = "0.1.1"
 
 [permissions]
 # The hosts web_fetch may reach. Edit the list to suit you (h7 asks you to approve the
