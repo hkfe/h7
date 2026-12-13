@@ -20,6 +20,7 @@ use h7_protocol::codec::{MessageReader, write_message};
 use h7_protocol::event::SessionState;
 use h7_protocol::event::{AgentEvent, NoticeLevel};
 use h7_protocol::methods::{ClientKind, HelloResult, capability};
+use h7_protocol::os::OsOp;
 use h7_protocol::plugin::{
     ArgKind, ArgSpec, CommandInfo, KeyBinding, PermissionSet, PluginInfo, PluginState,
     StatusSegment, ToolCallResult, ToolInfo,
@@ -275,16 +276,20 @@ impl Ui {
             tools: Default::default(),
             keymap: crate::tui::keys::Keymap::classic(),
             reconnect: None,
+            os: None,
             fault: None,
         };
         adjust(&mut options);
-        let client = connect_with(vec![
+        let mut capabilities: Vec<String> = vec![
             capability::COMMANDS.into(),
             capability::COMPLETION.into(),
             capability::INPUT_HOOKS.into(),
             capability::PLUGIN_APPROVALS.into(),
-        ])
-        .await;
+        ];
+        if options.os.is_some() {
+            capabilities.push(capability::OS.into());
+        }
+        let client = connect_with(capabilities).await;
         let screen = Arc::new(Mutex::new(TestBackend::new(COLUMNS, ROWS)));
         let (draws_tx, draws) = watch::channel(0);
         let backend = SharedBackend {
@@ -1082,6 +1087,7 @@ async fn a_failed_request_comes_back_with_the_effect_that_failed() {
         tools: Default::default(),
         keymap: Default::default(),
         reconnect: None,
+        os: None,
         fault: None,
     };
     let (outcomes, mut answered) = mpsc::unbounded_channel();
@@ -1318,6 +1324,7 @@ async fn a_failed_list_after_a_close_is_reported_as_a_failed_list() {
         tools: Default::default(),
         keymap: Default::default(),
         reconnect: None,
+        os: None,
         fault: None,
     };
     let (outcomes, mut answered) = mpsc::unbounded_channel();
@@ -2367,6 +2374,137 @@ async fn mentions_pop_up_and_a_refused_message_comes_back() {
     for _ in 0.."my secret".len() {
         ui.key(KeyCode::Backspace);
     }
+
+    ui.quit().await;
+    server.stop().await;
+}
+
+/// A plugin host whose `/notify`, `/copy` and `/paste` ask the server for OS actions and
+/// notice the answer.
+struct OsHost {
+    actions: Mutex<Option<Arc<dyn SessionActions>>>,
+    changes: watch::Sender<u64>,
+}
+
+#[async_trait::async_trait]
+impl PluginHost for OsHost {
+    async fn start(&self, actions: Arc<dyn SessionActions>) {
+        *self.actions.lock().unwrap() = Some(actions);
+    }
+    async fn stop(&self) {}
+    fn interceptor(&self) -> Arc<dyn Interceptor> {
+        Arc::new(PassThrough)
+    }
+    fn commands(&self) -> Vec<CommandInfo> {
+        ["notify", "copy", "paste"]
+            .map(|name| CommandInfo {
+                name: name.into(),
+                description: String::new(),
+                plugin: "stub".into(),
+                args: vec![],
+            })
+            .to_vec()
+    }
+    async fn run_command(
+        &self,
+        session_id: &str,
+        name: &str,
+        args: CommandArgs,
+        _client: Option<u64>,
+    ) -> Result<(), PluginError> {
+        let CommandArgs::Text(args) = args else {
+            return Err(PluginError::Failed("text only".into()));
+        };
+        let op = match name {
+            "notify" => OsOp::Notify {
+                title: "stub".into(),
+                body: args,
+            },
+            "copy" => OsOp::ClipboardSet { text: args },
+            "paste" => OsOp::ClipboardGet,
+            other => return Err(PluginError::UnknownCommand(other.into())),
+        };
+        let actions = self.actions.lock().unwrap().clone().unwrap();
+        let r = actions.os("stub", op).await;
+        let answer = r.text.or(r.reason).unwrap_or_else(|| "ok".into());
+        actions
+            .notice(session_id, NoticeLevel::Info, format!("{name}: {answer}"))
+            .map_err(|e| PluginError::Failed(e.to_string()))
+    }
+    fn tools(&self) -> Vec<ToolInfo> {
+        Vec::new()
+    }
+    async fn call_tool(&self, _: Option<&str>, name: &str, _: serde_json::Value) -> ToolCallResult {
+        ToolCallResult {
+            text: format!("unknown tool: {name}"),
+            is_error: true,
+        }
+    }
+    async fn status(&self, _: &StatusCx) -> Vec<StatusSegment> {
+        Vec::new()
+    }
+    fn list(&self) -> Vec<PluginInfo> {
+        Vec::new()
+    }
+    async fn reload(&self, _: Option<&str>) -> Result<Vec<PluginInfo>, PluginError> {
+        Ok(Vec::new())
+    }
+    async fn set_enabled(&self, name: &str, _: bool) -> Result<PluginInfo, PluginError> {
+        Err(PluginError::NotFound(name.into()))
+    }
+    fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_window_does_os_actions_for_plugins() {
+    use crate::tui::os::{EscapeQueue, FirstSupported, OsSide};
+    use h7_os::{FakeCall, FakeOs, Multiplexer, Notification, OsBackend, OsError, TerminalOs};
+
+    let host: Arc<dyn PluginHost> = Arc::new(OsHost {
+        actions: Mutex::new(None),
+        changes: watch::channel(0).0,
+    });
+    let server = Server::start_with(Some(host)).await;
+    let fake = Arc::new(FakeOs::new());
+    fake.set_clipboard("from the user");
+    let written = EscapeQueue::default(); // stands in for the terminal
+    let terminal = EscapeQueue::default();
+    let backend: Arc<dyn OsBackend> = Arc::new(FirstSupported(vec![
+        fake.clone() as Arc<dyn OsBackend>,
+        Arc::new(TerminalOs::new(terminal.clone(), Multiplexer::None)),
+    ]));
+    let side = OsSide::new(backend, terminal, Box::new(written.clone()));
+    let mut ui = Ui::open_with(server.cwd(), move |o| o.os = Some(side)).await;
+    ui.say("hi");
+    ui.wait_for(&["echo: hi"]).await;
+
+    ui.say("/notify built");
+    ui.wait_for(&["notify: ok"]).await;
+    ui.say("/paste");
+    ui.wait_for(&["paste: from the user"]).await;
+    assert_eq!(
+        fake.calls()[0],
+        FakeCall::Notify(Notification {
+            title: "stub".into(),
+            body: "built".into()
+        })
+    );
+
+    // Native cannot: the terminal escape is queued and written between frames.
+    fake.fail_with(Some(OsError::Unsupported("no clipboard tool".into())));
+    ui.say("/copy secret");
+    ui.wait_for(&["copy: ok"]).await;
+    let deadline = std::time::Instant::now() + WAIT;
+    while written.0.lock().unwrap().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the escape never reached the terminal"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(written.take(), b"\x1b]52;c;c2VjcmV0\x07");
 
     ui.quit().await;
     server.stop().await;
