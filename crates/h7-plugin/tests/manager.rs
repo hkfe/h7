@@ -1488,3 +1488,149 @@ h7.command("stop", function() done = true end)"#,
     h.command("stop").await;
     h.finish().await;
 }
+
+// ----- durable jobs (h7.job) -----
+
+/// A job that checkpoints `step = "half"` and then waits forever, unless it
+/// resumes from that checkpoint: then it ends with whether it was resumed.
+const JOBS: &str = r#"h7.job.define("ship", function(job, args)
+    local s = job.state
+    if s ~= nil and s.step == "half" then
+        job:progress("resumed at half")
+        return { resumed = job.resumed, text = args.text }
+    end
+    job:checkpoint({ step = "half" })
+    job:progress("waiting for CI")
+    while true do h7.sleep(20) end
+end)
+h7.command("start", function(args) h7.job.start("ship", { text = "x" }, { key = "issue-1" }) end)"#;
+
+fn jobs() -> h7_server::jobs::JobStore {
+    h7_server::jobs::JobStore::for_plugin("j")
+}
+
+async fn until_job(
+    what: &str,
+    done: impl Fn(&h7_server::jobs::JobRecord) -> bool,
+) -> h7_server::jobs::JobRecord {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(job) = jobs().list().into_iter().find(|j| done(j)) {
+            return job;
+        }
+        assert!(Instant::now() < deadline, "{what}: {:?}", jobs().list());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_job_checkpoints_survives_a_reload_and_resumes_from_its_checkpoint() {
+    use h7_protocol::plugin::JobStatus;
+    let home = TempHome::new();
+    place(&home, "j", JOBS);
+    let h = serve().await;
+    h.command("start").await;
+    let job = until_job("the checkpoint", |j| j.info.progress == "waiting for CI").await;
+    assert_eq!(job.state, json!({ "step": "half" }));
+    assert_eq!(job.info.key.as_deref(), Some("issue-1"));
+    // The job shows as a task but does not hold up a reload: it resumes.
+    let info = h.info("j").await.unwrap();
+    assert_eq!(info.tasks.len(), 1, "{info:?}");
+    assert!(info.tasks[0].name.starts_with("job ship "), "{info:?}");
+    h.reload(Some("j")).await.unwrap();
+    let done = until_job("the resumed end", |j| j.info.status.is_final()).await;
+    assert_eq!(done.info.status, JobStatus::Done, "{done:?}");
+    assert_eq!(done.result, json!({ "resumed": true, "text": "x" }));
+    assert_eq!(done.info.resumes, 1);
+    assert_eq!(done.info.progress, "resumed at half");
+    // The jobs as the CLI sees them.
+    let listed: h7_protocol::plugin::PluginJobsResult = h
+        .client
+        .request(
+            method::PLUGIN_JOBS,
+            h7_protocol::plugin::PluginJobsParams::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed.jobs.len(), 1);
+    assert_eq!(listed.jobs[0].status, JobStatus::Done);
+    h.finish().await;
+}
+
+/// What a server start finds in the store: a job to resume, one nobody
+/// defines any more, one in a crash loop.
+#[tokio::test]
+async fn a_server_start_resumes_jobs_fails_undefined_ones_and_stops_a_crash_loop() {
+    use h7_protocol::plugin::JobStatus;
+    let home = TempHome::new();
+    place(&home, "j", JOBS);
+    let store = jobs();
+    let resume = store
+        .create("ship", None, json!({ "text": "y" }), 1)
+        .unwrap();
+    store
+        .checkpoint(&resume.info.id, json!({ "step": "half" }))
+        .unwrap();
+    let gone = store.create("gone", None, json!(null), 2).unwrap();
+    let looping = store
+        .create("ship", None, json!({ "text": "z" }), 3)
+        .unwrap();
+    store
+        .update(&looping.info.id, |j| {
+            j.resumes_since_checkpoint = h7_server::jobs::MAX_RESUMES_WITHOUT_CHECKPOINT;
+            Ok(())
+        })
+        .unwrap();
+    let h = serve().await;
+    let id = |job: &h7_server::jobs::JobRecord| job.info.id.clone();
+    let (r, g, l) = (id(&resume), id(&gone), id(&looping));
+    let ended = |want: String| {
+        move |j: &h7_server::jobs::JobRecord| j.info.id == want && j.info.status.is_final()
+    };
+    let resumed = until_job("the resumed job", ended(r)).await;
+    assert_eq!(resumed.info.status, JobStatus::Done);
+    assert_eq!(resumed.result, json!({ "resumed": true, "text": "y" }));
+    let gone = until_job("the undefined job", ended(g)).await;
+    assert_eq!(gone.info.status, JobStatus::Failed);
+    assert_eq!(gone.error.as_deref(), Some("job gone is no longer defined"));
+    let looping = until_job("the crash loop", ended(l)).await;
+    assert_eq!(looping.info.status, JobStatus::Failed);
+    assert!(
+        looping
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("without a new checkpoint")),
+        "{looping:?}"
+    );
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn a_job_cancelled_from_outside_ends_cancelled() {
+    use h7_protocol::plugin::{JobInfo, JobStatus, PluginJobCancelParams};
+    let home = TempHome::new();
+    place(&home, "j", JOBS);
+    let h = serve().await;
+    h.command("start").await;
+    let job = until_job("the checkpoint", |j| j.info.progress == "waiting for CI").await;
+    let asked: JobInfo = h
+        .client
+        .request(
+            method::PLUGIN_JOB_CANCEL,
+            PluginJobCancelParams {
+                id: job.info.id.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(asked.status, JobStatus::Running);
+    let ended = until_job("the cancel", |j| j.info.status.is_final()).await;
+    assert_eq!(ended.info.status, JobStatus::Cancelled);
+    // The key is free again.
+    assert!(
+        jobs()
+            .create("ship", Some("issue-1".into()), json!(null), 9)
+            .is_ok()
+    );
+    h.finish().await;
+}

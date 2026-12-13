@@ -8,8 +8,9 @@ use h7_protocol::devtools::{PluginDevParams, PluginLogLine, PluginLogsParams, Pl
 use h7_protocol::methods::{Empty, capability, method};
 use h7_protocol::paths::plugins_dir;
 use h7_protocol::plugin::{
-    PermissionSet, PluginApproveParams, PluginInfo, PluginListResult, PluginNameParams,
-    PluginReloadParams, PluginState,
+    JobInfo, PermissionSet, PluginApproveParams, PluginInfo, PluginJobCancelParams,
+    PluginJobsParams, PluginJobsResult, PluginListResult, PluginNameParams, PluginReloadParams,
+    PluginState,
 };
 use h7_protocol::rpc::code;
 use serde::Serialize;
@@ -34,6 +35,13 @@ pub enum PluginCommand {
         /// busy plugin is not reloaded: the command lists its tasks and exits 1.
         #[arg(long)]
         force: bool,
+    },
+    /// List the plugins' durable jobs (`h7.job`), or one plugin's;
+    /// `h7 plugin jobs cancel <id>` asks a job to end cancelled.
+    Jobs {
+        /// A plugin's name, or `cancel` and a job id.
+        #[arg(num_args = 0..=2, value_name = "NAME | cancel ID")]
+        args: Vec<String>,
     },
     /// Load a plugin and keep it on across restarts.
     Enable { name: String },
@@ -154,6 +162,51 @@ pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
                     }
                 }
                 Ok(code)
+            }
+            PluginCommand::Jobs { args } => {
+                if args.first().map(String::as_str) == Some("cancel") {
+                    let Some(id) = args.get(1).cloned() else {
+                        anyhow::bail!("usage: h7 plugin jobs cancel <id>");
+                    };
+                    let Some(info) = call::<_, JobInfo>(
+                        &client,
+                        method::PLUGIN_JOB_CANCEL,
+                        PluginJobCancelParams { id },
+                        None,
+                    )
+                    .await?
+                    else {
+                        return Ok(ExitCode::FAILURE);
+                    };
+                    let what = if info.status.is_final() {
+                        info.status.as_str()
+                    } else {
+                        "asked to cancel"
+                    };
+                    println!(
+                        "job {} ({}): {what}",
+                        printable(&info.id),
+                        printable(&info.name)
+                    );
+                    return Ok(ExitCode::SUCCESS);
+                }
+                anyhow::ensure!(
+                    args.len() <= 1,
+                    "usage: h7 plugin jobs [name] | jobs cancel <id>"
+                );
+                let plugin = args.first().cloned();
+                let Some(list) = call::<_, PluginJobsResult>(
+                    &client,
+                    method::PLUGIN_JOBS,
+                    PluginJobsParams { plugin },
+                    None,
+                )
+                .await?
+                else {
+                    return Ok(ExitCode::FAILURE);
+                };
+                print!("{}", jobs_text(&list.jobs));
+                Ok(ExitCode::SUCCESS)
             }
             PluginCommand::Enable { name } => {
                 let params = PluginNameParams { name: name.clone() };
@@ -563,6 +616,52 @@ fn detail_text(info: &PluginInfo) -> String {
     parts.join("; ")
 }
 
+/// `ID  PLUGIN  JOB  STATUS  RESUMES  PROGRESS`, columns aligned; "no jobs"
+/// when there are none.
+pub fn jobs_text(jobs: &[JobInfo]) -> String {
+    if jobs.is_empty() {
+        return "no jobs\n".to_owned();
+    }
+    let rows: Vec<[String; 6]> = jobs
+        .iter()
+        .map(|j| {
+            let name = match &j.key {
+                Some(key) => format!("{} [{}]", j.name, key),
+                None => j.name.clone(),
+            };
+            [
+                printable(&j.id),
+                printable(&j.plugin),
+                printable(&name),
+                j.status.as_str().to_owned(),
+                j.resumes.to_string(),
+                printable(&j.progress),
+            ]
+        })
+        .collect();
+    let header = ["ID", "PLUGIN", "JOB", "STATUS", "RESUMES", "PROGRESS"].map(str::to_owned);
+    let mut widths = [0usize; 6];
+    for row in std::iter::once(&header).chain(&rows) {
+        for (w, cell) in widths.iter_mut().zip(row) {
+            *w = (*w).max(cell.chars().count());
+        }
+    }
+    let mut out = String::new();
+    for row in std::iter::once(&header).chain(&rows) {
+        let mut line = String::new();
+        for (i, cell) in row.iter().enumerate() {
+            if i == 5 {
+                line.push_str(cell);
+            } else {
+                line.push_str(&format!("{cell:<w$}  ", w = widths[i]));
+            }
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
 /// `NAME  STATE  COMMANDS  TOOLS  DETAIL`, columns aligned; "-" for empty
 /// lists; "no plugins in <dir>" when there are none.
 pub fn list_text(infos: &[PluginInfo], dir: &Path) -> String {
@@ -751,6 +850,27 @@ mod tests {
         assert_eq!(
             list_text(&[], Path::new("/h/plugins")),
             "no plugins in /h/plugins\n"
+        );
+    }
+
+    #[test]
+    fn jobs_list_as_a_table() {
+        use h7_protocol::plugin::JobStatus;
+        assert_eq!(jobs_text(&[]), "no jobs\n");
+        let job = JobInfo {
+            plugin: "review".into(),
+            id: "17-1".into(),
+            name: "ship".into(),
+            key: Some("issue-123".into()),
+            status: JobStatus::Running,
+            progress: "waiting for CI on #52".into(),
+            started_at_ms: 17,
+            resumes: 1,
+        };
+        assert_eq!(
+            jobs_text(&[job]),
+            "ID    PLUGIN  JOB               STATUS   RESUMES  PROGRESS\n\
+             17-1  review  ship [issue-123]  running  1        waiting for CI on #52\n"
         );
     }
 

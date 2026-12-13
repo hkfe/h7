@@ -43,6 +43,10 @@ pub mod method {
     pub const PLUGIN_RELOAD: &str = "plugin.reload";
     /// `PluginNameParams` -> `PluginInfo` (long-running).
     pub const PLUGIN_ENABLE: &str = "plugin.enable";
+    /// `PluginJobsParams` -> `PluginJobsResult`: the durable jobs (`h7.job`).
+    pub const PLUGIN_JOBS: &str = "plugin.jobs";
+    /// `PluginJobCancelParams` -> `JobInfo`: asks a job to end cancelled.
+    pub const PLUGIN_JOB_CANCEL: &str = "plugin.job_cancel";
     /// `PluginNameParams` -> `PluginInfo` (long-running).
     pub const PLUGIN_DISABLE: &str = "plugin.disable";
     /// `Empty` -> `ToolListResult`.

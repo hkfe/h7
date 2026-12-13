@@ -596,6 +596,12 @@ which cancels them, and a changed file waits for them (at most 10 minutes;
 the list shows `reload pending`). Each cancelled task is named in a warning
 in the sessions it sent to.
 
+**Durable jobs** (`h7.job`) are long workflows that outlive a reload and a
+server restart: a job checkpoints its state, and the next instance resumes it
+from there. Jobs do not hold up a reload. `h7 plugin jobs [name]` lists them
+with their status and progress; `h7 plugin jobs cancel <id>` ends one. They
+run at least once, not exactly once: see the plugin book.
+
 **Budgets and faults.** A hook has 100 ms per event, a command 10 s and a tool
 60 s. A hook that raises or overruns passes the event on unchanged and counts
 a fault; after 5 faults the plugin is `failed` until `h7 plugin reload`. A

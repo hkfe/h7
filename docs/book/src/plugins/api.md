@@ -244,6 +244,40 @@ than its parent's. `finally(outcome)` gets 10 s. At most 64 tasks run at
 once. Cancelling is structural: a task's running children end first, then
 its `finally` runs. Every task ends with the plugin.
 
+### h7.job
+
+Durable jobs: long workflows that outlive a reload and a server restart.
+Each job runs as a task (budget 4 hours per run) with the plugin's grants;
+its args, last checkpoint, progress and end are kept in
+`<home>/plugin-data/<plugin>/jobs.json`, written by the server.
+
+| Function | Description |
+|---|---|
+| `h7.job.define(name, fn)` | While loading: `fn(job, args)` runs each job of that name. `job` has `id`, `name`, `key`, `state` (the last checkpoint, nil at first), `resumed`, `job:checkpoint(state)` and `job:progress(text)`. What `fn` returns is the job's result. |
+| `h7.job.start(name, args, { key? })` | Start a job; returns its id. At most one unfinished job per `key`. |
+| `h7.job.list()` | `{ { id, name, key, status, progress, started_at, resumes } }`; `status` is `running`, `done`, `failed` or `cancelled`. |
+| `h7.job.get(id)` | One job, with its `result` or `error`; nil if unknown. |
+| `h7.job.cancel(id)` | End it cancelled. |
+| `h7.job.wait(id, { timeout? })` | Its result, or raises `failed`, `cancelled` or `timeout`. |
+
+After a reload or a server start, `h7.job.define(name)` resumes every
+unfinished job of that name from its last checkpoint, with `job.resumed =
+true`; a job whose name is not defined during the load fails with `job <name>
+is no longer defined`. A job resumed more than 3 times without a new
+checkpoint fails. A job does not hold up a reload (it shows in `h7 plugin
+list` but is not counted as busy): the reload stops it and the new instance
+resumes it.
+
+**Jobs run at least once, not exactly once.** A crash between a side effect
+and the checkpoint after it replays that step. Checkpoint the intent before
+each external side effect, with a marker you can find later, and on resume
+look for the result of an earlier attempt before acting again. Args,
+checkpoints and results are JSON, each at most 64 KiB.
+
+`h7 plugin jobs [name]` lists the jobs; `h7 plugin jobs cancel <id>` asks one
+to end cancelled (its plugin sees it within a second, or at its next
+checkpoint or progress).
+
 ### h7.workflow
 
 Named steps in order, or `parallel` branches that fail fast, run as one

@@ -128,6 +128,8 @@ h7 plugin list              # state, commands, tools; why a failed one failed
 h7 plugin reload [name]     # start one (or all) again from their files
                             # (refused while it runs tasks or a command or tool
                             # call is in flight; --force cancels them)
+h7 plugin jobs [name]       # durable jobs (h7.job): status, resumes, progress
+h7 plugin jobs cancel <id>  # ask a job to end cancelled
 h7 plugin disable <name>    # stop it and keep it off across restarts
 h7 plugin enable <name>     # load it and keep it on
 ```

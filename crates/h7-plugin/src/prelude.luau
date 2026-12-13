@@ -264,6 +264,178 @@ h7.task = {
     end,
 }
 
+-- h7.job: durable jobs. Each runs as a task; the store (jobs.json, server-owned) keeps its
+-- args, last checkpoint and end, so a reload or a server start resumes it from there.
+local job_define, job_create, job_get = wrap(raw.job_define), wrap(raw.job_create), wrap(raw.job_get)
+local job_list, job_checkpoint, job_progress = wrap(raw.job_list), wrap(raw.job_checkpoint), wrap(raw.job_progress)
+local job_resume, job_cancel_request, job_finish = wrap(raw.job_resume), wrap(raw.job_cancel_request), wrap(raw.job_finish)
+local job_defs, job_tasks = {}, {}
+local JOB_TIMEOUT = 4 * 60 * 60 * 1000
+local CANCELLED = { code = "cancelled", message = "the job was cancelled" }
+
+-- The store's JSON null reads as h7.null; a job sees nil.
+local function denull(v)
+    if v == null then
+        return nil
+    end
+    return v
+end
+
+local function job_error(message)
+    error({ code = "invalid_argument", message = message }, 3)
+end
+
+local function run_job(rec, resumed)
+    local fn = job_defs[rec.name]
+    local id = rec.id
+    local function cancelled_check(requested)
+        if requested then
+            error(CANCELLED, 3)
+        end
+    end
+    local job = table.freeze({
+        id = id,
+        name = rec.name,
+        key = denull(rec.key),
+        state = denull(rec.state),
+        resumed = resumed,
+        checkpoint = function(_, state)
+            cancelled_check(job_checkpoint(id, state))
+        end,
+        progress = function(_, text)
+            cancelled_check(job_progress(id, tostring(text)))
+        end,
+    })
+    local watch
+    local tid = task_spawn(function()
+        return fn(job, denull(rec.args))
+    end, {
+        name = "job " .. rec.name .. " " .. id,
+        timeout = JOB_TIMEOUT,
+        durable = true,
+        finally = function(outcome)
+            if watch then
+                watch.cancel()
+            end
+            job_tasks[id] = nil
+            local now = job_get(id)
+            local asked = now ~= nil and now.cancel_requested
+            if outcome.status == "done" then
+                job_finish(id, "done", outcome.value)
+            elseif outcome.status == "failed" then
+                if asked or outcome.error.code == "cancelled" then
+                    job_finish(id, "cancelled")
+                else
+                    job_finish(id, "failed", nil, outcome.error.message)
+                end
+            elseif outcome.status == "timeout" then
+                job_finish(id, "failed", nil, "the job ran past its time budget")
+            elseif asked then
+                job_finish(id, "cancelled")
+            end
+            -- Cancelled without being asked: a reload or a stop. The job stays running and
+            -- resumes from its checkpoint.
+        end,
+    })
+    local t = task_handle(tid)
+    job_tasks[id] = t
+    -- A cancel from outside (h7 plugin jobs cancel) is seen within a second.
+    watch = h7.every(1000, function()
+        local now = job_get(id)
+        if now ~= nil and now.cancel_requested and job_tasks[id] then
+            job_tasks[id].cancel()
+        end
+    end)
+end
+
+h7.job = {
+    define = function(name, fn)
+        if type(fn) ~= "function" then
+            job_error("h7.job.define(name, fn): fn must be a function")
+        end
+        job_define(name)
+        job_defs[name] = fn
+        -- Once the plugin has loaded: resume what an earlier instance left running.
+        h7.after(1, function()
+            for _, info in job_list() do
+                if info.name == name and info.status == "running" and job_tasks[info.id] == nil then
+                    local rec = job_resume(info.id)
+                    if rec ~= nil then
+                        run_job(rec, true)
+                    end
+                end
+            end
+        end)
+    end,
+    start = function(name, args, opts)
+        if type(name) ~= "string" or job_defs[name] == nil then
+            job_error("h7.job.start: no job named " .. tostring(name) .. " is defined")
+        end
+        if opts ~= nil and type(opts) ~= "table" then
+            job_error("h7.job.start(name, args, opts): opts must be a table")
+        end
+        local rec = job_create(name, opts and opts.key, args)
+        run_job(rec, false)
+        return rec.id
+    end,
+    list = function()
+        local out = {}
+        for i, info in job_list() do
+            out[i] = {
+                id = info.id,
+                name = info.name,
+                key = denull(info.key),
+                status = info.status,
+                progress = info.progress,
+                started_at = info.started_at_ms,
+                resumes = info.resumes,
+            }
+        end
+        return out
+    end,
+    get = function(id)
+        local rec = job_get(id)
+        if rec == nil then
+            return nil
+        end
+        return { id = rec.id, name = rec.name, key = denull(rec.key), status = rec.status, progress = rec.progress,
+            started_at = rec.started_at_ms, resumes = rec.resumes, result = denull(rec.result), error = denull(rec.error) }
+    end,
+    cancel = function(id)
+        job_cancel_request(id)
+        local t = job_tasks[id]
+        if t then
+            t.cancel()
+        else
+            local rec = job_get(id)
+            if rec ~= nil and rec.status == "running" then
+                job_finish(id, "cancelled")
+            end
+        end
+    end,
+    wait = function(id, opts)
+        local timeout = opts and opts.timeout
+        local start = h7.now()
+        while true do
+            local rec = job_get(id)
+            if rec == nil then
+                error({ code = "not_found", message = "no job " .. tostring(id) }, 2)
+            end
+            if rec.status == "done" then
+                return denull(rec.result)
+            elseif rec.status == "failed" then
+                error({ code = "failed", message = rec.error or "the job failed" }, 2)
+            elseif rec.status == "cancelled" then
+                error(CANCELLED, 2)
+            end
+            if timeout ~= nil and h7.now() - start >= timeout then
+                error({ code = "timeout", message = "the job did not end within " .. timeout .. " ms" }, 2)
+            end
+            h7.sleep(100)
+        end
+    end,
+}
+
 -- h7.memory.update runs plugin code between a read and a compare-and-set: no lock is held meanwhile.
 local function update(scope, key, fn, opts)
     for _ = 1, raw.memory_update_retries do

@@ -21,6 +21,7 @@ pub const PARTS: &[(&str, &str)] = &[
     ("input", include_str!("../types/input.d.luau")),
     ("peers", include_str!("../types/peers.d.luau")),
     ("os", include_str!("../types/os.d.luau")),
+    ("job", include_str!("../types/job.d.luau")),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,7 +250,9 @@ mod tests {
         let names: Vec<&str> = PARTS.iter().map(|(n, _)| *n).collect();
         assert_eq!(
             names,
-            ["core", "watch", "process", "http", "input", "peers", "os"]
+            [
+                "core", "watch", "process", "http", "input", "peers", "os", "job"
+            ]
         );
         let text = definitions().unwrap();
         assert!(text.contains("declare h7: {"));
