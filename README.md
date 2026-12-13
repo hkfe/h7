@@ -197,7 +197,8 @@ with `server connection closed — press any key to quit`.
 
 After `--idle-secs` seconds without a key, a mouse event or a paste, the UI
 shows the animated H7 logo (the one `h7 screensaver` runs) in place of the
-transcript. Any key, mouse movement, paste or the terminal regaining focus
+transcript, with the number of sessions in the bottom right corner. Any
+key, mouse movement, paste or the terminal regaining focus
 brings the UI back as it was; the key that does so is not typed into the
 input. Sessions keep running meanwhile. The screensaver does not start
 while an approval of the session on screen is waiting for an answer.

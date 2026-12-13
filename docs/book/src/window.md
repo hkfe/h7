@@ -179,7 +179,8 @@ the list.
 After `--idle-secs` seconds without input (300 by default; `0` turns it off)
 the window shows the animated H7 logo in place of the transcript. Its colours
 follow the time of day: indigo at night, rose and gold at dawn, cyan and mint
-by day, pink and amber at dusk. Any key, mouse movement, paste or the
+by day, pink and amber at dusk. The number of sessions stays in the bottom
+right corner. Any key, mouse movement, paste or the
 terminal regaining focus brings the window back; that key is not typed into
 the input. Sessions keep running meanwhile, and the screensaver never starts
 while an approval of the session on screen is waiting.

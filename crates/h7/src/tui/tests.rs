@@ -708,7 +708,12 @@ async fn the_screensaver_shows_when_idle_and_a_key_brings_the_transcript_back() 
     let rows = ui
         .wait("the screensaver", |rows| !has(rows, "echo: hello"))
         .await;
-    assert!(!has(&rows, "sessions"), "{rows:#?}");
+    // The status line is gone, but the session count stays in view.
+    assert!(!has(&rows, "1/1 sessions"), "{rows:#?}");
+    assert!(
+        rows.last().is_some_and(|row| row.ends_with("1 session")),
+        "{rows:#?}"
+    );
     let drawn: usize = rows.iter().map(|row| row.trim().len()).sum();
     assert!(drawn > 100, "the screensaver drew little: {rows:#?}");
 

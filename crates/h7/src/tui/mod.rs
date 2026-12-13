@@ -772,8 +772,10 @@ where
                         .map(|at| screensaver::exit_progress(now.saturating_duration_since(at)));
                     let hour = clock.hour();
                     let color = !options.no_color;
+                    let sessions = app.sessions().len();
                     terminal.draw(|frame| {
                         draw_screensaver(frame, &mut animation, running, hour, exit, color);
+                        draw_session_count(frame, sessions, &theme);
                     })?;
                     shown.next_frame = (shown.next_frame + screensaver::FRAME_TIME).max(due);
                 }
@@ -962,6 +964,26 @@ fn draw_screensaver(
             }
         }
     }
+}
+
+/// `3 sessions` in the bottom right corner, over the screensaver.
+fn draw_session_count(frame: &mut ratatui::Frame, sessions: usize, theme: &Theme) {
+    let area = frame.area();
+    if area.is_empty() {
+        return;
+    }
+    let text = match sessions {
+        1 => "1 session".to_owned(),
+        n => format!("{n} sessions"),
+    };
+    let width = u16::try_from(text.len())
+        .unwrap_or(u16::MAX)
+        .min(area.width);
+    let x = area.right() - width;
+    let y = area.bottom() - 1;
+    frame
+        .buffer_mut()
+        .set_stringn(x, y, &text, usize::from(width), theme.status);
 }
 
 #[cfg(test)]
