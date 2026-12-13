@@ -10,12 +10,14 @@ h7 plugin install handoff
 
 ## What it does
 
-1. **Asks the agent for a summary.** It sends one message to the current
-   session, marked as coming from the handoff plugin. The message asks for
-   Markdown with fixed sections: Goal, Decisions, State of the code, Files
-   touched, Open problems, Next step. The agent is told not to call tools.
-   The plugin waits for that turn to end (up to `timeout` seconds) and takes
-   the agent's final text.
+1. **Asks the agent for a summary.** It sends an AgentTunnel ask to the
+   current session, from `plugin handoff`. The message asks for Markdown
+   with fixed sections: Goal, Decisions, State of the code, Files touched,
+   Open problems, Next step. The agent is told not to call tools. H7 answers
+   the ask with the agent's final text when that turn ends (up to `timeout`
+   seconds), so the summary can't get lost. If the ask fails or times out,
+   or the h7 has no AgentTunnel, the plugin hands off a digest of the
+   transcript instead.
 2. **Starts a fresh session** with the same backend (or the one given with
    `--to`), in the same folder, and in the same permission mode when plugins
    may use it. Otherwise it uses the backend's default mode. The new session
@@ -50,12 +52,12 @@ The `usage` plugin suggests `/handoff` when a session's context passes 80%.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `timeout` | `300` | Seconds to wait for the agent's summary. After that, the plugin hands off a digest instead. |
+| `timeout` | `300` | Seconds to wait for the agent's summary (10 to 1800). After that, the plugin hands off a digest instead. |
 | `close_old` | `false` | Close the old session after a handoff. |
 
 ## Permissions
 
-- `sessions = "drive"`: to send the summary request to the current session,
+- `sessions = "drive"`: to ask the current session for its summary,
   start the new session and label both. As with every plugin, H7 refuses to
   start a session in a mode that doesn't ask, unless you granted it in
   `config.toml`.
@@ -67,9 +69,6 @@ The `usage` plugin suggests `/handoff` when a session's context passes 80%.
 - **`model` at session create (GAP-2).** The new session starts on the
   backend's default model. The plugin says so, and `/model` switches it. The
   plugin already passes the model, for when `h7.sessions.create` accepts it.
-- **AgentTunnel (`h7.tunnel.ask`, core T11).** The summary request is a plain
-  message in the old session today. With the tunnel it becomes an ask with
-  an auto-reply, so a summary can't get lost.
 - **Switching windows (GAP-4).** The plugin switches the window that ran
   `/handoff` with `ctx.switch_session`. If that window is gone, it says to
   use the session switcher instead.

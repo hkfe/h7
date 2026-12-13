@@ -13,6 +13,7 @@ h7 plugin install fanout
 It needs the `worktree` plugin, whose library makes the worktrees: install
 that first. Without it, fanout does not load and `h7 plugin list` says
 `needs worktree ^0.1: not installed`.
+It also needs an h7 with AgentTunnel (`h7.tunnel`).
 
 ## What it does
 
@@ -23,6 +24,9 @@ that first. Without it, fanout does not load and `h7 plugin list` says
    ("the smallest change", "the most robust, with tests", "question the
    obvious design", ...), and two requests: commit on the branch, and end
    with a one-paragraph summary.
+   The task is an AgentTunnel ask, answered by H7 with the final text of
+   the agent's turn (or by the agent's own `h7_reply`, which may carry
+   `data = { summary }`). So no attempt's result can get lost.
 3. A bottom panel tracks the attempts: state, change size, time and angle.
    When all are done, a notice compares them, with each attempt's summary.
 4. `/fanout keep 2` commits anything attempt 2 left uncommitted and merges
@@ -65,7 +69,7 @@ h7 config set plugins.fanout.angles "Use the standard library only; Use the exis
 |---|---|
 | `exec = ["git"]` | The `@worktree` library runs git with this plugin's grants. |
 | `fs.write = ["{project}/.h7/worktrees"]` | The library's `.gitignore` in the worktree folder. |
-| `sessions = "drive"` | Start the attempt sessions, send them the task, and wait for them. |
+| `sessions = "drive"` | Start the attempt sessions and ask each for the task over AgentTunnel. |
 | `[dependencies] worktree = "^0.1"` | The worktree library. |
 
 Attempt sessions run in their backend's default mode, which asks before
@@ -80,11 +84,6 @@ which installs both.
 
 ## Waiting for
 
-- **AgentTunnel** (`h7.tunnel.ask`, core §2). Today each attempt is a message
-  plus a wait for its turn to end, and the summary is the last paragraph of
-  the final text. On the tunnel the agent can reply with structured data
-  (summary, confidence, files). The switch is one marked line in
-  `init.luau` (`ask`).
 - **Test results per attempt.** This needs a `run` export from the `tests`
   plugin (`h7.plugins.call("tests", "run", { cwd })`). Then the panel can
   show each attempt's passed and failed counts.

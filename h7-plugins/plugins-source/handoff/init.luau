@@ -9,7 +9,7 @@ local QUICK_MESSAGES = 6
 h7.setting("timeout", {
     type = "number",
     default = 300,
-    description = "Seconds to wait for the agent's summary",
+    description = "Seconds to wait for the agent's summary (10 to 1800)",
 })
 h7.setting("close_old", {
     type = "boolean",
@@ -17,7 +17,7 @@ h7.setting("close_old", {
     description = "Close the old session once the new one has started",
 })
 
-local PROMPT = [[[handoff plugin] This session is being handed off: a fresh agent session will continue the work, and it will not see this conversation. Write the handoff summary now, in Markdown, with exactly these sections:
+local PROMPT = [[This session is being handed off: a fresh agent session will continue the work, and it will not see this conversation. Write the handoff summary now, in Markdown, with exactly these sections:
 
 ## Goal
 ## Decisions
@@ -28,7 +28,7 @@ local PROMPT = [[[handoff plugin] This session is being handed off: a fresh agen
 ## Open problems
 ## Next step
 
-Be specific: names, paths, commands, error messages. Don't call tools and don't change anything; only write the summary.]]
+Be specific: names, paths, commands, error messages. Don't call tools (not even h7_reply) and don't change anything; only write the summary. Your final answer is your reply to this message.]]
 
 local busy: { [string]: boolean } = {} -- sessions being handed off
 -- The last handoff from each session: { to, at, quick, delivered = bytes once the new session took it }.
@@ -100,37 +100,35 @@ end
 ----------------------------------------------------------------------------------------------
 -- The summary
 
--- The agent's final text in turn `turn`, from the events after `from_seq`.
-local function reply_of(session: string, from_seq: number, turn: number): string?
-    local text = nil
-    local inside = false
-    for _, item in h7.sessions.history(session, from_seq, 2000) do
-        local e = item.event
-        if e.type == "user_message" then
-            inside = (e.turn == turn)
-        elseif inside and e.type == "assistant_text" and not e.partial and type(e.text) == "string" then
-            text = e.text -- the last whole text of the turn is its answer
-        elseif inside and e.type == "turn_completed" then
-            break
-        end
-    end
-    return text
+-- A reply that comes after its ask stopped waiting (a timeout) lands in this plugin's inbox.
+-- Reading it keeps the inbox from filling up.
+if h7.has("tunnel") then
+    h7.tunnel.on(function(_msg) end)
 end
 
+-- The summary is an AgentTunnel ask: the agent's h7_reply, or H7's auto-reply with the final text
+-- of its turn, so it can't get lost.
 local function ask_summary(session: string, note: string): string
-    local info = h7.sessions.get(session)
+    if not h7.has("tunnel") then
+        error({ code = "failed", message = "this h7 has no AgentTunnel (h7.tunnel)" })
+    end
     local prompt = PROMPT
     if note ~= "" then
         prompt ..= "\n\nThe user's note for the next session (shape the summary around it): " .. note
     end
-    local turn = h7.sessions.send(session, prompt)
-    local timeout = math.clamp(math.floor((tonumber(h7.settings.get("timeout")) or 300) * 1000), 10000, 3600000)
-    h7.sessions.wait(session, { turn = turn, timeout = timeout })
-    local reply = reply_of(session, info.last_seq, turn)
-    if not reply or trim(reply) == "" then
+    local timeout = math.clamp(math.floor((tonumber(h7.settings.get("timeout")) or 300) * 1000), 10000, 1800000)
+    local reply = h7.tunnel.ask("session:" .. session, prompt, { subject = "handoff summary", timeout = timeout })
+    if type(reply.data) == "table" and reply.data.error then
+        error({ code = "failed", message = "the agent's turn failed: " .. reply.body })
+    end
+    local text = reply.body
+    if type(reply.data) == "table" and type(reply.data.summary) == "string" then
+        text = reply.data.summary
+    end
+    if trim(text) == "" then
         error({ code = "failed", message = "the agent gave no summary" })
     end
-    return trim(reply)
+    return trim(text)
 end
 
 local function file_of(input: any): string?
