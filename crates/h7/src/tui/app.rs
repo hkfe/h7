@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use h7_core::{Approval, Core, Event, Open, Scope, Session, SlashCommand, with_cli_commands};
-use h7_lua::{Output, Scripts};
+use h7_lua::{Level, Scripts, UiPiece};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 
@@ -125,7 +125,7 @@ impl App {
         while let Ok(event) = self.events.try_recv() {
             self.follow(&event);
             self.transcript.apply(&event);
-            self.scripts.dispatch(&event, &self.session);
+            self.scripts.dispatch(&event, Some(&self.session));
             changed = true;
         }
         let busy = self.session.status().busy;
@@ -147,10 +147,14 @@ impl App {
     fn script_output(&mut self) -> bool {
         let output = self.scripts.take_output();
         let any = !output.is_empty();
-        for line in output {
-            match line {
-                Output::Notify(text) => self.notice(text),
-                Output::Error(text) => self.notice(format!("error: {text}")),
+        for ui in output {
+            match ui.piece {
+                UiPiece::Notice {
+                    text,
+                    level: Level::Error,
+                } => self.notice(format!("error: {text}")),
+                UiPiece::Notice { text, .. } => self.notice(text),
+                _ => {}
             }
         }
         any
@@ -485,7 +489,10 @@ impl App {
             if BUILTINS.iter().any(|(n, _)| *n == name) || name == "unpin" {
                 return self.builtin(name, args.trim());
             }
-            if self.scripts.run_command(name, args.trim(), &self.session) {
+            if self
+                .scripts
+                .run_command(name, args.trim(), Some(&self.session))
+            {
                 self.script_output();
                 return;
             }

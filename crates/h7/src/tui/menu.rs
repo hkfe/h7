@@ -180,6 +180,7 @@ mod tests {
             name: name.into(),
             description: "Say hello".into(),
             script: "hello.luau".into(),
+            builtin: false,
         }
     }
 

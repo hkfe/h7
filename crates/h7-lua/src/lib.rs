@@ -1,4 +1,4 @@
-//! The user's Luau scripts. They see the core API and a few UI hooks:
+//! The user's Luau scripts. They see the core API and the plugin UI pieces:
 //!
 //! ```lua
 //! h7.command("hello", "Say hello", function(args, ctx)
@@ -9,26 +9,36 @@
 //! end)
 //! ```
 //!
+//! `ctx` has `session` (nil without one), `notify(text, level?)`,
+//! `status(text, style?)`, `pick(title, options, fn(index))`,
+//! `panel(key, title, lines)` and `action(name)`. What scripts show comes
+//! out of [`Scripts::take_output`] as protocol UI pieces.
+//!
 //! Scripts are the user's own code and are trusted. An error in one is
 //! reported and never stops H7.
 
 mod api;
+mod ui;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
-use h7_core::{Event, Session};
+use h7_core::{Core, Session};
+pub use h7_protocol::{Level, UiPiece};
 use mlua::{Function, Lua, LuaSerdeExt};
+use serde::Serialize;
 
-/// Something a script wants the user to see.
+/// A UI piece a script wants shown. `ui_id`s are unique in the process.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Output {
-    Notify(String),
-    Error(String),
+pub struct Ui {
+    pub ui_id: String,
+    pub piece: UiPiece,
 }
 
 /// A `/` command a script added.
@@ -38,6 +48,27 @@ pub struct ScriptCommand {
     pub description: String,
     /// The file that added it, e.g. `hello.luau`.
     pub script: String,
+    /// It comes from the embedded built-in script, not the user's.
+    pub builtin: bool,
+}
+
+/// What to load.
+#[derive(Default)]
+pub struct Setup {
+    /// Folders of `*.luau` files (missing folders are fine).
+    pub dirs: Vec<PathBuf>,
+    /// An embedded script loaded first, as `builtin.luau`; its commands are
+    /// H7's own and go before the user's.
+    pub builtin: Option<&'static str>,
+    /// Gives scripts `h7.rename_chat` and `h7.pin_chat`.
+    pub core: Option<Arc<Core>>,
+}
+
+/// A pick-list waiting for its answer.
+struct Pick {
+    script: String,
+    function: Function,
+    session: Option<Session>,
 }
 
 /// What scripts registered, shared with the Lua callbacks.
@@ -45,24 +76,50 @@ pub struct ScriptCommand {
 struct Registry {
     /// The script being loaded.
     loading: String,
-    commands: Vec<(ScriptCommand, String, Function)>,
+    commands: Vec<(ScriptCommand, Function)>,
     handlers: Vec<(String, String, Function)>,
     segments: BTreeMap<String, String>,
-    output: Vec<Output>,
+    picks: BTreeMap<String, Pick>,
+    output: Vec<Ui>,
+}
+
+impl Registry {
+    fn show(&mut self, piece: UiPiece) -> String {
+        let ui_id = next_ui_id();
+        self.output.push(Ui {
+            ui_id: ui_id.clone(),
+            piece,
+        });
+        ui_id
+    }
+}
+
+static NEXT_UI_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A fresh `ui_id`, unique in the process.
+pub fn next_ui_id() -> String {
+    format!("u{}", NEXT_UI_ID.fetch_add(1, Ordering::Relaxed))
 }
 
 pub struct Scripts {
-    dirs: Vec<PathBuf>,
+    setup: Setup,
     lua: Lua,
     registry: Rc<RefCell<Registry>>,
     stamps: Vec<(PathBuf, Option<SystemTime>)>,
 }
 
 impl Scripts {
-    /// Loads every `*.luau` file in `dirs` (missing folders are fine).
+    /// Loads every `*.luau` file in `dirs`.
     pub fn load(dirs: Vec<PathBuf>) -> Scripts {
-        let mut scripts = Scripts {
+        Scripts::load_with(Setup {
             dirs,
+            ..Setup::default()
+        })
+    }
+
+    pub fn load_with(setup: Setup) -> Scripts {
+        let mut scripts = Scripts {
+            setup,
             lua: Lua::new(),
             registry: Rc::default(),
             stamps: Vec::new(),
@@ -73,7 +130,7 @@ impl Scripts {
 
     /// Reloads all scripts when a file was added, changed or removed.
     pub fn reload_if_changed(&mut self) -> bool {
-        if stamps(&self.dirs) == self.stamps {
+        if stamps(&self.setup.dirs) == self.stamps {
             return false;
         }
         self.reload();
@@ -87,54 +144,61 @@ impl Scripts {
             output,
             ..Registry::default()
         }));
-        self.stamps = stamps(&self.dirs);
-        if let Err(e) = api::install(&self.lua, &self.registry) {
+        self.stamps = stamps(&self.setup.dirs);
+        if let Err(e) = api::install(&self.lua, &self.registry, self.setup.core.clone()) {
             self.error("h7", &e);
             return;
         }
+        if let Some(code) = self.setup.builtin {
+            self.exec(BUILTIN, code.to_string());
+        }
         for (path, _) in self.stamps.clone() {
             let name = script_name(&path);
-            self.registry.borrow_mut().loading = name.clone();
-            let result = fs::read_to_string(&path)
-                .map_err(mlua::Error::external)
-                .and_then(|code| self.lua.load(code).set_name(format!("@{name}")).exec());
-            if let Err(e) = result {
-                self.error(&name, &e);
+            match fs::read_to_string(&path) {
+                Ok(code) => self.exec(&name, code),
+                Err(e) => self.error(&name, &mlua::Error::external(e)),
             }
         }
     }
 
-    pub fn commands(&self) -> Vec<ScriptCommand> {
-        self.registry
-            .borrow()
-            .commands
-            .iter()
-            .map(|(c, ..)| c.clone())
-            .collect()
+    fn exec(&mut self, name: &str, code: String) {
+        self.registry.borrow_mut().loading = name.to_string();
+        if let Err(e) = self.lua.load(code).set_name(format!("@{name}")).exec() {
+            self.error(name, &e);
+        }
     }
 
-    /// Runs script command `name`. False if no script has it.
-    pub fn run_command(&mut self, name: &str, args: &str, session: &Session) -> bool {
-        let found = self
-            .registry
-            .borrow()
-            .commands
-            .iter()
-            .find(|(c, ..)| c.name == name)
-            .map(|(_, script, f)| (script.clone(), f.clone()));
+    /// Commands in the order a name is resolved in: built-ins first.
+    pub fn commands(&self) -> Vec<ScriptCommand> {
+        let registry = self.registry.borrow();
+        let mut commands: Vec<_> = registry.commands.iter().map(|(c, _)| c.clone()).collect();
+        commands.sort_by_key(|c| !c.builtin);
+        commands
+    }
+
+    /// Runs command `name`, a built-in before a user's. False if no script
+    /// has it.
+    pub fn run_command(&mut self, name: &str, args: &str, session: Option<&Session>) -> bool {
+        let found = {
+            let registry = self.registry.borrow();
+            let mut matching: Vec<_> = registry
+                .commands
+                .iter()
+                .filter(|(c, _)| c.name == name)
+                .collect();
+            matching.sort_by_key(|(c, _)| !c.builtin);
+            matching.first().map(|(c, f)| (c.script.clone(), f.clone()))
+        };
         let Some((script, function)) = found else {
             return false;
         };
-        let result = api::context(&self.lua, &self.registry, &script, session)
-            .and_then(|ctx| function.call::<()>((args, ctx)));
-        if let Err(e) = result {
-            self.error(&script, &e);
-        }
+        self.call(&script, &function, session, args);
         true
     }
 
-    /// Passes a core event to the scripts listening for its type (or `*`).
-    pub fn dispatch(&mut self, event: &Event, session: &Session) {
+    /// Passes an event to the scripts listening for its kind (or `*`). The
+    /// kind is the event's `kind` field, or `type` for core events.
+    pub fn dispatch(&mut self, event: &impl Serialize, session: Option<&Session>) {
         if self.registry.borrow().handlers.is_empty() {
             return;
         }
@@ -144,7 +208,12 @@ impl Scripts {
         };
         let kind: String = value
             .as_table()
-            .and_then(|t| t.get("type").ok())
+            .and_then(|t| {
+                t.get::<Option<String>>("kind")
+                    .ok()
+                    .flatten()
+                    .or_else(|| t.get("type").ok())
+            })
             .unwrap_or_default();
         let handlers: Vec<(String, Function)> = self
             .registry
@@ -155,12 +224,19 @@ impl Scripts {
             .map(|(_, script, f)| (script.clone(), f.clone()))
             .collect();
         for (script, function) in handlers {
-            let result = api::context(&self.lua, &self.registry, &script, session)
-                .and_then(|ctx| function.call::<()>((value.clone(), ctx)));
-            if let Err(e) = result {
-                self.error(&script, &e);
-            }
+            self.call(&script, &function, session, value.clone());
         }
+    }
+
+    /// Answers pick-list `ui_id` with the chosen index (from 0) or `None`.
+    /// False if no pick-list waits under that id.
+    pub fn reply(&mut self, ui_id: &str, value: Option<u64>) -> bool {
+        let Some(pick) = self.registry.borrow_mut().picks.remove(ui_id) else {
+            return false;
+        };
+        let index = value.map(|i| i + 1);
+        self.call(&pick.script, &pick.function, pick.session.as_ref(), index);
+        true
     }
 
     /// Status-line segments, one per script that set one.
@@ -174,20 +250,37 @@ impl Scripts {
             .collect()
     }
 
-    /// Notifications and errors since the last call.
-    pub fn take_output(&mut self) -> Vec<Output> {
+    /// What scripts showed since the last call, errors as `error` notices.
+    pub fn take_output(&mut self) -> Vec<Ui> {
         std::mem::take(&mut self.registry.borrow_mut().output)
+    }
+
+    /// Calls a script's function with `(arg, ctx)`, reporting an error.
+    fn call(
+        &self,
+        script: &str,
+        function: &Function,
+        session: Option<&Session>,
+        arg: impl mlua::IntoLua,
+    ) {
+        let result = api::context(&self.lua, &self.registry, script, session)
+            .and_then(|ctx| function.call::<()>((arg, ctx)));
+        if let Err(e) = result {
+            self.error(script, &e);
+        }
     }
 
     fn error(&self, script: &str, error: &mlua::Error) {
         let text = error.to_string();
         let first = text.lines().next().unwrap_or_default();
-        self.registry
-            .borrow_mut()
-            .output
-            .push(Output::Error(format!("script {script}: {first}")));
+        self.registry.borrow_mut().show(UiPiece::Notice {
+            text: format!("script {script}: {first}"),
+            level: Level::Error,
+        });
     }
 }
+
+const BUILTIN: &str = "builtin.luau";
 
 fn script_name(path: &Path) -> String {
     path.file_name()

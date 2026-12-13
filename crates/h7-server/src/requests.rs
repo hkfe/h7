@@ -7,8 +7,8 @@ use std::time::UNIX_EPOCH;
 
 use h7_core::{Approval, Open, Scope as CoreScope, Session};
 use h7_protocol::{
-    Chat, ChatsListResult, ClientMessage, CommandRunResult, CommandsListResult, Decision,
-    ErrorCode, Scope, SessionsListResult,
+    Chat, ChatsListResult, ClientMessage, Command, CommandRunResult, CommandsListResult, Decision,
+    ErrorCode, Scope, SessionsListResult, Source,
 };
 use serde_json::json;
 
@@ -84,9 +84,21 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         ClientMessage::CommandsList {
             session_id, cwd, ..
         } => command_list(hub, session_id, cwd),
-        ClientMessage::CommandRun { .. } => Ok(json!(CommandRunResult { handled: false })),
-        ClientMessage::UiReply { ui_id, .. } => {
-            Err((ErrorCode::NotFound, format!("no pick-list {ui_id}")))
+        ClientMessage::CommandRun {
+            session_id,
+            cwd,
+            name,
+            args,
+            ..
+        } => run_command(hub, conn, session_id, cwd, name, args),
+        ClientMessage::UiReply { ui_id, value, .. } => {
+            match hub.plugins.reply(ui_id.clone(), value) {
+                Some(shown) => {
+                    hub.deliver(Some(conn), shown);
+                    Ok(json!({}))
+                }
+                None => Err((ErrorCode::NotFound, format!("no pick-list {ui_id}"))),
+            }
         }
         ClientMessage::ServerStop { .. } => {
             conn.ok(id, json!({}));
@@ -185,21 +197,69 @@ fn with_session(
     })
 }
 
+/// H7's and Claude's commands; with a session, those of its folder and its
+/// CLI.
 fn command_list(
     hub: &Hub,
     session_id: Option<String>,
     cwd: String,
 ) -> Result<serde_json::Value, Failure> {
-    let cli = match &session_id {
-        Some(id) => hub
-            .session(id)
-            .ok_or_else(|| no_session(id))?
-            .slash_commands(),
-        None => Vec::new(),
+    let (cli, cwd) = match &session_id {
+        Some(id) => {
+            let session = hub.session(id).ok_or_else(|| no_session(id))?;
+            (session.slash_commands(), session.status().cwd)
+        }
+        None => (Vec::new(), PathBuf::from(cwd)),
     };
-    let found = hub.core.commands(&PathBuf::from(cwd));
-    let commands = commands::list(Vec::new(), &found, &cli);
+    let found = hub.core.commands(&cwd);
+    let h7 = hub
+        .plugins
+        .commands(cwd)
+        .into_iter()
+        .map(|c| Command {
+            name: c.name,
+            description: c.description,
+            source: if c.builtin {
+                Source::H7
+            } else {
+                Source::Script
+            },
+            detail: (!c.builtin).then_some(c.script),
+            runs: true,
+        })
+        .collect();
+    let commands = commands::list(h7, &found, &cli);
     Ok(json!(CommandsListResult { commands }))
+}
+
+/// Runs a built-in or script command, in the session's folder if there is
+/// one; what it shows goes to the client before the reply.
+fn run_command(
+    hub: &Hub,
+    conn: &Conn,
+    session_id: Option<String>,
+    cwd: String,
+    name: String,
+    args: String,
+) -> Result<serde_json::Value, Failure> {
+    let session = match session_id {
+        Some(id) => {
+            let session = hub.session(&id).ok_or_else(|| no_session(&id))?;
+            Some((id, session))
+        }
+        None => None,
+    };
+    let cwd = match &session {
+        Some((_, session)) => session.status().cwd,
+        None => PathBuf::from(cwd),
+    };
+    let args = args.trim().to_string();
+    let shown = hub.plugins.run(cwd, name, args, session);
+    let handled = shown.is_some();
+    if let Some(shown) = shown {
+        hub.deliver(Some(conn), shown);
+    }
+    Ok(json!(CommandRunResult { handled }))
 }
 
 fn no_session(session_id: &str) -> Failure {
