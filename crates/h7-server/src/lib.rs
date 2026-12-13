@@ -136,6 +136,7 @@ async fn serve(mut config: ServerConfig) -> anyhow::Result<()> {
     state
         .os()
         .configure(std::mem::take(&mut config.os_fallback));
+    tunnel::methods::spawn_activity_forwarder(&state);
     if let Some(plugins) = plugins {
         spawn_change_watcher(&state, Arc::clone(&plugins));
         let actions: Arc<dyn SessionActions> = Arc::new(ServerActions(state.downgrade()));

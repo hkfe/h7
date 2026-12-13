@@ -14,6 +14,10 @@ use h7_protocol::methods::{
 use h7_protocol::rpc::{Message, Notification, Outcome, Request, Response, code};
 use h7_protocol::test_support::TempHome;
 use h7_protocol::transport::{Stream, connect};
+use h7_protocol::tunnel::{
+    AcceptPolicy, TunnelActivity, TunnelInboxResult, TunnelPolicyResult, TunnelRecentResult,
+    TunnelSendResult, TunnelThreadResult, Via,
+};
 use h7_server::backend::fake::STUBBORN_DELAY;
 use h7_server::{ServerConfig, run};
 use serde_json::{Value, json};
@@ -1563,5 +1567,109 @@ async fn live_events_reach_only_clients_that_ask_for_them() {
     old.hello().await;
     assert!(old.subscribe(&id, 0).await.live.is_empty());
     live.shutdown().await;
+    stop(server).await;
+}
+
+/// A window speaks as the user over `tunnel.*`, and hears every movement
+/// through `tunnel.activity`.
+#[tokio::test]
+async fn a_window_sends_reads_and_sets_policy_over_the_tunnel_methods() {
+    let _home = TempHome::new();
+    let server = start_fake();
+    let mut c = Conn::open().await;
+    let params = HelloParams {
+        protocol_version: PROTOCOL_VERSION,
+        client: ClientInfo {
+            name: "test".into(),
+            version: "0".into(),
+            kind: ClientKind::Other,
+            pid: std::process::id(),
+            cwd: std::env::current_dir().unwrap(),
+        },
+        capabilities: vec![capability::TUNNEL.into()],
+    };
+    let hello: HelloResult = ok(c
+        .request(method::HELLO, serde_json::to_value(params).unwrap())
+        .await);
+    assert!(hello.capabilities.iter().any(|c| c == capability::TUNNEL));
+    let id = c.create(None).await;
+
+    let sent: TunnelSendResult = ok(c
+        .request(
+            method::TUNNEL_SEND,
+            json!({"to": id, "body": "ping", "subject": "hi"}),
+        )
+        .await);
+    assert_eq!(sent.via, Via::Turn);
+    let activity = c.notification().await;
+    assert_eq!(activity.method, method::TUNNEL_ACTIVITY);
+    let activity: TunnelActivity = serde_json::from_value(activity.params).unwrap();
+    assert_eq!(
+        (activity.id.as_str(), activity.from.as_str()),
+        (sent.id.as_str(), "user")
+    );
+
+    let recent: TunnelRecentResult = ok(c.request(method::TUNNEL_RECENT, json!({})).await);
+    let mine = recent
+        .messages
+        .iter()
+        .find(|m| m.envelope.id == sent.id)
+        .expect("the message is in tunnel.recent");
+    assert_eq!(
+        (mine.envelope.hop, mine.envelope.body.as_str()),
+        (0, "ping")
+    );
+    let thread: TunnelThreadResult = ok(c
+        .request(
+            method::TUNNEL_THREAD,
+            json!({"correlation": sent.correlation}),
+        )
+        .await);
+    assert!(thread.messages.iter().any(|e| e.id == sent.id));
+
+    let note: TunnelSendResult = ok(c
+        .request(
+            method::TUNNEL_SEND,
+            json!({"to": id, "body": "for later", "deliver": "inbox"}),
+        )
+        .await);
+    assert_eq!(note.via, Via::Inbox);
+    let inbox: TunnelInboxResult = ok(c
+        .request(
+            method::TUNNEL_INBOX,
+            json!({"address": format!("session:{id}"), "mark_read": false}),
+        )
+        .await);
+    assert_eq!(inbox.messages.len(), 1);
+    assert_eq!(inbox.messages[0].envelope.body, "for later");
+    assert!(!inbox.messages[0].read);
+
+    let policy: TunnelPolicyResult = ok(c
+        .request(method::TUNNEL_POLICY, json!({"session_id": id}))
+        .await);
+    assert_eq!(policy.accept, AcceptPolicy::Open);
+    let policy: TunnelPolicyResult = ok(c
+        .request(
+            method::TUNNEL_POLICY,
+            json!({"session_id": id, "accept": "closed"}),
+        )
+        .await);
+    assert_eq!(policy.accept, AcceptPolicy::Closed);
+    let refused = c
+        .request(method::TUNNEL_SEND, json!({"to": id, "body": "again"}))
+        .await;
+    assert_eq!(err_code(refused), code::TUNNEL_REFUSED);
+    let missing = c
+        .request(method::TUNNEL_SEND, json!({"to": "nope", "body": "x"}))
+        .await;
+    assert_eq!(err_code(missing), code::SESSION_NOT_FOUND);
+    let bad = c
+        .request(
+            method::TUNNEL_SEND,
+            json!({"to": id, "body": "x", "deliver": "fax"}),
+        )
+        .await;
+    assert_eq!(err_code(bad), code::INVALID_PARAMS);
+    c.shutdown().await;
     stop(server).await;
 }

@@ -201,6 +201,9 @@ async fn ext_dispatch(
     method: &str,
     params: Value,
 ) -> Option<Result<Value, RpcError>> {
+    if let Some(result) = crate::tunnel::methods::dispatch(state, method, params.clone()).await {
+        return Some(result);
+    }
     if let Some(result) = crate::input::dispatch(state, client, method, params.clone()).await {
         return Some(result);
     }
@@ -1094,6 +1097,7 @@ fn hello(state: &ServerState, client: &ClientHandle, params: Value) -> Result<Va
         capability::COMPLETION.to_string(),
         capability::QUESTIONS.to_string(),
         capability::LIVE_EVENTS.to_string(),
+        capability::TUNNEL.to_string(),
     ];
     if state.plugins().is_some() {
         capabilities.push(capability::PLUGINS.to_string());

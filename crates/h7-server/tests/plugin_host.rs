@@ -656,6 +656,7 @@ async fn hello_advertises_commands_and_plugins_only_with_a_host() {
             "completion",
             "questions",
             "live_events",
+            "tunnel",
             "os"
         ]
     );

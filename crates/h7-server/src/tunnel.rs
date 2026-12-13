@@ -36,6 +36,7 @@
 //! session's lock is taken: it decides under its own lock, releases it, then
 //! records in the sessions one at a time (the sender first, then the target).
 
+pub(crate) mod methods;
 pub mod store;
 #[cfg(test)]
 mod tests;
