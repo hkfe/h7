@@ -3,6 +3,9 @@
 //! appends its arguments and every stdin line to `fake-claude.log`, and
 //! exits with the code in `fake-claude.exit` (default 0).
 //!
+//! With `fake-claude.exit` present it exits as soon as the script is done
+//! (like a crash); otherwise it waits for stdin to close.
+//!
 //! It waits for input where the real CLI does: before the first line and
 //! after each `result` line it reads one user message, and after each
 //! `control_request` it reads until a `control_response`. Control requests
@@ -103,6 +106,9 @@ fn main() {
         } else if kind == "control_request" && !fake.wait_for("control_response") {
             std::process::exit(code);
         }
+    }
+    if std::path::Path::new("fake-claude.exit").exists() {
+        std::process::exit(code);
     }
     while fake.read().is_some_and(|v| {
         if v["type"] == "control_request" {
