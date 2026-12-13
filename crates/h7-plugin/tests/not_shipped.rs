@@ -151,6 +151,7 @@ fn the_default_registry_folder_holds_no_plugin_code() {
         "crates/h7-profile/src",
         "crates/h7-protocol/src",
         "crates/h7-server/src",
+        "crates/h7-server/examples",
         "crates/h7-plugin/src",
     ] {
         for file in rust_files(&root.join(crate_dir)) {

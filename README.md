@@ -472,8 +472,10 @@ the command exits with status 1 and reports `server connection closed`.
 H7 ships no plugins and installs none: a fresh home has no `plugins/`
 directory, and H7 never writes one. First-party plugins (`tests`, `git`,
 `memory`, ...) are optional installs from the default registry: their sources
-live in `h7-plugins/plugins-source/`, and nothing
-is installed until you run `h7 plugin install <name>`. A plugin is Luau code you write (or take
+live in `h7-plugins/plugins-source/`. Nothing is installed automatically: a
+plugin arrives only through `h7 plugin install <name>` (after `h7 registry
+update` has fetched the index), or `h7 plugin sync` for one your profile's
+`plugins.lock` lists. A plugin is Luau code you write (or take
 from someone you trust: it runs inside the server).
 
 A plugin lives in `<home>/plugins/<name>/init.luau`. The name is 1 to 32
