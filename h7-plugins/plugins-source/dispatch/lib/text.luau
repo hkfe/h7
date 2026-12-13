@@ -115,6 +115,106 @@ function M.fixer_prompt(d): string
     }, "\n")
 end
 
+-- The first ask of the fixer for a dispatch from a plain report: write it up as an issue. No
+-- line of the instructions starts with `TITLE:`, `LABELS:` or `BODY:`; the report comes last,
+-- as the user wrote it.
+function M.triage_prompt(d, labels: { string }): string
+    return table.concat({
+        string.format(
+            "You are the fixer of dispatch %s in H7. This folder is a fresh git worktree of the repository, on branch %s made from %s; the repository's own instructions (CLAUDE.md, AGENTS.md) apply.",
+            d.id,
+            d.branch,
+            d.base
+        ),
+        "First, triage: the user reported the problem below in their own words. Read the code to understand it, then write it up as a GitHub issue. Do not change any file yet: the fix comes in the next message.",
+        "The issue needs a clear title and a body with what is wrong, the steps or context, the expected and the actual behaviour, and the likely area or files.",
+        "Answer in this form: a line that starts with `TITLE:` and the title; a line that starts with `LABELS:` and a comma-separated list chosen only from the labels below (or nothing);",
+        "then a line that starts with `BODY:`, and the body in Markdown on the lines after it. H7 adds the user's own words to the body itself.",
+        "Labels of the repository: " .. (if #labels > 0 then table.concat(labels, ", ") else "(none)"),
+        REPLY,
+        "",
+        "The report:",
+        d.report or "",
+    }, "\n")
+end
+
+-- `{ title?, body?, labels }` from the fixer's triage answer: the last `TITLE:` and `LABELS:`
+-- lines, and everything after the last `BODY:` line, outside ``` fences for the first two.
+-- `data` (an h7_reply with structured data) wins.
+function M.parse_triage(text: string?, data: any?)
+    local out = { labels = {} }
+    local lines = string.split(text or "", "\n")
+    local fenced, body_at, labels = false, nil, nil
+    for i, raw in lines do
+        local line = string.gsub(raw, "\r$", "")
+        if string.match(line, "^%s*```") then
+            fenced = not fenced
+        elseif not fenced then
+            local t = string.match(line, "^%s*%**TITLE%**:%s*(.-)%s*$")
+            local l = string.match(line, "^%s*%**LABELS%**:%s*(.-)%s*$")
+            local b = string.match(line, "^%s*%**BODY%**:%s*(.-)%s*$")
+            if t and t ~= "" then
+                out.title = t
+            elseif l then
+                labels = l
+            elseif b then
+                body_at = i
+                out.body = b
+            end
+        end
+    end
+    if body_at then
+        local rest = { out.body }
+        for i = body_at + 1, #lines do
+            table.insert(rest, (string.gsub(lines[i], "\r$", "")))
+        end
+        out.body = trim(table.concat(rest, "\n"))
+    end
+    local function add_labels(list)
+        for _, x in list do
+            local name = trim(string.gsub(tostring(x), "`", ""))
+            if name ~= "" then
+                table.insert(out.labels, name)
+            end
+        end
+    end
+    if labels then
+        add_labels(string.split(labels, ","))
+    end
+    if type(data) == "table" then
+        if type(data.title) == "string" and trim(data.title) ~= "" then
+            out.title = trim(data.title)
+        end
+        if type(data.body) == "string" and trim(data.body) ~= "" then
+            out.body = trim(data.body)
+        end
+        if type(data.labels) == "table" then
+            out.labels = {}
+            add_labels(data.labels)
+        end
+    end
+    if out.body == "" then
+        out.body = nil
+    end
+    return out
+end
+
+-- The body of the issue a dispatch files: the triage, then the user's words verbatim.
+function M.issue_body(triaged: string?, report: string): string
+    local lines = {}
+    local t = trim(triaged or "")
+    if t ~= "" then
+        table.insert(lines, t)
+        table.insert(lines, "")
+    end
+    table.insert(lines, "Reported:")
+    table.insert(lines, "")
+    table.insert(lines, trim(report))
+    table.insert(lines, "")
+    table.insert(lines, "Filed by dispatch in H7.")
+    return table.concat(lines, "\n")
+end
+
 function M.resume_prompt(d): string
     return string.format(
         "H7 restarted while you worked on dispatch %s. If the fix is complete and committed on branch %s, reply with your summary of the cause, the fix and the tests; otherwise finish it first. %s",
