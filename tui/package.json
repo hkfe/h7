@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "bun src/main.tsx",
+    "dev:mock": "bun mock/dev.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit -p .",
     "build": "bun scripts/build.ts"
