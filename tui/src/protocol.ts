@@ -11,8 +11,8 @@ export interface Chat {
   id: string
   title: string
   cwd: string
-  /** RFC 3339 time of the last change. */
-  updated_at: string
+  /** Unix time in milliseconds of the last change. */
+  updated_at: number
   pinned: boolean
   /** A name given in H7; it replaces the title. */
   name?: string
@@ -74,9 +74,11 @@ export type Event =
   | { kind: "tool_result"; id: string; output: string; is_error: boolean }
   | { kind: "approval_needed"; request_id: string; tool: string; input: unknown }
   | { kind: "question"; request_id: string; questions: Question[] }
+  /** Claude withdrew an approval or question (e.g. after an interrupt). */
+  | { kind: "approval_cancelled"; request_id: string }
   | {
       kind: "turn_ended"
-      usage: Record<string, number>
+      usage: unknown
       cost_usd: number
       duration_ms: number
       context_used: number
@@ -124,7 +126,8 @@ export type ClientMessage =
   | { type: "sessions.list"; id: number }
   | { type: "commands.list"; id: number; session_id?: string; cwd: string }
   | { type: "command.run"; id: number; session_id?: string; cwd: string; name: string; args: string }
-  | { type: "ui.reply"; id: number; ui_id: string; value: unknown }
+  /** The answer to a `pick`: the chosen index, or `null` if dismissed. */
+  | { type: "ui.reply"; id: number; ui_id: string; value: number | null }
   | { type: "server.stop"; id: number }
 
 /** Server to client: replies, events and plugin UI pieces. */
