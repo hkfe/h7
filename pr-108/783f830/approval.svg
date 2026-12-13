@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="924" height="594" viewBox="0 0 924 594">
+<style>text{font-family:"Cascadia Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px;white-space:pre}</style>
+<rect width="100%" height="100%" rx="6" fill="#0c0c10"/>
+<rect x="12" y="240" width="900" height="19" fill="#2a2d35"/>
+<text x="21" y="254.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#82aaff">▌</text>
+<text x="39" y="254.25" textLength="477" lengthAdjust="spacingAndGlyphs" fill="#f4f6ff" font-weight="bold">Why does the config loader ignore H7_HOME on Windows?</text>
+<text x="21" y="292.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc5c75">•</text>
+<text x="39" y="292.25" textLength="450" lengthAdjust="spacingAndGlyphs" fill="#c8cbd2">Let me look at how the home directory is resolved.</text>
+<text x="21" y="330.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#82aaff">●</text>
+<text x="39" y="330.25" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">Read</text>
+<text x="75" y="330.25" textLength="261" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8"> crates/h7-server/src/home.rs</text>
+<text x="822" y="330.25" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#868a9c">1 line</text>
+<text x="894" y="330.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c">▸</text>
+<text x="21" y="349.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#82aaff">●</text>
+<text x="39" y="349.25" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">Search</text>
+<text x="93" y="349.25" textLength="180" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8"> &quot;H7_HOME&quot; in crates</text>
+<text x="894" y="349.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c">▾</text>
+<text x="39" y="368.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8">⎿</text>
+<text x="57" y="368.25" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#868a9c">1 hit</text>
+<text x="57" y="387.25" textLength="279" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8">crates/h7-server/src/home.rs:12</text>
+<text x="21" y="425.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c">╭</text>
+<text x="30" y="425.25" textLength="162" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" font-weight="bold"> Permission needed</text>
+<text x="201" y="425.25" textLength="702" lengthAdjust="spacingAndGlyphs" fill="#f0c45c">─────────────────────────────────────────────────────────────────────────────╮</text>
+<text x="21" y="444.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c">│</text>
+<text x="894" y="444.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c">│</text>
+<text x="21" y="463.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c">│</text>
+<text x="48" y="463.25" textLength="171" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">Allow Claude to run</text>
+<text x="228" y="463.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff" font-weight="bold">rm</text>
+<text x="246" y="463.25" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8"> -rf</text>
+<text x="282" y="463.25" textLength="225" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff"> target/debug/incremental</text>
+<text x="507" y="463.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">?</text>
+<text x="894" y="463.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c">│</text>
+<text x="21" y="482.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c">│</text>
+<text x="894" y="482.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c">│</text>
+<text x="21" y="501.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c">│</text>
+<text x="48" y="501.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-weight="bold">y</text>
+<text x="57" y="501.25" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#868a9c"> allow</text>
+<text x="156" y="501.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-weight="bold">n</text>
+<text x="165" y="501.25" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#868a9c"> deny</text>
+<text x="255" y="501.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-weight="bold">v</text>
+<text x="264" y="501.25" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#868a9c"> show full input</text>
+<text x="723" y="501.25" textLength="153" lengthAdjust="spacingAndGlyphs" fill="#f0c45c">keys unlock ▱▱▱▱▱</text>
+<text x="894" y="501.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c">│</text>
+<text x="21" y="520.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c">│</text>
+<text x="894" y="520.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c">│</text>
+<text x="21" y="539.25" textLength="882" lengthAdjust="spacingAndGlyphs" fill="#f0c45c">╰────────────────────────────────────────────────────────────────────────────────────────────────╯</text>
+<text x="12" y="558.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#3d4459">─</text>
+<text x="30" y="558.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f0c45c">?</text>
+<text x="48" y="558.25" textLength="135" lengthAdjust="spacingAndGlyphs" fill="#f0c45c" font-weight="bold">waiting for you</text>
+<text x="183" y="558.25" textLength="585" lengthAdjust="spacingAndGlyphs" fill="#3d4459"> ────────────────────────────────────────────────────────────────</text>
+<text x="768" y="558.25" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#868a9c"> 2/3 sessions</text>
+<text x="894" y="558.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3d4459">──</text>
+<text x="21" y="577.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc5c75" font-weight="bold">›</text>
+<text x="39" y="577.25" textLength="324" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-style="italic">ask anything, or type / for commands</text>
+</svg>

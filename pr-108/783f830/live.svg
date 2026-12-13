@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="924" height="594" viewBox="0 0 924 594">
+<style>text{font-family:"Cascadia Mono","SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;font-size:15px;white-space:pre}</style>
+<rect width="100%" height="100%" rx="6" fill="#0c0c10"/>
+<rect x="12" y="335" width="900" height="19" fill="#2a2d35"/>
+<text x="21" y="349.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#82aaff">▌</text>
+<text x="39" y="349.25" textLength="351" lengthAdjust="spacingAndGlyphs" fill="#f4f6ff" font-weight="bold">Run the server tests and fix what fails</text>
+<text x="21" y="387.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-style="italic">∴</text>
+<text x="39" y="387.25" textLength="144" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-style="italic">thought for 4.2s</text>
+<text x="894" y="387.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#868a9c">▸</text>
+<text x="21" y="425.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc5c75">•</text>
+<text x="39" y="425.25" textLength="279" lengthAdjust="spacingAndGlyphs" fill="#c8cbd2">Running the server tests first.</text>
+<text x="21" y="463.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#7fe3a3">⠼</text>
+<text x="39" y="463.25" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#d4d4d8" font-weight="bold">Run</text>
+<text x="66" y="463.25" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff" font-weight="bold"> cargo</text>
+<text x="120" y="463.25" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff"> test</text>
+<text x="165" y="463.25" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8"> -p</text>
+<text x="192" y="463.25" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#d9b8ff"> h7-server</text>
+<text x="867" y="463.25" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#868a9c">3.2s</text>
+<text x="39" y="482.25" textLength="378" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8">⎿ test backend::claude::tests::args ... ok</text>
+<text x="39" y="501.25" textLength="468" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8">  test live::tests::the_tail_keeps_open_calls ... ok</text>
+<text x="39" y="520.25" textLength="378" lengthAdjust="spacingAndGlyphs" fill="#a3a7b8">  test home::tests::h7_home_on_windows ...</text>
+<text x="12" y="558.25" textLength="756" lengthAdjust="spacingAndGlyphs" fill="#3d4459">────────────────────────────────────────────────────────────────────────────────────</text>
+<text x="768" y="558.25" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#868a9c"> 2/3 sessions</text>
+<text x="894" y="558.25" textLength="18" lengthAdjust="spacingAndGlyphs" fill="#3d4459">──</text>
+<text x="21" y="577.25" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#dc5c75" font-weight="bold">›</text>
+<text x="39" y="577.25" textLength="324" lengthAdjust="spacingAndGlyphs" fill="#868a9c" font-style="italic">ask anything, or type / for commands</text>
+</svg>
