@@ -2,6 +2,7 @@
 //! scrollback and only a small viewport at the bottom is live.
 
 mod app;
+mod burst;
 mod cards;
 mod composer;
 mod markdown;
@@ -27,6 +28,7 @@ use ratatui::layout::{Position, Size};
 use ratatui::text::{Line, Span};
 
 pub use app::App;
+use burst::{Burst, Input};
 use term::Term;
 
 /// The shortest time between two frames (about 60 a second).
@@ -86,19 +88,28 @@ fn event_loop(app: &mut App, term: &mut Term<BufWriter<Stdout>>) -> io::Result<(
     let mut resized = false;
     let mut last_draw = Instant::now() - FRAME;
     let mut last_step = None;
+    let mut burst = Burst::default();
     while !app.quit {
-        let wait = if dirty {
+        let mut wait = if dirty {
             FRAME.saturating_sub(last_draw.elapsed())
         } else if app.working_for().is_some() {
             FRAME
         } else {
             IDLE
         };
+        if let Some(due) = burst.deadline() {
+            wait = wait.min(due.saturating_duration_since(Instant::now()));
+        }
         if event::poll(wait)? {
             loop {
                 match event::read()? {
-                    TermEvent::Key(key) if key.kind != KeyEventKind::Release => app.key(key),
-                    TermEvent::Paste(text) => app.paste(&text),
+                    TermEvent::Key(key) if key.kind != KeyEventKind::Release => {
+                        give(app, burst.key(key, Instant::now()))
+                    }
+                    TermEvent::Paste(text) => {
+                        give(app, burst.flush());
+                        app.paste(&text)
+                    }
                     TermEvent::Resize(..) => resized = true,
                     _ => {}
                 }
@@ -107,6 +118,11 @@ fn event_loop(app: &mut App, term: &mut Term<BufWriter<Stdout>>) -> io::Result<(
                     break;
                 }
             }
+        }
+        let held = burst.tick(Instant::now());
+        if !held.is_empty() {
+            give(app, held);
+            dirty = true;
         }
         if app.tick() {
             dirty = true;
@@ -140,6 +156,16 @@ fn event_loop(app: &mut App, term: &mut Term<BufWriter<Stdout>>) -> io::Result<(
         term.draw(&history, &[Line::default()], None)?;
     }
     Ok(())
+}
+
+/// Hands keys and pastes to the app.
+fn give(app: &mut App, inputs: Vec<Input>) {
+    for input in inputs {
+        match input {
+            Input::Key(key) => app.key(key),
+            Input::Paste(text) => app.paste(&text),
+        }
+    }
 }
 
 /// The first line H7 writes: its name, version and folder.

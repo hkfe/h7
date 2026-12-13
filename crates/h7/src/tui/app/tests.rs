@@ -140,6 +140,59 @@ fn shift_enter_makes_a_new_line_and_ctrl_c_clears_then_quits() {
 }
 
 #[test]
+fn composer_keys_make_new_lines_and_recall_sent_messages() {
+    let world = World::new("text.jsonl");
+    let mut app = world.app();
+    type_text(&mut app, "a");
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+    type_text(&mut app, "b");
+    app.key(ctrl('j'));
+    type_text(&mut app, "c");
+    assert_eq!(app.composer.text(), "a\nb\nc");
+    app.key(key(KeyCode::Enter));
+    assert!(app.composer.is_empty());
+    wait_for(&mut app, |a| !a.session.status().busy);
+    assert_eq!(world.logged()[0]["message"]["content"], "a\nb\nc");
+    // Up on an empty input brings the message back; Down leaves it again.
+    app.key(key(KeyCode::Up));
+    assert_eq!(app.composer.text(), "a\nb\nc");
+    app.key(key(KeyCode::Down));
+    assert_eq!(app.composer.text(), "");
+}
+
+#[test]
+fn a_large_paste_shows_as_a_placeholder_and_is_sent_whole() {
+    let world = World::new("text.jsonl");
+    let mut app = world.app();
+    let big: String = (1..=40).map(|i| format!("row {i}\n")).collect();
+    app.paste(&big);
+    assert_eq!(app.composer.text(), "[Pasted 40 lines]");
+    type_text(&mut app, " summarize");
+    app.key(key(KeyCode::Enter));
+    wait_for(&mut app, |a| !a.session.status().busy);
+    let sent = world.logged()[0]["message"]["content"].clone();
+    assert_eq!(sent, format!("{big} summarize").trim_end());
+}
+
+#[test]
+fn arrow_keys_choose_an_approval_option() {
+    let world = World::new("approval_deny.jsonl");
+    let mut app = world.app();
+    type_text(&mut app, "create a file");
+    app.key(key(KeyCode::Enter));
+    wait_for(&mut app, |a| !a.cards.is_empty());
+    app.key(key(KeyCode::Down));
+    app.key(key(KeyCode::Down));
+    assert_eq!(app.card_choice, 2);
+    app.key(key(KeyCode::Enter));
+    wait_for(&mut app, |a| !a.session.status().busy);
+    assert_eq!(
+        world.logged()[1]["response"]["response"]["behavior"],
+        "deny"
+    );
+}
+
+#[test]
 fn an_empty_message_is_not_sent() {
     let world = World::new("text.jsonl");
     let mut app = world.app();
