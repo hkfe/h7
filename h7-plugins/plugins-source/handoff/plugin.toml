@@ -1,0 +1,10 @@
+[plugin]
+description = "Carry a long session into a fresh one: the agent writes a handoff summary, the new session starts with it"
+api = 2
+version = "0.1.0"
+
+[permissions]
+# Ask the current session for its summary, start the new session and label both.
+sessions = "drive"
+# The summary waits in the new session's memory until its first message.
+memory = ["session"]
