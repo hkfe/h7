@@ -1,0 +1,15 @@
+[plugin]
+description = "An issue in, a reviewed pull request out: a fixer and a reviewer in a fresh worktree, numbered D1, D2, ..."
+api = 2
+version = "0.1.0"
+
+[permissions]
+# git makes the worktree and the branch, commits what the fixer left, pushes and cleans up; gh reads
+# GitHub issues and opens the pull request, with your gh login.
+exec = ["git", "gh"]
+# Starts the fixer and reviewer sessions, asks them over AgentTunnel, tells the fixer the outcome
+# and closes them. Their permission mode is the asking one unless you grant another in config.toml.
+sessions = "drive"
+# The dispatch records (dispatches.json) in the plugin's own data folder; the worktrees live
+# there too (git makes them).
+fs = { write = ["{data}"] }

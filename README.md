@@ -833,6 +833,7 @@ asks for.
 | Plugin | What it does | Commands and tools |
 |---|---|---|
 | [`clip`](h7-plugins/plugins-source/clip/README.md) | Copies the last answer, one of its code blocks or the last tool output to the clipboard | `/copy` |
+| [`dispatch`](h7-plugins/plugins-source/dispatch/README.md) | An issue in, a reviewed PR out: a fixer and a reviewer in a fresh worktree, numbered `D1`, `D2`, ..., cleaned up after | `/dispatch` |
 | [`fanout`](h7-plugins/plugins-source/fanout/README.md) | Gives one task to N sessions, each in its own worktree, then lets you compare and keep one (needs `worktree`) | `/fanout` |
 | [`fetch`](h7-plugins/plugins-source/fetch/README.md) | Readable text from web pages on the hosts you approve | `/fetch`, tool `web_fetch` |
 | [`gh`](h7-plugins/plugins-source/gh/README.md) | The branch's pull request: CI in the status line, a toast when it finishes, failed logs to the agent | `/pr`, `/pr fix`, tool `pr_status` |

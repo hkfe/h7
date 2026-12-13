@@ -125,11 +125,18 @@ field, event or capability, so older clients keep working.
 
 ### First-party plugins
 
-H7 still ships no plugins. Sixteen first-party plugins are optional installs
-from the default registry: `clip`, `fanout`, `fetch`, `gh`, `git`, `handoff`,
-`memory`, `notify`, `review`, `rules`, `snippets`, `tests`, `themes`, `todo`,
-`usage` and `worktree`. `review`, `fanout`, `handoff`, `git`, `tests` and `gh`
-talk to sessions over AgentTunnel.
+H7 still ships no plugins. Seventeen first-party plugins are optional installs
+from the default registry: `clip`, `dispatch`, `fanout`, `fetch`, `gh`, `git`,
+`handoff`, `memory`, `notify`, `review`, `rules`, `snippets`, `tests`,
+`themes`, `todo`, `usage` and `worktree`. `review`, `fanout`, `handoff`, `git`,
+`tests`, `gh` and `dispatch` talk to sessions over AgentTunnel.
+
+- `dispatch`: `/dispatch <issue>` (free text, `#123` or an issue URL) runs a
+  numbered dispatch (`D1`, `D2`, ...) as a durable job: a fixer session in a
+  fresh worktree, a reviewer loop over AgentTunnel (at most 3 rounds), then a
+  PR opened with `gh` whose body starts "Received triage from internal
+  dispatch". The fixer is told the outcome, and the sessions and the worktree
+  are cleaned up. `/dispatch` lists the dispatches, with cancel.
 
 ### Project
 
