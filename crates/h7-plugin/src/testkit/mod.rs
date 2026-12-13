@@ -38,6 +38,12 @@ pub trait Driver: Send + Sync {
     async fn approve(&self, session: &str, id: &str, allowed: bool) -> Result<(), String>;
     async fn command(&self, session: &str, name: &str, args: &str) -> Result<(), String>;
     async fn complete(&self, session: &str, name: &str, args: &str) -> Result<Vec<String>, String>;
+    /// `Err(why)` when the plugin under test no longer runs (stopped after faults, say). Asked
+    /// before each test: a test run against a stopped plugin would fail for a reason it does
+    /// not show ("unknown command"), or pass for the wrong one.
+    async fn plugin_running(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -288,6 +294,17 @@ async fn turn(
     }
 }
 
+/// [`Driver::plugin_running`], on the driver's runtime.
+async fn plugin_running(
+    driver: &Arc<dyn Driver>,
+    runtime: &tokio::runtime::Handle,
+) -> Result<(), String> {
+    let driver = Arc::clone(driver);
+    on_runtime(runtime, async move { driver.plugin_running().await })
+        .await
+        .map_err(|e| e.message)
+}
+
 fn handler_message(error: HandlerError) -> String {
     match error {
         HandlerError::Raised { message, .. } => message,
@@ -379,6 +396,15 @@ async fn run_file(
         if filter.is_some_and(|wanted| !name.contains(wanted)) {
             continue;
         }
+        if let Err(why) = plugin_running(&driver, &runtime).await {
+            outcomes.push(TestOutcome {
+                file: shown.clone(),
+                name,
+                passed: false,
+                message: Some(format!("not run: {why}")),
+            });
+            continue;
+        }
         let result = crate::prelude::invoke(
             &lua,
             &gate,
@@ -388,7 +414,15 @@ async fn run_file(
             Instant::now() + TEST_BUDGET,
         )
         .await;
-        let message = result.err().map(handler_message);
+        let mut message = result.err().map(handler_message);
+        // A test can pass for the wrong reason once the plugin is gone (an error it expected).
+        if let Err(why) = plugin_running(&driver, &runtime).await {
+            let stopped = format!("the plugin stopped during this test: {why}");
+            message = Some(match message {
+                Some(message) => format!("{message} ({stopped})"),
+                None => stopped,
+            });
+        }
         outcomes.push(TestOutcome {
             file: shown.clone(),
             name,
@@ -414,6 +448,8 @@ mod tests {
     struct FakeDriver {
         events: Mutex<Vec<serde_json::Value>>,
         commands: Mutex<Vec<String>>,
+        /// Set by the command `crash`: the plugin stopped.
+        stopped: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait::async_trait]
@@ -439,11 +475,21 @@ mod tests {
             if name == "boom" {
                 return Err("unknown command: /boom".into());
             }
+            if name == "crash" {
+                self.stopped
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             self.commands.lock().unwrap().push(format!("{name} {args}"));
             Ok(())
         }
         async fn complete(&self, _s: &str, _name: &str, args: &str) -> Result<Vec<String>, String> {
             Ok(vec![format!("{args}x")])
+        }
+        async fn plugin_running(&self) -> Result<(), String> {
+            if self.stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("plugin p stopped: disabled after 5 faults: timeout".into());
+            }
+            Ok(())
         }
     }
 
@@ -550,6 +596,29 @@ end)
             ))
             .unwrap_err();
         assert!(err.contains("no tests"), "{err}");
+    }
+
+    #[test]
+    fn tests_after_the_plugin_stopped_fail_with_the_reason() {
+        let dir = plugin_with_tests(&[(
+            "f.luau",
+            r#"
+t.test("before", function() end)
+t.test("stops it", function() t.command(t.session(), "crash") end)
+t.test("after", function() end)
+"#,
+        )]);
+        let out = run(dir.path(), None);
+        let names: Vec<(&str, bool)> = out.iter().map(|o| (o.name.as_str(), o.passed)).collect();
+        assert_eq!(
+            names,
+            [("before", true), ("stops it", false), ("after", false)]
+        );
+        let stopped = out[1].message.as_deref().unwrap();
+        assert!(stopped.contains("stopped during this test"), "{stopped}");
+        let message = out[2].message.as_deref().unwrap();
+        assert!(message.contains("not run"), "{message}");
+        assert!(message.contains("disabled after 5 faults"), "{message}");
     }
 
     #[test]

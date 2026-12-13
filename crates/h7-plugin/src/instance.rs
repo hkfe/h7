@@ -330,10 +330,11 @@ pub(crate) enum Job {
         reply: oneshot::Sender<Result<Option<String>, Fault>>,
     },
     /// A server topic for the handlers that hooked it; nothing is returned. A raise or an
-    /// overrun is a fault, counted in `faults`.
+    /// overrun is a fault, counted in `faults`. Nobody waits for the answer, so `budget` starts
+    /// when the job does: time spent queued behind the plugin's other work is not an overrun.
     Topic {
         value: serde_json::Value,
-        deadline: Instant,
+        budget: Duration,
         faults: Arc<FaultCounter>,
     },
     /// A widget event for one of the plugin's panels or overlays.
@@ -697,7 +698,7 @@ impl PluginHandle {
         }
         let job = Job::Topic {
             value,
-            deadline: Instant::now() + self.budgets.hook,
+            budget: self.budgets.hook,
             faults: Arc::clone(&self.faults),
         };
         match self.jobs.try_send(job) {
@@ -1327,10 +1328,10 @@ impl Shared {
             }
             Job::Topic {
                 value,
-                deadline,
+                budget,
                 faults,
             } => {
-                if let Err(fault) = self.topic(&value, deadline).await {
+                if let Err(fault) = self.topic(&value, Instant::now() + budget).await {
                     faults.fault(&self.name, &fault);
                 }
             }
@@ -2117,6 +2118,60 @@ mod tests {
         for answer in replies {
             assert!(answer.await.is_ok());
         }
+    }
+
+    #[tokio::test]
+    async fn a_topic_queued_behind_a_busy_thread_is_no_fault() {
+        let p = start(
+            r#"local seen = 0
+               h7.on("memory_changed", function() seen = seen + 1 end)
+               h7.command("block", function() test_block(300) end)
+               h7.tool({ name = "seen", description = "seen", input_schema = { type = "object" } },
+                       function() return tostring(seen) end)"#,
+            None,
+            |config| {
+                config.grants = Grants::new(
+                    "t",
+                    &config.dir,
+                    h7_protocol::plugin::PermissionSet {
+                        memory: vec![h7_protocol::plugin::MemoryScope::Global],
+                        ..Default::default()
+                    },
+                );
+            },
+        )
+        .await;
+        let blocker = Arc::clone(&p.handle);
+        let blocked = tokio::spawn(async move { blocker.command("s", "block", "").await });
+        // The thread is now inside a poll that does not return: the topics wait in the queue
+        // for longer than the hook budget.
+        tokio::time::sleep(ms(50)).await;
+        let topic = ServerTopic::MemoryChanged(h7_server::memory::MemoryChange {
+            scope: h7_protocol::plugin::MemoryScope::Global,
+            project: None,
+            session: None,
+            key: "k".into(),
+            deleted: false,
+            by: None,
+        });
+        for _ in 0..FAULT_LIMIT {
+            p.handle.topic(&topic);
+        }
+        blocked.await.unwrap().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let seen = p.handle.tool("seen", serde_json::json!({})).await.text;
+            if seen == FAULT_LIMIT.to_string() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the topics did not all run: {seen}"
+            );
+            tokio::time::sleep(ms(10)).await;
+        }
+        assert_eq!(p.handle.faults(), 0);
+        assert!(p.handle.is_running());
     }
 
     #[tokio::test]
