@@ -2480,9 +2480,9 @@ async fn the_window_does_os_actions_for_plugins() {
     ui.say("hi");
     ui.wait_for(&["echo: hi"]).await;
 
-    ui.say("/notify built");
+    ui.command("notify", "built").await;
     ui.wait_for(&["notify: ok"]).await;
-    ui.say("/paste");
+    ui.command("paste", "").await;
     ui.wait_for(&["paste: from the user"]).await;
     assert_eq!(
         fake.calls()[0],
@@ -2494,7 +2494,7 @@ async fn the_window_does_os_actions_for_plugins() {
 
     // Native cannot: the terminal escape is queued and written between frames.
     fake.fail_with(Some(OsError::Unsupported("no clipboard tool".into())));
-    ui.say("/copy secret");
+    ui.command("copy", "secret").await;
     ui.wait_for(&["copy: ok"]).await;
     let deadline = std::time::Instant::now() + WAIT;
     while written.0.lock().unwrap().is_empty() {
