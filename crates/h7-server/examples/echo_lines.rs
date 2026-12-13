@@ -3,6 +3,7 @@
 //! Prints `{"ready":true}`, then echoes every stdin line to stdout. Special lines:
 //! - `quit`: exit with code 3.
 //! - `stderr <text>`: also write `<text>` to stderr.
+//! - `env <name>`: also print the value of the environment variable `<name>` (empty when unset).
 //! - `linger`: keep running for a minute after stdin closes, instead of exiting 0.
 //! - `deaf`: stop reading stdin and keep running for a minute.
 //! - `burst <n>`: print `line 0` to `line <n-1>`, then exit with code 0.
@@ -79,6 +80,9 @@ fn main() {
             writeln!(out, "{{\"child_pid\":{}}}", child.id()).unwrap();
             out.flush().unwrap();
             linger = true;
+        } else if let Some(name) = line.strip_prefix("env ") {
+            writeln!(out, "{}", std::env::var(name).unwrap_or_default()).unwrap();
+            out.flush().unwrap();
         } else if let Some(text) = line.strip_prefix("stderr ") {
             eprintln!("{text}");
         }

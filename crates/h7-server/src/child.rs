@@ -113,6 +113,9 @@ pub fn spawn(request: ChildRequest) -> io::Result<(ChildHandle, ChildOutput)> {
             _ = kill_rx => {
                 tree.kill();
                 let _ = child.kill().await;
+                // Reaped: clears the tree, so its drop never signals a process group whose id
+                // may already be reused.
+                tree.child_reaped();
                 KILLED
             }
         };
@@ -213,7 +216,8 @@ async fn read_raw<R: AsyncRead + Unpin>(mut pipe: R, tx: mpsc::Sender<OutputItem
 /// The next whole line of `pending` (or the next `max` bytes of a longer one), if there is one.
 fn next_item(pending: &mut Vec<u8>, max: usize) -> Option<OutputItem> {
     match pending.iter().position(|b| *b == b'\n') {
-        Some(end) if end <= max => {
+        // The `\r` of a `\r\n` is not part of the line, so it does not count against `max`.
+        Some(end) if end - usize::from(end > 0 && pending[end - 1] == b'\r') <= max => {
             let mut line: Vec<u8> = pending.drain(..=end).collect();
             line.pop();
             if line.last() == Some(&b'\r') {
@@ -247,11 +251,8 @@ async fn read_lines<R: AsyncRead + Unpin>(mut pipe: R, tx: mpsc::Sender<OutputIt
             Ok(n) => pending.extend_from_slice(&buf[..n]),
         }
     }
-    // A last line without a newline.
+    // A last line without a newline, as it is: a `\r` there ends no line, so it stays.
     if !pending.is_empty() {
-        if pending.last() == Some(&b'\r') {
-            pending.pop();
-        }
         let _ = tx
             .send(OutputItem {
                 data: pending,
@@ -444,6 +445,29 @@ mod tests {
         assert_gone(&grandchild).await;
     }
 
+    #[test]
+    fn a_crlf_line_of_exactly_max_bytes_is_whole() {
+        let mut pending = b"abcd\r\nef".to_vec();
+        assert_eq!(
+            next_item(&mut pending, 4),
+            Some(OutputItem {
+                data: b"abcd".to_vec(),
+                partial: false
+            })
+        );
+        assert_eq!(next_item(&mut pending, 4), None);
+        assert_eq!(pending, b"ef");
+    }
+
+    #[tokio::test]
+    async fn a_last_line_keeps_its_carriage_return() {
+        let (tx, mut rx) = mpsc::channel(4);
+        read_lines(&b"one\r\ntwo\r"[..], tx, 64).await;
+        assert_eq!(next(&mut rx).await.data, b"one");
+        assert_eq!(next(&mut rx).await.data, b"two\r");
+        assert!(rx.recv().await.is_none());
+    }
+
     #[tokio::test]
     async fn environment_and_missing_programs() {
         assert!(
@@ -453,13 +477,16 @@ mod tests {
             })
             .is_err()
         );
-        // The variables are passed: `echo_lines` is unaffected by them, but the spawn must accept them.
+        // The variables reach the program.
         let (child, mut out) = spawn(ChildRequest {
-            env: vec![("H7_TEST_VALUE".into(), "1".into())],
+            env: vec![("H7_TEST_VALUE".into(), "seen".into())],
             ..request(StreamMode::Lines)
         })
         .unwrap();
         assert_eq!(next_line(&mut out.stdout).await, r#"{"ready":true}"#);
+        child.write(b"env H7_TEST_VALUE\n").await.unwrap();
+        assert_eq!(next_line(&mut out.stdout).await, "env H7_TEST_VALUE");
+        assert_eq!(next_line(&mut out.stdout).await, "seen");
         child.kill();
         assert!(
             tokio::time::timeout(WAIT, child.wait())
