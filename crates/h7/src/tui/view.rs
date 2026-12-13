@@ -175,6 +175,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
             app.keys(),
             app.keymap(),
         ),
+        Mode::Tunnel { lines } => draw_tunnel(buf, area, theme, app.glyphs(), lines),
         // The screensaver itself is the runtime's; under it the screen stays
         // as it was.
         Mode::Normal | Mode::Approval { .. } | Mode::Browse { .. } | Mode::Screensaver => {}
@@ -253,7 +254,15 @@ fn draw_pick(
 ) {
     let g = app.glyphs();
     let ranked: Vec<(usize, Vec<usize>)> = (0..entries.len()).map(|i| (i, Vec::new())).collect();
-    let (name, note) = if command == "model" {
+    let (name, note) = if command == "inbox" {
+        (
+            "Inbox",
+            format!(
+                "enter opens the session that sent it {} /tell <session> <text> answers",
+                g.sep
+            ),
+        )
+    } else if command == "model" {
         (
             "Model",
             format!(
@@ -790,7 +799,8 @@ fn switcher_entries(app: &App) -> Vec<popup::Entry> {
             popup::Entry {
                 label: truncate(&one_line(&info.id), ID_WIDTH, g),
                 detail: format!("{}  {cwd}", pad(identity, width, g)),
-                tag: word.to_owned(),
+                // Unread messages and the session it waits on come first.
+                tag: format!("{}{word}", app.tunnel_badges(&info.id)),
                 current: false,
                 disabled: None,
                 danger: false,
@@ -1127,6 +1137,48 @@ fn draw_help(
                 theme.fg(Tone::Accent).add_modifier(Modifier::BOLD),
             );
         }
+    }
+}
+
+/// `/tunnel`: the last messages between sessions in a box, newest first.
+fn draw_tunnel(buf: &mut Buffer, area: Rect, theme: &Theme, g: &Glyphs, lines: &[String]) {
+    let longest = lines.iter().map(|l| display_width(l)).max().unwrap_or(0);
+    let width = cells(longest.max(30))
+        .saturating_add(4)
+        .min(area.width.saturating_sub(2));
+    let shown = if lines.is_empty() { 1 } else { lines.len() };
+    let height = cells(shown)
+        .saturating_add(2)
+        .min(area.height.saturating_sub(2));
+    let inner = draw_box(
+        buf,
+        centered(area, width, height),
+        " Tunnel ",
+        " any key closes ",
+        theme,
+        g,
+    );
+    if lines.is_empty() {
+        put(
+            buf,
+            inner,
+            inner.x,
+            inner.y,
+            "no messages yet",
+            theme.fg(Tone::Dim),
+        );
+        return;
+    }
+    let room = usize::from(inner.width);
+    for (y, line) in (inner.y..inner.bottom()).zip(lines) {
+        put(
+            buf,
+            inner,
+            inner.x,
+            y,
+            &truncate(line, room, g),
+            theme.fg(Tone::Text),
+        );
     }
 }
 

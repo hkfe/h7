@@ -237,6 +237,15 @@ fn draw_bypass_tag(buf: &mut Buffer, area: Rect, theme: &Theme) {
     put(buf, area, x, area.y, text, style);
 }
 
+/// `42s`, `2m`, `1h`: how long an ask has waited, coarsely.
+fn short_duration(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m", secs / 60),
+        _ => format!("{}h", secs / 3600),
+    }
+}
+
 /// The words of a phase, and the tone its spinner has.
 fn phase_text(phase: &Phase) -> (String, Tone) {
     match phase {
@@ -246,6 +255,14 @@ fn phase_text(phase: &Phase) -> (String, Tone) {
         Phase::Writing => ("writing".to_owned(), Tone::Accent),
         Phase::Tool { verb, subject } if subject.is_empty() => (verb.clone(), Tone::Accent),
         Phase::Tool { verb, subject } => (format!("{verb} {subject}"), Tone::Accent),
+        Phase::Asking { peer, secs: None } => (format!("waiting on {peer}"), Tone::Accent),
+        Phase::Asking {
+            peer,
+            secs: Some(secs),
+        } => (
+            format!("waiting on {peer} ({})", short_duration(*secs)),
+            Tone::Accent,
+        ),
         Phase::Waiting => ("waiting for you".to_owned(), Tone::Warn),
         Phase::Stopping => ("stopping".to_owned(), Tone::Accent),
     }
@@ -275,6 +292,8 @@ fn draw_working(
     let waiting = *phase == Phase::Waiting;
     let glyph = if waiting {
         g.pending
+    } else if matches!(phase, Phase::Asking { .. }) {
+        if g.is_ascii() { "<>" } else { "\u{21c4}" }
     } else {
         g.spin(tick, caps.reduced_motion)
     };

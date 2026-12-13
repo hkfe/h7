@@ -25,6 +25,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use h7_protocol::event::{AgentEvent, NoticeLevel, SessionState, ToolKind};
 use h7_protocol::methods::{SessionInfo, capability};
 use h7_protocol::plugin::{CommandInfo, StatusSegment};
+use h7_protocol::tunnel::{
+    Direction, Envelope, MessageKind, RecentMessage, StoredEnvelope, TunnelActivity,
+    TunnelStatusKind, Via,
+};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::{Buffer, Cell};
@@ -119,6 +123,26 @@ pub fn scenes() -> Vec<Scene> {
             name: "refused",
             caption: "A message a plugin refused: back in the input, the reason in the status line",
             app: refused(),
+        },
+        Scene {
+            name: "tunnel-transcript",
+            caption: "AgentTunnel: a message in, one out with its status, and the status rule while an ask waits",
+            app: tunnel_transcript(),
+        },
+        Scene {
+            name: "tunnel-switcher",
+            caption: "The switcher's tunnel badges: unread messages and the session one waits on",
+            app: tunnel_switcher(),
+        },
+        Scene {
+            name: "tunnel-inbox",
+            caption: "/inbox: the session's messages; Enter opens the sender",
+            app: tunnel_inbox(),
+        },
+        Scene {
+            name: "tunnel-overlay",
+            caption: "/tunnel: the last messages between sessions",
+            app: tunnel_overlay(),
         },
     ]
 }
@@ -570,6 +594,258 @@ fn refused() -> App {
     app
 }
 
+const REVIEWER: &str = "2b81e0";
+
+fn envelope(
+    id: &str,
+    from: &str,
+    to: &str,
+    kind: MessageKind,
+    subject: &str,
+    body: &str,
+) -> Envelope {
+    Envelope {
+        id: id.into(),
+        from: from.into(),
+        to: to.into(),
+        kind,
+        reply_to: None,
+        correlation: id.into(),
+        hop: 1,
+        subject: Some(subject.into()),
+        body: body.into(),
+        data: None,
+        auto: false,
+        sent_at_ms: 0,
+    }
+}
+
+/// Three sessions; `2b81e0` is the reviewer.
+fn tunnel_attached(extra: &[&str]) -> App {
+    let mut app = sized(app(extra));
+    let mut reviewer = info(REVIEWER, "/work/project", 1, SessionState::Running);
+    reviewer.labels.insert("role".into(), "reviewer".into());
+    let mut me = info(SESSION, CWD, 2, SessionState::Running);
+    me.labels.insert("role".into(), "fixer".into());
+    app.update(Action::Sessions(vec![
+        reviewer,
+        me,
+        info("c05d44", "/home/dev/notes", 3, SessionState::Idle),
+    ]));
+    app
+}
+
+fn tunnel_transcript() -> App {
+    let mut app = tunnel_attached(&[capability::TUNNEL]);
+    let me = format!("session:{SESSION}");
+    let reviewer = format!("session:{REVIEWER}");
+    feed(
+        &mut app,
+        vec![
+            AgentEvent::Tunnel {
+                dir: Direction::In,
+                via: Via::Turn,
+                envelope: Box::new(envelope(
+                    "msg_a1",
+                    &reviewer,
+                    &me,
+                    MessageKind::Tell,
+                    "review verdict",
+                    "Two findings in home.rs:\n1. var_os is read before the override is set.\n2. The test does not cover Windows paths.",
+                )),
+            },
+            AgentEvent::UserMessage {
+                text: "[h7 message from reviewer\u{b7}2b81] Two findings in home.rs".into(),
+                turn: Some(1),
+            },
+            AgentEvent::AssistantText {
+                text: "Both fixed. Asking the reviewer to look again.".into(),
+                partial: false,
+            },
+            AgentEvent::Tunnel {
+                dir: Direction::Out,
+                via: Via::Turn,
+                envelope: Box::new(envelope(
+                    "msg_b2",
+                    &me,
+                    &reviewer,
+                    MessageKind::Tell,
+                    "fixes",
+                    "Moved the read after the override; added a Windows path test.",
+                )),
+            },
+            AgentEvent::TunnelStatus {
+                id: "msg_b2".into(),
+                status: TunnelStatusKind::Answered,
+                detail: None,
+            },
+            tool(
+                "t1",
+                "mcp__h7__h7_ask",
+                ToolKind::Tunnel,
+                json!({"to": "@reviewer", "body": "Approve now?", "subject": "re-review"}),
+            ),
+        ],
+    );
+    app.update(Action::Tick(epoch() + Duration::from_secs(130)));
+    app
+}
+
+fn activity(
+    id: &str,
+    from: &str,
+    to: &str,
+    kind: MessageKind,
+    via: Via,
+    status: TunnelStatusKind,
+) -> Action {
+    Action::TunnelActivity(TunnelActivity {
+        id: id.into(),
+        from: from.into(),
+        to: to.into(),
+        kind,
+        subject: None,
+        via: Some(via),
+        status,
+    })
+}
+
+fn tunnel_switcher() -> App {
+    let mut app = tunnel_attached(&[capability::TUNNEL, capability::COMMANDS]);
+    let me = format!("session:{SESSION}");
+    let reviewer = format!("session:{REVIEWER}");
+    for id in ["m1", "m2"] {
+        app.update(activity(
+            id,
+            &reviewer,
+            "session:c05d44",
+            MessageKind::Tell,
+            Via::Inbox,
+            TunnelStatusKind::Delivered,
+        ));
+    }
+    app.update(activity(
+        "q1",
+        &me,
+        &reviewer,
+        MessageKind::Ask,
+        Via::Turn,
+        TunnelStatusKind::Delivered,
+    ));
+    for c in "/sessions".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    app.update(key(KeyCode::Enter));
+    app
+}
+
+fn tunnel_inbox() -> App {
+    let mut app = tunnel_attached(&[capability::TUNNEL, capability::COMMANDS]);
+    let me = format!("session:{SESSION}");
+    let stored = |e: Envelope, read| StoredEnvelope {
+        envelope: e,
+        read,
+        answered: false,
+    };
+    app.update(Action::Inbox {
+        session_id: SESSION.into(),
+        messages: vec![
+            stored(
+                envelope(
+                    "msg_1",
+                    "plugin:ci",
+                    &me,
+                    MessageKind::Tell,
+                    "build",
+                    "main is green again",
+                ),
+                true,
+            ),
+            stored(
+                envelope(
+                    "msg_2",
+                    &format!("session:{REVIEWER}"),
+                    &me,
+                    MessageKind::Ask,
+                    "review verdict",
+                    "Approve the H7_HOME fix?",
+                ),
+                false,
+            ),
+        ],
+    });
+    app
+}
+
+fn tunnel_overlay() -> App {
+    let mut app = tunnel_attached(&[capability::TUNNEL, capability::COMMANDS]);
+    let me = format!("session:{SESSION}");
+    let reviewer = format!("session:{REVIEWER}");
+    let recent = |e: Envelope, status| RecentMessage {
+        envelope: e,
+        status,
+        via: Some(Via::Turn),
+    };
+    app.update(Action::TunnelRecent(vec![
+        recent(
+            envelope(
+                "m1",
+                "user",
+                &reviewer,
+                MessageKind::Tell,
+                "review",
+                "Review the H7_HOME fix",
+            ),
+            TunnelStatusKind::Delivered,
+        ),
+        recent(
+            envelope(
+                "m2",
+                &reviewer,
+                &me,
+                MessageKind::Tell,
+                "review verdict",
+                "Two findings",
+            ),
+            TunnelStatusKind::Delivered,
+        ),
+        recent(
+            envelope(
+                "m3",
+                &me,
+                &reviewer,
+                MessageKind::Ask,
+                "re-review",
+                "Approve now?",
+            ),
+            TunnelStatusKind::Answered,
+        ),
+        recent(
+            envelope(
+                "m4",
+                &reviewer,
+                &me,
+                MessageKind::Reply,
+                "re-review",
+                "Approved",
+            ),
+            TunnelStatusKind::Delivered,
+        ),
+        recent(
+            envelope(
+                "m5",
+                "plugin:dispatch",
+                "session:c05d44",
+                MessageKind::Tell,
+                "notes",
+                "Write the release note",
+            ),
+            TunnelStatusKind::Held,
+        ),
+    ]));
+    app
+}
+
 // ----- SVG -----
 
 /// The SVG of a drawn screen: a background, a rectangle per run of cells of
@@ -892,6 +1168,36 @@ mod tests {
         let svg = svg(&buffer);
         assert_well_formed(&svg);
         assert!(svg.contains("&lt;a &amp; &apos;b&quot;&gt;"));
+    }
+
+    #[test]
+    fn the_tunnel_scenes_show_messages_badges_and_the_wait() {
+        let text = |name: &str| {
+            let scene = scenes().into_iter().find(|s| s.name == name).unwrap();
+            text_of(&draw(&scene.app))
+        };
+        let transcript = text("tunnel-transcript");
+        println!("{transcript}");
+        for needle in [
+            "\u{21e0} reviewer\u{b7}2b81  tell  re: review verdict",
+            "\u{21e2} reviewer\u{b7}2b81  tell  re: fixes",
+            "\u{21a9} answered",
+            "waiting on reviewer\u{b7}2b81 (2m)",
+            "Ask @reviewer  re: re-review",
+        ] {
+            assert!(transcript.contains(needle), "{needle:?} in\n{transcript}");
+        }
+        let switcher = text("tunnel-switcher");
+        println!("{switcher}");
+        assert!(switcher.contains("\u{2709}2"), "{switcher}");
+        assert!(switcher.contains("\u{2192}2b81"), "{switcher}");
+        let inbox = text("tunnel-inbox");
+        println!("{inbox}");
+        assert!(inbox.contains("Inbox"), "{inbox}");
+        let overlay = text("tunnel-overlay");
+        println!("{overlay}");
+        assert!(overlay.contains("Tunnel"), "{overlay}");
+        assert!(overlay.contains("plugin:dispatch"), "{overlay}");
     }
 
     /// Writes every scene to `$H7_SNAPSHOT_DIR` (see the module docs).

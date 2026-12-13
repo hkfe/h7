@@ -25,6 +25,7 @@ pub mod theme;
 pub mod theme_file;
 pub mod tools;
 pub mod transcript;
+pub mod tunnel;
 pub mod ui;
 pub mod view;
 pub mod widgets;
@@ -64,6 +65,10 @@ use h7_protocol::plugin::{
     StatusUpdatedParams,
 };
 use h7_protocol::rpc::{Notification, code};
+use h7_protocol::tunnel::{
+    TunnelActivity, TunnelInboxParams, TunnelInboxResult, TunnelPolicyParams, TunnelPolicyResult,
+    TunnelRecentParams, TunnelRecentResult, TunnelSendParams, TunnelSendResult,
+};
 use h7_protocol::ui::{UiOp, UiPatchParams, UiSnapshot};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
@@ -269,6 +274,7 @@ pub fn run(args: TuiArgs) -> anyhow::Result<std::process::ExitCode> {
                 capability::PLUGIN_APPROVALS.into(),
                 capability::UI_TEXT.into(),
                 capability::LIVE_EVENTS.into(),
+                capability::TUNNEL.into(),
             ],
         )
         .await?;
@@ -772,6 +778,62 @@ impl Requests {
                 client.start_request(method::UI_EVENT, params.clone()),
                 |_: Empty| None,
             ),
+            Effect::TunnelSend { to, body } => {
+                let params = TunnelSendParams {
+                    to: to.clone(),
+                    body: body.clone(),
+                    subject: None,
+                    deliver: None,
+                    reply_to: None,
+                };
+                let to = to.clone();
+                answer(
+                    client.start_request(method::TUNNEL_SEND, params),
+                    move |_: TunnelSendResult| Some(Outcome::Action(Action::TunnelSent { to })),
+                )
+            }
+            Effect::TunnelInbox { session_id } => {
+                let params = TunnelInboxParams {
+                    address: format!("session:{session_id}"),
+                    unread_only: false,
+                    limit: None,
+                    // The user looking is not the agent reading.
+                    mark_read: Some(false),
+                };
+                let session_id = session_id.clone();
+                answer(
+                    client.start_request(method::TUNNEL_INBOX, params),
+                    move |inbox: TunnelInboxResult| {
+                        Some(Outcome::Action(Action::Inbox {
+                            session_id,
+                            messages: inbox.messages,
+                        }))
+                    },
+                )
+            }
+            Effect::TunnelRecent => answer(
+                client.start_request(
+                    method::TUNNEL_RECENT,
+                    TunnelRecentParams { limit: Some(50) },
+                ),
+                |recent: TunnelRecentResult| {
+                    Some(Outcome::Action(Action::TunnelRecent(recent.messages)))
+                },
+            ),
+            Effect::TunnelPolicy { session_id, accept } => answer(
+                client.start_request(
+                    method::TUNNEL_POLICY,
+                    TunnelPolicyParams {
+                        session_id: session_id.clone(),
+                        accept: Some(*accept),
+                    },
+                ),
+                |done: TunnelPolicyResult| {
+                    Some(Outcome::Action(Action::TunnelPolicy {
+                        accept: done.accept,
+                    }))
+                },
+            ),
             // The loop's own: it never gets here.
             Effect::Quit => Box::pin(std::future::ready(Ok(None))),
         }
@@ -814,6 +876,10 @@ fn failure(effect: &Effect, error: &ClientError) -> String {
         Effect::UiEvent(_) => return error.to_string(),
         // The model puts `/<name>: ` in front of the server's own words.
         Effect::RunCommand { .. } => return error.to_string(),
+        Effect::TunnelSend { .. } => "could not send",
+        Effect::TunnelInbox { .. } => "could not read the inbox",
+        Effect::TunnelRecent => "could not list the tunnel's messages",
+        Effect::TunnelPolicy { .. } => "could not set who may message this session",
         Effect::Quit => "could not quit",
     };
     format!("{what}: {error}")
@@ -853,6 +919,10 @@ fn notified(notification: Notification) -> Option<Action> {
             })
         }
         method::COMMAND_CHANGED => Some(Action::CommandsChanged),
+        method::TUNNEL_ACTIVITY => {
+            let activity: TunnelActivity = serde_json::from_value(notification.params).ok()?;
+            Some(Action::TunnelActivity(activity))
+        }
         method::UI_PATCH => {
             // Ops one by one: a malformed op is dropped, the rest are applied.
             let rev = notification

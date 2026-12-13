@@ -153,8 +153,6 @@ pub fn render(
         // Reasoning without `--reasoning`; live output never reaches here.
         | AgentEvent::Reasoning { .. }
         | AgentEvent::ToolProgress { .. }
-        // v1 events: shown once their tasks land.
-        | AgentEvent::Tunnel { .. }
         | AgentEvent::TunnelStatus { .. }
         | AgentEvent::SessionSuspended { .. }
         | AgentEvent::SessionResumed { .. }
@@ -178,6 +176,20 @@ pub fn render(
             field(&short_id(to), on_out),
             field(first_line(said), on_out)
         ),
+        // An AgentTunnel message: who from (or to), then its first line.
+        AgentEvent::Tunnel { dir, envelope, .. } => {
+            let (arrow, peer) = match dir {
+                h7_protocol::tunnel::Direction::In => ("\u{21e0}", &envelope.from),
+                h7_protocol::tunnel::Direction::Out => ("\u{21e2}", &envelope.to),
+            };
+            let peer = peer.strip_prefix("session:").map_or_else(|| peer.clone(), short_id);
+            writeln!(
+                out,
+                "{arrow} {}: {}",
+                field(&peer, on_out),
+                field(first_line(&envelope.body), on_out)
+            )
+        }
         AgentEvent::Custom {
             plugin, name, view, ..
         } => match view.as_ref().and_then(|v| v.lines.first()) {
@@ -543,6 +555,28 @@ mod tests {
         assert_eq!(
             rendered(&relay),
             ("⇄ abcdefgh → s2 (hop 2): hello\n".into(), String::new())
+        );
+    }
+
+    #[test]
+    fn a_tunnel_message_prints_its_peer_and_first_line() {
+        let envelope: h7_protocol::tunnel::Envelope = serde_json::from_value(json!({
+            "id": "msg_1", "from": "session:abcdefghijkl", "to": "plugin:ci", "kind": "tell",
+            "correlation": "msg_1", "hop": 1, "body": "green\nmore", "sent_at_ms": 0
+        }))
+        .unwrap();
+        let event = |dir| AgentEvent::Tunnel {
+            dir,
+            via: h7_protocol::tunnel::Via::Turn,
+            envelope: Box::new(envelope.clone()),
+        };
+        assert_eq!(
+            rendered(&event(h7_protocol::tunnel::Direction::In)).0,
+            "\u{21e0} abcdefgh: green\n"
+        );
+        assert_eq!(
+            rendered(&event(h7_protocol::tunnel::Direction::Out)).0,
+            "\u{21e2} plugin:ci: green\n"
         );
     }
 

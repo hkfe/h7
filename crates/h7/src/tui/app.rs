@@ -5,7 +5,7 @@
 //! randomness. The runtime turns the returned `Effect`s into client requests
 //! and feeds what comes back in as `Action`s.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -23,6 +23,7 @@ use h7_protocol::plugin::{
     ArgKind, BUILTIN_COMMANDS, BUILTIN_PLUGIN, CommandInfo, KeyBinding, PermissionSet, PluginInfo,
     StatusSegment,
 };
+use h7_protocol::tunnel::{AcceptPolicy, RecentMessage, StoredEnvelope, TunnelActivity};
 use h7_protocol::ui::{LiveValue, Region, UiEventParams, UiPatchParams, UiSnapshot};
 use ratatui::layout::Rect;
 use serde_json::Value;
@@ -38,6 +39,7 @@ use super::question::{self, QuestionFlow, Step};
 use super::rows::Seg;
 use super::tools::ToolsConfig;
 use super::transcript::{self, Expansion, Item, Transcript, display_width};
+use super::tunnel::{self, TunnelBook, TunnelCommand};
 use super::ui::{ShownSegment, UiKey, UiState};
 
 /// How long a failed request's message stays in the status line.
@@ -90,13 +92,25 @@ const fn hint(key: &'static str, word: &'static str) -> Hint {
 /// The commands the TUI runs itself, with what the popup says they do: the
 /// way to every feature that has no key by default. A listed command of
 /// the same name (the server's `/help`, a plugin's) is hidden behind it.
-pub const TUI_COMMANDS: [(&str, &str); 5] = [
+pub const TUI_COMMANDS: [(&str, &str); 8] = [
     ("help", "show the keys and the commands"),
     ("sessions", "switch session"),
     ("new", "start a new session"),
     ("close", "close this session (asks y/n)"),
     ("panels", "focus the next plugin panel"),
+    (
+        "tell",
+        "message another session: /tell <session|@role> <text>",
+    ),
+    ("inbox", "the messages waiting in this session"),
+    (
+        "tunnel",
+        "recent messages between sessions; /tunnel accept open|ask|closed",
+    ),
 ];
+
+/// The status when the server has no AgentTunnel.
+const NO_TUNNEL: &str = "this server has no tunnel (an older h7 server)";
 
 /// Whether `name` is one of `TUI_COMMANDS`.
 fn is_tui_command(name: &str) -> bool {
@@ -136,6 +150,10 @@ pub enum Mode {
         item: usize,
     },
     Help,
+    /// `/tunnel`: the last messages between sessions, newest first.
+    Tunnel {
+        lines: Vec<String>,
+    },
     Screensaver,
 }
 
@@ -254,6 +272,23 @@ pub enum Action {
     CommandRan {
         name: String,
     },
+    /// A tunnel message moved (`tunnel.activity`).
+    TunnelActivity(TunnelActivity),
+    /// `/tell` was accepted: `to` as typed.
+    TunnelSent {
+        to: String,
+    },
+    /// The messages of a session's inbox (`/inbox`).
+    Inbox {
+        session_id: String,
+        messages: Vec<StoredEnvelope>,
+    },
+    /// The last messages between sessions (`/tunnel`).
+    TunnelRecent(Vec<RecentMessage>),
+    /// `/tunnel accept`: the session's policy now.
+    TunnelPolicy {
+        accept: AcceptPolicy,
+    },
 }
 
 /// What the runtime must do. A successful `Create` comes back as
@@ -334,6 +369,22 @@ pub enum Effect {
     AttachUi,
     /// Report what the user did in a panel (`ui.event`).
     UiEvent(UiEventParams),
+    /// `/tell`: a turn message from the user (`tunnel.send`).
+    TunnelSend {
+        to: String,
+        body: String,
+    },
+    /// `/inbox`: the session's messages (`tunnel.inbox`).
+    TunnelInbox {
+        session_id: String,
+    },
+    /// `/tunnel`: the last messages between sessions (`tunnel.recent`).
+    TunnelRecent,
+    /// `/tunnel accept`: who may start turns in the session (`tunnel.policy`).
+    TunnelPolicy {
+        session_id: String,
+        accept: AcceptPolicy,
+    },
     Quit,
 }
 
@@ -365,7 +416,16 @@ pub enum Phase {
     Starting,
     Thinking,
     Writing,
-    Tool { verb: String, subject: String },
+    Tool {
+        verb: String,
+        subject: String,
+    },
+    /// In an `h7_ask`: waiting on another session's (or a plugin's) reply.
+    /// `secs`: how long so far, if this client saw the ask begin.
+    Asking {
+        peer: String,
+        secs: Option<u64>,
+    },
     Waiting,
     Stopping,
 }
@@ -602,6 +662,8 @@ pub struct App {
     /// failure puts the text back in the input.
     typed_command: Option<(String, String, String)>,
     capabilities: Vec<String>,
+    /// What `tunnel.activity` told about sessions (the switcher's badges).
+    tunnel: TunnelBook,
     /// The commands for completion and help, from the last `command.list`.
     commands: Vec<CommandInfo>,
     /// The plugin key bindings, from the last `command.list`.
@@ -701,6 +763,7 @@ impl App {
             accepted_mentions: Vec::new(),
             typed_command: None,
             capabilities,
+            tunnel: TunnelBook::default(),
             commands: Vec::new(),
             keys: Vec::new(),
             keymap: keys::Keymap::default(),
@@ -797,6 +860,51 @@ impl App {
                     effects.extend(self.server_switch(id));
                 }
                 effects
+            }
+            Action::TunnelActivity(activity) => {
+                self.tunnel.note(&activity);
+                Vec::new()
+            }
+            Action::TunnelSent { to } => {
+                let until = self.now + FAILURE_SHOWN_FOR;
+                let text = format!("sent to {}", self.peer_name(&to));
+                self.set_status(&text, Some(until));
+                Vec::new()
+            }
+            Action::Inbox {
+                session_id,
+                messages,
+            } => {
+                self.tunnel.read_all(&session_id);
+                if messages.is_empty() {
+                    let until = self.now + FAILURE_SHOWN_FOR;
+                    self.set_status("no messages in this session's inbox", Some(until));
+                } else if self.mode == Mode::Normal {
+                    self.mode = Mode::Pick {
+                        session_id,
+                        command: "inbox".into(),
+                        entries: tunnel::inbox_entries(&messages, &self.roles()),
+                        selected: 0,
+                    };
+                }
+                Vec::new()
+            }
+            Action::TunnelRecent(messages) => {
+                let width = usize::from(self.size.0.saturating_sub(8)).clamp(20, 120);
+                let lines = tunnel::recent_lines(&messages, &self.roles(), width, self.glyphs());
+                if self.mode == Mode::Normal {
+                    self.mode = Mode::Tunnel { lines };
+                }
+                Vec::new()
+            }
+            Action::TunnelPolicy { accept } => {
+                let until = self.now + FAILURE_SHOWN_FOR;
+                let text = format!(
+                    "this session accepts messages: {}",
+                    tunnel::policy_word(accept)
+                );
+                self.set_status(&text, Some(until));
+                Vec::new()
             }
             // A switch changed what the list says about the session (its mode
             // or model): ask for it again.
@@ -1530,6 +1638,27 @@ impl App {
             }
             Command::SwitchTo => {
                 if let Mode::Pick {
+                    command,
+                    entries,
+                    selected,
+                    ..
+                } = &self.mode
+                    && command == "inbox"
+                {
+                    // A message's row opens the session that sent it.
+                    let id = entries
+                        .get(*selected)
+                        .filter(|e| e.disabled.is_none())
+                        .map(|e| e.tag.clone());
+                    self.mode = Mode::Normal;
+                    return match id {
+                        Some(id) if self.sessions.iter().any(|s| s.info.id == id) => {
+                            self.switch_to(&id)
+                        }
+                        _ => Vec::new(),
+                    };
+                }
+                if let Mode::Pick {
                     session_id,
                     command,
                     entries,
@@ -1874,6 +2003,7 @@ impl App {
                 "sessions" => self.command(Command::OpenSwitcher),
                 "new" => self.create(None),
                 "close" => self.command(Command::CloseSession),
+                "tell" | "inbox" | "tunnel" => self.tunnel_command(&name, &args),
                 _ => self.command(Command::FocusPanels),
             };
         }
@@ -1899,6 +2029,63 @@ impl App {
             name,
             args,
         }]
+    }
+
+    /// `/tell`, `/inbox` and `/tunnel`.
+    fn tunnel_command(&mut self, name: &str, args: &str) -> Vec<Effect> {
+        let until = self.now + FAILURE_SHOWN_FOR;
+        if !self.has_capability(capability::TUNNEL) {
+            self.set_status(NO_TUNNEL, Some(until));
+            return Vec::new();
+        }
+        if name == "tell" {
+            let Some((to, body)) = tunnel::parse_tell(args) else {
+                self.set_status("usage: /tell <session|@role> <text>", Some(until));
+                return Vec::new();
+            };
+            // A prefix of a session id this window lists stands for the session.
+            let to =
+                match self.sessions.iter().find(|s| {
+                    !to.starts_with('@') && !to.contains(':') && s.info.id.starts_with(to)
+                }) {
+                    Some(session) => session.info.id.clone(),
+                    None => to.to_owned(),
+                };
+            return vec![Effect::TunnelSend {
+                to,
+                body: body.to_owned(),
+            }];
+        }
+        let parsed = if name == "inbox" {
+            Ok(None)
+        } else {
+            tunnel::parse_tunnel(args).map(Some)
+        };
+        let wanted = match parsed {
+            Ok(wanted) => wanted,
+            Err(usage) => {
+                self.set_status(usage, Some(until));
+                return Vec::new();
+            }
+        };
+        if wanted == Some(TunnelCommand::Recent) {
+            return vec![Effect::TunnelRecent];
+        }
+        let Some(session_id) = self.active.clone() else {
+            self.set_status(NO_SESSION_FOR_COMMAND, Some(until));
+            return Vec::new();
+        };
+        match wanted {
+            Some(TunnelCommand::Accept(accept)) => {
+                vec![Effect::TunnelPolicy { session_id, accept }]
+            }
+            _ => vec![Effect::TunnelInbox { session_id }],
+        }
+    }
+
+    /// The switcher's tunnel badges for session `id` (`✉2 →3f2a `).
+    pub fn tunnel_badges(&self, id: &str) -> String {
+        self.tunnel.badges(id, self.glyphs())
     }
 
     /// The modes (or models) of the active session's backend, when they are
@@ -2981,9 +3168,13 @@ impl App {
     fn event(&mut self, session_id: &str, seq: u64, event: &AgentEvent) {
         let width = self.transcript_columns();
         let height = usize::from(self.transcript_height());
+        let roles = matches!(event, AgentEvent::Tunnel { .. }).then(|| self.roles());
         let Some(session) = self.sessions.iter_mut().find(|s| s.info.id == session_id) else {
             return;
         };
+        if let Some(roles) = roles {
+            session.transcript.set_roles(roles);
+        }
         // A scrolled-up view keeps showing the same lines: it moves up by
         // as many lines as the event adds.
         // Only items that changed are wrapped again (see
@@ -3304,9 +3495,18 @@ impl App {
             name,
             kind,
             subject,
+            input,
+            started,
             ..
         }) = session.transcript.running_tool()
         {
+            if *kind == ToolKind::Tunnel && name.ends_with("h7_ask") {
+                let to = input.get("to").and_then(Value::as_str).unwrap_or("?");
+                return Phase::Asking {
+                    peer: self.peer_name(to),
+                    secs: started.map(|at| self.now.saturating_duration_since(at).as_secs()),
+                };
+            }
             return Phase::Tool {
                 verb: super::tools::verb_ing(*kind, name),
                 subject: {
@@ -3323,6 +3523,46 @@ impl App {
             return Phase::Writing;
         }
         Phase::Thinking
+    }
+
+    /// Session id -> role label of every session that has one.
+    fn roles(&self) -> HashMap<String, String> {
+        self.sessions
+            .iter()
+            .filter_map(|s| Some((s.info.id.clone(), s.info.labels.get(ROLE_LABEL)?.clone())))
+            .collect()
+    }
+
+    /// How a tunnel target an agent named (`@role`, a session id or a
+    /// prefix of one, `session:<id>`, `plugin:x`) reads: `reviewer·3f2a`.
+    pub fn peer_name(&self, to: &str) -> String {
+        // `@role`: the one session with that role, if there is exactly one.
+        if let Some(role) = to.strip_prefix('@') {
+            let mut with_role = self
+                .sessions
+                .iter()
+                .filter(|s| s.info.labels.get(ROLE_LABEL).is_some_and(|r| r == role));
+            if let (Some(session), None) = (with_role.next(), with_role.next()) {
+                return transcript::peer_label(
+                    &format!("session:{}", session.info.id),
+                    &self.roles(),
+                );
+            }
+        }
+        let id = to.strip_prefix("session:").unwrap_or(to);
+        let known = (!to.starts_with('@') && !to.contains(':') || to.starts_with("session:"))
+            .then(|| {
+                self.sessions
+                    .iter()
+                    .find(|s| !id.is_empty() && s.info.id.starts_with(id))
+            })
+            .flatten();
+        match known {
+            Some(session) => {
+                transcript::peer_label(&format!("session:{}", session.info.id), &self.roles())
+            }
+            None => transcript::sanitize(to),
+        }
     }
 
     /// Whether the session on screen is doing anything.
@@ -3973,7 +4213,7 @@ impl App {
                 hint("enter", "pick"),
                 hint("esc", "dismiss"),
             ],
-            Mode::Help => vec![hint("esc", "close")],
+            Mode::Help | Mode::Tunnel { .. } => vec![hint("esc", "close")],
             Mode::Browse { .. } => vec![hint("enter", "expand"), hint("esc", "back")],
             Mode::Screensaver => Vec::new(),
             Mode::Normal | Mode::Approval { .. } => {
@@ -7354,6 +7594,138 @@ mod model_tests {
                 mentions: Vec::new(),
             }]
         );
+    }
+
+    #[test]
+    fn an_ask_shows_who_the_session_waits_on() {
+        let mut app = attached_with(&[]);
+        let mut reviewer = idle("3f2a99", 1);
+        reviewer.labels.insert(ROLE_LABEL.into(), "reviewer".into());
+        let mut running = idle("s1", 2);
+        running.state = SessionState::Running;
+        app.update(Action::Sessions(vec![running, reviewer]));
+        let on_s1 = |seq, event| Action::Event {
+            session_id: "s1".into(),
+            seq,
+            event,
+        };
+        app.update(on_s1(
+            1,
+            AgentEvent::UserMessage {
+                text: "review it".into(),
+                turn: Some(1),
+            },
+        ));
+        app.update(on_s1(
+            2,
+            AgentEvent::ToolCall {
+                id: "t1".into(),
+                name: "mcp__h7__h7_ask".into(),
+                kind: ToolKind::Tunnel,
+                input: json!({"to": "3f2a", "body": "verdict?"}),
+            },
+        ));
+        assert_eq!(
+            app.phase(),
+            Phase::Asking {
+                peer: "reviewer\u{b7}3f2a".into(),
+                secs: Some(0)
+            }
+        );
+        let t0 = app.now;
+        app.update(Action::Tick(t0 + Duration::from_secs(125)));
+        assert!(matches!(
+            app.phase(),
+            Phase::Asking {
+                secs: Some(125),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn tell_inbox_and_tunnel_are_the_tuis_own_commands() {
+        let mut app = attached_with(&["commands", "tunnel"]);
+        app.update(Action::Sessions(vec![idle("s1", 2), idle("3f2a99", 1)]));
+        // A prefix of a listed session stands for it.
+        typed(&mut app, "/tell 3f2a look at the diff");
+        assert_eq!(
+            app.update(key(KeyCode::Enter)),
+            vec![Effect::TunnelSend {
+                to: "3f2a99".into(),
+                body: "look at the diff".into()
+            }]
+        );
+        typed(&mut app, "/tell @reviewer go");
+        assert_eq!(
+            app.update(key(KeyCode::Enter)),
+            vec![Effect::TunnelSend {
+                to: "@reviewer".into(),
+                body: "go".into()
+            }]
+        );
+        typed(&mut app, "/tunnel accept ask");
+        assert_eq!(
+            app.update(key(KeyCode::Enter)),
+            vec![Effect::TunnelPolicy {
+                session_id: "s1".into(),
+                accept: AcceptPolicy::Ask
+            }]
+        );
+        typed(&mut app, "/tunnel");
+        assert_eq!(app.update(key(KeyCode::Enter)), vec![Effect::TunnelRecent]);
+        app.update(Action::TunnelRecent(Vec::new()));
+        assert_eq!(app.mode(), &Mode::Tunnel { lines: Vec::new() });
+        app.update(key(KeyCode::Esc));
+        assert_eq!(app.mode(), &Mode::Normal);
+
+        typed(&mut app, "/inbox");
+        assert_eq!(
+            app.update(key(KeyCode::Enter)),
+            vec![Effect::TunnelInbox {
+                session_id: "s1".into()
+            }]
+        );
+        let envelope: h7_protocol::tunnel::Envelope = serde_json::from_value(json!({
+            "id": "msg_1", "from": "session:3f2a99", "to": "session:s1", "kind": "tell",
+            "correlation": "msg_1", "hop": 1, "body": "done", "sent_at_ms": 0
+        }))
+        .unwrap();
+        app.update(Action::Inbox {
+            session_id: "s1".into(),
+            messages: vec![StoredEnvelope {
+                envelope,
+                read: false,
+                answered: false,
+            }],
+        });
+        assert!(matches!(app.mode(), Mode::Pick { command, .. } if command == "inbox"));
+        // Enter opens the sender.
+        let effects = app.update(key(KeyCode::Enter));
+        assert!(effects.contains(&subscribe("3f2a99", 0)), "{effects:?}");
+    }
+
+    #[test]
+    fn without_the_capability_the_tunnel_commands_say_so() {
+        let mut app = attached_with(&["commands"]);
+        typed(&mut app, "/tell x hi");
+        assert!(app.update(key(KeyCode::Enter)).is_empty());
+        assert_eq!(app.status_message(), Some(NO_TUNNEL));
+    }
+
+    #[test]
+    fn tunnel_activity_badges_sessions_in_the_switcher() {
+        let mut app = attached_with(&["tunnel"]);
+        app.update(Action::TunnelActivity(TunnelActivity {
+            id: "m1".into(),
+            from: "session:3f2a99".into(),
+            to: "session:s1".into(),
+            kind: h7_protocol::tunnel::MessageKind::Tell,
+            subject: None,
+            via: Some(h7_protocol::tunnel::Via::Inbox),
+            status: h7_protocol::tunnel::TunnelStatusKind::Delivered,
+        }));
+        assert_eq!(app.tunnel_badges("s1"), "\u{2709}1 ");
     }
 
     #[test]
