@@ -470,7 +470,10 @@ the command exits with status 1 and reports `server connection closed`.
 ## Plugins
 
 H7 ships no plugins and installs none: a fresh home has no `plugins/`
-directory, and H7 never writes one. A plugin is Luau code you write (or take
+directory, and H7 never writes one. First-party plugins (`tests`, `git`,
+`memory`, ...) are optional installs from the default registry: their sources
+live in [`h7-plugins/plugins-source/`](h7-plugins/plugins-source/), and nothing
+is installed until you run `h7 plugin install <name>`. A plugin is Luau code you write (or take
 from someone you trust: it runs inside the server).
 
 A plugin lives in `<home>/plugins/<name>/init.luau`. The name is 1 to 32
@@ -849,7 +852,8 @@ format is described in [`h7-plugins/README.md`](h7-plugins/README.md).
 
 - The default registry is the `h7-plugins/` folder of `hkfe/h7`, fetched from
   the repository's default branch. H7 ships no plugins, and the default
-  registry installs nothing unless you run `h7 plugin install`.
+  registry installs nothing unless you run `h7 plugin install`. It lists the
+  first-party plugins, whose sources live in `h7-plugins/plugins-source/`.
 - `registries.toml` (shareable) lists the registries; when it is absent, the
   default registry alone is used. `h7 registry add <name> <url> [--path DIR]
   [--branch B]` adds one and fetches its index; `remove` drops it and its

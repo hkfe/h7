@@ -7,8 +7,10 @@ backend.
 
 **H7 ships no plugins and installs none.** A fresh home has no `plugins/`
 directory and H7 never writes one. Every plugin on your machine is one you
-wrote or chose to copy there. A plugin runs inside the server, so only use
-code you trust.
+wrote, copied or installed. First-party plugins (`tests`, `git`, `memory`,
+...) are optional installs from the default registry (`h7 plugin install
+<name>`); their sources live in the repository's `h7-plugins/plugins-source/`.
+A plugin runs inside the server, so only use code you trust.
 
 ## In this chapter
 

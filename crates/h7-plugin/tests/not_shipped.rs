@@ -1,4 +1,5 @@
-//! H7 ships no plugins (owner decision, M5). Nothing outside the tests may name the test plugins
+//! H7 ships no plugins (owner decision, M5). First-party plugins are optional installs whose
+//! sources live in `h7-plugins/plugins-source/`. Nothing outside the tests may name the test plugins
 //! or embed plugin sources. The embedded Luau files are library code: the prelude, the API glue
 //! chunks of the M10 modules and the standard library.
 
@@ -105,20 +106,37 @@ fn rust_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     out
 }
 
-/// The default registry's folder holds index files only, and no crate embeds it.
+/// The default registry's folder holds index files only, except `plugins-source/`, where
+/// first-party plugins keep their sources. Those are optional installs: no crate embeds any of
+/// the folder and no code names it, so nothing is installed unless the user asks.
 #[test]
 fn the_default_registry_folder_holds_no_plugin_code() {
     let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
     let registry = root.join("h7-plugins");
+    let sources = registry.join("plugins-source");
     assert!(registry.join("registry.toml").is_file());
-    let mut stack = vec![registry];
+    let mut stack = vec![registry.clone()];
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 stack.push(path);
+                continue;
+            }
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if path.starts_with(&sources) {
+                // A plugin folder: code, manifest, docs and test data, nothing executable.
+                assert!(
+                    path.parent() != Some(sources.as_path()),
+                    "{}: plugin files go in plugins-source/<name>/",
+                    path.display()
+                );
+                assert!(
+                    matches!(ext, "luau" | "toml" | "md" | "txt" | "json"),
+                    "{}: not a plugin source file",
+                    path.display()
+                );
             } else {
-                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
                 assert!(
                     matches!(ext, "toml" | "md"),
                     "{}: not an index file",
@@ -129,12 +147,19 @@ fn the_default_registry_folder_holds_no_plugin_code() {
     }
     for crate_dir in [
         "crates/h7/src",
+        "crates/h7-client/src",
         "crates/h7-profile/src",
+        "crates/h7-protocol/src",
         "crates/h7-server/src",
         "crates/h7-plugin/src",
     ] {
         for file in rust_files(&root.join(crate_dir)) {
             let text = std::fs::read_to_string(&file).unwrap();
+            assert!(
+                !text.contains("plugins-source"),
+                "{}: names the first-party plugin sources",
+                file.display()
+            );
             for line in text
                 .lines()
                 .filter(|l| l.contains("include_str!(") || l.contains("include_bytes!("))

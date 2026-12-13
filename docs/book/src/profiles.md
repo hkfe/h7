@@ -74,4 +74,5 @@ Rules the design holds to:
   runs git; the server never fetches.
 - **Every tree is verified** against its checksum before it is used.
 - **Every permission is approved again on each machine.**
-- **H7 ships no plugins**, and the default registry starts empty.
+- **H7 ships no plugins.** The default registry lists optional first-party
+  plugins; none is installed until you run `h7 plugin install <name>`.
