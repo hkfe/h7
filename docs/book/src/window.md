@@ -54,7 +54,8 @@ The defaults are few; the rest is a command or a key you bind yourself.
 
 The window's own commands: `/sessions` (the session switcher), `/new` (a new
 session in the current directory), `/close` (close this session, asks `y/n`),
-`/panels` (focus the next plugin panel) and `/help`.
+`/panels` (focus the next plugin panel), `/jobs` (the plugins' durable jobs:
+Enter shows one, `c` cancels it after `y/n`) and `/help`.
 
 Any other key is yours to bind, in a `[keys]` table of `config.toml` (see
 [Configuration](configuration.md#keys)). A plugin's `h7.key` binding gets a key

@@ -332,8 +332,9 @@ few; everything else is a command, or a key you bind yourself (below):
 
 The UI's own commands: `/sessions` (the session switcher), `/new` (a new
 session in the current directory), `/close` (close this session, asks `y/n`),
-`/panels` (focus the next plugin panel; esc returns to the input) and
-`/help`.
+`/panels` (focus the next plugin panel; esc returns to the input), `/jobs`
+(the plugins' durable jobs with state, plugin and age; enter shows one, `c`
+cancels it after `y/n`) and `/help`.
 
 **Binding keys.** A `[keys]` table in `config.toml` maps keys to actions, and
 `"none"` frees a default (F1 or Ctrl+O; the other keys above are fixed).
@@ -603,7 +604,7 @@ in the sessions it sent to.
 server restart: a job checkpoints its state, and the next instance resumes it
 from there. Jobs do not hold up a reload. `h7 plugin jobs [name]` lists them
 with their status and progress; `h7 plugin jobs cancel <id>` asks one to end
-(its plugin stops it within a second). They run at least once, not exactly
+(its plugin stops it within a second). In the TUI, `/jobs` does both. They run at least once, not exactly
 once: see the `h7.job` section of
 [the API reference](docs/book/src/plugins/api.md#h7job).
 

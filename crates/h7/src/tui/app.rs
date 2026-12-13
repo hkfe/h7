@@ -20,8 +20,8 @@ use h7_protocol::input::{
 use h7_protocol::methods::ROLE_LABEL;
 use h7_protocol::methods::{SessionInfo, capability};
 use h7_protocol::plugin::{
-    ArgKind, BUILTIN_COMMANDS, BUILTIN_PLUGIN, CommandInfo, KeyBinding, PermissionSet, PluginInfo,
-    StatusSegment,
+    ArgKind, BUILTIN_COMMANDS, BUILTIN_PLUGIN, CommandInfo, JobInfo, KeyBinding, PermissionSet,
+    PluginInfo, StatusSegment,
 };
 use h7_protocol::tunnel::{AcceptPolicy, RecentMessage, StoredEnvelope, TunnelActivity};
 use h7_protocol::ui::{LiveValue, Region, UiEventParams, UiPatchParams, UiSnapshot};
@@ -31,6 +31,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::card;
 use super::glyphs::{ASCII, Caps, Glyphs, UNICODE};
+use super::jobs::{JobsStep, JobsView};
 use super::keys::{self, Command};
 use super::layout::{self, Bottom, Layout};
 use super::modes;
@@ -92,7 +93,7 @@ const fn hint(key: &'static str, word: &'static str) -> Hint {
 /// The commands the TUI runs itself, with what the popup says they do: the
 /// way to every feature that has no key by default. A listed command of
 /// the same name (the server's `/help`, a plugin's) is hidden behind it.
-pub const TUI_COMMANDS: [(&str, &str); 8] = [
+pub const TUI_COMMANDS: [(&str, &str); 9] = [
     ("help", "show the keys and the commands"),
     ("sessions", "switch session"),
     ("new", "start a new session"),
@@ -107,6 +108,7 @@ pub const TUI_COMMANDS: [(&str, &str); 8] = [
         "tunnel",
         "recent messages between sessions; /tunnel accept open|ask|closed",
     ),
+    ("jobs", "the plugins' durable jobs: details, cancel"),
 ];
 
 /// The status when the server has no AgentTunnel.
@@ -155,6 +157,8 @@ pub enum Mode {
         lines: Vec<String>,
     },
     Screensaver,
+    /// `/jobs`: the plugins' durable jobs in the inline list.
+    Jobs(Box<JobsView>),
 }
 
 /// Why the session's permission modes (or models) are wanted.
@@ -298,6 +302,10 @@ pub enum Action {
     TunnelPolicy {
         accept: AcceptPolicy,
     },
+    /// The server's `plugin.jobs` answer.
+    Jobs(Vec<JobInfo>),
+    /// A `plugin.job_cancel` the server accepted.
+    JobCancelled,
 }
 
 /// What the runtime must do. A successful `Create` comes back as
@@ -378,6 +386,12 @@ pub enum Effect {
     },
     /// Fetch the plugins (`plugin.list`); each one waiting for approval is asked about.
     ListPlugins,
+    /// Fetch the plugins' durable jobs (`plugin.jobs`) for `/jobs`.
+    ListJobs,
+    /// Ask a durable job to end cancelled (`plugin.job_cancel`).
+    CancelJob {
+        id: String,
+    },
     /// Fetch the plugin panels (`ui.attach`).
     AttachUi,
     /// Report what the user did in a panel (`ui.event`).
@@ -1098,7 +1112,28 @@ impl App {
                 Vec::new()
             }
             Action::State { session_id, state } => self.state(&session_id, state),
+            Action::Jobs(jobs) => {
+                if let Mode::Jobs(view) = &mut self.mode {
+                    view.listed(jobs);
+                }
+                Vec::new()
+            }
+            Action::JobCancelled => {
+                if matches!(self.mode, Mode::Jobs(_)) {
+                    vec![Effect::ListJobs]
+                } else {
+                    Vec::new()
+                }
+            }
             Action::RequestFailed { effect, message } => {
+                // `/jobs` says it in its own note.
+                if matches!(effect, Effect::ListJobs | Effect::CancelJob { .. })
+                    && let Mode::Jobs(view) = &mut self.mode
+                {
+                    view.error = Some(message);
+                    view.loaded = true;
+                    return Vec::new();
+                }
                 // The popup goes on with the files: a provider that cannot
                 // answer is not worth a line in the status bar on every key.
                 if let Effect::MentionComplete { .. } = effect {
@@ -1310,6 +1345,9 @@ impl App {
     fn key_after_ui(&mut self, key: KeyEvent) -> Vec<Effect> {
         if matches!(self.mode, Mode::Question(_)) {
             return self.question_key(&key);
+        }
+        if matches!(self.mode, Mode::Jobs(_)) {
+            return self.jobs_key(&key);
         }
         if let Some(effects) = self.plugin_key(&key) {
             return effects;
@@ -1796,6 +1834,25 @@ impl App {
     /// A key while the agent's questions are shown: the arrows move, Space
     /// ticks (or starts typing on `Other…`), Enter answers, Esc dismisses
     /// all of them; Ctrl+C interrupts as anywhere.
+    /// A key in `/jobs`: the view reads it; Esc on the list closes it.
+    fn jobs_key(&mut self, key: &KeyEvent) -> Vec<Effect> {
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return self.command(Command::CtrlC);
+        }
+        let Mode::Jobs(view) = &mut self.mode else {
+            return Vec::new();
+        };
+        match view.key(key) {
+            JobsStep::Stay => Vec::new(),
+            JobsStep::Close => {
+                self.mode = Mode::Normal;
+                self.settle_mode();
+                Vec::new()
+            }
+            JobsStep::Cancel(id) => vec![Effect::CancelJob { id }],
+        }
+    }
+
     fn question_key(&mut self, key: &KeyEvent) -> Vec<Effect> {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return self.command(Command::CtrlC);
@@ -2050,6 +2107,10 @@ impl App {
                 "new" => self.create(None),
                 "close" => self.command(Command::CloseSession),
                 "tell" | "inbox" | "tunnel" => self.tunnel_command(&name, &args),
+                "jobs" => {
+                    self.mode = Mode::Jobs(Box::default());
+                    vec![Effect::ListJobs]
+                }
                 _ => self.command(Command::FocusPanels),
             };
         }
@@ -4313,6 +4374,16 @@ impl App {
                 hint("↑↓", "choose"),
                 hint("enter", "pick"),
                 hint("esc", "dismiss"),
+            ],
+            Mode::Jobs(view) if view.confirm.is_some() => {
+                vec![hint("y", "cancel the job"), hint("n", "keep it")]
+            }
+            Mode::Jobs(view) if view.detail => vec![hint("c", "cancel"), hint("esc", "back")],
+            Mode::Jobs(_) => vec![
+                hint("↑↓", "choose"),
+                hint("enter", "details"),
+                hint("c", "cancel"),
+                hint("esc", "close"),
             ],
             Mode::Help | Mode::Tunnel { .. } => vec![hint("esc", "close")],
             Mode::Browse { .. } => vec![hint("enter", "expand"), hint("esc", "back")],
@@ -7934,6 +8005,51 @@ mod model_tests {
         typed(&mut app, "/help");
         assert_eq!(app.update(key(KeyCode::Enter)), vec![Effect::ListCommands]);
         assert_eq!(app.mode(), &Mode::Help);
+    }
+
+    #[test]
+    fn slash_jobs_lists_shows_details_and_cancels_after_y() {
+        use h7_protocol::plugin::JobStatus;
+        let mut app = attached_with(&["commands"]);
+        typed(&mut app, "/jobs");
+        assert_eq!(app.update(key(KeyCode::Enter)), vec![Effect::ListJobs]);
+        assert!(matches!(app.mode(), Mode::Jobs(v) if !v.loaded));
+        let job = JobInfo {
+            plugin: "fanout".into(),
+            id: "j1".into(),
+            name: "build".into(),
+            key: None,
+            status: JobStatus::Running,
+            progress: String::new(),
+            started_at_ms: 0,
+            resumes: 0,
+        };
+        assert!(app.update(Action::Jobs(vec![job])).is_empty());
+        assert!(matches!(app.mode(), Mode::Jobs(v) if v.loaded && v.jobs.len() == 1));
+        assert!(app.update(key(KeyCode::Enter)).is_empty());
+        assert!(matches!(app.mode(), Mode::Jobs(v) if v.detail));
+        assert!(app.update(key(KeyCode::Char('c'))).is_empty());
+        assert_eq!(
+            app.update(key(KeyCode::Char('y'))),
+            vec![Effect::CancelJob { id: "j1".into() }]
+        );
+        assert_eq!(app.update(Action::JobCancelled), vec![Effect::ListJobs]);
+        // A failed request is the view's note, not the status line.
+        app.update(Action::RequestFailed {
+            effect: Effect::ListJobs,
+            message: "could not list jobs: gone".into(),
+        });
+        assert!(
+            matches!(app.mode(), Mode::Jobs(v) if v.error.as_deref() == Some("could not list jobs: gone"))
+        );
+        app.update(key(KeyCode::Esc));
+        assert!(matches!(app.mode(), Mode::Jobs(v) if !v.detail));
+        app.update(key(KeyCode::Esc));
+        assert_eq!(app.mode(), &Mode::Normal);
+        // A late answer does not reopen it.
+        assert!(app.update(Action::JobCancelled).is_empty());
+        app.update(Action::Jobs(Vec::new()));
+        assert_eq!(app.mode(), &Mode::Normal);
     }
 
     #[test]

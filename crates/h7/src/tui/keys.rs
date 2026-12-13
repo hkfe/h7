@@ -627,8 +627,8 @@ pub fn map(key: &KeyEvent, mode: &Mode, keymap: &Keymap) -> Option<Command> {
         Mode::Switcher { filter, .. } => switcher(key, filter.is_some()),
         Mode::Pick { .. } => permissions(key),
         Mode::Approval { .. } => approval(key, keymap),
-        // The app reads the keys of the question picker itself.
-        Mode::Question(_) => None,
+        // The app reads the keys of the question picker and `/jobs` itself.
+        Mode::Question(_) | Mode::Jobs(_) => None,
         Mode::Browse { .. } => browse(key),
         Mode::Help | Mode::Tunnel { .. } | Mode::Screensaver => Some(Command::Dismiss),
     }

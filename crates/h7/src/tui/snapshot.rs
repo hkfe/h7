@@ -120,6 +120,16 @@ pub fn scenes() -> Vec<Scene> {
             app: completion_items(),
         },
         Scene {
+            name: "jobs",
+            caption: "/jobs: the plugins' durable jobs with state, plugin and age",
+            app: jobs(false),
+        },
+        Scene {
+            name: "jobs-detail",
+            caption: "/jobs, Enter: one job's details, with c to cancel",
+            app: jobs(true),
+        },
+        Scene {
             name: "refused",
             caption: "A message a plugin refused: back in the input, the reason in the status line",
             app: refused(),
@@ -460,6 +470,69 @@ fn help() -> App {
         mentions: Vec::new(),
     });
     app.update(key(KeyCode::F(1)));
+    app
+}
+
+fn jobs(detail: bool) -> App {
+    use h7_protocol::plugin::{JobInfo, JobStatus};
+    let mut app = attached(&[capability::COMMANDS]);
+    feed(&mut app, conversation());
+    for c in "/jobs".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    app.update(key(KeyCode::Enter));
+    let now = super::jobs::now_ms();
+    let job = |plugin: &str, id: &str, name: &str, status, ago_s: u64, progress: &str| JobInfo {
+        plugin: plugin.into(),
+        id: id.into(),
+        name: name.into(),
+        key: None,
+        status,
+        progress: progress.into(),
+        started_at_ms: now - ago_s * 1000,
+        resumes: 0,
+    };
+    let mut review = job(
+        "review",
+        "j7",
+        "review-pr",
+        JobStatus::Running,
+        340,
+        "round 2 of 3",
+    );
+    review.key = Some("pr-118".into());
+    review.resumes = 1;
+    app.update(Action::Jobs(vec![
+        job(
+            "fanout",
+            "j9",
+            "fanout",
+            JobStatus::Running,
+            42,
+            "3/5 workers done",
+        ),
+        review,
+        job(
+            "worktree",
+            "j4",
+            "cleanup",
+            JobStatus::Done,
+            7_200,
+            "removed 2 worktrees",
+        ),
+        job(
+            "fetch",
+            "j2",
+            "mirror",
+            JobStatus::Failed,
+            90_000,
+            "network unreachable",
+        ),
+    ]));
+    if detail {
+        app.update(key(KeyCode::Down));
+        app.update(key(KeyCode::Enter));
+    }
     app
 }
 
@@ -1145,6 +1218,24 @@ mod tests {
         let scene = scenes().into_iter().find(|s| s.name == "live").unwrap();
         let text = text_of(&draw(&scene.app));
         for needle in ["∴ thought for", "h7_home_on_windows"] {
+            assert!(text.contains(needle), "{needle} missing: {text}");
+        }
+    }
+
+    #[test]
+    fn the_jobs_scenes_show_the_list_and_the_details() {
+        let text = text_of(&draw(&jobs(false)));
+        for needle in [
+            "Jobs",
+            "fanout",
+            "review-pr [pr-118]",
+            "running",
+            "failed 1d",
+        ] {
+            assert!(text.contains(needle), "{needle} missing: {text}");
+        }
+        let text = text_of(&draw(&jobs(true)));
+        for needle in ["Job", "pr-118", "round 2 of 3", "once", "esc back"] {
             assert!(text.contains(needle), "{needle} missing: {text}");
         }
     }

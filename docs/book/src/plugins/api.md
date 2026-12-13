@@ -277,8 +277,8 @@ each external side effect, with a marker you can find later, and on resume
 look for the result of an earlier attempt before acting again. Args,
 checkpoints and results are JSON, each at most 64 KiB.
 
-`h7 plugin jobs [name]` lists the jobs; `h7 plugin jobs cancel <id>` asks one
-to end cancelled (its plugin sees it within a second, or at its next
+`h7 plugin jobs [name]` lists the jobs (`/jobs` in the TUI); `h7 plugin jobs
+cancel <id>` asks one to end cancelled (its plugin sees it within a second, or at its next
 checkpoint or progress).
 
 ### h7.workflow

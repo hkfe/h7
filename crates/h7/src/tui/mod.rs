@@ -14,6 +14,7 @@ pub mod card;
 pub mod dev;
 pub mod diff;
 pub mod glyphs;
+pub mod jobs;
 pub mod keys;
 pub mod layout;
 pub mod markdown;
@@ -60,9 +61,9 @@ use h7_protocol::methods::{
     SessionStateParams, SessionSubscribeParams, SessionSubscribeResult, capability, method,
 };
 use h7_protocol::plugin::{
-    CommandCompleteParams, CommandCompleteResult, CommandListResult, CommandRunParams,
-    PluginApprovalNeededParams, PluginApproveParams, PluginListResult, PluginState,
-    StatusUpdatedParams,
+    CommandCompleteParams, CommandCompleteResult, CommandListResult, CommandRunParams, JobInfo,
+    PluginApprovalNeededParams, PluginApproveParams, PluginJobCancelParams, PluginJobsParams,
+    PluginJobsResult, PluginListResult, PluginState, StatusUpdatedParams,
 };
 use h7_protocol::rpc::{Notification, code};
 use h7_protocol::tunnel::{
@@ -770,6 +771,17 @@ impl Requests {
                     ))
                 },
             ),
+            Effect::ListJobs => answer(
+                client.start_request(method::PLUGIN_JOBS, PluginJobsParams::default()),
+                |listed: PluginJobsResult| Some(Outcome::Action(Action::Jobs(listed.jobs))),
+            ),
+            Effect::CancelJob { id } => answer(
+                client.start_request(
+                    method::PLUGIN_JOB_CANCEL,
+                    PluginJobCancelParams { id: id.clone() },
+                ),
+                |_: JobInfo| Some(Outcome::Action(Action::JobCancelled)),
+            ),
             Effect::RunCommand {
                 session_id,
                 name,
@@ -888,6 +900,8 @@ fn failure(effect: &Effect, error: &ClientError) -> String {
         Effect::Walk { .. } => "could not list files",
         Effect::MentionComplete { .. } => "could not ask for mentions",
         Effect::ListPlugins => "could not list plugins",
+        Effect::ListJobs => "could not list jobs",
+        Effect::CancelJob { .. } => "could not cancel the job",
         Effect::AttachUi => "could not show plugin panels",
         // The plugin's own toast already names what went wrong.
         Effect::UiEvent(_) => return error.to_string(),
