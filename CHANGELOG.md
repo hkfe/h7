@@ -27,9 +27,9 @@ field, event or capability, so older clients keep working.
 - `[keys]` in `config.toml` binds actions to keys (`emacs = true` for the
   editing keys); F1 lists the keys in use.
 - Built-in commands: `/help`, `/sessions`, `/new`, `/close`, `/panels`,
-  `/model`, `/permissions`, `/retry`, `/tell`, `/inbox`, `/tunnel`. There is no
-  `/mode` and no `//` escape: a line that is not a known command goes to the
-  agent unchanged.
+  `/model`, `/permissions`, `/retry`, `/tell`, `/inbox`, `/tunnel`, `/jobs`.
+  There is no `/mode` and no `//` escape: a line that is not a known command
+  goes to the agent unchanged.
 - An idle screensaver (Game of Life), `h7 screensaver`, and `--dev` to restart
   the window when its binary is rebuilt.
 - Plugin panels, overlays and toasts; plugin-formatted transcript items carry
@@ -90,6 +90,8 @@ field, event or capability, so older clients keep working.
 - Codex backend (`codex app-server`, 0.162.0 or newer): approvals, modes
   (`default`, `read-only`, `full-access`), models from `model/list`,
   persistent threads (`[backends.codex] ephemeral = true` to opt out).
+  Resuming a Codex thread (`thread/resume`) follows the app-server schema and
+  has not yet been checked against a real Codex.
 - `/model` and `/permissions` switch the model and mode of Claude and Codex
   sessions.
 
@@ -107,7 +109,7 @@ field, event or capability, so older clients keep working.
   `h7.tunnel`, `h7.ui.header`, `statusline`, `pick` (with typed input) and
   `prompt`, `h7.version`, `h7.platform`, `h7.home`, `h7.has`.
 - Durable jobs (`h7.job`) that checkpoint and survive a reload and a restart;
-  `h7 plugin jobs`.
+  `h7 plugin jobs` and `/jobs`.
 - The reload guard: a plugin with running tasks is not reloaded until they
   end, unless `h7 plugin reload --force`.
 - Tooling: `h7 plugin dev`, `h7 plugin test`, `h7 plugin logs` and
