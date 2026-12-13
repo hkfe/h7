@@ -22,6 +22,7 @@ pub mod registry;
 pub mod sandbox;
 mod stdlib;
 pub mod thread;
+pub mod types;
 mod ui_spec;
 
 #[cfg(test)]
