@@ -1,0 +1,8 @@
+[plugin]
+description = "Tokens and cost per session and per day, in the status line and /usage"
+api = 2
+version = "0.1.0"
+
+[permissions]
+# Daily totals across all sessions and projects (keys usage/day/YYYY-MM-DD).
+memory = ["global"]

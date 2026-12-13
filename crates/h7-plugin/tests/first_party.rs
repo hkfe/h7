@@ -1073,3 +1073,76 @@ mod worktree_plugin {
         h.finish().await;
     }
 }
+
+mod usage_plugin {
+    use super::*;
+
+    fn usage_turn(input: u64, output: u64, cost: f64) -> String {
+        format!(
+            r#"script [{{"type":"usage","input_tokens":{input},"output_tokens":{output},"cost_usd":{cost}}},{{"type":"turn_completed","is_error":false,"result":"ok"}}]"#
+        )
+    }
+
+    /// Days since 1970-01-01 of a `YYYY-MM-DD` date (Howard Hinnant's days_from_civil).
+    fn days_of(date: &str) -> i64 {
+        let parts: Vec<i64> = date.split('-').map(|p| p.parse().unwrap()).collect();
+        let (y, m, d) = (parts[0] - i64::from(parts[1] <= 2), parts[1], parts[2]);
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146097 + doe - 719468
+    }
+
+    async fn report(h: &Harness, s: &str) -> serde_json::Value {
+        let result = PluginHost::call_tool(&*h.manager, Some(s), "usage_report", json!({})).await;
+        assert!(!result.is_error, "{}", result.text);
+        serde_json::from_str(&result.text).unwrap()
+    }
+
+    #[tokio::test]
+    async fn counts_each_session_and_the_day_across_sessions() {
+        let h = Harness::start_first_party(&["usage"]).await;
+        let a = h.session_in(&h.project_dir()).await;
+        let b = h.session_in(&h.project_dir()).await;
+        // Each session starts with one turn of the fake agent: 1 token in, 1 out, no cost.
+        h.send(&a, &usage_turn(12_000, 3_400, 0.25)).await;
+        h.wait_status(&a, |segs| {
+            segs.iter()
+                .any(|s| s.plugin == "usage" && s.text == "↑12k ↓3.4k $0.25")
+        })
+        .await;
+        h.send(&b, &usage_turn(500, 20, 0.5)).await;
+        h.wait_status(&b, |segs| {
+            segs.iter()
+                .any(|s| s.plugin == "usage" && s.text == "↑501 ↓21 $0.50")
+        })
+        .await;
+
+        let value = report(&h, &b).await;
+        assert_eq!(value["session"]["input_tokens"], 501, "{value}");
+        assert_eq!(value["today"]["input_tokens"], 12_502, "{value}");
+        assert_eq!(value["today"]["output_tokens"], 3_422, "{value}");
+        assert_eq!(value["today"]["turns"], 4, "{value}");
+        assert_eq!(value["today"]["cost_usd"], 0.75, "{value}");
+        assert_eq!(value["week"]["input_tokens"], 12_502, "{value}");
+        assert_eq!(value["yesterday"]["turns"], 0, "{value}");
+        let now_days = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+            / 86_400_000) as i64;
+        let date = value["date"].as_str().unwrap();
+        assert!((days_of(date) - now_days).abs() <= 1, "{date}");
+
+        // Without plugin UI, /usage answers with a notice.
+        h.run_command(&a, "usage", "").await.unwrap();
+        let text = h.last_notice(&a).await;
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[0].starts_with("This session"), "{text}");
+        assert!(lines[0].contains("12k in"), "{text}");
+        assert!(lines[1].starts_with("Today"), "{text}");
+        assert!(lines[1].ends_with("$0.75  4 turns"), "{text}");
+        h.finish().await;
+    }
+}
