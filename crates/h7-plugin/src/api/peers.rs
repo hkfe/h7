@@ -11,7 +11,7 @@ use super::ApiContext;
 pub struct PeerState {}
 
 /// The `h7.has` names this module answers for.
-pub(crate) const FEATURES: &[&str] = &[];
+pub(crate) const FEATURES: &[&str] = &["libraries"];
 
 pub(super) fn install(_lua: &Lua, _raw: &Table, _cx: &Rc<ApiContext>) -> mlua::Result<()> {
     Ok(())

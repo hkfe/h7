@@ -94,45 +94,80 @@ fn read_module(path: &Path) -> Result<Vec<u8>, String> {
     Ok(source)
 }
 
-/// Replaces the global `require` by one that resolves only inside
-/// `plugin_dir`: `require("a/b")` is `<plugin_dir>/a/b.luau`, run once.
+/// Replaces the global `require` by one that resolves only inside the plugin's own directory and
+/// the `lib/` folders of its declared libraries:
+///
+/// - `require("a/b")` is `<plugin_dir>/a/b.luau`;
+/// - `require("@lib")` is `<lib dir>/lib/init.luau`, `require("@lib/a/b")` is `<lib dir>/lib/a/b.luau`,
+///   for a `lib` in `libraries` (the plugin's `[dependencies]`, resolved by the manager).
+///
+/// Each module runs once per state (cached by canonical path). A library module runs in the
+/// caller's state, with the caller's grants: nothing is shared with any other plugin.
 ///
 /// A module's chunk runs inside this host function, so it cannot call an
 /// async host function at its top level.
-pub fn install_require(lua: &Lua, plugin_dir: &Path) -> mlua::Result<()> {
+pub fn install_require(
+    lua: &Lua,
+    plugin_dir: &Path,
+    libraries: &[(String, PathBuf)],
+) -> mlua::Result<()> {
     let root = std::fs::canonicalize(plugin_dir).map_err(|error| {
         mlua::Error::runtime(format!(
             "plugin directory {}: {error}",
             plugin_dir.display()
         ))
     })?;
-    // The closure captures the root and the cache, never a `Lua`. The cached
+    // A library whose lib/ folder is missing resolves nothing (its modules are "not found").
+    let libs: HashMap<String, Option<PathBuf>> = libraries
+        .iter()
+        .map(|(name, dir)| (name.clone(), std::fs::canonicalize(dir.join("lib")).ok()))
+        .collect();
+    // The closure captures the roots and the cache, never a `Lua`. The cached
     // values are handles, which do not keep the state alive.
     let modules: RefCell<HashMap<PathBuf, Module>> = RefCell::new(HashMap::new());
     let require = host_fn(lua, move |lua, name: String| {
-        if name.starts_with('@') {
-            return Err(mlua::Error::runtime(format!(
-                "require: '{name}' is not a module; H7's standard library is already loaded as h7.mailbox and h7.workflow"
-            )));
-        }
-        let refused = name.is_empty()
-            || name.contains("..")
-            || name.contains(':')
-            || name.contains('\0')
-            || name.starts_with('/')
-            || name.starts_with('\\');
-        if refused {
-            return Err(mlua::Error::runtime(format!(
-                "require: invalid module name '{name}'"
-            )));
-        }
+        let refused = |n: &str| {
+            n.is_empty()
+                || n.contains("..")
+                || n.contains(':')
+                || n.contains('\0')
+                || n.contains('\\')
+                || n.starts_with('/')
+                || n.ends_with('/')
+                || n.contains("//")
+        };
+        let invalid = || mlua::Error::runtime(format!("require: invalid module name '{name}'"));
         let not_found = || mlua::Error::runtime(format!("require: module '{name}' not found"));
+        let (base, file) = if let Some(rest) = name.strip_prefix('@') {
+            let (lib, module) = rest.split_once('/').unwrap_or((rest, "init"));
+            if lib == "h7" {
+                return Err(mlua::Error::runtime(format!(
+                    "require: '{name}' is not a module; H7's standard library is already loaded as h7.mailbox and h7.workflow"
+                )));
+            }
+            if lib.is_empty() || refused(module) {
+                return Err(invalid());
+            }
+            let Some(dir) = libs.get(lib) else {
+                return Err(mlua::Error::runtime(format!(
+                    "require: '@{lib}' is not a declared dependency (add it under [dependencies] in plugin.toml)"
+                )));
+            };
+            let Some(dir) = dir.clone() else {
+                return Err(not_found());
+            };
+            (dir, format!("{module}.luau"))
+        } else {
+            if refused(&name) {
+                return Err(invalid());
+            }
+            (root.clone(), format!("{name}.luau"))
+        };
         // Canonical, so that a symlink (or any spelling the checks above
-        // missed) that leads out of the plugin directory is seen for what it
-        // is.
-        let path =
-            std::fs::canonicalize(root.join(format!("{name}.luau"))).map_err(|_| not_found())?;
-        if !path.starts_with(&root) {
+        // missed) that leads out of the plugin directory or the library's
+        // lib/ folder is seen for what it is.
+        let path = std::fs::canonicalize(base.join(file)).map_err(|_| not_found())?;
+        if !path.starts_with(&base) {
             return Err(not_found());
         }
         // No borrow of the cache is held while the module's chunk runs: it
@@ -154,6 +189,7 @@ pub fn install_require(lua: &Lua, plugin_dir: &Path) -> mlua::Result<()> {
             modules: &modules,
             path: Some(path),
         };
+        // A library module's chunk is `@@lib/module`: a traceback names the library.
         let value = load_text(lua, &source, &format!("@{name}"))
             .and_then(|chunk| chunk.call::<Value>(()))?;
         mark.loaded(value.clone());
@@ -192,10 +228,12 @@ fn freeze(table: &Table) -> mlua::Result<()> {
 #[derive(Debug, Clone, Copy)]
 pub struct MemoryLimit(pub usize);
 
-/// Builds the state of one plugin. `install_api` returns the finished `h7`
-/// table; `memory_bytes` is the limit of the Luau heap.
+/// Builds the state of one plugin. `libraries` are its declared libraries
+/// (name, directory), for `require("@lib")`. `install_api` returns the
+/// finished `h7` table; `memory_bytes` is the limit of the Luau heap.
 pub fn build(
     plugin_dir: &Path,
+    libraries: &[(String, PathBuf)],
     memory_bytes: usize,
     install_api: impl FnOnce(&Lua) -> mlua::Result<Table>,
 ) -> mlua::Result<(Lua, Arc<Gate>)> {
@@ -220,7 +258,7 @@ pub fn build(
         co.set(name, Value::Nil)?;
     }
     // 4. mlua's default `require` reads any file (`require("../secret")` works): replace it.
-    install_require(&lua, plugin_dir)?;
+    install_require(&lua, plugin_dir, libraries)?;
     // 5. The whole API, `print` included. Globals set from Rust after sandboxing would land in the
     //    plugin-writable proxy table, so nothing is added later.
     let h7 = install_api(&lua)?;
@@ -234,4 +272,90 @@ pub fn build(
     lua.set_memory_limit(memory_bytes)?;
     lua.set_app_data(MemoryLimit(memory_bytes));
     Ok((lua, gate))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    fn library(root: &Path, name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let dir = root.join(name);
+        for (path, text) in files {
+            let file = dir.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn declared_libraries_resolve_inside_their_lib_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let me = library(root.path(), "me", &[("init.luau", "")]);
+        let lib = library(
+            root.path(),
+            "strutil",
+            &[
+                (
+                    "lib/init.luau",
+                    "return { name = 'strutil', count = (count or 0) }",
+                ),
+                (
+                    "lib/case.luau",
+                    "local s = require('@strutil') return { up = string.upper, of = s.name }",
+                ),
+                ("secret.luau", "return 'outside lib/'"),
+                (
+                    "init.luau",
+                    "error('a library plugin entry is never required')",
+                ),
+            ],
+        );
+        let lua = new_state().unwrap();
+        let _gate = Gate::install(&lua).unwrap();
+        install_require(&lua, &me, &[("strutil".into(), lib)]).unwrap();
+        let out: (String, String, String, bool) = lua
+            .load(
+                "local a = require('@strutil') local c = require('@strutil/case') \
+                 return a.name, c.up('x'), c.of, require('@strutil') == a",
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(out, ("strutil".into(), "X".into(), "strutil".into(), true));
+        let err = |code: &str| lua.load(code).exec().unwrap_err().to_string();
+        assert!(err("require('@other')").contains(
+            "require: '@other' is not a declared dependency (add it under [dependencies] in plugin.toml)"
+        ));
+        assert!(err("require('@strutil/../secret')").contains("invalid module name"));
+        assert!(err("require('@strutil/nope')").contains("module '@strutil/nope' not found"));
+        assert!(
+            err("require('@h7/workflow')").contains("already loaded as h7.mailbox and h7.workflow")
+        );
+        assert!(err("require('@')").contains("invalid module name"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_out_of_lib_is_not_found() {
+        let root = tempfile::tempdir().unwrap();
+        let me = library(root.path(), "me", &[("init.luau", "")]);
+        let lib = library(
+            root.path(),
+            "l",
+            &[("secret.luau", "return 1"), ("lib/init.luau", "return 2")],
+        );
+        std::os::unix::fs::symlink(lib.join("secret.luau"), lib.join("lib").join("leak.luau"))
+            .unwrap();
+        let lua = new_state().unwrap();
+        let _gate = Gate::install(&lua).unwrap();
+        install_require(&lua, &me, &[("l".into(), lib)]).unwrap();
+        let e = lua
+            .load("require('@l/leak')")
+            .exec()
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("not found"), "{e}");
+    }
 }

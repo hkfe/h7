@@ -23,3 +23,6 @@ in `tests/process.rs`; its `/gitver` and `/gitfault` commands exist only here.
 
 `watch-inbox` exercises `h7.fs.watch` from a plugin's load in `tests/watch.rs`;
 its `/inbox` command exists only here.
+
+`strutil` and `uses-strutil` exercise `[dependencies]` and `require("@lib")`;
+neither exists outside these tests.
