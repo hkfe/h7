@@ -593,7 +593,8 @@ async fn hello_advertises_commands_and_plugins_only_with_a_host() {
             "unsubscribe",
             "commands",
             "completion",
-            "questions"
+            "questions",
+            "live_events"
         ]
     );
     let list: CommandListResult = ok(c.request(method::COMMAND_LIST, json!({})).await);
