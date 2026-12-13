@@ -2,8 +2,9 @@
 //! terminal escapes that reach the user's own machine over SSH. No Luau and no protocol: the
 //! server (when no window is attached) and the client window both use it.
 //!
-//! Every call blocks (a system call or a short-lived system tool): call it from a blocking
-//! thread (`tokio::task::spawn_blocking`), never from an async task.
+//! Every `OsBackend` call blocks (a system call or a short-lived system tool): call it from a
+//! blocking thread (`tokio::task::spawn_blocking`), never from an async task. The other helpers
+//! (escapes, session detection, the rate limiter) do not block.
 
 use std::sync::Arc;
 
