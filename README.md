@@ -452,8 +452,9 @@ notices). When a session grows past that, the UI drops the oldest 1 000 and
 a line at the top says how many have been dropped so far. The server's own
 record of the session is not cut: `h7 attach <id>` still replays all of it.
 
-If the server stops while the UI is open, the transcript stays on screen
-with `server connection closed — press any key to quit`.
+If the server stops while the UI is open and does not come back within 10
+seconds (see [Resume](#resume)), the transcript stays on screen with `server
+connection closed — press any key to quit`.
 
 ### Idle screensaver
 
@@ -617,8 +618,12 @@ Sessions survive a server restart.
   `[backends.codex] ephemeral = true` makes them ephemeral again (and not
   resumable).
 
-The terminal UI does not show the suspended state yet: if the server stops
-while it is open, it says `server connection closed`; run `h7` again.
+In the UI, the switcher shows a suspended session as `⏸ suspended`; opening
+one respawns it at once (the status rule says `resuming` until it is back).
+The transcript marks `server stopped` and `resumed`, or `resumed without the
+agent's memory (recap attached)` in the warning colour. A window open across
+`h7 server restart` tries to reconnect for 10 seconds (`reconnecting`) and
+carries on where it was.
 
 ## AgentTunnel
 
