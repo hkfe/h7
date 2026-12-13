@@ -25,6 +25,7 @@ pub(crate) const KNOWN: &[&str] = &[
     "plugin_events",
     "os_notify",
     "os_clipboard",
+    "pick_text",
 ];
 
 /// What this build answers `true` for.
@@ -36,6 +37,7 @@ pub(crate) fn all() -> Vec<&'static str> {
         super::input::FEATURES,
         super::peers::FEATURES,
         super::os::FEATURES,
+        super::ui::FEATURES,
     ]
     .concat()
 }

@@ -165,8 +165,10 @@ export type Segment = string | {
 }
 export type BarOptions = { id: string?, priority: number?, session: string? }
 export type PickItem = string | { label: string, hint: string?, value: any }
+export type PickText = { placeholder: string?, initial: string?, label: string? }
 export type PickSpec = {
-    items: { PickItem },
+    items: { PickItem }?,
+    text: (PickText | boolean)?,
     id: string?,
     title: string?,
     placeholder: string?,
@@ -176,9 +178,25 @@ export type PickSpec = {
     on_pick: ((value: any, ctx: CommandCtx) -> ())?,
     on_cancel: ((ctx: CommandCtx) -> ())?,
 }
+export type PromptSpec = {
+    id: string?,
+    title: string?,
+    placeholder: string?,
+    initial: string?,
+    session: string?,
+    client: number?,
+    order: number?,
+    on_submit: ((text: string, ctx: CommandCtx) -> ())?,
+    on_cancel: ((ctx: CommandCtx) -> ())?,
+}
 --- members
 api: number
 api_version: number
+version: string
+platform.os: "windows" | "macos" | "linux" | "other"
+platform.arch: "x86_64" | "aarch64" | "other"
+platform.family: "windows" | "unix"
+home: string
 has: (feature: string) -> boolean
 null: any
 plugin.name: string
@@ -236,4 +254,5 @@ ui.formatter: (name: string, fn: (data: Json) -> (string | { Line })?) -> ()
 ui.header: (segments: { Segment }, opts: BarOptions?) -> ()
 ui.statusline: (segments: { Segment }, opts: BarOptions?) -> ()
 ui.pick: (spec: PickSpec) -> ()
+ui.prompt: (spec: PromptSpec) -> ()
 ui.clear: (region: "header" | "statusline" | "inline" | "pick", id: string?) -> boolean

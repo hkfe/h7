@@ -1562,10 +1562,23 @@ impl Shared {
             .map_err(|error| error.to_string())?;
         let result = match &event {
             UiEvent::Cancel => self.call(&handler, (ctx,), deadline).await,
-            UiEvent::Submit { item: None } => {
+            UiEvent::Submit {
+                item: None,
+                text: Some(text),
+            } => {
+                let text = self
+                    .lua
+                    .create_string(text)
+                    .map_err(|error| error.to_string())?;
+                self.call(&handler, (Value::Nil, ctx, text), deadline).await
+            }
+            UiEvent::Submit { item: None, .. } => {
                 self.call(&handler, (Value::Nil, ctx), deadline).await
             }
-            UiEvent::Select { item } | UiEvent::Submit { item: Some(item) } => {
+            UiEvent::Select { item }
+            | UiEvent::Submit {
+                item: Some(item), ..
+            } => {
                 let item = self
                     .lua
                     .create_string(item)

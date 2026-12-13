@@ -2,8 +2,8 @@
 //! strictly into the protocol's types.
 
 use h7_protocol::ui::{
-    Align, Block, Column, Line, ListItem, LiveValue, Paint, Region, Segment, Span, StyleToken,
-    TableRow, Widget, is_ui_name, limits as ui_limits, validate_block,
+    Align, Block, Column, Line, ListItem, LiveValue, Paint, PickText, Region, Segment, Span,
+    StyleToken, TableRow, Widget, is_ui_name, limits as ui_limits, validate_block,
 };
 use mlua::{Function, Lua, Table, Value as LuaValue};
 use serde_json::{Map, Value};
@@ -117,6 +117,20 @@ pub(crate) fn widget(value: &Value) -> Result<Widget, String> {
                 .iter()
                 .map(|i| item(i, "picker"))
                 .collect::<Result<_, _>>()?,
+            text: match map.get("text") {
+                None | Some(Value::Null) => None,
+                Some(Value::Object(text)) => Some(Box::new(PickText {
+                    placeholder: string(text, "placeholder", "picker.text")?.unwrap_or_default(),
+                    initial: string(text, "initial", "picker.text")?.unwrap_or_default(),
+                    label: string(text, "label", "picker.text")?.unwrap_or_default(),
+                })),
+                Some(other) => {
+                    return Err(format!(
+                        "picker.text must be a table {{ placeholder?, initial?, label? }}, not {}",
+                        self::kind(other)
+                    ));
+                }
+            },
         },
         "table" => Widget::Table {
             columns: array(map.get("columns"), "table.columns")?

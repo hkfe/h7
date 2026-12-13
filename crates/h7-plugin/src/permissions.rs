@@ -124,7 +124,7 @@ pub fn read_manifest(dir: &Path) -> Result<Option<Manifest>, String> {
     for path in p.fs.read.iter().chain(&p.fs.write) {
         if !is_root_pattern(path) {
             return Err(format!(
-                "plugin.toml: fs path {path:?} must be absolute or start with ~/, {{plugin}}, {{data}} or {{project}}"
+                "plugin.toml: fs path {path:?} must be absolute or start with ~/, {{plugin}}, {{data}}, {{project}} or {{home}}"
             ));
         }
     }
@@ -176,7 +176,7 @@ pub fn read_manifest(dir: &Path) -> Result<Option<Manifest>, String> {
     }))
 }
 
-const PLACEHOLDERS: [&str; 3] = ["{plugin}", "{data}", "{project}"];
+const PLACEHOLDERS: [&str; 4] = ["{plugin}", "{data}", "{project}", "{home}"];
 
 fn is_root_pattern(path: &str) -> bool {
     path == "~"
@@ -414,6 +414,7 @@ impl Grants {
                 }
                 vec![data]
             }
+            "{home}" => vec![paths::home_dir()],
             _ => projects.to_vec(),
         };
         bases
@@ -887,6 +888,28 @@ mod tests {
         );
         // Without open sessions, {project} grants nothing.
         assert!(g.fs(&a.display().to_string(), Access::Read, &[]).is_err());
+    }
+
+    #[test]
+    fn the_home_placeholder_is_the_h7_home() {
+        let _home = h7_protocol::test_support::TempHome::new();
+        let home = h7_protocol::paths::home_dir();
+        std::fs::create_dir_all(home.join("notes")).unwrap();
+        std::fs::write(home.join("notes").join("n.md"), "n").unwrap();
+        let toml = r#"
+            [permissions]
+            fs = { read = ["{home}/notes"] }
+        "#;
+        let m = manifest(toml).unwrap().unwrap();
+        let g = Grants::new("p", &home, m.permissions);
+        let note = home.join("notes").join("n.md");
+        assert!(g.fs(&note.display().to_string(), Access::Read, &[]).is_ok());
+        let outside = home.join("plugins.json");
+        std::fs::write(&outside, "{}").unwrap();
+        assert!(
+            g.fs(&outside.display().to_string(), Access::Read, &[])
+                .is_err()
+        );
     }
 
     #[cfg(unix)]

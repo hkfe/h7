@@ -126,7 +126,7 @@ impl PluginHost for StubHost {
             origin.client.unwrap(),
             origin.session.clone().unwrap_or_default()
         ));
-        if matches!(&event, UiEvent::Submit { item: Some(i) } if i == "boom") {
+        if matches!(&event, UiEvent::Submit { item: Some(i), .. } if i == "boom") {
             return Err(PluginError::Failed("boom".into()));
         }
         Ok(())
@@ -620,6 +620,7 @@ async fn a_widget_event_reaches_the_owner_with_its_origin() {
         "s1",
         UiEvent::Submit {
             item: Some("x".into()),
+            text: None,
         },
     );
     let _: Empty = ok(c.request(method::UI_EVENT, params).await);
@@ -681,6 +682,7 @@ async fn an_overlay_goes_on_submit_or_cancel_even_if_the_handler_fails() {
         "s1",
         UiEvent::Submit {
             item: Some("boom".into()),
+            text: None,
         },
     );
     let (code_, message) = err(a.request(method::UI_EVENT, params).await);

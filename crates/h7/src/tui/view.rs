@@ -80,6 +80,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
                 selected: ui.selected(id),
                 focused: ui.focus() == Some(id.as_str()),
                 query: "",
+                typing: false,
                 g: app.glyphs(),
             };
             widgets::draw_panel(buf, *rect, &view, theme);
@@ -142,6 +143,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
             selected: ui.selected(&spec.id),
             focused: true,
             query: ui.query(),
+            typing: ui.typing(),
             g: app.glyphs(),
         };
         if spec.region == Region::Inline {
@@ -380,6 +382,7 @@ fn cursor_position(app: &App, area: Rect) -> Option<Position> {
             selected: ui.selected(&spec.id),
             focused: true,
             query: ui.query(),
+            typing: ui.typing(),
             g: app.glyphs(),
         };
         let mut scratch = Buffer::empty(area);
@@ -1862,6 +1865,7 @@ mod tests {
             events: vec![h7_protocol::ui::UiEventKind::Submit],
             widget: h7_protocol::ui::Widget::Picker {
                 placeholder: String::new(),
+                text: None,
                 items: vec![h7_protocol::ui::ListItem {
                     id: "a1".into(),
                     text: vec![h7_protocol::ui::Span::plain("alpha")],
@@ -4439,6 +4443,7 @@ mod tests {
                 Widget::Picker {
                     placeholder: String::new(),
                     items: items(&[("a1", "alpha"), ("b1", "beta")]),
+                    text: None,
                 },
             );
             show(&mut app, vec![sidebar(), picker]);
@@ -4884,6 +4889,7 @@ mod tests {
                 widget: Widget::Picker {
                     placeholder: "type to filter".into(),
                     items,
+                    text: None,
                 },
             }],
         }));

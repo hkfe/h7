@@ -207,7 +207,10 @@ Read-only facts about the running plugin.
 | `h7.plugin.dir` | Its directory. |
 | `h7.plugin.version` | Its version, from `[plugin] version` in `plugin.toml`; empty when not given. |
 | `h7.api`, `h7.api_version` | The plugin API version this H7 provides, `2`. |
-| `h7.has(feature)` | Whether this H7 has an optional feature. Every feature answers `false` for now. |
+| `h7.version` | The H7 version, such as `"0.9.0"`. |
+| `h7.platform` | Frozen `{ os = "windows"\|"macos"\|"linux"\|"other", arch = "x86_64"\|"aarch64"\|"other", family = "windows"\|"unix" }`. |
+| `h7.home` | The H7 home's absolute path. Reading or writing under it still needs `fs` grants (`{home}`). |
+| `h7.has(feature)` | Whether this H7 has an optional feature, such as `"pick_text"` (free text in `h7.ui.pick`). |
 
 ## Cooperating sessions
 

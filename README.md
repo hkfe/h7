@@ -701,7 +701,8 @@ the selected row is marked with `›` (ASCII `>`).
 | `h7.ui.formatter(name, fn)` | while loading: `fn(data)` returns a string or an array of lines, to show the plugin's custom event `name` in transcripts. |
 | `h7.ui.header(segments, { id?, priority?, session? })` | sets this plugin's part of the top bar (`id` defaults to `header`; one plugin may hold several). An empty list removes it. Call it again any time: a call that changes nothing sends nothing. |
 | `h7.ui.statusline(segments, { id?, priority?, session? })` | the same for the status line (`id` defaults to `statusline`). |
-| `h7.ui.pick{ title?, items, on_pick?, on_cancel?, client?, id?, placeholder?, session? }` | opens an inline picker. `items` are strings or `{ label, hint?, value? }`; `on_pick(value, ctx)` gets the item's `value` (any Luau value; the label when there is none). With `client = ctx.client` it shows on that window only; without, on every window, and the first answer closes it everywhere. Typing filters, Enter picks, Esc cancels. |
+| `h7.ui.pick{ title?, items, on_pick?, on_cancel?, client?, id?, placeholder?, session? }` | opens an inline picker. `items` are strings or `{ label, hint?, value? }`; `on_pick(value, ctx)` gets the item's `value` (any Luau value; the label when there is none). With `client = ctx.client` it shows on that window only; without, on every window, and the first answer closes it everywhere. Typing filters, Enter picks, Esc cancels. `text = { placeholder?, initial?, label? }` (or `true`) ends the list with a `label` row (`Other…`) that turns the picker into an input line; `on_pick` then gets `{ text = "<what was typed>" }`. Without `items` it is a plain prompt. Typed input needs a window with the `ui_text` capability (the TUI has it): on one without, `h7.ui.pick` raises `window <n> cannot take typed input`. |
+| `h7.ui.prompt{ title?, placeholder?, initial?, on_submit?, on_cancel?, client?, id?, session? }` | a picker with only the input line; `on_submit(text, ctx)`. |
 | `h7.ui.clear(region, id?)` | removes this plugin's `header`, `statusline` or `inline` picker (`id` as above; a picker's defaults to `pick`). Returns whether something went. |
 
 **Bars.** A segment is a string or a table:
@@ -1094,7 +1095,7 @@ feature of its own: `crates/h7-plugin/tests/plugins/` shows how to write them.
 description = "Shows the git branch in the status line"   # optional
 
 [permissions]
-fs = { read = ["{project}"], write = ["{data}"] }          # absolute, ~/..., {plugin}, {data}, {project}
+fs = { read = ["{project}"], write = ["{data}"] }          # absolute, ~/..., {plugin}, {data}, {project}, {home}
 exec = ["git"]                                            # program names (PATH) or absolute paths
 sessions = "read"                                         # "none" (default) | "read" | "drive"
 memory = ["project"]                                      # "global" | "project" | "session"

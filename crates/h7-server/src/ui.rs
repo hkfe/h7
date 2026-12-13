@@ -63,6 +63,8 @@ struct HubState {
     toasts: HashMap<String, VecDeque<Instant>>,
     /// The clients that called `ui.attach` and have not gone: only they get overlays.
     attached: HashSet<u64>,
+    /// The attached windows with the `ui_text` capability.
+    text: HashSet<u64>,
 }
 
 impl UiHub {
@@ -229,6 +231,23 @@ impl UiHub {
         self.lock().attached.insert(client);
     }
 
+    /// Marks `client` as a window that takes typed input in a picker (it
+    /// has the `ui_text` capability).
+    pub fn attach_text(&self, client: u64) {
+        self.lock().text.insert(client);
+    }
+
+    /// True if `client` takes typed input in a picker.
+    pub fn takes_text(&self, client: u64) -> bool {
+        self.lock().text.contains(&client)
+    }
+
+    /// True if every window showing plugin UI takes typed input.
+    pub fn all_take_text(&self) -> bool {
+        let inner = self.lock();
+        inner.attached.iter().all(|c| inner.text.contains(c))
+    }
+
     /// True while `client` shows plugin UI: from `ui.attach` until it goes.
     pub fn is_attached(&self, client: u64) -> bool {
         self.lock().attached.contains(&client)
@@ -237,6 +256,7 @@ impl UiHub {
     /// Forgets a client that went: its overlays and its attachment.
     pub fn remove_client(&self, client: u64) {
         self.lock().attached.remove(&client);
+        self.lock().text.remove(&client);
         self.remove_where(|p| p.client == Some(client));
     }
 

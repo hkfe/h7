@@ -39,6 +39,9 @@ local log = raw.log
 local h7 = {
     api = raw.api_version,
     api_version = raw.api_version,
+    version = raw.version,
+    platform = raw.platform,
+    home = raw.home,
     has = raw.has,
     null = null,
     plugin = raw.plugin,
@@ -123,6 +126,19 @@ h7.ui.pick = function(spec)
     if type(spec) ~= "table" then
         pick_error("the spec must be a table")
     end
+    local text = spec.text
+    if text ~= nil then
+        if text == true then
+            text = {}
+        elseif type(text) ~= "table" then
+            pick_error("text must be true or { placeholder?, initial?, label? }")
+        end
+        text = { placeholder = text.placeholder, initial = text.initial, label = text.label }
+    end
+    if spec.items == nil and text ~= nil then
+        spec = table.clone(spec)
+        spec.items = {}
+    end
     if type(spec.items) ~= "table" then
         pick_error("items must be an array")
     end
@@ -155,14 +171,41 @@ h7.ui.pick = function(spec)
         session = spec.session,
         client = spec.client,
         order = spec.order,
-        widget = { type = "picker", placeholder = spec.placeholder, items = items },
-        on_submit = on_pick and function(id, ctx)
+        widget = { type = "picker", placeholder = spec.placeholder, items = items, text = text },
+        on_submit = on_pick and function(id, ctx, typed)
+            if typed ~= nil then
+                return on_pick({ text = typed }, ctx)
+            end
             local index = tonumber(id)
             if index ~= nil and values[index] ~= nil then
                 return on_pick(values[index], ctx)
             end
         end,
         on_cancel = on_cancel,
+    })
+end
+
+-- h7.ui.prompt: a picker with nothing to pick, only a line to type in.
+h7.ui.prompt = function(spec)
+    if type(spec) ~= "table" then
+        error({ code = "invalid_argument", message = "h7.ui.prompt: the spec must be a table" }, 2)
+    end
+    local on_submit = spec.on_submit
+    if on_submit ~= nil and type(on_submit) ~= "function" then
+        error({ code = "invalid_argument", message = "h7.ui.prompt: on_submit must be a function" }, 2)
+    end
+    return h7.ui.pick({
+        id = spec.id or "prompt",
+        title = spec.title,
+        session = spec.session,
+        client = spec.client,
+        order = spec.order,
+        items = {},
+        text = { placeholder = spec.placeholder, initial = spec.initial },
+        on_pick = on_submit and function(value, ctx)
+            return on_submit(value.text, ctx)
+        end,
+        on_cancel = spec.on_cancel,
     })
 end
 
