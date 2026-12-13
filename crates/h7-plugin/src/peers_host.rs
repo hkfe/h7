@@ -36,4 +36,15 @@ impl Peers for ManagerPeers {
                 .await
         })
     }
+
+    fn emit(&self, from: &str, name: &str, data: serde_json::Value) {
+        let Some(manager) = self.0.upgrade() else {
+            return;
+        };
+        for plugin in manager.chain().plugins.iter() {
+            if plugin.loaded().plugin_events.iter().any(|n| n == name) {
+                plugin.plugin_event(from, name, data.clone());
+            }
+        }
+    }
 }

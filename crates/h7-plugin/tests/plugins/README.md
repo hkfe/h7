@@ -33,3 +33,6 @@ neither exists outside these tests.
 
 `calc` and `calc-user` exercise `h7.export` and `h7.plugins.call`; neither
 exists outside these tests.
+
+`build-watch` and `build-fan` exercise `h7.emit` and plugin event hooks;
+neither exists outside these tests.

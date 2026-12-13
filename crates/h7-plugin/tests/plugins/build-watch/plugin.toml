@@ -1,0 +1,6 @@
+[plugin]
+description = "Test-only: emits build events"
+api = 2
+
+[permissions]
+sessions = "read"

@@ -2,6 +2,7 @@
 //! `h7.plugins.call` (Task 18), `h7.emit` (Task 19). Nothing crosses between states but JSON.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -13,12 +14,15 @@ use super::sessions::{field, options, text_arg, whole_number};
 use super::{ApiContext, host_async_reply, host_fn};
 use crate::convert::{from_lua, to_lua};
 use crate::error::{ErrorCode, HostError};
-use crate::limits::{CALL_BUDGET, CALL_IO_BYTES, MAX_CALL_BUDGET, MAX_CALL_DEPTH, MAX_EXPORTS};
+use crate::limits::{
+    CALL_BUDGET, CALL_IO_BYTES, EMITS_PER_SECOND, MAX_CALL_BUDGET, MAX_CALL_DEPTH, MAX_EXPORTS,
+    PLUGIN_EVENT_BYTES,
+};
 use crate::link::AbortOnDrop;
 use crate::prelude::reply;
 use crate::registry::ExportEntry;
 
-pub(crate) const FEATURES: &[&str] = &["libraries", "plugin_calls"];
+pub(crate) const FEATURES: &[&str] = &["libraries", "plugin_calls", "plugin_events"];
 
 /// How long a caller waits past the call's budget for the callee's own timeout to arrive.
 const CALLER_GRACE: Duration = Duration::from_millis(500);
@@ -37,6 +41,10 @@ pub trait Peers: Send + Sync {
         depth: u32,
         deadline: Instant,
     ) -> BoxFuture<'static, Result<serde_json::Value, PeerError>>;
+
+    /// Hands `data` to every running plugin that hooked `name` (the emitter included), each as its
+    /// own job; returns at once. A listener whose queue is full misses it (logged).
+    fn emit(&self, from: &str, name: &str, data: serde_json::Value);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -83,6 +91,8 @@ pub struct PeerState {
     /// which the handler passes to `enter`. (Jobs interleave, so "the next enter" would not do.)
     armed: RefCell<Vec<(usize, u64)>>,
     next_call: Cell<u64>,
+    /// When this plugin emitted in the last second, for the `EMITS_PER_SECOND` limit.
+    emits: RefCell<VecDeque<Instant>>,
 }
 
 impl PeerState {
@@ -258,6 +268,81 @@ fn call_plan(
     })
 }
 
+/// `plugin:event` with a plugin name (`is_plugin_name`) and an event matching
+/// `^[a-z][a-z0-9_.-]{0,63}$`: the two parts, or `None`.
+pub fn is_plugin_event_name(name: &str) -> Option<(&str, &str)> {
+    let (plugin, event) = name.split_once(':')?;
+    let mut chars = event.chars();
+    let event_ok = matches!(chars.next(), Some('a'..='z'))
+        && event.len() <= 64
+        && chars
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.' | '-'));
+    (h7_protocol::plugin::is_plugin_name(plugin) && event_ok).then_some((plugin, event))
+}
+
+/// Checks an emit; the event name, its data, and the session to record it in, if asked.
+fn emit_plan(
+    lua: &Lua,
+    cx: &ApiContext,
+    name: Value,
+    data: Value,
+    opts: Value,
+) -> Result<(String, serde_json::Value, Option<String>), HostError> {
+    let name = text_arg(&name, "h7.emit(name, data?, opts?): the name")?;
+    match is_plugin_event_name(&name) {
+        Some((owner, _)) if owner == cx.name => {}
+        _ => {
+            return Err(HostError::invalid_argument(format!(
+                "h7.emit: {name:?} must be {}:<event> (event in a-z 0-9 _ . -)",
+                cx.name
+            )));
+        }
+    }
+    let data: serde_json::Value = match data {
+        Value::Nil => serde_json::Value::Null,
+        value => from_lua(lua, value)
+            .map_err(|e| HostError::invalid_argument(format!("h7.emit: data: {e}")))?,
+    };
+    if serde_json::to_vec(&data).map_or(true, |b| b.len() > PLUGIN_EVENT_BYTES) {
+        return Err(HostError::new(
+            ErrorCode::Limit,
+            format!("h7.emit: data is larger than {PLUGIN_EVENT_BYTES} bytes"),
+        ));
+    }
+    let opts = options(&opts, "h7.emit")?;
+    let record = match field(&opts, "session") {
+        Value::Nil => None,
+        value => {
+            // Writing into a session's transcript: the same reach as reading it.
+            cx.grants
+                .sessions(h7_protocol::plugin::SessionAccess::Read)?;
+            let (_, event) = name.split_once(':').unwrap_or_default();
+            if !h7_protocol::ui::is_ui_name(event) {
+                return Err(HostError::invalid_argument(format!(
+                    "h7.emit: {event:?} cannot be recorded in a session (custom event names: see h7.ui.formatter)"
+                )));
+            }
+            Some(text_arg(&value, "h7.emit: opts.session")?)
+        }
+    };
+    let now = Instant::now();
+    let mut emits = cx.ext.peers.emits.borrow_mut();
+    while emits
+        .front()
+        .is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(1))
+    {
+        emits.pop_front();
+    }
+    if emits.len() >= EMITS_PER_SECOND {
+        return Err(HostError::new(
+            ErrorCode::Limit,
+            format!("h7.emit: at most {EMITS_PER_SECOND} events per second"),
+        ));
+    }
+    emits.push_back(now);
+    Ok((name, data, record))
+}
+
 pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Result<()> {
     let c = Rc::clone(cx);
     raw.set(
@@ -338,6 +423,39 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
             Ok(())
         })?,
     )?;
+    let c = Rc::clone(cx);
+    raw.set(
+        "peers_emit",
+        host_async_reply(
+            lua,
+            move |lua, (name, data, opts): (Value, Value, Value)| {
+                let plan = emit_plan(lua, &c, name, data, opts);
+                let c = Rc::clone(&c);
+                async move {
+                    let (name, data, record) = plan?;
+                    if let Some(peers) = &c.peers {
+                        peers.emit(&c.name, &name, data.clone());
+                    }
+                    let Some(session) = record else {
+                        return Ok(());
+                    };
+                    let link = c.link.clone().ok_or_else(crate::api::sessions::no_server)?;
+                    let (_, event) = name.split_once(':').unwrap_or_default();
+                    let (plugin, event) = (c.name.clone(), event.to_owned());
+                    let actions = std::sync::Arc::clone(&link.actions);
+                    let recorded =
+                        AbortOnDrop(link.runtime.spawn(async move {
+                            actions.emit(&session, &plugin, &event, data).await
+                        }))
+                        .await
+                        .map_err(|e| HostError::new(ErrorCode::Internal, e.to_string()))?;
+                    recorded
+                        .map(|_| ())
+                        .map_err(|e| super::core_host_error(e.into()))
+                }
+            },
+        )?,
+    )?;
     Ok(())
 }
 
@@ -385,6 +503,8 @@ mod tests {
     #[derive(Default)]
     struct Echo {
         calls: Mutex<Vec<Call>>,
+        /// Every emit: from, name, data.
+        emits: Mutex<Vec<(String, String, serde_json::Value)>>,
     }
 
     impl Peers for Echo {
@@ -414,6 +534,13 @@ mod tests {
                     _ => Ok(serde_json::json!({ "args": args, "depth": depth })),
                 }
             })
+        }
+
+        fn emit(&self, from: &str, name: &str, data: serde_json::Value) {
+            self.emits
+                .lock()
+                .unwrap()
+                .push((from.to_owned(), name.to_owned(), data));
         }
     }
 
@@ -564,5 +691,54 @@ mod tests {
         state.forget(call);
         assert_eq!(state.depth_of(&handler), 0);
         assert_eq!(state.depth_of(&task), 2);
+    }
+
+    #[test]
+    fn emit_is_namespaced_sized_and_rate_limited() {
+        on_plugin_thread(|| async {
+            let echo = Arc::new(Echo::default());
+            let st = state(&[], Arc::clone(&echo));
+            let out = st
+                .run(
+                    r#"h7.emit("test-plugin:built", { ok = true })
+                       h7.emit("test-plugin:bare")
+                       local ok1, e1 = pcall(h7.emit, "other:built", {})
+                       local ok2, e2 = pcall(h7.emit, "built", {})
+                       local ok3, e3 = pcall(h7.emit, "test-plugin:big", { s = string.rep("x", 70000) })
+                       local ok4, e4 = pcall(h7.emit, "test-plugin:rec", {}, { session = "s1" })
+                       local n, last = 0, nil
+                       for i = 1, 200 do
+                           local ok, e = pcall(h7.emit, "test-plugin:tick", i)
+                           if ok then n += 1 else last = e end
+                       end
+                       return e1.code, e2.code, e3.code, e4.code, n, last.code"#,
+                    Duration::from_secs(2),
+                )
+                .await
+                .unwrap();
+            let v: Vec<String> = out.into_iter().map(|v| v.to_string().unwrap()).collect();
+            // A session record needs sessions = "read"; this state has no grant.
+            assert_eq!(
+                v,
+                [
+                    "invalid_argument",
+                    "invalid_argument",
+                    "limit",
+                    "permission_denied",
+                    "98",
+                    "limit"
+                ]
+            );
+            let emits = echo.emits.lock().unwrap();
+            assert_eq!(
+                emits[0],
+                (
+                    "test-plugin".into(),
+                    "test-plugin:built".into(),
+                    serde_json::json!({ "ok": true })
+                )
+            );
+            assert_eq!(emits[1].2, serde_json::Value::Null);
+        });
     }
 }
