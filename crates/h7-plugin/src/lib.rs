@@ -21,6 +21,7 @@ pub mod prelude;
 pub mod registry;
 pub mod sandbox;
 mod stdlib;
+pub mod testkit;
 pub mod thread;
 pub mod types;
 mod ui_spec;

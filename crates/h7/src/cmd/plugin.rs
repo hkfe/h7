@@ -67,6 +67,16 @@ pub enum PluginCommand {
         #[arg(long)]
         follow: bool,
     },
+    /// Run a plugin folder's tests/*.luau against a throwaway server with the fake backend.
+    Test {
+        dir: std::path::PathBuf,
+        /// Only tests whose name contains this.
+        #[arg(long)]
+        filter: Option<String>,
+        /// Grant the permissions plugin.toml asks for without asking.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Write h7.d.luau, Luau definitions of the plugin API, into a plugin folder.
     Types {
         dir: std::path::PathBuf,
@@ -91,6 +101,9 @@ pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
         }
         PluginCommand::Remove { name } => return super::install::remove(&name),
         PluginCommand::Types { dir, force } => return types(&dir, force),
+        PluginCommand::Test { dir, filter, yes } => {
+            return super::plugin_test::run(&dir, filter, yes);
+        }
         PluginCommand::Sync { force } => return super::install::sync(force),
         other => other,
     };
@@ -195,6 +208,7 @@ pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
             | PluginCommand::Update { .. }
             | PluginCommand::Remove { .. }
             | PluginCommand::Types { .. }
+            | PluginCommand::Test { .. }
             | PluginCommand::Sync { .. } => {
                 anyhow::bail!("internal error: plugin command dispatched twice")
             }

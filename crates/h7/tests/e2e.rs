@@ -2105,3 +2105,99 @@ fn plugin_types_writes_the_definitions() {
             .contains("declare h7")
     );
 }
+
+fn plugin_folder(init: &str, tests: &[(&str, &str)]) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("greeter");
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    std::fs::write(dir.join("init.luau"), init).unwrap();
+    for (name, text) in tests {
+        std::fs::write(dir.join("tests").join(name), text).unwrap();
+    }
+    root
+}
+
+const GREETER: &str = r#"h7.command("hello", function(args, ctx) ctx.notice("hi " .. args) end)"#;
+
+#[test]
+fn plugin_test_passes_and_fails() {
+    let home = tempfile::tempdir().unwrap();
+    let good = plugin_folder(
+        GREETER,
+        &[(
+            "hello.luau",
+            r#"
+t.test("hello greets", function()
+    local s = t.session()
+    t.command(s, "hello", "bob")
+    t.wait_for(function() return t.notices(s)[1] == "hi bob" end)
+end)
+t.test("the agent echoes", function()
+    local s = t.session()
+    local events = t.turn(s, "ping")
+    t.ok(#events >= 2)
+end)
+t.test("scripted events", function()
+    local s = t.session()
+    local events = t.script(s, { { type = "assistant_text", text = "scripted", partial = false } })
+    t.eq(events[2].text, "scripted")
+end)
+"#,
+        )],
+    );
+    let out = h7(home.path())
+        .args(["plugin", "test"])
+        .arg(good.path().join("greeter"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", describe(&out));
+    let text = stdout(&out);
+    assert!(text.contains("ok   hello greets"), "{text}");
+    assert!(text.contains("3 passed, 0 failed"), "{text}");
+
+    let bad = plugin_folder(
+        GREETER,
+        &[("fail.luau", "t.test('wrong', function() t.eq(1, 2) end)\n")],
+    );
+    let out = h7(home.path())
+        .args(["plugin", "test"])
+        .arg(bad.path().join("greeter"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", describe(&out));
+    let text = stdout(&out);
+    assert!(text.contains("FAIL wrong"), "{text}");
+    assert!(text.contains("tests/fail.luau:1"), "{text}");
+
+    let none = plugin_folder(GREETER, &[]);
+    let out = h7(home.path())
+        .args(["plugin", "test"])
+        .arg(none.path().join("greeter"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", describe(&out));
+    // The user's home was not touched: the run had its own.
+    assert!(!home.path().join("plugins").exists());
+}
+
+#[test]
+fn plugin_test_asks_for_permissions_unless_yes() {
+    let home = tempfile::tempdir().unwrap();
+    let root = plugin_folder("", &[("a.luau", "t.test('x', function() end)\n")]);
+    let dir = root.path().join("greeter");
+    std::fs::write(dir.join("plugin.toml"), "[permissions]\nexec = [\"git\"]\n").unwrap();
+    // stdin is null: the question reads EOF, which is "no".
+    let out = h7(home.path())
+        .args(["plugin", "test"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", describe(&out));
+    assert!(stdout(&out).contains("run git"), "{}", describe(&out));
+    let out = h7(home.path())
+        .args(["plugin", "test", "--yes"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", describe(&out));
+}

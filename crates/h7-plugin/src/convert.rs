@@ -33,6 +33,15 @@ pub fn to_lua<T: serde::Serialize>(lua: &Lua, value: &T) -> mlua::Result<mlua::V
     lua.to_value(value)
 }
 
+/// A JSON value returned from a host function as a Luau value.
+pub struct JsonValue(pub serde_json::Value);
+
+impl mlua::IntoLua for JsonValue {
+    fn into_lua(self, lua: &Lua) -> mlua::Result<mlua::Value> {
+        to_lua(lua, &self.0)
+    }
+}
+
 pub fn from_lua<T: serde::de::DeserializeOwned>(
     lua: &Lua,
     value: mlua::Value,

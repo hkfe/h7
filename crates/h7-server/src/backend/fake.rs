@@ -32,6 +32,9 @@
 //! then the end of the turn.
 //! After the message `stubborn` it takes [`STUBBORN_DELAY`] to obey
 //! `Shutdown`, ignoring every command meanwhile, so closing it takes time.
+//! The message `script <json>` emits the JSON array of `AgentEvent`s as given,
+//! then ends the turn unless the last one did; a bad array is an error turn.
+//! `h7 plugin test` uses it for scripted agent events.
 
 use std::time::Duration;
 
@@ -144,6 +147,12 @@ async fn script(
                 })
                 .await;
             break Some(1);
+        }
+        if let Some(json) = text.strip_prefix("script ") {
+            for event in scripted(json) {
+                let _ = events.send(event).await;
+            }
+            continue;
         }
         if text == "tool" {
             tool_calls += 1;
@@ -692,6 +701,20 @@ fn turn_end(is_error: bool, result: &str) -> AgentEvent {
     }
 }
 
+/// The events of a `script <json>` turn: the array as given, then `turn_completed` unless it
+/// ends with one.
+fn scripted(json: &str) -> Vec<AgentEvent> {
+    match serde_json::from_str::<Vec<AgentEvent>>(json) {
+        Ok(mut list) => {
+            if !matches!(list.last(), Some(AgentEvent::TurnCompleted { .. })) {
+                list.push(turn_end(false, "script"));
+            }
+            list
+        }
+        Err(error) => vec![say(&format!("script: {error}")), turn_end(true, "script")],
+    }
+}
+
 fn turn_end_none(is_error: bool) -> AgentEvent {
     AgentEvent::TurnCompleted {
         is_error,
@@ -702,6 +725,7 @@ fn turn_end_none(is_error: bool) -> AgentEvent {
 
 #[cfg(test)]
 mod tests {
+    use h7_protocol::event::NoticeLevel;
     use serde_json::json;
 
     use super::*;
@@ -774,6 +798,65 @@ mod tests {
             text: text.into(),
             partial: true,
         }
+    }
+
+    #[tokio::test]
+    async fn a_script_emits_its_events_then_ends_the_turn() {
+        let mut h = spawn().await;
+        let script = r#"script [{"type":"assistant_text","text":"from the script","partial":false},{"type":"notice","level":"warn","text":"careful"}]"#;
+        send(&h, AgentCommand::UserMessage(script.into())).await;
+        assert_eq!(
+            next_n(&mut h, 3).await,
+            vec![
+                AgentEvent::AssistantText {
+                    text: "from the script".into(),
+                    partial: false
+                },
+                AgentEvent::Notice {
+                    level: NoticeLevel::Warn,
+                    text: "careful".into()
+                },
+                AgentEvent::TurnCompleted {
+                    is_error: false,
+                    result: Some("script".into()),
+                    turn: None
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_script_that_ends_its_own_turn_is_not_ended_twice() {
+        let mut h = spawn().await;
+        send(
+            &h,
+            AgentCommand::UserMessage(
+                r#"script [{"type":"turn_completed","is_error":true,"result":"x"}]"#.into(),
+            ),
+        )
+        .await;
+        send(&h, AgentCommand::UserMessage("hi".into())).await;
+        let events = next_n(&mut h, 2).await;
+        assert_eq!(
+            events[0],
+            AgentEvent::TurnCompleted {
+                is_error: true,
+                result: Some("x".into()),
+                turn: None
+            }
+        );
+        assert_eq!(events[1], partial("echo: "));
+    }
+
+    #[tokio::test]
+    async fn a_bad_script_is_an_error_turn() {
+        let mut h = spawn().await;
+        send(&h, AgentCommand::UserMessage("script {not json".into())).await;
+        let events = next_n(&mut h, 2).await;
+        assert!(
+            matches!(&events[0], AgentEvent::AssistantText { text, .. } if text.starts_with("script: "))
+        );
+        assert_eq!(events[1], turn_end(true, "script"));
     }
 
     #[tokio::test]
