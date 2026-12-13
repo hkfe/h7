@@ -146,6 +146,8 @@ struct Inner {
     plugins: Option<Arc<dyn PluginHost>>,
     ui: UiHub,
     config: ConfigStore,
+    /// OS actions for plugins (`h7.os`): which window does them, and the fallback.
+    os: crate::os_bridge::OsRouter,
     /// Set when shutdown begins, before sessions are closed.
     closing: watch::Sender<bool>,
     /// Set once sessions are closed: connections and the accept loop stop.
@@ -183,6 +185,7 @@ impl ServerState {
                 plugins,
                 ui: UiHub::new(),
                 config: ConfigStore::new(h7_protocol::paths::config_file()),
+                os: crate::os_bridge::OsRouter::default(),
                 closing: watch::channel(false).0,
                 shutdown: watch::channel(false).0,
             }),
@@ -228,6 +231,20 @@ impl ServerState {
             gone.send_replace(true);
         }
         self.ui().remove_client(id);
+        self.inner.os.forget_client(id);
+    }
+
+    pub fn os(&self) -> &crate::os_bridge::OsRouter {
+        &self.inner.os
+    }
+
+    /// Connected clients that listed `capability` in their hello.
+    pub(crate) fn clients_with(&self, capability: &str) -> Vec<ClientHandle> {
+        self.clients()
+            .values()
+            .map(|(handle, _)| handle.clone())
+            .filter(|handle| handle.has_capability(capability))
+            .collect()
     }
 
     pub fn client_count(&self) -> u32 {

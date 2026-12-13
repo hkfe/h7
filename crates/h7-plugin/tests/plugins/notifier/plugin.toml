@@ -1,0 +1,8 @@
+# Test-only fixture (H7 ships no plugins).
+[plugin]
+description = "test-only: h7.os notifications and clipboard on command"
+api = 2
+
+[permissions]
+notify = true
+clipboard = "write"

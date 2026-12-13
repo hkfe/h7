@@ -41,3 +41,6 @@ neither exists outside these tests.
 `tests/input.rs`: an `@` provider with rich completion items (`h7.mention`),
 and a two-link pre-send chain (`h7.input.on_submit`) that refuses, rewrites
 and overruns.
+
+`notifier` exercises `h7.os` (notifications and the clipboard) in `tests/os.rs`;
+the harness's server has no OS fallback, so every action answers `no_window`.

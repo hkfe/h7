@@ -19,6 +19,7 @@ use h7_protocol::methods::{
     SessionSubscribeResult, method,
 };
 use h7_protocol::plugin::{ArgKind, ArgSpec, CommandCompleteResult};
+use h7_protocol::os::{OsOp, OsRequestParams};
 use h7_protocol::plugin::{
     CommandInfo, CommandListResult, ConfigEntry, ConfigListResult, PluginInfo, PluginListResult,
     PluginState, SettingInfo, SettingKind, StatusSegment, StatusUpdatedParams, ToolCallResult,
@@ -30,6 +31,7 @@ use h7_protocol::transport::{Stream, connect};
 use h7_server::bus::{AfterRecord, Interceptor, ServerTopic};
 use h7_server::input::{InputHooks, SubmitOutcome};
 use h7_server::memory::{MemoryChange, Scope};
+use h7_server::os_bridge::OsFallback;
 use h7_server::plugins::{
     CommandArgs, CoreError, PluginError, PluginHost, SessionActions, StatusCx,
     refuse_unasked_session,
@@ -193,6 +195,26 @@ impl PluginHost for StubHost {
                     .notice(session_id, NoticeLevel::Info, format!("hello {args}"))
                     .map_err(|e| PluginError::Failed(e.to_string()))
             }
+            "os-notify" | "os-get" | "os-set" => {
+                let actions = self.actions.lock().unwrap().clone().unwrap();
+                let op = match name {
+                    "os-notify" => OsOp::Notify {
+                        title: "stub".into(),
+                        body: args,
+                    },
+                    "os-get" => OsOp::ClipboardGet,
+                    _ => OsOp::ClipboardSet { text: args },
+                };
+                let result = actions.os("stub", op).await;
+                let text = match (&result.text, &result.reason) {
+                    (Some(text), _) => format!("os: ok {text}"),
+                    (None, Some(reason)) => format!("os: {reason}"),
+                    (None, None) => "os: ok".to_owned(),
+                };
+                actions
+                    .notice(session_id, NoticeLevel::Info, text)
+                    .map_err(|e| PluginError::Failed(e.to_string()))
+            }
             "boom" => Err(PluginError::Failed("boom".into())),
             "slow" => {
                 tokio::time::sleep(Duration::from_millis(500)).await;
@@ -315,6 +337,15 @@ fn start(host: Option<Arc<StubHost>>) -> ServerTask {
     }))
 }
 
+fn start_with(host: Option<Arc<StubHost>>, os_fallback: OsFallback) -> ServerTask {
+    tokio::spawn(run(ServerConfig {
+        enable_fake_backend: true,
+        plugins: host.map(|h| h as Arc<dyn PluginHost>),
+        os_fallback,
+        ..Default::default()
+    }))
+}
+
 async fn connect_retry() -> Stream {
     let deadline = tokio::time::Instant::now() + WAIT;
     loop {
@@ -375,6 +406,32 @@ impl Conn {
                 }
                 Some(Message::Notification(n)) => self.inbox.push_back(n),
                 other => panic!("expected a response, got {other:?}"),
+            }
+        }
+    }
+
+    /// Notifications are read (and dropped) until an `os.request` arrives.
+    async fn next_os_request(&mut self) -> OsRequestParams {
+        loop {
+            let note = self.notification().await;
+            if note.method == method::OS_REQUEST {
+                return serde_json::from_value(note.params).unwrap();
+            }
+        }
+    }
+
+    /// [`Self::response`], for a request slower than `WAIT`.
+    async fn slow_response(&mut self, id: u64, within: Duration) -> Response {
+        let deadline = tokio::time::Instant::now() + within;
+        loop {
+            match tokio::time::timeout_at(deadline, self.reader.next())
+                .await
+                .expect("timed out waiting for a response")
+                .unwrap()
+            {
+                Some(Message::Response(resp)) if resp.id == id => return resp,
+                Some(Message::Notification(n)) => self.inbox.push_back(n),
+                other => panic!("expected the response, got {other:?}"),
             }
         }
     }
@@ -597,7 +654,8 @@ async fn hello_advertises_commands_and_plugins_only_with_a_host() {
             "commands",
             "completion",
             "questions",
-            "live_events"
+            "live_events",
+            "os"
         ]
     );
     let list: CommandListResult = ok(c.request(method::COMMAND_LIST, json!({})).await);
@@ -1579,4 +1637,176 @@ async fn without_hooks_mentions_are_ignored_and_mention_complete_is_unknown() {
         .await);
     assert_eq!(sent.rewritten_by, None);
     shutdown(c, server).await;
+fn notice_texts(events: &[AgentEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Notice { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn run_params(session: &str, name: &str, args: &str) -> Value {
+    json!({"session_id": session, "name": name, "args": args})
+}
+
+#[tokio::test]
+async fn os_requests_go_to_the_window_the_user_last_used() {
+    let home = TempHome::new();
+    let server = start(Some(Arc::new(StubHost::default())));
+    let mut a = Conn::open().await;
+    let hello = a.hello(&["commands", "os"]).await;
+    assert!(hello.capabilities.contains(&"os".to_string()));
+    let mut b = Conn::open().await;
+    b.hello(&["commands", "os"]).await;
+    let session = a.create(None).await;
+    a.subscribe(&session).await;
+
+    // `a` runs the command: `a` is the window the user last used, so `a` is asked, though `b`
+    // connected later.
+    let run = a
+        .start(method::COMMAND_RUN, run_params(&session, "os-get", ""))
+        .await;
+    let request = a.next_os_request().await;
+    assert_eq!(
+        (request.plugin.as_str(), &request.op),
+        ("stub", &OsOp::ClipboardGet)
+    );
+    // Another window cannot answer it.
+    let answer = json!({"id": request.id, "result": {"ok": true, "text": "stolen"}});
+    let (code, _) = err(b.request(method::OS_RESPOND, answer).await);
+    assert_eq!(code, code::INVALID_PARAMS);
+    let answer = json!({"id": request.id, "result": {"ok": true, "text": "copied"}});
+    let _: Empty = ok(a.request(method::OS_RESPOND, answer).await);
+    let _: Value = ok(a.response(run).await);
+    let events = a
+        .events_until(|e| matches!(e, AgentEvent::Notice { .. }))
+        .await;
+    assert_eq!(notice_texts(&events), ["os: ok copied"]);
+    // An answer to an id that is no longer pending is refused too.
+    let answer = json!({"id": request.id, "result": {"ok": true}});
+    let (code, _) = err(a.request(method::OS_RESPOND, answer).await);
+    assert_eq!(code, code::INVALID_PARAMS);
+    drop(b);
+    shutdown(a, server).await;
+    drop(home);
+}
+
+#[tokio::test]
+async fn without_a_window_the_server_falls_back_or_says_no_window() {
+    let home = TempHome::new();
+    let fake = Arc::new(h7_os::FakeOs::new());
+    let server = start_with(
+        Some(Arc::new(StubHost::default())),
+        OsFallback::Backend(fake.clone()),
+    );
+    let mut c = Conn::open().await;
+    c.hello(&["commands"]).await; // no `os`: this window cannot do OS actions
+    let session = c.create(None).await;
+    c.subscribe(&session).await;
+    for (name, args) in [("os-notify", "built"), ("os-set", "x"), ("os-get", "")] {
+        let run = c
+            .start(method::COMMAND_RUN, run_params(&session, name, args))
+            .await;
+        let _: Value = ok(c.response(run).await);
+    }
+    let events = c
+        .events_until(|e| matches!(e, AgentEvent::Notice { text, .. } if text == "os: no_window"))
+        .await;
+    assert_eq!(notice_texts(&events), ["os: ok", "os: ok", "os: no_window"]);
+    assert_eq!(
+        fake.calls(),
+        [
+            h7_os::FakeCall::Notify(h7_os::Notification {
+                title: "stub".into(),
+                body: "built".into()
+            }),
+            h7_os::FakeCall::ClipboardSet("x".into()),
+        ],
+        "the server never reads the clipboard for a plugin when nobody is there"
+    );
+    shutdown(c, server).await;
+    drop(home);
+}
+
+#[tokio::test]
+async fn with_the_fallback_off_nothing_reaches_the_desktop() {
+    let home = TempHome::new();
+    let server = start(Some(Arc::new(StubHost::default())));
+    let mut c = Conn::open().await;
+    c.hello(&["commands"]).await;
+    let session = c.create(None).await;
+    c.subscribe(&session).await;
+    let run = c
+        .start(method::COMMAND_RUN, run_params(&session, "os-notify", "x"))
+        .await;
+    let _: Value = ok(c.response(run).await);
+    let events = c
+        .events_until(|e| matches!(e, AgentEvent::Notice { .. }))
+        .await;
+    assert_eq!(notice_texts(&events), ["os: no_window"]);
+    shutdown(c, server).await;
+    drop(home);
+}
+
+#[tokio::test]
+async fn a_window_that_never_answers_times_out() {
+    let home = TempHome::new();
+    let server = start(Some(Arc::new(StubHost::default())));
+    let mut c = Conn::open().await;
+    c.hello(&["commands", "os"]).await;
+    let session = c.create(None).await;
+    c.subscribe(&session).await;
+    let started = std::time::Instant::now();
+    let run = c
+        .start(method::COMMAND_RUN, run_params(&session, "os-notify", "x"))
+        .await;
+    let _ignored = c.next_os_request().await;
+    let timeout = h7_server::os_bridge::OS_REQUEST_TIMEOUT;
+    let _: Value = ok(c.slow_response(run, timeout + WAIT).await);
+    assert!(started.elapsed() >= timeout);
+    let events = c
+        .events_until(|e| matches!(e, AgentEvent::Notice { .. }))
+        .await;
+    assert_eq!(notice_texts(&events), ["os: timeout"]);
+    shutdown(c, server).await;
+    drop(home);
+}
+
+#[tokio::test]
+async fn a_window_that_leaves_ends_its_requests_as_no_window() {
+    let home = TempHome::new();
+    let server = start(Some(Arc::new(StubHost::default())));
+    let mut c = Conn::open().await;
+    c.hello(&["commands"]).await;
+    let session = c.create(None).await;
+    c.subscribe(&session).await;
+    let mut window = Conn::open().await;
+    window.hello(&["os"]).await;
+    let run = c
+        .start(method::COMMAND_RUN, run_params(&session, "os-notify", "x"))
+        .await;
+    let _request = window.next_os_request().await;
+    drop(window);
+    let _: Value = ok(c.response(run).await);
+    let events = c
+        .events_until(|e| matches!(e, AgentEvent::Notice { .. }))
+        .await;
+    assert_eq!(notice_texts(&events), ["os: no_window"]);
+    shutdown(c, server).await;
+    drop(home);
+}
+
+#[tokio::test]
+async fn hello_advertises_os_and_unknown_ids_are_refused() {
+    let home = TempHome::new();
+    let server = start(None);
+    let mut c = Conn::open().await;
+    assert!(c.hello(&[]).await.capabilities.contains(&"os".to_string()));
+    let answer = json!({"id": 42, "result": {"ok": true}});
+    let (code, _) = err(c.request(method::OS_RESPOND, answer).await);
+    assert_eq!(code, code::INVALID_PARAMS);
+    shutdown(c, server).await;
+    drop(home);
 }
