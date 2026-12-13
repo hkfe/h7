@@ -41,7 +41,8 @@ push: against the commit before it) and only the jobs those files need run:
 | `crates/**`, `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `rustfmt.toml`, `rust-toolchain*`, `build.rs`, `.cargo/**`, `.github/workflows/ci.yml` | `fmt and clippy` (Linux), then `test` on Linux, Windows and macOS (with clippy on Windows and macOS) |
 | `.github/**` | `actionlint` |
 | `*.md`, `docs/**` | `docs`: relative links in Markdown must resolve (`.github/scripts/check-md-links.sh`) |
-| `h7-plugins/**` | nothing yet (reserved for the plugin index) |
+| `h7-plugins/plugins-source/**` | the Rust jobs; `test` also runs `h7 plugin test` on every first-party plugin folder that has `tests/*.luau`, on all three OSes |
+| other `h7-plugins/**` | nothing yet (reserved for the plugin index) |
 | `scripts/**` | `actionlint` (tooling the workflows run; no Rust jobs) |
 | anything else | treated as Rust: the full Rust jobs run |
 

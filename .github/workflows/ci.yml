@@ -153,6 +153,43 @@ jobs:
       - if: matrix.os != 'ubuntu-latest'
         run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      # Every first-party plugin's own Luau tests, run the way a plugin author
+      # runs them. `cargo test` already built the debug binary, so the build
+      # below is a no-op; it runs even when `cargo test` failed, so a plugin
+      # failure is reported on its own.
+      - name: First-party plugin tests
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build -p h7 --bin h7
+          h7="$PWD/target/debug/h7"
+          [ -x "$h7" ] || h7="$h7.exe"
+          failed=()
+          ran=0
+          for dir in h7-plugins/plugins-source/*/; do
+            dir=${dir%/}
+            compgen -G "$dir/tests/*.luau" > /dev/null || continue
+            ran=$((ran + 1))
+            echo "::group::$dir"
+            home=$(mktemp -d)
+            status=0
+            env -u H7_DISABLE_PLUGINS H7_HOME="$home" "$h7" plugin test "$dir" --yes || status=$?
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::h7 plugin test $dir exited $status"
+              failed+=("$dir")
+            fi
+          done
+          echo "$ran plugin folders tested"
+          if [ "$ran" -eq 0 ]; then
+            echo "::error::no plugin folder under h7-plugins/plugins-source has tests"
+            exit 1
+          fi
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "failed: ${failed[*]}"
+            exit 1
+          fi
 
   workflows:
     name: actionlint
