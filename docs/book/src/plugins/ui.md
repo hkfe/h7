@@ -134,6 +134,7 @@ A segment of `h7.ui.header` or `h7.ui.statusline` is a string or a table:
 | `bold`, `italic`, `underline` | Booleans. |
 | `align` | `left` (default), `center` or `right`. |
 | `priority` | Which segments stay when the row is too narrow: the lowest go first. Defaults to the call's `priority`. |
+| `command` | A slash command line (`"/diff staged"`) that a click on the segment runs in the window's active session, as if you had typed it; what you were typing stays in the input. Any command works, H7's own (`/jobs`) or a plugin's. A command no one has is named in the status line. Windows with the `ui_actions` capability run them (`h7.has("ui_actions")`); others draw the segment as usual. |
 
 Segments are drawn as they are, with no space between them. Several
 plugins' bars share the row in order of `priority` (highest first, then by
@@ -149,7 +150,7 @@ h7.ui.header({
 
 h7.ui.statusline({
     { value = "mode", text = " {} ", tone = "dim" },
-    { value = "git_branch", text = " on {} ", tone = "accent" },
+    { value = "git_branch", text = " on {} ", tone = "accent", command = "/diff" },
     { value = "hints", text = "{} ", align = "right", tone = "dim", priority = -1 },
 })
 ```

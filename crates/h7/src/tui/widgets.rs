@@ -716,23 +716,10 @@ pub fn fit_segments(segments: &[ShownSegment], width: usize, g: &Glyphs) -> Vec<
     kept
 }
 
-/// A bar (header, status line) in the first row of `area`: left segments
+/// Where each segment that fits goes in a bar of one `row`: left segments
 /// from the left edge, right ones ending at the right edge, centred ones in
-/// the middle (never over the others). Nothing between segments but what
-/// they say: plugins choose their own spacing.
-pub fn draw_bar(
-    buf: &mut Buffer,
-    area: Rect,
-    segments: &[ShownSegment],
-    theme: &Theme,
-    g: &Glyphs,
-) {
-    let area = area.intersection(buf.area);
-    if area.is_empty() {
-        return;
-    }
-    let row = Rect::new(area.x, area.y, area.width, 1);
-    clear(buf, row);
+/// the middle (never over the others), as (x, segment).
+fn bar_places(row: Rect, segments: &[ShownSegment], g: &Glyphs) -> Vec<(u16, ShownSegment)> {
     let kept = fit_segments(segments, usize::from(row.width), g);
     let width_of = |align: Align| -> u16 {
         cells(
@@ -752,13 +739,37 @@ pub fn draw_bar(
         .max(row.x + left)
         .min(right_x.saturating_sub(center));
     let mut at = [row.x, center_x, right_x];
-    for segment in &kept {
-        let slot = match segment.segment.align {
-            Align::Left => 0,
-            Align::Center => 1,
-            Align::Right => 2,
-        };
-        let x = at[slot];
+    kept.into_iter()
+        .map(|segment| {
+            let slot = match segment.segment.align {
+                Align::Left => 0,
+                Align::Center => 1,
+                Align::Right => 2,
+            };
+            let x = at[slot];
+            at[slot] = x.saturating_add(cells(display_width(&segment.text)));
+            (x, segment)
+        })
+        .collect()
+}
+
+/// A bar (header, status line) in the first row of `area` (see
+/// `bar_places`). Nothing between segments but what they say: plugins
+/// choose their own spacing.
+pub fn draw_bar(
+    buf: &mut Buffer,
+    area: Rect,
+    segments: &[ShownSegment],
+    theme: &Theme,
+    g: &Glyphs,
+) {
+    let area = area.intersection(buf.area);
+    if area.is_empty() {
+        return;
+    }
+    let row = Rect::new(area.x, area.y, area.width, 1);
+    clear(buf, row);
+    for (x, segment) in bar_places(row, segments, g) {
         put(
             buf,
             row,
@@ -767,8 +778,22 @@ pub fn draw_bar(
             &segment.text,
             segment_style(&segment.segment, theme),
         );
-        at[slot] = x.saturating_add(cells(display_width(&segment.text)));
     }
+}
+
+/// The segment drawn at column `x` of the bar in `area`'s first row, as
+/// `draw_bar` places it.
+pub fn segment_at(
+    area: Rect,
+    segments: &[ShownSegment],
+    x: u16,
+    g: &Glyphs,
+) -> Option<ShownSegment> {
+    let row = Rect::new(area.x, area.y, area.width, area.height.min(1));
+    bar_places(row, segments, g)
+        .into_iter()
+        .find(|(at, s)| x >= *at && x < at.saturating_add(cells(display_width(&s.text))))
+        .map(|(_, s)| s)
 }
 
 /// A plugin's inline picker as the shared inline list: its items as rows,

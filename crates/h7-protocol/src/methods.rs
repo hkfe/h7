@@ -132,6 +132,9 @@ pub mod capability {
     /// The `diff` widget and a custom event block's `diff`. Advertised with `ui`; a window
     /// listing it in its hello draws them.
     pub const UI_DIFF: &str = "ui_diff";
+    /// Bar segments with a `command`, which a click runs. Advertised with `ui`; a window
+    /// listing it in its hello runs them.
+    pub const UI_ACTIONS: &str = "ui_actions";
     /// `session.answer`: a client may answer an agent's questions (an
     /// `ApprovalRequested` for `AskUserQuestion`) itself; without it a client
     /// shows them as an ordinary approval.
