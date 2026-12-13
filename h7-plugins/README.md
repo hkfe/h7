@@ -2,7 +2,8 @@
 
 This folder is the plugin index, plus the source of plugins kept in this
 repository. Each file under `plugins/` points at a plugin, pinned to an exact
-commit and checksum: in its own git repository, or under `src/<name>/` here.
+commit and checksum: in its own git repository, or under
+`plugins-source/<name>/` here.
 H7 never embeds this folder and installs nothing from it unless a user runs
 `h7 plugin install <name>`.
 
@@ -15,7 +16,7 @@ H7 fetches only this folder (a shallow, sparse clone) when a user runs
 h7-plugins/
   registry.toml          format = 1
   plugins/<name>.toml    one file per plugin; <name> is the plugin's name
-  src/<name>/            source of a plugin kept in this repository
+  plugins-source/<name>/ source of a plugin kept in this repository
 ```
 
 ## An entry
