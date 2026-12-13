@@ -1,5 +1,6 @@
 //! `h7.text.html_to_text` (GAP-12 of the v1 plugins design): a page as readable text, natively.
-//! Headings, lists, quotes, tables and code survive as light Markdown; scripts and styles go.
+//! Headings, lists, quotes, tables and code survive as light Markdown (`<pre>` fenced with ```);
+//! scripts, styles and a page's chrome (navigation, footers, forms, buttons) go.
 //! Pure Rust (html2text over html5ever), no network, no grant: it only transforms a string.
 //! The work runs on a blocking thread, so a large page never holds up the plugin's thread.
 
@@ -41,6 +42,10 @@ impl Default for HtmlOptions {
 /// The width used when lines are not wrapped: wide enough that no paragraph is.
 const NO_WRAP: usize = 1_000_000;
 
+/// What a page's chrome is: never part of what it says.
+const HIDDEN: &str = "nav, footer, aside, button, form, noscript, svg, iframe, template, dialog \
+                      { display: none }";
+
 pub(crate) fn html_to_text(html: &[u8], opts: HtmlOptions) -> Result<HtmlText, HostError> {
     if html.len() > TEXT_HTML_MAX_BYTES {
         return Err(HostError::new(
@@ -48,34 +53,86 @@ pub(crate) fn html_to_text(html: &[u8], opts: HtmlOptions) -> Result<HtmlText, H
             format!("h7.text.html_to_text: the HTML is larger than {TEXT_HTML_MAX_BYTES} bytes"),
         ));
     }
+    let failed = |error: html2text::Error| {
+        HostError::invalid_argument(format!("h7.text.html_to_text: {error}"))
+    };
     let width = opts.width.unwrap_or(NO_WRAP);
-    let text = html2text::config::with_decorator(Markdown::new(opts.links))
+    let lines = html2text::config::with_decorator(Markdown::new(opts.links))
+        .add_agent_css(HIDDEN)
+        .map_err(failed)?
         .link_footnotes(false)
         .no_link_wrapping()
+        .no_table_borders()
         .allow_width_overflow()
-        .string_from_read(html, width)
-        .map_err(|error| HostError::invalid_argument(format!("h7.text.html_to_text: {error}")))?;
+        .lines_from_read(html, width)
+        .map_err(failed)?;
+    let lines: Vec<(String, bool)> = lines
+        .iter()
+        .map(|line| {
+            let mut text = String::new();
+            let mut pre = false;
+            for part in line.tagged_strings() {
+                text.push_str(&part.s);
+                pre |= part.tag.iter().any(|preformatted| *preformatted);
+            }
+            (text, pre)
+        })
+        .collect();
     Ok(HtmlText {
-        text: tidy(&text),
+        text: tidy(&lines),
         title: title(html),
     })
 }
 
-/// Lines without trailing spaces, at most one blank line in a row, none at the ends.
-fn tidy(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+/// Lines without trailing spaces, at most one blank line in a row, none at the ends;
+/// preformatted runs fenced with ``` and kept as they are, blank lines included.
+fn tidy(lines: &[(String, bool)]) -> String {
+    let mut out = String::new();
     let mut blank = 0;
-    for line in text.lines() {
+    let mut in_code = false;
+    for (i, (line, pre)) in lines.iter().enumerate() {
         let line = line.trim_end();
+        // A blank line between two preformatted ones is part of the block.
+        let pre = *pre
+            || (in_code
+                && line.is_empty()
+                && lines[i + 1..]
+                    .iter()
+                    .find(|(l, _)| !l.trim().is_empty())
+                    .is_some_and(|(_, p)| *p));
+        if in_code && !pre {
+            out.push_str("\n```");
+            in_code = false;
+        }
+        if pre {
+            if !in_code {
+                if !out.is_empty() {
+                    out.push_str("\n\n");
+                }
+                out.push_str("```");
+                in_code = true;
+                blank = 0;
+            }
+            out.push('\n');
+            out.push_str(line);
+            continue;
+        }
         if line.is_empty() {
             blank += 1;
             continue;
         }
         if !out.is_empty() {
-            out.push_str(if blank > 0 { "\n\n" } else { "\n" });
+            out.push_str(if blank > 0 || out.ends_with("```") {
+                "\n\n"
+            } else {
+                "\n"
+            });
         }
         blank = 0;
         out.push_str(line);
+    }
+    if in_code {
+        out.push_str("\n```");
     }
     out
 }
@@ -127,13 +184,14 @@ impl Markdown {
     }
 }
 
+/// The annotation is whether the text is preformatted (from `<pre>`).
 impl TextDecorator for Markdown {
-    type Annotation = ();
+    type Annotation = bool;
 
-    fn decorate_link_start(&mut self, url: &str) -> (String, ()) {
+    fn decorate_link_start(&mut self, url: &str) -> (String, bool) {
         self.open.push(url.to_owned());
         let shown = self.links && Self::keeps(url);
-        (if shown { "[".into() } else { String::new() }, ())
+        (if shown { "[".into() } else { String::new() }, false)
     }
 
     fn decorate_link_end(&mut self) -> String {
@@ -143,49 +201,53 @@ impl TextDecorator for Markdown {
         }
     }
 
-    fn decorate_em_start(&self) -> (String, ()) {
-        ("*".into(), ())
+    fn decorate_em_start(&self) -> (String, bool) {
+        ("*".into(), false)
     }
 
     fn decorate_em_end(&self) -> String {
         "*".into()
     }
 
-    fn decorate_strong_start(&self) -> (String, ()) {
-        ("**".into(), ())
+    fn decorate_strong_start(&self) -> (String, bool) {
+        ("**".into(), false)
     }
 
     fn decorate_strong_end(&self) -> String {
         "**".into()
     }
 
-    fn decorate_strikeout_start(&self) -> (String, ()) {
-        ("~~".into(), ())
+    fn decorate_strikeout_start(&self) -> (String, bool) {
+        ("~~".into(), false)
     }
 
     fn decorate_strikeout_end(&self) -> String {
         "~~".into()
     }
 
-    fn decorate_code_start(&self) -> (String, ()) {
-        ("`".into(), ())
+    fn decorate_code_start(&self) -> (String, bool) {
+        ("`".into(), false)
     }
 
     fn decorate_code_end(&self) -> String {
         "`".into()
     }
 
-    fn decorate_preformat_first(&self) {}
+    fn decorate_preformat_first(&self) -> bool {
+        true
+    }
 
-    fn decorate_preformat_cont(&self) {}
+    fn decorate_preformat_cont(&self) -> bool {
+        true
+    }
 
-    fn decorate_image(&mut self, _src: &str, title: &str) -> (String, ()) {
+    fn decorate_image(&mut self, _src: &str, title: &str) -> (String, bool) {
         let shown = if title.is_empty() {
             String::new()
         } else {
             format!("[image: {title}]")
         };
-        (shown, ())
+        (shown, false)
     }
 
     fn header_prefix(&self, level: usize) -> String {
@@ -208,7 +270,7 @@ impl TextDecorator for Markdown {
         Self::new(self.links)
     }
 
-    fn finalise(&mut self, _urls: Vec<String>) -> Vec<TaggedLine<()>> {
+    fn finalise(&mut self, _urls: Vec<String>) -> Vec<TaggedLine<bool>> {
         Vec::new()
     }
 }
@@ -300,8 +362,11 @@ mod tests {
             <h1>Intro</h1><p>Some <b>bold</b>, <em>soft</em> and <code>code</code>
             with <a href="https://example.com/a">a link</a> and <a href="#top">an anchor</a>.</p>
             <ul><li>one</li><li>two</li></ul><ol><li>first</li></ol>
+            <nav><a href="/home">Home</a> | <a href="/about">About</a></nav>
+            <table><tr><th>Name</th><th>Size</th></tr><tr><td>alpha</td><td>12</td></tr></table>
             <blockquote>quoted</blockquote><pre>let x = 1;
-let y = 2;</pre></body></html>"##,
+
+let y = 2;</pre><p>after</p><footer>Copyright</footer><button>Accept</button></body></html>"##,
         );
         assert_eq!(page.title.as_deref(), Some("Tom & Jerry"));
         let text = page.text;
@@ -313,7 +378,18 @@ let y = 2;</pre></body></html>"##,
         assert!(text.contains("- one\n- two"), "{text}");
         assert!(text.contains("1. first"), "{text}");
         assert!(text.contains("> quoted"), "{text}");
-        assert!(text.contains("let x = 1;\nlet y = 2;"), "{text}");
+        assert!(
+            text.contains("```\nlet x = 1;\n\nlet y = 2;\n```\n\nafter"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Name") && text.contains("alpha") && text.contains("12"),
+            "{text}"
+        );
+        assert!(!text.contains('─') && !text.contains('│'), "{text}");
+        for chrome in ["Home", "About", "Copyright", "Accept"] {
+            assert!(!text.contains(chrome), "{chrome}: {text}");
+        }
         assert!(!text.contains("alert") && !text.contains("color"), "{text}");
         assert!(!text.contains("\n\n\n"), "{text}");
     }
