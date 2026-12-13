@@ -349,6 +349,10 @@ local function run_job(rec, resumed)
     end)
     if ok then
         watch = timer
+    else
+        log("warn", "job " .. rec.name .. " " .. id .. ": no timer for the cancel check ("
+            .. (if type(timer) == "table" then tostring(timer.message) else tostring(timer))
+            .. "); a cancel is seen at its next checkpoint or progress")
     end
 end
 

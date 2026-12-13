@@ -255,7 +255,7 @@ its args, last checkpoint, progress and end are kept in
 | Function | Description |
 |---|---|
 | `h7.job.define(name, fn)` | While loading: `fn(job, args)` runs each job of that name. `job` has `id`, `name`, `key`, `state` (the last checkpoint, nil at first), `resumed`, `job:checkpoint(state)` and `job:progress(text)`; both raise `cancelled` once a cancel was asked, so let that error through rather than catching it. What `fn` returns is the job's result. |
-| `h7.job.start(name, args, { key? })` | Start a job; returns its id. At most one unfinished job per `key`, and at most 200 unfinished jobs (`limit`). |
+| `h7.job.start(name, args, { key? })` | Start a job; returns its id. At most one unfinished job per `key`. A plugin keeps at most 200 jobs: a start drops the oldest finished one to make room, and is refused (`limit`) when all 200 are unfinished. |
 | `h7.job.list()` | `{ { id, name, key, status, progress, started_at, resumes } }`; `status` is `running`, `done`, `failed` or `cancelled`; `started_at` is Unix time in milliseconds. |
 | `h7.job.get(id)` | One job, with its `result` or `error`; nil if unknown. |
 | `h7.job.cancel(id)` | End it cancelled. |

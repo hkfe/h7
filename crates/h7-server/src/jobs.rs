@@ -307,10 +307,8 @@ impl JobStore {
     }
 }
 
-/// Every plugin's jobs under the H7 home (`plugin-data/*/jobs.json`), or
-/// only `plugin`'s; oldest first within a plugin.
-/// The plugins with a job store; only names read from the directory, so a
-/// name given by a client never becomes a path.
+/// The plugins with a job store (`plugin-data/*/jobs.json`); only names
+/// read from the directory, so a name given by a client never becomes a path.
 pub fn plugins_with_jobs() -> Vec<String> {
     let root = h7_protocol::paths::home_dir().join("plugin-data");
     let mut names: Vec<String> = std::fs::read_dir(&root)
@@ -324,8 +322,8 @@ pub fn plugins_with_jobs() -> Vec<String> {
     names
 }
 
-/// Every plugin's jobs, or only `plugin`'s (when it has a store); oldest
-/// first within a plugin.
+/// Every plugin's jobs under the H7 home, or only `plugin`'s (when it has a
+/// store); oldest first within a plugin.
 pub fn all_jobs(plugin: Option<&str>) -> Vec<JobRecord> {
     let names: Vec<String> = plugins_with_jobs()
         .into_iter()
