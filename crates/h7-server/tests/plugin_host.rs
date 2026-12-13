@@ -657,6 +657,7 @@ async fn hello_advertises_commands_and_plugins_only_with_a_host() {
             "live_events",
             "tunnel",
             "resume",
+            "session_model",
             "os"
         ]
     );
