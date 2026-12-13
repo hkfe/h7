@@ -773,7 +773,7 @@ whether this H7 has a feature.
 
 | Area | Calls | Grant |
 |---|---|---|
-| Events | `h7.on(type, fn)` sees, changes or drops events before they are recorded | none |
+| Events | `h7.on(type, fn)` sees, changes or drops events before they are recorded; `usage` events say how full the context is | none |
 | Commands and keys | `h7.command(name, fn)`, declared arguments with completion, `h7.key` | none |
 | Agent tools | `h7.tool(spec, fn)`: the agent calls it as `mcp__h7__<name>` (Claude) or `h7.<name>` (Codex) | none |
 | Input | `h7.mention(name, spec)` for `@` completions that expand when sent, `h7.input.on_submit(fn)` to rewrite or stop what you send | none |
