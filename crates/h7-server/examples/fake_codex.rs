@@ -5,6 +5,8 @@
 //! - `--version V`: the version in the `initialize` user agent (default 0.162.1).
 //! - `--fail initialize`: answer `initialize` with an error.
 //! - `--fail thread-start`: answer `thread/start` with an error ("not signed in").
+//! - `thread/resume` of thread `thread-1` opens it as `thread/start` does (no
+//!   `thread/started`); any other thread id gets an error ("no rollout found").
 //! - `--exit-delay-ms N`: at end of input, wait N ms before exiting 0.
 //! - `--fail model-list`: answer `model/list` with an error.
 //! - `-c KEY=VALUE`: accepted and echoed as `overrides` in the `initialize` result.
@@ -695,6 +697,31 @@ fn request(
                 json!({"id": id, "result": {"thread": thread, "model": MODEL,
                     "approvalPolicy": state.approval_policy, "sandbox": state.sandbox}}),
                 json!({"method": "thread/started", "params": {"thread": thread}}),
+            ]
+        }
+        "thread/resume" => {
+            if !state.initialized {
+                return Err("thread/resume before initialized".into());
+            }
+            let wanted = params.get("threadId").and_then(Value::as_str).unwrap_or("");
+            if wanted != THREAD {
+                return Ok(error(
+                    -32600,
+                    &format!("no rollout found for thread id {wanted}"),
+                ));
+            }
+            state.thread = Some(());
+            state.cwd = params
+                .get("cwd")
+                .and_then(Value::as_str)
+                .unwrap_or(".")
+                .to_string();
+            state.sandbox = params.get("sandbox").cloned().unwrap_or(Value::Null);
+            state.approval_policy = params.get("approvalPolicy").cloned().unwrap_or(Value::Null);
+            let model = params.get("model").and_then(Value::as_str).unwrap_or(MODEL);
+            vec![
+                json!({"id": id, "result": {"thread": {"id": THREAD, "model": model, "turns": []},
+                "model": model, "approvalPolicy": state.approval_policy, "sandbox": state.sandbox}}),
             ]
         }
         "turn/start" => {

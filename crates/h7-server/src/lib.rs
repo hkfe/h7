@@ -368,7 +368,12 @@ async fn ctrl_c() {
 fn backends(config: &ServerConfig) -> BackendRegistry {
     let mut registry = BackendRegistry::new();
     registry.register(Arc::new(ClaudeBackend));
-    registry.register(Arc::new(CodexBackend::new()));
+    // `[backends.codex] ephemeral = true`: threads Codex does not keep.
+    let ephemeral = config::ConfigStore::new(paths::config_file())
+        .value("backends", "codex")
+        .and_then(|codex| codex.get("ephemeral").and_then(serde_json::Value::as_bool))
+        .unwrap_or(false);
+    registry.register(Arc::new(CodexBackend::new().ephemeral(ephemeral)));
     if config.enable_fake_backend {
         registry.register(Arc::new(FakeBackend));
     }
