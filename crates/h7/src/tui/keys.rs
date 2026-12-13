@@ -628,7 +628,7 @@ pub fn map(key: &KeyEvent, mode: &Mode, keymap: &Keymap) -> Option<Command> {
         Mode::Pick { .. } => permissions(key),
         Mode::Approval { .. } => approval(key, keymap),
         // The app reads the keys of the question picker and `/jobs` itself.
-        Mode::Question(_) | Mode::Jobs(_) => None,
+        Mode::Question(_) | Mode::Jobs(_) | Mode::Plugins(_) => None,
         Mode::Browse { .. } => browse(key),
         Mode::Help | Mode::Tunnel { .. } | Mode::Screensaver => Some(Command::Dismiss),
     }

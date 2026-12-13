@@ -130,6 +130,21 @@ pub fn scenes() -> Vec<Scene> {
             app: jobs(true),
         },
         Scene {
+            name: "plugins",
+            caption: "/plugins: installed plugins with state, version, updates and commands",
+            app: plugins(PluginsScene::Installed),
+        },
+        Scene {
+            name: "plugins-browse",
+            caption: "/plugins, Tab: the registries' plugins, installed ones marked",
+            app: plugins(PluginsScene::Browse),
+        },
+        Scene {
+            name: "plugins-approve",
+            caption: "/plugins, a: every permission a plugin asks for, approved with y",
+            app: plugins(PluginsScene::Approve),
+        },
+        Scene {
             name: "refused",
             caption: "A message a plugin refused: back in the input, the reason in the status line",
             app: refused(),
@@ -544,6 +559,125 @@ fn jobs(detail: bool) -> App {
     if detail {
         app.update(key(KeyCode::Down));
         app.update(key(KeyCode::Enter));
+    }
+    app
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PluginsScene {
+    Installed,
+    Browse,
+    Approve,
+}
+
+fn plugins(scene: PluginsScene) -> App {
+    use super::plugins::{Available, Catalog, LockedPlugin};
+    use h7_protocol::plugin::{PermissionSet, PluginInfo, PluginState};
+    let mut app = attached(&[capability::COMMANDS, capability::PLUGINS]);
+    feed(&mut app, conversation());
+    for c in "/plugins".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    app.update(key(KeyCode::Enter));
+    let plugin = |name: &str, state, commands: &[&str]| PluginInfo {
+        name: name.into(),
+        state,
+        detail: None,
+        commands: commands.iter().map(|c| (*c).to_owned()).collect(),
+        tools: Vec::new(),
+        status: false,
+        permissions: None,
+        tasks: Vec::new(),
+        in_flight: 0,
+        reload_pending: false,
+    };
+    let gh = PermissionSet {
+        exec: vec!["gh".into(), "git".into()],
+        net: vec!["api.github.com".into()],
+        fs_read: vec!["{project}".into()],
+        ..PermissionSet::default()
+    };
+    let mut review = plugin("review", PluginState::NeedsApproval, &["review"]);
+    review.permissions = Some(gh.clone());
+    let mut broken = plugin("deploy", PluginState::Failed, &[]);
+    broken.detail = Some("init.luau:12: attempt to index nil".into());
+    app.update(Action::PluginsListed(vec![
+        plugin("notify", PluginState::Loaded, &[]),
+        review,
+        plugin("themes", PluginState::Loaded, &["theme"]),
+        broken,
+        plugin("notes", PluginState::Disabled, &["note", "notes"]),
+    ]));
+    let locked = |version: &str| LockedPlugin {
+        version: version.into(),
+        registry: "default".into(),
+        source: "https://example.invalid/h7-plugins.git".into(),
+    };
+    let available = |name: &str, about: &str, latest: &str, permissions: PermissionSet| Available {
+        registry: "default".into(),
+        name: name.into(),
+        description: about.into(),
+        source: "https://example.invalid/h7-plugins.git".into(),
+        latest: Some(latest.into()),
+        permissions,
+    };
+    let mut catalog = Catalog {
+        registries: 1,
+        ..Catalog::default()
+    };
+    catalog.locked.insert("notify".into(), locked("0.1.0"));
+    catalog.locked.insert("themes".into(), locked("0.2.0"));
+    catalog.locked.insert("review".into(), locked("1.0.0"));
+    catalog.available = vec![
+        available(
+            "fanout",
+            "run one prompt in several sessions at once",
+            "0.4.1",
+            PermissionSet::default(),
+        ),
+        available(
+            "gitstat",
+            "the branch and dirty files in the status line",
+            "0.3.0",
+            PermissionSet {
+                exec: vec!["git".into()],
+                ..PermissionSet::default()
+            },
+        ),
+        available(
+            "notify",
+            "a desktop notification when a turn ends",
+            "0.2.0",
+            PermissionSet::default(),
+        ),
+        available("review", "review a pull request with gh", "1.0.0", gh),
+        available(
+            "themes",
+            "preview and pick themes",
+            "0.2.0",
+            PermissionSet::default(),
+        ),
+        available(
+            "worktree",
+            "one git worktree per session",
+            "0.1.2",
+            PermissionSet::default(),
+        ),
+    ];
+    app.update(Action::PluginCatalog(Ok(Box::new(catalog))));
+    match scene {
+        PluginsScene::Installed => {}
+        PluginsScene::Browse => {
+            app.update(key(KeyCode::Tab));
+            app.update(key(KeyCode::Down));
+        }
+        PluginsScene::Approve => {
+            // review, the plugin waiting for approval.
+            app.update(key(KeyCode::Down));
+            app.update(key(KeyCode::Down));
+            app.update(key(KeyCode::Down));
+            app.update(key(KeyCode::Char('a')));
+        }
     }
     app
 }
@@ -1308,6 +1442,35 @@ mod tests {
         let scene = scenes().into_iter().find(|s| s.name == "live").unwrap();
         let text = text_of(&draw(&scene.app));
         for needle in ["∴ thought for", "h7_home_on_windows"] {
+            assert!(text.contains(needle), "{needle} missing: {text}");
+        }
+    }
+
+    #[test]
+    fn the_plugins_scenes_show_both_tabs_and_the_approve_question() {
+        let text = text_of(&draw(&plugins(PluginsScene::Installed)));
+        for needle in [
+            "Plugins",
+            "Installed",
+            "needs approval",
+            "update 0.2.0",
+            "attempt to index nil",
+            "/theme",
+        ] {
+            assert!(text.contains(needle), "{needle} missing: {text}");
+        }
+        let text = text_of(&draw(&plugins(PluginsScene::Browse)));
+        for needle in ["Browse", "gitstat", "0.3.0", "installed", "worktree"] {
+            assert!(text.contains(needle), "{needle} missing: {text}");
+        }
+        let text = text_of(&draw(&plugins(PluginsScene::Approve)));
+        for needle in [
+            "Approve review",
+            "plugin review asks to:",
+            "run gh",
+            "api.github.com",
+            "approve review? y/n",
+        ] {
             assert!(text.contains(needle), "{needle} missing: {text}");
         }
     }

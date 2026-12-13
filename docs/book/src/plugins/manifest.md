@@ -71,7 +71,8 @@ list it asks for. `h7 plugin list` shows it as `needs_approval`.
 
 - **In the window**, an approval bar shows the plugin's name and what it
   asks for, in plain lines such as `run git` or `read files in {project}`:
-  `a` approves, `d` denies, `Esc` decides later.
+  `a` approves, `d` denies, `Esc` decides later. `/plugins` lists every
+  plugin waiting for approval; `a` there shows the full list and asks `y/n`.
 - **From a script**: `h7 plugin approve <name>` shows the list and asks
   `y/N` (`--yes` skips the question); `h7 plugin deny <name>` refuses it and
   keeps the plugin disabled.

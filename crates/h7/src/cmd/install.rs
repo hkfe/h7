@@ -34,34 +34,60 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Every configured registry's cached index, by registry name. Notes on
-/// stderr for one never fetched, one older than a week, and skipped entries.
-/// Never fetches.
-pub fn cached_indexes(layout: &Layout) -> anyhow::Result<Vec<(String, Index)>> {
+/// The cached indexes of the configured registries, read without fetching
+/// and without printing: what the CLI prints as notes is in here too.
+#[derive(Default)]
+pub struct Indexes {
+    /// By registry name, in the order of `registries.toml`.
+    pub indexes: Vec<(String, Index)>,
+    /// Registries never fetched.
+    pub unfetched: Vec<String>,
+    /// Registries whose index is over a week old.
+    pub stale: Vec<String>,
+}
+
+/// Every configured registry's cached index. Never fetches, never prints.
+pub fn load_indexes(layout: &Layout) -> anyhow::Result<Indexes> {
     let file = RegistriesFile::load(&layout.registries_file())?;
-    let mut out = Vec::new();
+    let mut out = Indexes::default();
     for spec in &file.registries {
         match registry::load(layout, spec)? {
-            None => eprintln!(
-                "note: registry {} has not been fetched; `h7 registry update {}` fetches it",
-                printable(&spec.name),
-                printable(&spec.name)
-            ),
+            None => out.unfetched.push(spec.name.clone()),
             Some(cached) => {
                 if cached.is_stale(now()) {
-                    eprintln!(
-                        "note: the index of {} is over a week old; `h7 registry update` fetches it again",
-                        printable(&spec.name)
-                    );
+                    out.stale.push(spec.name.clone());
                 }
-                for problem in &cached.index.problems {
-                    eprintln!("note: skipped {}", printable(problem));
-                }
-                out.push((spec.name.clone(), cached.index));
+                out.indexes.push((spec.name.clone(), cached.index));
             }
         }
     }
     Ok(out)
+}
+
+/// Every configured registry's cached index, by registry name. Notes on
+/// stderr for one never fetched, one older than a week, and skipped entries.
+/// Never fetches.
+pub fn cached_indexes(layout: &Layout) -> anyhow::Result<Vec<(String, Index)>> {
+    let loaded = load_indexes(layout)?;
+    for name in &loaded.unfetched {
+        eprintln!(
+            "note: registry {} has not been fetched; `h7 registry update {}` fetches it",
+            printable(name),
+            printable(name)
+        );
+    }
+    for name in &loaded.stale {
+        eprintln!(
+            "note: the index of {} is over a week old; `h7 registry update` fetches it again",
+            printable(name)
+        );
+    }
+    for (_, index) in &loaded.indexes {
+        for problem in &index.problems {
+            eprintln!("note: skipped {}", printable(problem));
+        }
+    }
+    Ok(loaded.indexes)
 }
 
 pub fn search_text(hits: &[Hit<'_>], lock: &Lockfile) -> String {
@@ -272,15 +298,10 @@ pub fn update(plugin: Option<&str>, force: bool) -> anyhow::Result<ExitCode> {
     }
     let indexes = cached_indexes(&layout)?;
     let git = Git::from_env();
-    let installer = Installer::new(&layout, &git, &read_permissions);
     let mut changed = Vec::new();
     let mut failed = false;
-    for mut wanted in targets {
-        // Updates look in the registry the plugin came from.
-        wanted.registry = Some(lock.plugins[&wanted.name].registry.clone());
-        let outcome = resolve(&indexes, &wanted, h7_version())
-            .map_err(anyhow::Error::from)
-            .and_then(|resolved| Ok(installer.update(&wanted.name, &resolved, force)?));
+    for wanted in targets {
+        let outcome = update_one(&layout, &git, &indexes, &lock, wanted.clone(), force);
         match outcome {
             Ok(UpdateOutcome::UpToDate { version }) => {
                 println!(
@@ -334,8 +355,29 @@ pub fn update(plugin: Option<&str>, force: bool) -> anyhow::Result<ExitCode> {
     })
 }
 
-pub fn remove(name: &str) -> anyhow::Result<ExitCode> {
-    let layout = Layout::current();
+/// Updates the files of one plugin installed from a registry, from the
+/// registry it came from (no server). The caller reloads it.
+pub fn update_one(
+    layout: &Layout,
+    git: &Git,
+    indexes: &[(String, Index)],
+    lock: &Lockfile,
+    mut wanted: Wanted,
+    force: bool,
+) -> anyhow::Result<UpdateOutcome> {
+    let Some(locked) = lock.plugins.get(&wanted.name) else {
+        anyhow::bail!("{} was not installed from a registry", wanted.name);
+    };
+    // Updates look in the registry the plugin came from.
+    wanted.registry = Some(locked.registry.clone());
+    let resolved = resolve(indexes, &wanted, h7_version())?;
+    let installer = Installer::new(layout, git, &read_permissions);
+    Ok(installer.update(&wanted.name, &resolved, force)?)
+}
+
+/// Refuses a plugin that was not installed from a registry: those are the
+/// user's own folders.
+pub fn check_removable(layout: &Layout, name: &str) -> anyhow::Result<()> {
     if !Lockfile::load(&layout.lock_file())?
         .plugins
         .contains_key(name)
@@ -344,6 +386,12 @@ pub fn remove(name: &str) -> anyhow::Result<ExitCode> {
             "{name} was not installed from a registry; a plugin of your own is removed by deleting its folder"
         );
     }
+    Ok(())
+}
+
+pub fn remove(name: &str) -> anyhow::Result<ExitCode> {
+    let layout = Layout::current();
+    check_removable(&layout, name)?;
     // Stop it and forget its approval first, so nothing of it runs once its files go.
     super::runtime()?.block_on(async {
         let client = super::connect(true)
