@@ -11,15 +11,22 @@ import { connectOrStart } from "./connection/start"
 import { fromTerminal } from "./input/terminal"
 import { App } from "./state/app"
 import type { ThemeName } from "./ui/theme"
+import { view } from "./ui/view"
 import { Viewport } from "./ui/viewport"
 
-/** Leaves split-footer mode cleanly, as OpenCode's mini does. */
-async function shutdown(renderer: CliRenderer) {
+/**
+ * Leaves split-footer mode cleanly, as OpenCode's mini does, then clears
+ * the viewport, which OpenTUI leaves on screen. `cursorRow` is the
+ * viewport row the terminal's cursor is on. OpenTUI's own clearing on
+ * shutdown would clear the whole screen, history included.
+ */
+async function shutdown(renderer: CliRenderer, cursorRow: number) {
   if (renderer.isDestroyed) return
   if (renderer.externalOutputMode === "capture-stdout") renderer.externalOutputMode = "passthrough"
   if (renderer.screenMode === "split-footer") renderer.screenMode = "main-screen"
   renderer.destroy()
   await renderer.closed.catch(() => {})
+  process.stdout.write(`${cursorRow > 0 ? `\x1b[${cursorRow}A` : ""}\r\x1b[J`)
 }
 
 async function newestChatHere(client: Client, cwd: string): Promise<string | undefined> {
@@ -44,7 +51,7 @@ async function run(args: Extract<Args, { kind: "run" }>) {
     exitOnCtrlC: false,
     useMouse: false,
     autoFocus: false,
-    clearOnShutdown: true,
+    clearOnShutdown: false,
     targetFps: 60,
     useKittyKeyboard: { events: process.platform === "win32" },
   })
@@ -54,7 +61,7 @@ async function run(args: Extract<Args, { kind: "run" }>) {
     if (leaving) return
     leaving = true
     await app.detach()
-    await shutdown(renderer)
+    await shutdown(renderer, view(app, renderer.terminalWidth, renderer.terminalHeight).cursor?.[1] ?? 0)
     client.close()
     if (message) process.stderr.write(`${message}\n`)
     const id = app.session?.chat_id
