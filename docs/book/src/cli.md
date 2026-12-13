@@ -26,10 +26,11 @@ h7 screensaver [--print] [--rows N] [--hour H] [--no-color] [--braille] [--sessi
 ```
 
 Every command takes `-h`/`--help`. `h7 --version` (`-V`) prints the version.
-The window, `h7 run`, `h7 plugin`, `h7 config` and `h7 server start` start the server if
-none is running. `ls`, `close`, `approve`, `attach` and `send` work on
-existing sessions and do not start one: with no server running they report
-an error.
+Every command that needs a server starts one if none is running: the window,
+`h7 run`, `ls`, `send`, `attach`, `approve`, `close`, `h7 plugin`, `h7 config`
+and `h7 server start`. Sessions suspended by `h7 server stop` come back on
+their next message. Only `h7 server status` and `h7 server stop` never start
+one.
 
 ## h7
 
