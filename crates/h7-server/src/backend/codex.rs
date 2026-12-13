@@ -146,7 +146,8 @@
 //! - `start`: `initialize` (client name `h7`). Its response is checked for the
 //!   version (older than `MIN_CODEX_VERSION` ends the session with a
 //!   `BackendError`; an unreadable one is a notice); then `initialized` and
-//!   `thread/start` (cwd, sandbox, approval policy, `ephemeral`), never
+//!   `thread/start` (cwd, sandbox, approval policy, `ephemeral`), or
+//!   `thread/resume` for a session that comes back (see "Resume"), never
 //!   pipelined before the `initialize` response.
 //! - A user message is one `turn/start`, written once the thread is open and no
 //!   turn is in flight; later messages wait and are started when the turn
@@ -181,6 +182,29 @@
 //! Unverified against a real Codex: the error reply, file-change approvals
 //! (the diff is taken from the `fileChange` item) and failed turns.
 //!
+//! # Resume
+//!
+//! Threads are persistent (`ephemeral: false`): Codex keeps the rollout in its
+//! own home, as when it is used directly, and the thread id from the
+//! `thread/start` response is the session's resume token. `[backends.codex]
+//! ephemeral = true` in `config.toml` (read at server start) restores
+//! ephemeral threads: no token, and the session is not resumable.
+//!
+//! A session that comes back after a server restart starts a new
+//! `codex app-server` and, after `initialize`/`initialized`, sends
+//! `{"method":"thread/resume","params":{"threadId","cwd","approvalPolicy",
+//! "sandbox","model"?}}` (the saved model, when there is one) instead of
+//! `thread/start`. The response is read like `thread/start`'s (the thread and
+//! its model; its past turns are ignored, H7's log is the transcript), and the
+//! adapter runs exactly as after a new thread. An error response ends the
+//! process; the backend reports it as `ResumeError::Lost` and the session
+//! starts a new thread instead, with a recap, so a failed resume leaves the
+//! session working as before.
+//!
+//! **Unverified**: `thread/resume` and its params are taken from the
+//! app-server protocol schema and have never been run against a real Codex
+//! (`tests/fixtures/codex/resume.jsonl` is still to be recorded).
+//!
 //! # Plugin tools
 //!
 //! A session with plugin tools starts Codex with H7's bridge as the MCP
@@ -206,7 +230,10 @@ use h7_protocol::event::{AgentEvent, NoticeLevel, OutputStream, ToolKind};
 use serde_json::{Value, json};
 
 use super::process::{CodecOutput, LineCodec, ProcessSpec, spawn_json_lines, unparseable_line};
-use super::{Backend, BackendHandle, BackendInfo, H7_MCP_SERVER, PluginTools, SessionConfig};
+use super::{
+    Backend, BackendHandle, BackendInfo, H7_MCP_SERVER, PluginTools, ResumeError, SessionConfig,
+    probe_resume,
+};
 
 const BACKEND: &str = "codex";
 
@@ -281,6 +308,11 @@ pub struct CodexOptions {
     pub program: String,
     /// `developerInstructions` for `thread/start` (H7's session instruction).
     pub instructions: Option<String>,
+    /// `thread/start` with `ephemeral: true`: Codex keeps nothing to resume,
+    /// and the session reports no resume token.
+    pub ephemeral: bool,
+    /// Open this thread with `thread/resume` instead of starting one.
+    pub resume: Option<String>,
 }
 
 /// The kind of a Codex thread item that is a tool use, by its type; `None`
@@ -458,6 +490,7 @@ enum Phase {
 enum Sent {
     Initialize,
     ThreadStart,
+    ThreadResume,
     TurnStart,
     TurnInterrupt,
     ModelList,
@@ -633,8 +666,12 @@ impl CodexCodec {
             (Sent::Initialize | Sent::ThreadStart, Some(error)) => {
                 self.fail(Self::start_failure(&error))
             }
+            (Sent::ThreadResume, Some(error)) => self.fail(format!(
+                "codex could not resume thread {}: {error}",
+                self.options.resume.as_deref().unwrap_or("?")
+            )),
             (Sent::Initialize, None) => self.initialized(message),
-            (Sent::ThreadStart, None) => self.thread_started(message),
+            (Sent::ThreadStart | Sent::ThreadResume, None) => self.thread_started(message),
             (Sent::TurnStart, Some(error)) => {
                 self.turn = None;
                 self.approvals.clear();
@@ -700,18 +737,38 @@ impl CodexCodec {
         }
         events.push(raw(message));
         self.phase = Phase::StartingThread;
-        let mut params = json!({
-            "cwd": self.options.cwd,
-            "sandbox": self.options.policy.sandbox,
-            "approvalPolicy": self.options.policy.approval_policy,
-            "ephemeral": true,
-        });
-        // Checked against the app-server schema of codex-cli 0.162.1
-        // (`ThreadStartParams.developerInstructions`, a string).
-        if let Some(instructions) = &self.options.instructions {
-            params["developerInstructions"] = json!(instructions);
-        }
-        let thread_start = self.request(Sent::ThreadStart, "thread/start", params);
+        let thread_start = match self.options.resume.clone() {
+            Some(thread_id) => {
+                let mut params = json!({
+                    "threadId": thread_id,
+                    "cwd": self.options.cwd,
+                    "approvalPolicy": self.options.policy.approval_policy,
+                    "sandbox": self.options.policy.sandbox,
+                });
+                if let Some(model) = &self.model {
+                    params["model"] = json!(model);
+                }
+                // Taken to be accepted as on `thread/start` (unverified).
+                if let Some(instructions) = &self.options.instructions {
+                    params["developerInstructions"] = json!(instructions);
+                }
+                self.request(Sent::ThreadResume, "thread/resume", params)
+            }
+            None => {
+                let mut params = json!({
+                    "cwd": self.options.cwd,
+                    "sandbox": self.options.policy.sandbox,
+                    "approvalPolicy": self.options.policy.approval_policy,
+                    "ephemeral": self.options.ephemeral,
+                });
+                // Checked against the app-server schema of codex-cli 0.162.1
+                // (`ThreadStartParams.developerInstructions`, a string).
+                if let Some(instructions) = &self.options.instructions {
+                    params["developerInstructions"] = json!(instructions);
+                }
+                self.request(Sent::ThreadStart, "thread/start", params)
+            }
+        };
         CodecOutput {
             events,
             lines: vec![json!({"method": "initialized"}).to_string(), thread_start],
@@ -729,10 +786,11 @@ impl CodexCodec {
             .as_str()
             .or_else(|| result["thread"]["model"].as_str())
             .map(str::to_owned);
+        // An ephemeral thread leaves nothing to resume: no token.
         let started = AgentEvent::SessionStarted {
             backend: BACKEND.into(),
             model,
-            backend_session_id: Some(thread_id.clone()),
+            backend_session_id: (!self.options.ephemeral).then(|| thread_id.clone()),
         };
         self.phase = Phase::Ready { thread_id };
         let mut out = CodecOutput {
@@ -1229,6 +1287,10 @@ impl CodexCodec {
 /// How long the `codex` process may take to exit after its stdin is closed:
 /// it tears down its own children first.
 pub const CODEX_SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+/// How long a resumed Codex has to open its thread or fail: it answers
+/// `thread/resume` right after `initialize`, so a resume that works ends the
+/// wait as soon as the thread is open.
+pub const CODEX_RESUME_PROBE: Duration = Duration::from_secs(15);
 
 /// The environment variable that names the `codex` executable to run.
 pub const CODEX_BIN_ENV: &str = "H7_CODEX_BIN";
@@ -1392,6 +1454,9 @@ pub struct CodexBackend {
     models: ModelCache,
     program: Option<PathBuf>,
     extra_args: Vec<String>,
+    /// `[backends.codex] ephemeral` in `config.toml`: threads Codex does not
+    /// keep, so sessions cannot be resumed.
+    ephemeral: bool,
 }
 
 impl CodexBackend {
@@ -1401,6 +1466,7 @@ impl CodexBackend {
             models: ModelCache::default(),
             program: None,
             extra_args: Vec::new(),
+            ephemeral: false,
         }
     }
 
@@ -1411,7 +1477,55 @@ impl CodexBackend {
             models: ModelCache::default(),
             program: Some(program),
             extra_args,
+            ephemeral: false,
         }
+    }
+
+    /// With `ephemeral`, threads are started ephemeral (Codex keeps no
+    /// rollout) and sessions are not resumable.
+    pub fn ephemeral(mut self, ephemeral: bool) -> Self {
+        self.ephemeral = ephemeral;
+        self
+    }
+
+    /// Starts `codex app-server` for a session; `resume`: the thread it opens.
+    fn start(&self, config: SessionConfig, resume: Option<&str>) -> anyhow::Result<BackendHandle> {
+        let program = resolve(self.program.as_deref(), std::env::var_os(CODEX_BIN_ENV))?;
+        let policy = policy_for(config.permission_mode.as_deref()).map_err(anyhow::Error::msg)?;
+        let cwd = config
+            .cwd
+            .to_str()
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "the working directory {} is not valid Unicode, which Codex cannot be given",
+                    config.cwd.display()
+                )
+            })?
+            .to_owned();
+        let mut args =
+            codex_args(&bridge_servers(config.tools.as_ref())).map_err(anyhow::Error::msg)?;
+        args.extend(self.extra_args.iter().cloned());
+        let mut codec = CodexCodec::new(CodexOptions {
+            cwd,
+            policy,
+            program: program.display().to_string(),
+            ephemeral: self.ephemeral,
+            resume: resume.map(str::to_owned),
+            instructions: config.instructions.clone(),
+        })
+        .with_model_cache(self.models.clone());
+        // The saved model of a session that comes back: sent with
+        // `thread/resume` and every `turn/start`.
+        codec.model = config.model.clone();
+        spawn_json_lines(ProcessSpec {
+            backend: BACKEND,
+            program: program.clone(),
+            args,
+            env: Vec::new(),
+            cwd: config.cwd,
+            codec: Box::new(codec),
+            shutdown_grace: CODEX_SHUTDOWN_GRACE,
+        })
     }
 }
 
@@ -1439,7 +1553,7 @@ impl Backend for CodexBackend {
             models: self.models.get().unwrap_or(&[]),
             modes: MODES,
             asking_modes: ASKING_MODES,
-            resumable: false,
+            resumable: !self.ephemeral,
         }
     }
 
@@ -1448,38 +1562,21 @@ impl Backend for CodexBackend {
     }
 
     async fn spawn(&self, config: SessionConfig) -> anyhow::Result<BackendHandle> {
-        let program = resolve(self.program.as_deref(), std::env::var_os(CODEX_BIN_ENV))?;
-        let policy = policy_for(config.permission_mode.as_deref()).map_err(anyhow::Error::msg)?;
-        let cwd = config
-            .cwd
-            .to_str()
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "the working directory {} is not valid Unicode, which Codex cannot be given",
-                    config.cwd.display()
-                )
-            })?
-            .to_owned();
-        let mut args =
-            codex_args(&bridge_servers(config.tools.as_ref())).map_err(anyhow::Error::msg)?;
-        args.extend(self.extra_args.iter().cloned());
-        spawn_json_lines(ProcessSpec {
-            backend: BACKEND,
-            program: program.clone(),
-            args,
-            env: Vec::new(),
-            cwd: config.cwd,
-            codec: Box::new(
-                CodexCodec::new(CodexOptions {
-                    cwd,
-                    policy,
-                    program: program.display().to_string(),
-                    instructions: config.instructions.clone(),
-                })
-                .with_model_cache(self.models.clone()),
-            ),
-            shutdown_grace: CODEX_SHUTDOWN_GRACE,
-        })
+        self.start(config, None)
+    }
+
+    /// `thread/resume` instead of `thread/start` (see "Resume" in the
+    /// module docs). Unverified against a real Codex.
+    async fn resume(
+        &self,
+        config: SessionConfig,
+        token: &str,
+    ) -> Result<BackendHandle, ResumeError> {
+        if self.ephemeral {
+            return Err(ResumeError::Unsupported);
+        }
+        let handle = self.start(config, Some(token))?;
+        probe_resume(handle, token, CODEX_RESUME_PROBE).await
     }
 }
 
@@ -1495,6 +1592,9 @@ pub(super) fn replay(transcript: &str, policy: Policy) -> (Vec<AgentEvent>, Vec<
         policy,
         program: "codex".into(),
         instructions: None,
+        // The recordings were made with ephemeral threads.
+        ephemeral: true,
+        resume: None,
     });
     let mut events = Vec::new();
     let mut written = Vec::new();
@@ -1569,6 +1669,8 @@ mod tests {
             policy,
             program: "codex".into(),
             instructions: None,
+            ephemeral: false,
+            resume: None,
         }
     }
 
@@ -2746,7 +2848,8 @@ mod tests {
                 &E::SessionStarted {
                     backend: "codex".into(),
                     model: Some("gpt-6-astra".into()),
-                    backend_session_id: Some("00000000-0000-0000-0000-000000000001".into()),
+                    // Recorded with ephemeral threads: nothing to resume.
+                    backend_session_id: None,
                 }
             );
         }
@@ -2801,7 +2904,8 @@ mod tests {
         assert_eq!(lines[0], json!({"method": "initialized"}));
         assert_eq!(lines[1]["id"], 2);
         assert_eq!(lines[1]["method"], "thread/start");
-        assert_eq!(lines[1]["params"]["ephemeral"], true);
+        // Persistent by default, so the session can be resumed.
+        assert_eq!(lines[1]["params"]["ephemeral"], false);
         assert!(lines[1]["params"].get("model").is_none());
         let out = codec.on_stdout(THREAD_STARTED);
         assert!(matches!(out.events[0], E::SessionStarted { .. }));
@@ -2835,6 +2939,81 @@ mod tests {
         let call = |tool: &str| json!({"type": "mcpToolCall", "server": "h7", "tool": tool});
         assert_eq!(item_kind(&call("h7_ask")), Some(ToolKind::Tunnel));
         assert_eq!(item_kind(&call("echo")), Some(ToolKind::Plugin));
+    }
+
+    #[test]
+    fn an_ephemeral_thread_reports_no_token() {
+        let mut codec = CodexCodec::new(CodexOptions {
+            ephemeral: true,
+            ..options(NEVER)
+        });
+        codec.start();
+        let out = codec.on_stdout(INITIALIZED);
+        assert_eq!(parsed(&out.lines)[1]["params"]["ephemeral"], true);
+        let out = codec.on_stdout(THREAD_STARTED);
+        assert!(matches!(
+            &out.events[0],
+            E::SessionStarted {
+                backend_session_id: None,
+                ..
+            }
+        ));
+    }
+
+    /// The `thread/resume` line, built from the app-server schema (unrecorded).
+    #[test]
+    fn a_resumed_session_sends_thread_resume_with_the_saved_model() {
+        let mut codec = CodexCodec::new(CodexOptions {
+            resume: Some("t1".into()),
+            ..options(Policy {
+                approval_policy: "on-request",
+                sandbox: "workspace-write",
+            })
+        });
+        codec.model = Some("gpt-6-astra".into());
+        codec.start();
+        assert_eq!(codec.user_message("hi"), CodecOutput::default());
+        let out = codec.on_stdout(INITIALIZED);
+        let lines = parsed(&out.lines);
+        assert_eq!(
+            lines[1],
+            json!({"id": 2, "method": "thread/resume", "params": {"threadId": "t1",
+                "cwd": "REDACTED_PATH", "approvalPolicy": "on-request",
+                "sandbox": "workspace-write", "model": "gpt-6-astra"}})
+        );
+        let out = codec.on_stdout(
+            r#"{"id":2,"result":{"thread":{"id":"t1","turns":[{"id":"old"}]},"model":"gpt-6-astra"}}"#,
+        );
+        assert_eq!(
+            out.events[0],
+            E::SessionStarted {
+                backend: "codex".into(),
+                model: Some("gpt-6-astra".into()),
+                backend_session_id: Some("t1".into()),
+            }
+        );
+        // From there as after `thread/start`: the waiting message runs.
+        let lines = parsed(&out.lines);
+        let turn = lines.iter().find(|l| l["method"] == "turn/start").unwrap();
+        assert_eq!(turn["params"]["threadId"], "t1");
+    }
+
+    #[test]
+    fn a_failed_thread_resume_ends_the_process() {
+        let mut codec = CodexCodec::new(CodexOptions {
+            resume: Some("gone".into()),
+            ..options(NEVER)
+        });
+        codec.start();
+        codec.on_stdout(INITIALIZED);
+        let out = codec.on_stdout(
+            r#"{"id":2,"error":{"code":-32600,"message":"no rollout found for thread id gone"}}"#,
+        );
+        assert!(out.stop);
+        assert!(matches!(
+            &out.events[0],
+            E::BackendError { message } if message.contains("could not resume thread gone")
+        ));
     }
 
     #[test]
@@ -3601,6 +3780,33 @@ mod backend_tests {
             result: None,
             turn: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_thread_is_resumed_or_reported_lost() {
+        let backend = backend(&[]);
+        assert!(backend.describe().resumable);
+        let mut handle = backend.resume(config(), "thread-1").await.unwrap();
+        assert!(matches!(
+            next_event(&mut handle).await,
+            E::SessionStarted { backend_session_id: Some(id), .. } if id == "thread-1"
+        ));
+        say(&handle, "hello").await;
+        let events = turn(&mut handle).await;
+        assert!(matches!(
+            events.last(),
+            Some(E::TurnCompleted {
+                is_error: false,
+                ..
+            })
+        ));
+        shut_down(handle).await;
+        assert!(matches!(
+            backend.resume(config(), "gone").await,
+            Err(ResumeError::Lost(token)) if token == "gone"
+        ));
+        let ephemeral = self::backend(&[]).ephemeral(true).describe();
+        assert!(!ephemeral.resumable);
     }
 
     #[tokio::test]

@@ -589,7 +589,8 @@ mod tests {
                 // `default` is Codex's workspace-write sandbox, where it edits
                 // and runs commands in its folder without asking.
                 asking_modes: &["read-only", "plan"],
-                resumable: false,
+                // Persistent threads, resumed with `thread/resume`.
+                resumable: true,
             }
         );
         assert_eq!(

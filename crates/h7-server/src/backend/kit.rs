@@ -119,6 +119,8 @@ fn every_codex_fixture_conforms() {
             },
             program: "codex".into(),
             instructions: None,
+            ephemeral: true,
+            resume: None,
         });
         let events: Vec<AgentEvent> = fixture
             .lines()
