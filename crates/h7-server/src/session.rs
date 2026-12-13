@@ -1803,7 +1803,12 @@ impl Log {
             turn: q.turn,
             text: q.text.clone(),
             hop: q.hop,
-            gate: None,
+            // A message from a plugin or a session the user has not allowed
+            // yet: the mode policy checks it again when it is dispatched.
+            gate: (!q.origin.is_user() && !q.cleared).then(|| SendGate {
+                origin: q.origin.clone(),
+                reason: format!("a message from {}", origin_label(&q.origin)),
+            }),
             envelopes: q.incoming.iter().map(|i| i.envelope.id.clone()).collect(),
         };
         let in_flight = self
@@ -4102,8 +4107,12 @@ fn reconcile(snap: &SessionSnapshot, events: &[(u64, AgentEvent)]) -> Reconciled
             hop: q.hop,
             // The text carries the messages; their senders were told at the stop.
             incoming: Vec::new(),
-            // The snapshot does not keep who sent a queued message yet.
-            origin: Origin::User,
+            // A turn the snapshot gates comes back from its sender, so the
+            // mode policy checks it again at dispatch; any other was the user's.
+            origin: q
+                .gate
+                .as_ref()
+                .map_or(Origin::User, |gate| gate.origin.clone()),
             cleared: false,
         })
         .collect();
@@ -5549,6 +5558,37 @@ mod tests {
         let mut finished = events.clone();
         finished.push((7, done(3)));
         assert_eq!(reconcile(&snap, &finished).interrupted, None);
+    }
+
+    #[test]
+    fn a_gated_turn_comes_back_from_its_sender_and_is_checked_again() {
+        let mut snap = crate::snapshot::tests::sample();
+        snap.last_seq = 0;
+        let turn = |n: u64, gate: Option<SendGate>| QueuedTurn {
+            turn: n,
+            text: "go".into(),
+            hop: 1,
+            gate,
+            envelopes: Vec::new(),
+        };
+        let gate = SendGate {
+            origin: Origin::Plugin("dispatch".into()),
+            reason: "a message from plugin dispatch".into(),
+        };
+        snap.queue = vec![turn(3, Some(gate)), turn(4, None)];
+        let r = reconcile(&snap, &[]);
+        let origins: Vec<_> = r
+            .queue
+            .iter()
+            .map(|q| (q.origin.clone(), q.cleared))
+            .collect();
+        assert_eq!(
+            origins,
+            [
+                (Origin::Plugin("dispatch".into()), false),
+                (Origin::User, false)
+            ]
+        );
     }
 
     #[test]
