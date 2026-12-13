@@ -267,7 +267,7 @@ use crate::bus::{AfterRecord, EventBus, Processed, Topics};
 use crate::live::{self, LiveTail};
 use crate::memory::MemoryStore;
 use crate::plugins::{Gate as SendRule, PluginHost, Provenance, SendGate, StatusCx, send_gate};
-use crate::snapshot::{self, QueuedTurn, SessionSnapshot, TunnelSessionState};
+use crate::snapshot::{self, OpenAskState, QueuedTurn, SessionSnapshot, TunnelSessionState};
 use crate::status;
 use crate::tunnel::store::{TunnelStore, make_room_in};
 use crate::tunnel::{Address, Incoming, Tunnel, TunnelError, TurnEnded};
@@ -953,6 +953,8 @@ impl SessionManager {
                 sessions.all.push(session.clone());
             }
             self.watch_exit(&session);
+            self.tunnel
+                .restore_asks(&session.id, session.tunnel_open_asks());
             if let Some(plugins) = &self.options.plugins {
                 tokio::spawn(
                     status::drive(session.clone(), plugins.clone()).with_current_subscriber(),
@@ -973,7 +975,10 @@ impl SessionManager {
             };
             let due = match policy {
                 ResumePolicy::Eager => true,
-                ResumePolicy::Lazy => !session.lock().queue.is_empty(),
+                ResumePolicy::Lazy => {
+                    let log = session.lock();
+                    !log.queue.is_empty() || !log.tunnel_waiting.is_empty()
+                }
                 ResumePolicy::Off => false,
             };
             if due && let Err(error) = self.wake(&session).await {
@@ -1537,6 +1542,9 @@ struct Log {
     /// An inbox message arrived since the last delivered turn.
     inbox_news: bool,
     accept: AcceptPolicy,
+    /// Asks this session made that wait for their replies, kept for the
+    /// snapshot (the router holds the asks themselves).
+    open_asks: Vec<OpenAskState>,
     /// Tunnel sends made in the turn in flight.
     tunnel_sends: u32,
     /// Pending approvals of kind `tunnel`: only the user (or the user's
@@ -1838,7 +1846,6 @@ impl Log {
             // A message held for the user is the head of the queue.
             queue: self.held.iter().chain(&self.queue).map(queued).collect(),
             attached: self.context.clone(),
-            // Open asks live in the router; a restart fails them (spec §2.9).
             tunnel: TunnelSessionState {
                 inbox: self.inbox.clone(),
                 waiting: self
@@ -1846,8 +1853,19 @@ impl Log {
                     .iter()
                     .map(|i| i.envelope.clone())
                     .collect(),
-                asks: Vec::new(),
+                asks: self
+                    .open_asks
+                    .iter()
+                    .map(|a| a.envelope.id.clone())
+                    .collect(),
                 accept: self.accept,
+                open_asks: self.open_asks.clone(),
+                queued: self
+                    .held
+                    .iter()
+                    .chain(&self.queue)
+                    .flat_map(|q| q.incoming.iter().map(|i| i.envelope.clone()))
+                    .collect(),
             },
             closed: self.closed,
         }
@@ -2015,8 +2033,9 @@ impl Session {
             log.context_bytes = restored.attached.iter().map(|(_, t)| t.len()).sum();
             log.context = restored.attached;
             log.queue = restored.queue;
-            // Tunnel messages waiting for a turn wait again; open asks
-            // were failed by the stop (spec §2.9).
+            // Tunnel messages waiting for a turn wait again, and the asks
+            // the session made wait on (the router takes them back once the
+            // session is listed).
             log.tunnel_waiting = snap
                 .tunnel
                 .waiting
@@ -2029,6 +2048,7 @@ impl Session {
                 .collect();
             log.inbox = snap.tunnel.inbox;
             log.accept = snap.tunnel.accept;
+            log.open_asks = snap.tunnel.open_asks;
             log.pending = restored.pending;
             if !restored.suspended {
                 log.append(AgentEvent::SessionSuspended {
@@ -2145,6 +2165,7 @@ impl Session {
                 inbox: Vec::new(),
                 inbox_news: false,
                 accept: AcceptPolicy::Open,
+                open_asks: Vec::new(),
                 tunnel_sends: 0,
                 tunnel_pending: Vec::new(),
                 auto_approvals: Vec::new(),
@@ -2199,6 +2220,9 @@ impl Session {
             }
             log.suspended = false;
             log.dirty = true;
+            // Tunnel messages that waited while the session had no backend
+            // run now, as they would have at the end of a turn.
+            log.queue_tunnel_batch();
             (log.generation, log.ready_to_dispatch())
         };
         let pump = tokio::spawn(pump(self.clone(), events, generation).with_current_subscriber());
@@ -3755,6 +3779,38 @@ impl Session {
         self.lock().accept
     }
 
+    /// Whether the session has no backend process now.
+    pub(crate) fn tunnel_is_suspended(&self) -> bool {
+        let log = self.lock();
+        log.suspended && log.state != SessionState::Exited
+    }
+
+    /// An ask this session made now waits for its reply.
+    pub(crate) fn tunnel_ask_opened(&self, ask: OpenAskState) {
+        let mut log = self.lock();
+        if log.state == SessionState::Exited {
+            return;
+        }
+        log.open_asks.retain(|a| a.envelope.id != ask.envelope.id);
+        log.open_asks.push(ask);
+        log.dirty = true;
+    }
+
+    /// Ask `id` of this session no longer waits.
+    pub(crate) fn tunnel_ask_closed(&self, id: &str) {
+        let mut log = self.lock();
+        let before = log.open_asks.len();
+        log.open_asks.retain(|a| a.envelope.id != id);
+        if log.open_asks.len() != before {
+            log.dirty = true;
+        }
+    }
+
+    /// The asks this session made that wait for their replies.
+    pub(crate) fn tunnel_open_asks(&self) -> Vec<OpenAskState> {
+        self.lock().open_asks.clone()
+    }
+
     pub(crate) fn tunnel_set_accept(&self, accept: AcceptPolicy) {
         let mut log = self.lock();
         log.accept = accept;
@@ -4127,8 +4183,19 @@ fn reconcile(snap: &SessionSnapshot, events: &[(u64, AgentEvent)]) -> Reconciled
             turn: q.turn,
             text: q.text.clone(),
             hop: q.hop,
-            // The text carries the messages; their senders were told at the stop.
-            incoming: Vec::new(),
+            // The envelopes the turn delivers: the mode and accept policies
+            // check their senders again at dispatch, and its asks are
+            // answered when it ends.
+            incoming: q
+                .envelopes
+                .iter()
+                .filter_map(|id| snap.tunnel.queued.iter().find(|e| e.id == *id))
+                .map(|envelope| Incoming {
+                    text: crate::tunnel::render(envelope, &envelope.from),
+                    envelope: envelope.clone(),
+                    on_done: crate::tunnel::OnDone::default(),
+                })
+                .collect(),
             // A turn the snapshot gates comes back from its sender, so the
             // mode policy checks it again at dispatch; any other was the user's.
             origin: q

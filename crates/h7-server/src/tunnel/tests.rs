@@ -1194,3 +1194,195 @@ async fn provenance_is_listed() {
     );
     assert_eq!(info(&plain).mode_origin, Origin::User);
 }
+
+// Across a server restart (spec §1.3, §2.9): the old manager suspends its
+// sessions, a new one on the same home loads them.
+
+use crate::session::ResumePolicy;
+
+fn is_reply_in(e: &AgentEvent) -> bool {
+    matches!(
+        e,
+        AgentEvent::Tunnel {
+            dir: Direction::In,
+            via: Via::Turn,
+            envelope,
+        } if envelope.kind == MessageKind::Reply
+    )
+}
+
+/// A manager whose tunnel respawns a suspended session a turn message
+/// reaches, as the server does.
+fn waking_manager() -> Arc<SessionManager> {
+    let sessions = Arc::new(manager());
+    let weak = Arc::downgrade(&sessions);
+    sessions.tunnel().set_waker(Arc::new(move |id: String| {
+        if let Some(sessions) = weak.upgrade() {
+            tokio::spawn(async move { sessions.resume(&id).await.unwrap() });
+        }
+    }));
+    sessions
+}
+
+/// Waits until session `asker` keeps an open ask in its snapshot state: the
+/// ask was delivered.
+async fn ask_kept(sessions: &SessionManager, asker: &str) {
+    eventually(|| {
+        sessions
+            .tunnel()
+            .session(asker)
+            .is_some_and(|s| !s.tunnel_open_asks().is_empty())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_ask_waits_across_a_restart_and_its_reply_reaches_the_asker() {
+    let _home = TempHome::new();
+    let (asker, target, ask) = {
+        let old = manager();
+        old.tunnel().set_auto_approve(Arc::new(|_| true));
+        let a = create(&old, params(None)).await;
+        let b = create(&old, params(None)).await;
+        let _busy = hold(&old, &b).await;
+        let call = format!(r#"call h7_ask {{"to":"{b}","body":"verdict?"}}"#);
+        old.send(&a, call).await.unwrap();
+        let ask = newest_ask(&old).await;
+        ask_kept(&old, &a).await;
+        old.suspend_all("server_stop").await;
+        (a, b, ask)
+    };
+
+    let new = waking_manager();
+    let mut loaded = new.load_suspended();
+    loaded.sort();
+    let mut both = [asker.clone(), target.clone()];
+    both.sort();
+    assert_eq!(loaded, both);
+    // The ask waits again, and the asker waits on the target.
+    assert_eq!(
+        new.tunnel().waiting_on(&asker),
+        std::slice::from_ref(&target)
+    );
+    let mut sub = new.subscribe(&asker, 0).unwrap();
+    // The target has a message waiting, so it respawns at load; its turn
+    // ends with the auto-reply, which wakes the asker with it.
+    new.respawn_loaded(&loaded, ResumePolicy::Lazy).await;
+    let events = follow(&mut sub, is_reply_in).await;
+    let Some((_, AgentEvent::Tunnel { envelope, .. })) = events.last() else {
+        unreachable!()
+    };
+    assert_eq!(envelope.reply_to.as_deref(), Some(ask.as_str()));
+    assert_eq!(envelope.from, s(&target));
+    assert!(envelope.auto);
+    assert!(envelope.body.contains("verdict?"), "{}", envelope.body);
+    let events = follow(&mut sub, is_turn_end).await;
+    assert!(
+        events.iter().any(|(_, e)| matches!(e, AgentEvent::UserMessage { text, .. } if text.contains(&format!("answers {ask}")))),
+        "{events:?}"
+    );
+    let status = new
+        .tunnel()
+        .recent(50)
+        .into_iter()
+        .find(|r| r.envelope.id == ask)
+        .map(|r| r.status);
+    assert_eq!(status, Some(TunnelStatusKind::Answered));
+    assert!(new.tunnel().waiting_on(&asker).is_empty());
+    assert!(
+        new.tunnel()
+            .session(&asker)
+            .unwrap()
+            .tunnel_open_asks()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_held_message_is_held_again_after_a_restart() {
+    let _home = TempHome::new();
+    let (asker, target) = {
+        let old = manager();
+        let a = create(&old, params(None)).await;
+        let b = create(&old, unasked()).await;
+        let mut sub = old.subscribe(&b, 0).unwrap();
+        let tunnel = Arc::clone(old.tunnel());
+        let (from, to) = (s(&a), s(&b));
+        // The asker is a session whose ask (a tool call) the stop cuts off.
+        tokio::spawn(async move {
+            let _ = tunnel
+                .ask(
+                    Outgoing::new(from, to, "verdict?"),
+                    Duration::from_secs(600),
+                )
+                .await;
+        });
+        held_approval(&mut sub).await;
+        ask_kept(&old, &a).await;
+        old.suspend_all("server_stop").await;
+        (a, b)
+    };
+
+    let new = waking_manager();
+    let loaded = new.load_suspended();
+    let last = new.history(&target, 0, 10_000).unwrap().last().unwrap().0;
+    let mut sub = new.subscribe(&target, last).unwrap();
+    new.respawn_loaded(&loaded, ResumePolicy::Lazy).await;
+    // Asked again, with its sender known.
+    let (approval, input) = held_approval(&mut sub).await;
+    assert_eq!(input["from"], s(&asker));
+    let mut asker_sub = new.subscribe(&asker, 0).unwrap();
+    new.approve(&target, approval, true).await.unwrap();
+    let events = follow(&mut asker_sub, is_reply_in).await;
+    assert!(
+        matches!(events.last(), Some((_, AgentEvent::Tunnel { envelope, .. })) if envelope.auto),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_restored_ask_past_its_deadline_expires() {
+    let _home = TempHome::new();
+    let sessions = Arc::new(manager());
+    let a = create(&sessions, params(None)).await;
+    let b = create(&sessions, params(None)).await;
+    let envelope = Envelope {
+        id: "msg_00000000000000aa".into(),
+        from: s(&a),
+        to: s(&b),
+        kind: MessageKind::Ask,
+        reply_to: None,
+        correlation: "msg_00000000000000aa".into(),
+        hop: 1,
+        subject: None,
+        body: "verdict?".into(),
+        data: None,
+        auto: false,
+        sent_at_ms: 0,
+    };
+    let soon = now_ms() + 200;
+    sessions.tunnel().restore_asks(
+        &a,
+        vec![OpenAskState {
+            envelope: envelope.clone(),
+            deadline_ms: soon,
+        }],
+    );
+    assert_eq!(sessions.tunnel().waiting_on(&a), std::slice::from_ref(&b));
+    eventually(|| {
+        sessions
+            .tunnel()
+            .recent(10)
+            .iter()
+            .any(|r| r.envelope.id == envelope.id && r.status == TunnelStatusKind::Expired)
+    })
+    .await;
+    assert!(sessions.tunnel().waiting_on(&a).is_empty());
+    // A late reply goes to the asker's inbox.
+    let sent = sessions
+        .tunnel()
+        .reply(Outgoing::new(s(&b), s(&a), "late"), &envelope.id, false)
+        .await
+        .unwrap();
+    assert_eq!(sent.via, Via::Inbox);
+}
