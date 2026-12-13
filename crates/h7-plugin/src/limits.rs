@@ -77,8 +77,9 @@ pub const MAX_FORMATTERS: usize = 32;
 pub const TOOL_BUDGET: Duration = Duration::from_secs(60);
 /// A tool may ask for up to this (`timeout_ms`), e.g. to wait for another agent.
 pub const MAX_TOOL_BUDGET: Duration = Duration::from_secs(600);
-/// `h7.sessions.create` and `h7.sessions.send`, per plugin, per minute.
-pub const SESSION_SENDS_PER_MINUTE: usize = 120;
+/// `h7.sessions.create`, `h7.sessions.send` and `h7.tunnel` sends, counted together, per plugin,
+/// per minute (v1 core design, AgentTunnel "Rate").
+pub const SESSION_SENDS_PER_MINUTE: usize = 60;
 /// `h7.sessions.wait` without a timeout: the calling job's own budget still applies.
 pub const WAIT_DEFAULT: Duration = Duration::from_secs(600);
 /// `h7.memory.update` tries this many times before it gives up.

@@ -168,7 +168,7 @@ h7.sessions.close(helper)
 ```
 
 A chain of messages between sessions stops after 4 hops; a user's message
-resets the count. A plugin sends at most 120 messages a minute, counted
+resets the count. A plugin sends at most 60 messages a minute (sessions created count too), counted
 together with `h7.tunnel`. For asks, replies and inboxes use
 [`h7.tunnel`](tunnel.md).
 
@@ -222,7 +222,7 @@ Read-only facts about the running plugin.
 | `h7.version` | The H7 version, such as `"0.9.0"`. |
 | `h7.platform` | Frozen `{ os = "windows"\|"macos"\|"linux"\|"other", arch = "x86_64"\|"aarch64"\|"other", family = "windows"\|"unix" }`. |
 | `h7.home` | The H7 home's absolute path. Reading or writing under it still needs `fs` grants (`{home}`). |
-| `h7.has(feature)` | Whether this H7 has an optional feature: `fs_watch`, `process`, `http`, `rich_completion`, `mention`, `on_submit`, `libraries`, `plugin_calls`, `plugin_events`, `os_notify`, `os_clipboard`, `pick_text`, `jobs`, `tunnel`. |
+| `h7.has(feature)` | Whether this H7 has an optional feature: `fs_watch`, `process`, `http`, `rich_completion`, `mention`, `on_submit`, `libraries`, `plugin_calls`, `plugin_events`, `os_notify`, `os_clipboard`, `pick_text`, `jobs`, `tunnel`, `reasoning`, `resume`. |
 
 ## Cooperating sessions
 

@@ -106,7 +106,7 @@ directly or through others, is refused at once with `deadlock`.
   tool-result deliveries are never refused for hops. A message you send
   resets the session's count. No plugin or setting lifts the limit.
 - **Rate.** Per session, at most 20 sends per turn and 6 open asks; per
-  plugin, 120 sends a minute; per server, 600 messages a minute. Past a
+  plugin, 60 sends a minute; per server, 600 messages a minute. Past a
   limit the send fails with `limit`.
 - **Size.** A body is at most 32 KiB, `data` 16 KiB of JSON, a subject 120
   characters. An inbox holds at most 200 messages; read ones are dropped
