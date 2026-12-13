@@ -30,6 +30,7 @@ pub(crate) const KNOWN: &[&str] = &[
     "tunnel",
     "reasoning",
     "resume",
+    "text",
 ];
 
 /// Core features that no single module owns: `h7.on("reasoning")` hooks the agent's recorded
@@ -48,6 +49,7 @@ pub(crate) fn all() -> Vec<&'static str> {
         super::ui::FEATURES,
         super::job::FEATURES,
         super::tunnel::FEATURES,
+        super::text::FEATURES,
         CORE,
     ]
     .concat()

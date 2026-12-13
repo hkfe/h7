@@ -210,6 +210,15 @@ Values are joined by tabs as `print` would show them; a line is cut at
 | `h7.json.array(t)` | Mark a table as a JSON array, so an empty table encodes as `[]`, not `{}`. |
 | `h7.null` | The JSON `null` value. |
 
+## h7.text
+
+| Function | Description |
+|---|---|
+| `h7.text.html_to_text(html, { width?, links? })` | A page as readable text: `{ text, title? }`. Headings, lists, quotes, tables and code stay as light Markdown (`# Title`, `- item`, `> quote`, `` `code` ``, `**strong**`); scripts and styles go. Links are `[text](url)` as the page writes them (relative URLs stay relative), or their text only with `links = false`. `width` (20 to 10000) wraps lines; by default they are not wrapped. At most 8 MiB of HTML. |
+
+Native and offline (no grant): the conversion runs off the plugin's thread.
+Test for it with `h7.has("text")`.
+
 ## Time
 
 | Function | Description |
@@ -230,7 +239,7 @@ Read-only facts about the running plugin.
 | `h7.version` | The H7 version, such as `"0.9.0"`. |
 | `h7.platform` | Frozen `{ os = "windows"\|"macos"\|"linux"\|"other", arch = "x86_64"\|"aarch64"\|"other", family = "windows"\|"unix" }`. |
 | `h7.home` | The H7 home's absolute path. Reading or writing under it still needs `fs` grants (`{home}`). |
-| `h7.has(feature)` | Whether this H7 has an optional feature: `fs_watch`, `process`, `http`, `rich_completion`, `mention`, `on_submit`, `libraries`, `plugin_calls`, `plugin_events`, `os_notify`, `os_clipboard`, `pick_text`, `jobs`, `tunnel`, `reasoning`, `resume`. |
+| `h7.has(feature)` | Whether this H7 has an optional feature: `fs_watch`, `process`, `http`, `rich_completion`, `mention`, `on_submit`, `libraries`, `plugin_calls`, `plugin_events`, `os_notify`, `os_clipboard`, `pick_text`, `jobs`, `tunnel`, `reasoning`, `resume`, `text`. |
 
 ## Cooperating sessions
 

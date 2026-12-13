@@ -14,6 +14,7 @@ pub(crate) const GLUE: &[(&str, &str)] = &[
     ("peers", include_str!("peers.luau")),
     ("os", include_str!("os.luau")),
     ("tunnel", include_str!("tunnel.luau")),
+    ("text", include_str!("text.luau")),
 ];
 
 pub(crate) fn install(lua: &Lua, h7: &Table, raw: &Table, wrap: &Function) -> mlua::Result<()> {
