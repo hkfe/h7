@@ -112,6 +112,11 @@ pub struct TunnelSessionState {
     /// with its senders known, and its asks are still answered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued: Vec<Envelope>,
+    /// What the senders of `waiting` and `queued` messages asked to hear when
+    /// the turn that delivers them ends, by envelope id. Only the ones that
+    /// differ from the default (`inbox`) are kept.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub on_done: BTreeMap<String, crate::tunnel::OnDone>,
 }
 
 /// An ask a session made that waits for its reply.

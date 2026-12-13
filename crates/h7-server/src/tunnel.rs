@@ -136,7 +136,8 @@ impl Deliver {
 }
 
 /// What the sender of a turn message hears when the turn that delivered it ends.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OnDone {
     /// A `System` envelope in the sender's inbox.
     #[default]
@@ -147,6 +148,10 @@ pub enum OnDone {
 }
 
 impl OnDone {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         match text {
             "inbox" => Some(Self::Inbox),
