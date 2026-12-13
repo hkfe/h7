@@ -1,16 +1,54 @@
-// Test helpers: the demo script, a fresh server address, waiting.
+// Test helpers: a mock server on a fresh home, a connected app, waiting.
 
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import type { Script } from "../mock/server"
+import { MockServer, type Script } from "../mock/server"
 import { serverAddress } from "../src/connection/address"
+import { Client } from "../src/connection/client"
+import { char, type Key, key } from "../src/input/key"
+import { App } from "../src/state/app"
 
 export const demo = (await Bun.file(join(import.meta.dir, "..", "mock", "sessions", "demo.json")).json()) as Script
 
 export function freshAddress(): string {
   return serverAddress(mkdtempSync(join(tmpdir(), "h7-test-")))
+}
+
+export interface World {
+  server: MockServer
+  client: Client
+  app: App
+  /** Turns ended so far. */
+  turns: () => number
+  close: () => Promise<void>
+}
+
+/** A mock server, a client and an app with a new chat open. */
+export async function world(script: Script = demo, cwd = "/work/demo"): Promise<World> {
+  const address = freshAddress()
+  const server = new MockServer(script)
+  await server.listen(address)
+  const client = await Client.connect(address)
+  // Keys are handed on at once: no paste detection in these tests.
+  let now = Date.now()
+  const app = new App(client, { cwd, version: "0.1.0", now: () => (now += 1000) })
+  let turns = 0
+  client.onEvent((m) => {
+    if (m.event.kind === "turn_ended") turns++
+  })
+  await app.open()
+  return {
+    server,
+    client,
+    app,
+    turns: () => turns,
+    close: async () => {
+      client.close()
+      await server.close()
+    },
+  }
 }
 
 /** Waits until `done` holds, for up to 3 s. */
@@ -20,4 +58,18 @@ export async function waitFor(done: () => boolean, what = "the condition"): Prom
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
     await Bun.sleep(5)
   }
+}
+
+export function type(app: App, text: string) {
+  for (const c of text) app.key(char(c))
+}
+
+export function press(app: App, k: Key | Parameters<typeof key>[0]) {
+  app.key(typeof k === "string" ? key(k) : k)
+  app.changed()
+}
+
+/** True when some transcript item holds `wanted`. */
+export function hasText(app: App, wanted: string): boolean {
+  return JSON.stringify(app.transcript.items).includes(JSON.stringify(wanted).slice(1, -1))
 }

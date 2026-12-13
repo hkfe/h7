@@ -1,0 +1,571 @@
+// The TUI's state and what keys do. Everything it shows comes from the
+// server; it decides nothing but what to draw and which request to send.
+
+import type { EventMessage, Request, Results, UiMessage } from "../connection/client"
+import { Burst, type Input } from "../input/burst"
+import { Composer } from "../input/composer"
+import type { Key } from "../input/key"
+import type { Chat, Command, Event, SessionInfo, UiPiece } from "../protocol"
+import { type Line, type Style, pluginStyle, span } from "../view/text"
+import { Transcript } from "../view/transcript"
+import { GROUPS, filter, origin, parseCommand, query } from "./menu"
+import { Picker, chatPicker } from "./picker"
+import { Questions } from "./questions"
+
+const HELP =
+  "⏎ send · ⇧⏎ or ctrl+j new line · ↑↓ recall sent messages · " +
+  "esc stop the turn · ctrl+c stop/clear/quit · ctrl+r chats · / commands"
+
+/** What the app needs of the server connection. */
+export interface Server {
+  request<R extends Request>(request: R): Promise<Results[R["type"]]>
+  onEvent(handler: (message: EventMessage) => void): void
+  onUi(handler: (message: UiMessage) => void): void
+}
+
+export type Card =
+  | { kind: "approval"; requestId: string; tool: string; input: unknown }
+  | { kind: "questions"; questions: Questions }
+
+/** The request a card answers. */
+const cardId = (card: Card) => (card.kind === "approval" ? card.requestId : card.questions.requestId)
+
+type PickOption = Extract<UiPiece, { kind: "pick" }>["options"][number]
+export type PickerState =
+  | { kind: "chats"; picker: Picker<Chat> }
+  | { kind: "pick"; uiId: string; title: string; picker: Picker<PickOption> }
+
+export interface Segment {
+  text: string
+  style?: Style
+}
+
+export interface Panel {
+  title: string
+  lines: { text: string; style?: Style }[][]
+}
+
+export interface AppOptions {
+  cwd: string
+  version: string
+  /** The user's home folder, shown as `~`. */
+  home?: string
+  now?: () => number
+}
+
+export class App {
+  readonly cwd: string
+  readonly version: string
+  readonly home: string
+  session: SessionInfo | undefined
+  transcript: Transcript
+  composer = new Composer()
+  burst = new Burst()
+  /** Approvals and questions Claude waits for; the first is shown. */
+  cards: Card[] = []
+  /** The highlighted option of an approval card. */
+  cardChoice = 0
+  /** The input holds an approval's input being edited (its request id). */
+  editing: string | undefined
+  picker: PickerState | undefined
+  /** The highlighted `/` menu entry. */
+  menuSelected = 0
+  commands: Command[] = []
+  /** Footer segments from plugins, by key. */
+  segments = new Map<string, Segment>()
+  /** Panels from plugins, by key. */
+  panels = new Map<string, Panel>()
+  context = { used: 0, window: 0 }
+  quit = false
+  private turnStarted: number | undefined
+  private history: Line[] = []
+  /** Events for a session whose open reply has not come yet. */
+  private early = new Map<string, Event[]>()
+  private listeners: (() => void)[] = []
+  readonly now: () => number
+
+  constructor(
+    readonly server: Server,
+    options: AppOptions,
+  ) {
+    this.cwd = options.cwd
+    this.version = options.version
+    this.home = options.home ?? ""
+    this.now = options.now ?? Date.now
+    this.transcript = new Transcript(this.cwd)
+    this.history.push(this.header())
+    server.onEvent((message) => this.event(message))
+    server.onUi((message) => this.ui(message))
+  }
+
+  /** Called after every change. */
+  onChange(listener: () => void) {
+    this.listeners.push(listener)
+  }
+
+  changed() {
+    this.listeners.forEach((listener) => listener())
+  }
+
+  /** The first line H7 writes: its name, version and folder. */
+  header(): Line {
+    let folder = this.cwd
+    if (this.home && folder.toLowerCase().startsWith(this.home.toLowerCase())) folder = `~${folder.slice(this.home.length)}`
+    return [span(">_ ", { dim: true }), span("h7", { bold: true }), span(` v${this.version} · ${folder}`, { dim: true })]
+  }
+
+  /** Lines ready for the terminal's scrollback since the last call. */
+  takeHistory(): Line[] {
+    const lines = [...this.history, ...this.transcript.takeHistory()]
+    this.history = []
+    return lines
+  }
+
+  /** How long the running turn has taken, while one runs. */
+  workingFor(): number | undefined {
+    return this.turnStarted === undefined ? undefined : this.now() - this.turnStarted
+  }
+
+  // Sessions.
+
+  /** Opens a chat, or a new one without `chatId`. */
+  async open(chatId?: string, cwd = this.cwd) {
+    const previous = this.session
+    const opened = await this.server.request({ type: "session.open", cwd, ...(chatId ? { chat_id: chatId } : {}) })
+    if (previous && previous.session_id !== opened.session.session_id) {
+      this.server.request({ type: "session.detach", session_id: previous.session_id }).catch(() => {})
+    }
+    this.show(opened.session, opened.transcript)
+  }
+
+  /** Shows an opened session: its transcript goes to history once. */
+  private show(session: SessionInfo, transcript: Event[]) {
+    this.session = session
+    this.cards = []
+    this.editing = undefined
+    this.segments.clear()
+    this.panels.clear()
+    this.transcript = new Transcript(session.cwd || this.cwd)
+    for (const event of transcript) this.follow(event, false)
+    if (!session.busy) {
+      this.cards = []
+      this.transcript.close()
+    }
+    this.setBusy(session.busy)
+    for (const event of this.early.get(session.session_id) ?? []) this.follow(event)
+    this.early.clear()
+    this.refreshCommands()
+    this.changed()
+  }
+
+  async refreshCommands() {
+    try {
+      const { commands } = await this.server.request({
+        type: "commands.list",
+        cwd: this.cwd,
+        ...(this.session ? { session_id: this.session.session_id } : {}),
+      })
+      this.commands = commands
+      this.changed()
+    } catch (error) {
+      this.fail("could not list commands", error)
+    }
+  }
+
+  private event(message: EventMessage) {
+    if (!this.session || message.session_id !== this.session.session_id) {
+      const early = this.early.get(message.session_id) ?? []
+      early.push(message.event)
+      this.early.set(message.session_id, early)
+      return
+    }
+    this.follow(message.event)
+    this.changed()
+  }
+
+  /** Takes in one event; `live` is false while a transcript is replayed. */
+  private follow(event: Event, live = true) {
+    const session = this.session
+    switch (event.kind) {
+      case "approval_needed":
+        if (this.cards.length === 0) this.cardChoice = 0
+        this.cards.push({ kind: "approval", requestId: event.request_id, tool: event.tool, input: event.input })
+        break
+      case "question":
+        this.cards.push({ kind: "questions", questions: new Questions(event.request_id, event.questions) })
+        break
+      case "approval_cancelled":
+        this.cards = this.cards.filter((c) => cardId(c) !== event.request_id)
+        if (this.editing === event.request_id) {
+          this.editing = undefined
+          this.composer.clear()
+        }
+        break
+      case "turn_ended":
+        this.cards = []
+        this.editing = undefined
+        this.context = { used: event.context_used, window: event.context_window }
+        break
+      case "ended":
+        this.cards = []
+        this.editing = undefined
+        this.setBusy(false)
+        break
+      case "status":
+        if (session) {
+          session.model = event.model
+          session.mode = event.mode
+          session.busy = event.busy
+        }
+        this.setBusy(event.busy)
+        break
+      case "started":
+        if (session) {
+          session.model = event.model
+          session.chat_id ??= event.session_id
+        }
+        if (live) this.refreshCommands()
+        break
+      default:
+        break
+    }
+    this.transcript.apply(event)
+  }
+
+  private setBusy(busy: boolean) {
+    if (busy && this.turnStarted === undefined) this.turnStarted = this.now()
+    if (!busy) this.turnStarted = undefined
+  }
+
+  private ui(message: UiMessage) {
+    if (message.session_id && this.session && message.session_id !== this.session.session_id) return
+    const piece = message.piece
+    switch (piece.kind) {
+      case "status":
+        if (piece.text) this.segments.set(piece.key, { text: piece.text, style: pluginStyle(piece.style) })
+        else this.segments.delete(piece.key)
+        break
+      case "notice":
+        this.transcript.notice(piece.text, piece.level)
+        break
+      case "pick":
+        this.picker = {
+          kind: "pick",
+          uiId: message.ui_id,
+          title: piece.title,
+          picker: new Picker(piece.options, (o, f) => o.label.toLowerCase().includes(f)),
+        }
+        break
+      case "panel":
+        if (piece.lines.length > 0) {
+          const lines = piece.lines.map((row) => row.map((s) => ({ text: s.text, style: pluginStyle(s.style) })))
+          this.panels.set(piece.key, { title: piece.title, lines })
+        } else this.panels.delete(piece.key)
+        break
+      case "action":
+        this.action(piece.name)
+        break
+    }
+    this.changed()
+  }
+
+  private action(name: Extract<UiPiece, { kind: "action" }>["name"]) {
+    switch (name) {
+      case "resume":
+        return void this.openChatPicker()
+      case "help":
+        return this.help()
+      case "quit":
+        this.quit = true
+        return this.changed()
+      case "clear_screen":
+        this.history.push([], this.header())
+        return void this.open().catch((error) => this.fail("could not start a new chat", error))
+    }
+  }
+
+  async openChatPicker() {
+    try {
+      const { chats } = await this.server.request({ type: "chats.list", cwd: this.cwd, scope: "all" })
+      this.picker = { kind: "chats", picker: chatPicker(chats) }
+    } catch (error) {
+      this.fail("could not list chats", error)
+    }
+    this.changed()
+  }
+
+  /** `/help`: the keys, then the commands grouped by where they come from. */
+  help() {
+    const lines: Line[] = [[span("• ", { dim: true }), span(HELP, { dim: true })]]
+    for (const group of GROUPS) {
+      const entries = this.commands.filter((c) => c.source === group)
+      if (entries.length === 0) continue
+      lines.push([], [span("  "), span(group, group === "h7" ? { fg: "accent", bold: true } : { bold: true })])
+      const pad = Math.max(...entries.map((e) => e.name.length + 1))
+      for (const entry of entries) {
+        let note = entry.description
+        if (entry.detail && origin(entry) !== entry.source) note = `${note} (${entry.detail})`
+        if (!entry.runs) note = `${note} (shadowed)`.trimStart()
+        lines.push([span("    "), span(`${`/${entry.name}`.padEnd(pad)}  `), span(note, { dim: true })])
+      }
+    }
+    this.transcript.info(lines)
+    this.changed()
+  }
+
+  notice(text: string, level: "info" | "warn" | "error" = "info") {
+    this.transcript.notice(text, level)
+    this.changed()
+  }
+
+  private fail(what: string, error: unknown) {
+    this.notice(`${what}: ${(error as Error).message ?? error}`, "error")
+  }
+
+  // Input.
+
+  /** The `/` menu entries for what is typed, if the menu is open. */
+  menu(): Command[] | undefined {
+    if (this.editing !== undefined || this.cards.length > 0) return undefined
+    const q = query(this.composer.text())
+    if (q === undefined) return undefined
+    const shown = filter(this.commands, q)
+    return shown.length > 0 ? shown : undefined
+  }
+
+  /** A key from the terminal, through paste detection, at `now`. */
+  input(key: Key) {
+    this.give(this.burst.key(key, this.now()))
+  }
+
+  /** A bracketed paste from the terminal. */
+  pasted(text: string) {
+    this.give([...this.burst.flush(), { paste: text }])
+  }
+
+  /** Hands on keys held back by paste detection, once due. */
+  tick() {
+    this.give(this.burst.tick(this.now()))
+  }
+
+  private give(inputs: Input[]) {
+    if (inputs.length === 0) return
+    for (const input of inputs) {
+      if ("key" in input) this.key(input.key)
+      else this.paste(input.paste)
+    }
+    this.changed()
+  }
+
+  paste(text: string) {
+    if (this.picker) {
+      for (const c of text) if (!/\p{Cc}/u.test(c)) this.picker.picker.typeChar(c)
+    } else {
+      this.composer.paste(text)
+      this.menuSelected = 0
+    }
+  }
+
+  key(key: Key) {
+    if (key.ctrl && key.name === "char" && key.char === "c") return this.cancel()
+    if (this.picker) return this.pickerKey(key)
+    const card = this.cards[0]
+    if (this.editing === undefined && card) {
+      return card.kind === "approval" ? this.approvalKey(key, card) : this.questionKey(key, card.questions)
+    }
+    const entries = this.menu()
+    if (entries && this.menuKey(key, entries)) return
+    this.inputKey(key)
+  }
+
+  private inputKey(key: Key) {
+    const c = key.name === "char" ? key.char : undefined
+    if (key.ctrl && c === "d" && this.composer.isEmpty()) this.quit = true
+    else if (key.ctrl && c === "r") void this.openChatPicker()
+    else if ((key.ctrl && c === "j") || c === "\n") this.composer.insert("\n")
+    else if (key.name === "enter" && (key.shift || key.alt)) this.composer.insert("\n")
+    else if (key.name === "enter") this.submit()
+    else if (key.name === "escape" && this.editing !== undefined) {
+      this.editing = undefined
+      this.composer.clear()
+    } else if (key.name === "escape" && this.session?.busy) this.interrupt()
+    else if (c !== undefined && !key.ctrl && !key.alt) {
+      this.composer.insert(c)
+      this.menuSelected = 0
+    } else if (key.name === "backspace") {
+      this.composer.backspace()
+      this.menuSelected = 0
+    } else if (key.name === "delete") this.composer.delete()
+    else if (key.name === "left") this.composer.left()
+    else if (key.name === "right") this.composer.right()
+    else if (key.name === "up") this.composer.up()
+    else if (key.name === "down") this.composer.down()
+    else if (key.name === "home") this.composer.home()
+    else if (key.name === "end") this.composer.end()
+  }
+
+  /** Keys of the open `/` menu. False when the key is not the menu's. */
+  private menuKey(key: Key, entries: Command[]): boolean {
+    const selected = Math.min(this.menuSelected, entries.length - 1)
+    const entry = entries[selected]!
+    if (key.name === "up") this.menuSelected = Math.max(0, selected - 1)
+    else if (key.name === "down") this.menuSelected = Math.min(entries.length - 1, selected + 1)
+    else if (key.name === "tab") this.composer.set(`/${entry.name} `)
+    else if (key.name === "enter" && !key.shift && !key.alt) {
+      this.composer.set(`/${entry.name}`)
+      this.submit()
+    } else if (key.name === "escape") this.composer.clear()
+    else return false
+    return true
+  }
+
+  private approvalKey(key: Key, card: Extract<Card, { kind: "approval" }>) {
+    let choice: string
+    if (key.name === "up") return void (this.cardChoice = Math.max(0, this.cardChoice - 1))
+    if (key.name === "down") return void (this.cardChoice = Math.min(2, this.cardChoice + 1))
+    if (key.name === "enter") choice = ["y", "e", "n"][Math.min(2, this.cardChoice)]!
+    else if (key.name === "char" && !key.ctrl && ["y", "n", "e"].includes(key.char ?? "")) choice = key.char!
+    else if (key.name === "escape" && this.session?.busy) return this.interrupt()
+    else return
+    this.cardChoice = 0
+    if (choice === "y") this.approve(card.requestId, { decision: "allow" })
+    else if (choice === "n") this.approve(card.requestId, { decision: "deny", reason: "The user denied this." })
+    else {
+      this.composer.set(JSON.stringify(card.input ?? {}, null, 2))
+      this.editing = card.requestId
+    }
+  }
+
+  private approve(requestId: string, answer: { decision: "allow" | "deny"; input?: unknown; reason?: string }) {
+    this.cards = this.cards.filter((c) => cardId(c) !== requestId)
+    const session = this.session
+    if (!session) return
+    this.server
+      .request({ type: "session.approve", session_id: session.session_id, request_id: requestId, ...answer })
+      .catch((error) => this.fail("could not answer", error))
+  }
+
+  private questionKey(key: Key, questions: Questions) {
+    if (key.name === "up") questions.moveBy(-1)
+    else if (key.name === "down") questions.moveBy(1)
+    else if (key.name === "char" && key.char === " ") questions.toggle()
+    else if (key.name === "enter") {
+      if (!questions.choose()) return
+      this.cards.shift()
+      const session = this.session
+      if (!session) return
+      this.server
+        .request({
+          type: "session.answer",
+          session_id: session.session_id,
+          request_id: questions.requestId,
+          answers: questions.answers,
+        })
+        .catch((error) => this.fail("could not answer", error))
+    } else if (key.name === "escape") {
+      this.approve(questions.requestId, { decision: "deny", reason: "The user dismissed the questions." })
+    }
+  }
+
+  private pickerKey(key: Key) {
+    const state = this.picker!
+    const picker = state.picker
+    switch (key.name) {
+      case "escape":
+        this.picker = undefined
+        if (state.kind === "pick") this.reply(state.uiId, null)
+        return
+      case "up":
+        return picker.moveBy(-1)
+      case "down":
+        return picker.moveBy(1)
+      case "pageup":
+        return picker.moveBy(-10)
+      case "pagedown":
+        return picker.moveBy(10)
+      case "backspace":
+        return picker.backspace()
+      case "char":
+        if (key.char && !key.ctrl) picker.typeChar(key.char)
+        return
+      case "enter": {
+        this.picker = undefined
+        if (state.kind === "pick") return this.reply(state.uiId, state.picker.chosenIndex() ?? null)
+        const chat = state.picker.chosen()
+        if (chat) this.open(chat.id, chat.cwd || this.cwd).catch((error) => this.fail("could not open the chat", error))
+        return
+      }
+      default:
+        return
+    }
+  }
+
+  private reply(uiId: string, value: number | null) {
+    this.server.request({ type: "ui.reply", ui_id: uiId, value }).catch((error) => this.fail("could not answer", error))
+  }
+
+  /** Ctrl+C: close the picker, stop the turn, clear the input, or quit. */
+  private cancel() {
+    if (this.picker) {
+      const state = this.picker
+      this.picker = undefined
+      if (state.kind === "pick") this.reply(state.uiId, null)
+    } else if (this.session?.busy) this.interrupt()
+    else if (!this.composer.isEmpty()) {
+      this.composer.clear()
+      this.editing = undefined
+    } else this.quit = true
+  }
+
+  private interrupt() {
+    const session = this.session
+    if (!session) return
+    this.server
+      .request({ type: "session.interrupt", session_id: session.session_id })
+      .catch((error) => this.fail("could not interrupt", error))
+  }
+
+  private submit() {
+    if (this.composer.text().trim().length === 0) return
+    const text = this.composer.take().trimEnd()
+    this.menuSelected = 0
+    const session = this.session
+    if (this.editing !== undefined) {
+      const requestId = this.editing
+      try {
+        const input: unknown = JSON.parse(text)
+        this.editing = undefined
+        this.approve(requestId, { decision: "allow", input })
+      } catch (error) {
+        this.transcript.notice(`that input is not valid JSON: ${(error as Error).message}`, "error")
+        this.composer.set(text)
+      }
+      return
+    }
+    if (!session) return
+    const command = parseCommand(text)
+    void (async () => {
+      try {
+        if (command) {
+          const { handled } = await this.server.request({
+            type: "command.run",
+            session_id: session.session_id,
+            cwd: this.cwd,
+            name: command.name,
+            args: command.args,
+          })
+          if (handled) return
+        }
+        await this.server.request({ type: "session.send", session_id: session.session_id, text })
+      } catch (error) {
+        this.fail("could not send", error)
+      }
+    })()
+  }
+
+  /** Leaves the session so the server knows this window is gone. */
+  async detach() {
+    if (!this.session) return
+    await this.server.request({ type: "session.detach", session_id: this.session.session_id }).catch(() => {})
+  }
+}
