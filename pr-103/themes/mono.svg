@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="379" font-family="Consolas, Menlo, DejaVu Sans Mono, monospace" font-size="14">
+<rect width="100%" height="100%" fill="#888"/>
+<text x="6" y="18" fill="#fff" font-weight="bold">mono · dark</text>
+<text x="531" y="18" fill="#fff" font-weight="bold">mono · light</text>
+<g transform="translate(0,28)">
+<rect x="0" y="0" width="515.2" height="351" fill="#1e1e1e"/>
+<rect x="0" y="14" width="515.2" height="19" fill="#292929"/>
+<text x="14.0" y="28" fill="#c4c4c4" xml:space="preserve">▌ </text>
+<text x="30.8" y="28" fill="#ffffff" font-weight="bold" xml:space="preserve">make the footer show the mode</text>
+<text x="14.0" y="66" fill="#7dd3fc" xml:space="preserve">• </text>
+<text x="30.8" y="66" fill="#d4d4d4" xml:space="preserve">I&#x27;ll find where the footer is drawn.</text>
+<text x="14.0" y="85" fill="#c4c4c4" xml:space="preserve">● </text>
+<text x="30.8" y="85" fill="#ababab" xml:space="preserve">Read </text>
+<text x="72.8" y="85" fill="#ababab" xml:space="preserve">src/tui/bottom.rs</text>
+<text x="215.6" y="85" fill="#d4d4d4" xml:space="preserve">                       </text>
+<text x="408.8" y="85" fill="#8f8f8f" xml:space="preserve">418 lines ▸</text>
+<text x="14.0" y="104" fill="#c4c4c4" xml:space="preserve">● </text>
+<text x="30.8" y="104" fill="#ababab" xml:space="preserve">Search </text>
+<text x="89.6" y="104" fill="#e3e3e3" xml:space="preserve">&quot;footer_mode&quot;</text>
+<text x="198.8" y="104" fill="#d4d4d4" xml:space="preserve">                            </text>
+<text x="434.0" y="104" fill="#8f8f8f" xml:space="preserve">3 hits ▸</text>
+<text x="14.0" y="123" fill="#7dd3fc" xml:space="preserve">● </text>
+<text x="30.8" y="123" fill="#ababab" xml:space="preserve">Edit </text>
+<text x="72.8" y="123" fill="#ababab" xml:space="preserve">src/tui/bottom.rs</text>
+<text x="215.6" y="123" fill="#d4d4d4" xml:space="preserve">                           </text>
+<text x="442.4" y="123" fill="#8f8f8f" xml:space="preserve">+2 −1 ▾</text>
+<text x="14.0" y="142" fill="#8f8f8f" xml:space="preserve">   41 </text>
+<text x="64.4" y="142" fill="#8f8f8f" xml:space="preserve">  </text>
+<text x="81.2" y="142" fill="#d4d4d4" xml:space="preserve">let mode = app.mode();</text>
+<rect x="0" y="147" width="515.2" height="19" fill="#362727"/>
+<text x="14.0" y="161" fill="#8f8f8f" xml:space="preserve">   42 </text>
+<text x="64.4" y="161" fill="#f2a5a5" xml:space="preserve">- </text>
+<text x="81.2" y="161" fill="#d4d4d4" xml:space="preserve">spans.push(hint(keys));</text>
+<rect x="0" y="166" width="515.2" height="19" fill="#25302a"/>
+<text x="14.0" y="180" fill="#8f8f8f" xml:space="preserve">   42 </text>
+<text x="64.4" y="180" fill="#a6d9a8" xml:space="preserve">+ </text>
+<text x="81.2" y="180" fill="#d4d4d4" xml:space="preserve">spans.push(mode_label(mode));</text>
+<rect x="0" y="185" width="515.2" height="19" fill="#25302a"/>
+<text x="14.0" y="199" fill="#8f8f8f" xml:space="preserve">   43 </text>
+<text x="64.4" y="199" fill="#a6d9a8" xml:space="preserve">+ </text>
+<text x="81.2" y="199" fill="#d4d4d4" xml:space="preserve">spans.push(hint(keys));</text>
+<text x="14.0" y="218" fill="#a6d9a8" xml:space="preserve">● </text>
+<text x="30.8" y="218" fill="#ababab" xml:space="preserve">Run </text>
+<text x="64.4" y="218" fill="#ababab" xml:space="preserve">cargo test -p h7</text>
+<text x="198.8" y="218" fill="#d4d4d4" xml:space="preserve">                        </text>
+<text x="400.4" y="218" fill="#a6d9a8" xml:space="preserve">✓ 604 passed</text>
+<text x="14.0" y="237" fill="#ff8f8f" xml:space="preserve">● </text>
+<text x="30.8" y="237" fill="#ababab" xml:space="preserve">Run </text>
+<text x="64.4" y="237" fill="#ababab" xml:space="preserve">cargo clippy</text>
+<text x="165.2" y="237" fill="#d4d4d4" xml:space="preserve">                             </text>
+<text x="408.8" y="237" fill="#ff8f8f" xml:space="preserve">✗ 1 warning</text>
+<text x="14.0" y="256" fill="#7dd3fc" xml:space="preserve">• </text>
+<text x="30.8" y="256" fill="#d4d4d4" xml:space="preserve">Done: the footer shows </text>
+<text x="224.0" y="256" fill="#e3e3e3" xml:space="preserve">ask first</text>
+<text x="299.6" y="256" fill="#d4d4d4" xml:space="preserve">.</text>
+<text x="14.0" y="275" fill="#8f8f8f" xml:space="preserve">  · </text>
+<text x="47.6" y="275" fill="#8f8f8f" xml:space="preserve">notice: theme reloaded</text>
+<text x="232.4" y="275" fill="#e3d391" xml:space="preserve">  ⚠ </text>
+<text x="266.0" y="275" fill="#e3d391" xml:space="preserve">1 queued</text>
+<text x="14.0" y="294" fill="#3d3d3d" xml:space="preserve">──────────────────────────────────────────────────────────</text>
+<text x="14.0" y="313" fill="#7dd3fc" xml:space="preserve">⠹ </text>
+<text x="30.8" y="313" fill="#7dd3fc" xml:space="preserve">working</text>
+<text x="89.6" y="313" fill="#8f8f8f" xml:space="preserve">   sessions </text>
+<text x="190.4" y="313" fill="#a3bfe0" xml:space="preserve">■</text>
+<text x="198.8" y="313" fill="#d4d4d4" xml:space="preserve"> </text>
+<text x="207.2" y="313" fill="#dfa8c2" xml:space="preserve">■</text>
+<text x="215.6" y="313" fill="#d4d4d4" xml:space="preserve"> </text>
+<text x="224.0" y="313" fill="#dcc9a3" xml:space="preserve">■</text>
+<text x="232.4" y="313" fill="#d4d4d4" xml:space="preserve"> </text>
+<text x="240.8" y="313" fill="#a3dccf" xml:space="preserve">■</text>
+<text x="249.2" y="313" fill="#d4d4d4" xml:space="preserve"> </text>
+<text x="257.6" y="313" fill="#bcaae3" xml:space="preserve">■</text>
+<text x="266.0" y="313" fill="#d4d4d4" xml:space="preserve"> </text>
+<text x="274.4" y="313" fill="#cccccc" xml:space="preserve">■</text>
+<text x="282.8" y="313" fill="#d4d4d4" xml:space="preserve"> </text>
+<text x="14.0" y="332" fill="#7dd3fc" font-weight="bold" xml:space="preserve">› </text>
+<text x="30.8" y="332" fill="#8f8f8f" xml:space="preserve">ask anything</text>
+<rect x="525.2" y="0" width="515.2" height="351" fill="#ffffff"/>
+<rect x="525.2" y="14" width="515.2" height="19" fill="#ececec"/>
+<text x="539.2" y="28" fill="#4d4d4d" xml:space="preserve">▌ </text>
+<text x="556.0" y="28" fill="#000000" font-weight="bold" xml:space="preserve">make the footer show the mode</text>
+<text x="539.2" y="66" fill="#03679e" xml:space="preserve">• </text>
+<text x="556.0" y="66" fill="#262626" xml:space="preserve">I&#x27;ll find where the footer is drawn.</text>
+<text x="539.2" y="85" fill="#4d4d4d" xml:space="preserve">● </text>
+<text x="556.0" y="85" fill="#404040" xml:space="preserve">Read </text>
+<text x="598.0" y="85" fill="#404040" xml:space="preserve">src/tui/bottom.rs</text>
+<text x="740.8" y="85" fill="#1f1f1f" xml:space="preserve">                       </text>
+<text x="934.0" y="85" fill="#5c5c5c" xml:space="preserve">418 lines ▸</text>
+<text x="539.2" y="104" fill="#4d4d4d" xml:space="preserve">● </text>
+<text x="556.0" y="104" fill="#404040" xml:space="preserve">Search </text>
+<text x="614.8" y="104" fill="#1a1a1a" xml:space="preserve">&quot;footer_mode&quot;</text>
+<text x="724.0" y="104" fill="#1f1f1f" xml:space="preserve">                            </text>
+<text x="959.2" y="104" fill="#5c5c5c" xml:space="preserve">3 hits ▸</text>
+<text x="539.2" y="123" fill="#03679e" xml:space="preserve">● </text>
+<text x="556.0" y="123" fill="#404040" xml:space="preserve">Edit </text>
+<text x="598.0" y="123" fill="#404040" xml:space="preserve">src/tui/bottom.rs</text>
+<text x="740.8" y="123" fill="#1f1f1f" xml:space="preserve">                           </text>
+<text x="967.6" y="123" fill="#5c5c5c" xml:space="preserve">+2 −1 ▾</text>
+<text x="539.2" y="142" fill="#5c5c5c" xml:space="preserve">   41 </text>
+<text x="589.6" y="142" fill="#5c5c5c" xml:space="preserve">  </text>
+<text x="606.4" y="142" fill="#1f1f1f" xml:space="preserve">let mode = app.mode();</text>
+<rect x="525.2" y="147" width="515.2" height="19" fill="#f5e0e0"/>
+<text x="539.2" y="161" fill="#5c5c5c" xml:space="preserve">   42 </text>
+<text x="589.6" y="161" fill="#a61b1b" xml:space="preserve">- </text>
+<text x="606.4" y="161" fill="#1f1f1f" xml:space="preserve">spans.push(hint(keys));</text>
+<rect x="525.2" y="166" width="515.2" height="19" fill="#e2efe3"/>
+<text x="539.2" y="180" fill="#5c5c5c" xml:space="preserve">   42 </text>
+<text x="589.6" y="180" fill="#2e6b30" xml:space="preserve">+ </text>
+<text x="606.4" y="180" fill="#1f1f1f" xml:space="preserve">spans.push(mode_label(mode));</text>
+<rect x="525.2" y="185" width="515.2" height="19" fill="#e2efe3"/>
+<text x="539.2" y="199" fill="#5c5c5c" xml:space="preserve">   43 </text>
+<text x="589.6" y="199" fill="#2e6b30" xml:space="preserve">+ </text>
+<text x="606.4" y="199" fill="#1f1f1f" xml:space="preserve">spans.push(hint(keys));</text>
+<text x="539.2" y="218" fill="#2e6b30" xml:space="preserve">● </text>
+<text x="556.0" y="218" fill="#404040" xml:space="preserve">Run </text>
+<text x="589.6" y="218" fill="#404040" xml:space="preserve">cargo test -p h7</text>
+<text x="724.0" y="218" fill="#1f1f1f" xml:space="preserve">                        </text>
+<text x="925.6" y="218" fill="#2e6b30" xml:space="preserve">✓ 604 passed</text>
+<text x="539.2" y="237" fill="#a61b1b" xml:space="preserve">● </text>
+<text x="556.0" y="237" fill="#404040" xml:space="preserve">Run </text>
+<text x="589.6" y="237" fill="#404040" xml:space="preserve">cargo clippy</text>
+<text x="690.4" y="237" fill="#1f1f1f" xml:space="preserve">                             </text>
+<text x="934.0" y="237" fill="#a61b1b" xml:space="preserve">✗ 1 warning</text>
+<text x="539.2" y="256" fill="#03679e" xml:space="preserve">• </text>
+<text x="556.0" y="256" fill="#262626" xml:space="preserve">Done: the footer shows </text>
+<text x="749.2" y="256" fill="#1a1a1a" xml:space="preserve">ask first</text>
+<text x="824.8" y="256" fill="#262626" xml:space="preserve">.</text>
+<text x="539.2" y="275" fill="#5c5c5c" xml:space="preserve">  · </text>
+<text x="572.8" y="275" fill="#5c5c5c" xml:space="preserve">notice: theme reloaded</text>
+<text x="757.6" y="275" fill="#6b5300" xml:space="preserve">  ⚠ </text>
+<text x="791.2" y="275" fill="#6b5300" xml:space="preserve">1 queued</text>
+<text x="539.2" y="294" fill="#c6c6c6" xml:space="preserve">──────────────────────────────────────────────────────────</text>
+<text x="539.2" y="313" fill="#03679e" xml:space="preserve">⠹ </text>
+<text x="556.0" y="313" fill="#03679e" xml:space="preserve">working</text>
+<text x="614.8" y="313" fill="#5c5c5c" xml:space="preserve">   sessions </text>
+<text x="715.6" y="313" fill="#2f5c8f" xml:space="preserve">■</text>
+<text x="724.0" y="313" fill="#1f1f1f" xml:space="preserve"> </text>
+<text x="732.4" y="313" fill="#8f3d63" xml:space="preserve">■</text>
+<text x="740.8" y="313" fill="#1f1f1f" xml:space="preserve"> </text>
+<text x="749.2" y="313" fill="#7a5c1f" xml:space="preserve">■</text>
+<text x="757.6" y="313" fill="#1f1f1f" xml:space="preserve"> </text>
+<text x="766.0" y="313" fill="#1f6e60" xml:space="preserve">■</text>
+<text x="774.4" y="313" fill="#1f1f1f" xml:space="preserve"> </text>
+<text x="782.8" y="313" fill="#5c4596" xml:space="preserve">■</text>
+<text x="791.2" y="313" fill="#1f1f1f" xml:space="preserve"> </text>
+<text x="799.6" y="313" fill="#525252" xml:space="preserve">■</text>
+<text x="808.0" y="313" fill="#1f1f1f" xml:space="preserve"> </text>
+<text x="539.2" y="332" fill="#03679e" font-weight="bold" xml:space="preserve">› </text>
+<text x="556.0" y="332" fill="#5c5c5c" xml:space="preserve">ask anything</text>
+</g></svg>
