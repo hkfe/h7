@@ -1,13 +1,13 @@
 # h7-plugins: the default plugin registry
 
-This folder is an index, not a plugin collection: each file under `plugins/`
-points at a plugin that lives in its own git repository, pinned to an exact
-commit and checksum. H7 never embeds this folder and installs nothing from it
-unless a user runs `h7 plugin install <name>`. It holds no plugin yet.
+This folder is the plugin index, plus the source of plugins kept in this
+repository. Each file under `plugins/` points at a plugin, pinned to an exact
+commit and checksum: in its own git repository, or under `src/<name>/` here.
+H7 never embeds this folder and installs nothing from it unless a user runs
+`h7 plugin install <name>`.
 
 H7 fetches only this folder (a shallow, sparse clone) when a user runs
-`h7 registry update`. The repository is private: fetching needs normal git
-access to it.
+`h7 registry update`. The repository is public.
 
 ## Layout
 
@@ -15,6 +15,7 @@ access to it.
 h7-plugins/
   registry.toml          format = 1
   plugins/<name>.toml    one file per plugin; <name> is the plugin's name
+  src/<name>/            source of a plugin kept in this repository
 ```
 
 ## An entry

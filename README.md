@@ -546,8 +546,7 @@ the plugin's own repository and a SHA-256 checksum of its files. The index
 format is described in [`h7-plugins/README.md`](h7-plugins/README.md).
 
 - The default registry is the `h7-plugins/` folder of `hkfe/h7`, fetched from
-  the repository's default branch. The repository is private: fetching it
-  needs your normal git access to it. H7 ships no plugins, and the default
+  the repository's default branch. H7 ships no plugins, and the default
   registry installs nothing unless you run `h7 plugin install`.
 - `registries.toml` (shareable) lists the registries; when it is absent, the
   default registry alone is used. `h7 registry add <name> <url> [--path DIR]
