@@ -123,14 +123,15 @@ pub fn render(
             result: Some(result),
             ..
         } => writeln!(err, "[error] {}", text(result, on_err)),
-        // A recorded block, with `--reasoning`: dimmed on a terminal.
+        // A recorded block, with `--reasoning`: dimmed on a terminal without `NO_COLOR`.
         AgentEvent::Reasoning {
             text: said,
             partial: false,
             ..
         } if terminals.reasoning && !said.trim().is_empty() => {
             let said = text(said.trim_end(), on_out).replace('\n', "\n  ");
-            if on_out {
+            // `NO_COLOR` (no-color.org) keeps it plain, as in the TUI.
+            if on_out && std::env::var_os("NO_COLOR").is_none() {
                 writeln!(out, "\x1b[2m∴ {said}\x1b[0m")
             } else {
                 writeln!(out, "∴ {said}")

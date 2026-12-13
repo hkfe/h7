@@ -991,8 +991,10 @@ impl Transcript {
         for (index, item) in self.items.iter_mut().enumerate().rev() {
             match item {
                 Item::User { .. } => break,
-                Item::Tool { status, .. } if *status == ToolStatus::Running => {
+                Item::Tool { id, status, .. } if *status == ToolStatus::Running => {
                     *status = ToolStatus::Interrupted;
+                    // Its live output ends with it; no result will clear it.
+                    self.live_output.remove(id.as_str());
                     changed.push(index);
                 }
                 _ => {}
