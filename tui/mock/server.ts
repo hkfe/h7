@@ -49,6 +49,8 @@ interface Session {
   turn: number
   /** Approvals and questions waiting for a reply. */
   waiting: Map<string, (reply: ClientMessage) => void>
+  /** The latest status and panel pieces, by kind and key, replayed on attach. */
+  pieces: Map<string, UiPiece>
 }
 
 interface Connection {
@@ -152,6 +154,8 @@ export class MockServer {
         return this.ok(c, m.id, { chats })
       }
       case "session.open": {
+        const held = m.chat_id ? [...this.sessions.values()].find((x) => x.info.chat_id === m.chat_id) : undefined
+        if (held) return this.attach(c, m.id, held)
         const stored = m.chat_id ? this.chats(m.cwd).find((chat) => chat.id === m.chat_id) : undefined
         if (m.chat_id && !stored) return this.error(c, m.id, "not_found", `no chat ${m.chat_id}`)
         const id = `s${this.nextId++}`
@@ -171,16 +175,14 @@ export class MockServer {
           started: false,
           turn: 0,
           waiting: new Map(),
+          pieces: new Map(),
         }
         this.sessions.set(id, s)
         return this.ok(c, m.id, { session: s.info, transcript: s.transcript })
       }
-      case "session.attach": {
+      case "session.attach":
         if (!needSession()) return
-        session!.clients.add(c)
-        session!.info.attached_clients = session!.clients.size
-        return this.ok(c, m.id, { session: session!.info, transcript: session!.transcript })
-      }
+        return this.attach(c, m.id, session!)
       case "session.detach":
         if (!needSession()) return
         session!.clients.delete(c)
@@ -231,6 +233,23 @@ export class MockServer {
     }
   }
 
+  /** Attaches `c`: the reply, then the session's status and panel pieces. */
+  private attach(c: Connection, id: number, s: Session) {
+    s.clients.add(c)
+    s.info.attached_clients = s.clients.size
+    this.ok(c, id, { session: s.info, transcript: s.transcript })
+    for (const piece of s.pieces.values()) {
+      this.write(c, { type: "ui", ui_id: `ui-${this.nextId++}`, session_id: s.info.session_id, piece })
+    }
+  }
+
+  /** A status or panel piece: kept for later clients and sent to all the session's clients. */
+  private sessionPiece(s: Session, piece: Extract<UiPiece, { kind: "status" | "panel" }>) {
+    s.pieces.set(`${piece.kind}:${piece.key}`, piece)
+    const message: ServerMessage = { type: "ui", ui_id: `ui-${this.nextId++}`, session_id: s.info.session_id, piece }
+    for (const client of s.clients) this.write(client, message)
+  }
+
   private status(s: Session) {
     this.emit(s, { kind: "status", model: s.info.model, mode: s.info.mode, busy: s.info.busy })
   }
@@ -278,14 +297,18 @@ export class MockServer {
       case "status": {
         const on = !this.segments.delete("demo")
         if (on) this.segments.add("demo")
-        this.ui({ kind: "status", key: "demo", text: on ? "demo on" : "", style: { fg: "green" } })
+        const piece = { kind: "status" as const, key: "demo", text: on ? "demo on" : "", style: { fg: "green" as const } }
+        if (session) this.sessionPiece(session, piece)
+        else this.ui(piece)
         return true
       }
       case "panel": {
         const on = !this.segments.delete("panel")
         if (on) this.segments.add("panel")
         const lines = on ? [[{ text: "build " }, { text: "passing", style: { fg: "green" as const, bold: true } }], [{ text: "3 tests", style: { dim: true } }]] : []
-        this.ui({ kind: "panel", key: "demo", title: "CI", lines })
+        const piece = { kind: "panel" as const, key: "demo", title: "CI", lines }
+        if (session) this.sessionPiece(session, piece)
+        else this.ui(piece)
         return true
       }
       default:
