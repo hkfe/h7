@@ -788,6 +788,7 @@ whether this H7 has a feature.
 | Network | `h7.http.request`, https only, to the hosts listed | `net = [hosts]` |
 | Desktop | `h7.os.notify`, `h7.os.clipboard.get/set` | `notify`, `clipboard` |
 | Other plugins | `h7.export` and `h7.plugins.call`, `h7.emit` and `h7.on("<plugin>:<event>")`, libraries with `require("@lib")` | `plugins = [names]`, `[dependencies]` |
+| Text | `h7.text.html_to_text`: a page as light Markdown, natively and offline | none |
 | Facts | `h7.version`, `h7.platform`, `h7.home` (`{home}` in `fs` grants), `h7.api_version` | none |
 
 **Budgets and faults.** A hook has 100 ms per event, a command 10 s and a

@@ -138,6 +138,11 @@ pub const HTTP_PER_MINUTE: usize = 120;
 pub const HTTP_MAX_REDIRECTS: usize = 5;
 /// Request headers a plugin may set, and their total size.
 pub const HTTP_MAX_HEADERS: usize = 64;
+/// `h7.text.html_to_text`: the largest page it converts (an `h7.http` response at most).
+pub const TEXT_HTML_MAX_BYTES: usize = HTTP_MAX_RESPONSE_BYTES;
+/// `h7.text.html_to_text { width }`: the narrowest and widest lines.
+pub const TEXT_MIN_WIDTH: usize = 20;
+pub const TEXT_MAX_WIDTH: usize = 10_000;
 pub const HTTP_HEADER_BYTES: usize = 16 * 1024;
 
 /// `h7.process.spawn` (Task 8): processes alive at once, per plugin.

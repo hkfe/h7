@@ -44,6 +44,7 @@ pub mod sessions;
 pub mod settings;
 pub mod system;
 pub mod task;
+pub mod text;
 pub mod tunnel;
 pub(crate) mod ui;
 pub mod watch;
@@ -141,6 +142,7 @@ pub fn install(lua: &Lua, cx: Rc<ApiContext>) -> mlua::Result<Prelude> {
     os::install(lua, &raw, &cx)?;
     job::install(lua, &raw, &cx)?;
     tunnel::install(lua, &raw, &cx)?;
+    text::install(lua, &raw, &cx)?;
     let prelude = prelude::load(lua, raw.clone())?;
     glue::install(lua, &prelude.h7, &raw, &prelude.wrap)?;
     system::set_shim(&cx, prelude.invoke.clone());
