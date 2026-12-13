@@ -1145,6 +1145,10 @@ fn recording_server(cwd: &Path) -> (mpsc::UnboundedReceiver<String>, JoinHandle<
         model: None,
         mode: None,
         labels: Default::default(),
+        suspended: false,
+        resumable: false,
+        creator: Default::default(),
+        mode_origin: Default::default(),
     };
     let sessions = vec![session("a", 2), session("b", 1)];
     let task = tokio::spawn(async move {
@@ -1910,6 +1914,10 @@ fn the_ui_ticks_fast_only_while_working() {
             model: None,
             mode: None,
             labels: Default::default(),
+            suspended: false,
+            resumable: false,
+            creator: Default::default(),
+            mode_origin: Default::default(),
         },
     ]));
     assert_eq!(super::tick_interval(&app), super::TICK_FAST);
@@ -1981,6 +1989,10 @@ async fn the_ticker_runs_fast_while_working_and_slow_when_idle() {
         model: None,
         mode: None,
         labels: Default::default(),
+        suspended: false,
+        resumable: false,
+        creator: Default::default(),
+        mode_origin: Default::default(),
     };
     let mut app = App::new(PathBuf::from("/w"), Vec::new(), None, Instant::now());
     app.update(Action::Sessions(vec![session(SessionState::Idle)]));

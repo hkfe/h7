@@ -153,6 +153,10 @@ fn info(id: &str, cwd: &str, created_at_ms: u64, state: SessionState) -> Session
         model: Some("opus".into()),
         mode: None,
         labels: Default::default(),
+        suspended: false,
+        resumable: false,
+        creator: Default::default(),
+        mode_origin: Default::default(),
     }
 }
 

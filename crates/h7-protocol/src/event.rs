@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::tunnel::{Direction, Envelope, TunnelStatusKind, Via};
 use crate::ui::Block;
 
 /// Claude Code's tool that asks the user questions. Its `ApprovalRequested`
@@ -113,6 +114,56 @@ pub enum AgentEvent {
     ModeChanged {
         mode: String,
     },
+    /// Reasoning ("thinking") text. `partial: true` only on the live channel
+    /// (a delta to append); the recorded event is the whole block, `partial: false`.
+    Reasoning {
+        /// Groups the deltas of one block; backend-made (Claude:
+        /// `<message id>:<index>`, Codex: the item id).
+        id: String,
+        text: String,
+        partial: bool,
+        /// A summary the backend wrote of its reasoning (Codex), not the reasoning itself.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        summary: bool,
+    },
+    /// Output of a running tool, live channel only: append `chunk` to call
+    /// `id`'s output. Never recorded.
+    ToolProgress {
+        id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        chunk: String,
+        #[serde(default)]
+        stream: OutputStream,
+        /// Time since the call started, when the backend reports it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        elapsed_ms: Option<u64>,
+    },
+    /// An AgentTunnel message, recorded in the sender's log (`dir: out`, when
+    /// accepted) and in the target session's log (`dir: in`, when delivered).
+    Tunnel {
+        dir: Direction,
+        via: Via,
+        /// Boxed: an envelope is far larger than any other event.
+        envelope: Box<Envelope>,
+    },
+    /// What became of a tunnel message, recorded in the sender's log.
+    TunnelStatus {
+        id: String,
+        status: TunnelStatusKind,
+        #[serde(default)]
+        detail: Option<String>,
+    },
+    /// The session's backend process is gone while the session lives on
+    /// (`reason`: `server_stop`, `crash`). Recorded by the server.
+    SessionSuspended {
+        reason: String,
+    },
+    /// A suspended session has a backend again. `fresh`: the agent could not
+    /// pick its conversation up and started anew (a recap is attached).
+    SessionResumed {
+        backend_session_id: Option<String>,
+        fresh: bool,
+    },
     /// What a client reads for an event type it does not know, sent by a
     /// newer server; its fields are dropped. Clients show nothing for it and
     /// keep going. Only ever produced by deserialisation: a server must never
@@ -122,7 +173,7 @@ pub enum AgentEvent {
 }
 
 /// Every event type, in variant order; the ones in `NOT_HOOKABLE` never pass through plugins.
-pub const EVENT_TYPES: [&str; 17] = [
+pub const EVENT_TYPES: [&str; 23] = [
     "session_started",
     "user_message",
     "assistant_text",
@@ -140,12 +191,29 @@ pub const EVENT_TYPES: [&str; 17] = [
     "relay",
     "custom",
     "mode_changed",
+    "reasoning",
+    "tool_progress",
+    "tunnel",
+    "tunnel_status",
+    "session_suspended",
+    "session_resumed",
 ];
 
-/// Event types recorded by the server itself, or (`mode_changed`) the
-/// backend's word on the permission mode: never passed through plugins,
-/// refused by h7.on.
-pub const NOT_HOOKABLE: [&str; 5] = ["notice", "context", "relay", "custom", "mode_changed"];
+/// Event types recorded by the server itself, the backend's word on the
+/// permission mode (`mode_changed`), or live-only (`tool_progress`): never
+/// passed through plugins, refused by h7.on.
+pub const NOT_HOOKABLE: [&str; 10] = [
+    "notice",
+    "context",
+    "relay",
+    "custom",
+    "mode_changed",
+    "tool_progress",
+    "tunnel",
+    "tunnel_status",
+    "session_suspended",
+    "session_resumed",
+];
 
 impl AgentEvent {
     /// The value of the event's `type` field on the wire; "unknown" for `Unknown`.
@@ -168,6 +236,12 @@ impl AgentEvent {
             AgentEvent::Relay { .. } => "relay",
             AgentEvent::Custom { .. } => "custom",
             AgentEvent::ModeChanged { .. } => "mode_changed",
+            AgentEvent::Reasoning { .. } => "reasoning",
+            AgentEvent::ToolProgress { .. } => "tool_progress",
+            AgentEvent::Tunnel { .. } => "tunnel",
+            AgentEvent::TunnelStatus { .. } => "tunnel_status",
+            AgentEvent::SessionSuspended { .. } => "session_suspended",
+            AgentEvent::SessionResumed { .. } => "session_resumed",
             AgentEvent::Unknown => "unknown",
         }
     }
@@ -187,6 +261,8 @@ pub enum ToolKind {
     Web,
     /// A tool a plugin added (spec §6.2, Milestone 4).
     Plugin,
+    /// An AgentTunnel tool (`h7_send`, `h7_ask`, ...) or a held tunnel message.
+    Tunnel,
     // `#[serde(other)]` must be on the last variant.
     #[default]
     #[serde(other)]
@@ -203,9 +279,23 @@ impl ToolKind {
             Self::Search => "search",
             Self::Web => "web",
             Self::Plugin => "plugin",
+            Self::Tunnel => "tunnel",
             Self::Other => "other",
         }
     }
+}
+
+/// Which output of a tool a `ToolProgress` chunk is. A stream this build does
+/// not know reads as `Text`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputStream {
+    Stdout,
+    Stderr,
+    // `#[serde(other)]` must be on the last variant.
+    #[default]
+    #[serde(other)]
+    Text,
 }
 
 /// How much a `Notice` matters. A level this build does not know (sent by a
@@ -311,6 +401,35 @@ mod tests {
                 view: None,
             },
             AgentEvent::ModeChanged { mode: "m".into() },
+            AgentEvent::Reasoning {
+                id: "r".into(),
+                text: "t".into(),
+                partial: false,
+                summary: false,
+            },
+            AgentEvent::ToolProgress {
+                id: "1".into(),
+                chunk: "c".into(),
+                stream: OutputStream::Stdout,
+                elapsed_ms: None,
+            },
+            AgentEvent::Tunnel {
+                dir: Direction::Out,
+                via: Via::Turn,
+                envelope: Box::new(crate::tunnel::tests::sample_envelope()),
+            },
+            AgentEvent::TunnelStatus {
+                id: "msg_1".into(),
+                status: TunnelStatusKind::Delivered,
+                detail: None,
+            },
+            AgentEvent::SessionSuspended {
+                reason: "server_stop".into(),
+            },
+            AgentEvent::SessionResumed {
+                backend_session_id: None,
+                fresh: true,
+            },
         ];
         let names: Vec<&str> = samples.iter().map(AgentEvent::type_name).collect();
         assert_eq!(names, EVENT_TYPES);
@@ -583,7 +702,7 @@ mod tests {
     #[test]
     fn every_kind_is_named_as_on_the_wire() {
         use ToolKind::*;
-        for kind in [Read, Edit, Shell, Search, Web, Plugin, Other] {
+        for kind in [Read, Edit, Shell, Search, Web, Plugin, Tunnel, Other] {
             assert_eq!(serde_json::to_value(kind).unwrap(), json!(kind.as_str()));
         }
         assert_eq!(ToolKind::default(), ToolKind::Other);
@@ -734,7 +853,7 @@ mod tests {
         .collect();
         assert_eq!(names, ["context", "relay", "custom", "mode_changed"]);
         assert_eq!(
-            &EVENT_TYPES[13..],
+            &EVENT_TYPES[13..17],
             ["context", "relay", "custom", "mode_changed"]
         );
         for name in NOT_HOOKABLE {
@@ -791,5 +910,143 @@ mod tests {
             serde_json::from_str::<M4Event>(&line).unwrap(),
             M4Event::Unknown
         ));
+    }
+
+    #[test]
+    fn v1_events_on_the_wire() {
+        let cases = [
+            (
+                AgentEvent::Reasoning {
+                    id: "m1:0".into(),
+                    text: "hmm".into(),
+                    partial: true,
+                    summary: false,
+                },
+                json!({"type": "reasoning", "id": "m1:0", "text": "hmm", "partial": true}),
+            ),
+            (
+                AgentEvent::Reasoning {
+                    id: "r".into(),
+                    text: "s".into(),
+                    partial: false,
+                    summary: true,
+                },
+                json!({"type": "reasoning", "id": "r", "text": "s", "partial": false, "summary": true}),
+            ),
+            (
+                AgentEvent::ToolProgress {
+                    id: "t".into(),
+                    chunk: String::new(),
+                    stream: OutputStream::Text,
+                    elapsed_ms: Some(1500),
+                },
+                json!({"type": "tool_progress", "id": "t", "stream": "text", "elapsed_ms": 1500}),
+            ),
+            (
+                AgentEvent::TunnelStatus {
+                    id: "msg_1".into(),
+                    status: TunnelStatusKind::Answered,
+                    detail: None,
+                },
+                json!({"type": "tunnel_status", "id": "msg_1", "status": "answered", "detail": null}),
+            ),
+            (
+                AgentEvent::SessionSuspended {
+                    reason: "crash".into(),
+                },
+                json!({"type": "session_suspended", "reason": "crash"}),
+            ),
+            (
+                AgentEvent::SessionResumed {
+                    backend_session_id: Some("b".into()),
+                    fresh: false,
+                },
+                json!({"type": "session_resumed", "backend_session_id": "b", "fresh": false}),
+            ),
+        ];
+        for (event, wire) in cases {
+            assert_eq!(serde_json::to_value(&event).unwrap(), wire);
+            assert_eq!(serde_json::from_value::<AgentEvent>(wire).unwrap(), event);
+        }
+        let tunnel = AgentEvent::Tunnel {
+            dir: Direction::In,
+            via: Via::Context,
+            envelope: Box::new(crate::tunnel::tests::sample_envelope()),
+        };
+        let wire = serde_json::to_value(&tunnel).unwrap();
+        assert_eq!(wire["type"], "tunnel");
+        assert_eq!(wire["dir"], "in");
+        assert_eq!(wire["via"], "context");
+        assert_eq!(serde_json::from_value::<AgentEvent>(wire).unwrap(), tunnel);
+        // A stream from a newer server reads as text; a missing one too.
+        let newer: AgentEvent =
+            serde_json::from_value(json!({"type": "tool_progress", "id": "t", "stream": "pty"}))
+                .unwrap();
+        assert!(matches!(
+            newer,
+            AgentEvent::ToolProgress {
+                stream: OutputStream::Text,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn v1_hookability() {
+        assert!(!NOT_HOOKABLE.contains(&"reasoning"));
+        for name in [
+            "tool_progress",
+            "tunnel",
+            "tunnel_status",
+            "session_suspended",
+            "session_resumed",
+        ] {
+            assert!(NOT_HOOKABLE.contains(&name), "{name}");
+        }
+    }
+
+    /// An M9 client reads the v1 events as `Unknown` and `ToolKind::Tunnel` as `other`.
+    #[test]
+    fn an_m9_client_skips_the_v1_events() {
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum M9Event {
+            #[allow(dead_code)]
+            ModeChanged { mode: String },
+            #[serde(other)]
+            Unknown,
+        }
+        for event in [
+            AgentEvent::SessionSuspended {
+                reason: "server_stop".into(),
+            },
+            AgentEvent::SessionResumed {
+                backend_session_id: None,
+                fresh: true,
+            },
+            AgentEvent::Tunnel {
+                dir: Direction::Out,
+                via: Via::Turn,
+                envelope: Box::new(crate::tunnel::tests::sample_envelope()),
+            },
+        ] {
+            let line = serde_json::to_string(&event).unwrap();
+            assert!(matches!(
+                serde_json::from_str::<M9Event>(&line).unwrap(),
+                M9Event::Unknown
+            ));
+        }
+        #[derive(Deserialize, PartialEq, Debug)]
+        #[serde(rename_all = "snake_case")]
+        enum M9Kind {
+            Plugin,
+            #[serde(other)]
+            Other,
+        }
+        let kind = serde_json::to_string(&ToolKind::Tunnel).unwrap();
+        assert_eq!(
+            serde_json::from_str::<M9Kind>(&kind).unwrap(),
+            M9Kind::Other
+        );
     }
 }

@@ -121,6 +121,13 @@ pub fn render(
         | AgentEvent::Raw { .. }
         // A refused switch comes with a notice of its own.
         | AgentEvent::ModeChanged { .. }
+        // v1 events: shown once their tasks land.
+        | AgentEvent::Reasoning { .. }
+        | AgentEvent::ToolProgress { .. }
+        | AgentEvent::Tunnel { .. }
+        | AgentEvent::TunnelStatus { .. }
+        | AgentEvent::SessionSuspended { .. }
+        | AgentEvent::SessionResumed { .. }
         // An event type from a newer server.
         | AgentEvent::Unknown => Ok(()),
         AgentEvent::Context { text: said, from } => writeln!(

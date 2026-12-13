@@ -81,6 +81,7 @@ pub fn verb(kind: ToolKind) -> &'static str {
         ToolKind::Search => "search",
         ToolKind::Web => "fetch",
         ToolKind::Plugin => "call",
+        ToolKind::Tunnel => "message",
         ToolKind::Other => "use",
     }
 }
@@ -94,6 +95,7 @@ pub fn verb_ing(kind: ToolKind) -> &'static str {
         ToolKind::Search => "searching",
         ToolKind::Web => "fetching",
         ToolKind::Plugin => "calling",
+        ToolKind::Tunnel => "messaging",
         ToolKind::Other => "using",
     }
 }
@@ -102,7 +104,7 @@ pub fn verb_ing(kind: ToolKind) -> &'static str {
 /// the URL, or for a tool of no known kind its own name.
 pub fn target(kind: ToolKind, tool: &str, input: &Value, cwd: &Path) -> Vec<Seg> {
     match kind {
-        ToolKind::Other => vec![Seg::new(sanitize(tool), Tone::Text)],
+        ToolKind::Other | ToolKind::Tunnel => vec![Seg::new(sanitize(tool), Tone::Text)],
         ToolKind::Plugin => vec![Seg::new(sanitize(&tools::plugin_label(tool)), Tone::Text)],
         ToolKind::Edit => {
             let files = diff::from_input(tool, input);
@@ -196,7 +198,7 @@ pub fn question(agent: &str, prompt: &ApprovalPrompt, width: usize, g: &Glyphs) 
         ToolKind::Edit | ToolKind::Read => "this file",
         ToolKind::Web => "this page",
         ToolKind::Search => "this search",
-        ToolKind::Plugin | ToolKind::Other => "this tool",
+        ToolKind::Plugin | ToolKind::Tunnel | ToolKind::Other => "this tool",
     };
     vec![
         vec![bold(format!("Allow {agent} to {verb} {this}?"))],
