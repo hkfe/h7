@@ -30,6 +30,10 @@ pub enum PluginCommand {
     Reload {
         /// Plugin to reload; all of them when omitted.
         name: Option<String>,
+        /// Reload even while the plugin has running tasks, cancelling them. Without it a
+        /// busy plugin is not reloaded: the command lists its tasks and exits 1.
+        #[arg(long)]
+        force: bool,
     },
     /// Load a plugin and keep it on across restarts.
     Enable { name: String },
@@ -130,12 +134,12 @@ pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
                 }
                 Ok(ExitCode::SUCCESS)
             }
-            PluginCommand::Reload { name } => {
+            PluginCommand::Reload { name, force } => {
                 let wanted = name.clone();
                 let Some(list) = call::<_, PluginListResult>(
                     &client,
                     method::PLUGIN_RELOAD,
-                    PluginReloadParams { name },
+                    PluginReloadParams { name, force },
                     wanted.as_deref(),
                 )
                 .await?
@@ -494,7 +498,9 @@ pub(crate) async fn call<P: Serialize, R: DeserializeOwned>(
             Ok(None)
         }
         Err(ClientError::Rpc(e))
-            if e.code == code::PLUGIN_FAILED || e.code == code::APPROVAL_STALE =>
+            if e.code == code::PLUGIN_FAILED
+                || e.code == code::APPROVAL_STALE
+                || e.code == code::PLUGIN_BUSY =>
         {
             eprintln!("h7: {}", printable(&e.message));
             Ok(None)
@@ -533,6 +539,23 @@ fn reloaded_line(info: &PluginInfo) -> String {
     line
 }
 
+/// The DETAIL column: what is running and a pending reload, then the plugin's detail.
+fn detail_text(info: &PluginInfo) -> String {
+    let mut parts = Vec::new();
+    let busy = info.tasks.len() + info.in_flight as usize;
+    if info.reload_pending {
+        let plural = if busy == 1 { "" } else { "s" };
+        parts.push(format!("reload pending ({busy} task{plural})"));
+    } else if !info.tasks.is_empty() {
+        let names: Vec<&str> = info.tasks.iter().map(|t| t.name.as_str()).collect();
+        parts.push(format!("running: {}", names.join(", ")));
+    }
+    if let Some(detail) = &info.detail {
+        parts.push(detail.clone());
+    }
+    parts.join("; ")
+}
+
 /// `NAME  STATE  COMMANDS  TOOLS  DETAIL`, columns aligned; "-" for empty
 /// lists; "no plugins in <dir>" when there are none.
 pub fn list_text(infos: &[PluginInfo], dir: &Path) -> String {
@@ -558,7 +581,7 @@ pub fn list_text(infos: &[PluginInfo], dir: &Path) -> String {
             state_name(info.state).to_string(),
             join(&info.commands, "/"),
             join(&info.tools, ""),
-            printable(info.detail.as_deref().unwrap_or("")),
+            printable(&detail_text(info)),
         ]);
     }
     let mut widths = [0usize; 5];
@@ -626,6 +649,9 @@ mod tests {
                 tools: vec![],
                 status: false,
                 permissions: None,
+                tasks: Vec::new(),
+                in_flight: 0,
+                reload_pending: false,
             }],
             Path::new("/h/plugins"),
         );
@@ -662,6 +688,9 @@ mod tests {
                 tools: vec!["note_add".into()],
                 status: false,
                 permissions: None,
+                tasks: Vec::new(),
+                in_flight: 0,
+                reload_pending: false,
             },
             PluginInfo {
                 name: "broken".into(),
@@ -671,6 +700,9 @@ mod tests {
                 tools: vec![],
                 status: false,
                 permissions: None,
+                tasks: Vec::new(),
+                in_flight: 0,
+                reload_pending: false,
             },
         ];
         assert_eq!(
@@ -695,6 +727,9 @@ mod tests {
                 memory: vec![h7_protocol::plugin::MemoryScope::Global],
                 ..Default::default()
             }),
+            tasks: Vec::new(),
+            in_flight: 0,
+            reload_pending: false,
         };
         assert_eq!(
             list_text(&[info], Path::new("/h/plugins")),
@@ -710,5 +745,35 @@ mod tests {
             list_text(&[], Path::new("/h/plugins")),
             "no plugins in /h/plugins\n"
         );
+    }
+
+    #[test]
+    fn the_detail_shows_running_tasks_and_a_pending_reload() {
+        let task = |id: u64, name: &str| h7_protocol::plugin::PluginTask {
+            id,
+            name: name.into(),
+            started_at_ms: 1,
+        };
+        let mut info = PluginInfo {
+            name: "d".into(),
+            state: PluginState::Loaded,
+            detail: None,
+            commands: vec![],
+            tools: vec![],
+            status: false,
+            permissions: None,
+            tasks: vec![task(1, "dispatch #52: waiting for CI"), task(2, "task 2")],
+            in_flight: 0,
+            reload_pending: false,
+        };
+        assert_eq!(
+            detail_text(&info),
+            "running: dispatch #52: waiting for CI, task 2"
+        );
+        info.reload_pending = true;
+        info.detail = Some("note".into());
+        assert_eq!(detail_text(&info), "reload pending (2 tasks); note");
+        info.tasks.truncate(1);
+        assert_eq!(detail_text(&info), "reload pending (1 task); note");
     }
 }

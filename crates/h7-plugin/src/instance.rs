@@ -30,6 +30,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use crate::api::ctx::{command_ctx, hook_ctx, status_ctx, tool_ctx, ui_ctx};
 use crate::api::peers::PeerError;
 use crate::api::system::SystemState;
+use crate::api::task::{TaskBoard, Tasks};
 use crate::api::ui::UiCx;
 use crate::api::{self, ApiContext, LogLevel};
 use crate::check::{may_drop, refuse_change};
@@ -440,6 +441,8 @@ pub struct PluginHandle {
     queued: AtomicUsize,
     /// Its `plugin.toml`, when it has one: the version and `[dependencies]`.
     manifest: Option<crate::permissions::Manifest>,
+    /// Its running tasks and in-flight commands and tool calls (the reload guard).
+    board: TaskBoard,
 }
 
 impl PluginHandle {
@@ -458,8 +461,10 @@ impl PluginHandle {
         let budgets = config.budgets.clone();
         let permissions = (!config.grants.set().is_empty()).then(|| config.grants.set().clone());
         let manifest = config.manifest.clone();
+        let board = TaskBoard::default();
         let args = ThreadArgs {
             config,
+            board: board.clone(),
             // So that `h7.log` lines of the plugin thread reach the server's log.
             dispatch: tracing::dispatcher::get_default(Clone::clone),
             jobs: jobs_rx,
@@ -488,11 +493,17 @@ impl PluginHandle {
             running: running_rx,
             queued: AtomicUsize::new(0),
             manifest,
+            board,
         })
     }
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// What the plugin is busy with: running tasks, in-flight commands and tool calls.
+    pub fn board(&self) -> &TaskBoard {
+        &self.board
     }
 
     /// `[plugin] version`, `0.0.0` when absent.
@@ -723,6 +734,7 @@ impl PluginHandle {
         if !self.is_running() {
             return Err(Fault::Stopped.to_string());
         }
+        let _in_flight = self.board.in_flight();
         let deadline = Instant::now() + self.budgets.command;
         let answer = self
             .submit(deadline, |reply| Job::Command {
@@ -853,6 +865,7 @@ impl PluginHandle {
             Ok(bytes) if bytes.len() <= TOOL_IO_BYTES => {}
             _ => return tool_error("the tool input is too large"),
         }
+        let _in_flight = self.board.in_flight();
         let deadline = Instant::now() + budget;
         let answer = self
             .submit(deadline, |reply| Job::Tool {
@@ -928,6 +941,7 @@ fn tool_timeout() -> ToolCallResult {
 
 struct ThreadArgs {
     config: InstanceConfig,
+    board: TaskBoard,
     dispatch: tracing::Dispatch,
     jobs: mpsc::Receiver<Job>,
     ready: oneshot::Sender<Result<(Loaded, u32), String>>,
@@ -1012,6 +1026,7 @@ struct Ready {
 /// Builds the state and runs `init.luau`.
 async fn load(
     config: InstanceConfig,
+    board: TaskBoard,
     health: &Arc<HealthTx>,
     faults: Arc<FaultCounter>,
 ) -> Result<Ready, String> {
@@ -1044,7 +1059,7 @@ async fn load(
         registry: Rc::clone(&registry),
         link: link.clone(),
         sends: Default::default(),
-        tasks: Default::default(),
+        tasks: RefCell::new(Tasks::with_board(board)),
         ext: Default::default(),
         peers,
         grants: Rc::new(grants),
@@ -1132,6 +1147,7 @@ async fn load(
 async fn plugin_main(args: ThreadArgs) {
     let ThreadArgs {
         config,
+        board,
         dispatch,
         mut jobs,
         ready,
@@ -1147,7 +1163,7 @@ async fn plugin_main(args: ThreadArgs) {
         loaded,
         mask,
         watch: _watch,
-    } = match load(config, &health, faults).await {
+    } = match load(config, board, &health, faults).await {
         Ok(ready) => ready,
         Err(error) => {
             let _ = ready.send(Err(error));

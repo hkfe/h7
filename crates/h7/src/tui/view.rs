@@ -3237,6 +3237,9 @@ mod tests {
                 exec: vec!["git".into()],
                 ..PermissionSet::default()
             }),
+            tasks: Vec::new(),
+            in_flight: 0,
+            reload_pending: false,
         })));
         past_guard(&mut app);
         let s = resized(&mut app, 100, 30);

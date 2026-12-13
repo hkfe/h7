@@ -1559,6 +1559,9 @@ impl PluginHost for ReviewHost {
             tools: Vec::new(),
             status: false,
             permissions: Some(git_permissions()),
+            tasks: Vec::new(),
+            in_flight: 0,
+            reload_pending: false,
         }]
     }
     async fn reload(&self, _: Option<&str>) -> Result<Vec<PluginInfo>, PluginError> {

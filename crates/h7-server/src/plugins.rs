@@ -35,6 +35,23 @@ pub enum PluginError {
     /// An approval for permissions that differ from the plugin's manifest now.
     #[error("{0}")]
     Stale(String),
+    /// A reload without `force` of a plugin that is busy: what it is busy with.
+    #[error("plugin {plugin} is busy: {} (reload with --force to cancel and reload now)", .running.join(", "))]
+    Busy {
+        plugin: String,
+        running: Vec<String>,
+    },
+}
+
+/// How a reload treats a plugin that has running tasks or in-flight calls (the reload guard).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReloadMode {
+    /// Reload now, cancelling the tasks (`--force`, installs, removals).
+    Force,
+    /// Refuse with [`PluginError::Busy`] (`h7 plugin reload` without `--force`).
+    Refuse,
+    /// Wait for the tasks to end, at most 10 minutes, then reload (a file changed).
+    WhenIdle,
 }
 
 /// Why a core action a plugin asked for failed.
@@ -351,7 +368,17 @@ pub trait PluginHost: Send + Sync {
     async fn status(&self, cx: &StatusCx) -> Vec<StatusSegment>;
     fn list(&self) -> Vec<PluginInfo>;
     /// One plugin, or (None) every plugin, picking up new and removed directories.
+    /// Running tasks are cancelled ([`ReloadMode::Force`]).
     async fn reload(&self, name: Option<&str>) -> Result<Vec<PluginInfo>, PluginError>;
+    /// [`reload`](Self::reload), with `mode` saying what happens to a busy plugin. A host
+    /// without tasks reloads at once.
+    async fn reload_with(
+        &self,
+        name: Option<&str>,
+        _mode: ReloadMode,
+    ) -> Result<Vec<PluginInfo>, PluginError> {
+        self.reload(name).await
+    }
     async fn set_enabled(&self, name: &str, enabled: bool) -> Result<PluginInfo, PluginError>;
     /// Changes value whenever commands, tools or status functions may have changed.
     fn changes(&self) -> watch::Receiver<u64>;

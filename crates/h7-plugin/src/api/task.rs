@@ -12,13 +12,19 @@
 //! drops the running call at once (its server-side work is aborted through
 //! `AbortOnDrop`, as for a job cut at its budget). Stopping the plugin drops
 //! every task without running `finally`.
+//!
+//! Every running task is also on the plugin's [`TaskBoard`], which the server
+//! side reads: a task's name (`opts.name`, default `task <id>`), when it
+//! started and the sessions it sent to. A reload waits for, or refuses over,
+//! what is on the board (the reload guard), and names the tasks it cancels.
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::FutureExt;
 use mlua::{Function, IntoLuaMulti, Lua, MultiValue, Table, Value, WeakLua};
@@ -90,15 +96,165 @@ impl TaskEntry {
     }
 }
 
+/// A running task as the server sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardTask {
+    pub id: u64,
+    pub name: String,
+    pub started_at_ms: u64,
+    /// The sessions it sent to (`h7.sessions.send`, `create`), for the notice when it is cancelled.
+    pub sessions: BTreeSet<String>,
+}
+
+#[derive(Default)]
+struct BoardInner {
+    tasks: BTreeMap<u64, BoardTask>,
+    /// Commands and tool calls running in the plugin.
+    in_flight: usize,
+}
+
+/// What one plugin is busy with, shared between its thread and the server: its running tasks
+/// and its in-flight commands and tool calls. Moves `changes` on every change.
+#[derive(Clone)]
+pub struct TaskBoard {
+    inner: Arc<Mutex<BoardInner>>,
+    changes: Arc<watch::Sender<u64>>,
+}
+
+impl Default for TaskBoard {
+    fn default() -> Self {
+        TaskBoard {
+            inner: Arc::default(),
+            changes: Arc::new(watch::channel(0).0),
+        }
+    }
+}
+
+/// Counts one command or tool call as in flight while it lives.
+pub struct InFlight(TaskBoard);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0
+            .update(|b| b.in_flight = b.in_flight.saturating_sub(1));
+    }
+}
+
+impl TaskBoard {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BoardInner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn update(&self, f: impl FnOnce(&mut BoardInner)) {
+        f(&mut self.lock());
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    fn add(&self, id: u64, name: String) {
+        let started_at_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        self.update(|b| {
+            b.tasks.insert(
+                id,
+                BoardTask {
+                    id,
+                    name,
+                    started_at_ms,
+                    sessions: BTreeSet::new(),
+                },
+            );
+        });
+    }
+
+    fn remove(&self, id: u64) {
+        self.update(|b| {
+            b.tasks.remove(&id);
+        });
+    }
+
+    pub(crate) fn note_session(&self, id: u64, session: &str) {
+        let mut inner = self.lock();
+        if let Some(task) = inner.tasks.get_mut(&id) {
+            task.sessions.insert(session.to_owned());
+        }
+    }
+
+    /// Counts a command or tool call until the guard drops.
+    pub fn in_flight(&self) -> InFlight {
+        self.update(|b| b.in_flight += 1);
+        InFlight(self.clone())
+    }
+
+    /// The running tasks, oldest first.
+    pub fn tasks(&self) -> Vec<BoardTask> {
+        self.lock().tasks.values().cloned().collect()
+    }
+
+    /// Commands and tool calls in flight.
+    pub fn in_flight_count(&self) -> usize {
+        self.lock().in_flight
+    }
+
+    /// True while a task runs or a command or tool call is in flight.
+    pub fn busy(&self) -> bool {
+        let inner = self.lock();
+        !inner.tasks.is_empty() || inner.in_flight > 0
+    }
+
+    /// What is running, for messages: the task names, then `N commands or tool calls`.
+    pub fn describe(&self) -> Vec<String> {
+        let inner = self.lock();
+        let mut items: Vec<String> = inner.tasks.values().map(|t| t.name.clone()).collect();
+        match inner.in_flight {
+            0 => {}
+            1 => items.push("1 command or tool call".into()),
+            n => items.push(format!("{n} commands or tool calls")),
+        }
+        items
+    }
+
+    /// Moves on every change.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+}
+
+tokio::task_local! {
+    /// The task whose call is being polled, and its board, so that host functions know which
+    /// task acts.
+    static CURRENT: (u64, TaskBoard);
+}
+
+/// The task whose call is being polled now, if any, with its board.
+pub(crate) fn current_task() -> Option<(u64, TaskBoard)> {
+    CURRENT.try_with(Clone::clone).ok()
+}
+
+/// Notes that the task running now, if any, sent to `session`.
+pub(crate) fn note_session(session: &str) {
+    let _ = CURRENT.try_with(|(id, board)| board.note_session(*id, session));
+}
+
 /// The tasks of one plugin state (`ApiContext.tasks`).
 #[derive(Default)]
 pub struct Tasks {
     next_id: u64,
     entries: HashMap<u64, Rc<TaskEntry>>,
     finished: VecDeque<u64>,
+    /// The running tasks as the server sees them.
+    board: TaskBoard,
 }
 
 impl Tasks {
+    /// Tasks that show on `board`.
+    pub fn with_board(board: TaskBoard) -> Self {
+        Tasks {
+            board,
+            ..Tasks::default()
+        }
+    }
+
     fn get(&self, id: u64) -> Option<Rc<TaskEntry>> {
         self.entries.get(&id).cloned()
     }
@@ -124,13 +280,18 @@ struct Options {
     timeout: Duration,
     parent: Option<u64>,
     finally: Option<Function>,
+    name: Option<String>,
 }
+
+/// The longest task name kept, in bytes.
+const TASK_NAME_BYTES: usize = 200;
 
 fn options(value: Value) -> Result<Options, HostError> {
     let mut options = Options {
         timeout: TASK_BUDGET,
         parent: None,
         finally: None,
+        name: None,
     };
     let table = match value {
         Value::Nil => return Ok(options),
@@ -161,6 +322,26 @@ fn options(value: Value) -> Result<Options, HostError> {
             options.parent = Some(whole_ms(&value).ok_or_else(|| {
                 HostError::invalid_argument("h7.task.spawn: parent must be a task")
             })?)
+        }
+    }
+    match table.raw_get::<Value>("name").map_err(lua_error)? {
+        Value::Nil => {}
+        Value::String(name) => {
+            let name = name.to_string_lossy();
+            let name: String = name
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            let mut end = name.len().min(TASK_NAME_BYTES);
+            while !name.is_char_boundary(end) {
+                end -= 1;
+            }
+            options.name = Some(name[..end].trim().to_owned()).filter(|n| !n.is_empty());
+        }
+        _ => {
+            return Err(HostError::invalid_argument(
+                "h7.task.spawn: name must be a string",
+            ));
         }
     }
     match table.raw_get::<Value>("finally").map_err(lua_error)? {
@@ -292,6 +473,8 @@ fn spawn(lua: &Lua, cx: &Rc<ApiContext>, f: Value, opts: Value) -> Result<u64, H
         done: watch::channel(false).0,
     });
     tasks.entries.insert(id, Rc::clone(&entry));
+    let name = options.name.unwrap_or_else(|| format!("task {id}"));
+    tasks.board.add(id, name);
     drop(tasks);
     if let Some(parent) = parent {
         parent.children.borrow_mut().push(id);
@@ -349,7 +532,11 @@ fn stop_on_panic(cx: &ApiContext, payload: Box<dyn Any + Send>) {
 
 async fn run(cx: Rc<ApiContext>, weak: WeakLua, entry: Rc<TaskEntry>, f: Function) {
     // `None`: the state is being dropped or the plugin is stopping; nothing more runs.
-    let Some(result) = call(&cx, &weak, &f, (), entry.deadline).await else {
+    let board = cx.tasks.borrow().board.clone();
+    let Some(result) = CURRENT
+        .scope((entry.id, board), call(&cx, &weak, &f, (), entry.deadline))
+        .await
+    else {
         return;
     };
     let outcome = match result {
@@ -433,7 +620,9 @@ async fn finish(cx: Rc<ApiContext>, weak: WeakLua, entry: Rc<TaskEntry>, outcome
     }
     *entry.outcome.borrow_mut() = Some(outcome);
     entry.done.send_replace(true);
-    cx.tasks.borrow_mut().finished(entry.id);
+    let mut tasks = cx.tasks.borrow_mut();
+    tasks.board.remove(entry.id);
+    tasks.finished(entry.id);
 }
 
 /// `{ status, value?, error = { code, message }? }` for `finally`.

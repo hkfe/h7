@@ -238,6 +238,7 @@ impl Harness {
                 method::PLUGIN_RELOAD,
                 PluginReloadParams {
                     name: name.map(Into::into),
+                    force: false,
                 },
             )
             .await?;
@@ -962,6 +963,7 @@ async fn events_flow_during_a_reload() {
         method::PLUGIN_RELOAD,
         PluginReloadParams {
             name: Some("p".into()),
+            force: false,
         },
     );
     tokio::pin!(reload);
@@ -1281,5 +1283,199 @@ async fn a_plugin_needing_a_newer_api_is_not_loaded_and_says_why() {
     );
     let today = list.iter().find(|p| p.name == "today").unwrap();
     assert_eq!(today.state, PluginState::Loaded, "{:?}", today.detail);
+    h.finish().await;
+}
+
+/// A plugin whose `/start` spawns a named task that sends to the session, then waits until
+/// `/finish`. Its hook marks texts with `mark`.
+fn busy_plugin(mark: &str) -> String {
+    format!(
+        r#"local done = false
+h7.command("start", function(args, ctx)
+    h7.task.spawn(function()
+        ctx.send("from task")
+        while not done do h7.sleep(20) end
+    end, {{ name = "waiting for CI", timeout = 120000 }})
+end)
+h7.command("finish", function() done = true end)
+h7.on("assistant_text", function(e) e.text = e.text .. "{mark}" return e end)"#
+    )
+}
+
+impl Harness {
+    async fn command(&self, name: &str) {
+        let _: Empty = self
+            .client
+            .request(
+                method::COMMAND_RUN,
+                CommandRunParams {
+                    session_id: self.session.clone(),
+                    name: name.into(),
+                    args: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn reload_forced(&self, name: &str) -> Result<Vec<PluginInfo>, ClientError> {
+        let result: PluginListResult = self
+            .client
+            .request(
+                method::PLUGIN_RELOAD,
+                PluginReloadParams {
+                    name: Some(name.into()),
+                    force: true,
+                },
+            )
+            .await?;
+        Ok(result.plugins)
+    }
+
+    /// Starts the busy plugin's task and waits for the turn it sent.
+    async fn start_task(&mut self) {
+        let ends = self.ends();
+        self.command("start").await;
+        self.until("the task's turn", |h| h.ends() > ends).await;
+    }
+}
+
+#[tokio::test]
+async fn a_running_task_shows_by_name_and_a_reload_without_force_is_refused() {
+    let home = TempHome::new();
+    place(&home, "p", &busy_plugin("1"));
+    let mut h = serve().await;
+    h.start_task().await;
+    let info = h.info("p").await.unwrap();
+    assert_eq!(info.tasks.len(), 1, "{info:?}");
+    assert_eq!(info.tasks[0].name, "waiting for CI");
+    assert!(info.tasks[0].started_at_ms > 0);
+    assert!(!info.reload_pending);
+
+    let error = h.reload(Some("p")).await.unwrap_err();
+    assert_eq!(rpc_code(&error), code::PLUGIN_BUSY);
+    let ClientError::Rpc(rpc) = &error else {
+        panic!("{error:?}")
+    };
+    assert!(rpc.message.contains("waiting for CI"), "{}", rpc.message);
+    assert_eq!(rpc.data, Some(json!({ "tasks": ["waiting for CI"] })));
+    // Every plugin at once is refused too.
+    assert_eq!(
+        rpc_code(&h.reload(None).await.unwrap_err()),
+        code::PLUGIN_BUSY
+    );
+
+    // Once the task ends, the reload goes through.
+    h.command("finish").await;
+    let deadline = Instant::now() + WAIT;
+    while !h.info("p").await.unwrap().tasks.is_empty() {
+        assert!(Instant::now() < deadline, "the task never ended");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(h.reload(Some("p")).await.is_ok());
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn a_forced_reload_cancels_the_task_and_says_so_in_its_session() {
+    let home = TempHome::new();
+    place(&home, "p", &busy_plugin("1"));
+    let mut h = serve().await;
+    h.start_task().await;
+    place(&home, "p", &busy_plugin("2"));
+    let infos = h.reload_forced("p").await.unwrap();
+    assert!(infos[0].tasks.is_empty(), "{infos:?}");
+    h.until("the cancel notice", |h| {
+        h.events().iter().any(|e| {
+            matches!(e, AgentEvent::Notice { level: NoticeLevel::Warn, text }
+                if text == "plugin p: task \"waiting for CI\" was cancelled (the plugin reloaded)")
+        })
+    })
+    .await;
+    assert_eq!(Harness::last_text(&h.turn("x").await), "echo: x2");
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn a_watcher_reload_waits_for_a_running_task_and_runs_when_it_ends() {
+    let home = TempHome::new();
+    place(&home, "p", &busy_plugin("1"));
+    let mut h = serve().await;
+    h.start_task().await;
+    let host: Arc<dyn PluginHost> = h.manager.clone();
+    let plugins = home.path().join("plugins");
+    place(&home, "p", &busy_plugin("2"));
+    let batch = BTreeSet::from([plugins.join("p").join("init.luau")]);
+    let outcome = h7_server::file_watch::reload_touched(&host, None, &plugins, &batch).await;
+    assert!(outcome[0].1.is_ok());
+    let info = h.info("p").await.unwrap();
+    assert!(info.reload_pending, "{info:?}");
+    assert_eq!(info.tasks.len(), 1);
+    // The old version still runs, and a second change keeps the reload pending.
+    assert_eq!(Harness::last_text(&h.turn("x").await), "echo: x1");
+    h7_server::file_watch::reload_touched(&host, None, &plugins, &batch).await;
+    assert!(h.info("p").await.unwrap().reload_pending);
+
+    h.command("finish").await;
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let info = h.info("p").await.unwrap();
+        if !info.reload_pending && info.tasks.is_empty() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the reload never ran: {info:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(Harness::last_text(&h.turn("x").await), "echo: x2");
+    // No task was cancelled, so no notice.
+    assert!(
+        !h.events()
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Notice { text, .. } if text.contains("cancelled"))),
+        "{:?}",
+        h.events()
+    );
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn tasks_without_a_name_are_task_and_their_id_and_several_run_at_once() {
+    let home = TempHome::new();
+    place(
+        &home,
+        "p",
+        r#"local done = false
+h7.command("go", function()
+    for _ = 1, 2 do
+        h7.task.spawn(function()
+            -- A task may spawn another while it runs.
+            h7.task.spawn(function() while not done do h7.sleep(20) end end, { name = "child" })
+            while not done do h7.sleep(20) end
+        end)
+    end
+end)
+h7.command("stop", function() done = true end)"#,
+    );
+    let h = serve().await;
+    h.command("go").await;
+    let deadline = Instant::now() + WAIT;
+    let names = loop {
+        let mut names: Vec<String> = h
+            .info("p")
+            .await
+            .unwrap()
+            .tasks
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        names.sort();
+        if names.len() == 4 {
+            break names;
+        }
+        assert!(Instant::now() < deadline, "{names:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(names, ["child", "child", "task 1", "task 2"]);
+    h.command("stop").await;
     h.finish().await;
 }

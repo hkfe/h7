@@ -182,6 +182,9 @@ impl PluginHost for StubHost {
             tools: vec![],
             status: false,
             permissions: None,
+            tasks: Vec::new(),
+            in_flight: 0,
+            reload_pending: false,
         })
     }
 

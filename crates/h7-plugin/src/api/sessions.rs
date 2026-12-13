@@ -23,7 +23,7 @@ use h7_server::session::{HISTORY_LIMIT, LabelChanges, WaitFor};
 use mlua::{Lua, Table, Value};
 use serde::Serialize;
 
-use super::{ApiContext, core_host_error, host_async_reply, host_fn};
+use super::{ApiContext, core_host_error, host_async_reply, host_fn, task};
 use crate::convert::to_lua;
 use crate::error::{ErrorCode, HostError};
 use crate::limits::{SESSION_SENDS_PER_MINUTE, WAIT_DEFAULT};
@@ -328,6 +328,8 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
                 Ok((params, labels))
             })();
             let (l, name) = (l.clone(), me.clone());
+            // The task creating it drives it (named in a notice if the task is cancelled).
+            let driver = task::current_task();
             async move {
                 let (params, labels) = prepared?;
                 on_server(l, move |actions| async move {
@@ -337,6 +339,9 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
                         refuse_unasked_mode(&backend, params.permission_mode.as_deref(), &granted)?;
                     }
                     let id = actions.create(&name, params).await?;
+                    if let Some((task, board)) = driver {
+                        board.note_session(task, &id);
+                    }
                     if let Some(labels) = labels {
                         actions.label(&id, labels).map_err(|error| {
                             CoreError::Invalid(format!(
@@ -370,6 +375,7 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
                     other => Some(text_arg(&other, "sessions.send: from")?),
                 };
                 rate_check(&log)?;
+                task::note_session(&id);
                 Ok((id, text, from))
             })();
             let (l, name) = (l.clone(), me.clone());

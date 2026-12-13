@@ -236,7 +236,7 @@ Background work beyond a command's 10 s.
 
 | Function | Description |
 |---|---|
-| `h7.task.spawn(fn, { timeout?, parent?, finally? })` | Start `fn(task)` in the background. Returns a task with `join()`, `cancel()` and `status()`. |
+| `h7.task.spawn(fn, { timeout?, parent?, finally?, name? })` | Start `fn(task)` in the background. Returns a task with `join()`, `cancel()` and `status()`. `name` (default `task <id>`) is what `h7 plugin list` and the reload guard show. |
 | `h7.task.any(tasks)` | Wait for the first of several tasks. |
 
 A task's budget is 30 minutes by default and 4 hours at most, never later
@@ -302,7 +302,10 @@ the plugin needs that scope in its `memory` grant.
 `h7.workflow` and `h7.mailbox` are H7's Luau standard library, embedded in
 the binary and loaded into every plugin. They register nothing and are not
 plugins. Workflows and tasks do not survive a plugin reload or a server
-restart.
+restart, but a reload never drops them silently: a file change waits for the
+running tasks (at most 10 minutes), `h7 plugin reload` refuses without
+`--force`, and a task that is cancelled anyway is named in a warning in every
+session it sent to.
 
 ## h7.ui
 

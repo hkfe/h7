@@ -123,6 +123,9 @@ impl StubHost {
             tools: vec!["echo".into()],
             status: false,
             permissions: None,
+            tasks: Vec::new(),
+            in_flight: 0,
+            reload_pending: false,
         }
     }
 }

@@ -233,6 +233,7 @@ impl Harness {
                 method::PLUGIN_RELOAD,
                 PluginReloadParams {
                     name: name.map(Into::into),
+                    force: false,
                 },
             )
             .await?;
