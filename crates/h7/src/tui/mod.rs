@@ -20,6 +20,8 @@ pub mod layout;
 pub mod markdown;
 pub mod modes;
 pub mod os;
+pub mod plugin_work;
+pub mod plugins;
 pub mod popup;
 pub mod question;
 pub mod rows;
@@ -815,6 +817,26 @@ impl Requests {
                     ))
                 },
             ),
+            Effect::PluginsList => answer(
+                client.start_request(method::PLUGIN_LIST, Empty {}),
+                |listed: PluginListResult| {
+                    Some(Outcome::Action(Action::PluginsListed(listed.plugins)))
+                },
+            ),
+            Effect::PluginCatalog => Box::pin(async {
+                let catalog = plugin_work::load_catalog().await.map(Box::new);
+                Ok(Some(Outcome::Action(Action::PluginCatalog(catalog))))
+            }),
+            Effect::PluginOp(op) => {
+                let client = Arc::clone(client);
+                let op = op.clone();
+                Box::pin(async move {
+                    let outcome = plugin_work::run(client, op).await;
+                    Ok(Some(Outcome::Action(Action::PluginOpDone(Box::new(
+                        outcome,
+                    )))))
+                })
+            }
             Effect::ListJobs => answer(
                 client.start_request(method::PLUGIN_JOBS, PluginJobsParams::default()),
                 |listed: PluginJobsResult| Some(Outcome::Action(Action::Jobs(listed.jobs))),
@@ -949,6 +971,9 @@ fn failure(effect: &Effect, error: &ClientError) -> String {
         Effect::MentionComplete { .. } => "could not ask for mentions",
         Effect::ListPlugins => "could not list plugins",
         Effect::ListJobs => "could not list jobs",
+        Effect::PluginsList => "could not list plugins",
+        // These answer with their own errors.
+        Effect::PluginCatalog | Effect::PluginOp(_) => return error.to_string(),
         Effect::CancelJob { .. } => "could not cancel the job",
         Effect::AttachUi => "could not show plugin panels",
         Effect::ReportFocus(_) => "could not report the focus",

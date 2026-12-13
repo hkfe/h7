@@ -136,6 +136,17 @@ h7 plugin enable <name>     # load it and keep it on
 
 Disabled plugins are recorded in `<home>/plugins.json`.
 
+In the window, `/plugins` does all of this without leaving it. The
+**Installed** tab lists every plugin with its state, version, commands and an
+available update: Enter shows the details, `a` approves (it shows the whole
+permission list first and asks `y/n`), `e` and `d` enable and disable, `u`
+updates and `r` removes after `y/n`. The **Browse** tab lists the plugins of
+your registries' cached indexes, installed ones marked: `/` filters, `i`
+installs, and a plugin that asks for permissions goes straight to the approval
+question. `R` fetches the registries again (`h7 registry update`); what runs,
+and any error, shows in the line under the list. `/plugins` is part of H7,
+never a plugin: no plugin can open it or answer its questions.
+
 If a plugin misbehaves badly, start the server without any plugin:
 
 ```sh

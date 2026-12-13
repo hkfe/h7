@@ -9,7 +9,7 @@ backend.
 directory and H7 never writes one. Every plugin on your machine is one you
 wrote, copied or installed. First-party plugins (`tests`, `git`, `memory`,
 ...) are optional installs from the default registry (`h7 registry update`,
-then `h7 plugin install <name>`); their sources live in the repository's
+then `h7 plugin install <name>`, or `/plugins` in the window); their sources live in the repository's
 `h7-plugins/plugins-source/`.
 A plugin runs inside the server, so only use code you trust.
 

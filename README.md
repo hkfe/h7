@@ -390,6 +390,7 @@ hidden behind it in the window.
 | `/close` | close this session (asks `y/n`) |
 | `/panels` | focus the next plugin panel; esc returns to the input |
 | `/jobs` | the plugins' durable jobs with state, plugin and age; enter shows one, `c` cancels it after `y/n` |
+| `/plugins` | manage plugins: the Installed tab (state, version, update available; enter for details, `a` approve, `e`/`d` enable/disable, `u` update, `r` remove) and the Browse tab (the registries' plugins; `/` filters, `i` installs); `R` fetches the registries; tab switches |
 | `/model [name]` | switch the model; without a name, an inline list |
 | `/permissions [mode]` | switch the permission mode; without a mode, an inline list |
 | `/retry` | send the session's last failed message again (see [Resume](#resume)) |
@@ -749,7 +750,7 @@ A plugin lives in `<home>/plugins/<name>/init.luau`, with an optional
 of `a-z`, `0-9`, `_` and `-`, starting with a letter or digit. Each plugin has
 its own thread and its own sandboxed Luau state. A plugin that asks for
 permissions does not run until you approve exactly that list (an approval card
-in the UI, or `h7 plugin approve <name>`); any change asks again. Approvals
+in the UI, `a` in `/plugins`, or `h7 plugin approve <name>`); any change asks again. Approvals
 stay on the machine: they never travel with a profile.
 
 The full guide and reference are in the book:
@@ -919,6 +920,11 @@ format is described in [`h7-plugins/README.md`](h7-plugins/README.md).
 - `h7 plugin update` refuses a folder edited by hand unless `--force`; an
   update whose permissions change asks again. `h7 plugin remove` deletes the
   folder, drops it from the lock and forgets its approval.
+- In the window, `/plugins` does the same: its Browse tab lists the cached
+  indexes (`R` runs `h7 registry update`), `i` installs and goes straight to
+  the approval of what the plugin asks for, and the Installed tab updates,
+  enables, disables and removes. It runs the same code as the commands, on
+  this machine; the server still writes every approval.
 - `h7 registry entry <name> <source> <commit> --version V` prints an index
   entry (with the checksum and permissions read from the plugin) for registry
   maintainers.

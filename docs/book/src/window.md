@@ -132,6 +132,7 @@ as a message.
 | `/close` | Closes this session (asks `y/n`). |
 | `/panels` | Focuses the next plugin panel; Esc returns to the input. |
 | `/jobs` | The plugins' durable jobs, with state, plugin and age; Enter shows one, `c` cancels it after `y/n` (see [Long work](plugins/jobs.md)). |
+| `/plugins` | Manages plugins in two tabs (Tab switches). **Installed**: each plugin with its state (loaded, needs approval, disabled, failed and why), version, commands and an available update; Enter shows its details (description, permissions in plain words, commands, tools, source), `a` approves after showing every permission and asking `y/n`, `e`/`d` enable or disable, `u` updates (new permissions ask again), `r` removes after `y/n`. **Browse**: the plugins of your registries, installed ones marked; `/` filters, Enter shows details, `i` installs and then asks for the approval. `R` fetches the registries again. See [Managing plugins](plugins/writing.md#managing-plugins). |
 | `/tell <session\|@role> <text>` | Sends a message to another session (see [AgentTunnel](tunnel.md)). |
 | `/inbox` | The messages waiting in this session. |
 | `/tunnel` | Recent messages between sessions; `/tunnel accept open\|ask\|closed` sets this session's policy. |

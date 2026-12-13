@@ -35,6 +35,7 @@ use super::jobs::{JobsStep, JobsView};
 use super::keys::{self, Command};
 use super::layout::{self, Bottom, Layout};
 use super::modes;
+use super::plugins::{Catalog, PluginOp, PluginOutcome, PluginsStep, PluginsView};
 use super::popup::{self, BUILTIN_TAG, Completion, Entry};
 use super::question::{self, QuestionFlow, Step};
 use super::rows::Seg;
@@ -90,10 +91,32 @@ const fn hint(key: &'static str, word: &'static str) -> Hint {
     Hint { key, word }
 }
 
+/// `/plugins`' hints: the question's keys, else the tab's main keys (the
+/// note line lists the rest).
+fn plugins_hints(view: &PluginsView) -> Vec<Hint> {
+    use super::plugins::{Confirm, Tab};
+    match (&view.confirm, view.tab) {
+        (Some(Confirm::Approve { .. }), _) => vec![hint("y", "approve"), hint("n", "not now")],
+        (Some(Confirm::Remove(_)), _) => vec![hint("y", "remove"), hint("n", "keep")],
+        _ if view.filtering => vec![hint("enter", "done"), hint("esc", "clear")],
+        _ if view.detail => vec![hint("esc", "back")],
+        (None, Tab::Installed) => vec![
+            hint("tab", "browse"),
+            hint("enter", "details"),
+            hint("esc", "close"),
+        ],
+        (None, Tab::Browse) => vec![
+            hint("tab", "installed"),
+            hint("i", "install"),
+            hint("esc", "close"),
+        ],
+    }
+}
+
 /// The commands the TUI runs itself, with what the popup says they do: the
 /// way to every feature that has no key by default. A listed command of
 /// the same name (the server's `/help`, a plugin's) is hidden behind it.
-pub const TUI_COMMANDS: [(&str, &str); 9] = [
+pub const TUI_COMMANDS: [(&str, &str); 10] = [
     ("help", "show the keys and the commands"),
     ("sessions", "switch session"),
     ("new", "start a new session"),
@@ -109,6 +132,10 @@ pub const TUI_COMMANDS: [(&str, &str); 9] = [
         "recent messages between sessions; /tunnel accept open|ask|closed",
     ),
     ("jobs", "the plugins' durable jobs: details, cancel"),
+    (
+        "plugins",
+        "install, approve, enable, disable, update and remove plugins",
+    ),
 ];
 
 /// The status when the server has no AgentTunnel.
@@ -159,6 +186,8 @@ pub enum Mode {
     Screensaver,
     /// `/jobs`: the plugins' durable jobs in the inline list.
     Jobs(Box<JobsView>),
+    /// `/plugins`: installed plugins and the registries' plugins, two tabs.
+    Plugins(Box<PluginsView>),
 }
 
 /// Why the session's permission modes (or models) are wanted.
@@ -307,6 +336,12 @@ pub enum Action {
     Jobs(Vec<JobInfo>),
     /// A `plugin.job_cancel` the server accepted.
     JobCancelled,
+    /// The server's `plugin.list` answer, for `/plugins`.
+    PluginsListed(Vec<PluginInfo>),
+    /// The local plugin catalog for `/plugins`, or why it could not be read.
+    PluginCatalog(Result<Box<Catalog>, String>),
+    /// A `/plugins` op ended.
+    PluginOpDone(Box<PluginOutcome>),
 }
 
 /// What the runtime must do. A successful `Create` comes back as
@@ -389,6 +424,12 @@ pub enum Effect {
     ListPlugins,
     /// Fetch the plugins' durable jobs (`plugin.jobs`) for `/jobs`.
     ListJobs,
+    /// Fetch every plugin (`plugin.list`) for `/plugins`.
+    PluginsList,
+    /// Read the local plugin catalog (lock, cached indexes, plugin folders) for `/plugins`.
+    PluginCatalog,
+    /// A `/plugins` op: files on this machine, then the server.
+    PluginOp(PluginOp),
     /// Ask a durable job to end cancelled (`plugin.job_cancel`).
     CancelJob {
         id: String,
@@ -1168,7 +1209,46 @@ impl App {
                     Vec::new()
                 }
             }
+            Action::PluginsListed(plugins) => {
+                // The bar no longer asks about a plugin that waits for nothing.
+                self.plugin_prompts.retain(|prompt| {
+                    plugins.iter().all(|p| {
+                        p.name != prompt.name
+                            || p.state == h7_protocol::plugin::PluginState::NeedsApproval
+                    })
+                });
+                if let Mode::Plugins(view) = &mut self.mode {
+                    view.listed(plugins);
+                }
+                Vec::new()
+            }
+            Action::PluginCatalog(catalog) => {
+                if let Mode::Plugins(view) = &mut self.mode {
+                    match catalog {
+                        Ok(catalog) => view.catalogued(*catalog),
+                        Err(error) => {
+                            view.catalog_loaded = true;
+                            view.error = Some(error);
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            Action::PluginOpDone(outcome) => {
+                let Mode::Plugins(view) = &mut self.mode else {
+                    return Vec::new();
+                };
+                view.finished(*outcome, self.now, APPROVAL_GUARD);
+                self.plugins_refresh()
+            }
             Action::RequestFailed { effect, message } => {
+                if matches!(effect, Effect::PluginsList)
+                    && let Mode::Plugins(view) = &mut self.mode
+                {
+                    view.error = Some(message);
+                    view.loaded = true;
+                    return Vec::new();
+                }
                 // `/jobs` says it in its own note.
                 if matches!(effect, Effect::ListJobs | Effect::CancelJob { .. })
                     && let Mode::Jobs(view) = &mut self.mode
@@ -1394,6 +1474,9 @@ impl App {
         }
         if matches!(self.mode, Mode::Jobs(_)) {
             return self.jobs_key(&key);
+        }
+        if matches!(self.mode, Mode::Plugins(_)) {
+            return self.plugins_key(&key);
         }
         if let Some(effects) = self.plugin_key(&key) {
             return effects;
@@ -1880,6 +1963,44 @@ impl App {
     /// A key while the agent's questions are shown: the arrows move, Space
     /// ticks (or starts typing on `Other…`), Enter answers, Esc dismisses
     /// all of them; Ctrl+C interrupts as anywhere.
+    /// A key in `/plugins`: the view reads it; Esc on the list closes it.
+    /// Approving is this key, the user's own: nothing else answers it.
+    fn plugins_key(&mut self, key: &KeyEvent) -> Vec<Effect> {
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return self.command(Command::CtrlC);
+        }
+        let now = self.now;
+        let Mode::Plugins(view) = &mut self.mode else {
+            return Vec::new();
+        };
+        match view.key(key, now) {
+            PluginsStep::Stay => Vec::new(),
+            PluginsStep::Close => {
+                self.mode = Mode::Normal;
+                self.settle_mode();
+                Vec::new()
+            }
+            PluginsStep::Run(op) => {
+                if let PluginOp::Approve { name, .. } = &op {
+                    // Answered here: the bar does not ask again.
+                    self.plugin_prompts.retain(|p| &p.name != name);
+                    self.plugin_later.remove(name);
+                }
+                vec![Effect::PluginOp(op)]
+            }
+        }
+    }
+
+    /// `/plugins` asks for the plugins and the catalog again.
+    fn plugins_refresh(&self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if self.has_capability(capability::PLUGINS) {
+            effects.push(Effect::PluginsList);
+        }
+        effects.push(Effect::PluginCatalog);
+        effects
+    }
+
     /// A key in `/jobs`: the view reads it; Esc on the list closes it.
     fn jobs_key(&mut self, key: &KeyEvent) -> Vec<Effect> {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -2184,6 +2305,16 @@ impl App {
                 "jobs" => {
                     self.mode = Mode::Jobs(Box::default());
                     vec![Effect::ListJobs]
+                }
+                "plugins" => {
+                    let mut view = PluginsView::default();
+                    if !self.has_capability(capability::PLUGINS) {
+                        view.loaded = true;
+                        view.error =
+                            Some("the server runs without plugins (H7_DISABLE_PLUGINS=1?)".into());
+                    }
+                    self.mode = Mode::Plugins(Box::new(view));
+                    self.plugins_refresh()
                 }
                 _ => self.command(Command::FocusPanels),
             };
@@ -4464,6 +4595,7 @@ impl App {
                 hint("c", "cancel"),
                 hint("esc", "close"),
             ],
+            Mode::Plugins(view) => plugins_hints(view),
             Mode::Help | Mode::Tunnel { .. } => vec![hint("esc", "close")],
             Mode::Browse { .. } => vec![hint("enter", "expand"), hint("esc", "back")],
             Mode::Screensaver => Vec::new(),
@@ -8259,6 +8391,93 @@ mod model_tests {
         typed(&mut app, "/help");
         assert_eq!(app.update(key(KeyCode::Enter)), vec![Effect::ListCommands]);
         assert_eq!(app.mode(), &Mode::Help);
+    }
+
+    #[test]
+    fn slash_plugins_browses_installs_approves_and_shows_it_loaded() {
+        use super::super::plugins::{Available, Confirm, Tab};
+        use h7_protocol::plugin::PluginState;
+        let mut app = attached_with(&["commands", "plugins"]);
+        typed(&mut app, "/plugins");
+        assert_eq!(
+            app.update(key(KeyCode::Enter)),
+            vec![Effect::PluginsList, Effect::PluginCatalog]
+        );
+        assert!(matches!(app.mode(), Mode::Plugins(v) if !v.loaded));
+        app.update(Action::PluginsListed(Vec::new()));
+        let git = PermissionSet {
+            exec: vec!["git".into()],
+            ..PermissionSet::default()
+        };
+        let catalog = Catalog {
+            available: vec![Available {
+                registry: "default".into(),
+                name: "gitstat".into(),
+                description: "git status in the status line".into(),
+                source: "https://example.invalid/gitstat.git".into(),
+                latest: Some("0.3.0".into()),
+                permissions: git.clone(),
+            }],
+            registries: 1,
+            ..Catalog::default()
+        };
+        app.update(Action::PluginCatalog(Ok(Box::new(catalog))));
+        // Browse, then install.
+        assert!(app.update(key(KeyCode::Tab)).is_empty());
+        assert!(matches!(app.mode(), Mode::Plugins(v) if v.tab == Tab::Browse));
+        assert_eq!(
+            app.update(key(KeyCode::Char('i'))),
+            vec![Effect::PluginOp(PluginOp::Install {
+                registry: "default".into(),
+                name: "gitstat".into()
+            })]
+        );
+        // The install ends with the plugin waiting: the question opens by itself.
+        let effects = app.update(Action::PluginOpDone(Box::new(PluginOutcome {
+            result: Ok("installed gitstat 0.3.0 (needs approval)".into()),
+            approve: Some(("gitstat".into(), git.clone())),
+        })));
+        assert_eq!(effects, vec![Effect::PluginsList, Effect::PluginCatalog]);
+        let mut waiting = git_plugin("gitstat");
+        waiting.permissions = Some(git.clone());
+        app.update(Action::PluginsListed(vec![waiting.clone()]));
+        assert!(matches!(
+            app.mode(),
+            Mode::Plugins(v) if v.tab == Tab::Installed
+                && matches!(&v.confirm, Some(Confirm::Approve { name, .. }) if name == "gitstat")
+        ));
+        // The server's own question about it waits in the bar meanwhile.
+        app.update(Action::PluginApprovalNeeded(Box::new(waiting)));
+        // A `y` typed ahead answers nothing.
+        assert!(app.update(key(KeyCode::Char('y'))).is_empty());
+        let later = app.now + APPROVAL_GUARD;
+        app.update(Action::Tick(later));
+        assert_eq!(
+            app.update(key(KeyCode::Char('y'))),
+            vec![Effect::PluginOp(PluginOp::Approve {
+                name: "gitstat".into(),
+                permissions: git.clone()
+            })]
+        );
+        assert!(app.plugin_prompts.is_empty());
+        app.update(Action::PluginOpDone(Box::new(PluginOutcome {
+            result: Ok("approved gitstat (loaded)".into()),
+            approve: None,
+        })));
+        let mut loaded = git_plugin("gitstat");
+        loaded.state = PluginState::Loaded;
+        app.update(Action::PluginsListed(vec![loaded]));
+        assert!(matches!(
+            app.mode(),
+            Mode::Plugins(v) if v.confirm.is_none()
+                && v.plugins[0].state == PluginState::Loaded
+                && v.message.as_deref() == Some("approved gitstat (loaded)")
+        ));
+        app.update(key(KeyCode::Esc));
+        assert_eq!(app.mode(), &Mode::Normal);
+        // A late answer does not reopen it.
+        app.update(Action::PluginsListed(Vec::new()));
+        assert_eq!(app.mode(), &Mode::Normal);
     }
 
     #[test]

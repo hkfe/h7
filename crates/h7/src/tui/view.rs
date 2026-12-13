@@ -27,6 +27,7 @@ use super::glyphs::Glyphs;
 use super::jobs::{self, JobsView};
 use super::keys;
 use super::layout::Layout;
+use super::plugins::{PluginsView, Tab};
 use super::popup;
 use super::question::QuestionFlow;
 use super::rows::{self, READ_WIDTH, Row, Seg};
@@ -168,6 +169,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
         }
         Mode::Question(flow) => draw_question(buf, &layout, app, flow, theme),
         Mode::Jobs(view) => draw_jobs(buf, &layout, app, view, theme),
+        Mode::Plugins(view) => draw_plugins(buf, &layout, app, view, theme),
         Mode::Help => draw_help(
             buf,
             area,
@@ -343,16 +345,39 @@ fn draw_jobs(buf: &mut Buffer, layout: &Layout, app: &App, view: &JobsView, them
         return;
     }
     let entries = view.detail_entries(now);
+    let name = view
+        .selected_job()
+        .map(|j| one_line(&j.name))
+        .unwrap_or_default();
+    let title = format!("Job {} {name}", g.sep);
+    draw_detail_card(buf, layout, &title, &entries, 0, &note, theme, g);
+}
+
+/// A card of unmarked rows over the bottom of the transcript (a job's or a
+/// plugin's details, the approve question): its title in the border, the
+/// rows from `scroll` on, and the note. Nothing when it does not fit.
+#[allow(clippy::too_many_arguments)]
+fn draw_detail_card(
+    buf: &mut Buffer,
+    layout: &Layout,
+    title: &str,
+    entries: &[popup::Entry],
+    scroll: usize,
+    note: &str,
+    theme: &Theme,
+    g: &Glyphs,
+) {
+    let entries = &entries[scroll.min(entries.len())..];
     let ranked: Vec<(usize, Vec<usize>)> = (0..entries.len()).map(|i| (i, Vec::new())).collect();
     let transcript = layout.transcript;
     let room = usize::from(layout.rule.y.saturating_sub(transcript.y)).saturating_sub(6);
     let list = popup::ListView {
-        entries: &entries,
+        entries,
         ranked: &ranked,
         selected: 0,
         max_rows: room.min(ranked.len()),
         show_detail: false,
-        note: Some(&note),
+        note: Some(note),
         min_rows: 0,
     };
     let height = list.height();
@@ -362,11 +387,7 @@ fn draw_jobs(buf: &mut Buffer, layout: &Layout, app: &App, view: &JobsView, them
     }
     let card = Rect::new(transcript.x + 1, layout.rule.y - height, width, height);
     popup::draw_card_frame(buf, card, theme, g);
-    let name = view
-        .selected_job()
-        .map(|j| one_line(&j.name))
-        .unwrap_or_default();
-    let title = format!(" Job {} {name} ", g.sep);
+    let title = format!(" {title} ");
     put(
         buf,
         card,
@@ -387,8 +408,101 @@ fn draw_jobs(buf: &mut Buffer, layout: &Layout, app: &App, view: &JobsView, them
         card,
         card.x + 2,
         card.bottom() - 2,
-        &truncate(&note, usize::from(card.width.saturating_sub(6)), g),
+        &truncate(note, usize::from(card.width.saturating_sub(6)), g),
         theme.fg(Tone::Dim),
+    );
+}
+
+/// The columns a detail card's rows have inside `layout`'s transcript.
+fn detail_card_columns(layout: &Layout) -> usize {
+    usize::from(popup::inline_width(layout.transcript).saturating_sub(7))
+}
+
+/// A plain row of a detail card.
+fn plain_entry(label: String) -> popup::Entry {
+    popup::Entry {
+        label,
+        detail: String::new(),
+        tag: String::new(),
+        current: false,
+        disabled: None,
+        danger: false,
+        lead: Vec::new(),
+        tag_tone: None,
+    }
+}
+
+/// `/plugins`: the Installed or Browse tab in the shared inline list, or a
+/// plugin's details, or the approve question with every permission.
+fn draw_plugins(buf: &mut Buffer, layout: &Layout, app: &App, view: &PluginsView, theme: &Theme) {
+    let g = app.glyphs();
+    let note = view.note(g);
+    if view.shows_card() {
+        let lines = view.card_lines(detail_card_columns(layout));
+        let room = usize::from(layout.rule.y.saturating_sub(layout.transcript.y)).saturating_sub(6);
+        let scroll = view.scroll.min(lines.len().saturating_sub(room));
+        let entries: Vec<popup::Entry> = lines.into_iter().map(plain_entry).collect();
+        let note = if scroll > 0 || entries.len() > room + scroll {
+            format!("{} {} more", note, g.updown)
+        } else {
+            note
+        };
+        draw_detail_card(
+            buf,
+            layout,
+            &view.detail_title(),
+            &entries,
+            scroll,
+            &note,
+            theme,
+            g,
+        );
+        return;
+    }
+    let (mut entries, selected) = match view.tab {
+        Tab::Installed => (view.installed_entries(g), view.selected),
+        Tab::Browse => (view.browse_entries(g), view.browse_selected),
+    };
+    if entries.is_empty() {
+        let text = match view.tab {
+            Tab::Installed if view.loaded => "no plugins installed (tab browses the registries)",
+            Tab::Browse if view.catalog_loaded && !view.filter.is_empty() => "no plugin matches",
+            Tab::Browse if view.catalog_loaded => "no plugins in the registries",
+            _ => "listing plugins...",
+        };
+        let mut entry = plain_entry(text.to_owned());
+        entry.disabled = Some(String::new());
+        entries.push(entry);
+    }
+    let ranked: Vec<(usize, Vec<usize>)> = (0..entries.len()).map(|i| (i, Vec::new())).collect();
+    let tab = |name: &str, on: bool| {
+        if on {
+            Seg::new(name, Tone::Accent).bold()
+        } else {
+            Seg::new(name, Tone::Dim)
+        }
+    };
+    let mut title = vec![
+        Seg::new("Plugins", Tone::Muted).bold(),
+        Seg::new("  ", Tone::Dim),
+        tab("Installed", view.tab == Tab::Installed),
+        Seg::new(format!(" {} ", g.sep), Tone::Dim),
+        tab("Browse", view.tab == Tab::Browse),
+    ];
+    if view.tab == Tab::Browse && (view.filtering || !view.filter.is_empty()) {
+        title.push(Seg::new(format!("  /{}", view.filter), Tone::Accent));
+    }
+    popup::draw_inline(
+        buf,
+        layout.transcript,
+        layout.rule.y,
+        &title,
+        &entries,
+        &ranked,
+        selected,
+        Some(&note),
+        theme,
+        g,
     );
 }
 
