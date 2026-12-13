@@ -12,3 +12,13 @@ min_h7 = "0.1.0"
 [versions.permissions]
 exec = ["git"]
 sessions = "drive"
+
+[[versions]]
+version = "0.2.0"
+commit = "1f3f9542e531fc7c662b196ed5fa482abd1409d1"
+sha256 = "80bda7563497b6d3311f1f54b9a024b61256b5d48812b5cbbd2286a57c2d2778"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+exec = ["git"]
+sessions = "drive"

@@ -16,3 +16,17 @@ sessions = "drive"
 
 [versions.permissions.dependencies]
 worktree = "^0.1"
+
+[[versions]]
+version = "0.2.0"
+commit = "fb9af425406ab0f37e6a9e3a33d76f8f1ccc108a"
+sha256 = "91b8c07b96af1c175c4e250d643c4c6bed0557529ec1385a0738af826eb39ddd"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+fs_write = ["{project}/.h7/worktrees"]
+exec = ["git"]
+sessions = "drive"
+
+[versions.permissions.dependencies]
+worktree = "^0.1"

@@ -12,3 +12,13 @@ min_h7 = "0.1.0"
 [versions.permissions]
 sessions = "drive"
 memory = ["session"]
+
+[[versions]]
+version = "0.2.0"
+commit = "fb9af425406ab0f37e6a9e3a33d76f8f1ccc108a"
+sha256 = "e29cc09d0632b7d465d05933ee2f38ba19a7617d6f919099a3c9b2be01000ae1"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+sessions = "drive"
+memory = ["session"]
