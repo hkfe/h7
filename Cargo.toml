@@ -18,6 +18,10 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
 interprocess = { version = "2.4", features = ["tokio"] }
 libc = "0.2"
+# File watching (h7.fs.watch, plugin dev mode): inotify / FSEvents / ReadDirectoryChangesW.
+# Version 9, the same as the UI branch's plugin-file watcher; its default features are exactly
+# macos_fsevent, spelled out so nothing else comes in.
+notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
