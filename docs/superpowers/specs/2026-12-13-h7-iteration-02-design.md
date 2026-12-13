@@ -1,6 +1,8 @@
 # H7 iteration 02: design
 
 Status: approved by the owner on 2026-12-13 ("just go implement").
+Its "One process" and TUI parts are replaced by
+`2026-12-13-h7-architecture-v2-design.md`: the `h7` crate below is gone.
 
 ## Goal
 

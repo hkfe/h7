@@ -8,7 +8,7 @@
 
 ## UI preview
 
-<!-- Filled in automatically for PRs that touch crates/h7/src/tui or crates/h7/src/render.rs. Leave as is. -->
+<!-- For PRs that change the TUI (tui/): the screen before and after, as text or images. -->
 
 ## Tests
 

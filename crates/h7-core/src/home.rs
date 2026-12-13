@@ -18,8 +18,6 @@ pub struct Config {
     pub model: Option<String>,
     /// Permission mode for new chats.
     pub permission_mode: Option<String>,
-    /// `dark` (default) or `light`.
-    pub theme: Option<String>,
 }
 
 impl Config {
@@ -74,21 +72,11 @@ mod tests {
         assert_eq!(Config::load(dir.path()).unwrap(), Config::default());
         fs::write(
             dir.path().join("config.toml"),
-            "model = \"haiku\"\ntheme = \"light\"\n",
+            "model = \"haiku\"\ntheme = \"light\"\n[plugins.other]\nrepo = \"r\"\n",
         )
         .unwrap();
         let config = Config::load(dir.path()).unwrap();
         assert_eq!(config.model.as_deref(), Some("haiku"));
-        assert_eq!(config.theme.as_deref(), Some("light"));
-        fs::write(
-            dir.path().join("config.toml"),
-            "theme = \"x\"\n[plugins.other]\nrepo = \"r\"\n",
-        )
-        .unwrap();
-        assert_eq!(
-            Config::load(dir.path()).unwrap().theme.as_deref(),
-            Some("x")
-        );
         fs::write(dir.path().join("config.toml"), "model = 1\n").unwrap();
         assert!(Config::load(dir.path()).is_err());
     }

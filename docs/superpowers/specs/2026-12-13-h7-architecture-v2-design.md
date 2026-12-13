@@ -38,7 +38,6 @@ crates/
   h7-protocol/   message types, framing, version; generates TS types
   h7-server/     the server binary: listener, connections, sessions
   fake-claude/   (kept, tests only)
-  h7/            REMOVED at the end (the old Rust TUI)
 tui/             the TypeScript app (Bun + OpenTUI)
   src/protocol.ts   generated from h7-protocol; never edited by hand
 scripts/build    builds h7-server and the TUI into dist/
@@ -264,7 +263,8 @@ inline approval cards, the chat picker on Ctrl+R, the footer. If OpenTUI
 cannot render inline into scrollback, the TUI uses a full-screen
 transcript with smooth scrolling instead and says so in its PR.
 
-The Rust TUI's tests in `crates/h7/src/tui` are the behaviour spec.
+The old Rust TUI's tests were the behaviour spec while it was ported;
+`tui/test` holds it now.
 
 ## Testing
 
@@ -292,5 +292,5 @@ Two tracks in parallel, joined at the end:
   server from this spec → transcript, composer, footer → `/` menu,
   approvals, questions, picker → plugin UI pieces.
 - **Join:** the TUI switches to the generated `protocol.ts`, runs against
-  the real server, `scripts/build` makes `dist/`, and `crates/h7` is
-  removed.
+  the real server, `scripts/build` makes `dist/`, and the old Rust TUI
+  crate is removed. Done on 2026-12-13.
