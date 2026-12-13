@@ -1,0 +1,15 @@
+name = "worktree"
+description = "One git worktree and branch per session: /wt new, list, switch, merge, rm, clean"
+source = "https://github.com/hkfe/h7.git"
+path = "h7-plugins/plugins-source/worktree"
+
+[[versions]]
+version = "0.1.0"
+commit = "0f304f27aa33bde9fb56fd88256c304e8aba82b3"
+sha256 = "719404e1a2b70adc7f821266dacbf76ca6a2c4f147e42a1258fe8e69e221f08c"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+fs_write = ["{project}/.h7/worktrees"]
+exec = ["git"]
+sessions = "drive"

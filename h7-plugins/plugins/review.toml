@@ -1,0 +1,14 @@
+name = "review"
+description = "A second session reviews your change; --loop hands the findings back until it approves"
+source = "https://github.com/hkfe/h7.git"
+path = "h7-plugins/plugins-source/review"
+
+[[versions]]
+version = "0.1.0"
+commit = "0f304f27aa33bde9fb56fd88256c304e8aba82b3"
+sha256 = "8a7b59fd4ef9fa218d30ecd967a3c427219827388b8ff982b42ec48c8696ac6c"
+min_h7 = "0.1.0"
+
+[versions.permissions]
+exec = ["git"]
+sessions = "drive"
