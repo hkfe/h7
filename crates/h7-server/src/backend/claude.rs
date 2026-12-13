@@ -635,7 +635,8 @@ impl ClaudeCodec {
                 (events, true)
             }
             Some("stream_event") => return self.stream_event(&value),
-            Some("tool_progress") => {
+            // One without a tool id falls through to `Raw` below.
+            Some("tool_progress") if string(&value["tool_use_id"]).is_some() => {
                 return string(&value["tool_use_id"])
                     .map(|id| AgentEvent::ToolProgress {
                         id,
@@ -2266,6 +2267,11 @@ mod tests {
                 elapsed_ms: Some(2500),
             }]
         );
+        // One without a tool id is kept as Raw.
+        assert!(matches!(
+            &parse_line(r#"{"type":"tool_progress","elapsed_time_seconds":1}"#)[..],
+            [AgentEvent::Raw { .. }]
+        ));
     }
 
     const PARTIAL: &str = include_str!("../../tests/fixtures/claude/partial_thinking_tool.jsonl");
