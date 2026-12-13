@@ -108,6 +108,17 @@ fn setup(h: &Harness) -> (PathBuf, PathBuf) {
     .unwrap();
     // SAFETY: the harness's `TempHome` holds the process-wide env lock for the whole test.
     unsafe { std::env::set_var("PATH", path) };
+    // The clone the stub `gh repo clone` makes has no git user, and CI runners have no global
+    // one: the plugin's commit of what the fixer left needs an identity.
+    for (name, value) in [
+        ("GIT_AUTHOR_NAME", "test"),
+        ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
+        ("GIT_COMMITTER_NAME", "test"),
+        ("GIT_COMMITTER_EMAIL", "test@example.invalid"),
+    ] {
+        // SAFETY: as above.
+        unsafe { std::env::set_var(name, value) };
+    }
     let stub_dir = stub.path().to_path_buf();
     let mut dirs = h.dirs.lock().unwrap();
     dirs.push(remote);
