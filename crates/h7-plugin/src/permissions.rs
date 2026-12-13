@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
+use h7_protocol::net::{HostRule, allows};
 use h7_protocol::paths;
 use h7_protocol::plugin::{
     ClipboardAccess, MemoryScope, PLUGIN_API_VERSION, PermissionSet, SessionAccess, is_plugin_name,
@@ -70,16 +71,6 @@ struct TomlFs {
     write: Vec<String>,
 }
 
-/// A `net` entry as Task 1 accepts it: `host` or `host:port`, no scheme, no path. Task 10
-/// replaces this with `h7_protocol::net::HostRule::parse`.
-fn net_entry_ok(entry: &str) -> bool {
-    !entry.is_empty()
-        && entry.len() <= 260
-        && !entry.contains("://")
-        && !entry.contains(['/', '\\', '?', '#', '@'])
-        && !entry.chars().any(char::is_whitespace)
-}
-
 /// `None`: the plugin has no `plugin.toml`. An error is the text for the plugin's `detail`.
 pub fn read_manifest(dir: &Path) -> Result<Option<Manifest>, String> {
     let path = dir.join("plugin.toml");
@@ -140,10 +131,8 @@ pub fn read_manifest(dir: &Path) -> Result<Option<Manifest>, String> {
     if p.exec.iter().any(|e| e.trim().is_empty()) {
         return Err("plugin.toml: exec entries must be program names or absolute paths".into());
     }
-    if let Some(bad) = p.net.iter().find(|e| !net_entry_ok(e)) {
-        return Err(format!(
-            "plugin.toml: net entry {bad:?} must be a host name, *.domain or an IP, with an optional :port, no scheme or path"
-        ));
+    for entry in &p.net {
+        HostRule::parse(entry).map_err(|why| format!("plugin.toml: net entry {entry:?}: {why}"))?;
     }
     if let Some(bad) = p.plugins.iter().find(|n| !is_plugin_name(n)) {
         return Err(format!(
@@ -240,6 +229,25 @@ impl Grants {
     /// The `net` entries as approved; `h7.http` matches URLs against them (Task 10).
     pub fn net_rules(&self) -> &[String] {
         &self.set.net
+    }
+
+    /// The `net` entries as rules. They were checked when `plugin.toml` was read, so none is dropped.
+    pub fn net_host_rules(&self) -> Vec<HostRule> {
+        self.set
+            .net
+            .iter()
+            .filter_map(|entry| HostRule::parse(entry).ok())
+            .collect()
+    }
+
+    /// Whether `h7.http` may reach `scheme://host[:port]`.
+    pub fn net(&self, scheme: &str, host: &str, port: Option<u16>) -> Result<(), HostError> {
+        allows(&self.net_host_rules(), scheme, host, port).map_err(|refusal| {
+            self.denied(
+                format!("connect to {refusal}"),
+                format!("net = {}", quoted(self.set.net.iter().map(String::as_str))),
+            )
+        })
     }
 
     pub fn notify(&self) -> Result<(), HostError> {
@@ -475,6 +483,59 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("plugin.toml"), text).unwrap();
         read_manifest(dir.path())
+    }
+
+    #[test]
+    fn net_entries_are_host_rules() {
+        let api2 =
+            |net: &str| manifest(&format!("[plugin]\napi = 2\n[permissions]\nnet = {net}\n"));
+        assert!(api2("[\"api.example.com\", \"*.example.org\", \"[::1]:8080\"]").is_ok());
+        assert_eq!(
+            api2("[\"*.com\"]").unwrap_err(),
+            "plugin.toml: net entry \"*.com\": *.com is too wide: a wildcard needs a domain of two labels or more, as *.example.com"
+        );
+        assert!(
+            api2("[\"::1\"]")
+                .unwrap_err()
+                .starts_with("plugin.toml: net entry \"::1\": ")
+        );
+        assert!(
+            api2("[\"example.com:0\"]")
+                .unwrap_err()
+                .contains("1 to 65535")
+        );
+    }
+
+    #[test]
+    fn net_grants_check_scheme_host_and_port() {
+        let g = Grants::new(
+            "p",
+            Path::new("/p"),
+            PermissionSet {
+                net: vec!["api.example.com".into(), "127.0.0.1:11434".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(g.net_host_rules().len(), 2);
+        assert!(g.net("https", "api.example.com", None).is_ok());
+        assert!(g.net("http", "127.0.0.1", Some(11434)).is_ok());
+        let e = g.net("http", "api.example.com", None).unwrap_err();
+        assert_eq!(e.code, ErrorCode::PermissionDenied);
+        assert_eq!(
+            e.message,
+            "plugin p may not connect to http://api.example.com: needs https; plain http is allowed only to localhost, 127.0.0.1 and [::1] (plugin.toml grants: net = [\"api.example.com\", \"127.0.0.1:11434\"])"
+        );
+        assert!(
+            g.net("https", "evil.example.com", None)
+                .unwrap_err()
+                .message
+                .contains("https://evil.example.com: not in the plugin's net list")
+        );
+        assert!(
+            Grants::none("q", Path::new("/q"))
+                .net("https", "example.com", None)
+                .is_err()
+        );
     }
 
     #[test]
