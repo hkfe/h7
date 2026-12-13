@@ -52,7 +52,7 @@ and finishes in a minute or two.
 
 The book and the landing page have a workflow of their own,
 `.github/workflows/docs.yml`: on a change under `docs/book/`, `site/`,
-`CHANGELOG.md`, `vercel.json` or its scripts, it builds the book with the
+`CHANGELOG.md`, `vercel.json`, its scripts or the workflow itself, it builds the book with the
 pinned mdBook, runs `mdbook test docs/book` on its code samples and checks the
 site's relative links.
 
