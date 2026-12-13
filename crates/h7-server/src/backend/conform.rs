@@ -8,6 +8,10 @@
 //! 2. An `ApprovalResolved` names a request the backend opened and has not
 //!    resolved since: it answers an open request, once.
 //! 3. Nothing follows `SessionExited`.
+//! 4. A live event (`ToolProgress`) names a tool call that is open: seen,
+//!    and without a `ToolResult` since. One that does not is dropped
+//!    silently ([`Conform::admits_live`]), never a `BackendError`: a chunk
+//!    that arrives just after its result is noise, not a broken contract.
 //!
 //! Only the backend's own stream is seen: a request a client answered is
 //! still open here. The tool call ids seen are kept for the whole session.
@@ -43,6 +47,8 @@ pub struct Conform {
     calls: HashSet<String>,
     /// Ids of the requests opened and not resolved since.
     open: HashSet<String>,
+    /// Ids of the tool calls seen and without a result since.
+    running: HashSet<String>,
     exited: bool,
 }
 
@@ -56,9 +62,13 @@ impl Conform {
         match event {
             AgentEvent::ToolCall { id, .. } => {
                 self.calls.insert(id.clone());
+                self.running.insert(id.clone());
             }
             AgentEvent::ToolResult { id, .. } if !self.calls.contains(id) => {
                 return Err(Violation::UnknownToolResult(id.clone()));
+            }
+            AgentEvent::ToolResult { id, .. } => {
+                self.running.remove(id);
             }
             AgentEvent::ApprovalRequested { id, .. } => {
                 self.open.insert(id.clone());
@@ -71,6 +81,18 @@ impl Conform {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Whether a live event may go out: not after the exit, and a
+    /// `ToolProgress` only for an open tool call. Changes nothing.
+    pub fn admits_live(&self, event: &AgentEvent) -> bool {
+        if self.exited {
+            return false;
+        }
+        match event {
+            AgentEvent::ToolProgress { id, .. } => self.running.contains(id),
+            _ => true,
+        }
     }
 }
 
@@ -201,6 +223,38 @@ mod tests {
             checked(&[exited.clone(), text, exited]),
             [Ok(()), Err(Violation::AfterExit), Err(Violation::AfterExit)]
         );
+    }
+
+    fn progress(id: &str) -> AgentEvent {
+        AgentEvent::ToolProgress {
+            id: id.into(),
+            chunk: "out".into(),
+            stream: h7_protocol::event::OutputStream::Stdout,
+            elapsed_ms: None,
+        }
+    }
+
+    #[test]
+    fn live_output_needs_an_open_tool_call() {
+        let mut conform = Conform::default();
+        assert!(!conform.admits_live(&progress("t1")), "never called");
+        conform.check(&call("t1")).unwrap();
+        assert!(conform.admits_live(&progress("t1")));
+        assert!(!conform.admits_live(&progress("t2")));
+        conform.check(&result("t1")).unwrap();
+        assert!(!conform.admits_live(&progress("t1")), "already finished");
+        // Other live events need no call.
+        let reasoning = AgentEvent::Reasoning {
+            id: "m:0".into(),
+            text: "x".into(),
+            partial: true,
+            summary: false,
+        };
+        assert!(conform.admits_live(&reasoning));
+        conform
+            .check(&AgentEvent::SessionExited { code: None })
+            .unwrap();
+        assert!(!conform.admits_live(&reasoning), "nothing after the exit");
     }
 
     #[test]

@@ -14,6 +14,7 @@ mod glob;
 pub mod handlers;
 pub mod http;
 pub mod input;
+pub mod live;
 pub mod memory;
 pub mod os_bridge;
 pub mod plugins;
