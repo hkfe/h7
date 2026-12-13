@@ -2130,7 +2130,7 @@ fn plugin_test_passes_and_fails() {
 t.test("hello greets", function()
     local s = t.session()
     t.command(s, "hello", "bob")
-    t.wait_for(function() return t.notices(s)[1] == "hi bob" end)
+    t.wait_for(function() return t.notices(s)[1] == "[greeter] hi bob" end)
 end)
 t.test("the agent echoes", function()
     local s = t.session()
