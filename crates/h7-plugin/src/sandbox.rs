@@ -261,6 +261,8 @@ pub fn build(
     //    handler's code inside its own call. `coroutine.yield` stays: mlua's own async machinery looks it
     //    up when it makes an async function.
     let co: Table = g.get("coroutine")?;
+    // The host keeps `running`: the depth and hop tables key on the thread a host function runs on.
+    lua.set_app_data(crate::api::Running(co.get::<Function>("running")?));
     for name in ["create", "wrap", "running", "resume", "close", "status"] {
         co.set(name, Value::Nil)?;
     }

@@ -70,6 +70,17 @@ impl Drop for TunnelState {
 }
 
 impl TunnelState {
+    /// Forgets the threads that are no longer live. Runs before every call into Luau
+    /// (`prelude::invoke`), as `PeerState::sweep` does: mlua recycles a finished coroutine for
+    /// the next call, which must not inherit the hop of the envelope it handled before.
+    pub(crate) fn sweep_finished(&self) {
+        if let Ok(mut causes) = self.causes.try_borrow_mut()
+            && !causes.is_empty()
+        {
+            Self::sweep(&mut causes);
+        }
+    }
+
     fn sweep(causes: &mut Vec<(Thread, u32)>) {
         causes.retain(|(t, _)| {
             matches!(
@@ -400,7 +411,7 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
         "tunnel_enter",
         host_fn(lua, move |lua, hop: Value| {
             if let Some(hop) = whole_number(&hop).and_then(|h| u32::try_from(h).ok()) {
-                c.ext.tunnel.enter(lua.current_thread(), hop);
+                c.ext.tunnel.enter(super::running_thread(lua), hop);
             }
             reply(lua, Ok::<(), HostError>(()))
         })?,
@@ -439,7 +450,7 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
                         )
                     })?;
                 }
-                outgoing.hop = Some(c.ext.tunnel.hop_of(&lua.current_thread()));
+                outgoing.hop = Some(c.ext.tunnel.hop_of(&super::running_thread(lua)));
                 // A mailbox post wakes no agent: it is not counted.
                 if !outgoing.to.starts_with("box:") {
                     rate_check(&c)?;
@@ -466,7 +477,7 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
                 let mut outgoing = Outgoing::new(me(&c), to, body);
                 outgoing.subject = optional_text(&opts, "subject", "h7.tunnel.ask")?;
                 outgoing.data = optional_json(lua, &opts, "data")?;
-                outgoing.hop = Some(c.ext.tunnel.hop_of(&lua.current_thread()));
+                outgoing.hop = Some(c.ext.tunnel.hop_of(&super::running_thread(lua)));
                 let timeout = millis(&opts, "timeout", ASK_DEFAULT, ASK_MAX)?;
                 rate_check(&c)?;
                 Ok((outgoing, timeout, tunnel_of(&c)?))
@@ -491,7 +502,7 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
                 let opts = options(&opts, "h7.tunnel.reply")?;
                 let mut outgoing = Outgoing::new(me(&c), String::new(), body);
                 outgoing.data = optional_json(lua, &opts, "data")?;
-                outgoing.hop = Some(c.ext.tunnel.hop_of(&lua.current_thread()));
+                outgoing.hop = Some(c.ext.tunnel.hop_of(&super::running_thread(lua)));
                 rate_check(&c)?;
                 Ok((id, outgoing, tunnel_of(&c)?))
             })();

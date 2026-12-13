@@ -17,6 +17,22 @@ async fn a_plugin_answers_its_own_asks_through_its_handler_one_hop_further() {
     h.finish().await;
 }
 
+/// The hop is kept per Luau thread: a handler that ran before (and marked its own thread with
+/// the envelope's hop) does not make a later, unrelated ask count one more.
+#[tokio::test]
+async fn a_handled_envelope_does_not_raise_the_hop_of_later_asks() {
+    let h = Harness::start(&["tunnel-lab"]).await;
+    let s = h.session().await;
+    h.run_command(&s, "listen", "").await.unwrap();
+    for text in ["x", "y", "z"] {
+        h.run_command(&s, "ping-self", text).await.unwrap();
+        let prefix = format!("pong:{text}");
+        let notice = h.wait_notice(&s, |t| t.starts_with(&prefix)).await;
+        assert_eq!(notice, format!("pong:{text} kind=reply hop=1 frozen=true"));
+    }
+    h.finish().await;
+}
+
 #[tokio::test]
 async fn messages_that_arrive_before_the_handler_wait_for_it_in_order() {
     let h = Harness::start(&["tunnel-lab"]).await;

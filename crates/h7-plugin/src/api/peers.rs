@@ -163,7 +163,7 @@ impl PeerState {
 
 /// The call depth of the thread running now; 0 outside any export handler.
 pub(crate) fn current_depth(lua: &Lua, cx: &ApiContext) -> u32 {
-    cx.ext.peers.depth_of(&lua.current_thread())
+    cx.ext.peers.depth_of(&super::running_thread(lua))
 }
 
 fn json_size_ok(value: &serde_json::Value) -> bool {
@@ -416,7 +416,7 @@ pub(super) fn install(lua: &Lua, raw: &Table, cx: &Rc<ApiContext>) -> mlua::Resu
         "peers_enter",
         host_fn(lua, move |lua, (depth, ctx): (u32, Option<mlua::Table>)| {
             c.ext.peers.enter(
-                lua.current_thread(),
+                super::running_thread(lua),
                 depth.min(MAX_CALL_DEPTH),
                 ctx.map(|t| t.to_pointer() as usize),
             );
@@ -478,7 +478,7 @@ pub(crate) fn install_test_enter(lua: &Lua, h7: &Table) -> mlua::Result<()> {
     h7.raw_set(
         "__test_enter",
         host_fn(lua, move |lua, depth: u32| {
-            cx.ext.peers.enter(lua.current_thread(), depth, None);
+            cx.ext.peers.enter(super::running_thread(lua), depth, None);
             Ok(())
         })?,
     )
@@ -626,6 +626,57 @@ mod tests {
                 .map(|v| v.to_string().unwrap_or_default())
                 .collect();
             assert_eq!(v, ["4", "4", "limit"]);
+        });
+    }
+
+    /// Each handler keys its depth on its own coroutine: two chains running at once on one
+    /// plugin do not see each other's depth (mlua's `current_thread` is the main thread for every
+    /// one of them).
+    #[test]
+    fn concurrent_chains_on_one_plugin_keep_their_own_depth() {
+        on_plugin_thread(|| async {
+            let echo = Arc::new(Echo::default());
+            let st = state(&["calc"], Arc::clone(&echo));
+            // A deep chain: at depth 3 while it waits, one more call allowed, then the limit.
+            let deep = st.run(
+                r#"h7.__test_enter(3)
+                   h7.sleep(150)
+                   local d = h7.plugins.call("calc", "x").depth
+                   h7.__test_enter(4)
+                   h7.sleep(150)
+                   local ok, e = pcall(h7.plugins.call, "calc", "x")
+                   return d, e.code"#,
+                Duration::from_secs(5),
+            );
+            // A shallow chain that starts and ends while the deep one waits.
+            let shallow = async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let first = st
+                    .run(
+                        r#"return h7.plugins.call("calc", "x").depth"#,
+                        Duration::from_secs(5),
+                    )
+                    .await;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                let second = st
+                    .run(
+                        r#"h7.__test_enter(1) h7.sleep(1) return h7.plugins.call("calc", "x").depth"#,
+                        Duration::from_secs(5),
+                    )
+                    .await;
+                (first, second)
+            };
+            let (deep, (first, second)) = tokio::join!(deep, shallow);
+            let text = |v: Result<mlua::MultiValue, crate::error::HandlerError>| -> Vec<String> {
+                v.unwrap()
+                    .into_iter()
+                    .map(|v| v.to_string().unwrap_or_default())
+                    .collect()
+            };
+            // The shallow chain saw none of the deep one's depth, and the deep one none of its.
+            assert_eq!(text(first), ["1"]);
+            assert_eq!(text(second), ["2"]);
+            assert_eq!(text(deep), ["4", "limit"]);
         });
     }
 

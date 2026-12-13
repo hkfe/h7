@@ -85,9 +85,10 @@ pub async fn invoke(
         }
         return Err(HandlerError::Poisoned);
     }
-    // The coroutine this call runs on may be a recycled one: forget any call depth it had.
+    // The coroutine this call runs on may be a recycled one: forget any call depth or hop it had.
     if let Some(cx) = lua.app_data_ref::<std::rc::Rc<crate::api::ApiContext>>() {
         cx.ext.peers.sweep();
+        cx.ext.tunnel.sweep_finished();
     }
     let call = shim.call_async::<MultiValue>((f.clone(), args));
     let guarded = gate.guard(deadline, call);
