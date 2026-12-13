@@ -324,7 +324,7 @@ async fn run_file(
         ext: Default::default(),
     });
     let mut prelude = None;
-    let built = sandbox::build(tests_dir, DEFAULT_MEMORY_BYTES, |lua| {
+    let built = sandbox::build(tests_dir, &[], DEFAULT_MEMORY_BYTES, |lua| {
         let p = api::install(lua, cx)?;
         let raw = lua.create_table()?;
         install_raw(lua, &raw, &driver, &runtime, &collected)?;
