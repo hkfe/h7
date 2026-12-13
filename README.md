@@ -105,9 +105,26 @@ end)
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
   `:set_mode(m)`, `:status()`, `:history()`; `ctx.notify(text, level?)`
   shows a line in the chat; `ctx.status(text, style?)` sets this script's
-  segment in the header bar; `ctx.panel(key, title, lines)` shows a block above the
-  input; `ctx.pick(title, options, fn(index, ctx))` asks the user to pick;
+  segment on the right of the top bar (segments go in order of their
+  script's file name); `ctx.panel(key, title, lines)` shows a block above
+  the input; `ctx.pick(title, options, fn(index, ctx))` asks the user to pick;
   `ctx.action(name)` runs `resume`, `help`, `quit` or `clear_screen`.
+
+### Example plugins
+
+The top bar shows only `h7`; plugins add the rest. `examples\plugins` has
+three to start from:
+
+- `model.luau`: the chat's model, shortly (`opus 5.5`).
+- `context.luau`: how full the context is (`12% context`).
+- `cost.luau`: what the chat has cost so far (`$0.04`).
+
+To use one, copy it to `%USERPROFILE%\.h7\scripts` (or
+`<H7_HOME>\scripts` with a separate H7 home):
+
+```
+copy examples\plugins\*.luau %USERPROFILE%\.h7\scripts\
+```
 
 ## Layout
 
@@ -123,6 +140,7 @@ crates/
   h7-lua/        the Luau runtime for scripts
   fake-claude/   a stand-in for `claude` in tests
 tui/             the terminal UI (Bun, OpenTUI, Solid)
+examples/        example plugins (examples/plugins/*.luau), tested by h7-lua
 scripts/build    builds both into dist/ (scripts\build.cmd from cmd.exe)
 docs/            design specs and plans
 ```
