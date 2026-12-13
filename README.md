@@ -76,7 +76,8 @@ H7 keeps its own data in `%USERPROFILE%\.h7` (or `H7_HOME`): `config.toml`,
 claude = 'C:\path\to\claude.exe'   # default: claude on the PATH
 model = "sonnet"                    # model for new chats
 permission_mode = "default"         # or acceptEdits, plan
-theme = "dark"                      # or light; default: the terminal's
+theme = "dark"                      # Tokyo Night; light: Tokyo Night Day
+                                    # default: what the terminal says
 ```
 
 `H7_THEME=light` (or `dark`) picks the theme for one run.

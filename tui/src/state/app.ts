@@ -6,10 +6,12 @@ import { Burst, type Input } from "../input/burst"
 import { Composer } from "../input/composer"
 import type { Key } from "../input/key"
 import type { Chat, Command, Event, SessionInfo, UiPiece } from "../protocol"
+import { Reveal } from "../ui/reveal"
 import { Scroll } from "../ui/scroll"
+import { type Phase, spinnerFrame, SPINNER_STEP_MS } from "../ui/spinner"
 import { type Line, type Style, pluginStyle, span } from "../view/text"
-import { folds, Transcript } from "../view/transcript"
-import { gitBranch } from "./git"
+import { running, toolActivity } from "../view/tools"
+import { folds, type Item, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query } from "./menu"
 import { Picker, chatPicker } from "./picker"
 import { Questions } from "./questions"
@@ -25,7 +27,11 @@ const HELP: [string, string][] = [
   ["pgup, pgdn, ctrl+up, ctrl+down, wheel", "scroll the chat (ctrl+end: back to the bottom)"],
   ["ctrl+o, click", "unfold tools and thoughts"],
   ["drag", "select chat text and copy it (shift+drag: the terminal's own selection)"],
+  ["up, down (empty chat)", "pick a recent chat; enter opens it"],
 ]
+
+/** Recent chats the home screen lists. */
+const RECENT = 6
 
 /** How long a toast shows. */
 export const TOAST_MS = 2500
@@ -85,7 +91,7 @@ export class App {
   /** The highlighted `/` menu entry. */
   menuSelected = 0
   commands: Command[] = []
-  /** Footer segments from plugins, by key. */
+  /** Top bar segments from plugins, by key. */
   segments = new Map<string, Segment>()
   /** Panels from plugins, by key. */
   panels = new Map<string, Panel>()
@@ -96,11 +102,18 @@ export class App {
   scroll = new Scroll()
   /** Unfolded tools and thinking, by item index. */
   expanded = new Set<number>()
-  /** A brief message in the hint line, until `until`. */
+  /** A brief message under the input, until `until`. */
   toast: { text: string; until: number } | undefined
+  /** This folder's latest chats, for the home screen, newest first. */
+  recent: Chat[] = []
+  /** The highlighted recent chat, once Up or Down picked one. */
+  recentSelected: number | undefined
+  /** How much of each streamed answer shows. */
+  reveal = new Reveal()
   quit = false
   private turnStarted: number | undefined
-  private branchCache: { at: number; cwd: string; branch: string | undefined } | undefined
+  /** A message was sent and the server has not said the turn started yet. */
+  private sentAt: number | undefined
   /** Events and UI pieces for a session whose open reply has not been taken in yet. */
   private early = new Map<string, Event[]>()
   private earlyUi = new Map<string, UiMessage[]>()
@@ -136,17 +149,6 @@ export class App {
     return folder
   }
 
-  /** The folder's git branch, read again every few seconds. */
-  branch(): string | undefined {
-    const cwd = this.session?.cwd || this.cwd
-    const now = this.now()
-    const cached = this.branchCache
-    if (cached && cached.cwd === cwd && now - cached.at < 3000) return cached.branch
-    const branch = gitBranch(cwd)
-    this.branchCache = { at: now, cwd, branch }
-    return branch
-  }
-
   /** The toast's text while it shows. */
   toastText(): string | undefined {
     return this.toast && this.now() < this.toast.until ? this.toast.text : undefined
@@ -176,15 +178,67 @@ export class App {
     this.expanded = allOpen ? new Set() : new Set(foldable)
   }
 
-  /** The mouse wheel over the chat. */
+  /** The mouse wheel over the chat: it eases over a few frames. */
   wheel(direction: "up" | "down") {
-    this.scroll.by(direction === "up" ? -3 : 3)
+    this.scroll.ease(direction === "up" ? -3 : 3)
     this.changed()
   }
 
-  /** How long the running turn has taken, while one runs. */
-  workingFor(): number | undefined {
-    return this.turnStarted === undefined ? undefined : this.now() - this.turnStarted
+  /** How long the running turn has taken, from the moment it was sent, while one runs. */
+  workingFor(now = this.now()): number | undefined {
+    const start = this.turnStarted ?? this.sentAt
+    return start === undefined ? undefined : Math.max(0, now - start)
+  }
+
+  /** True while the chat is empty: the home screen shows. */
+  isHome(): boolean {
+    return this.transcript.items.length === 0 && this.workingFor() === undefined
+  }
+
+  /** What the running turn does, for the working line. */
+  phase(): Phase | undefined {
+    if (this.workingFor() === undefined) return undefined
+    if (this.cards.length > 0) return { kind: "waiting" }
+    const items = this.transcript.items
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i]!
+      if (item.kind === "user") break
+      if (item.kind === "tool" && running(item.tool)) return { kind: "working", text: toolActivity(item.tool, this.transcript.cwd) }
+    }
+    const last = items[items.length - 1]
+    if (last?.kind === "assistant" && !last.done) return { kind: "working", text: "Writing" }
+    return { kind: "working", text: "Thinking" }
+  }
+
+  /** The spinner's frame now. */
+  spinner(now = this.now()): string {
+    return spinnerFrame(this.workingFor(now) ?? 0)
+  }
+
+  /** The part of a streamed answer that shows at `now`; `undefined` once all of it does. */
+  shownText(item: Extract<Item, { kind: "assistant" }>, now = this.now()): string | undefined {
+    const shown = this.reveal.shown(item, item.text, now)
+    return shown.length < item.text.length ? shown : undefined
+  }
+
+  /**
+   * One frame of animation: eases the wheel. Returns a key that changes
+   * whenever the frame looks different (the spinner, the seconds, the
+   * streamed text), and whether anything still moves.
+   */
+  animate(now = this.now()): { key: string; moving: boolean } {
+    const scrolled = this.scroll.step()
+    const elapsed = this.workingFor(now)
+    const last = this.transcript.items[this.transcript.items.length - 1]
+    let revealing = false
+    let shown = 0
+    if (last?.kind === "assistant") {
+      shown = this.shownText(last, now)?.length ?? last.text.length
+      revealing = this.reveal.behind(last, last.text)
+    }
+    const step = elapsed === undefined ? -1 : Math.floor(elapsed / SPINNER_STEP_MS)
+    const key = `${step}|${this.transcript.items.length}|${shown}|${scrolled ? now : ""}`
+    return { key, moving: scrolled || this.scroll.easing || elapsed !== undefined || revealing }
   }
 
   // Sessions.
@@ -212,6 +266,8 @@ export class App {
     this.cost = 0
     this.context = { used: 0, window: 0 }
     this.transcript = new Transcript(session.cwd || this.cwd)
+    this.recent = []
+    this.recentSelected = undefined
     for (const event of transcript) this.follow(event, false)
     if (!session.busy) {
       this.cards = []
@@ -223,7 +279,24 @@ export class App {
     this.early.clear()
     this.earlyUi.clear()
     this.refreshCommands()
+    if (this.transcript.items.length === 0) void this.loadRecent()
     this.changed()
+  }
+
+  /** This folder's latest chats, for the home screen. */
+  async loadRecent() {
+    try {
+      const { chats } = await this.server.request({ type: "chats.list", cwd: this.cwd, scope: "here" })
+      const current = this.session?.chat_id
+      this.recent = [...chats]
+        .filter((chat) => chat.id !== current)
+        .sort((a, b) => b.updated_at - a.updated_at)
+        .slice(0, RECENT)
+      this.recentSelected = undefined
+      this.changed()
+    } catch {
+      // No list: the home screen shows none.
+    }
   }
 
   async refreshCommands() {
@@ -299,11 +372,17 @@ export class App {
         break
     }
     this.transcript.apply(event)
+    // A live answer comes out at an even pace.
+    if (live && (event.kind === "text_delta" || event.kind === "text")) {
+      const last = this.transcript.items[this.transcript.items.length - 1]
+      if (last?.kind === "assistant") this.reveal.start(last, this.now())
+    }
   }
 
   private setBusy(busy: boolean) {
-    if (busy && this.turnStarted === undefined) this.turnStarted = this.now()
+    if (busy && this.turnStarted === undefined) this.turnStarted = this.sentAt ?? this.now()
     if (!busy) this.turnStarted = undefined
+    this.sentAt = undefined
   }
 
   private ui(message: UiMessage) {
@@ -400,6 +479,7 @@ export class App {
   }
 
   private fail(what: string, error: unknown) {
+    this.sentAt = undefined
     this.notice(`${what}: ${(error as Error).message ?? error}`, "error")
   }
 
@@ -474,8 +554,26 @@ export class App {
     return true
   }
 
+  /** Up, Down, Enter and Esc on the home screen's recent chats. False if not one. */
+  private recentKey(key: Key): boolean {
+    if (!this.isHome() || !this.composer.isEmpty() || this.editing !== undefined || this.recent.length === 0) return false
+    const last = this.recent.length - 1
+    const at = this.recentSelected
+    if (key.name === "up") this.recentSelected = at === undefined ? last : Math.max(0, at - 1)
+    else if (key.name === "down") this.recentSelected = at === undefined ? 0 : Math.min(last, at + 1)
+    else if (key.name === "escape" && at !== undefined) this.recentSelected = undefined
+    else if (key.name === "enter" && at !== undefined && !key.shift && !key.alt) {
+      const chat = this.recent[at]!
+      this.recentSelected = undefined
+      this.open(chat.id, chat.cwd || this.cwd).catch((error) => this.fail("could not open the chat", error))
+    } else return false
+    return true
+  }
+
   private inputKey(key: Key) {
+    if (this.recentKey(key)) return
     const c = key.name === "char" ? key.char : undefined
+    if (c !== undefined && !key.ctrl) this.recentSelected = undefined
     if (key.ctrl && c === "d" && this.composer.isEmpty()) this.quit = true
     else if (key.ctrl && c === "r") void this.openChatPicker()
     else if ((key.ctrl && c === "j") || c === "\n") this.composer.insert("\n")
@@ -641,6 +739,8 @@ export class App {
     }
     if (!session) return
     const command = parseCommand(text)
+    // The working line shows at once, before the server says the turn started.
+    if (!command && !session.busy) this.sentAt = this.now()
     void (async () => {
       try {
         if (command) {
@@ -652,6 +752,8 @@ export class App {
             args: command.args,
           })
           if (handled) return
+          if (!session.busy) this.sentAt ??= this.now()
+          this.changed()
         }
         await this.server.request({ type: "session.send", session_id: session.session_id, text })
       } catch (error) {

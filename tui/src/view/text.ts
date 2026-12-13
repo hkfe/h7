@@ -12,6 +12,7 @@ export type Color =
   | "panel"
   | "surface"
   | "code"
+  | "highlight"
   | "muted"
   | "dim"
   | "border"

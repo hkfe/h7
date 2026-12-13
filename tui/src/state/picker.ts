@@ -58,14 +58,16 @@ export function chatPicker(chats: Chat[]): Picker<Chat> {
   )
 }
 
-/** How long ago, shortly: 40s, 5m, 3h, 2d. */
-export function age(time: string | number, now = Date.now()): string {
+/** How long ago, in words for lists: now, 2m, 1h, yesterday, 3d, 2w. */
+export function ago(time: string | number, now = Date.now()): string {
   const then = new Date(time).getTime()
   const secs = Number.isNaN(then) ? 0 : Math.max(0, Math.floor((now - then) / 1000))
-  if (secs < 60) return `${secs}s`
+  if (secs < 60) return "now"
   if (secs < 3600) return `${Math.floor(secs / 60)}m`
   if (secs < 86400) return `${Math.floor(secs / 3600)}h`
-  return `${Math.floor(secs / 86400)}d`
+  if (secs < 2 * 86400) return "yesterday"
+  if (secs < 14 * 86400) return `${Math.floor(secs / 86400)}d`
+  return `${Math.floor(secs / (7 * 86400))}w`
 }
 
 /** 12s, 3m 05s, 1h 02m 03s. */

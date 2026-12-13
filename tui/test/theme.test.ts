@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { gitBranch } from "../src/state/git"
-import { pickTheme } from "../src/ui/theme"
+import { palette, pickTheme } from "../src/ui/theme"
 
 const temp = () => mkdtempSync(join(tmpdir(), "h7-theme-"))
 
@@ -20,19 +19,34 @@ test("the theme: H7_THEME, then config.toml, then what the terminal says, then d
   expect(pickTheme({ home: temp(), env: "purple", detected: null })).toBe("dark")
 })
 
-test("the git branch comes from .git/HEAD, in a worktree too, and a detached head shows its commit", () => {
-  const repo = temp()
-  mkdirSync(join(repo, ".git"))
-  writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/feature/x\n")
-  mkdirSync(join(repo, "src", "deep"), { recursive: true })
-  expect(gitBranch(join(repo, "src", "deep"))).toBe("feature/x")
-  writeFileSync(join(repo, ".git", "HEAD"), "0123456789abcdef0123456789abcdef01234567\n")
-  expect(gitBranch(repo)).toBe("0123456")
+test("the dark theme is Tokyo Night, the light one Tokyo Night Day; every colour is set", () => {
+  const dark = palette("dark")
+  expect(dark).toMatchObject({
+    bg: "#1a1b26",
+    fg: "#c0caf5",
+    dim: "#565f89",
+    blue: "#7aa2f7",
+    magenta: "#bb9af7",
+    cyan: "#7dcfff",
+    green: "#9ece6a",
+    red: "#f7768e",
+    orange: "#ff9e64",
+    yellow: "#e0af68",
+    selection: "#283457",
+  })
+  expect(palette("light").bg).toBe("#e1e2e7")
+  for (const theme of ["dark", "light"] as const) {
+    for (const value of Object.values(palette(theme))) expect(value).toMatch(/^#[0-9a-f]{6}$/)
+    expect(Object.keys(palette(theme)).sort()).toEqual(Object.keys(dark).sort())
+  }
+})
 
-  const worktree = temp()
-  const gitDir = join(repo, ".git", "worktrees", "wt")
-  mkdirSync(gitDir, { recursive: true })
-  writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/wt-branch\n")
-  writeFileSync(join(worktree, ".git"), `gitdir: ${gitDir}\n`)
-  expect(gitBranch(worktree)).toBe("wt-branch")
+test("no colour is named outside the theme module", () => {
+  const glob = new Bun.Glob("src/**/*.{ts,tsx}")
+  for (const file of glob.scanSync({ cwd: join(import.meta.dir, "..") })) {
+    if (file.replace(/\\/g, "/") === "src/ui/theme.ts") continue
+    const text = readFileSync(join(import.meta.dir, "..", file), "utf8")
+    expect({ file, hex: text.match(/#[0-9a-fA-F]{6}\b/g) }).toEqual({ file, hex: null })
+    expect({ file, rgba: /RGBA\.(fromHex|fromInts|fromValues|default)/.test(text) }).toEqual({ file, rgba: false })
+  }
 })
