@@ -584,6 +584,7 @@ dependencies = [
  "crossterm",
  "futures-core",
  "h7-client",
+ "h7-os",
  "h7-plugin",
  "h7-profile",
  "h7-protocol",

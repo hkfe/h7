@@ -19,6 +19,7 @@ pub mod keys;
 pub mod layout;
 pub mod markdown;
 pub mod modes;
+pub mod os;
 pub mod popup;
 pub mod question;
 pub mod rows;
@@ -60,6 +61,7 @@ use h7_protocol::methods::{
     SessionLiveParams, SessionResumeResult, SessionSendParams, SessionSendResult,
     SessionStateParams, SessionSubscribeParams, SessionSubscribeResult, capability, method,
 };
+use h7_protocol::os::{OsRequestId, OsRequestParams, OsRespondParams, OsResult, reason};
 use h7_protocol::plugin::{
     CommandCompleteParams, CommandCompleteResult, CommandListResult, CommandRunParams, JobInfo,
     PluginApprovalNeededParams, PluginApproveParams, PluginJobCancelParams, PluginJobsParams,
@@ -213,6 +215,8 @@ pub struct Options {
     /// How to connect again when the connection closes, if the server has
     /// the `resume` capability; `None`: a closed connection ends the UI.
     pub reconnect: Option<ConnectOptions>,
+    /// How this window does OS actions for plugins; `None`: it does not offer them (`os`).
+    pub os: Option<os::OsSide>,
     /// Called with each effect on the task that awaits its answer: lets a
     /// test make that task panic.
     #[cfg(test)]
@@ -277,6 +281,7 @@ pub fn run(args: TuiArgs) -> anyhow::Result<std::process::ExitCode> {
             capability::UI_TEXT.into(),
             capability::LIVE_EVENTS.into(),
             capability::TUNNEL.into(),
+            capability::OS.into(),
         ];
         let client = crate::cmd::connect_with(true, offered.clone()).await?;
 
@@ -325,6 +330,7 @@ pub fn run(args: TuiArgs) -> anyhow::Result<std::process::ExitCode> {
                 kind: ClientKind::Cli,
                 capabilities: offered,
             }),
+            os: Some(os::OsSide::detect()),
             #[cfg(test)]
             fault: None,
         };
@@ -515,6 +521,36 @@ impl Requests {
                 // The loop has gone if this fails.
                 let _ = outcomes.send(outcome);
             }
+        });
+    }
+
+    /// Does an `os.request` on a task of its own and answers it with `os.respond`. A request
+    /// this build cannot read (a newer op) is answered `unsupported` by its id; without a
+    /// backend (`os` not offered) it is ignored, and the server times it out. When it is done,
+    /// the loop is woken, so the escapes it queued are written without waiting for a tick.
+    fn os_request(
+        &mut self,
+        params: serde_json::Value,
+        backend: Option<Arc<dyn h7_os::OsBackend>>,
+    ) {
+        let Some(backend) = backend else {
+            return;
+        };
+        let client = Arc::clone(&self.client);
+        let outcomes = self.outcomes.clone();
+        self.tasks.spawn(async move {
+            let (id, result) = match serde_json::from_value::<OsRequestParams>(params.clone()) {
+                Ok(request) => (request.id, os::perform(backend, request.op).await),
+                Err(_) => match serde_json::from_value::<OsRequestId>(params) {
+                    Ok(OsRequestId { id }) => (id, OsResult::fail(reason::UNSUPPORTED)),
+                    Err(_) => return,
+                },
+            };
+            let _ = outcomes.send(Outcome::Actions(Vec::new()));
+            // An answer that cannot be delivered is the server's timeout to report.
+            let _ = client
+                .start_request::<_, Empty>(method::OS_RESPOND, OsRespondParams { id, result })
+                .await;
         });
     }
 
@@ -1090,6 +1126,9 @@ where
 
     let (outcomes, mut answered) = mpsc::unbounded_channel();
     let mut requests = Requests::new(client, &options, outcomes);
+    // OS actions for plugins (`os.request`), when this window offers them.
+    let os_side = options.os.clone();
+    let os_backend = os_side.as_ref().map(|side| Arc::clone(&side.backend));
     // The newest session list the model has seen (see `Outcome::Sessions`).
     let mut listed = 0;
     // The model picks its session from the first list.
@@ -1176,6 +1215,11 @@ where
             None => {}
         }
 
+        // Terminal escapes of OS actions go out between frames, never inside one.
+        if let Some(side) = &os_side {
+            side.flush_escapes();
+        }
+
         // Fast ticks while something works, slow ones otherwise.
         tick.retune(tick_interval(&app));
 
@@ -1252,14 +1296,22 @@ where
                 // time its keys wait for (`APPROVAL_GUARD`) from now, not
                 // from the last tick.
                 actions.push(Action::Tick(clock.now()));
-                actions.extend(notified(first));
+                if first.method == method::OS_REQUEST {
+                    requests.os_request(first.params, os_backend.clone());
+                } else {
+                    actions.extend(notified(first));
+                }
                 // A replay arrives as a burst: take what is already here
                 // before drawing.
                 if let Some(queue) = &mut notifications {
                     while actions.len() < NOTIFICATION_BATCH
                         && let Ok(more) = queue.try_recv()
                     {
-                        actions.extend(notified(more));
+                        if more.method == method::OS_REQUEST {
+                            requests.os_request(more.params, os_backend.clone());
+                        } else {
+                            actions.extend(notified(more));
+                        }
                     }
                 }
             }
