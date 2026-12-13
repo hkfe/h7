@@ -289,7 +289,7 @@ fn disabled(name: &str) -> PluginInfo {
 
 pub struct PluginManager {
     options: ManagerOptions,
-    me: Weak<PluginManager>,
+    pub(crate) me: Weak<PluginManager>,
     /// Set by `start`.
     link: OnceLock<SessionLink>,
     infos: Mutex<BTreeMap<String, PluginInfo>>,
