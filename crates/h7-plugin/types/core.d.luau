@@ -187,6 +187,7 @@ export type Segment = string | {
     underline: boolean?,
     align: ("left" | "center" | "right")?,
     priority: number?,
+    command: string?,
 }
 export type BarOptions = { id: string?, priority: number?, session: string? }
 export type PickItem = string | { label: string, hint: string?, value: any }

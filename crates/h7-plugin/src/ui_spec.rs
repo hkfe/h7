@@ -245,6 +245,10 @@ pub(crate) fn segment(value: &Value) -> Result<Segment, String> {
         Some(name) => Align::parse(&name)
             .ok_or_else(|| format!("unknown align '{name}': use left, center or right"))?,
     };
+    let command = string(map, "command", "a segment")?;
+    if let Some(command) = &command {
+        h7_protocol::ui::check_command(command)?;
+    }
     let priority = match map.get("priority") {
         None | Some(Value::Null) => None,
         Some(p) => Some(
@@ -264,6 +268,7 @@ pub(crate) fn segment(value: &Value) -> Result<Segment, String> {
         underline: flag(map, "underline")?,
         align,
         priority,
+        command,
     })
 }
 
@@ -518,7 +523,11 @@ mod tests {
             )
         );
         assert_eq!(segments(&json!({})).unwrap(), vec![]);
+        let clickable = segments(&json!([{ "text": "main", "command": "/diff staged" }])).unwrap();
+        assert_eq!(clickable[0].command.as_deref(), Some("/diff staged"));
         for (bad, why) in [
+            (json!([{ "text": "x", "command": "diff" }]), "/name"),
+            (json!([{ "text": "x", "command": 3 }]), "string"),
             (json!([{ "value": "weather" }]), "weather"),
             (json!([{ "text": "x", "align": "middle" }]), "middle"),
             (json!([{ "text": "x", "fg": "orange" }]), "orange"),

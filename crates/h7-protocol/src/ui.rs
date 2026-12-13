@@ -276,6 +276,10 @@ pub struct Segment {
     /// `order` (the plugin's priority).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<i32>,
+    /// A slash command line (`/diff staged`) a click on the segment runs, as if typed, in the
+    /// window's active session. Run by windows with the `ui_actions` capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 impl Segment {
@@ -534,6 +538,8 @@ pub mod limits {
     pub const MAX_CUSTOM_DATA_BYTES: usize = 64 * 1024;
     /// A diff widget's or block's text (a panel is also held to `MAX_PANEL_BYTES`).
     pub const MAX_DIFF_BYTES: usize = 60 * 1024;
+    /// A bar segment's command line.
+    pub const MAX_COMMAND_BYTES: usize = 256;
 }
 
 /// `^[a-z][a-z0-9_-]{0,31}$`: local panel ids, custom event names, formatter names.
@@ -711,6 +717,9 @@ fn check_segments(segments: &[Segment]) -> Result<(), String> {
                 limits::MAX_SPAN_BYTES
             ));
         }
+        if let Some(command) = &segment.command {
+            check_command(command)?;
+        }
         for colour in [&segment.fg, &segment.bg].into_iter().flatten() {
             if Paint::parse(colour).is_none() {
                 return Err(format!(
@@ -727,6 +736,26 @@ fn check_diff(text: &str) -> Result<(), String> {
         return Err(format!(
             "a diff is at most {} KiB",
             limits::MAX_DIFF_BYTES / 1024
+        ));
+    }
+    Ok(())
+}
+
+/// A segment's command: one line, `/name args`, at most `MAX_COMMAND_BYTES`.
+pub fn check_command(command: &str) -> Result<(), String> {
+    let name = command
+        .strip_prefix('/')
+        .and_then(|rest| rest.split(char::is_whitespace).next())
+        .unwrap_or("");
+    if name.is_empty() || command.contains(['\n', '\r']) {
+        return Err(format!(
+            "bar: a segment's command is one line starting with /name, not '{command}'"
+        ));
+    }
+    if command.len() > limits::MAX_COMMAND_BYTES {
+        return Err(format!(
+            "bar: a segment's command is at most {} bytes",
+            limits::MAX_COMMAND_BYTES
         ));
     }
     Ok(())
@@ -1109,6 +1138,39 @@ mod tests {
             diff: Some("x".repeat(limits::MAX_DIFF_BYTES + 1)),
         };
         assert!(validate_block(&big).is_err());
+    }
+
+    #[test]
+    fn a_segment_command_is_additive_and_one_slash_line() {
+        let segment = Segment {
+            command: Some("/diff staged".into()),
+            ..Segment::text("main")
+        };
+        let wire = serde_json::to_value(&segment).unwrap();
+        assert_eq!(wire, json!({ "text": "main", "command": "/diff staged" }));
+        assert_eq!(serde_json::from_value::<Segment>(wire).unwrap(), segment);
+        assert_eq!(
+            serde_json::to_value(Segment::text("a")).unwrap(),
+            json!({ "text": "a" }),
+            "left out when absent"
+        );
+        assert!(validate_panel(&bar(Region::Statusline, vec![segment])).is_ok());
+        for bad in [
+            "diff",
+            "/",
+            "/ x",
+            "/a\nb",
+            &format!("/{}", "a".repeat(300)),
+        ] {
+            let segment = Segment {
+                command: Some(bad.to_owned()),
+                ..Segment::text("x")
+            };
+            assert!(
+                validate_panel(&bar(Region::Statusline, vec![segment])).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

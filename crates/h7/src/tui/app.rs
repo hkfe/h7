@@ -868,7 +868,7 @@ impl App {
                         MouseEventKind::ScrollUp => self.scroll_by(true, WHEEL_LINES),
                         MouseEventKind::ScrollDown => self.scroll_by(false, WHEEL_LINES),
                         MouseEventKind::Down(MouseButton::Left) => {
-                            self.click(mouse.column, mouse.row);
+                            return self.click(mouse.column, mouse.row);
                         }
                         _ => {}
                     }
@@ -1975,19 +1975,30 @@ impl App {
 
     /// A left click at `x`, `y`: on a row of a call or a `Worked` line, opens
     /// or closes it (browse mode moves its cursor there).
-    fn click(&mut self, x: u16, y: u16) {
+    fn click(&mut self, x: u16, y: u16) -> Vec<Effect> {
         if !matches!(self.mode, Mode::Normal | Mode::Browse { .. }) {
-            return;
+            return Vec::new();
         }
         let layout = self.layout_in(Rect::new(0, 0, self.size.0, self.size.1));
-        if !layout
-            .transcript
-            .contains(ratatui::layout::Position::new(x, y))
-        {
-            return;
+        let at = ratatui::layout::Position::new(x, y);
+        for (area, region) in [
+            (layout.statusline, Region::Statusline),
+            (layout.header, Region::Header),
+        ] {
+            if area.contains(at) {
+                let command = super::widgets::segment_at(area, &self.bar(region), x, self.glyphs())
+                    .and_then(|s| s.segment.command);
+                return match command {
+                    Some(command) => self.segment_command(&command),
+                    None => Vec::new(),
+                };
+            }
+        }
+        if !layout.transcript.contains(at) {
+            return Vec::new();
         }
         let Some(target) = super::view::target_at(self, layout.transcript, y) else {
-            return;
+            return Vec::new();
         };
         if let Some(session) = self.active_entry_mut() {
             session.transcript.toggle(target);
@@ -1996,6 +2007,23 @@ impl App {
             *item = target;
         }
         self.clamp_scroll();
+        Vec::new()
+    }
+
+    /// A bar segment's command, clicked: run as if typed, with what is in
+    /// the input left there. One no command matches says so in the status line.
+    fn segment_command(&mut self, line: &str) -> Vec<Effect> {
+        let known = self.known_commands();
+        let Some((name, args)) = command_of(line, &known) else {
+            let until = self.now + FAILURE_SHOWN_FOR;
+            let name = line.split_whitespace().next().unwrap_or(line);
+            self.set_status(&format!("no command {name}"), Some(until));
+            return Vec::new();
+        };
+        let kept = std::mem::take(&mut self.input);
+        let effects = self.command_input(name, args);
+        self.input = kept;
+        effects
     }
 
     /// Alt+Up / Alt+Down: scrolls so the previous or next user prompt is the
@@ -7759,6 +7787,78 @@ mod model_tests {
         assert_eq!(command_of("/notesx", &known), None);
         assert_eq!(command_of("hello /notes", &known), None);
         assert_eq!(command_of("/Notes", &known), None);
+    }
+
+    #[test]
+    fn a_click_on_a_bar_segment_runs_its_command_and_keeps_the_input() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        use h7_protocol::ui::{Align, PanelSpec, Segment, Widget};
+        let mut app = attached_with(&["commands", "ui"]);
+        app.update(commands_action(vec![cmd_info("diff", "show the diff")]));
+        app.update(Action::Resize(80, 24));
+        let bar = |region: Region, local: &str, segments| PanelSpec {
+            id: format!("git/{local}"),
+            plugin: "git".into(),
+            region,
+            title: String::new(),
+            order: 0,
+            width: None,
+            height: None,
+            session: None,
+            client: None,
+            events: vec![],
+            widget: Widget::Bar { segments },
+        };
+        let branch = Segment {
+            command: Some("/diff staged".into()),
+            ..Segment::text(" main ")
+        };
+        let help = Segment {
+            command: Some("/help".into()),
+            align: Align::Right,
+            ..Segment::text("?")
+        };
+        let gone = Segment {
+            command: Some("/nope".into()),
+            align: Align::Right,
+            ..Segment::text("x")
+        };
+        app.update(Action::UiSnapshot(UiSnapshot {
+            rev: 1,
+            panels: vec![
+                bar(
+                    Region::Statusline,
+                    "statusline",
+                    vec![Segment::text("ab"), branch],
+                ),
+                bar(Region::Header, "header", vec![help, gone]),
+            ],
+        }));
+        typed(&mut app, "half a thought");
+        let click = |column, row| {
+            Action::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        assert_eq!(app.update(click(0, 23)), [], "a segment without a command");
+        assert_eq!(
+            app.update(click(3, 23)),
+            [Effect::RunCommand {
+                session_id: "s1".into(),
+                name: "diff".into(),
+                args: "staged".into(),
+            }]
+        );
+        assert_eq!(app.input.text(), "half a thought", "the input is kept");
+        assert_eq!(app.update(click(40, 23)), [], "past the segments");
+        app.update(click(79, 0));
+        assert_eq!(app.status_message(), Some("no command /nope"));
+        app.update(click(78, 0));
+        assert_eq!(app.mode(), &Mode::Help, "a TUI command runs too");
+        assert_eq!(app.input.text(), "half a thought");
     }
 
     #[test]

@@ -15,8 +15,9 @@ use super::{ApiContext, host_fn};
 use crate::convert::from_lua;
 use crate::error::{ErrorCode, HostError};
 
-/// `h7.has` names this module answers for: free text in `h7.ui.pick`, the diff widget.
-pub(crate) const FEATURES: &[&str] = &["pick_text", "ui_diff"];
+/// `h7.has` names this module answers for: free text in `h7.ui.pick`, the diff widget, segment
+/// commands.
+pub(crate) const FEATURES: &[&str] = &["pick_text", "ui_diff", "ui_actions"];
 use crate::limits::MAX_FORMATTERS;
 use crate::link::SessionLink;
 use crate::prelude::reply;
