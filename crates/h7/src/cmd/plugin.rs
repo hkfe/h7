@@ -457,6 +457,28 @@ mod tests {
     }
 
     #[test]
+    fn a_blocked_plugin_says_what_it_needs() {
+        let text = list_text(
+            &[PluginInfo {
+                name: "app".into(),
+                state: PluginState::Blocked,
+                detail: Some("needs mylib ^1.2: not installed".into()),
+                commands: vec![],
+                tools: vec![],
+                status: false,
+                permissions: None,
+            }],
+            Path::new("/h/plugins"),
+        );
+        assert!(
+            text.contains("app")
+                && text.contains("blocked")
+                && text.contains("needs mylib ^1.2: not installed"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn list_aligns_columns() {
         let infos = vec![
             PluginInfo {
