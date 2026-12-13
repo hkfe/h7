@@ -9,6 +9,8 @@ const STD_MODULES: usize = 2;
 const GLUE_MODULES: usize = 6;
 /// `types.rs`: one Luau definitions part per module (`types/*.d.luau`), not code.
 const TYPE_PARTS: usize = 7;
+/// `testkit/mod.rs`: the `t` table of `h7 plugin test`, library code.
+const TESTKIT_CHUNKS: usize = 1;
 
 #[test]
 fn no_plugin_source_is_embedded_or_installed() {
@@ -40,7 +42,10 @@ fn no_plugin_source_is_embedded_or_installed() {
                 && luau == 1)
                 || (file.ends_with("stdlib.rs") && luau <= STD_MODULES)
                 || (file.ends_with("glue.rs") && luau <= GLUE_MODULES)
-                || (file.ends_with("types.rs") && luau <= TYPE_PARTS);
+                || (file.ends_with("types.rs") && luau <= TYPE_PARTS)
+                || (file.ends_with("mod.rs")
+                    && file.parent().is_some_and(|p| p.ends_with("testkit"))
+                    && luau <= TESTKIT_CHUNKS);
             assert!(
                 luau == 0 || allowed,
                 "{}: embeds Luau source",
