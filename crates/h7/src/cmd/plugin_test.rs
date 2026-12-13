@@ -156,8 +156,11 @@ pub fn run(dir: &Path, filter: Option<String>, yes: bool) -> anyhow::Result<Exit
             None => return harness_error(format!("{name} was not found by the server")),
         }
         let client = Arc::new(client);
-        let driver: Arc<dyn Driver> =
-            Arc::new(ClientDriver::new(Arc::clone(&client), notifications));
+        let driver: Arc<dyn Driver> = Arc::new(ClientDriver::new(
+            Arc::clone(&client),
+            notifications,
+            name.clone(),
+        ));
         let outcomes = run_dir(
             &dir,
             filter,
@@ -278,6 +281,8 @@ type Events = Arc<Mutex<HashMap<String, Vec<AgentEvent>>>>;
 
 struct ClientDriver {
     client: Arc<Client>,
+    /// The plugin under test.
+    plugin: String,
     events: Events,
     dirs: Mutex<Vec<tempfile::TempDir>>,
 }
@@ -287,6 +292,7 @@ impl ClientDriver {
     fn new(
         client: Arc<Client>,
         notifications: Option<tokio::sync::mpsc::Receiver<h7_protocol::rpc::Notification>>,
+        plugin: String,
     ) -> ClientDriver {
         let events = Events::default();
         if let Some(mut notifications) = notifications {
@@ -307,6 +313,7 @@ impl ClientDriver {
         }
         ClientDriver {
             client,
+            plugin,
             events,
             dirs: Mutex::default(),
         }
@@ -446,5 +453,23 @@ impl Driver for ClientDriver {
             .await
             .map_err(text)?;
         Ok(result.candidates)
+    }
+
+    async fn plugin_running(&self) -> Result<(), String> {
+        let list: PluginListResult = self
+            .client
+            .request(method::PLUGIN_LIST, Empty {})
+            .await
+            .map_err(text)?;
+        match list.plugins.iter().find(|p| p.name == self.plugin) {
+            Some(info) if info.state == PluginState::Loaded => Ok(()),
+            Some(info) => Err(format!(
+                "plugin {} is {}: {}",
+                self.plugin,
+                format!("{:?}", info.state).to_lowercase(),
+                info.detail.as_deref().unwrap_or("no detail")
+            )),
+            None => Err(format!("plugin {} is gone", self.plugin)),
+        }
     }
 }
