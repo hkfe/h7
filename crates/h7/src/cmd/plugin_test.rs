@@ -275,6 +275,7 @@ impl Driver for ClientDriver {
                 SessionSendParams {
                     session_id: session.into(),
                     text: text_.into(),
+                    mentions: Vec::new(),
                 },
             )
             .await
