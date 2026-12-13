@@ -1830,6 +1830,83 @@ impl PluginHost for PanelHost {
     }
 }
 
+/// The colour `needle`'s first cell is drawn in, if it is on screen.
+fn colour_of(ui: &Ui, needle: &str) -> Option<Color> {
+    let screen = ui.screen.lock().unwrap();
+    let buffer = screen.buffer();
+    for y in 0..buffer.area.height {
+        let row: String = (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect();
+        if let Some(at) = row.find(needle) {
+            let x = u16::try_from(row[..at].chars().count()).ok()?;
+            return Some(buffer[(x, y)].fg);
+        }
+    }
+    None
+}
+
+/// Waits until `needle` is drawn in a colour `wanted` accepts.
+async fn wait_colour(ui: &Ui, needle: &str, wanted: impl Fn(Color) -> bool) -> Color {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(colour) = colour_of(ui, needle).filter(|c| wanted(*c)) {
+            return colour;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{needle} never took the colour asked for"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_s_theme_preview_recolours_the_window_until_it_ends() {
+    let host = PanelHost::new();
+    let server = Server::start_with(Some(host.clone())).await;
+    let hub = host.hub().await;
+    let themes = tempfile::tempdir().unwrap();
+    std::fs::write(
+        themes.path().join("loud.toml"),
+        "fg.text = \"#ff0000\"\nfg.muted = \"#ff0000\"\nfg.dim = \"#ff0000\"\n",
+    )
+    .unwrap();
+    hub.upsert(stub_panel(
+        Region::Sidebar,
+        "s",
+        None,
+        Widget::List {
+            items: list_items(&[("a", "alpha")]),
+            empty: String::new(),
+        },
+    ))
+    .unwrap();
+    let dir = themes.path().to_owned();
+    let mut ui = Ui::open_with(server.cwd(), move |options| {
+        options.no_color = false;
+        options.look.themes = dir;
+    })
+    .await;
+    ui.resize(100, 30);
+    ui.wait_for(&["stub · Things"]).await;
+    let before = wait_colour(&ui, "Things", |_| true).await;
+
+    hub.preview_theme(None, Some("loud".into()));
+    let loud = wait_colour(&ui, "Things", |c| c != before).await;
+    hub.preview_theme(None, Some("missing".into()));
+    ui.wait_for(&["no theme missing"]).await;
+    assert_eq!(
+        colour_of(&ui, "Things"),
+        Some(loud),
+        "a theme that does not load changes nothing"
+    );
+    hub.preview_theme(None, None);
+    wait_colour(&ui, "Things", |c| c == before).await;
+    ui.quit().await;
+    server.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn plugin_panels_reach_the_screen_and_choices_reach_the_plugin() {
     let host = PanelHost::new();

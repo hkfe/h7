@@ -59,6 +59,8 @@ struct TomlPermissions {
     #[serde(default)]
     clipboard: ClipboardAccess,
     #[serde(default)]
+    themes: bool,
+    #[serde(default)]
     plugins: Vec<String>,
 }
 
@@ -113,6 +115,9 @@ pub fn read_manifest(dir: &Path) -> Result<Option<Manifest>, String> {
         }
         if !p.clipboard.is_none() {
             return Err(needs("clipboard"));
+        }
+        if p.themes {
+            return Err(needs("themes"));
         }
         if !p.plugins.is_empty() {
             return Err(needs("plugins"));
@@ -169,6 +174,7 @@ pub fn read_manifest(dir: &Path) -> Result<Option<Manifest>, String> {
             net: p.net,
             notify: p.notify,
             clipboard: p.clipboard,
+            themes: p.themes,
             plugins: p.plugins,
             dependencies: deps,
         }
@@ -255,6 +261,16 @@ impl Grants {
             return Ok(());
         }
         Err(self.denied("show desktop notifications".into(), "notify = false".into()))
+    }
+
+    pub fn themes(&self) -> Result<(), HostError> {
+        if self.set.themes {
+            return Ok(());
+        }
+        Err(self.denied(
+            "change the terminal UI's theme".into(),
+            "themes = false".into(),
+        ))
     }
 
     pub fn clipboard(&self, write: bool) -> Result<(), HostError> {

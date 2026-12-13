@@ -276,6 +276,8 @@ pub struct RecordingActions {
     pub emitted: std::sync::Mutex<Vec<(String, String, String, serde_json::Value)>>,
     /// What `os` answers next, oldest first; empty: `{ ok = true }`.
     pub os_results: std::sync::Mutex<std::collections::VecDeque<h7_protocol::os::OsResult>>,
+    /// The theme `config.toml` picks: what `theme` answers and `set_theme` writes.
+    pub theme: std::sync::Mutex<Option<String>>,
 }
 
 impl RecordingActions {
@@ -541,6 +543,16 @@ impl h7_server::plugins::SessionActions for RecordingActions {
         model: String,
     ) -> Result<(), h7_server::plugins::CoreError> {
         self.note(format!("set_model {id} {model}"));
+        Ok(())
+    }
+
+    fn theme(&self) -> Option<String> {
+        self.theme.lock().unwrap().clone()
+    }
+
+    fn set_theme(&self, name: &str) -> Result<(), h7_server::plugins::CoreError> {
+        self.calls.lock().unwrap().push(format!("set_theme {name}"));
+        *self.theme.lock().unwrap() = Some(name.to_owned());
         Ok(())
     }
 

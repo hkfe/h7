@@ -4258,6 +4258,11 @@ impl App {
 
     /// A bar region's segments as drawn, every plugin's merged, live values
     /// filled in. Empty: the bar takes no rows.
+    /// The theme preview a plugin asked for since the last call (`Some(None)`: end it).
+    pub fn take_theme_request(&mut self) -> Option<Option<String>> {
+        self.ui.take_theme_request()
+    }
+
     pub fn bar(&self, region: Region) -> Vec<ShownSegment> {
         self.ui
             .bar(region, self.active.as_deref(), |v| self.live_value(v))

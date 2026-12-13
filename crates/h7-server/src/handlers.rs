@@ -1150,6 +1150,7 @@ fn hello(state: &ServerState, client: &ClientHandle, params: Value) -> Result<Va
         capabilities.push(capability::UI_DIFF.to_string());
         capabilities.push(capability::UI_ACTIONS.to_string());
         capabilities.push(capability::UI_FOCUS.to_string());
+        capabilities.push(capability::UI_THEME.to_string());
         capabilities.push(capability::BRIDGE_TOKEN.to_string());
     }
     for extra in crate::input::capabilities(state)

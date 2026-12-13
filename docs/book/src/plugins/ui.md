@@ -207,6 +207,43 @@ h7.ui.formatter("suggestion", function(data)
 end)
 ```
 
+## Themes
+
+`h7.ui.theme` reads and picks the terminal UI's theme: the built-in `ember`
+or a file in `~/.h7/themes` (see [Themes and glyphs](../window.md#themes-and-glyphs)).
+
+| Function | What it does |
+|---|---|
+| `h7.ui.theme.list()` | `{ { name, description?, builtin } }`: `ember` first, then the files by name. `description` is the text after the `:` of the file's first line (`# paper: A light theme.`). |
+| `h7.ui.theme.get()` | The theme `config.toml` picks, or `"ember"`. |
+| `h7.ui.theme.preview(name?, { client? })` | Draws window `client` (every window without one) with `name` until another preview, `preview(nil)` or `set`. `config.toml` is not changed. |
+| `h7.ui.theme.set(name)` | Writes `theme = "<name>"` into `config.toml`, changing only that line, and ends previews. Every window redraws with it. |
+
+`preview` and `set` need `themes = true` in `[permissions]`; a name that is
+not a theme raises `invalid_argument`. Windows from before this API ignore
+previews; `h7.has("ui_theme")` tells whether this H7 has it.
+
+```lua
+h7.command("try-theme", function(name, ctx)
+    h7.ui.theme.preview(name, { client = ctx.client })
+    h7.ui.pick({
+        title = "Keep " .. name .. "?",
+        items = { "Keep", "Back" },
+        client = ctx.client,
+        on_pick = function(answer)
+            if answer == "Keep" then
+                h7.ui.theme.set(name)
+            else
+                h7.ui.theme.preview(nil, { client = ctx.client })
+            end
+        end,
+        on_cancel = function()
+            h7.ui.theme.preview(nil, { client = ctx.client })
+        end,
+    })
+end)
+```
+
 ## Keys
 
 - **`/panels`** (or a key bound to `focus_panels`) moves focus to the next plugin panel; **Esc** returns to the input.

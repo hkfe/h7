@@ -24,6 +24,7 @@ pub mod session;
 pub mod snapshot;
 pub mod state;
 pub mod status;
+pub mod themes;
 mod tree;
 pub mod tunnel;
 pub mod ui;

@@ -105,6 +105,12 @@ local h7 = {
         formatter = wrap(raw.ui_formatter),
         clear = wrap(raw.ui_clear),
         focused = wrap(raw.ui_focused),
+        theme = {
+            list = wrap(raw.ui_theme_list),
+            get = wrap(raw.ui_theme_get),
+            preview = wrap(raw.ui_theme_preview),
+            set = wrap(raw.ui_theme_set),
+        },
     },
 }
 

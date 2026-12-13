@@ -202,6 +202,47 @@ impl ConfigStore {
         Ok(())
     }
 
+    /// The theme the file picks (its top-level `theme`), if it names one.
+    pub fn theme(&self) -> Option<String> {
+        let mut cache = self.lock();
+        self.refresh(&mut cache);
+        cache
+            .table
+            .get("theme")?
+            .as_str()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+    }
+
+    /// Sets the top-level `theme`, editing that one line (`themes::with_theme`): unlike a
+    /// plugin setting, the rest of the file, comments included, stays as it is.
+    pub fn set_theme(&self, name: &str) -> Result<(), ConfigError> {
+        let mut cache = self.lock();
+        self.refresh(&mut cache);
+        if let Some(error) = &cache.corrupt {
+            return Err(ConfigError::Corrupt(error.clone()));
+        }
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(ConfigError::Io(error.to_string())),
+        };
+        let edited = crate::themes::with_theme(&text, name);
+        let table: toml::Table = edited
+            .parse()
+            .map_err(|e| ConfigError::Io(format!("the edited file would not read: {e}")))?;
+        if table.get("theme").and_then(toml::Value::as_str) != Some(name) {
+            return Err(ConfigError::Io(
+                "the theme line could not be set; set theme = \"...\" by hand".to_owned(),
+            ));
+        }
+        self.write(&edited)?;
+        cache.table = table;
+        cache.stamp = Some(stamp_of(&self.path));
+        Ok(())
+    }
+
     fn write(&self, text: &str) -> Result<(), ConfigError> {
         let io = |e: std::io::Error| ConfigError::Io(e.to_string());
         if let Some(dir) = self.path.parent() {
@@ -312,6 +353,32 @@ mod tests {
         let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
         let table: toml::Table = text.parse().unwrap();
         assert!(table.is_empty(), "{text}");
+    }
+
+    #[test]
+    fn the_theme_is_read_and_set_in_place() {
+        let (dir, store) = store();
+        assert_eq!(store.theme(), None);
+        store.set_theme("paper").unwrap();
+        assert_eq!(store.theme().as_deref(), Some("paper"));
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "# my settings\ntheme = \"dusk\"\n\n[plugins.p]\nk = 1\n",
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(store.theme().as_deref(), Some("dusk"));
+        store.set_theme("frost").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# my settings\ntheme = \"frost\"\n\n[plugins.p]\nk = 1\n",
+            "the comment and the rest stay"
+        );
+        assert_eq!(store.plugin_value("p", "k"), Some(json!(1)));
+        std::fs::write(&path, "not toml [").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(matches!(store.set_theme("x"), Err(ConfigError::Corrupt(_))));
     }
 
     #[test]

@@ -183,6 +183,9 @@ pub struct PermissionSet {
     pub notify: bool,
     #[serde(default, skip_serializing_if = "ClipboardAccess::is_none")]
     pub clipboard: ClipboardAccess,
+    /// Previews and sets the terminal UI's theme (`h7.ui.theme`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub themes: bool,
     /// Plugins this one may call (`h7.plugins.call`) and hear (`h7.on("<plugin>:<event>")`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<String>,
@@ -239,6 +242,7 @@ impl PermissionSet {
             && self.net.is_empty()
             && !self.notify
             && self.clipboard.is_none()
+            && !self.themes
             && self.plugins.is_empty()
             && self.dependencies.is_empty()
     }
@@ -289,6 +293,9 @@ impl PermissionSet {
         }));
         if self.notify {
             lines.push("show desktop notifications".into());
+        }
+        if self.themes {
+            lines.push("change the terminal UI's theme".into());
         }
         match self.clipboard {
             ClipboardAccess::None => {}

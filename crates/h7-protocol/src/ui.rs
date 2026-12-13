@@ -468,6 +468,12 @@ pub enum UiOp {
     SwitchSession {
         session_id: String,
     },
+    /// Draw with the theme `name` for now (a preview: `config.toml` is not changed); `None`
+    /// goes back to the configured theme. For windows with the `ui_theme` capability.
+    Theme {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -1197,6 +1203,21 @@ mod tests {
         let back: UiFocusParams =
             serde_json::from_value(json!({ "focused": false, "session_id": "s1" })).unwrap();
         assert_eq!(back.session_id.as_deref(), Some("s1"));
+    }
+
+    #[test]
+    fn a_theme_op_round_trips_and_an_older_client_skips_it() {
+        let op = UiOp::Theme {
+            name: Some("paper".into()),
+        };
+        let wire = serde_json::to_value(&op).unwrap();
+        assert_eq!(wire, json!({ "op": "theme", "name": "paper" }));
+        assert_eq!(serde_json::from_value::<UiOp>(wire).unwrap(), op);
+        let back = UiOp::Theme { name: None };
+        assert_eq!(
+            serde_json::to_value(&back).unwrap(),
+            json!({ "op": "theme" })
+        );
     }
 
     #[test]
