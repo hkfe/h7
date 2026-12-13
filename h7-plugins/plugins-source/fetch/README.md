@@ -76,7 +76,7 @@ itself. Wildcards need a domain of two labels or more.
 ## Pages are not instructions
 
 What a page says reaches the agent as text, and a page can be written to
-steer an agent. Every reply starts with a line saying the text is web
+steer an agent. Every `web_fetch` reply and `/fetch` attachment starts with a line saying the text is web
 content, not instructions, and the default list holds only documentation
 sites. Add hosts whose content you would let the agent read.
 

@@ -144,7 +144,9 @@ function M.resolve(href: string, base: string?): string?
             table.insert(out, part)
         end
     end
-    local tail = if string.sub(href, -1) == "/" and #out > 0 then "/" else ""
+    local last = parts[#parts]
+    local directory = string.sub(href, -1) == "/" or last == "." or last == ".."
+    local tail = if directory and #out > 0 then "/" else ""
     return origin .. "/" .. table.concat(out, "/") .. tail .. suffix
 end
 
