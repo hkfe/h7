@@ -155,10 +155,120 @@ pub struct TunnelActivity {
     pub status: TunnelStatusKind,
 }
 
+/// `tunnel.send`: a message from the user (`from` is always `user`, hop 0).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TunnelSendParams {
+    /// A session id, `session:<id>`, `@<role>`, `plugin:<name>` or `box:<path>`.
+    pub to: String,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// `turn` (the default) or `inbox`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliver: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+}
+
+/// What `tunnel.send` returns.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TunnelSendResult {
+    pub id: String,
+    pub correlation: String,
+    pub via: Via,
+}
+
+/// `tunnel.inbox`: the inbox of an address, oldest first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TunnelInboxParams {
+    pub address: String,
+    #[serde(default)]
+    pub unread_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    /// Marks what is returned read (the default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark_read: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TunnelInboxResult {
+    pub messages: Vec<StoredEnvelope>,
+}
+
+/// `tunnel.thread`: the recent envelopes of one correlation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TunnelThreadParams {
+    pub correlation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TunnelThreadResult {
+    pub messages: Vec<Envelope>,
+}
+
+/// `tunnel.recent`: the latest envelopes across sessions, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TunnelRecentParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+/// One `tunnel.recent` entry: an envelope and where it stands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecentMessage {
+    pub envelope: Envelope,
+    pub status: TunnelStatusKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<Via>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TunnelRecentResult {
+    pub messages: Vec<RecentMessage>,
+}
+
+/// `tunnel.policy`: reads a session's accept policy, setting it first when
+/// `accept` is given.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TunnelPolicyParams {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept: Option<AcceptPolicy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TunnelPolicyResult {
+    pub accept: AcceptPolicy,
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn tunnel_method_params_take_their_defaults() {
+        let send: TunnelSendParams =
+            serde_json::from_value(json!({"to": "@reviewer", "body": "hi"})).unwrap();
+        assert_eq!(
+            (send.deliver, send.subject, send.reply_to),
+            (None, None, None)
+        );
+        let inbox: TunnelInboxParams =
+            serde_json::from_value(json!({"address": "plugin:dispatch"})).unwrap();
+        assert!(!inbox.unread_only && inbox.limit.is_none() && inbox.mark_read.is_none());
+        let policy: TunnelPolicyParams =
+            serde_json::from_value(json!({"session_id": "a1", "accept": "ask"})).unwrap();
+        assert_eq!(policy.accept, Some(AcceptPolicy::Ask));
+        assert_eq!(
+            serde_json::to_value(TunnelPolicyResult {
+                accept: AcceptPolicy::Closed
+            })
+            .unwrap(),
+            json!({"accept": "closed"})
+        );
+    }
 
     pub(crate) fn sample_envelope() -> Envelope {
         Envelope {
