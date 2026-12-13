@@ -39,6 +39,32 @@ nothing is styled and the selected row is marked with `▸`.
 { type = "table", columns = { { title = "Name", width = 12 }, { title = "State" } },
   rows = { { id = "r1", cells = { "build", { text = "failed", style = "error" } } } } }
 { type = "progress", value = 0.4, label = "indexing" }   -- value nil: unknown
+{ type = "diff", text = h7.exec("git", { "diff" }).stdout }
+```
+
+### Diffs
+
+A `diff` widget shows a diff the way the window shows an agent's edits: a
+row naming each file with its `+added −removed` counts, then line numbers,
+`+` and `−` signs, and changed lines on a faint green or red background, with
+the changed words marked when one line replaced another. `text` is `git diff`
+output (several files are fine), a bare `@@` hunk, a Codex patch
+(`*** Begin Patch`), or just lines starting with `+`, `-` or a space. It is at
+most 60 KiB.
+
+In a bottom or sidebar panel, `/panels` focuses it and the arrows scroll it;
+in an overlay the arrows, PageUp, PageDown, Home and End scroll at once, and
+Enter or Esc closes it (`on_submit` gets `nil`). A diff shows only on windows
+that can draw one, the ones with the `ui_diff` capability (`h7.has("ui_diff")`
+says the server takes them): `ctx.overlay` raises `invalid_argument` for a
+window without it, and such a window hides a diff panel.
+
+```lua
+h7.command("diff", function(path, ctx)
+    local out = h7.exec("git", { "diff", "--", path })
+    ctx.overlay({ id = "diff", title = "git diff " .. path,
+                  widget = { type = "diff", text = out.stdout } })
+end)
 ```
 
 ## Functions
@@ -49,7 +75,7 @@ nothing is styled and the selected row is marked with `▸`.
 | `h7.ui.update(id, widget)` | Replaces a panel's widget. An update that changes nothing sends nothing, so a timer may call it freely. `not_found` for an unknown panel. |
 | `h7.ui.remove(id)` | Removes a panel. |
 | `h7.ui.notify(text, { level?, timeout_ms? })` | A toast in every window; level `info`, `warn` or `error`. Returns `false` past 3 per 5 s. |
-| `h7.ui.formatter(name, fn)` | While loading: `fn(data)` returns a string or an array of lines, to show the plugin's custom item `name` in transcripts. |
+| `h7.ui.formatter(name, fn)` | While loading: `fn(data)` returns a string, an array of lines or `{ lines?, diff }`, to show the plugin's custom item `name` in transcripts. |
 | `h7.ui.header(segments, { id?, priority?, session? })` | Sets this plugin's part of the top bar (`id` defaults to `header`; a plugin may hold several). An empty list removes it. A call that changes nothing sends nothing. |
 | `h7.ui.statusline(segments, { id?, priority?, session? })` | The same for the status line (`id` defaults to `statusline`). |
 | `h7.ui.pick{ title?, items?, text?, on_pick?, on_cancel?, client?, id?, placeholder?, session? }` | Opens an inline picker. `items` are strings or `{ label, hint?, value? }`; `on_pick(value, ctx)` gets the item's `value` (any Luau value; the label when there is none). With `client = ctx.client` it shows on that window only; without, on every window, and the first answer closes it everywhere. Typing filters, Enter picks, Esc cancels. |
@@ -146,11 +172,23 @@ h7.command("deploy-note", function(target, ctx)
 end)
 ```
 
+A formatter that returns `{ lines?, diff }` shows the lines, then the diff
+as a `diff` widget draws it (still behind the gutter), with its first 8
+changed lines until you open the item (Enter in browse mode, or a click).
+`h7 attach` and `h7 run` print the lines only.
+
+```lua
+h7.ui.formatter("suggestion", function(data)
+    return { lines = { { text = "Suggested change", style = "title" } }, diff = data.patch }
+end)
+```
+
 ## Keys
 
 - **`/panels`** (or a key bound to `focus_panels`) moves focus to the next plugin panel; **Esc** returns to the input.
 - In a focused list, picker or table: Up and Down, PageUp and PageDown move;
-  Enter chooses the row. In a picker, typing filters the rows.
+  Enter chooses the row. In a picker, typing filters the rows. In a focused
+  diff the same keys scroll.
 - An overlay takes the keys at once, and Esc cancels it. **Ctrl+C** cancels
   it too and then does what it always does (interrupts the running turn, or
   quits on a second press), so an overlay can never keep a window from
@@ -205,7 +243,8 @@ end)
 ## Limits
 
 - A panel is at most 64 KiB, with at most 2000 items or rows, 500 text
-  lines, 16 spans per line, 8 table columns and a 64-character title.
+  lines, 16 spans per line, 8 table columns, a 60 KiB diff and a
+  64-character title.
 - A bar holds at most 32 segments. Bars and inline pickers count as panels.
 - A plugin has at most 8 panels and a window at most 4 overlays.
 - A toast is at most 200 characters and lasts 0.5 to 30 seconds (4 by

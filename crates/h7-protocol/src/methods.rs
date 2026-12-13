@@ -129,6 +129,9 @@ pub mod capability {
     /// Plugin UI regions `header`, `statusline` and `inline`, and the `bar` widget. Advertised
     /// with `ui`.
     pub const UI_CHROME: &str = "ui_chrome";
+    /// The `diff` widget and a custom event block's `diff`. Advertised with `ui`; a window
+    /// listing it in its hello draws them.
+    pub const UI_DIFF: &str = "ui_diff";
     /// `session.answer`: a client may answer an agent's questions (an
     /// `ApprovalRequested` for `AskUserQuestion`) itself; without it a client
     /// shows them as an ordinary approval.

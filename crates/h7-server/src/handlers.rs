@@ -898,6 +898,7 @@ async fn ui_attach(
     if client.has_capability(capability::UI_TEXT) {
         hub.attach_text(client.id);
     }
+    hub.attach_caps(client.id, client.capabilities());
     // Unregistered meanwhile: `unregister_client` may already have detached it.
     if client.is_disconnected() {
         hub.remove_client(client.id);
@@ -1135,6 +1136,7 @@ fn hello(state: &ServerState, client: &ClientHandle, params: Value) -> Result<Va
         capabilities.push(capability::CONFIG.to_string());
         capabilities.push(capability::UI.to_string());
         capabilities.push(capability::UI_CHROME.to_string());
+        capabilities.push(capability::UI_DIFF.to_string());
         capabilities.push(capability::BRIDGE_TOKEN.to_string());
     }
     for extra in crate::input::capabilities(state)

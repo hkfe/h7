@@ -13,11 +13,12 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 
-use super::glyphs::Glyphs;
+use super::diff;
+use super::glyphs::{Glyphs, UNICODE};
 use super::popup::{self, Entry, Lead, LeadStyle, ListView};
-use super::rows::Seg;
+use super::rows::{Row, Seg};
 use super::theme::{Theme, Tone};
-use super::transcript::{display_width, truncate};
+use super::transcript::{display_width, plugin_diff_rows, truncate};
 use super::ui::{ShownSegment, ShownToast};
 use super::view::{cells, centered, one_line, put};
 
@@ -25,6 +26,9 @@ pub const PICKER_ROWS: u16 = 12;
 
 /// The widest an overlay grows, borders included.
 const OVERLAY_WIDTH: u16 = 80;
+
+/// The widest a diff overlay grows: code wants the room.
+const DIFF_OVERLAY_WIDTH: u16 = 124;
 
 /// The most toasts shown at once.
 const MAX_TOASTS: usize = 3;
@@ -281,7 +285,13 @@ pub fn draw_overlay(
     theme: &Theme,
 ) -> Option<Position> {
     let g = view.g;
-    let width = area.width.saturating_sub(4).min(OVERLAY_WIDTH);
+    let is_diff = matches!(view.spec.widget, Widget::Diff { .. });
+    let widest = if is_diff {
+        DIFF_OVERLAY_WIDTH
+    } else {
+        OVERLAY_WIDTH
+    };
+    let width = area.width.saturating_sub(4).min(widest);
     let title = label(view.spec, g);
     let (items, shown, picker, empty): (&[ListItem], Vec<usize>, Option<&str>, &str) =
         match &view.spec.widget {
@@ -297,7 +307,12 @@ pub fn draw_overlay(
                 }
                 popup::draw_card_frame(buf, card, theme, g);
                 title_on_border(buf, card, &title, theme, g);
-                keys_on_border(buf, card, " esc close ", theme);
+                let keys = if is_diff && natural_rows(&view.spec.widget) > card.height - 2 {
+                    format!(" {} scroll {} esc close ", g.updown, g.sep)
+                } else {
+                    " esc close ".to_owned()
+                };
+                keys_on_border(buf, card, &keys, theme);
                 let inner = Rect::new(
                     card.x + 2,
                     card.y + 1,
@@ -475,6 +490,7 @@ fn draw_widget(buf: &mut Buffer, inner: Rect, view: &PanelView, theme: &Theme) {
                 popup::draw_rows(buf, inner, &list, view.focused, theme, g);
             }
         }
+        Widget::Diff { text } => draw_diff(buf, inner, text, view.selected, theme, g),
         // Drawn by `draw_overlay` (or `draw_bar`) only.
         Widget::Picker { .. } | Widget::Bar { .. } | Widget::Unknown => {}
         Widget::Table { columns, rows } => draw_table(buf, inner, columns, rows, view, theme, g),
@@ -857,9 +873,57 @@ pub fn draw_inline_picker(
     );
 }
 
+/// The rows of a diff widget: what `plugin_diff_rows` makes of it, full.
+fn diff_rows(text: &str, width: usize, g: &Glyphs) -> Vec<Row> {
+    plugin_diff_rows(&diff::parse(text), width, None, 0, g)
+}
+
+/// Rows of a diff widget (the glyphs and the width change no count).
+pub fn diff_height(text: &str) -> usize {
+    diff_rows(text, 80, &UNICODE).len()
+}
+
+/// A diff from row `top` (clamped so the end stays in view), each row on its
+/// add or del surface across the area; a dim count of the rows past the
+/// bottom on the last line when they do not fit.
+fn draw_diff(buf: &mut Buffer, area: Rect, text: &str, top: usize, theme: &Theme, g: &Glyphs) {
+    let rows = diff_rows(text, usize::from(area.width), g);
+    if rows.is_empty() {
+        put(buf, area, area.x, area.y, "no changes", theme.fg(Tone::Dim));
+        return;
+    }
+    let height = usize::from(area.height);
+    let top = top.min(rows.len().saturating_sub(height));
+    let below = rows.len().saturating_sub(top + height);
+    let width = usize::from(area.width);
+    for (i, (y, row)) in (area.y..area.bottom()).zip(&rows[top..]).enumerate() {
+        if below > 0 && i + 1 == height {
+            let text = format!("{} {} more", g.fold, below + 1);
+            put(buf, area, area.x, y, &text, theme.fg(Tone::Dim));
+            break;
+        }
+        if let Some(surface) = row.bg {
+            buf.set_style(Rect::new(area.x, y, area.width, 1), theme.surface(surface));
+        }
+        let mut x = area.x;
+        let mut left = width;
+        for seg in &row.segs {
+            if left == 0 {
+                break;
+            }
+            let text = truncate(&seg.text, left, g);
+            let w = display_width(&text);
+            put(buf, area, x, y, &text, seg.style(theme));
+            x = x.saturating_add(cells(w));
+            left = left.saturating_sub(w);
+        }
+    }
+}
+
 /// Rows a widget's content wants (no border).
 pub fn natural_rows(widget: &Widget) -> u16 {
     let n = match widget {
+        Widget::Diff { text } => diff_height(text).max(1),
         Widget::Text { lines } => lines.len(),
         Widget::List { items, .. } => items.len().max(1),
         Widget::Table { rows, .. } => rows.len() + 1,
@@ -1015,6 +1079,59 @@ mod tests {
         assert!(r.iter().any(|l| l.contains("╭")), "{r:?}");
         assert!(r.iter().any(|l| l.contains("› item 0")), "{r:?}");
         assert!(buf.content().iter().all(|c| c.bg == Color::Reset));
+    }
+
+    fn diff_widget(changes: usize) -> Widget {
+        let mut text = format!("--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,{changes} +1,{changes} @@\n");
+        for i in 0..changes {
+            text.push_str(&format!("-old {i}\n+new {i}\n"));
+        }
+        Widget::Diff { text }
+    }
+
+    #[test]
+    fn a_diff_overlay_tints_its_lines_and_names_the_file() {
+        let (buf, at) = overlay(diff_widget(2), 100, 20, "");
+        assert!(at.is_none());
+        let r = rows(&buf);
+        assert!(r.iter().any(|l| l.contains("src/a.rs  +2 −2")), "{r:?}");
+        let old = r
+            .iter()
+            .position(|l| l.contains("old 0"))
+            .expect("old line");
+        let new = r
+            .iter()
+            .position(|l| l.contains("new 0"))
+            .expect("new line");
+        let theme = Theme::for_hour(12.0, false);
+        let tinted = |y: usize, surface| {
+            let x = r[y].find("old").or(r[y].find("new")).unwrap();
+            // Count cells, not bytes: the rows hold multi-byte glyphs.
+            let x = r[y][..x].chars().count();
+            buf[(u16::try_from(x).unwrap(), u16::try_from(y).unwrap())].bg
+                == theme.surface(surface).bg.unwrap_or(Color::Reset)
+        };
+        assert!(tinted(old, crate::tui::theme::Surface::Del), "{r:?}");
+        assert!(tinted(new, crate::tui::theme::Surface::Add), "{r:?}");
+        assert!(
+            !r.iter().any(|l| l.contains("scroll")),
+            "it fits: no scroll keys {r:?}"
+        );
+    }
+
+    #[test]
+    fn a_long_diff_scrolls_from_the_selection_and_counts_what_is_below() {
+        let w = diff_widget(30);
+        let (buf, _) = overlay(w.clone(), 100, 20, "");
+        let r = rows(&buf);
+        assert!(r.iter().any(|l| l.contains("scroll")), "{r:?}");
+        assert!(r.iter().any(|l| l.contains("more")), "{r:?}");
+        let panel = draw_in(Region::Bottom, w, 60, 8, 1000, true);
+        assert!(
+            panel.iter().any(|l| l.contains("new 29")),
+            "a selection past the end shows the end {panel:?}"
+        );
+        assert!(!panel.iter().any(|l| l.contains("more")), "{panel:?}");
     }
 
     #[test]

@@ -593,6 +593,7 @@ mod tests {
         };
         let view = Block {
             lines: vec![Span::plain("build passed"), Span::plain("2 warnings")],
+            diff: None,
         };
         assert_eq!(
             rendered(&custom(Some(view))),

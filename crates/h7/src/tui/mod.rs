@@ -279,6 +279,7 @@ pub fn run(args: TuiArgs) -> anyhow::Result<std::process::ExitCode> {
             capability::INPUT_HOOKS.into(),
             capability::PLUGIN_APPROVALS.into(),
             capability::UI_TEXT.into(),
+            capability::UI_DIFF.into(),
             capability::LIVE_EVENTS.into(),
             capability::TUNNEL.into(),
             capability::OS.into(),

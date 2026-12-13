@@ -56,6 +56,14 @@ impl ClientHandle {
             .any(|c| c == name)
     }
 
+    /// What the client announced in `hello`.
+    pub(crate) fn capabilities(&self) -> Vec<String> {
+        self.capabilities
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     /// The raw outbound queue, for tests that need to fill it.
     #[cfg(test)]
     pub(crate) fn outbound(&self) -> &mpsc::Sender<Message> {

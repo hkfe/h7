@@ -876,7 +876,8 @@ async fn formatters_make_blocks() {
     assert_eq!(
         block,
         Some(Block {
-            lines: vec![Span::plain("n = 3"), Span::styled("ok", StyleToken::Ok)]
+            lines: vec![Span::plain("n = 3"), Span::styled("ok", StyleToken::Ok)],
+            diff: None,
         })
     );
     assert_eq!(p.format("missing", &json!({})).await, None);

@@ -138,6 +138,7 @@ impl PluginHost for StubHost {
                 format!("result: {}", data["n"]),
                 StyleToken::Ok,
             )],
+            diff: None,
         })
     }
 
@@ -788,7 +789,8 @@ async fn custom_events_are_formatted_once_and_recorded() {
             name: "result".into(),
             data: json!({"n": 3}),
             view: Some(Block {
-                lines: vec![Span::styled("result: 3", StyleToken::Ok)]
+                lines: vec![Span::styled("result: 3", StyleToken::Ok)],
+                diff: None,
             }),
         }
     );

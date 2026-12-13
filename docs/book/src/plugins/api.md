@@ -239,7 +239,7 @@ Read-only facts about the running plugin.
 | `h7.version` | The H7 version, such as `"0.9.0"`. |
 | `h7.platform` | Frozen `{ os = "windows"\|"macos"\|"linux"\|"other", arch = "x86_64"\|"aarch64"\|"other", family = "windows"\|"unix" }`. |
 | `h7.home` | The H7 home's absolute path. Reading or writing under it still needs `fs` grants (`{home}`). |
-| `h7.has(feature)` | Whether this H7 has an optional feature: `fs_watch`, `process`, `http`, `rich_completion`, `mention`, `on_submit`, `libraries`, `plugin_calls`, `plugin_events`, `os_notify`, `os_clipboard`, `pick_text`, `jobs`, `tunnel`, `reasoning`, `resume`, `text`. |
+| `h7.has(feature)` | Whether this H7 has an optional feature: `fs_watch`, `process`, `http`, `rich_completion`, `mention`, `on_submit`, `libraries`, `plugin_calls`, `plugin_events`, `os_notify`, `os_clipboard`, `pick_text`, `ui_diff`, `jobs`, `tunnel`, `reasoning`, `resume`, `text`. |
 
 ## Cooperating sessions
 

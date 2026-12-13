@@ -173,6 +173,9 @@ pub(crate) fn widget(value: &Value) -> Result<Widget, String> {
         "bar" => Widget::Bar {
             segments: segments(map.get("segments").unwrap_or(&Value::Null))?,
         },
+        "diff" => Widget::Diff {
+            text: string(map, "text", "diff")?.ok_or("diff.text is missing: a unified diff")?,
+        },
         "progress" => Widget::Progress {
             value: match map.get("value") {
                 None | Some(Value::Null) => None,
@@ -182,7 +185,7 @@ pub(crate) fn widget(value: &Value) -> Result<Widget, String> {
         },
         other => {
             return Err(format!(
-                "unknown widget '{other}': use text, list, picker, table, progress or bar"
+                "unknown widget '{other}': use text, list, picker, table, progress, bar or diff"
             ));
         }
     })
@@ -276,19 +279,32 @@ pub(crate) fn segments(value: &Value) -> Result<Vec<Segment>, String> {
     list.iter().map(segment).collect()
 }
 
-/// A formatter's result: a string (one line), or an array of lines, each a string or { text, style }.
+/// A formatter's result: a string (one line), an array of lines, each a string or { text, style },
+/// or `{ lines?, diff }`: lines above a diff drawn with the diff colours.
 pub(crate) fn block(value: &Value) -> Result<Block, String> {
-    let lines = match value {
-        Value::String(_) => vec![span(value)?],
-        Value::Array(lines) => lines.iter().map(span).collect::<Result<_, _>>()?,
+    let (lines, diff) = match value {
+        Value::String(_) => (vec![span(value)?], None),
+        Value::Array(lines) => (lines.iter().map(span).collect::<Result<_, _>>()?, None),
+        Value::Object(map) if map.contains_key("diff") => {
+            let diff = string(map, "diff", "a formatter's result")?;
+            let lines = match map.get("lines") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::String(_)) => vec![span(&map["lines"])?],
+                lines => array(lines, "lines")?
+                    .iter()
+                    .map(span)
+                    .collect::<Result<_, _>>()?,
+            };
+            (lines, diff)
+        }
         other => {
             return Err(format!(
-                "a formatter returns a string or an array of lines, not {}",
+                "a formatter returns a string, an array of lines or {{ lines?, diff }}, not {}",
                 kind(other)
             ));
         }
     };
-    let block = Block { lines };
+    let block = Block { lines, diff };
     validate_block(&block)?;
     Ok(block)
 }
@@ -462,6 +478,11 @@ mod tests {
                 .contains("items")
         );
         assert!(widget(&json!({ "type": "list", "items": [{ "text": "no id" }] })).is_err());
+        assert_eq!(
+            widget(&json!({ "type": "diff", "text": "+a" })).unwrap(),
+            Widget::Diff { text: "+a".into() }
+        );
+        assert!(widget(&json!({ "type": "diff" })).is_err());
         let table = widget(&json!({ "type": "table", "columns": [{ "title": "id", "width": 8 }, { "title": "state" }],
                                     "rows": [{ "id": "r", "cells": ["a", { "text": "idle", "style": "ok" }] }] })).unwrap();
         assert!(
@@ -516,14 +537,35 @@ mod tests {
         assert_eq!(
             block(&json!("done")).unwrap(),
             Block {
-                lines: vec![Span::plain("done")]
+                lines: vec![Span::plain("done")],
+                diff: None,
             }
         );
         assert_eq!(
             block(&json!(["a", { "text": "b", "style": "error" }])).unwrap(),
             Block {
-                lines: vec![Span::plain("a"), Span::styled("b", StyleToken::Error)]
+                lines: vec![Span::plain("a"), Span::styled("b", StyleToken::Error)],
+                diff: None,
             }
+        );
+        assert_eq!(
+            block(&json!({ "lines": ["a"], "diff": "@@ -1 +1 @@\n-a\n+b\n" })).unwrap(),
+            Block {
+                lines: vec![Span::plain("a")],
+                diff: Some("@@ -1 +1 @@\n-a\n+b\n".into()),
+            }
+        );
+        assert_eq!(
+            block(&json!({ "diff": "+x" })).unwrap(),
+            Block {
+                lines: vec![],
+                diff: Some("+x".into()),
+            }
+        );
+        assert!(block(&json!({ "diff": 3 })).is_err());
+        assert!(
+            block(&json!({ "lines": ["a"] })).is_err(),
+            "a table needs a diff"
         );
         assert!(
             block(&json!([["nested"]])).is_err(),

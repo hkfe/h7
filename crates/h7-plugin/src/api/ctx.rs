@@ -5,7 +5,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use h7_protocol::event::NoticeLevel;
-use h7_protocol::ui::{PanelSpec, Region, is_ui_name, limits as ui_limits, panel_id};
+use h7_protocol::methods::capability;
+use h7_protocol::ui::{PanelSpec, Region, Widget, is_ui_name, limits as ui_limits, panel_id};
 use h7_server::plugins::{Origin, StatusCx};
 use h7_server::session::SessionError;
 use mlua::{Function, Lua, MultiValue, Table, Value};
@@ -379,6 +380,11 @@ fn open_overlay(lua: &Lua, ui: &UiCx, client: Option<u64>, spec: Value) -> Resul
     };
     let id = panel.id.clone();
     let hub = super::ui::hub(ui)?;
+    if matches!(panel.widget, Widget::Diff { .. }) && !hub.client_has(client, capability::UI_DIFF) {
+        return Err(HostError::invalid_argument(format!(
+            "ctx.overlay: window {client} cannot draw a diff"
+        )));
+    }
     hub.upsert(panel).map_err(super::ui::ui_error)?;
     // By the full id: the same overlay open in two windows keeps each window's handlers.
     // Handlers of overlays the hub no longer holds (their window went) are dropped here.
@@ -1006,6 +1012,43 @@ mod tests {
         assert_eq!(panel.region, Region::Overlay);
         assert_eq!(panel.client, Some(4));
         assert_eq!(panel.events, [h7_protocol::ui::UiEventKind::Submit]);
+        drop(rt);
+    }
+
+    #[test]
+    fn a_diff_overlay_needs_a_window_that_draws_diffs() {
+        let rt = runtime();
+        let hub = h7_server::ui::UiHub::new();
+        hub.attach(4);
+        hub.attach_caps(4, ["ui_diff".to_owned()]);
+        hub.attach(5);
+        let probe = hub.clone();
+        let (_actions, link) = ui_link(&rt, &hub);
+        on_plugin_thread(move || async move {
+            let st = TestState::with_parts(no_grants(), Some(link.clone()));
+            let ui = ui_cx(link);
+            for (client, want) in [(4, "ok"), (5, "invalid_argument")] {
+                let ctx = ui_ctx(
+                    &st.lua,
+                    &st.wrap,
+                    &st.memory_for,
+                    &ui,
+                    &origin(Some(client), None),
+                )
+                .unwrap();
+                let f = st.function(
+                    r#"local ctx = ...
+                       local ok, e = pcall(ctx.overlay, { id = "diff", title = "src/a.rs",
+                           widget = { type = "diff", text = "@@ -1 +1 @@\n-a\n+b\n" } })
+                       return ok and "ok" or e.code"#,
+                );
+                let values = st.call(&f, ctx, SECOND).await.unwrap();
+                assert_eq!(values[0].to_string().unwrap(), want, "window {client}");
+            }
+        });
+        let panel = probe.get("test-plugin/diff@4").expect("the overlay");
+        assert!(matches!(panel.widget, Widget::Diff { .. }));
+        assert!(probe.get("test-plugin/diff@5").is_none());
         drop(rt);
     }
 

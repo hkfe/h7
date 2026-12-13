@@ -529,6 +529,7 @@ mod tests {
                 data: json!({ "ok": true }),
                 view: Some(Block {
                     lines: vec![Span::styled("build passed", StyleToken::Ok)],
+                    diff: None,
                 }),
             },
         ];
@@ -881,6 +882,7 @@ mod tests {
             data: json!({ "ok": true }),
             view: Some(Block {
                 lines: vec![Span::styled("build passed", StyleToken::Ok)],
+                diff: None,
             }),
         };
         let wire = serde_json::to_value(&event).unwrap();

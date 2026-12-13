@@ -367,6 +367,11 @@ pub enum Widget {
     Bar {
         segments: Vec<Segment>,
     },
+    /// A diff drawn with the client's diff colours (tinted lines, line numbers, signs):
+    /// unified (`git diff`) or a Codex patch. Shown on windows with the `ui_diff` capability.
+    Diff {
+        text: String,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -503,6 +508,10 @@ pub struct UiEventParams {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Block {
     pub lines: Vec<Span>,
+    /// A diff shown under the lines with the diff colours (see `Widget::Diff`). A client
+    /// without the `ui_diff` capability shows the lines only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
 }
 
 pub mod limits {
@@ -523,6 +532,8 @@ pub mod limits {
     pub const MAX_TOAST_MS: u64 = 30_000;
     pub const MAX_BLOCK_LINES: usize = 200;
     pub const MAX_CUSTOM_DATA_BYTES: usize = 64 * 1024;
+    /// A diff widget's or block's text (a panel is also held to `MAX_PANEL_BYTES`).
+    pub const MAX_DIFF_BYTES: usize = 60 * 1024;
 }
 
 /// `^[a-z][a-z0-9_-]{0,31}$`: local panel ids, custom event names, formatter names.
@@ -677,6 +688,7 @@ pub fn validate_panel(panel: &PanelSpec) -> Result<(), String> {
             }
         }
         Widget::Bar { segments } => check_segments(segments)?,
+        Widget::Diff { text } => check_diff(text)?,
     }
     let bytes = serde_json::to_vec(panel).map_err(|e| e.to_string())?.len();
     if bytes > limits::MAX_PANEL_BYTES {
@@ -710,7 +722,20 @@ fn check_segments(segments: &[Segment]) -> Result<(), String> {
     Ok(())
 }
 
+fn check_diff(text: &str) -> Result<(), String> {
+    if text.len() > limits::MAX_DIFF_BYTES {
+        return Err(format!(
+            "a diff is at most {} KiB",
+            limits::MAX_DIFF_BYTES / 1024
+        ));
+    }
+    Ok(())
+}
+
 pub fn validate_block(block: &Block) -> Result<(), String> {
+    if let Some(diff) = &block.diff {
+        check_diff(diff)?;
+    }
     if block.lines.len() > limits::MAX_BLOCK_LINES {
         return Err(format!(
             "a block is at most {} lines",
@@ -871,13 +896,15 @@ mod tests {
     fn blocks_are_limited() {
         assert_eq!(
             validate_block(&Block {
-                lines: vec![Span::plain("ok")]
+                lines: vec![Span::plain("ok")],
+                diff: None,
             }),
             Ok(())
         );
         assert!(
             validate_block(&Block {
-                lines: vec![Span::plain("x"); limits::MAX_BLOCK_LINES + 1]
+                lines: vec![Span::plain("x"); limits::MAX_BLOCK_LINES + 1],
+                diff: None,
             })
             .is_err()
         );
@@ -1047,6 +1074,41 @@ mod tests {
         assert!(validate_panel(&inline).is_ok(), "on one window");
         assert!(Region::Inline.closes_on_answer() && Region::Overlay.closes_on_answer());
         assert!(!Region::Header.closes_on_answer());
+    }
+
+    #[test]
+    fn a_diff_widget_and_a_block_diff_are_additive_and_limited() {
+        let mut panel = list(0);
+        panel.region = Region::Bottom;
+        panel.widget = Widget::Diff {
+            text: "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n".into(),
+        };
+        let wire = serde_json::to_value(&panel).unwrap();
+        assert_eq!(wire["widget"]["type"], "diff");
+        assert_eq!(serde_json::from_value::<PanelSpec>(wire).unwrap(), panel);
+        assert_eq!(validate_panel(&panel), Ok(()));
+        panel.widget = Widget::Diff {
+            text: "x".repeat(limits::MAX_DIFF_BYTES + 1),
+        };
+        assert!(validate_panel(&panel).is_err());
+        panel.region = Region::Header;
+        panel.widget = Widget::Diff {
+            text: String::new(),
+        };
+        assert!(validate_panel(&panel).is_err(), "bars only in the header");
+
+        // A block from an older server has no diff; one with a diff still reads in an older client.
+        let old: Block = serde_json::from_value(json!({ "lines": [{ "text": "a" }] })).unwrap();
+        assert_eq!(old.diff, None);
+        assert_eq!(
+            serde_json::to_value(&old).unwrap(),
+            json!({ "lines": [{ "text": "a" }] })
+        );
+        let big = Block {
+            lines: vec![],
+            diff: Some("x".repeat(limits::MAX_DIFF_BYTES + 1)),
+        };
+        assert!(validate_block(&big).is_err());
     }
 
     #[test]
