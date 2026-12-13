@@ -1438,7 +1438,7 @@ impl Session {
             cwd: cwd.clone(),
             created_at_ms,
         };
-        Self {
+        let session = Self {
             id,
             backend,
             describer,
@@ -1481,12 +1481,16 @@ impl Session {
                 in_flight: None,
                 tunnel: TunnelSessionState::default(),
                 closed: false,
-                // The first snapshot is written at once.
+                // The first snapshot is written at once (below).
                 dirty: true,
             }),
             state,
             disk_done,
-        }
+        };
+        // Releasing the guard queues the first snapshot, so a session that
+        // never has an event still comes back after a restart.
+        drop(session.lock());
+        session
     }
 
     fn lock(&self) -> LogGuard<'_> {
@@ -1950,6 +1954,8 @@ impl Session {
                 };
                 let Queued { turn, text, hop } = queued.clone();
                 log.in_flight = Some(queued);
+                // The turn is in flight: a crash from here interrupts it.
+                log.dirty = true;
                 log.current = Some(Current {
                     turn,
                     delivered: false,
