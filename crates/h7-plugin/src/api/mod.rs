@@ -87,6 +87,8 @@ pub struct ApiContext {
     pub tasks: RefCell<task::Tasks>,
     /// The M10 modules' state (`h7.http`, `h7.process`, `h7.fs.watch`, input hooks, peers, `h7.os`).
     pub ext: ApiExt,
+    /// How `h7.plugins.call` and `h7.emit` reach the other plugins; `None` without a manager.
+    pub peers: Option<std::sync::Arc<dyn peers::Peers>>,
 }
 
 /// What a plugin sees of a failed core action. The message is the error's `Display`.

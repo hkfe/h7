@@ -125,20 +125,34 @@ impl TestState {
 
     /// Like `new`, with the grants and server link a test of `h7.sessions` needs.
     pub fn with_parts(grants: Grants, link: Option<SessionLink>) -> TestState {
-        Self::build(64 * 1024 * 1024, |_| Ok(()), Some(grants), link)
+        Self::build_full(64 * 1024 * 1024, |_, _| Ok(()), Some(grants), link, None)
+    }
+
+    /// Like `with_parts`, with plugin calls going to `peers`; `h7.__test_enter(depth)` marks the
+    /// running thread as an export handler at that depth.
+    pub fn with_peers(grants: Grants, peers: Arc<dyn crate::api::peers::Peers>) -> TestState {
+        Self::build_full(
+            64 * 1024 * 1024,
+            crate::api::peers::install_test_enter,
+            Some(grants),
+            None,
+            Some(peers),
+        )
     }
 
     /// `extra` runs after the API is installed and before the sandbox
     /// closes: the place for test-only globals.
     pub fn with(memory_bytes: usize, extra: impl FnOnce(&Lua) -> mlua::Result<()>) -> TestState {
-        Self::build(memory_bytes, extra, None, None)
+        Self::build_full(memory_bytes, |lua, _| extra(lua), None, None, None)
     }
 
-    fn build(
+    /// `extra` gets the state and the `h7` table, which is not frozen yet.
+    fn build_full(
         memory_bytes: usize,
-        extra: impl FnOnce(&Lua) -> mlua::Result<()>,
+        extra: impl FnOnce(&Lua, &mlua::Table) -> mlua::Result<()>,
         grants: Option<Grants>,
         link: Option<SessionLink>,
+        peers: Option<Arc<dyn crate::api::peers::Peers>>,
     ) -> TestState {
         let dir = tempfile::tempdir().unwrap();
         let logged = Logged::default();
@@ -154,6 +168,7 @@ impl TestState {
             sends: Default::default(),
             tasks: Default::default(),
             ext: Default::default(),
+            peers,
             system: Default::default(),
             grants: Rc::new(grants.unwrap_or_else(|| Grants::none("test-plugin", dir.path()))),
         });
@@ -162,7 +177,7 @@ impl TestState {
         let mut memory_for = None;
         let (lua, gate) = sandbox::build(dir.path(), &[], memory_bytes, |lua| {
             let prelude = api::install(lua, cx)?;
-            extra(lua)?;
+            extra(lua, &prelude.h7)?;
             shim = Some(prelude.invoke);
             wrap = Some(prelude.wrap);
             memory_for = Some(prelude.memory_for);

@@ -30,3 +30,6 @@ neither exists outside these tests.
 `chrome` fills the header and the status line (`h7.ui.header`,
 `h7.ui.statusline`, with live values) and opens an inline picker
 (`h7.ui.pick`), in `tests/sessions_panel.rs`.
+
+`calc` and `calc-user` exercise `h7.export` and `h7.plugins.call`; neither
+exists outside these tests.

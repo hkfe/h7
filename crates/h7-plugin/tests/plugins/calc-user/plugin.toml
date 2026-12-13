@@ -1,0 +1,6 @@
+[plugin]
+description = "Test-only: calls calc"
+api = 2
+
+[permissions]
+plugins = ["calc"]

@@ -2,68 +2,17 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::path::PathBuf;
+#[path = "support/peers_kit.rs"]
+mod kit;
+
 use std::sync::Arc;
 
 use h7_plugin::config::PluginsFile;
 use h7_plugin::manager::{ManagerOptions, PluginManager};
-use h7_plugin::permissions::read_manifest;
-use h7_protocol::event::NoticeLevel;
-use h7_protocol::plugin::{PluginInfo, PluginState};
+use h7_protocol::plugin::PluginState;
 use h7_protocol::test_support::TempHome;
-use h7_server::plugins::{PluginHost, SessionActions};
-use h7_server::session::SessionError;
-
-/// A server that does nothing: these tests never touch a session.
-struct Quiet;
-
-#[async_trait::async_trait]
-impl SessionActions for Quiet {
-    async fn send(&self, _: &str, _: String) -> Result<u64, SessionError> {
-        Err(SessionError::ShuttingDown)
-    }
-    fn notice(&self, _: &str, _: NoticeLevel, _: String) -> Result<(), SessionError> {
-        Ok(())
-    }
-}
-
-/// Writes `plugins/<name>/` with its files; returns the directory.
-fn plugin(home: &TempHome, name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let dir = home.path().join("plugins").join(name);
-    for (path, text) in files {
-        let file = dir.join(path);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, text).unwrap();
-    }
-    dir
-}
-
-/// Approves what each named plugin's plugin.toml asks for, as the user would.
-fn approve_all(home: &TempHome, names: &[&str]) {
-    let path = home.path().join("plugins.json");
-    let mut file = PluginsFile::load(&path);
-    for name in names {
-        let manifest = read_manifest(&home.path().join("plugins").join(name))
-            .unwrap()
-            .unwrap();
-        file.approved
-            .insert((*name).to_string(), manifest.permissions);
-    }
-    file.save(&path).unwrap();
-}
-
-async fn started() -> Arc<PluginManager> {
-    let manager = PluginManager::new(ManagerOptions::from_home());
-    PluginHost::start(&*manager, Arc::new(Quiet)).await;
-    manager
-}
-
-fn info(manager: &PluginManager, name: &str) -> PluginInfo {
-    PluginHost::list(manager)
-        .into_iter()
-        .find(|p| p.name == name)
-        .unwrap()
-}
+use h7_server::plugins::PluginHost;
+use kit::*;
 
 const LIB: &str = "[plugin]\napi = 2\nversion = \"1.4.0\"\n";
 
@@ -241,26 +190,6 @@ async fn a_new_library_version_asks_a_dependent_with_grants_again() {
         .unwrap();
     assert_eq!(info(&manager, "app").state, PluginState::Loaded);
     PluginHost::stop(&*manager).await;
-}
-
-fn fixture(home: &TempHome, name: &str) {
-    let from =
-        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/plugins/")).join(name);
-    let to = home.path().join("plugins").join(name);
-    copy_dir(&from, &to);
-}
-
-fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
-    }
 }
 
 #[tokio::test]
