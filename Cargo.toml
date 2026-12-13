@@ -31,6 +31,8 @@ tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 unicode-segmentation = "1.12"
 unicode-width = "0.2"
+# h7.http (M10). Blocking, rustls with bundled roots: no OpenSSL, no system TLS. See the M10 plan, Task 11.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 which = "8.0"
 widestring = "1.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Threading"] }
