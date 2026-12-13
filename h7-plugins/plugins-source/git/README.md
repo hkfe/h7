@@ -4,6 +4,7 @@ Keeps the repository's state in view and puts the diff and the commit one
 command away, for every session and backend.
 
 ```
+h7 registry update
 h7 plugin install git
 ```
 
@@ -31,8 +32,17 @@ h7 plugin install git
   goes back. In `h7 attach` or `h7 run`, which show no overlays, the list
   comes as a notice instead.
 - **`/commit`.** Commits what is staged (or, with `--all`, every change to a
-  tracked file, like `git commit --all`) with your message. Hooks run as
-  usual; when the commit fails, git's output comes back as a warning.
+  tracked file, like `git commit --all`). Hooks run as usual. When the commit
+  fails, git's output comes back as a warning.
+
+  Without a message, an agent writes one. A short-lived helper session (same
+  backend, or `message_backend`) gets the diff and the last ten subjects. It
+  runs in `plan` (Claude) or `read-only` (Codex), so it changes nothing, and
+  it is closed as soon as it answers. Your session's conversation is not
+  touched. An inline picker shows the message: **Commit**, **Edit…** (the
+  message in an input line, to change before committing) or **Cancel**.
+  Nothing is committed until you pick. In `h7 attach` or `h7 run` the
+  message comes as a notice to use with `/commit -m`.
 - **`git_status` tool.** The agent gets the branch, upstream, ahead/behind
   counts and the changed files as data, without a shell command to approve
   and parse.
@@ -44,15 +54,16 @@ h7 plugin install git
 | `/diff` | Changed files (not staged) and untracked files. |
 | `/diff staged` | Staged files, compared with `HEAD`. |
 | `/diff [staged] <path>` | Only under `path`. |
+| `/commit` | An agent writes the message from the staged diff; you confirm or edit it. |
 | `/commit <message>` | `git commit -m <message>`. `-m` before the message is allowed too. |
-| `/commit --all <message>` | `git commit --all -m <message>`. |
+| `/commit --all [message]` | The same with `--all`. |
 
 ## Tool
 
 `git_status {}` returns:
 
 ```json
-{ "root": "/work/project", "branch": "main", "detached": false, "commit": "1a2b3c4…",
+{ "root": "/home/user/project", "branch": "main", "detached": false, "commit": "1a2b3c4…",
   "upstream": "origin/main", "ahead": 2, "behind": 0,
   "files": [ { "path": "src/lib.rs", "staged": ".", "unstaged": "M" },
              { "path": "new.rs", "from": "old.rs", "staged": "R", "unstaged": "." } ],
@@ -68,6 +79,7 @@ h7 plugin install git
 | Key | Default | Meaning |
 |---|---|---|
 | `status` | `true` | Show the branch and counts in the status line. |
+| `message_backend` | `""` | Backend that writes commit messages (`claude`, `codex`). Empty: the session's own. |
 
 ```
 h7 config set plugins.git.status false
@@ -79,24 +91,25 @@ h7 config set plugins.git.status false
 |---|---|
 | `exec = ["git"]` | Every git command it runs. |
 | `fs.read = ["{project}"]` | Watching the project's files and its `.git` folder. |
+| `sessions = "drive"` | The helper session that writes a commit message: started, asked, closed. |
 
 It reads no file contents except `.gitignore` (to skip ignored folders when
-watching), writes nothing itself, uses no network and drives no session.
+watching), writes nothing itself and uses no network. It drives no session
+but its own message writers.
 
 ## Limits
 
 - Up to three repositories are watched at once; more are checked every 3
   seconds.
 - A diff shows its first 480 lines; longer lines are cut at 400 bytes.
+- The message writer sees the first 48 KiB of the diff and has 3 minutes.
 
-## Follow-ups
+## Waiting for
 
-These wait for H7 APIs that have not landed yet:
-
-- `/commit` without a message: the current session writes one from the staged
-  diff and the last subjects, shown in an inline picker
-  (`Commit · Edit… · Cancel`). Needs a hop-safe ask of the current session
-  (`h7.tunnel.ask`, core T11).
-- A proper diff widget for `/diff` (line numbers, word changes), instead of a
-  coloured text overlay (GAP-1).
-- Clicking the status segment to open `/diff` (GAP-14).
+- **Agent tunnel messages**: asking the current session itself, which knows
+  why the change was made, with a hop-safe question the transcript records as
+  coming from the plugin. Today a fresh helper session writes the message from
+  the diff alone.
+- **A diff widget**: line numbers and word-level changes in `/diff`, instead
+  of a coloured text overlay.
+- **Status line actions**: clicking the branch segment to open `/diff`.

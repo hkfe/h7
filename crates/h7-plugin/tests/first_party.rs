@@ -645,8 +645,75 @@ mod git_plugin {
         )
         .await;
         assert!(failed.contains("nothing"), "{failed}");
-        let error = h.run_command(&s, "commit", "--all").await.unwrap_err();
-        assert!(error.message.contains("usage: /commit"), "{error:?}");
+        // No message and no tracked change: nothing for a writer to describe.
+        h.run_command(&s, "commit", "--all").await.unwrap();
+        let none = eventually(
+            || format!("the refusal; the notices: {:?}", all_notices(&h, &s)),
+            Duration::from_secs(30),
+            || notice_matching(&h, &s, "no commit message"),
+        )
+        .await;
+        assert_eq!(none, "no commit message: nothing to commit");
+        let error = h.run_command(&s, "commit", "--amend").await.unwrap_err();
+        assert!(
+            error.message.contains("unknown option --amend"),
+            "{error:?}"
+        );
+        h.finish().await;
+    }
+
+    #[tokio::test]
+    async fn without_a_message_a_helper_session_writes_one() {
+        let h = Harness::start_first_party(&["git"]).await;
+        let repo = h.git_repo("main");
+        identity(&h, &repo);
+        let s = h.session_in(&repo).await;
+        std::fs::write(repo.join("f.txt"), "changed\n").unwrap();
+        h.git(&repo, &["add", "f.txt"]);
+
+        h.run_command(&s, "commit", "").await.unwrap();
+        assert_eq!(h.last_notice(&s).await, "writing a commit message…");
+        let helper = h
+            .wait_session(|i| i.labels.get("role").map(String::as_str) == Some("commit-message"))
+            .await;
+        assert_eq!(
+            helper.mode.as_deref(),
+            Some("plan"),
+            "a mode that asks first"
+        );
+        // Without plugin UI the message comes as a suggestion; the fake agent's message is its echo.
+        let suggested = eventually(
+            || format!("the suggestion; the notices: {:?}", all_notices(&h, &s)),
+            Duration::from_secs(30),
+            || notice_matching(&h, &s, "suggested commit message"),
+        )
+        .await;
+        assert!(
+            suggested.starts_with(
+                "suggested commit message:\necho: From the git plugin: write a git commit message"
+            ),
+            "{suggested}"
+        );
+        assert!(suggested.contains("Recent subjects:\none"), "{suggested}");
+        assert!(
+            suggested.contains("+changed"),
+            "the staged diff: {suggested}"
+        );
+        assert!(
+            suggested.ends_with("/commit -m <message> commits it"),
+            "{suggested}"
+        );
+        h.wait_session(|i| {
+            i.id == helper.id && i.state == h7_protocol::event::SessionState::Exited
+        })
+        .await;
+        // Nothing was committed.
+        let log = std::process::Command::new("git")
+            .args(["rev-list", "--count", "HEAD"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&log.stdout).trim(), "1");
         h.finish().await;
     }
 
