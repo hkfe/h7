@@ -24,6 +24,7 @@ use h7_protocol::plugin::{BUILTIN_PLUGIN, CommandInfo, KeyBinding};
 use super::bottom::{self, RuleLabel};
 use super::card;
 use super::glyphs::Glyphs;
+use super::jobs::{self, JobsView};
 use super::keys;
 use super::layout::Layout;
 use super::popup;
@@ -166,6 +167,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
             draw_pick(buf, &layout, app, command, entries, *selected, theme);
         }
         Mode::Question(flow) => draw_question(buf, &layout, app, flow, theme),
+        Mode::Jobs(view) => draw_jobs(buf, &layout, app, view, theme),
         Mode::Help => draw_help(
             buf,
             area,
@@ -295,6 +297,98 @@ fn draw_pick(
         Some(&note),
         theme,
         g,
+    );
+}
+
+/// `/jobs`: the plugins' durable jobs in the shared inline list, or one
+/// job's details (unmarked rows) after Enter.
+fn draw_jobs(buf: &mut Buffer, layout: &Layout, app: &App, view: &JobsView, theme: &Theme) {
+    let g = app.glyphs();
+    let now = jobs::now_ms();
+    let note = view.note(g);
+    if !view.detail {
+        let mut entries = view.entries(now, g);
+        if entries.is_empty() {
+            let text = if view.loaded {
+                "no jobs"
+            } else {
+                "listing jobs..."
+            };
+            entries.push(popup::Entry {
+                label: text.to_owned(),
+                detail: String::new(),
+                tag: String::new(),
+                current: false,
+                disabled: Some(String::new()),
+                danger: false,
+                lead: Vec::new(),
+                tag_tone: None,
+            });
+        }
+        let ranked: Vec<(usize, Vec<usize>)> =
+            (0..entries.len()).map(|i| (i, Vec::new())).collect();
+        let title = [Seg::new("Jobs", Tone::Muted).bold()];
+        popup::draw_inline(
+            buf,
+            layout.transcript,
+            layout.rule.y,
+            &title,
+            &entries,
+            &ranked,
+            view.selected,
+            Some(&note),
+            theme,
+            g,
+        );
+        return;
+    }
+    let entries = view.detail_entries(now);
+    let ranked: Vec<(usize, Vec<usize>)> = (0..entries.len()).map(|i| (i, Vec::new())).collect();
+    let transcript = layout.transcript;
+    let room = usize::from(layout.rule.y.saturating_sub(transcript.y)).saturating_sub(6);
+    let list = popup::ListView {
+        entries: &entries,
+        ranked: &ranked,
+        selected: 0,
+        max_rows: room.min(ranked.len()),
+        show_detail: false,
+        note: Some(&note),
+        min_rows: 0,
+    };
+    let height = list.height();
+    let width = popup::inline_width(transcript);
+    if height == 0 || width < 12 || layout.rule.y < transcript.y + height {
+        return;
+    }
+    let card = Rect::new(transcript.x + 1, layout.rule.y - height, width, height);
+    popup::draw_card_frame(buf, card, theme, g);
+    let name = view
+        .selected_job()
+        .map(|j| one_line(&j.name))
+        .unwrap_or_default();
+    let title = format!(" Job {} {name} ", g.sep);
+    put(
+        buf,
+        card,
+        card.x + 1,
+        card.y,
+        &truncate(&title, usize::from(card.width.saturating_sub(3)), g),
+        theme.fg(Tone::Muted).add_modifier(Modifier::BOLD),
+    );
+    let rows = Rect::new(
+        card.x + 2,
+        card.y + 2,
+        card.width.saturating_sub(5),
+        height.saturating_sub(6),
+    );
+    popup::draw_rows(buf, rows, &list, false, theme, g);
+    put(
+        buf,
+        card,
+        card.x + 2,
+        card.bottom() - 2,
+        &truncate(&note, usize::from(card.width.saturating_sub(6)), g),
+        theme.fg(Tone::Dim),
     );
 }
 
