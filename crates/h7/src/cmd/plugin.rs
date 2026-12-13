@@ -67,6 +67,13 @@ pub enum PluginCommand {
         #[arg(long)]
         follow: bool,
     },
+    /// Write h7.d.luau, Luau definitions of the plugin API, into a plugin folder.
+    Types {
+        dir: std::path::PathBuf,
+        /// Replace a file that h7 did not write.
+        #[arg(long)]
+        force: bool,
+    },
     /// Make plugins/ match plugins.lock: install what is missing, remove what h7 installed and the lock dropped.
     Sync {
         /// Also replace plugin folders that were edited by hand.
@@ -83,6 +90,7 @@ pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
             return super::install::update(plugin.as_deref(), force);
         }
         PluginCommand::Remove { name } => return super::install::remove(&name),
+        PluginCommand::Types { dir, force } => return types(&dir, force),
         PluginCommand::Sync { force } => return super::install::sync(force),
         other => other,
     };
@@ -186,6 +194,7 @@ pub fn run(command: PluginCommand) -> anyhow::Result<ExitCode> {
             | PluginCommand::Install { .. }
             | PluginCommand::Update { .. }
             | PluginCommand::Remove { .. }
+            | PluginCommand::Types { .. }
             | PluginCommand::Sync { .. } => {
                 anyhow::bail!("internal error: plugin command dispatched twice")
             }
@@ -255,6 +264,39 @@ async fn logs(
             _ = tokio::signal::ctrl_c() => return Ok(ExitCode::SUCCESS),
         }
     }
+}
+
+/// `h7 plugin types <dir>`: needs no server.
+fn types(dir: &Path, force: bool) -> anyhow::Result<ExitCode> {
+    let text = match h7_plugin::types::definitions() {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!("h7: {}", printable(&error));
+            return Ok(ExitCode::from(2));
+        }
+    };
+    if !dir.is_dir() {
+        eprintln!(
+            "h7: {} is not a folder",
+            printable(&dir.display().to_string())
+        );
+        return Ok(ExitCode::FAILURE);
+    }
+    let file = dir.join("h7.d.luau");
+    if let Ok(existing) = std::fs::read(&file)
+        && !existing.starts_with(h7_plugin::types::HEADER.as_bytes())
+        && !force
+    {
+        eprintln!(
+            "h7: {} was not written by h7 plugin types; use --force to replace it",
+            printable(&file.display().to_string())
+        );
+        return Ok(ExitCode::FAILURE);
+    }
+    std::fs::write(&file, text)?;
+    println!("wrote {}", printable(&file.display().to_string()));
+    println!("add it to luau-lsp.types.definitionFiles in your editor settings");
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn answer(
