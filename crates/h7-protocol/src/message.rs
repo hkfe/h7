@@ -1,0 +1,218 @@
+//! The messages: requests from clients, replies, events and UI from the
+//! server.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{Chat, Command, Event, SessionInfo, UiPiece};
+
+/// A message a client sends. Every one carries an `id` the reply repeats.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum ClientMessage {
+    #[serde(rename = "hello")]
+    Hello {
+        id: u64,
+        protocol: u32,
+        client: String,
+        version: String,
+    },
+    #[serde(rename = "chats.list")]
+    ChatsList { id: u64, cwd: String, scope: Scope },
+    /// Opens a chat, or a new one when `chat_id` is left out.
+    #[serde(rename = "session.open")]
+    SessionOpen {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_id: Option<String>,
+        cwd: String,
+    },
+    #[serde(rename = "session.attach")]
+    SessionAttach { id: u64, session_id: String },
+    #[serde(rename = "session.detach")]
+    SessionDetach { id: u64, session_id: String },
+    #[serde(rename = "session.send")]
+    SessionSend {
+        id: u64,
+        session_id: String,
+        text: String,
+    },
+    #[serde(rename = "session.approve")]
+    SessionApprove {
+        id: u64,
+        session_id: String,
+        request_id: String,
+        decision: Decision,
+        /// Run the tool with this input instead (allow only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<Value>,
+        /// What Claude is told (deny only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    #[serde(rename = "session.answer")]
+    SessionAnswer {
+        id: u64,
+        session_id: String,
+        request_id: String,
+        /// Question text to the chosen label.
+        answers: BTreeMap<String, String>,
+    },
+    #[serde(rename = "session.interrupt")]
+    SessionInterrupt { id: u64, session_id: String },
+    #[serde(rename = "session.set_model")]
+    SessionSetModel {
+        id: u64,
+        session_id: String,
+        model: String,
+    },
+    #[serde(rename = "session.set_mode")]
+    SessionSetMode {
+        id: u64,
+        session_id: String,
+        mode: String,
+    },
+    #[serde(rename = "sessions.list")]
+    SessionsList { id: u64 },
+    #[serde(rename = "commands.list")]
+    CommandsList {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        cwd: String,
+    },
+    #[serde(rename = "command.run")]
+    CommandRun {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        cwd: String,
+        name: String,
+        args: String,
+    },
+    /// The answer to a `pick`: the chosen index, or `null` if dismissed.
+    #[serde(rename = "ui.reply")]
+    UiReply {
+        id: u64,
+        ui_id: String,
+        #[serde(default)]
+        value: Option<u64>,
+    },
+    #[serde(rename = "server.stop")]
+    ServerStop { id: u64 },
+}
+
+impl ClientMessage {
+    pub fn id(&self) -> u64 {
+        match self {
+            ClientMessage::Hello { id, .. }
+            | ClientMessage::ChatsList { id, .. }
+            | ClientMessage::SessionOpen { id, .. }
+            | ClientMessage::SessionAttach { id, .. }
+            | ClientMessage::SessionDetach { id, .. }
+            | ClientMessage::SessionSend { id, .. }
+            | ClientMessage::SessionApprove { id, .. }
+            | ClientMessage::SessionAnswer { id, .. }
+            | ClientMessage::SessionInterrupt { id, .. }
+            | ClientMessage::SessionSetModel { id, .. }
+            | ClientMessage::SessionSetMode { id, .. }
+            | ClientMessage::SessionsList { id }
+            | ClientMessage::CommandsList { id, .. }
+            | ClientMessage::CommandRun { id, .. }
+            | ClientMessage::UiReply { id, .. }
+            | ClientMessage::ServerStop { id } => *id,
+        }
+    }
+}
+
+/// A message the server sends.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMessage {
+    HelloOk {
+        id: u64,
+        protocol: u32,
+        server_version: String,
+    },
+    /// A request succeeded; `result` has the request's result shape.
+    Ok { id: u64, result: Value },
+    /// A request failed. A line that could not be read at all gets an
+    /// error without an `id`.
+    Error {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u64>,
+        code: ErrorCode,
+        message: String,
+    },
+    Event {
+        session_id: String,
+        seq: u64,
+        event: Event,
+    },
+    Ui {
+        ui_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        piece: UiPiece,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    ProtocolMismatch,
+    BadRequest,
+    NotFound,
+    Busy,
+    ClaudeFailed,
+    Internal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Here,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Allow,
+    Deny,
+}
+
+/// `result` of `chats.list`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatsListResult {
+    pub chats: Vec<Chat>,
+}
+
+/// `result` of `session.open` and `session.attach`. Live events for the
+/// session follow this reply, continuing after the transcript's last event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionResult {
+    pub session: SessionInfo,
+    pub transcript: Vec<Event>,
+}
+
+/// `result` of `sessions.list`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionsListResult {
+    pub sessions: Vec<SessionInfo>,
+}
+
+/// `result` of `commands.list`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommandsListResult {
+    pub commands: Vec<Command>,
+}
+
+/// `result` of `command.run`. `false`: no H7 command has the name; send the
+/// text to Claude.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommandRunResult {
+    pub handled: bool,
+}

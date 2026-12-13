@@ -1,0 +1,17 @@
+[package]
+name = "h7-protocol"
+description = "The messages between h7-server and its clients: types, framing, version, transport names."
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

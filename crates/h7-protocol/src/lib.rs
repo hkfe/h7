@@ -1,0 +1,23 @@
+//! The protocol between `h7-server` and its clients: JSON lines over a
+//! local pipe. See `docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`.
+//!
+//! This crate is the source of truth for the message shapes; the TUI's
+//! `protocol.ts` is generated from it.
+
+mod event;
+pub mod framing;
+mod message;
+mod shapes;
+pub mod transport;
+mod ui;
+
+pub use event::{Event, Level, Question, QuestionOption};
+pub use message::{
+    ChatsListResult, ClientMessage, CommandRunResult, CommandsListResult, Decision, ErrorCode,
+    Scope, ServerMessage, SessionResult, SessionsListResult,
+};
+pub use shapes::{Chat, Command, SessionInfo, Source};
+pub use ui::{Action, Color, PickOption, Span, Style, UiPiece};
+
+/// The protocol version both sides send in the handshake.
+pub const PROTOCOL: u32 = 1;

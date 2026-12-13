@@ -1,0 +1,492 @@
+//! Every message against the JSON the spec shows, both ways.
+
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+
+use h7_protocol::*;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+/// `value` serializes to `expected` and `expected` parses back to `value`.
+fn check<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(value: T, expected: Value) {
+    assert_eq!(serde_json::to_value(&value).unwrap(), expected);
+    assert_eq!(serde_json::from_value::<T>(expected).unwrap(), value);
+}
+
+#[test]
+fn client_messages() {
+    use ClientMessage as C;
+    check(
+        C::Hello {
+            id: 1,
+            protocol: PROTOCOL,
+            client: "h7-tui".into(),
+            version: "0.1.0".into(),
+        },
+        json!({"type":"hello","id":1,"protocol":1,"client":"h7-tui","version":"0.1.0"}),
+    );
+    check(
+        C::ChatsList {
+            id: 2,
+            cwd: "/w".into(),
+            scope: Scope::Here,
+        },
+        json!({"type":"chats.list","id":2,"cwd":"/w","scope":"here"}),
+    );
+    check(
+        C::SessionOpen {
+            id: 3,
+            chat_id: None,
+            cwd: "/w".into(),
+        },
+        json!({"type":"session.open","id":3,"cwd":"/w"}),
+    );
+    check(
+        C::SessionOpen {
+            id: 3,
+            chat_id: Some("c1".into()),
+            cwd: "/w".into(),
+        },
+        json!({"type":"session.open","id":3,"chat_id":"c1","cwd":"/w"}),
+    );
+    check(
+        C::SessionAttach {
+            id: 4,
+            session_id: "s1".into(),
+        },
+        json!({"type":"session.attach","id":4,"session_id":"s1"}),
+    );
+    check(
+        C::SessionDetach {
+            id: 5,
+            session_id: "s1".into(),
+        },
+        json!({"type":"session.detach","id":5,"session_id":"s1"}),
+    );
+    check(
+        C::SessionSend {
+            id: 6,
+            session_id: "s1".into(),
+            text: "hi".into(),
+        },
+        json!({"type":"session.send","id":6,"session_id":"s1","text":"hi"}),
+    );
+    check(
+        C::SessionApprove {
+            id: 7,
+            session_id: "s1".into(),
+            request_id: "r1".into(),
+            decision: Decision::Allow,
+            input: Some(json!({"a": 1})),
+            reason: None,
+        },
+        json!({"type":"session.approve","id":7,"session_id":"s1","request_id":"r1",
+               "decision":"allow","input":{"a":1}}),
+    );
+    check(
+        C::SessionApprove {
+            id: 7,
+            session_id: "s1".into(),
+            request_id: "r1".into(),
+            decision: Decision::Deny,
+            input: None,
+            reason: Some("no".into()),
+        },
+        json!({"type":"session.approve","id":7,"session_id":"s1","request_id":"r1",
+               "decision":"deny","reason":"no"}),
+    );
+    check(
+        C::SessionAnswer {
+            id: 8,
+            session_id: "s1".into(),
+            request_id: "r2".into(),
+            answers: BTreeMap::from([("Which?".into(), "A".into())]),
+        },
+        json!({"type":"session.answer","id":8,"session_id":"s1","request_id":"r2",
+               "answers":{"Which?":"A"}}),
+    );
+    check(
+        C::SessionInterrupt {
+            id: 9,
+            session_id: "s1".into(),
+        },
+        json!({"type":"session.interrupt","id":9,"session_id":"s1"}),
+    );
+    check(
+        C::SessionSetModel {
+            id: 10,
+            session_id: "s1".into(),
+            model: "haiku".into(),
+        },
+        json!({"type":"session.set_model","id":10,"session_id":"s1","model":"haiku"}),
+    );
+    check(
+        C::SessionSetMode {
+            id: 11,
+            session_id: "s1".into(),
+            mode: "plan".into(),
+        },
+        json!({"type":"session.set_mode","id":11,"session_id":"s1","mode":"plan"}),
+    );
+    check(
+        C::SessionsList { id: 12 },
+        json!({"type":"sessions.list","id":12}),
+    );
+    check(
+        C::CommandsList {
+            id: 13,
+            session_id: None,
+            cwd: "/w".into(),
+        },
+        json!({"type":"commands.list","id":13,"cwd":"/w"}),
+    );
+    check(
+        C::CommandRun {
+            id: 14,
+            session_id: Some("s1".into()),
+            cwd: "/w".into(),
+            name: "model".into(),
+            args: "haiku".into(),
+        },
+        json!({"type":"command.run","id":14,"session_id":"s1","cwd":"/w","name":"model",
+               "args":"haiku"}),
+    );
+    check(
+        C::UiReply {
+            id: 15,
+            ui_id: "u1".into(),
+            value: Some(2),
+        },
+        json!({"type":"ui.reply","id":15,"ui_id":"u1","value":2}),
+    );
+    check(
+        C::UiReply {
+            id: 15,
+            ui_id: "u1".into(),
+            value: None,
+        },
+        json!({"type":"ui.reply","id":15,"ui_id":"u1","value":null}),
+    );
+    check(
+        C::ServerStop { id: 16 },
+        json!({"type":"server.stop","id":16}),
+    );
+}
+
+#[test]
+fn server_messages() {
+    use ServerMessage as S;
+    check(
+        S::HelloOk {
+            id: 1,
+            protocol: 1,
+            server_version: "0.1.0".into(),
+        },
+        json!({"type":"hello_ok","id":1,"protocol":1,"server_version":"0.1.0"}),
+    );
+    check(
+        S::Ok {
+            id: 7,
+            result: json!({}),
+        },
+        json!({"type":"ok","id":7,"result":{}}),
+    );
+    check(
+        S::Error {
+            id: Some(1),
+            code: ErrorCode::ProtocolMismatch,
+            message: "m".into(),
+        },
+        json!({"type":"error","id":1,"code":"protocol_mismatch","message":"m"}),
+    );
+    check(
+        S::Error {
+            id: None,
+            code: ErrorCode::BadRequest,
+            message: "m".into(),
+        },
+        json!({"type":"error","code":"bad_request","message":"m"}),
+    );
+    for (code, name) in [
+        (ErrorCode::NotFound, "not_found"),
+        (ErrorCode::Busy, "busy"),
+        (ErrorCode::ClaudeFailed, "claude_failed"),
+        (ErrorCode::Internal, "internal"),
+    ] {
+        check(code, json!(name));
+    }
+    check(
+        S::Event {
+            session_id: "s1".into(),
+            seq: 42,
+            event: Event::TextDelta { text: "…".into() },
+        },
+        json!({"type":"event","session_id":"s1","seq":42,"event":{"kind":"text_delta","text":"…"}}),
+    );
+    check(
+        S::Ui {
+            ui_id: "u1".into(),
+            session_id: None,
+            piece: UiPiece::Action {
+                name: Action::ClearScreen,
+            },
+        },
+        json!({"type":"ui","ui_id":"u1","piece":{"kind":"action","name":"clear_screen"}}),
+    );
+}
+
+#[test]
+fn events() {
+    check(
+        Event::Started {
+            session_id: "c1".into(),
+            model: "m".into(),
+            cwd: "/w".into(),
+            tools: vec!["Bash".into()],
+            mcp_servers: vec![],
+            slash_commands: vec!["review".into()],
+        },
+        json!({"kind":"started","session_id":"c1","model":"m","cwd":"/w","tools":["Bash"],
+               "mcp_servers":[],"slash_commands":["review"]}),
+    );
+    check(
+        Event::User { text: "hi".into() },
+        json!({"kind":"user","text":"hi"}),
+    );
+    check(
+        Event::ThinkingDelta { text: "t".into() },
+        json!({"kind":"thinking_delta","text":"t"}),
+    );
+    check(
+        Event::Text { text: "a".into() },
+        json!({"kind":"text","text":"a"}),
+    );
+    check(
+        Event::ToolCall {
+            id: "t1".into(),
+            name: "Bash".into(),
+            input: json!({"command": "ls"}),
+        },
+        json!({"kind":"tool_call","id":"t1","name":"Bash","input":{"command":"ls"}}),
+    );
+    check(
+        Event::ToolResult {
+            id: "t1".into(),
+            output: "x".into(),
+            is_error: false,
+        },
+        json!({"kind":"tool_result","id":"t1","output":"x","is_error":false}),
+    );
+    check(
+        Event::ApprovalNeeded {
+            request_id: "r1".into(),
+            tool: "Write".into(),
+            input: json!({}),
+        },
+        json!({"kind":"approval_needed","request_id":"r1","tool":"Write","input":{}}),
+    );
+    check(
+        Event::Question {
+            request_id: "r2".into(),
+            questions: vec![Question {
+                question: "Which?".into(),
+                header: "H".into(),
+                multi_select: false,
+                options: vec![QuestionOption {
+                    label: "A".into(),
+                    description: "d".into(),
+                }],
+            }],
+        },
+        json!({"kind":"question","request_id":"r2","questions":[{"question":"Which?","header":"H",
+               "multi_select":false,"options":[{"label":"A","description":"d"}]}]}),
+    );
+    check(
+        Event::ApprovalCancelled {
+            request_id: "r1".into(),
+        },
+        json!({"kind":"approval_cancelled","request_id":"r1"}),
+    );
+    check(
+        Event::TurnEnded {
+            usage: json!({"output_tokens": 3}),
+            cost_usd: 0.5,
+            duration_ms: 10,
+            context_used: 100,
+            context_window: 200,
+        },
+        json!({"kind":"turn_ended","usage":{"output_tokens":3},"cost_usd":0.5,"duration_ms":10,
+               "context_used":100,"context_window":200}),
+    );
+    check(
+        Event::Status {
+            model: Some("m".into()),
+            mode: "default".into(),
+            busy: true,
+        },
+        json!({"kind":"status","model":"m","mode":"default","busy":true}),
+    );
+    check(
+        Event::Ended {
+            reason: "exit".into(),
+        },
+        json!({"kind":"ended","reason":"exit"}),
+    );
+    check(
+        Event::Notice {
+            text: "n".into(),
+            level: Level::Warn,
+        },
+        json!({"kind":"notice","text":"n","level":"warn"}),
+    );
+}
+
+#[test]
+fn ui_pieces() {
+    check(
+        UiPiece::Status {
+            key: "cost".into(),
+            text: "$1".into(),
+            style: Some(Style {
+                fg: Some(Color::Green),
+                bold: Some(true),
+                ..Style::default()
+            }),
+        },
+        json!({"kind":"status","key":"cost","text":"$1","style":{"fg":"green","bold":true}}),
+    );
+    check(
+        UiPiece::Notice {
+            text: "n".into(),
+            level: Level::Info,
+        },
+        json!({"kind":"notice","text":"n","level":"info"}),
+    );
+    check(
+        UiPiece::Pick {
+            title: "T".into(),
+            options: vec![
+                PickOption {
+                    label: "a".into(),
+                    description: None,
+                },
+                PickOption {
+                    label: "b".into(),
+                    description: Some("d".into()),
+                },
+            ],
+        },
+        json!({"kind":"pick","title":"T","options":[{"label":"a"},{"label":"b","description":"d"}]}),
+    );
+    check(
+        UiPiece::Panel {
+            key: "p".into(),
+            title: "P".into(),
+            lines: vec![vec![Span {
+                text: "x".into(),
+                style: Some(Style {
+                    dim: Some(true),
+                    italic: Some(true),
+                    fg: Some(Color::Accent),
+                    ..Style::default()
+                }),
+            }]],
+        },
+        json!({"kind":"panel","key":"p","title":"P",
+               "lines":[[{"text":"x","style":{"fg":"accent","dim":true,"italic":true}}]]}),
+    );
+    for (action, name) in [
+        (Action::Resume, "resume"),
+        (Action::Help, "help"),
+        (Action::Quit, "quit"),
+    ] {
+        check(action, json!(name));
+    }
+}
+
+#[test]
+fn shapes_and_results() {
+    let chat = Chat {
+        id: "c1".into(),
+        title: "T".into(),
+        cwd: "/w".into(),
+        updated_at: 1_700_000_000_000,
+        pinned: true,
+        name: Some("T".into()),
+    };
+    check(
+        ChatsListResult {
+            chats: vec![chat.clone()],
+        },
+        json!({"chats":[{"id":"c1","title":"T","cwd":"/w","updated_at":1_700_000_000_000u64,
+               "pinned":true,"name":"T"}]}),
+    );
+    let session = SessionInfo {
+        session_id: "s1".into(),
+        chat_id: None,
+        cwd: "/w".into(),
+        model: None,
+        mode: "default".into(),
+        busy: false,
+        attached_clients: 1,
+    };
+    check(
+        SessionResult {
+            session: session.clone(),
+            transcript: vec![Event::User { text: "hi".into() }],
+        },
+        json!({"session":{"session_id":"s1","cwd":"/w","mode":"default","busy":false,
+               "attached_clients":1},"transcript":[{"kind":"user","text":"hi"}]}),
+    );
+    check(
+        SessionsListResult {
+            sessions: vec![session],
+        },
+        json!({"sessions":[{"session_id":"s1","cwd":"/w","mode":"default","busy":false,
+               "attached_clients":1}]}),
+    );
+    check(
+        CommandsListResult {
+            commands: vec![Command {
+                name: "hello".into(),
+                description: "d".into(),
+                source: Source::Script,
+                detail: Some("hello.luau".into()),
+                runs: true,
+            }],
+        },
+        json!({"commands":[{"name":"hello","description":"d","source":"script",
+               "detail":"hello.luau","runs":true}]}),
+    );
+    for (source, name) in [
+        (Source::H7, "h7"),
+        (Source::Claude, "claude"),
+        (Source::User, "user"),
+        (Source::Project, "project"),
+        (Source::Skill, "skill"),
+        (Source::Plugin, "plugin"),
+    ] {
+        check(source, json!(name));
+    }
+    check(
+        CommandRunResult { handled: false },
+        json!({"handled": false}),
+    );
+}
+
+#[test]
+fn unknown_fields_are_ignored_and_a_missing_reply_value_is_null() {
+    let message: ClientMessage =
+        serde_json::from_value(json!({"type":"ui.reply","id":1,"ui_id":"u","extra":true})).unwrap();
+    assert_eq!(
+        message,
+        ClientMessage::UiReply {
+            id: 1,
+            ui_id: "u".into(),
+            value: None
+        }
+    );
+    assert_eq!(message.id(), 1);
+}
