@@ -107,6 +107,10 @@ local function copy(ctx: any, text: string, what: string)
         ctx.notice("copy: " .. what .. " is larger than 1 MiB; nothing copied", "warn")
         return
     end
+    if h7.os == nil or h7.os.clipboard == nil then
+        ctx.notice("copy: this h7 has no clipboard bridge (h7.os); update h7", "error")
+        return
+    end
     local ok, result = pcall(h7.os.clipboard.set, text)
     if not ok then
         ctx.notice("copy: " .. tostring(if type(result) == "table" then result.message else result), "error")
