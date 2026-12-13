@@ -1031,7 +1031,9 @@ fn wait_for_log(home: &Path, id: &str, ready: impl Fn(&str) -> bool) -> String {
     let path = home.join("sessions").join(format!("{id}.jsonl"));
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let log = std::fs::read_to_string(&path).unwrap_or_default();
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        // Only lines ended by a newline: the last one may still be being written.
+        let log = text.rfind('\n').map_or("", |end| &text[..=end]).to_owned();
         if ready(&log) {
             return log;
         }

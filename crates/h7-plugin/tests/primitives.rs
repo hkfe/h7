@@ -19,7 +19,7 @@ use h7_protocol::plugin::{
 use h7_protocol::rpc::code;
 use serde_json::json;
 
-use support::Harness;
+use support::{Harness, WAIT};
 
 #[tokio::test]
 async fn ask_agent_starts_a_helper_and_returns_its_answer() {
@@ -247,21 +247,33 @@ async fn files_and_programs_stay_inside_their_grants() {
     assert!(!project.join("b.txt").exists());
 }
 
+/// Runs `ticks` and returns the count it noticed. The caller has waited for the notice of every
+/// earlier command, so the next notice is this one's.
+async fn ticks(h: &Harness, s: &str) -> u32 {
+    h.run_command(s, "ticks", "").await.unwrap();
+    h.last_notice(s).await.parse().unwrap()
+}
+
 #[tokio::test]
 async fn timers_run_and_stop() {
     let h = Harness::start(&["files"]).await;
     let s = h.session().await;
-    tokio::time::sleep(Duration::from_millis(450)).await;
-    h.run_command(&s, "ticks", "").await.unwrap();
-    // The timers started when the plugin loaded: `after(50)` added 100, `every(100)` ticked at least 3 times.
-    let n: u32 = h.last_notice(&s).await.parse().unwrap();
-    assert!(n >= 103, "{n}");
+    // The timers started when the plugin loaded: `after(50)` adds 100, `every(100)` adds 1 a tick.
+    // Polled, so a slow machine only takes longer.
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let n = ticks(&h, &s).await;
+        if n >= 103 {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{n}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     h.run_command(&s, "stop-ticks", "").await.unwrap();
-    h.run_command(&s, "ticks", "").await.unwrap();
-    let stopped: u32 = h.last_notice(&s).await.parse().unwrap();
+    h.wait_notice(&s, |n| n == "stopped").await;
+    let stopped = ticks(&h, &s).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    h.run_command(&s, "ticks", "").await.unwrap();
-    assert_eq!(h.last_notice(&s).await.parse::<u32>().unwrap(), stopped);
+    assert_eq!(ticks(&h, &s).await, stopped);
 }
 
 #[tokio::test]
