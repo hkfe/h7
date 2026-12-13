@@ -208,6 +208,14 @@ manifest, file/exec/network APIs for plugins, model and mode switching,
 Codex, attaching from another machine, cross-agent messaging, workflows.
 Each can be added on top of the four rules without undoing M3 or M4.
 
+> **Update (2026-12-13).** Cross-agent messaging is no longer "not now": it
+> moved into the core as AgentTunnel (built-in agent tools, `h7.tunnel` for
+> plugins, `tunnel.*` methods for windows), together with session resume,
+> live tool output and reasoning, durable plugin jobs and the
+> non-asking-mode policy. See the v1 core design,
+> [`docs/design/2026-12-13-v1-core.md`](../../design/2026-12-13-v1-core.md),
+> which wins where it and this spec disagree.
+
 ## 8. Existing work
 
 - The plugin sandbox (`h7-plugin`, branch `plugin-host-t3`, reviewed) is the
