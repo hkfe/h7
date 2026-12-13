@@ -517,9 +517,25 @@ mod tests {
     }
 
     #[test]
+    fn jest_console_output_is_not_a_failure() {
+        let output = "PASS src/a.test.js
+  \u{25cf} Console
+
+    console.log
+      hello
+
+Tests:       2 passed, 2 total";
+        let r = parsed(output, Some(0));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["failed"], 0, "{r}");
+        assert_eq!(names(&r), Vec::<String>::new());
+    }
+
+    #[test]
     fn a_killed_run_and_an_unknown_runner() {
         let r = parsed("running 1 test", None);
         assert_eq!(r["headline"], "■ tests stopped");
+        assert_eq!(r["broken"], false, "a stopped run is not a broken build");
         let r = parsed("something went wrong", Some(2));
         assert_eq!(r["broken"], true);
         assert_eq!(r["tail"], json!(["something went wrong"]));

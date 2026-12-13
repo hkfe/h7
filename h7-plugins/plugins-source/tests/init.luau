@@ -307,6 +307,9 @@ local function filter_args(program: string, filter: string): { string }
         return { "-run", filter }
     elseif name == "npm" or name == "pnpm" or name == "yarn" then
         return { "--", "-t", filter }
+    elseif name == "make" then
+        -- An extra word would be another make target.
+        error({ code = "invalid_argument", message = "make takes no test filter; set a command that does with /test use" })
     end
     return { filter }
 end
@@ -645,6 +648,10 @@ h7.tool({
     local run = start(ctx, {}, { notify = false, filter = filter })
     run.handle:wait()
     local r = results[ctx.session]
+    if not r then
+        -- The session ended, or the run was stopped before it finished.
+        error({ code = "failed", message = "the test run ended without a result" })
+    end
     return tool_result(r)
 end)
 
