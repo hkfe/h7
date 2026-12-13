@@ -2,6 +2,11 @@
 
 use unicode_width::UnicodeWidthChar;
 
+/// A paste of more lines than this shows as one `[Pasted N lines]`.
+const PASTE_LINES: usize = 10;
+/// A paste of more characters than this shows as one placeholder too.
+const PASTE_CHARS: usize = 1000;
+
 #[derive(Debug, Default)]
 pub struct Composer {
     text: String,
@@ -11,6 +16,8 @@ pub struct Composer {
     sent: Vec<String>,
     /// Position in `sent` while recalling.
     recall: Option<usize>,
+    /// Large pastes: the placeholder in `text` and what it stands for.
+    pastes: Vec<(String, String)>,
 }
 
 impl Composer {
@@ -26,17 +33,45 @@ impl Composer {
         self.text = text.to_string();
         self.cursor = self.text.len();
         self.recall = None;
+        self.pastes.clear();
     }
 
-    /// Takes the text out (to send it) and remembers it for recall.
+    /// Takes the text out (to send it), with pastes put back in place of
+    /// their placeholders, and remembers it for recall.
     pub fn take(&mut self) -> String {
-        let text = std::mem::take(&mut self.text);
+        let mut text = std::mem::take(&mut self.text);
+        for (label, pasted) in self.pastes.drain(..) {
+            text = text.replacen(&label, &pasted, 1);
+        }
         self.cursor = 0;
         self.recall = None;
         if !text.trim().is_empty() {
             self.sent.push(text.clone());
         }
         text
+    }
+
+    /// Inserts pasted text; a large paste goes in as one placeholder,
+    /// `[Pasted 120 lines]`, that is sent as the text it stands for.
+    pub fn paste(&mut self, text: &str) {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let lines = text.lines().count();
+        if lines <= PASTE_LINES && text.chars().count() <= PASTE_CHARS {
+            return self.insert(&text);
+        }
+        let base = if lines > 1 {
+            format!("Pasted {lines} lines")
+        } else {
+            format!("Pasted {} chars", text.chars().count())
+        };
+        let mut label = format!("[{base}]");
+        let mut n = 1;
+        while self.text.contains(&label) || self.pastes.iter().any(|(l, _)| *l == label) {
+            n += 1;
+            label = format!("[{base} #{n}]");
+        }
+        self.insert(&label);
+        self.pastes.push((label, text));
     }
 
     pub fn clear(&mut self) {
@@ -50,6 +85,18 @@ impl Composer {
     }
 
     pub fn backspace(&mut self) {
+        let before = &self.text[..self.cursor];
+        if let Some(i) = self
+            .pastes
+            .iter()
+            .position(|(l, _)| before.ends_with(l.as_str()))
+        {
+            let (label, _) = self.pastes.remove(i);
+            let start = self.cursor - label.len();
+            self.text.replace_range(start..self.cursor, "");
+            self.cursor = start;
+            return;
+        }
         if let Some(prev) = self.prev_boundary() {
             self.text.replace_range(prev..self.cursor, "");
             self.cursor = prev;
@@ -57,6 +104,17 @@ impl Composer {
     }
 
     pub fn delete(&mut self) {
+        let after = &self.text[self.cursor..];
+        if let Some(i) = self
+            .pastes
+            .iter()
+            .position(|(l, _)| after.starts_with(l.as_str()))
+        {
+            let (label, _) = self.pastes.remove(i);
+            self.text
+                .replace_range(self.cursor..self.cursor + label.len(), "");
+            return;
+        }
         if let Some(next) = self.next_boundary() {
             self.text.replace_range(self.cursor..next, "");
         }
@@ -223,6 +281,31 @@ mod tests {
         c.down();
         assert_eq!(c.text(), "second");
         c.down();
+        assert_eq!(c.text(), "");
+    }
+
+    #[test]
+    fn a_large_paste_is_one_placeholder_sent_as_the_text() {
+        let mut c = Composer::default();
+        let big: String = (1..=12).map(|i| format!("line {i}\r\n")).collect();
+        c.insert("see ");
+        c.paste(&big);
+        c.paste(&big);
+        assert_eq!(c.text(), "see [Pasted 12 lines][Pasted 12 lines #2]");
+        // Backspace takes a placeholder away whole.
+        c.backspace();
+        assert_eq!(c.text(), "see [Pasted 12 lines]");
+        c.insert(" ok");
+        let sent = c.take();
+        assert!(sent.starts_with("see line 1\nline 2\n"), "{sent}");
+        assert!(sent.ends_with("line 12\n ok"), "{sent}");
+        c.paste("short\r\npaste");
+        assert_eq!(c.text(), "short\npaste");
+        c.clear();
+        c.paste(&"x".repeat(1500));
+        assert_eq!(c.text(), "[Pasted 1500 chars]");
+        c.home();
+        c.delete();
         assert_eq!(c.text(), "");
     }
 

@@ -200,7 +200,7 @@ impl App {
                 .filter(|c| !c.is_control())
                 .for_each(|c| picker.type_char(c)),
             None => {
-                self.composer.insert(text);
+                self.composer.paste(text);
                 self.menu_selected = 0;
             }
         }
