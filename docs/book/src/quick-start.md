@@ -16,18 +16,24 @@ There is no session yet: type a message and press **Enter**. A session starts
 in the current directory with that message as its first prompt.
 
 ```text
- > what does this repository build?
- It builds one binary, h7, from five crates ...
- ⏵ Read (read)  Cargo.toml
+ ▌ what does this repository build?
+
+ ● Read Cargo.toml                                              42 lines  ▸
+
+ • It builds one binary, h7, from seven crates ...
+
+──────────────────────────────────────────────────────────── 1/1 sessions ─
  › _
- ● a1b2c3  claude · opus  idle  1.2k↑ 3.4k↓ $0.04      1/1 sessions   F1 help
 ```
 
-When the agent wants to edit a file or run a command, a bar appears above
+When the agent wants to edit a file or run a command, a card appears above
 the input:
 
 ```text
- Allow Write: notes.txt ?  [y] allow  [n] deny  [v] ...
+ ╭ Permission needed ─────────────────────────────────────────────╮
+ │  Allow Claude to write notes.txt?                              │
+ │  y allow     n deny     v show full input                      │
+ ╰────────────────────────────────────────────────────────────────╯
 ```
 
 Press `y` to allow, `n` or Esc to deny, `v` to see the whole request. See
@@ -37,7 +43,8 @@ Press `y` to allow, `n` or Esc to deny, `v` to see the whole request. See
 
 Press **Ctrl+C** twice to quit the window.
 The session keeps running on the server. Run `h7` again in the same directory
-and you are back where you were.
+and you are back where you were. Sessions even survive `h7 server restart`:
+see [Resume](resume.md).
 
 ## Use Codex instead
 

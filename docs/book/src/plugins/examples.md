@@ -221,5 +221,7 @@ h7.command({ name = "review-loop", description = "Implement, review once, apply 
 end)
 ```
 
-Both sessions show their role in the session switcher, and each relay is
-recorded in both sessions' transcripts.
+Both sessions show their role in the session switcher, and each message
+between them is recorded in both sessions' transcripts as an AgentTunnel
+message. For a complete review loop built on [`h7.tunnel`](tunnel.md), read
+the first-party `review` plugin in `h7-plugins/plugins-source/review/`.

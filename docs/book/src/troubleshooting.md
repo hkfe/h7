@@ -59,8 +59,9 @@ before upgrading.
 
 ## `unknown command: /name`
 
-Input that starts with `/` is an H7 command. To send a slash command to the
-agent itself, type two slashes: `//compact`.
+Input whose first word is the full name of an H7 command runs that command;
+anything else that starts with `/`, such as the agent's own `/compact`, goes
+to the agent unchanged. Check the name with `/help` or Tab.
 
 ## A plugin misbehaves
 

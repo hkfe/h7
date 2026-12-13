@@ -3,7 +3,8 @@
 Every plugin sees one global table, `h7`. Calls that fail raise an error
 table `{ code = ..., message = ... }`, where `code` is one of
 `invalid_argument`, `permission_denied`, `not_found`, `timeout`, `limit`,
-`exited` or `internal` (tasks and jobs add `cancelled` and `failed`). Catch
+`exited` or `internal` (tasks and jobs add `cancelled` and `failed`;
+AgentTunnel adds `refused` and `deadlock`). Catch
 them with `pcall`.
 
 The **Grant** column says what `plugin.toml` must allow (see
@@ -16,11 +17,11 @@ Only callable while `init.luau` runs.
 | Function | Description |
 |---|---|
 | `h7.on(event_type, fn)` | Hook `fn(event, ctx)` for one event type, or `"*"`. Return `nil`, a table or `false`. At most 64 hooks. |
-| `h7.command(name_or_spec, fn)` | Slash command; `fn(args, ctx)`. Spec: `{ name, description }`. Name: `a-z`, `0-9`, `_`, `-`, starting with a letter, at most 32. At most 32 commands. Cannot take `/help`, `/model` or `/mode`. |
+| `h7.command(name_or_spec, fn)` | Slash command; `fn(args, ctx)`. Spec: `{ name, description }`. Name: `a-z`, `0-9`, `_`, `-`, starting with a letter, at most 32. At most 32 commands. Cannot take the built-in `/help`, `/model`, `/permissions` or `/retry`. |
 | `h7.command(name, { description, args }, fn)` | The same with declared arguments (see below). |
 | `h7.tool(spec, fn)` | Agent tool; `spec = { name, description, input_schema, timeout_ms? }`, `fn(input, ctx)` returns a string or a table. `timeout_ms` up to 600 000 (default 60 s). Name: `a-zA-Z0-9_-`, at most 64. Description at most 2 KiB, schema at most 64 KiB, input and result at most 1 MiB. At most 32 tools. |
 | `h7.status(fn)` | Status segment; `fn(ctx)` returns a string (32 characters, first line) or `nil`. One per plugin. |
-| `h7.key(key, command, args?)` | Binds a key such as `"ctrl+r"` in every window to one of the plugin's commands, with optional arguments. Not to `/help`, `/model` or `/permissions`; a key the window or your `[keys]` binds wins. At most 16. |
+| `h7.key(key, command, args?)` | Binds a key such as `"ctrl+r"` in every window to one of the plugin's commands, with optional arguments. Not to the built-in commands; a key the window or your `[keys]` binds wins. At most 16. |
 | `h7.setting(key, spec)` | Declares a setting stored in `config.toml` (see [Settings](#settings)). At most 32. |
 
 ### Declared arguments
@@ -43,16 +44,20 @@ in the window (at most 100, within 100 ms). At most 8 arguments.
 
 `h7.on` accepts: `session_started`, `user_message`, `assistant_text`,
 `tool_call`, `tool_result`, `approval_requested`, `approval_resolved`,
-`usage`, `turn_completed`, `backend_error`, `session_exited`, `raw`, and
-`"*"`; with a memory grant also `memory_changed`. Events H7 records itself
-(`notice`, `context`, `relay`, and plugins' `custom` items) do not pass
-through plugins.
+`usage`, `turn_completed`, `backend_error`, `session_exited`, `raw`,
+`reasoning`, and `"*"`; with a memory grant also `memory_changed`; and
+`"<plugin>:<event>"` for another plugin's events (see
+[Libraries, calls and events](peers.md)). Events H7 records itself
+(`notice`, `context`, `relay`, `mode_changed`, plugins' `custom` items,
+`tunnel`, `tunnel_status`, `session_suspended`, `session_resumed`) and live
+events (`tool_progress`) do not pass through plugins.
 
 | Event | Fields |
 |---|---|
 | `session_started` | `backend`, `model`, `backend_session_id` |
 | `user_message` | `text`, `turn` |
 | `assistant_text` | `text`, `partial` (true while streaming) |
+| `reasoning` | `id`, `text`, `summary` (a summary the backend wrote, not the reasoning itself); see [Live tool output and reasoning](../live.md) |
 | `tool_call` | `id`, `name` (the agent's own), `kind`, `input` |
 | `tool_result` | `id`, `output`, `is_error` |
 | `approval_requested` | `id`, `tool`, `kind`, `input` |
@@ -76,13 +81,13 @@ their session.
 | `ctx.session` | all | The session's id. |
 | `ctx.memory.*` | hooks, commands, tools | The memory store, as `h7.memory.*`. |
 | `ctx.attach(text)` | hooks, commands, tools | Queue text for the session's next user message; it is recorded as a `context` line. |
-| `ctx.approve(id, allowed)` | hooks | Answer an approval like a user would; the first answer wins. |
+| `ctx.approve(id, allowed)` | hooks | Answer an approval like a user would; the first answer wins. Allowing a request of kind `tunnel` or a held message raises `permission_denied`: those are yours to allow. |
 | `ctx.send(text)` | commands, tools | Send a user message to the session. |
 | `ctx.notice(text, level?)` | commands, tools | Put a notice in the transcript; level `info` (default), `warn` or `error`. |
 | `ctx.cwd`, `ctx.model`, `ctx.mode` | commands, tools | What the session runs on. |
 | `ctx.backend` | commands, tools | `{ name, models, modes }`: the backend and what it can switch to. |
 | `ctx.set_model(name)` | commands, tools | Switch the session's model; checked against `ctx.backend.models`. |
-| `ctx.set_mode(name)` | commands, tools | Switch the session's permission mode; only to a mode in which the agent asks (see [What no grant allows](manifest.md#what-no-grant-allows)). |
+| `ctx.set_mode(name)` | commands, tools | Switch the session's permission mode; only to a mode in which the agent asks, unless you granted the plugin the mode (see [What no grant allows](manifest.md#what-no-grant-allows)). |
 | `ctx.state`, `ctx.cwd`, `ctx.model` | status | The session's state, directory and model. |
 | `ctx.input_tokens`, `ctx.output_tokens`, `ctx.cost_usd` | status | Usage so far. |
 
@@ -108,7 +113,11 @@ See [Configuration](../configuration.md#configtoml).
 | `h7.fs.write(path, text)` | `fs.write` | Write a file. |
 | `h7.fs.list(path)` | `fs.read` | Entries of a directory. |
 | `h7.fs.exists(path)` | `fs.read` | Whether a path exists. |
+| `h7.fs.watch(path, opts?, fn)` | `fs.read` | Batches of changes under a path; see [Programs, files, network and desktop](system.md#h7fswatch). |
 | `h7.exec(program, args, { cwd?, timeout?, stdin? })` | `exec` | Run a program; returns `{ code, stdout, stderr, truncated, timed_out }`. `timeout` in milliseconds. At most 8 at once per plugin. |
+| `h7.process.spawn(spec)` | `exec` | A program kept running, its output streamed to callbacks; see [h7.process](system.md#h7process). |
+| `h7.http.request(req)` | `net` | An HTTP request; see [h7.http](system.md#h7http). |
+| `h7.os.notify(n)`, `h7.os.clipboard.get()`, `h7.os.clipboard.set(text)` | `notify`, `clipboard` | Desktop notifications and the clipboard; see [h7.os](system.md#h7os). |
 
 ```lua
 local out = h7.exec("git", { "rev-parse", "--abbrev-ref", "HEAD" }, { cwd = ctx.cwd, timeout = 2000 })
@@ -146,20 +155,22 @@ keys with your plugin's name: `notes/...`.
 | `h7.sessions.get(id)` | `read` | One session: backend, model, mode, cwd, state. |
 | `h7.sessions.history(id, from_seq, limit)` | `read` | A session's events. |
 | `h7.sessions.wait(id, { until = "idle" \| "exited", turn?, timeout? })` | `read` | Wait for a state or for a turn to end (default timeout 10 minutes). |
-| `h7.sessions.create({ backend, cwd, prompt?, permission_mode? })` | `drive` | Start a session, in any folder (the `fs` grants do not limit `cwd`). Only in a mode in which the agent asks; Codex sessions need `permission_mode = "read-only"`. |
-| `h7.sessions.send(id, text, { from? })` | `drive` | Send a message; returns the turn number. With `from`, a relay from another session, recorded in both logs. |
+| `h7.sessions.create({ backend, cwd, prompt?, permission_mode?, model?, role?, labels? })` | `drive` | Start a session, in any folder (the `fs` grants do not limit `cwd`). Only in a mode in which the agent asks, unless you granted the plugin the mode; Codex sessions need `permission_mode = "read-only"`. |
+| `h7.sessions.send(id, text, { from? })` | `drive` | Send a message; returns the turn number. With `from`, a message from that session, sent through AgentTunnel and recorded in both logs. Never refused because of the target's mode: it may be held for your approval instead (see [AgentTunnel](../tunnel.md#messages-into-sessions-that-do-not-ask)). |
 | `h7.sessions.interrupt(id)`, `h7.sessions.close(id)` | `drive` | Control a session. |
 
 ```lua
--- start a helper agent, relay a question, wait for its answer
+-- start a helper agent, pass it a question, wait for its answer
 local helper = h7.sessions.create({ backend = ctx.backend.name, cwd = ctx.cwd })
 local turn = h7.sessions.send(helper, question, { from = ctx.session })
 h7.sessions.wait(helper, { turn = turn })
 h7.sessions.close(helper)
 ```
 
-A relay chain stops after 4 hops; a user's message resets the count. A send
-without `from` is limited to 120 per minute per plugin.
+A chain of messages between sessions stops after 4 hops; a user's message
+resets the count. A plugin sends at most 120 messages a minute, counted
+together with `h7.tunnel`. For asks, replies and inboxes use
+[`h7.tunnel`](tunnel.md).
 
 ## Timers
 
@@ -211,7 +222,7 @@ Read-only facts about the running plugin.
 | `h7.version` | The H7 version, such as `"0.9.0"`. |
 | `h7.platform` | Frozen `{ os = "windows"\|"macos"\|"linux"\|"other", arch = "x86_64"\|"aarch64"\|"other", family = "windows"\|"unix" }`. |
 | `h7.home` | The H7 home's absolute path. Reading or writing under it still needs `fs` grants (`{home}`). |
-| `h7.has(feature)` | Whether this H7 has an optional feature, such as `"pick_text"` (free text in `h7.ui.pick`). |
+| `h7.has(feature)` | Whether this H7 has an optional feature: `fs_watch`, `process`, `http`, `rich_completion`, `mention`, `on_submit`, `libraries`, `plugin_calls`, `plugin_events`, `os_notify`, `os_clipboard`, `pick_text`, `jobs`, `tunnel`. |
 
 ## Cooperating sessions
 
@@ -247,39 +258,9 @@ its `finally` runs. Every task ends with the plugin.
 
 ### h7.job
 
-Durable jobs: long workflows that outlive a reload and a server restart.
-Each job runs as a task (budget 4 hours per run) with the plugin's grants;
-its args, last checkpoint, progress and end are kept in
-`<home>/plugin-data/<plugin>/jobs.json`, written by the server.
-
-| Function | Description |
-|---|---|
-| `h7.job.define(name, fn)` | While loading: `fn(job, args)` runs each job of that name. `job` has `id`, `name`, `key`, `state` (the last checkpoint, nil at first), `resumed`, `job:checkpoint(state)` and `job:progress(text)`; both raise `cancelled` once a cancel was asked, so let that error through rather than catching it. What `fn` returns is the job's result. |
-| `h7.job.start(name, args, { key? })` | Start a job; returns its id. At most one unfinished job per `key`. A plugin keeps at most 200 jobs: a start drops the oldest finished one to make room, and is refused (`limit`) when all 200 are unfinished. |
-| `h7.job.list()` | `{ { id, name, key, status, progress, started_at, resumes } }`; `status` is `running`, `done`, `failed` or `cancelled`; `started_at` is Unix time in milliseconds. |
-| `h7.job.get(id)` | One job, with its `result` or `error`; nil if unknown. |
-| `h7.job.cancel(id)` | End it cancelled. |
-| `h7.job.wait(id, { timeout? })` | Its result, or raises `failed`, `cancelled` or `timeout`; `timeout` is in milliseconds. |
-
-After a reload or a server start, the definition made by `h7.job.define(name, fn)` resumes every
-unfinished job of that name from its last checkpoint, with `job.resumed =
-true`; a job whose name is not defined during the load fails with `job <name>
-is no longer defined`. A job resumed 3 times without a new checkpoint fails
-(its third resume does not run). A job does not hold up a reload (it shows in
-`h7 plugin list` but is not counted as busy): the reload stops it and the new
-instance resumes it. A plugin that is disabled or fails leaves its jobs
-unfinished, with a warning in the sessions they sent to; they resume when it
-loads again.
-
-**Jobs run at least once, not exactly once.** A crash between a side effect
-and the checkpoint after it replays that step. Checkpoint the intent before
-each external side effect, with a marker you can find later, and on resume
-look for the result of an earlier attempt before acting again. Args,
-checkpoints and results are JSON, each at most 64 KiB.
-
-`h7 plugin jobs [name]` lists the jobs (`/jobs` in the TUI); `h7 plugin jobs
-cancel <id>` asks one to end cancelled (its plugin sees it within a second, or at its next
-checkpoint or progress).
+Durable jobs that checkpoint their state and resume after a reload or a
+server restart: `h7.job.define`, `start`, `list`, `get`, `cancel`, `wait`.
+See [Long work: tasks, reloads and jobs](jobs.md).
 
 ### h7.workflow
 
@@ -313,7 +294,7 @@ Each step gets `cx` with:
 |---|---|
 | `cx.session(opts)` | Create a session (through `h7.sessions.create`, so only in a mode that asks), labelled `workflow = <id>` and, with `role`, `role = <role>`. |
 | `cx.ask(session, text)` | Send a message and return the answer when the turn ends. |
-| `cx.relay(from, to, text)` | Relay a message from one session to another and return the answer. |
+| `cx.relay(from, to, text)` | Send a message from one session to another (through AgentTunnel) and return the answer. |
 | `cx.label(session, labels)` | Label a session. |
 
 When a workflow ends other than `done`, its running sessions are
@@ -323,7 +304,7 @@ chain.
 
 ### h7.mailbox
 
-Inboxes over the memory store.
+Inboxes kept as AgentTunnel boxes (see [h7.mailbox](tunnel.md#h7mailbox)).
 
 | Function | Description |
 |---|---|
@@ -331,22 +312,22 @@ Inboxes over the memory store.
 | `box:post(to, body, { from? })` | Put a message in `to`'s inbox. |
 | `box:take(to, n?)` | Take messages out: `{ id, from, body, at }`. |
 | `box:peek(to)`, `box:count(to)` | Look without taking. |
-| `box:wait(to, { timeout?, poll? })` | Wait until something arrives, then take it. |
+| `box:wait(to, { timeout?, poll? })` | Wait until something arrives, then take it. `poll` is accepted and ignored: nothing polls. |
 
-Inboxes are memory values, so they follow the memory scopes and limits, and
-the plugin needs that scope in its `memory` grant.
+An inbox holds at most 200 messages, and the plugin needs the mailbox's
+scope in its `memory` grant.
 
 `h7.workflow` and `h7.mailbox` are H7's Luau standard library, embedded in
 the binary and loaded into every plugin. They register nothing and are not
 plugins. Workflows and tasks do not survive a plugin reload or a server
-restart, but a reload never drops them silently: a file change waits for the
-running tasks (at most 10 minutes), `h7 plugin reload` refuses without
-`--force`, and a task that is cancelled anyway is named in a warning in every
-session it sent to.
+restart, but a reload never drops them silently (see
+[the reload guard](jobs.md#named-tasks-and-the-reload-guard)); use a
+[durable job](jobs.md#durable-jobs) for work that must survive.
 
 ## h7.ui
 
-Panels, overlays, toasts and custom transcript items. No grant needed. See
+Panels, overlays, toasts, bars, pickers and custom transcript items. No
+grant needed. See
 [Plugin UI](ui.md) for widgets, keys, an example and the limits.
 
 | Function | Description |
@@ -356,6 +337,10 @@ Panels, overlays, toasts and custom transcript items. No grant needed. See
 | `h7.ui.remove(id)` | Remove a panel. |
 | `h7.ui.notify(text, { level?, timeout_ms? })` | A toast in every window. |
 | `h7.ui.formatter(name, fn)` | While loading: how to show the plugin's custom item `name`. |
+| `h7.ui.header(segments, opts?)`, `h7.ui.statusline(segments, opts?)` | The plugin's part of the top bar or the status line. |
+| `h7.ui.pick(spec)` | An inline picker above the input, optionally with free text. |
+| `h7.ui.prompt(spec)` | An input line above the input. |
+| `h7.ui.clear(region, id?)` | Removes the plugin's header, status line or picker. |
 | `ctx.overlay(spec)`, `ctx.notify(text, opts?)` | An overlay or a toast on the window that acted (commands and handlers). |
 | `ctx.emit(name, data)` | Record a custom item in the session (commands and handlers). |
 | `ctx.switch_session(id)` | Make the window that acted show another session (commands and handlers). |

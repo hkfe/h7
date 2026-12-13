@@ -1,11 +1,5 @@
 # Profiles and registry
 
-> **Mostly coming in v0.** Only the profile folder itself works today: when
-> `<home>/profile/` exists, H7 reads `config.toml` and `plugins/` from it
-> (see [The profile folder](configuration.md#the-profile-folder)). The
-> `h7 profile`, `h7 registry` and `h7 plugin install` commands, `plugins.lock`
-> and `registries.toml` below are the planned design, not merged yet.
-
 ## Profiles
 
 A profile is the shareable part of your H7 home, kept in a git repository so
@@ -22,8 +16,10 @@ the same setup follows you from machine to machine.
   sessions/ logs/ cache/   machine-only
 ```
 
-- With a `profile/` directory, H7 reads `config.toml` and `plugins/` from it;
-  without one, from the home. This part works today.
+- With a `profile/` directory, H7 reads `config.toml`, `plugins/`,
+  `plugins.lock` and `registries.toml` from it; without one, from the home.
+  The server reads the location at start: run `h7 server restart` after
+  `init` or `clone`.
 - **Machine-only state never enters the profile**: sessions, logs, memory,
   caches and, above all, plugin approvals. Every machine approves plugin
   permissions for itself.
@@ -68,7 +64,11 @@ exec = ["git"]
 | `h7 plugin update [name]`, `remove <name>` | Change what is installed. |
 | `h7 plugin sync` | Install exactly what `plugins.lock` lists, for example after `h7 profile pull`. |
 
-Rules the design holds to:
+The default registry is the `h7-plugins/` folder of the H7 repository. It
+lists the first-party plugins (`git`, `tests`, `review`, `memory`, ...); run
+`h7 registry update` once, then `h7 plugin install <name>`.
+
+The rules:
 
 - **Nothing installs or updates automatically.** Only a command you type
   runs git; the server never fetches.

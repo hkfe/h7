@@ -14,6 +14,9 @@
 - [Configuration](configuration.md)
 - [Backends](backends.md)
 - [Permissions and modes](permissions.md)
+- [Resume](resume.md)
+- [AgentTunnel](tunnel.md)
+- [Live tool output and reasoning](live.md)
 
 # Extending H7
 
@@ -22,6 +25,12 @@
   - [plugin.toml and permissions](plugins/manifest.md)
   - [API reference](plugins/api.md)
   - [Plugin UI](plugins/ui.md)
+  - [Programs, files, network and desktop](plugins/system.md)
+  - [Input hooks](plugins/input.md)
+  - [Libraries, calls and events](plugins/peers.md)
+  - [Long work: tasks, reloads and jobs](plugins/jobs.md)
+  - [AgentTunnel for plugins](plugins/tunnel.md)
+  - [Developing and testing](plugins/dev.md)
   - [Examples](plugins/examples.md)
 - [Profiles and registry](profiles.md)
 

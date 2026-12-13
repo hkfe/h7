@@ -35,15 +35,22 @@ changed. With Codex, `full-access` also turns its sandbox off
 In the window, `/permissions` lists the modes the session's backend offers
 and `/permissions <name>` switches to one (Shift+Tab steps through them,
 skipping bypass), without restarting the session. With Claude
-Code the modes are `default`, `acceptEdits`, `plan` and `bypassPermissions`;
-with Codex `default`, `read-only` and `full-access`.
+Code the modes are `default`, `acceptEdits`, `plan`, `auto` and
+`bypassPermissions`; with Codex `default`, `read-only` and `full-access`.
 See [Backends](backends.md#switching-model-and-mode).
 
 Only you can choose a mode that does not ask. A plugin's `ctx.set_mode`, or a
 session a plugin creates, is limited to modes in which the agent asks before
 it edits a file or runs a command (Claude Code `default` or `plan`; Codex
-`read-only`). With Codex, `default` does not ask, so a plugin cannot choose it
-either.
+`read-only` or `plan`), unless you list the mode in that plugin's
+`allow_modes` (see [Configuration](configuration.md#granting-a-plugin-a-mode-that-never-asks)).
+With Codex, `default` does not ask, so a plugin cannot choose it either.
+Claude Code's `auto` lets the CLI decide when to ask, so it counts as a mode
+that does not ask.
+
+A message from a plugin or another session into a session you put in such a
+mode is never refused: it may be **held** for your approval instead. See
+[Messages into sessions that do not ask](tunnel.md#messages-into-sessions-that-do-not-ask).
 
 ## Approvals
 
@@ -68,5 +75,8 @@ The rules:
   into a deny, never a deny into an allow.
 - **Plugin tools always ask.** Every call to a tool a plugin adds goes
   through an approval, with kind `plugin`, whatever the mode.
+- **AgentTunnel tools ask** (kind `tunnel`) unless you set `[tunnel]
+  auto_approve`; no plugin hook can allow them. See
+  [AgentTunnel](tunnel.md#approvals).
 
 `h7 ls` does not show pending approvals yet.

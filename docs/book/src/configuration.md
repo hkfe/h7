@@ -114,7 +114,24 @@ h7 config unset plugins.notes.limit      # back to the default
   apply, and `h7 config set` refuses until the file is fixed or removed.
 - A stored value of the wrong type reads as the default.
 
-The window also reads `theme`, `[tools]` and `[keys]` from this file.
+H7 itself reads a few more tables from the same file:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `theme` | `"ember"` | The window's theme (see [Themes and glyphs](window.md#themes-and-glyphs)). |
+| `[tools] close`, `fold_batches`, `keep_failures_open`, `keep_edits_open` | `"next"`, `true`, `true`, `false` | How the window folds tool calls (see [Tool calls](window.md#tool-calls)). |
+| `[tools] live_lines` | `3` | Lines of live output under a running call, 0 to 50 (see [Live tool output](live.md)). |
+| `[reasoning] show` | `"fold"` | The agent's reasoning: `"fold"`, `"full"` or `"hide"`. |
+| `[keys]` | | Key bindings (below). |
+| `[sessions] resume` | `"lazy"` | Which suspended sessions respawn when the server starts: `"lazy"`, `"eager"` or `"off"` (see [Resume](resume.md)). |
+| `[backends.codex] ephemeral` | `false` | Codex threads Codex does not keep; such sessions cannot resume the agent's own history. Read at server start. |
+| `[tunnel] auto_approve` | `[]` | AgentTunnel tool classes H7 approves itself: `"read"`, `"send"` (see [AgentTunnel](tunnel.md#approvals)). |
+| `[tunnel] trust_unasked` | `false` | Let sessions start each other's turns in modes that do not ask (see [AgentTunnel](tunnel.md#messages-into-sessions-that-do-not-ask)). |
+| `[plugins.<name>] allow_modes` | | Modes that never ask that one plugin may use (below). |
+
+`[tunnel]`, `allow_modes` and the other keys outside a plugin's own settings
+are yours: no plugin can write them, and `h7 config set` only changes plugin
+settings.
 
 ### Keys
 
@@ -143,13 +160,14 @@ The actions: `help`, `expand_all`, `new_session`, `sessions`,
 ### Granting a plugin a mode that never asks
 
 `allow_modes` in a plugin's table lets that plugin, and no other, start
-sessions in the listed modes and send into sessions running in them
+sessions in the listed modes or switch sessions to them, and have its
+messages run in sessions in those modes without being held for your approval
 (`bypassPermissions` and Codex's `full-access` grant each other). Only you
 can write it, by hand: no plugin can declare it as a setting, and `h7 config
 set` refuses it. Each session started this way says so in its transcript.
 
 ```toml
-[plugins.dispatch]
+[plugins.review]
 allow_modes = ["bypassPermissions"]
 ```
 
