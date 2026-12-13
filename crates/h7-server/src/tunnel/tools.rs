@@ -17,6 +17,10 @@ use super::{ASK_DEFAULT, Deliver, OnDone, Outgoing, Tunnel, TunnelError};
 use crate::session::WaitFor;
 
 pub const SESSIONS: &str = "h7_sessions";
+/// The label a plugin puts on a session it starts on behalf of another session (for a command
+/// run there): that session's id. `h7_sessions` lists such a session to its origin even when
+/// it runs in another project.
+pub const ORIGIN_LABEL: &str = "origin";
 pub const SEND: &str = "h7_send";
 pub const ASK: &str = "h7_ask";
 pub const REPLY: &str = "h7_reply";
@@ -86,8 +90,11 @@ pub fn builtin_tools() -> Vec<ToolInfo> {
     vec![
         tool(
             SESSIONS,
-            "List the other H7 sessions (id, role, state, title, what each waits on). Only your \
-             project's unless all_projects is true.",
+            "List the H7 sessions (id, role, state, title, what each waits on). By default: \
+             the sessions of your project, plus the sessions started on your behalf elsewhere \
+             (a plugin's fixer or reviewer for a command run in your session: label origin = \
+             your id); same_project says which is which. all_projects: true lists every \
+             session on this machine.",
             json!({"type": "object", "properties": {
                 "all_projects": {"type": "boolean"}
             }}),
@@ -256,18 +263,22 @@ impl Tunnel {
             .map(|s| crate::project::project_root(s.cwd()));
         let list: Vec<Value> = sessions
             .iter()
-            .filter(|s| {
-                all || project
-                    .as_ref()
-                    .is_none_or(|p| crate::project::project_root(s.cwd()) == *p)
-            })
-            .map(|s| {
+            .filter_map(|s| {
                 let info = s.info();
-                json!({
-                    "id": info.id, "role": info.labels.get("role"), "labels": info.labels,
-                    "backend": info.backend, "model": info.model, "state": info.state,
-                    "cwd": info.cwd, "title": s.title(), "queued": info.queued,
-                    "waiting_on": self.waiting_on(s.id()), "is_you": s.id() == caller,
+                let same_project = project
+                    .as_ref()
+                    .is_none_or(|p| crate::project::project_root(s.cwd()) == *p);
+                // Started on the caller's behalf, wherever it runs (a plugin's session in the
+                // plugin's data folder, say): the plugin labels it with the caller's id.
+                let for_caller = info.labels.get(ORIGIN_LABEL).map(String::as_str) == Some(caller);
+                (all || same_project || for_caller).then(|| {
+                    json!({
+                        "id": info.id, "role": info.labels.get("role"), "labels": info.labels,
+                        "backend": info.backend, "model": info.model, "state": info.state,
+                        "cwd": info.cwd, "title": s.title(), "queued": info.queued,
+                        "waiting_on": self.waiting_on(s.id()), "is_you": s.id() == caller,
+                        "same_project": same_project,
+                    })
                 })
             })
             .collect();
