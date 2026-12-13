@@ -1,0 +1,190 @@
+// A connection to h7-server: the handshake, requests answered by `id`,
+// and the stream of events and plugin UI pieces.
+
+import { connect, type Socket } from "node:net"
+
+import {
+  type ChatsListResult,
+  type ClientMessage,
+  type CommandRunResult,
+  type CommandsListResult,
+  PROTOCOL,
+  type ServerMessage,
+  type SessionResult,
+  type SessionsListResult,
+} from "../protocol"
+import { encode, LineReader } from "./lines"
+
+export const CLIENT_VERSION = "0.1.0"
+
+type Omit_<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never
+
+/** A request as the caller writes it: the client adds the `id`. */
+export type Request = Omit_<Exclude<ClientMessage, { type: "hello" }>, "id">
+export type EventMessage = Extract<ServerMessage, { type: "event" }>
+export type UiMessage = Extract<ServerMessage, { type: "ui" }>
+export type Opened = SessionResult
+
+/** What each request's `ok` reply carries. */
+export interface Results {
+  "chats.list": ChatsListResult
+  "session.open": SessionResult
+  "session.attach": SessionResult
+  "session.detach": Record<string, never>
+  "session.send": Record<string, never>
+  "session.approve": Record<string, never>
+  "session.answer": Record<string, never>
+  "session.interrupt": Record<string, never>
+  "session.set_model": Record<string, never>
+  "session.set_mode": Record<string, never>
+  "sessions.list": SessionsListResult
+  "commands.list": CommandsListResult
+  "command.run": CommandRunResult
+  "ui.reply": Record<string, never>
+  "server.stop": Record<string, never>
+}
+
+/** An `error` reply. */
+export class ServerError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+type Pending = { resolve: (result: unknown) => void; reject: (error: Error) => void }
+
+export class Client {
+  private nextId = 1
+  private pending = new Map<number, Pending>()
+  private reader = new LineReader()
+  private eventHandlers: ((message: EventMessage) => void)[] = []
+  private uiHandlers: ((message: UiMessage) => void)[] = []
+  private closeHandlers: ((error?: Error) => void)[] = []
+  private closed = false
+  serverVersion = ""
+
+  private constructor(private socket: Socket) {
+    socket.on("data", (chunk: Buffer) => this.data(chunk))
+    socket.on("error", (error) => this.shut(error))
+    socket.on("close", () => this.shut())
+  }
+
+  /** Opens a connection to `address` (a pipe or socket path). */
+  static open(address: string): Promise<Client> {
+    return new Promise((resolve, reject) => {
+      const socket = connect(address)
+      socket.once("connect", () => {
+        socket.removeListener("error", reject)
+        resolve(new Client(socket))
+      })
+      socket.once("error", reject)
+    })
+  }
+
+  /** Connects and says hello. */
+  static async connect(address: string): Promise<Client> {
+    const client = await Client.open(address)
+    try {
+      await client.hello()
+    } catch (error) {
+      client.close()
+      throw error
+    }
+    return client
+  }
+
+  async hello(): Promise<void> {
+    const reply = (await this.send({
+      type: "hello",
+      id: this.nextId++,
+      protocol: PROTOCOL,
+      client: "h7-tui",
+      version: CLIENT_VERSION,
+    })) as { server_version: string }
+    this.serverVersion = reply.server_version
+  }
+
+  request<R extends Request>(request: R): Promise<Results[R["type"]]> {
+    const message = { ...request, id: this.nextId++ } as ClientMessage
+    return this.send(message) as Promise<Results[R["type"]]>
+  }
+
+  onEvent(handler: (message: EventMessage) => void) {
+    this.eventHandlers.push(handler)
+  }
+
+  onUi(handler: (message: UiMessage) => void) {
+    this.uiHandlers.push(handler)
+  }
+
+  onClose(handler: (error?: Error) => void) {
+    this.closeHandlers.push(handler)
+  }
+
+  close() {
+    this.socket.end()
+    this.shut()
+  }
+
+  private send(message: ClientMessage): Promise<unknown> {
+    if (this.closed) return Promise.reject(new Error("the server connection is closed"))
+    return new Promise((resolve, reject) => {
+      this.pending.set(message.id, { resolve, reject })
+      this.socket.write(encode(message))
+    })
+  }
+
+  private data(chunk: Buffer) {
+    let lines: string[]
+    try {
+      lines = this.reader.push(chunk)
+    } catch (error) {
+      this.socket.destroy()
+      return this.shut(error as Error)
+    }
+    for (const line of lines) {
+      let message: ServerMessage
+      try {
+        message = JSON.parse(line) as ServerMessage
+      } catch {
+        continue
+      }
+      this.receive(message)
+    }
+  }
+
+  private receive(message: ServerMessage) {
+    switch (message.type) {
+      case "event":
+        return this.eventHandlers.forEach((handler) => handler(message))
+      case "ui":
+        return this.uiHandlers.forEach((handler) => handler(message))
+      case "hello_ok":
+        return this.settle(message.id, (p) => p.resolve(message))
+      case "ok":
+        return this.settle(message.id, (p) => p.resolve(message.result ?? {}))
+      case "error":
+        if (message.id === undefined) return
+        return this.settle(message.id, (p) => p.reject(new ServerError(message.code, message.message)))
+    }
+  }
+
+  private settle(id: number, how: (pending: Pending) => void) {
+    const pending = this.pending.get(id)
+    if (!pending) return
+    this.pending.delete(id)
+    how(pending)
+  }
+
+  private shut(error?: Error) {
+    if (this.closed) return
+    this.closed = true
+    const reason = error ?? new Error("the server closed the connection")
+    for (const pending of this.pending.values()) pending.reject(reason)
+    this.pending.clear()
+    this.closeHandlers.forEach((handler) => handler(error))
+  }
+}
