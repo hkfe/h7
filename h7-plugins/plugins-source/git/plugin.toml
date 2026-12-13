@@ -1,0 +1,9 @@
+[plugin]
+description = "Branch and changes in the status line, /diff and /commit"
+api = 2
+version = "0.1.0"
+
+[permissions]
+exec = ["git"]
+# The status line follows the project's files and its .git folder (h7.fs.watch).
+fs = { read = ["{project}"] }
