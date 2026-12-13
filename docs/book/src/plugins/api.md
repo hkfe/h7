@@ -206,7 +206,7 @@ Values are joined by tabs as `print` would show them; a line is cut at
 
 | Function | Description |
 |---|---|
-| `h7.text.html_to_text(html, { width?, links? })` | A page as readable text: `{ text, title? }`. Headings, lists, quotes, tables and code stay as light Markdown (`# Title`, `- item`, `> quote`, `` `code` ``, `**strong**`); scripts and styles go. Links are `[text](url)` as the page writes them (relative URLs stay relative), or their text only with `links = false`. `width` (20 to 10000) wraps lines; by default they are not wrapped. At most 8 MiB of HTML. |
+| `h7.text.html_to_text(html, { width?, links? })` | A page as readable text: `{ text, title? }`. Headings, lists, quotes and code stay as light Markdown (`# Title`, `- item`, `> quote`, `` `code` ``, `**strong**`, ```` ``` ```` around `<pre>`), tables as aligned columns; scripts, styles, navigation, footers, asides, buttons and forms go. Links are `[text](url)` as the page writes them (relative URLs stay relative), or their text only with `links = false`. `width` (20 to 10000) wraps lines; by default they are not wrapped. At most 8 MiB of HTML. |
 
 Native and offline (no grant): the conversion runs off the plugin's thread.
 Test for it with `h7.has("text")`.

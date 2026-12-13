@@ -9,9 +9,9 @@ futures-util.workspace = true
 h7-os = { path = "../h7-os" }
 h7-protocol = { path = "../h7-protocol" }
 h7-server = { path = "../h7-server" }
-# h7.text.html_to_text (GAP-12): HTML to plain text in pure Rust (html5ever), MIT, no network,
-# default features only (no CSS, no XML).
-html2text = "0.17"
+# h7.text.html_to_text (GAP-12): HTML to plain text in pure Rust (html5ever), MIT, no network.
+# `css` only for H7's own rule that hides navigation, footers and forms (nom, MIT); no XML.
+html2text = { version = "0.17", features = ["css"] }
 # Luau only. Never `send` (it would force Send on all plugin state and add a lock to every call),
 # never `luau-jit`, never `vendored`.
 mlua = { version = "~0.12.3", features = ["luau", "async", "serde"] }
