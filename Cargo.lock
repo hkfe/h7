@@ -617,6 +617,7 @@ name = "h7-os"
 version = "0.1.0"
 dependencies = [
  "thiserror",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 mod desktop;
 mod fake;
+mod native;
 mod rate;
 mod terminal;
 
@@ -74,7 +75,7 @@ impl OsBackend for UnsupportedOs {
     }
 }
 
-/// This OS's own backend. Until the native backends land, every call is unsupported.
+/// This OS's own backend: see `native/`.
 pub fn native() -> Arc<dyn OsBackend> {
-    Arc::new(UnsupportedOs("this build has no native desktop backend"))
+    native::backend()
 }

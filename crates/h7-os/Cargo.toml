@@ -11,3 +11,7 @@ thiserror.workspace = true
 
 [lints]
 workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Notification area and clipboard APIs. Already in the tree for job objects.
+windows-sys.workspace = true
