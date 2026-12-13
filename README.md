@@ -780,7 +780,7 @@ whether this H7 has a feature.
 | UI | panels, toasts, `h7.ui.header`, `h7.ui.statusline`, `h7.ui.pick` (with typed input), `h7.ui.prompt`, custom transcript items | none |
 | Settings | `h7.setting`, `h7.settings.get`; values in `[plugins.<name>]` of `config.toml` | none |
 | Timers, tasks, jobs | `h7.after`, `h7.every`, `h7.task.spawn` (named tasks), `h7.job` (durable jobs that survive a reload and a restart) | none |
-| Sessions | `h7.sessions.list/get/history/wait`; `create` (optionally on a given model), `send/interrupt/close/label` | `sessions = "read"` / `"drive"` |
+| Sessions | `h7.sessions.list/get/history/wait`, `h7.on("session_created")`; `create` (optionally on a given model), `send/interrupt/close/label` | `sessions = "read"` / `"drive"` |
 | AgentTunnel | `h7.tunnel.send/ask/reply/on/recv/inbox/thread/watch/policy`, and `h7.mailbox` on top of it | `sessions` for session inboxes and traffic |
 | Memory | `h7.memory.*` in the `global`, `project` and `session` scopes | `memory = [scopes]` |
 | Files | `h7.fs.read/write/list/exists`, `h7.fs.watch` | `fs = { read, write }` |
