@@ -2,20 +2,20 @@
 // and a live one go through the same `apply`. The whole chat is drawn as
 // rows for a width; finished items keep their rows until the width or
 // their folding changes, so Markdown is parsed once per finished answer.
+// It reads like Claude Code, one blank row between items:
 //
-//   ▌ you
-//   ▌ make hello.py take a name
+//   > make hello.py take a name
 //
-//   ◆ h7
-//     I'll update hello.py to read a name.
+//   ● Read(hello.py)
+//     └ Read 6 lines
 //
-//     ✓ Read hello.py · 6 lines
-//     ✓ Edited hello.py  +2 −1
+//   ● I'll update hello.py to read a name.
 
 import type { Event } from "../protocol"
 import { markdownLines } from "./markdown"
-import { type Line, type Style, cut, span, wrap, wrapHanging } from "./text"
-import { type Tool, toolLines } from "./tools"
+import { MARK } from "../ui/spinner"
+import { type Line, type Style, span, wrap, wrapHanging } from "./text"
+import { type Tool, toolRows } from "./tools"
 
 export type Item =
   | { kind: "user"; text: string }
@@ -30,8 +30,6 @@ export type Item =
 export interface Rows {
   lines: Line[]
   owners: number[]
-  /** The last turn's `◆ h7` label is shown: more of the answer goes under it. */
-  answering: boolean
 }
 
 /** How rows are drawn besides the width. */
@@ -40,8 +38,8 @@ export interface RowOptions {
   expanded?: (index: number) => boolean
   /** The part of a streaming answer shown so far, if not all of it. */
   shown?: (item: Item) => string | undefined
-  /** The running tools' icon. */
-  spinner?: string
+  /** Running tools' bullets are off, this frame: they blink. */
+  blink?: boolean
 }
 
 function finished(item: Item): boolean {
@@ -59,11 +57,8 @@ function finished(item: Item): boolean {
 /** Items that fold: tools and thinking. */
 export const folds = (item: Item | undefined) => item?.kind === "tool" || item?.kind === "thinking"
 
-/** Items of an answer: they go under the `◆ h7` label. */
-const answer = (item: Item) => item.kind === "assistant" || item.kind === "tool" || item.kind === "thinking"
-
-/** Columns answers are indented by, under the label. */
-export const ANSWER_INDENT = 2
+/** Columns an item's text is indented by, after its bullet. */
+export const INDENT = 2
 
 export class Transcript {
   items: Item[] = []
@@ -153,20 +148,11 @@ export class Transcript {
     if (last?.kind === "assistant") last.done = true
   }
 
-  /** Blank rows before item `index`: none between tools, two before a new turn, else one. */
-  private gapBefore(index: number): number {
-    const kind = (i: number) => this.items[i]?.kind
-    if (index === 0) return 0
-    if (kind(index) === "tool" && kind(index - 1) === "tool") return 0
-    return kind(index) === "user" ? 2 : 1
-  }
-
   /** The whole chat as rows of at most `columns`. */
   rows(columns: number, options: RowOptions = {}): Rows {
     const expanded = options.expanded ?? (() => false)
     const lines: Line[] = []
     const owners: number[] = []
-    let answering = false
     this.items.forEach((item, i) => {
       const open = folds(item) && expanded(i)
       const shown = item.kind === "assistant" ? options.shown?.(item) : undefined
@@ -175,22 +161,13 @@ export class Transcript {
       const keep = finished(item) && shown === undefined
       if (!cached || cached.key !== key || !keep) {
         const drawn: Item = shown === undefined ? item : { kind: "assistant", text: shown, done: false }
-        cached = { key, lines: itemLines(drawn, columns, open, this.cwd, options.spinner) }
+        cached = { key, lines: itemLines(drawn, columns, open, this.cwd, options.blink) }
         if (keep) this.cache.set(item, cached)
       }
       if (cached.lines.length === 0) return
-      const label = answer(item) && !answering
-      if (item.kind === "user") answering = false
-      else if (answer(item)) answering = true
+      // One blank row between items.
       if (lines.length > 0) {
-        const gap = label ? Math.max(1, this.gapBefore(i)) : this.gapBefore(i)
-        for (let n = 0; n < gap; n++) {
-          lines.push([])
-          owners.push(i)
-        }
-      }
-      if (label) {
-        lines.push(LABEL)
+        lines.push([])
         owners.push(i)
       }
       for (const line of cached.lines) {
@@ -198,7 +175,7 @@ export class Transcript {
         owners.push(i)
       }
     })
-    return { lines, owners, answering }
+    return { lines, owners }
   }
 
   /** True while the model is thinking (and has not started answering). */
@@ -208,50 +185,54 @@ export class Transcript {
   }
 }
 
-/** The label over an answer. */
-export const LABEL: Line = [span("◆ ", { fg: "magenta" }), span("h7", { fg: "magenta", bold: true })]
+/** `bullet` then `body`, its rows lined up after the bullet. */
+function bulleted(bullet: Line, body: Line[]): Line[] {
+  return body.map((row, i) => (i === 0 ? [...bullet, ...row] : row.length > 0 ? [span(" ".repeat(INDENT)), ...row] : row))
+}
 
-const RAIL = span("▌ ", { fg: "blue" })
-
-/** One item's rows; answers come indented, to go under the label. */
-export function itemLines(item: Item, columns: number, expanded: boolean, cwd: string, spinner?: string): Line[] {
-  const indent = (rows: Line[]) => rows.map((row) => (row.length > 0 ? [span(" ".repeat(ANSWER_INDENT)), ...row] : row))
-  const inner = Math.max(1, columns - ANSWER_INDENT)
+/** One item's rows at `columns`. */
+export function itemLines(item: Item, columns: number, expanded: boolean, cwd: string, blink = false): Line[] {
+  const inner = Math.max(1, columns - INDENT)
   switch (item.kind) {
     case "user": {
       const rows = item.text
         .replace(/\n$/, "")
         .split("\n")
-        .flatMap((row) => wrap([span(row, { fg: "fg" })], inner))
-      return [[RAIL, span("you", { fg: "dim" })], ...rows.map((row) => [RAIL, ...row])]
+        .flatMap((row) => wrap([span(row, USER)], inner))
+      return bulleted([span("> ", USER)], rows)
     }
-    case "assistant":
-      return indent(markdownLines(item.text, inner))
+    case "assistant": {
+      const rows = markdownLines(item.text, inner)
+      if (rows.length === 0) return []
+      return bulleted([span("● ")], rows)
+    }
     case "thinking":
-      return indent(thinkingLines(item, inner, expanded))
+      return thinkingLines(item, columns, expanded)
     case "tool":
-      return indent(toolLines(item.tool, cwd, expanded, spinner).flatMap((line) => wrapHanging(line, inner)))
+      return toolRows(item.tool, cwd, columns, expanded, blink)
     case "notice": {
       const error = item.level === "error" || item.text.startsWith("error") || item.text.startsWith("could not")
       const warn = item.level === "warn"
-      const style: Style = error ? { fg: "red" } : warn ? { fg: "yellow" } : { fg: "dim" }
-      return wrapHanging([span(error ? "✗ " : warn ? "! " : "• ", style), span(item.text, style)], columns)
+      if (!error && !warn) return wrapHanging([span("  └ ", DIM), span(item.text, DIM)], columns)
+      const bullet = span("● ", { fg: error ? "red" : "yellow" })
+      return wrapHanging([bullet, span(item.text)], columns)
     }
     case "info":
       return item.lines.flatMap((line) => wrapHanging(line, columns))
   }
 }
 
+const USER: Style = { fg: "dim" }
+const DIM: Style = { fg: "dim" }
+
 /** A thought: its last line while it streams, its first when done, all of it unfolded. */
 function thinkingLines(item: Extract<Item, { kind: "thinking" }>, columns: number, expanded: boolean): Line[] {
   const style: Style = { fg: "dim", italic: true }
   const text = item.text.trim()
-  // Thinking Claude does not show (redacted) shows only on the working line.
+  // Thinking Claude does not show (redacted) shows only on the spinner line.
   if (!text) return []
-  if (!item.done) return [[span(`Thinking: ${cut(text.split("\n").pop()!.trim(), Math.max(10, columns - 10))}`, style)]]
-  if (expanded) {
-    return [[span("Thought", style)], ...text.split("\n").flatMap((row) => wrapHanging([span("  ", style), span(row, style)], columns))]
-  }
-  const first = text.split("\n").find((l) => l.trim().length > 0)
-  return [[span(first ? `Thought: ${cut(first.trim(), Math.max(10, columns - 9))}` : "Thought", style)]]
+  const head = item.done ? `${MARK} Thought` : `${MARK} Thinking…`
+  if (!expanded) return [[span(item.done ? `${head} (ctrl+o to expand)` : head, style)]]
+  const rows = text.split("\n").flatMap((row) => wrapHanging([span("  ", style), span(row, style)], columns))
+  return [[span(head, style)], ...rows]
 }

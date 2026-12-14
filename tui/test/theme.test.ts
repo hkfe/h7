@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { palette, pickTheme } from "../src/ui/theme"
+import { BACKGROUNDS, chunk, color, palette, pickTheme } from "../src/ui/theme"
 
 const temp = () => mkdtempSync(join(tmpdir(), "h7-theme-"))
 
@@ -19,26 +19,21 @@ test("the theme: H7_THEME, then config.toml, then what the terminal says, then d
   expect(pickTheme({ home: temp(), env: "purple", detected: null })).toBe("dark")
 })
 
-test("the dark theme is Tokyo Night, the light one Tokyo Night Day; every colour is set", () => {
-  const dark = palette("dark")
-  expect(dark).toMatchObject({
-    bg: "#1a1b26",
-    fg: "#c0caf5",
-    dim: "#565f89",
-    blue: "#7aa2f7",
-    magenta: "#bb9af7",
-    cyan: "#7dcfff",
-    green: "#9ece6a",
-    red: "#f7768e",
-    orange: "#ff9e64",
-    yellow: "#e0af68",
-    selection: "#283457",
-  })
-  expect(palette("light").bg).toBe("#e1e2e7")
+test("one terminal theme: the terminal's own foreground and background, Claude Code's few colours", () => {
   for (const theme of ["dark", "light"] as const) {
-    for (const value of Object.values(palette(theme))) expect(value).toMatch(/^#[0-9a-f]{6}$/)
-    expect(Object.keys(palette(theme)).sort()).toEqual(Object.keys(dark).sort())
+    const p = palette(theme)
+    for (const value of Object.values(p)) expect(value).toMatch(/^#[0-9a-f]{6}$/)
+    expect(Object.keys(p).sort()).toEqual(Object.keys(palette("dark")).sort())
+    expect(p.accent).toBe("#d77757")
+    // Text without a colour, and every background but a diff line's, is the terminal's own.
+    expect(color("fg", theme).intent).toBe("default")
+    const plain = chunk("x", undefined, theme)
+    expect(plain.fg!.intent).toBe("default")
+    expect(plain.bg!.intent).toBe("default")
+    expect(chunk("x", { fg: "dim" }, theme).bg!.intent).toBe("default")
+    expect(chunk("x", { bg: "added" }, theme).bg!.intent).toBe("rgb")
   }
+  expect(BACKGROUNDS).toEqual(["added", "removed"])
 })
 
 test("no colour is named outside the theme module", () => {

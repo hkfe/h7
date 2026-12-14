@@ -1,7 +1,7 @@
 // The chat area's scroll position. It follows new output until the user
 // scrolls up (or selects text); then it stays put and says new messages
-// came below. A chat shorter than the window sits at its bottom: the
-// first row shown is then negative, blank rows above the chat. The mouse
+// came below. A chat shorter than the window sits at its top, as in
+// Claude Code, blank rows under it. The mouse
 // wheel eases: a notch moves part of the way at once and the rest over
 // the next frames.
 
@@ -27,25 +27,25 @@ export class Scroll {
     return this.top !== undefined && this.top < this.total - this.height
   }
 
-  /** The first row to show of `total` in `height` rows (negative: blank rows first); remembers both. */
+  /** The first row to show of `total` in `height` rows; remembers both. */
   window(total: number, height: number): number {
     height = Math.max(1, height)
     if (this.top !== undefined && total > this.total) this.newBelow = true
     this.total = total
     this.height = height
-    const bottom = total - height
+    const bottom = Math.max(0, total - height)
     if (this.top === undefined) return bottom
     // Held: scrolling back down (`by`) follows again, new rows do not.
-    this.top = Math.max(Math.min(0, bottom), Math.min(this.top, bottom))
+    this.top = Math.max(0, Math.min(this.top, bottom))
     return this.top
   }
 
   /** Scrolls by `rows` (negative is up). */
   by(rows: number) {
-    const bottom = this.total - this.height
+    const bottom = Math.max(0, this.total - this.height)
     this.held = false
     const from = this.top ?? bottom
-    const to = Math.max(Math.min(0, bottom), Math.min(bottom, from + rows))
+    const to = Math.max(0, Math.min(bottom, from + rows))
     if (to >= bottom) this.toBottom()
     else this.top = to
   }
@@ -76,7 +76,7 @@ export class Scroll {
   /** Stops following where the view is now, while text is selected. */
   hold() {
     if (this.top !== undefined) return
-    this.top = this.total - this.height
+    this.top = Math.max(0, this.total - this.height)
     this.held = true
   }
 

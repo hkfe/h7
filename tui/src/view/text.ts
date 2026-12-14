@@ -4,26 +4,28 @@
 /** Named colours plugins may use; the theme picks their shades. */
 export type PluginColor = "accent" | "green" | "red" | "yellow" | "blue" | "magenta" | "cyan"
 
-/** Every named colour: the plugin ones, and the theme's own text and surfaces. */
+/**
+ * Every named colour. Text without a colour is the terminal's own
+ * foreground, and nothing has a background but the few that may:
+ * `added` and `removed` (diff lines). The selection is the window's.
+ */
 export type Color =
   | PluginColor
+  /** The terminal's default foreground. */
   | "fg"
-  | "bg"
-  | "panel"
-  | "surface"
-  | "code"
-  | "highlight"
-  | "muted"
+  /** Secondary text: hints, borders, summaries. */
   | "dim"
-  | "border"
-  | "selection"
-  | "orange"
+  /** Inline code and what waits on the user (Claude Code's blue-violet). */
+  | "violet"
+  /** Diff line backgrounds. */
+  | "added"
+  | "removed"
 
 export interface Style {
   fg?: Color
   bg?: Color
   bold?: boolean
-  /** Dim text: the theme's dim colour unless `fg` is set. */
+  /** Dim text: the theme's dim grey unless `fg` is set. */
   dim?: boolean
   italic?: boolean
   strike?: boolean

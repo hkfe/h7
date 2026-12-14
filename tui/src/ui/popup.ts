@@ -1,18 +1,14 @@
-// What opens over the chat, just above the input: the `/` menu, an
-// approval, a question, or a picker. The screen draws it in a rounded box
-// with the title in its top border and the keys in its bottom border.
+// What takes the input's place while it is open: an approval, a question,
+// or a picker. Each is a rounded box `columns` wide, with a dim hint line
+// under it.
 
 import type { Line } from "../view/text"
 
 export interface Popup {
-  title: string
+  /** The box's rows. */
   lines: Line[]
-  /** The keys, in plain words. */
+  /** The keys, in plain words, for the hint line. */
   hint: string
   /** [column, row] of the cursor in `lines`, when it shows there. */
   cursor?: [number, number]
-  /** The highlighted row of `lines`. */
-  selected?: number
-  /** `warn` for what Claude waits on: a yellow border. */
-  tone?: "warn"
 }

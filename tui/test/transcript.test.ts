@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test"
 import type { Event } from "../src/protocol"
 import { codeLine, inline, markdownLines } from "../src/view/markdown"
 import { type Line, plain, span, wrap, wrapHanging } from "../src/view/text"
-import { stripAnsi, toolSummary } from "../src/view/tools"
+import { stripAnsi, toolSummary, toolTitle } from "../src/view/tools"
 import { Transcript } from "../src/view/transcript"
 
 const strings = (lines: Line[]) => lines.map((l) => plain(l).trimEnd())
@@ -27,8 +27,8 @@ describe("transcript", () => {
       { kind: "text_delta", text: "Hel" },
       { kind: "text_delta", text: "lo" },
     ]
-    expect(texts(events)).toEqual(["▌ you", "▌ hi", "◆ h7", "  Hello"])
-    expect(texts([...events, { kind: "text", text: "Hello **you**" }])).toEqual(["▌ you", "▌ hi", "◆ h7", "  Hello you"])
+    expect(texts(events)).toEqual(["> hi", "● Hello"])
+    expect(texts([...events, { kind: "text", text: "Hello **you**" }])).toEqual(["> hi", "● Hello you"])
   })
 
   // The owner's first message: "hey" showed only `• Hey! What` until the next
@@ -39,81 +39,90 @@ describe("transcript", () => {
     const shown = () => strings(t.rows(60).lines).filter(Boolean)
     t.apply({ kind: "user", text: "hey" })
     t.apply({ kind: "thinking_delta", text: "" })
-    expect(shown()).toEqual(["▌ you", "▌ hey"])
+    expect(shown()).toEqual(["> hey"])
     t.apply({ kind: "text_delta", text: "Hey! What" })
-    expect(shown()).toEqual(["▌ you", "▌ hey", "◆ h7", "  Hey! What"])
+    expect(shown()).toEqual(["> hey", "● Hey! What"])
     t.apply({ kind: "text_delta", text: " are you working on" })
-    expect(shown()).toEqual(["▌ you", "▌ hey", "◆ h7", "  Hey! What are you working on"])
+    expect(shown()).toEqual(["> hey", "● Hey! What are you working on"])
     t.apply({ kind: "text_delta", text: " today?" })
     t.apply({ kind: "text", text: "Hey! What are you working on today?" })
-    expect(shown()).toEqual(["▌ you", "▌ hey", "◆ h7", "  Hey! What are you working on today?"])
+    expect(shown()).toEqual(["> hey", "● Hey! What are you working on today?"])
     t.apply(ended)
-    expect(shown()).toEqual(["▌ you", "▌ hey", "◆ h7", "  Hey! What are you working on today?"])
+    expect(shown()).toEqual(["> hey", "● Hey! What are you working on today?"])
   })
 
   test("a final text without deltas, and deltas without a final text, both show in full", () => {
-    expect(texts([{ kind: "user", text: "q" }, { kind: "text", text: "whole answer" }, ended])).toEqual([
-      "▌ you",
-      "▌ q",
-      "◆ h7",
-      "  whole answer",
-    ])
+    expect(texts([{ kind: "user", text: "q" }, { kind: "text", text: "whole answer" }, ended])).toEqual(["> q", "● whole answer"])
     expect(texts([{ kind: "text_delta", text: "line one\nline " }, { kind: "text_delta", text: "two" }, ended])).toEqual([
-      "◆ h7",
-      "  line one",
+      "● line one",
       "  line two",
     ])
   })
 
-  test("rows say which item they belong to; an answer goes under one label", () => {
+  test("one blank row between items, as in Claude Code; rows say which item they belong to", () => {
     const t = new Transcript()
     t.apply({ kind: "user", text: "hi" })
     t.apply(bash("1", "ls"))
     t.apply(bash("2", "pwd"))
     t.apply({ kind: "text", text: "done" })
-    const { lines, owners, answering } = t.rows(40)
-    expect(strings(lines)).toEqual(["▌ you", "▌ hi", "", "◆ h7", "  • Running ls", "  • Running pwd", "", "  done"])
-    expect(owners).toEqual([0, 0, 1, 1, 1, 2, 3, 3])
-    expect(answering).toBe(true)
-    // A new turn: two blank rows, and the next answer gets its own label.
-    t.apply({ kind: "user", text: "again" })
-    expect(t.rows(40).answering).toBe(false)
-    t.apply({ kind: "text", text: "sure" })
-    expect(strings(t.rows(40).lines).slice(8)).toEqual(["", "", "▌ you", "▌ again", "", "◆ h7", "  sure"])
+    const { lines, owners } = t.rows(40)
+    expect(strings(lines)).toEqual([
+      "> hi",
+      "",
+      "● Bash(ls)",
+      "  └ Running…",
+      "",
+      "● Bash(pwd)",
+      "  └ Running…",
+      "",
+      "● done",
+    ])
+    expect(owners).toEqual([0, 1, 1, 1, 2, 2, 2, 3, 3])
   })
 
-  test("user messages have a blue rail and a dim label; answers a purple label", () => {
+  test("user messages are `> text` in dim grey; answers have a bullet and a hanging indent", () => {
     const t = new Transcript()
     t.apply({ kind: "user", text: "one\ntwo" })
-    t.apply({ kind: "text", text: "ok" })
+    t.apply({ kind: "text", text: "ok, and a longer line that wraps" })
     const { lines } = t.rows(20)
-    expect(strings(lines)).toEqual(["▌ you", "▌ one", "▌ two", "", "◆ h7", "  ok"])
-    expect(lines[0]![0]!.style?.fg).toBe("blue")
-    expect(lines[0]![1]!.style?.fg).toBe("dim")
-    expect(lines[1]![0]!.style?.fg).toBe("blue")
-    expect(lines[4]!.every((s) => s.style?.fg === "magenta")).toBe(true)
+    expect(strings(lines)).toEqual(["> one", "  two", "", "● ok, and a longer", "  line that wraps"])
+    expect(lines[0]!.every((s) => s.style?.fg === "dim")).toBe(true)
+    expect(lines[1]!.filter((s) => s.text.trim()).every((s) => s.style?.fg === "dim")).toBe(true)
+    // The answer is in the terminal's own colour.
+    expect(lines[3]!.every((s) => s.style?.fg === undefined)).toBe(true)
   })
 
-  test("running and finished tools: a spinner, then a check and a short result", () => {
+  test("running and finished tools: a dim blinking bullet, then a green one and a summary", () => {
     const t = new Transcript()
     t.apply(bash("1", "sleep 1"))
     t.apply(bash("2", "ls"))
-    t.apply(result("2", "a\nb\nc"))
-    expect(strings(t.rows(80, { spinner: "⠋" }).lines)).toEqual(["◆ h7", "  ⠋ Running sleep 1", "  ✓ Ran ls · 3 lines"])
+    t.apply(result("2", "a\nb\nc\nd\ne"))
+    expect(strings(t.rows(80).lines)).toEqual([
+      "● Bash(sleep 1)",
+      "  └ Running…",
+      "",
+      "● Bash(ls)",
+      "  └ a",
+      "    b",
+      "    c",
+      "    … +2 lines (ctrl+o to expand)",
+    ])
+    expect(t.rows(80).lines[0]![0]!.style?.fg).toBe("dim")
+    expect(strings(t.rows(80, { blink: true }).lines)[0]).toBe("  Bash(sleep 1)")
     t.apply(result("1", ""))
-    expect(strings(t.rows(80).lines)).toEqual(["◆ h7", "  ✓ Ran sleep 1", "  ✓ Ran ls · 3 lines"])
-    const head = t.rows(80).lines[1]!
-    expect(head.find((s) => s.text === "✓")?.style?.fg).toBe("green")
-    expect(head.find((s) => s.text === "Ran")?.style?.bold).toBe(true)
-    expect(head.find((s) => s.text === " sleep 1")?.style?.fg).toBe("muted")
+    const { lines } = t.rows(80)
+    expect(strings(lines).slice(0, 2)).toEqual(["● Bash(sleep 1)", "  └ (No output)"])
+    expect(lines[0]![0]!.style?.fg).toBe("green")
+    expect(lines[0]![1]).toEqual({ text: "Bash", style: { bold: true } })
+    expect(lines[1]!.every((s) => s.style?.fg === "dim")).toBe(true)
   })
 
   test("a turn that ends closes its tools", () => {
-    expect(texts([bash("1", "sleep 9"), ended])).toEqual(["◆ h7", "  ✓ Ran sleep 9"])
+    expect(texts([bash("1", "sleep 9"), ended])).toEqual(["● Bash(sleep 9)", "  └ Interrupted"])
   })
 
-  test("reads and searches count lines; failures show red", () => {
-    const t = new Transcript()
+  test("reads and searches count lines; a failure has a red bullet and a dim error", () => {
+    const t = new Transcript("/work")
     for (const e of [
       { kind: "tool_call", id: "2", name: "Read", input: { file_path: "/work/x.rs" } } as Event,
       result("2", "1\n2\n3\n4\n5\n6\n"),
@@ -125,22 +134,25 @@ describe("transcript", () => {
       t.apply(e)
     const { lines } = t.rows(80)
     expect(strings(lines).filter((l) => l)).toEqual([
-      "◆ h7",
-      "  ✓ Read /work/x.rs · 6 lines",
-      "  ✓ Searched fn · 2 results",
-      "  ✗ Ran false",
-      "    │ exit 1 … +1 lines",
+      "● Read(x.rs)",
+      "  └ Read 6 lines",
+      '● Search(pattern: "fn")',
+      "  └ Found 2 files",
+      "● Bash(false)",
+      "  └ Error: exit 1",
+      "    … +1 lines (ctrl+o to expand)",
     ])
-    expect(lines[lines.length - 1]!.find((s) => s.text === "exit 1")?.style?.fg).toBe("red")
-    expect(lines[lines.length - 2]!.find((s) => s.text === "✗")?.style?.fg).toBe("red")
+    const failed = lines.findIndex((l) => plain(l) === "● Bash(false)")
+    expect(lines[failed]![0]!.style?.fg).toBe("red")
+    expect(lines[failed + 1]!.every((s) => s.style?.fg === "dim")).toBe(true)
   })
 
-  test("an expanded tool shows all of its output in a dim block", () => {
-    const events = [bash("1", "seq 3"), result("1", "1\n2\n3\n")]
-    expect(texts(events, "", 80, true)).toEqual(["◆ h7", "  ✓ Ran seq 3 · 3 lines", "    │ 1", "    │ 2", "    │ 3"])
+  test("an expanded tool shows all of its output", () => {
+    const events = [bash("1", "seq 5"), result("1", "1\n2\n3\n4\n5\n")]
+    expect(texts(events, "", 80, true)).toEqual(["● Bash(seq 5)", "  └ 1", "    2", "    3", "    4", "    5"])
   })
 
-  test("edits show green and red counts and a diff, with paths made relative", () => {
+  test("edits say what changed, then a numbered diff on red and green lines", () => {
     const edit: Event = {
       kind: "tool_call",
       id: "e",
@@ -149,49 +161,70 @@ describe("transcript", () => {
     }
     const t = new Transcript("/work")
     t.apply(edit)
-    t.apply(result("e", "ok"))
-    const { lines } = t.rows(80)
-    expect(strings(lines)).toEqual(["◆ h7", "  ✓ Edited src/a.rs  +2 −1", "    │ - one", "    │ + two", "    │ + three"])
-    expect(lines[1]!.find((s) => s.text === "+2")?.style?.fg).toBe("green")
-    expect(lines[1]!.find((s) => s.text === "−1")?.style?.fg).toBe("red")
-    expect(lines[2]!.find((s) => s.text === "- one")?.style?.fg).toBe("red")
-    expect(lines[3]!.find((s) => s.text === "+ two")?.style?.fg).toBe("green")
+    // Claude answers an edit with a `cat -n` snippet: the diff takes its line numbers.
+    t.apply(result("e", "The file /work/src/a.rs has been updated.\n    11\tbefore\n    12\ttwo\n    13\tthree"))
+    const { lines } = t.rows(60)
+    expect(strings(lines)).toEqual([
+      "● Update(src/a.rs)",
+      "  └ Updated src/a.rs with 2 additions and 1 removal",
+      "    12 - one",
+      "    12 + two",
+      "    13 + three",
+    ])
+    // The diff lines fill the width on their colour.
+    expect(plain(lines[2]!).length).toBe(60)
+    expect(lines[2]!.filter((s) => s.text.trim() || s.style?.bg).every((s) => s.style?.bg === "removed")).toBe(true)
+    expect(lines[3]!.slice(1).every((s) => s.style?.bg === "added")).toBe(true)
+    expect(lines[2]![0]!.style?.bg).toBeUndefined()
   })
 
-  test("thinking is one dim italic line that unfolds; redacted thinking shows nothing", () => {
-    const events: Event[] = [{ kind: "thinking_delta", text: "First idea.\nSecond idea." }, { kind: "text", text: "ok" }]
+  test("thinking is a dim italic line that unfolds; redacted thinking shows nothing", () => {
+    const events: Event[] = [{ kind: "thinking_delta", text: "First idea.\nSecond idea." }]
     const t = new Transcript()
     events.forEach((e) => t.apply(e))
+    expect(strings(t.rows(80).lines)).toEqual(["* Thinking…"])
+    t.apply({ kind: "text", text: "ok" })
     const folded = t.rows(80).lines
-    expect(strings(folded)).toEqual(["◆ h7", "  Thought: First idea.", "", "  ok"])
-    expect(folded[1]![1]!.style).toEqual({ fg: "dim", italic: true })
+    expect(strings(folded)).toEqual(["* Thought (ctrl+o to expand)", "", "● ok"])
+    expect(folded[0]![0]!.style).toEqual({ fg: "dim", italic: true })
     expect(strings(t.rows(80, { expanded: () => true }).lines)).toEqual([
-      "◆ h7",
-      "  Thought",
-      "    First idea.",
-      "    Second idea.",
+      "* Thought",
+      "  First idea.",
+      "  Second idea.",
       "",
-      "  ok",
+      "● ok",
     ])
-    expect(texts([{ kind: "thinking_delta", text: "" }, { kind: "text", text: "ok" }])).toEqual(["◆ h7", "  ok"])
+    expect(texts([{ kind: "thinking_delta", text: "" }, { kind: "text", text: "ok" }])).toEqual(["● ok"])
   })
 
   test("a streaming answer shows only what has been revealed, and is not cached", () => {
     const t = new Transcript()
     t.apply({ kind: "text_delta", text: "Hello there" })
     const shown = (text: string | undefined) => strings(t.rows(40, { shown: () => text }).lines)
-    expect(shown("Hel")).toEqual(["◆ h7", "  Hel"])
-    expect(shown(undefined)).toEqual(["◆ h7", "  Hello there"])
+    expect(shown("Hel")).toEqual(["● Hel"])
+    expect(shown(undefined)).toEqual(["● Hello there"])
   })
 
   test("notices and the end of claude are shown", () => {
-    expect(
-      texts([
-        { kind: "notice", text: "heads up", level: "warn" },
-        { kind: "ended", reason: "claude exited" },
-        { kind: "notice", text: "broken", level: "error" },
-      ]),
-    ).toEqual(["! heads up", "• claude exited", "✗ broken"])
+    const t = new Transcript()
+    t.apply({ kind: "notice", text: "heads up", level: "warn" })
+    t.apply({ kind: "ended", reason: "claude exited" })
+    t.apply({ kind: "notice", text: "broken", level: "error" })
+    const { lines } = t.rows(80)
+    expect(strings(lines).filter(Boolean)).toEqual(["● heads up", "  └ claude exited", "● broken"])
+    expect(lines[lines.length - 1]![0]!.style?.fg).toBe("red")
+  })
+
+  test("other tools read as Claude Code names them", () => {
+    const title = (name: string, input: unknown) => {
+      const t = toolTitle(name, input, "/w")
+      return t.arg === undefined ? t.name : `${t.name}(${t.arg})`
+    }
+    expect(title("Write", { file_path: "/w/a.txt" })).toBe("Write(a.txt)")
+    expect(title("Glob", { pattern: "**/*.rs" })).toBe('Search(pattern: "**/*.rs")')
+    expect(title("WebFetch", { url: "https://x.dev" })).toBe("Fetch(https://x.dev)")
+    expect(title("TodoWrite", { todos: [] })).toBe("Update Todos")
+    expect(title("mcp__github__get_issue", { n: 1 })).toBe('github - get_issue (MCP)({"n":1})')
   })
 
   test("long or structured inputs are summarized on one line", () => {
@@ -206,33 +239,26 @@ describe("transcript", () => {
 })
 
 describe("markdown", () => {
-  test("blocks render with markers replaced", () => {
-    const lines = markdownLines("# Title\n- one\n2. two\n> quoted\n\n---\nplain", 20)
-    expect(strings(lines)).toEqual(["Title", "• one", "2. two", "▎ quoted", "", "─".repeat(20), "plain"])
-    expect(lines[0]![0]!.style).toMatchObject({ bold: true, fg: "accent" })
-    expect(lines[1]![0]!.style?.fg).toBe("accent")
+  test("blocks render with markers replaced; headings are bold, lists plain", () => {
+    const lines = markdownLines("# Title\n## Sub\n- one\n2. two\n> quoted\n\n---\nplain", 20)
+    expect(strings(lines)).toEqual(["Title", "Sub", "• one", "2. two", "│ quoted", "", "─".repeat(20), "plain"])
+    expect(lines[0]![0]!.style).toMatchObject({ bold: true })
+    expect(lines[1]![0]!.style).toEqual({ bold: true })
+    expect(lines[2]![0]!.style?.fg).toBeUndefined()
   })
 
-  test("fenced code is a shaded block with its language", () => {
+  test("fenced code is indented, with no box and no background", () => {
     const lines = markdownLines("Look:\n```rust\nlet x = 1;\n```\nafter", 20)
-    expect(strings(lines)).toEqual(["Look:", "", "  rust", "  let x = 1;", "", "", "after"])
-    for (const row of lines.slice(2, 5)) {
-      expect(plain(row).length).toBe(20)
-      expect(row.every((s) => s.style?.bg === "code")).toBe(true)
-    }
-    expect(lines[2]!.find((s) => s.text === "rust")?.style?.fg).toBe("dim")
+    expect(strings(lines)).toEqual(["Look:", "", "  let x = 1;", "", "after"])
+    for (const row of lines) expect(row.every((s) => s.style?.bg === undefined)).toBe(true)
   })
 
   test("a half-streamed fence is still a code block", () => {
-    const lines = markdownLines("```\n# not a heading", 30)
-    expect(strings(lines)).toEqual(["", "  # not a heading"])
-    expect(lines[1]!.every((s) => s.style?.bg === "code")).toBe(true)
+    expect(strings(markdownLines("```\n# not a heading", 30))).toEqual(["  # not a heading"])
   })
 
-  test("long code lines wrap inside the block", () => {
-    const lines = markdownLines("```\naaaa bbbb cccc\n```", 14)
-    expect(strings(lines)).toEqual(["", "  aaaa bbbb", "  cccc", ""])
-    for (const row of lines) expect(row.every((s) => s.style?.bg === "code")).toBe(true)
+  test("long code lines wrap under the indent", () => {
+    expect(strings(markdownLines("```\naaaa bbbb cccc\n```", 14))).toEqual(["  aaaa bbbb", "  cccc"])
   })
 
   test("long paragraphs and list items wrap, lists with a hanging indent", () => {
@@ -240,23 +266,23 @@ describe("markdown", () => {
     expect(strings(markdownLines("  - nested item here", 14))).toEqual(["  ◦ nested", "    item here"])
   })
 
-  test("inline code, bold, italic and links are styled", () => {
+  test("inline code is coloured (no background); bold, italic and links are styled", () => {
     const spans = inline("a `b` **c** *d* e* [docs](https://x.dev) https://y.dev.", undefined)
     expect(spans.map((s) => s.text).join("")).toBe("a b c d e* docs https://y.dev.")
-    expect(spans[1]!.style).toMatchObject({ fg: "blue", bg: "highlight" })
+    expect(spans[1]!.style).toEqual({ fg: "violet" })
     expect(spans[3]!.style?.bold).toBe(true)
     expect(spans[5]!.style?.italic).toBe(true)
     const link = spans.find((s) => s.text === "docs")!
-    expect(link.style).toMatchObject({ fg: "cyan", underline: true, link: "https://x.dev" })
+    expect(link.style).toMatchObject({ fg: "blue", underline: true, link: "https://x.dev" })
     expect(spans.find((s) => s.text === "https://y.dev")?.style?.link).toBe("https://y.dev")
   })
 
-  test("code has syntax colours", () => {
+  test("code has light syntax colours", () => {
     const line = codeLine('let s = f("hi", 42); // note', "rust")
-    expect(line[0]).toEqual({ text: "let", style: { fg: "magenta", bg: "code" } })
+    expect(line[0]).toEqual({ text: "let", style: { fg: "magenta" } })
     expect(line.some((s) => s.text === '"hi"' && s.style?.fg === "green")).toBe(true)
     expect(line.some((s) => s.text === "f" && s.style?.fg === "blue")).toBe(true)
-    expect(line.some((s) => s.text === "42" && s.style?.fg === "orange")).toBe(true)
+    expect(line.some((s) => s.text === "42" && s.style?.fg === "yellow")).toBe(true)
     expect(line[line.length - 1]!.text).toBe("// note")
     expect(codeLine("+added", "diff")[0]!.style?.fg).toBe("green")
   })

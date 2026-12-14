@@ -123,16 +123,44 @@ test("y allows the tool and the turn goes on", async () => {
   expect(hasText(w.app, "Created `probe.txt`.")).toBe(true)
 })
 
-test("arrow keys choose an approval option; n denies", async () => {
+test("arrow keys choose an approval option; No denies and stops the turn", async () => {
   w = await world()
   await approval(w)
   press(w.app, "down")
   press(w.app, "down")
   expect(w.app.cardChoice).toBe(2)
   press(w.app, "enter")
+  await waitFor(() => sent(w, "session.interrupt").length > 0, "the interrupt")
+  expect(sent(w, "session.approve")[0]).toMatchObject({ decision: "deny" })
   await waitFor(idle(w), "the turn")
-  expect(sent(w, "session.approve")[0]).toMatchObject({ decision: "deny", reason: "The user denied this." })
-  expect(hasText(w.app, "OK, I won't.")).toBe(true)
+})
+
+test("number keys answer an approval: 1 allows", async () => {
+  w = await world()
+  await approval(w)
+  press(w.app, { name: "char", char: "1" })
+  await waitFor(idle(w), "the turn")
+  expect(sent(w, "session.approve")[0]).toMatchObject({ decision: "allow" })
+  expect(sent(w, "session.interrupt")).toEqual([])
+})
+
+test("Esc on an approval says no", async () => {
+  w = await world()
+  await approval(w)
+  press(w.app, "escape")
+  await waitFor(() => sent(w, "session.approve").length > 0, "the answer")
+  expect(sent(w, "session.approve")[0]).toMatchObject({ decision: "deny" })
+  await waitFor(idle(w), "the turn")
+})
+
+test("? on an empty input shows the shortcuts; any key hides them", async () => {
+  w = await world()
+  type(w.app, "?")
+  expect(w.app.shortcuts).toBe(true)
+  expect(w.app.composer.text()).toBe("")
+  type(w.app, "a?")
+  expect(w.app.shortcuts).toBe(false)
+  expect(w.app.composer.text()).toBe("a?")
 })
 
 test("e edits the input before allowing", async () => {
