@@ -8,9 +8,8 @@ import type { Key } from "../input/key"
 import type { Chat, Command, Event, SessionInfo, UiPiece } from "../protocol"
 import { Reveal } from "../ui/reveal"
 import { Scroll } from "../ui/scroll"
-import { type Phase, spinnerFrame, SPINNER_STEP_MS } from "../ui/spinner"
+import { SPINNER_STEP_MS, verb } from "../ui/spinner"
 import { type Line, type Style, pluginStyle, span } from "../view/text"
-import { running, toolActivity } from "../view/tools"
 import { folds, type Item, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query } from "./menu"
 import { Picker, chatPicker } from "./picker"
@@ -28,7 +27,12 @@ const HELP: [string, string][] = [
   ["ctrl+o, click", "unfold tools and thoughts"],
   ["drag", "select chat text and copy it (shift+drag: the terminal's own selection)"],
   ["up, down (empty chat)", "pick a recent chat; enter opens it"],
+  ["? (empty input)", "show the shortcuts under the input"],
+  ["1, 2, 3 or y, e, n", "answer an approval: yes, edit the input first, no"],
 ]
+
+/** How long a running tool's bullet shows, then hides: it blinks. */
+const BLINK_MS = 480
 
 /** Recent chats the home screen lists. */
 const RECENT = 6
@@ -91,7 +95,7 @@ export class App {
   /** The highlighted `/` menu entry. */
   menuSelected = 0
   commands: Command[] = []
-  /** Top bar segments from plugins, by key. */
+  /** Status segments from plugins, by key: on the right of the hint line. */
   segments = new Map<string, Segment>()
   /** Panels from plugins, by key. */
   panels = new Map<string, Panel>()
@@ -110,6 +114,8 @@ export class App {
   recentSelected: number | undefined
   /** How much of each streamed answer shows. */
   reveal = new Reveal()
+  /** `?` on an empty input: the shortcuts show under it. */
+  shortcuts = false
   quit = false
   private turnStarted: number | undefined
   /** A message was sent and the server has not said the turn started yet. */
@@ -195,24 +201,16 @@ export class App {
     return this.transcript.items.length === 0 && this.workingFor() === undefined
   }
 
-  /** What the running turn does, for the working line. */
-  phase(): Phase | undefined {
-    if (this.workingFor() === undefined) return undefined
-    if (this.cards.length > 0) return { kind: "waiting" }
-    const items = this.transcript.items
-    for (let i = items.length - 1; i >= 0; i--) {
-      const item = items[i]!
-      if (item.kind === "user") break
-      if (item.kind === "tool" && running(item.tool)) return { kind: "working", text: toolActivity(item.tool, this.transcript.cwd) }
-    }
-    const last = items[items.length - 1]
-    if (last?.kind === "assistant" && !last.done) return { kind: "working", text: "Writing" }
-    return { kind: "working", text: "Thinking" }
+  /** The running turn's verb for the spinner line (`Pondering`), while one runs. */
+  verb(): string | undefined {
+    const start = this.turnStarted ?? this.sentAt
+    return start === undefined ? undefined : verb(start)
   }
 
-  /** The spinner's frame now. */
-  spinner(now = this.now()): string {
-    return spinnerFrame(this.workingFor(now) ?? 0)
+  /** True while running tools' bullets are off: they blink while a turn runs. */
+  blink(now = this.now()): boolean {
+    const elapsed = this.workingFor(now)
+    return elapsed !== undefined && Math.floor(elapsed / BLINK_MS) % 2 === 1
   }
 
   /** The part of a streamed answer that shows at `now`; `undefined` once all of it does. */
@@ -573,6 +571,14 @@ export class App {
   private inputKey(key: Key) {
     if (this.recentKey(key)) return
     const c = key.name === "char" ? key.char : undefined
+    // `?` on an empty input shows the shortcuts; any key hides them.
+    if (this.shortcuts) {
+      this.shortcuts = false
+      if (c === "?" || key.name === "escape") return
+    } else if (c === "?" && !key.ctrl && !key.alt && this.composer.isEmpty() && this.editing === undefined) {
+      this.shortcuts = true
+      return
+    }
     if (c !== undefined && !key.ctrl) this.recentSelected = undefined
     if (key.ctrl && c === "d" && this.composer.isEmpty()) this.quit = true
     else if (key.ctrl && c === "r") void this.openChatPicker()
@@ -613,18 +619,25 @@ export class App {
     return true
   }
 
+  /**
+   * An approval: 1 or y allows, 2 or e edits the input first, 3, n or Esc
+   * says no and stops the turn, so the user can say what to do instead.
+   */
   private approvalKey(key: Key, card: Extract<Card, { kind: "approval" }>) {
+    const keys: Record<string, string> = { "1": "y", y: "y", "2": "e", e: "e", "3": "n", n: "n" }
     let choice: string
     if (key.name === "up") return void (this.cardChoice = Math.max(0, this.cardChoice - 1))
     if (key.name === "down") return void (this.cardChoice = Math.min(2, this.cardChoice + 1))
     if (key.name === "enter") choice = ["y", "e", "n"][Math.min(2, this.cardChoice)]!
-    else if (key.name === "char" && !key.ctrl && ["y", "n", "e"].includes(key.char ?? "")) choice = key.char!
-    else if (key.name === "escape" && this.session?.busy) return this.interrupt()
+    else if (key.name === "char" && !key.ctrl && keys[key.char ?? ""]) choice = keys[key.char!]!
+    else if (key.name === "escape") choice = "n"
     else return
     this.cardChoice = 0
     if (choice === "y") this.approve(card.requestId, { decision: "allow" })
-    else if (choice === "n") this.approve(card.requestId, { decision: "deny", reason: "The user denied this." })
-    else {
+    else if (choice === "n") {
+      this.approve(card.requestId, { decision: "deny", reason: "The user said no and will say what to do instead." })
+      if (this.session?.busy) this.interrupt()
+    } else {
       this.composer.set(JSON.stringify(card.input ?? {}, null, 2))
       this.editing = card.requestId
     }
@@ -639,7 +652,15 @@ export class App {
       .catch((error) => this.fail("could not answer", error))
   }
 
-  private questionKey(key: Key, questions: Questions) {
+  private questionKey(key: Key, questions: Questions): void {
+    // A number picks that option: a single choice answers at once, a multiple one ticks it.
+    const n = key.name === "char" && !key.ctrl && /^[1-9]$/.test(key.char ?? "") ? Number(key.char) - 1 : undefined
+    const count = questions.current()?.options.length ?? 0
+    if (n !== undefined && n < count) {
+      questions.cursor = n
+      if (questions.current()?.multi_select) return questions.toggle()
+      return this.questionKey({ name: "enter" }, questions)
+    }
     if (key.name === "up") questions.moveBy(-1)
     else if (key.name === "down") questions.moveBy(1)
     else if (key.name === "char" && key.char === " ") questions.toggle()

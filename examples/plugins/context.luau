@@ -1,4 +1,4 @@
--- How full the chat's context is, in the top bar: "12% context", yellow
+-- How full the chat's context is, on the hint line under the input: "12% context", yellow
 -- from half full and red from 80%.
 --
 -- To use it, copy this file to %USERPROFILE%\.h7\scripts (or

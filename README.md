@@ -76,11 +76,12 @@ H7 keeps its own data in `%USERPROFILE%\.h7` (or `H7_HOME`): `config.toml`,
 claude = 'C:\path\to\claude.exe'   # default: claude on the PATH
 model = "sonnet"                    # model for new chats
 permission_mode = "default"         # or acceptEdits, plan
-theme = "dark"                      # Tokyo Night; light: Tokyo Night Day
+theme = "dark"                      # shades for a dark terminal; or "light"
                                     # default: what the terminal says
 ```
 
-`H7_THEME=light` (or `dark`) picks the theme for one run.
+The TUI uses the terminal's own colours; `theme` picks the shades of its
+few accents. `H7_THEME=light` (or `dark`) picks them for one run.
 
 ## Scripts
 
@@ -106,14 +107,14 @@ end)
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
   `:set_mode(m)`, `:status()`, `:history()`; `ctx.notify(text, level?)`
   shows a line in the chat; `ctx.status(text, style?)` sets this script's
-  segment on the right of the top bar (segments go in order of their
+  segment on the right of the hint line under the input (segments go in order of their
   script's file name); `ctx.panel(key, title, lines)` shows a block above
   the input; `ctx.pick(title, options, fn(index, ctx))` asks the user to pick;
   `ctx.action(name)` runs `resume`, `help`, `quit` or `clear_screen`.
 
 ### Example plugins
 
-The top bar shows only `h7`; plugins add the rest. `examples\plugins` has
+H7 shows no model or cost itself; plugins add them to the hint line. `examples\plugins` has
 three to start from:
 
 - `model.luau`: the chat's model, shortly (`opus 5.5`).

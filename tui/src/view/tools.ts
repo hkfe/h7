@@ -1,17 +1,29 @@
-// How a tool call reads: one line with its state (a spinner while it
-// runs, a green check when done, a red cross when it failed), what it did
-// in bold, what it worked on, and a short result (`+2 −1`, `6 lines`).
-// Under it, in a dim block: an edit's diff, the plan, or a failure's first
-// line; expanded, the whole output.
+// How a tool call reads, after Claude Code: a bullet (green when done,
+// red when it failed, dim and blinking while it runs), the tool's name in
+// bold with what it works on, and a dim summary line under it. An edit's
+// diff follows, numbered, on subtle red and green lines.
+//
+//   ● Update(src/hello.py)
+//     └ Updated src/hello.py with 2 additions and 1 removal
+//        4 -    print('hello')
+//        4 +    name = sys.argv[1] if len(sys.argv) > 1 else 'world'
+//        5 +    print(f'hello, {name}')
+//
+// Cascadia Mono has no ⎿, so the summary hangs off a └.
 
-import { type Line, type Span, type Style, cut, span } from "./text"
+import { readFileSync } from "node:fs"
+import { isAbsolute, join } from "node:path"
 
-/** Diff lines an edit shows under it while folded. */
-const DIFF_LINES = 6
-/** The most lines an expanded tool shows. */
+import { type Line, type Style, clip, cut, fill, span, wrapHanging } from "./text"
+
+/** Output lines a folded tool shows. */
+const OUTPUT_LINES = 3
+/** Diff lines a folded edit shows. */
+const DIFF_LINES = 12
+/** Lines a folded write shows. */
+const WRITE_LINES = 5
+/** The most lines an unfolded tool shows. */
 const EXPANDED_LINES = 200
-/** Characters of one preview line. */
-const PREVIEW_WIDTH = 160
 
 export interface Tool {
   id: string
@@ -33,169 +45,232 @@ const field = (input: unknown, key: string): string => {
 /** True while the tool runs. */
 export const running = (tool: Tool) => !tool.result && !tool.ended
 
-/**
- * The tool's line and the block under it; `expanded` shows all of its
- * output, `spinner` is the running tool's icon.
- */
-export function toolLines(tool: Tool, cwd: string, expanded = false, spinner = "•"): Line[] {
-  const head = header(tool, cwd)
-  const failed = tool.result?.isError === true
-  const busy = running(tool)
-  const icon = failed ? span("✗", { fg: "red" }) : busy ? span(spinner, { fg: "magenta" }) : span("✓", { fg: "green" })
-  const line: Line = [icon, span(" "), span(busy ? head.running : head.done, { bold: true, fg: "fg" })]
-  if (head.detail) line.push(span(` ${head.detail}`, { fg: "muted" }))
-  line.push(...counts(tool), ...outcome(tool))
-  const lines = [line]
-  for (const row of preview(tool, failed, expanded)) lines.push([span("  "), span("│ ", { fg: "border" }), ...row])
-  return lines
-}
+const DIM: Style = { fg: "dim" }
+/** Under the bullet: the summary's elbow, then rows lined up after it. */
+const ELBOW = "  └ "
+const UNDER = "    "
+const EXPAND = "(ctrl+o to expand)"
 
-/** What a running tool does, for the working line: `Running cargo test`. */
-export function toolActivity(tool: Tool, cwd: string): string {
-  const head = header(tool, cwd)
-  return cut(head.detail ? `${head.running} ${head.detail}` : head.running, 60)
-}
-
-function header(tool: Tool, cwd: string): { done: string; running: string; detail: string } {
-  const input = tool.input
+/** Claude Code's name for a tool, and what it works on. */
+export function toolTitle(name: string, input: unknown, cwd: string): { name: string; arg: string | undefined } {
   const path = (key: string) => relative(field(input, key), cwd)
-  let [done, running, detail]: [string, string, string] = ["Used", "Using", ""]
-  switch (tool.name) {
+  switch (name) {
     case "Bash":
     case "PowerShell":
-      ;[done, running, detail] = ["Ran", "Running", firstLine(field(input, "command"))]
-      break
+      return { name, arg: firstLine(field(input, "command")) }
     case "Read":
-      ;[done, running, detail] = ["Read", "Reading", path("file_path")]
-      break
     case "Write":
-      ;[done, running, detail] = ["Wrote", "Writing", path("file_path")]
-      break
+      return { name, arg: path("file_path") }
     case "Edit":
     case "MultiEdit":
-      ;[done, running, detail] = ["Edited", "Editing", path("file_path")]
-      break
+      return { name: "Update", arg: path("file_path") }
     case "NotebookEdit":
-      ;[done, running, detail] = ["Edited", "Editing", path("notebook_path")]
-      break
-    case "Grep":
-    case "Glob": {
-      let d = field(input, "pattern")
-      if (field(input, "path")) d = `${d} in ${path("path")}`
-      ;[done, running, detail] = ["Searched", "Searching", d]
-      break
+      return { name: "Edit Notebook", arg: path("notebook_path") }
+    case "Grep": {
+      const where = field(input, "path")
+      return { name: "Search", arg: `pattern: "${field(input, "pattern")}"${where ? `, path: "${path("path")}"` : ""}` }
     }
+    case "Glob":
+      return { name: "Search", arg: `pattern: "${field(input, "pattern")}"` }
     case "WebFetch":
-      ;[done, running, detail] = ["Fetched", "Fetching", field(input, "url")]
-      break
+      return { name: "Fetch", arg: field(input, "url") }
     case "WebSearch":
-      ;[done, running, detail] = ["Searched the web for", "Searching the web for", field(input, "query")]
-      break
+      return { name: "Web Search", arg: `"${field(input, "query")}"` }
     case "Task":
     case "Agent":
-      ;[done, running, detail] = ["Ran agent", "Running agent", field(input, "description")]
-      break
+      return { name: "Task", arg: field(input, "description") }
     case "Skill":
-      ;[done, running, detail] = ["Used skill", "Using skill", field(input, "skill")]
-      break
+      return { name: "Skill", arg: field(input, "skill") }
     case "TodoWrite":
-      ;[done, running, detail] = ["Updated the plan", "Updating the plan", ""]
-      break
+      return { name: "Update Todos", arg: undefined }
     default:
-      if (tool.name.startsWith("mcp__")) {
-        ;[done, running, detail] = ["Called", "Calling", tool.name.slice(5).replace("__", ".")]
-      } else {
-        detail = `${tool.name} ${summary(input)}`
+      if (name.startsWith("mcp__")) {
+        const [server, ...rest] = name.slice(5).split("__")
+        return { name: `${server} - ${rest.join("__")} (MCP)`, arg: summary(input) }
       }
+      return { name, arg: summary(input) }
   }
-  return { done, running, detail: cut(detail.trim(), 120) }
 }
 
-const lineCount = (text: unknown) => (typeof text === "string" && text.length > 0 ? text.replace(/\n$/, "").split("\n").length : 0)
+/** The tool's header: `● Name(arg)`, the bullet coloured by its state. */
+function header(tool: Tool, cwd: string, blink: boolean): Line {
+  const failed = tool.result?.isError === true
+  const busy = running(tool)
+  const bullet = failed ? span("● ", { fg: "red" }) : busy ? span(blink ? "  " : "● ", DIM) : span("● ", { fg: "green" })
+  const title = toolTitle(tool.name, tool.input, cwd)
+  const line: Line = [bullet, span(title.name, { bold: true })]
+  if (title.arg !== undefined) line.push(span(`(${cut(title.arg, 160)})`))
+  return line
+}
 
-/** `  +12 −3` after an edit, `  +40` after a write. */
-function counts(tool: Tool): Line {
-  const input = (tool.input ?? {}) as Input
-  let added = 0
-  let removed = 0
-  if (tool.name === "Edit") {
-    added = lineCount(input.new_string)
-    removed = lineCount(input.old_string)
-  } else if (tool.name === "MultiEdit") {
-    for (const edit of Array.isArray(input.edits) ? (input.edits as Input[]) : []) {
-      added += lineCount(edit.new_string)
-      removed += lineCount(edit.old_string)
+/**
+ * A tool's rows at `columns`: the header, the summary and what goes under
+ * it. `expanded` shows all its output; `blink` hides a running tool's bullet.
+ */
+export function toolRows(tool: Tool, cwd: string, columns: number, expanded = false, blink = false): Line[] {
+  const rows = wrapHanging(header(tool, cwd, blink), columns)
+  const body = details(tool, cwd, expanded, columns)
+  body.forEach((row, i) => {
+    if (row.diff) {
+      rows.push([span(UNDER), ...row.line])
+      return
     }
-  } else if (tool.name === "Write") {
-    added = lineCount(input.content)
-  } else {
-    return []
-  }
-  const out: Line = [span("  "), span(`+${added}`, { fg: "green" })]
-  if (tool.name !== "Write") out.push(span(" "), span(`−${removed}`, { fg: "red" }))
-  return out
+    const lead = i === 0 ? ELBOW : UNDER
+    rows.push(...wrapHanging([span(lead, DIM), ...row.line], columns))
+  })
+  return rows
 }
 
-/** A finished tool's result in a few words: ` · 6 lines`. */
-function outcome(tool: Tool): Span[] {
-  if (!tool.result || tool.result.isError) return []
-  const n = lines(stripAnsi(tool.result.output).replace(/\r/g, "").trimEnd()).length
-  const plural = (word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
-  let text: string | undefined
-  if (tool.name === "Read") text = plural("line")
-  else if (tool.name === "Grep" || tool.name === "Glob") text = plural("result")
-  else if ((tool.name === "Bash" || tool.name === "PowerShell") && n > 0) text = plural("line")
-  return text ? [span(` · ${text}`, { fg: "dim" })] : []
-}
+type Row = { line: Line; diff?: boolean }
 
-const lines = (text: unknown): string[] =>
-  typeof text === "string" && text.length > 0 ? text.replace(/\n$/, "").split("\n") : []
+const text = (line: string, style: Style = DIM): Row => ({ line: [span(line, style)] })
 
-function preview(tool: Tool, failed: boolean, expanded: boolean): Line[] {
+function details(tool: Tool, cwd: string, expanded: boolean, columns: number): Row[] {
   const input = (tool.input ?? {}) as Input
-  const rows: Line[] = []
-  const diff = (oldText: unknown, newText: unknown) => {
-    for (const row of lines(oldText)) rows.push([span(`- ${cut(row, PREVIEW_WIDTH)}`, { fg: "red" })])
-    for (const row of lines(newText)) rows.push([span(`+ ${cut(row, PREVIEW_WIDTH)}`, { fg: "green" })])
-  }
-  if (tool.name === "Edit" && !failed) diff(input.old_string, input.new_string)
-  else if (tool.name === "MultiEdit" && !failed) {
-    for (const edit of Array.isArray(input.edits) ? (input.edits as Input[]) : []) diff(edit.old_string, edit.new_string)
-  } else if (tool.name === "Write" && !failed) {
-    if (!expanded) return []
-    diff(undefined, input.content)
-  } else if (tool.name === "TodoWrite" && !failed) {
-    for (const todo of Array.isArray(input.todos) ? (input.todos as Input[]) : []) {
-      const text = typeof todo.content === "string" ? todo.content : ""
-      if (todo.status === "completed") rows.push([span(`✓ ${text}`, { fg: "dim", strike: true })])
-      else if (todo.status === "in_progress") rows.push([span(`› ${text}`, { bold: true, fg: "fg" })])
-      else rows.push([span(`• ${text}`, { fg: "muted" })])
-    }
+  const name = tool.name
+  if (name === "TodoWrite") return todos(input)
+  if (running(tool)) return [text("Running…")]
+  const result = tool.result
+  if (!result) return [text("Interrupted", { fg: "red" })]
+  const output = stripAnsi(result.output).replace(/\r/g, "").trimEnd()
+  const outLines = output ? output.split("\n") : []
+  if (result.isError) {
+    const first = outLines[0] ?? "failed"
+    const rows = [text(`Error: ${cut(first, 200)}`)]
+    const rest = outLines.slice(1)
+    if (expanded) rows.push(...limit(rest.map((l) => text(l)), EXPANDED_LINES))
+    else if (rest.length > 0) rows.push(text(`… +${rest.length} lines ${EXPAND}`))
     return rows
-  } else {
-    if (!tool.result) return rows
-    const output = stripAnsi(tool.result.output).replace(/\r/g, "").trimEnd()
-    const outLines = output ? output.split("\n") : []
-    const style: Style = failed ? { fg: "red" } : { fg: "dim" }
-    if (expanded) {
-      if (outLines.length === 0) return [[span("(no output)", { fg: "dim" })]]
-      return limit(outLines.map((row) => [span(row, style)]), EXPANDED_LINES)
-    }
-    if (!failed || outLines.length === 0) return []
-    const more = outLines.length > 1 ? [span(` … +${outLines.length - 1} lines`, { fg: "dim" })] : []
-    return [[span(cut(outLines[0]!, PREVIEW_WIDTH), style), ...more]]
   }
-  return limit(rows, expanded ? EXPANDED_LINES : DIFF_LINES)
+  const path = relative(field(input, "file_path"), cwd)
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
+  const room = Math.max(8, columns - UNDER.length)
+  switch (name) {
+    case "Edit":
+    case "MultiEdit": {
+      const edits = name === "Edit" ? [input] : Array.isArray(input.edits) ? (input.edits as Input[]) : []
+      let added = 0
+      let removed = 0
+      const diff: Row[] = []
+      for (const edit of edits) {
+        added += lines(edit.new_string).length
+        removed += lines(edit.old_string).length
+        const start = startLine(absolute(field(input, "file_path"), cwd), field(edit, "new_string"), output)
+        for (const line of diffRows(edit.old_string, edit.new_string, start, room)) diff.push({ line, diff: true })
+      }
+      const head = text(`Updated ${path} with ${plural(added, "addition")} and ${plural(removed, "removal")}`)
+      return [head, ...limitDiff(diff, expanded ? EXPANDED_LINES : DIFF_LINES)]
+    }
+    case "Write": {
+      const content = lines(input.content)
+      const head = text(`Wrote ${plural(content.length, "line")} to ${path}`)
+      const width = String(content.length).length
+      const shown = content.map((l, i) => ({ line: [span(`${String(i + 1).padStart(width)}  `, DIM), span(l)] }))
+      return [head, ...limitRows(shown, expanded ? EXPANDED_LINES : WRITE_LINES)]
+    }
+    case "Read":
+      return [text(`Read ${plural(outLines.length, "line")}`), ...(expanded ? limit(outLines.map((l) => text(l)), EXPANDED_LINES) : [])]
+    case "Grep":
+    case "Glob": {
+      const files = name === "Glob" || field(input, "output_mode") !== "content"
+      const head = text(`Found ${plural(outLines.length, files ? "file" : "line")}`)
+      return [head, ...(expanded ? limit(outLines.map((l) => text(l)), EXPANDED_LINES) : [])]
+    }
+    default: {
+      if (outLines.length === 0) return [text(name === "Bash" || name === "PowerShell" ? "(No output)" : "Done")]
+      return limitRows(
+        outLines.map((l) => text(l)),
+        expanded ? EXPANDED_LINES : OUTPUT_LINES,
+      )
+    }
+  }
+}
+
+function todos(input: Input): Row[] {
+  const rows: Row[] = []
+  for (const todo of Array.isArray(input.todos) ? (input.todos as Input[]) : []) {
+    const t = typeof todo.content === "string" ? todo.content : ""
+    if (todo.status === "completed") rows.push({ line: [span("■ ", DIM), span(t, { fg: "dim", strike: true })] })
+    else if (todo.status === "in_progress") rows.push({ line: [span("□ "), span(t, { bold: true })] })
+    else rows.push({ line: [span("□ "), span(t)] })
+  }
+  return rows.length > 0 ? rows : [text("(no todos)")]
 }
 
 /** At most `max` rows, then how many more there were. */
-function limit(rows: Line[], max: number): Line[] {
+function limit(rows: Row[], max: number): Row[] {
   if (rows.length <= max) return rows
-  const more = rows.length - max
-  return [...rows.slice(0, max), [span(`… +${more} lines`, { fg: "dim" })]]
+  return [...rows.slice(0, max), text(`… +${rows.length - max} lines`)]
 }
 
-/** One line saying what a tool call works on (for approval cards). */
+/** At most `max` rows, then how many more, and that ctrl+o shows them. */
+function limitRows(rows: Row[], max: number): Row[] {
+  if (rows.length <= max) return rows
+  return [...rows.slice(0, max), text(`… +${rows.length - max} lines ${EXPAND}`)]
+}
+
+function limitDiff(rows: Row[], max: number): Row[] {
+  if (rows.length <= max) return rows
+  return [...rows.slice(0, max), { line: [span(`… +${rows.length - max} lines ${EXPAND}`, DIM)], diff: true }]
+}
+
+const lines = (value: unknown): string[] =>
+  typeof value === "string" && value.length > 0 ? value.replace(/\r/g, "").replace(/\n$/, "").split("\n") : []
+
+/**
+ * A diff as Claude Code draws it: removed lines, then added ones, each
+ * numbered from `start`, on a red or green line `columns` wide.
+ *
+ *    4 -    print('hello')
+ *    4 +    print(f'hello, {name}')
+ */
+export function diffRows(oldText: unknown, newText: unknown, start: number, columns: number): Line[] {
+  const removed = lines(oldText)
+  const added = lines(newText)
+  const width = String(start + Math.max(removed.length, added.length, 1) - 1).length
+  const row = (n: number, sign: string, line: string, bg: "added" | "removed"): Line => {
+    const style: Style = { bg }
+    const body = clip([span(`${String(n).padStart(width)} ${sign} ${line.replace(/\t/g, "    ")}`, style)], columns)
+    return fill(body, columns, style)
+  }
+  return [
+    ...removed.map((l, i) => row(start + i, "-", l, "removed")),
+    ...added.map((l, i) => row(start + i, "+", l, "added")),
+  ]
+}
+
+const starts = new Map<string, number>()
+
+/**
+ * The line an edit starts on: from the `cat -n` snippet Claude returns
+ * after an edit, else where the new text is in the file now, else 1.
+ */
+export function startLine(path: string, newText: string, output = ""): number {
+  const first = newText.replace(/\r/g, "").split("\n")[0] ?? ""
+  if (first.trim()) {
+    for (const row of output.split("\n")) {
+      const m = /^\s*(\d+)[\t→](.*)$/.exec(row)
+      if (m && m[2] === first) return Number(m[1])
+    }
+  }
+  if (!path || !newText) return 1
+  const key = `${path}\0${newText}`
+  const known = starts.get(key)
+  if (known !== undefined) return known
+  let n = 1
+  try {
+    const content = readFileSync(path, "utf8").replace(/\r/g, "")
+    const at = content.indexOf(newText.replace(/\r/g, ""))
+    if (at >= 0) n = content.slice(0, at).split("\n").length
+  } catch {
+    // No file to look in: start at 1.
+  }
+  if (starts.size > 200) starts.clear()
+  starts.set(key, n)
+  return n
+}
+
+/** One line saying what a tool call works on (for approvals). */
 export function toolSummary(name: string, input: unknown): string {
   const key: Record<string, string> = {
     Bash: "command",
@@ -215,8 +290,8 @@ export function toolSummary(name: string, input: unknown): string {
   }
   const k = key[name]
   const value = k ? (input as Input | null)?.[k] : undefined
-  const text = typeof value === "string" ? value : summaryOf(input)
-  return cut(firstLine(text), 100)
+  const t = typeof value === "string" ? value : summaryOf(input)
+  return cut(firstLine(t), 100)
 }
 
 function summary(input: unknown): string {
@@ -230,8 +305,8 @@ function summaryOf(input: unknown): string {
 }
 
 /** The first line, with `…` when there were more. */
-function firstLine(text: string): string {
-  const rows = text.trim().split("\n")
+function firstLine(t: string): string {
+  const rows = t.trim().split("\n")
   return rows.length > 1 ? `${rows[0]} …` : (rows[0] ?? "")
 }
 
@@ -246,7 +321,12 @@ export function relative(path: string, cwd: string): string {
   return path
 }
 
+/** `path` made absolute against `cwd`. */
+export function absolute(path: string, cwd: string): string {
+  return !path || isAbsolute(path) || !cwd ? path : join(cwd, path)
+}
+
 /** Text without terminal escape sequences. */
-export function stripAnsi(text: string): string {
-  return text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, "")
+export function stripAnsi(t: string): string {
+  return t.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, "")
 }

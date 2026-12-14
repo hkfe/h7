@@ -1,7 +1,9 @@
-// Every colour the TUI draws, in one place: Tokyo Night (night) for dark
-// terminals and Tokyo Night Day for light ones. The TUI paints its own
-// background and foreground, so it looks the same whatever colours the
-// terminal has. Nothing outside this module names a colour value.
+// Every colour the TUI draws, in one place. There is one theme, the
+// terminal's: text is the terminal's own foreground on its own background,
+// and the TUI never paints a background but on diff lines and the mouse
+// selection. A handful of colours, after Claude Code's, have a shade for
+// dark terminals and one for light ones; the terminal says which it is.
+// Nothing outside this module names a colour value.
 
 import { RGBA, StyledText, TextAttributes, type TextChunk } from "@opentui/core"
 import { readFileSync } from "node:fs"
@@ -9,55 +11,49 @@ import { join } from "node:path"
 
 import type { Color, Line, Style } from "../view/text"
 
+/** Which shades: for a dark terminal background or a light one. */
 export type ThemeName = "dark" | "light"
 
-/** Every named colour's shade. */
-export type Palette = Record<Color, string>
+/** Every named colour's shade; `fg` is the terminal's own. */
+export type Palette = Record<Exclude<Color, "fg">, string>
 
 const PALETTES: Record<ThemeName, Palette> = {
-  // https://github.com/folke/tokyonight.nvim, the "night" style.
   dark: {
-    bg: "#1a1b26",
-    panel: "#16161e",
-    surface: "#1f2335",
-    code: "#1f2335",
-    highlight: "#292e42",
-    fg: "#c0caf5",
-    muted: "#737aa2",
-    dim: "#565f89",
-    border: "#3b4261",
-    selection: "#283457",
-    accent: "#7aa2f7",
-    blue: "#7aa2f7",
-    magenta: "#bb9af7",
-    cyan: "#7dcfff",
-    green: "#9ece6a",
-    red: "#f7768e",
-    orange: "#ff9e64",
-    yellow: "#e0af68",
+    accent: "#d77757",
+    dim: "#999999",
+    violet: "#b1b9f9",
+    green: "#4eba65",
+    red: "#ff6b80",
+    yellow: "#ffc107",
+    blue: "#6fa8ff",
+    magenta: "#c678dd",
+    cyan: "#56b6c2",
+    added: "#1f4a2a",
+    removed: "#5a2330",
   },
-  // The "day" style.
   light: {
-    bg: "#e1e2e7",
-    panel: "#d0d5e3",
-    surface: "#d5d9e6",
-    code: "#d0d5e3",
-    highlight: "#c4c8da",
-    fg: "#3760bf",
-    muted: "#6172b0",
-    dim: "#848cb5",
-    border: "#a8aecb",
-    selection: "#b6bfe2",
-    accent: "#2e7de9",
-    blue: "#2e7de9",
-    magenta: "#9854f1",
-    cyan: "#007197",
-    green: "#587539",
-    red: "#f52a65",
-    orange: "#b15c00",
-    yellow: "#8c6c3e",
+    accent: "#d77757",
+    dim: "#6b6b6b",
+    violet: "#5769f7",
+    green: "#2c7a39",
+    red: "#ab2b3f",
+    yellow: "#966c1e",
+    blue: "#2f6fdd",
+    magenta: "#a626a4",
+    cyan: "#0e7c86",
+    added: "#d3f3d9",
+    removed: "#fbdde1",
   },
 }
+
+/** The mouse selection: its own text and background, so it reads on any terminal. */
+const SELECTION: Record<ThemeName, { fg: string; bg: string }> = {
+  dark: { fg: "#ffffff", bg: "#264f78" },
+  light: { fg: "#000000", bg: "#add6ff" },
+}
+
+/** The colours that may paint a background. */
+export const BACKGROUNDS: readonly Color[] = ["added", "removed"]
 
 export function palette(theme: ThemeName): Palette {
   return PALETTES[theme]
@@ -65,11 +61,22 @@ export function palette(theme: ThemeName): Palette {
 
 const cache = new Map<string, RGBA>()
 
+function rgba(hex: string): RGBA {
+  let out = cache.get(hex)
+  if (!out) cache.set(hex, (out = RGBA.fromHex(hex)))
+  return out
+}
+
+/** The terminal's own foreground and background: drawn as SGR 39 and 49. */
+export const DEFAULT_FG = RGBA.defaultForeground()
+export const DEFAULT_BG = RGBA.defaultBackground()
+
 export function color(name: Color, theme: ThemeName): RGBA {
-  const hex = PALETTES[theme][name]
-  let rgba = cache.get(hex)
-  if (!rgba) cache.set(hex, (rgba = RGBA.fromHex(hex)))
-  return rgba
+  return name === "fg" ? DEFAULT_FG : rgba(PALETTES[theme][name])
+}
+
+export function selectionColors(theme: ThemeName): { fg: RGBA; bg: RGBA } {
+  return { fg: rgba(SELECTION[theme].fg), bg: rgba(SELECTION[theme].bg) }
 }
 
 function attributes(style: Style): number {
@@ -82,32 +89,32 @@ function attributes(style: Style): number {
 }
 
 /**
- * A span as an OpenTUI chunk. Every chunk has a real foreground and
- * background, never the terminal's defaults: a selection drawn over the
- * terminal's defaults swaps them, and dark text on the dark background
- * reads as nothing.
+ * A span as an OpenTUI chunk: the terminal's foreground unless it has a
+ * colour, and the terminal's background unless it is a diff line.
  */
-export function chunk(text: string, style: Style | undefined, theme: ThemeName, bg: Color = "bg"): TextChunk {
-  const fg = color(style?.fg ?? (style?.dim ? "dim" : "fg"), theme)
-  const out: TextChunk = { __isChunk: true, text, fg, bg: color(style?.bg ?? bg, theme) }
+export function chunk(text: string, style: Style | undefined, theme: ThemeName): TextChunk {
+  const fg = style?.fg ? color(style.fg, theme) : style?.dim ? color("dim", theme) : DEFAULT_FG
+  const bg = style?.bg && BACKGROUNDS.includes(style.bg) ? color(style.bg, theme) : DEFAULT_BG
+  const out: TextChunk = { __isChunk: true, text, fg, bg }
   if (style?.link) out.link = { url: style.link }
   if (style) out.attributes = attributes(style)
   return out
 }
 
-/** Lines as one styled text, a row each, on `bg` where a span sets none. */
-export function styledText(lines: Line[], theme: ThemeName = "dark", bg: Color = "bg"): StyledText {
+/** Lines as one styled text, a row each. */
+export function styledText(lines: Line[], theme: ThemeName = "dark"): StyledText {
   const chunks: TextChunk[] = []
   lines.forEach((line, i) => {
-    if (i > 0) chunks.push(chunk("\n", undefined, theme, bg))
-    for (const s of line) if (s.text) chunks.push(chunk(s.text, s.style, theme, bg))
+    if (i > 0) chunks.push(chunk("\n", undefined, theme))
+    for (const s of line) if (s.text) chunks.push(chunk(s.text, s.style, theme))
   })
   return new StyledText(chunks)
 }
 
 /**
- * The theme: `H7_THEME`, else `theme = "dark" | "light"` in the H7 home's
- * `config.toml`, else what the terminal says its background is, else dark.
+ * Dark or light shades: `H7_THEME`, else `theme = "dark" | "light"` in the
+ * H7 home's `config.toml`, else what the terminal says its background is,
+ * else dark.
  */
 export function pickTheme(options: { env?: string; home: string; detected?: string | null }): ThemeName {
   const valid = (v: string | undefined | null): v is ThemeName => v === "dark" || v === "light"

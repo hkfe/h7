@@ -170,8 +170,8 @@ Event `kind`s, matching `h7-claude`'s events:
 ```
 
 `piece.kind`:
-- `status {key, text, style?}`: a segment in the TUI's top bar, on the
-  right, in order of `key`; empty text removes it.
+- `status {key, text, style?}`: a segment on the right of the TUI's hint
+  line, under the input, in order of `key`; empty text removes it.
 - `notice {text, level: "info"|"warn"|"error"}`: a one-off line.
 - `pick {title, options: [{label, description?}]}`: the TUI shows a
   pick-list and answers with `ui.reply` (`value` = the chosen index,
@@ -261,70 +261,86 @@ request `result` (`ChatsListResult`, `SessionResult`,
 
 ## The TUI
 
-A full-screen app in the alternate screen, redrawn on resize. It paints
-its own colours (Tokyo Night; Tokyo Night Day for `theme = "light"`), so
-it does not depend on the terminal's. Content sits in one centred column,
-at most 100 columns wide.
+A full-screen app in the alternate screen, redrawn on resize, styled
+after Claude Code. It draws on the terminal's own background and
+foreground and paints no background but on diff lines and the mouse
+selection. A few colours (a dim grey, Claude orange as the accent, green
+and red, a blue-violet for inline code and approvals) have a shade for
+dark terminals and one for light ones (`theme = "light"`, else what the
+terminal says). Every glyph is one Cascadia Mono has.
 
 ```
-  h7                                     12% context  ·  $0.04  ·  opus 5.5
+╭──────────────────────────────────────╮
+│ * Welcome to H7!                     │
+│                                      │
+│   /help for help, ctrl+r for chats   │
+│                                      │
+│   cwd: ~\Documents\workspaces\h7-test │
+╰──────────────────────────────────────╯
 
-  ▌ you
-  ▌ make hello.py take a name
+> make hello.py take a name
 
-  ◆ h7
-    I'll update hello.py to read a name from the command line.
+● Read(hello.py)
+  └ Read 6 lines
 
-    ✓ Read hello.py · 6 lines
-    ✓ Edited hello.py  +2 −1
-      │ -     print('hello')
-      │ +     name = sys.argv[1] if len(sys.argv) > 1 else 'world'
+● Update(hello.py)
+  └ Updated hello.py with 2 additions and 1 removal
+    4 -     print('hello')
+    4 +     name = sys.argv[1] if len(sys.argv) > 1 else 'world'
+    5 +     print(f'hello, {name}')
 
-    ⠋ Running cargo test… 12s · esc to interrupt
+· Pondering… (12s · esc to interrupt)
 
 ╭──────────────────────────────────────────────────────────────────────╮
-│ › Ask anything…                                                      │
+│ >                                                                    │
 ╰──────────────────────────────────────────────────────────────────────╯
+  ? for shortcuts                          12% context · $0.04 · opus 5.5
 ```
 
-- Top bar: only `h7`. Plugins fill the right side with `status` pieces,
-  in order of their keys (examples: `examples/plugins`).
-- Home screen, while a chat is empty: `h7 · <folder>`, the folder's six
-  latest chats (Up/Down from an empty input picks one, Enter opens it),
-  the input, and the keys (`/ commands`, `ctrl+r chats`). Key hints show
-  only here and in `/help`; there is no hint bar.
-- Chat: user messages under a blue rail and a dim `you`; answers under a
-  purple `◆ h7` label, indented, in Markdown (accent headings, bold,
-  italic, `code` on a subtle background, fenced code in a shaded block
-  with its language and syntax colours, lists with hanging indents, cyan
-  links). Tools: a spinner while running, a green `✓` or a red `✗`, the
-  action in bold, its target dim, `+N −M` for edits, and a dim block
-  under it (an edit's diff, a failure's first line; Ctrl+O or a click
-  shows all of the output). A short chat sits at the bottom. It scrolls
+- No top bar. The chat flows from the top, the welcome box first; the
+  input is pinned at the bottom with a dim hint line under it: `? for
+  shortcuts` (or the permission mode, a toast, the keys of what is open)
+  on the left, plugin `status` pieces on the right in order of their keys
+  (examples: `examples/plugins`). `?` on an empty input shows the
+  shortcuts there.
+- While a chat is empty, the folder's six latest chats list under the
+  welcome box (Up/Down from an empty input picks one, Enter opens it).
+- Chat, one blank row between items: user messages as `> text` in dim
+  grey; answers after a `●`, with a hanging indent, in Markdown (bold
+  headings, clean lists, `code` in colour, fenced code indented with light
+  syntax colours and no box). Tools as `● Name(arg)` (green when done,
+  red when failed, dim and blinking while running) with a dim `└` summary
+  (`Read 6 lines`, `Updated a.rs with 2 additions and 1 removal`, a
+  command's first output lines) and an edit's numbered diff on subtle
+  red and green lines; Ctrl+O or a click shows all of the output.
+  Thinking is a dim italic `* Thinking…` line that unfolds. It scrolls
   with the wheel (eased over a few frames), PageUp/PageDown and
   Ctrl+Up/Down (Ctrl+End: back down), and follows new output unless the
-  user scrolled up (`↓ new messages`). Dragging selects chat text in the
-  theme's selection colour and copies it (OSC 52) on release; it stays
-  selected until the next click. Shift+drag is the terminal's own.
-- Working line, over the input, from the moment a message is sent until
-  the turn ends: braille spinner, the phase (`Thinking…`, `Writing…`,
-  `Running cargo test…`) and the time, `esc to interrupt`; `◆ Waiting
-  for you` while an approval or question waits. It has a fixed row, so
-  nothing moves when it comes or goes.
+  user scrolled up (`↓ new messages`). Dragging selects chat text, in the
+  selection's own colours, and copies it (OSC 52) on release.
+- Spinner line, over the input, from the moment a message is sent until
+  the turn ends: `· Pondering… (12s · esc to interrupt)`, the glyph
+  twinkling in the accent, the verb picked per turn. It hides while an
+  approval or a question waits.
+- The `/` menu lists under the input: the command, a dim description,
+  where it comes from on the right. An approval (`Bash command`, `Edit
+  file` with the diff, `Create file`), a question or the Ctrl+R picker
+  takes the input's place in a rounded box: `Do you want to proceed?`,
+  `❯ 1. Yes`, `2. Edit the input first`, `3. No, and tell H7 what to do
+  differently (esc)`; 1-3, y/e/n and the arrows answer.
 - Input: a rounded box pinned at the bottom, up to 8 rows then
   scrolling; Enter, Shift+Enter, Ctrl+J, recall, `[Pasted N lines]`,
-  Windows paste detection. The `/` menu, approvals, questions, the
-  Ctrl+R chat picker and plugin picks open as popups drawn over the chat
-  just above the input, so the chat does not move. Plugin panels are
-  boxes above the input; notices are lines in the chat. Toasts show
-  under the input.
+  Windows paste detection. Plugin panels are dim boxes above the input;
+  notices are lines in the chat. Toasts show on the hint line.
 - Smoothness: a frame clock runs at about 60 fps only while something
   moves (the spinner, a streamed answer, the wheel). Streamed text comes
   out at an even pace, catching up within about 150 ms. Finished answers
   keep their rendered rows, so Markdown is parsed once per answer and
   width.
-- Glyphs stay within what Windows Terminal draws with Cascadia Mono and
-  its fallback: box drawing, braille, `▌ ▎ • ◦ ◆ › ✓ ✗ ↓ −`.
+- Glyphs stay within Cascadia Mono, Windows Terminal's font: `● └ · + × *
+  ❯ ╭ ╮ ╰ ╯ │ ─ • ◦ □ ■ ✓ ↑ ↓ …`. It has none of Claude Code's `⎿ ✻ ✢ ✳ ✶
+  ✽`, so the summary hangs off `└` and the stars are `*` and a `· + × *`
+  twinkle.
 - On quit it leaves the alternate screen and prints
   `To continue this chat: h7 --resume <id>`.
 

@@ -1,4 +1,4 @@
--- What the chat has cost so far, in the top bar, as the CLI counts it.
+-- What the chat has cost so far, on the hint line under the input, as the CLI counts it.
 --
 -- To use it, copy this file to %USERPROFILE%\.h7\scripts (or
 -- <H7_HOME>\scripts).

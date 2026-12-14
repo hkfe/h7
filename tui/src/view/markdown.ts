@@ -1,24 +1,24 @@
-// A small Markdown renderer for answers: headings, lists with hanging
-// indents, quotes, rules, fenced code in a shaded block with its language
-// and syntax colours, `code`, **bold**, *italic* and links. Anything else
-// is shown as written. A half-streamed answer renders the same way: an
-// open fence is a block still being written.
+// A small Markdown renderer for answers, after Claude Code: headings in
+// bold, clean lists with hanging indents, quotes, rules, fenced code
+// indented with light syntax colours (no box, no background), `code` in
+// colour, **bold**, *italic* and links. Anything else is shown as
+// written. A half-streamed answer renders the same way: an open fence is
+// a block still being written.
 
-import { type Line, type Span, type Style, fill, span, wrapHanging } from "./text"
+import { type Line, type Span, type Style, span, wrapHanging } from "./text"
 
-const CODE_SPAN: Style = { fg: "blue", bg: "highlight" }
-const BLOCK: Style = { bg: "code" }
-const PLAIN_CODE: Style = { fg: "fg", bg: "code" }
-const STRING: Style = { fg: "green", bg: "code" }
-const KEYWORD: Style = { fg: "magenta", bg: "code" }
-const NUMBER: Style = { fg: "orange", bg: "code" }
-const CALL: Style = { fg: "blue", bg: "code" }
-const TYPE: Style = { fg: "cyan", bg: "code" }
-const PUNCT: Style = { fg: "muted", bg: "code" }
-const COMMENT: Style = { fg: "dim", italic: true, bg: "code" }
-const LINK: Style = { fg: "cyan", underline: true }
+const CODE_SPAN: Style = { fg: "violet" }
+const PLAIN_CODE: Style = {}
+const STRING: Style = { fg: "green" }
+const KEYWORD: Style = { fg: "magenta" }
+const NUMBER: Style = { fg: "yellow" }
+const CALL: Style = { fg: "blue" }
+const TYPE: Style = { fg: "cyan" }
+const PUNCT: Style = {}
+const COMMENT: Style = { fg: "dim", italic: true }
+const LINK: Style = { fg: "blue", underline: true }
 
-/** Columns of padding inside a code block, each side. */
+/** Columns a code block is indented by. */
 const CODE_PAD = 2
 
 /** `text` as rows of at most `columns`. */
@@ -27,6 +27,8 @@ export function markdownLines(text: string, columns: number): Line[] {
   const out: Line[] = []
   let fence: string | undefined
   let blank = false
+  /** A fence just opened: its first row comes after a blank row. */
+  let opened = false
   const push = (rows: Line[]) => {
     if (blank && out.length > 0) out.push([])
     blank = false
@@ -37,21 +39,20 @@ export function markdownLines(text: string, columns: number): Line[] {
     if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
       if (fence === undefined) {
         fence = trimmed.replace(/^[`~]+/, "").trim().toLowerCase()
-        blank = true
-        const label = fence ? [span(" ".repeat(CODE_PAD), BLOCK), span(fence, { fg: "dim", bg: "code" })] : []
-        push([fill(label, columns, BLOCK)])
+        // A code block starts on a row of its own, a blank row apart.
+        blank = out.length > 0
+        opened = true
       } else {
         fence = undefined
-        out.push(fill([], columns, BLOCK))
         blank = true
       }
       continue
     }
     if (fence !== undefined) {
-      const pad = span(" ".repeat(CODE_PAD), BLOCK)
-      const rows = wrapHanging([pad, ...codeLine(source, fence)], columns - CODE_PAD)
-      // Wrapped rows start with an unstyled indent: it goes on the block too.
-      out.push(...rows.map((row) => fill(row.map((s) => (s.style ? s : span(s.text, BLOCK))), columns, BLOCK)))
+      const rows = wrapHanging([span(" ".repeat(CODE_PAD)), ...codeLine(source, fence)], columns)
+      if (opened) push(rows)
+      else out.push(...rows)
+      opened = false
       continue
     }
     if (trimmed === "") {
@@ -70,26 +71,26 @@ function blockRows(raw: string, columns: number): Line[] {
   const heading = /^(#{1,6})\s+(.*)$/.exec(trimmed)
   if (heading) {
     const level = heading[1]!.length
-    const style: Style = level <= 2 ? { bold: true, fg: "accent" } : level === 3 ? { bold: true, fg: "fg" } : { bold: true, fg: "muted" }
+    const style: Style = level === 1 ? { bold: true, underline: true } : { bold: true }
     return wrapHanging([span(""), ...inline(heading[2]!.replace(/\s+#+\s*$/, ""), style)], columns)
   }
-  if (/^([-*_])(\s*\1){2,}\s*$/.test(trimmed)) return [[span("─".repeat(columns), { fg: "border" })]]
+  if (/^([-*_])(\s*\1){2,}\s*$/.test(trimmed)) return [[span("─".repeat(columns), { fg: "dim" })]]
   if (trimmed.startsWith(">")) {
-    const body = inline(trimmed.replace(/^>\s?/, ""), { fg: "muted", italic: true })
-    return hanging(span("▎ ", { fg: "border" }), body, columns)
+    const body = inline(trimmed.replace(/^>\s?/, ""), { fg: "dim", italic: true })
+    return hanging(span("│ ", { fg: "dim" }), body, columns)
   }
   const bullet = /^[-*+]\s+/.exec(trimmed)
   if (bullet) {
     const rest = trimmed.slice(bullet[0].length)
     const task = /^\[([ xX])\]\s+/.exec(rest)
     const done = task !== null && task[1] !== " "
-    const marker = task ? (done ? "✓ " : "○ ") : depth >= 2 ? "◦ " : "• "
+    const marker = task ? (done ? "✓ " : "□ ") : depth >= 2 ? "◦ " : "• "
     const body = task ? rest.slice(task[0].length) : rest
-    return hanging(span(`${indent}${marker}`, { fg: done ? "green" : "accent" }), inline(body, done ? { fg: "muted", strike: true } : undefined), columns)
+    return hanging(span(`${indent}${marker}`, done ? { fg: "green" } : undefined), inline(body, done ? { fg: "dim", strike: true } : undefined), columns)
   }
   const numbered = /^(\d+[.)])\s+/.exec(trimmed)
   if (numbered) {
-    return hanging(span(`${indent}${numbered[1]} `, { fg: "accent" }), inline(trimmed.slice(numbered[0].length), undefined), columns)
+    return hanging(span(`${indent}${numbered[1]} `), inline(trimmed.slice(numbered[0].length), undefined), columns)
   }
   return wrapHanging([span(indent), ...inline(trimmed, undefined)], columns)
 }
@@ -164,8 +165,7 @@ export function codeLine(raw: string, lang: string): Line {
   raw = raw.replace(/\t/g, "    ")
   if (lang === "diff") {
     const first = raw[0]
-    const style: Style =
-      first === "+" ? { fg: "green", bg: "code" } : first === "-" ? { fg: "red", bg: "code" } : first === "@" ? { fg: "cyan", bg: "code" } : PLAIN_CODE
+    const style: Style = first === "+" ? { fg: "green" } : first === "-" ? { fg: "red" } : first === "@" ? { fg: "cyan" } : PLAIN_CODE
     return [span(raw, style)]
   }
   const spans: Span[] = []

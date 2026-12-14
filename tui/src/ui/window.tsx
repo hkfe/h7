@@ -1,18 +1,18 @@
-// The full-screen window: the frame from `screen`, drawn with OpenTUI. It
-// redraws on every change and on resize, and runs a frame clock (about
-// 60 fps) only while something moves: the spinner, a streamed answer
-// catching up, the wheel easing. Idle, it draws nothing.
-// The chat is its own text, so a mouse selection takes chat text only;
-// popups are drawn over it.
+// The full-screen window: the frame from `screen`, drawn with OpenTUI on
+// the terminal's own background. It redraws on every change and on
+// resize, and runs a frame clock (about 60 fps) only while something
+// moves: the spinner, a streamed answer catching up, the wheel easing.
+// Idle, it draws nothing. The chat is its own text, so a mouse selection
+// takes chat text only.
 
 import { type MouseEvent, type Selection, TextRenderable } from "@opentui/core"
 import { onResize, useRenderer } from "@opentui/solid"
-import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 
 import type { App } from "../state/app"
-import type { Color, Line } from "../view/text"
+import type { Line } from "../view/text"
 import { screen } from "./screen"
-import { color, styledText, type ThemeName } from "./theme"
+import { DEFAULT_BG, DEFAULT_FG, selectionColors, styledText, type ThemeName } from "./theme"
 
 /** The frame clock's period while something moves. */
 const FRAME_MS = 16
@@ -21,8 +21,6 @@ const FRAME_MS = 16
 function Lines(props: {
   lines: Line[]
   theme: ThemeName
-  bg?: Color
-  width?: number
   selectable?: boolean
   onMouseUp?: (event: MouseEvent) => void
   onMouseDrag?: (event: MouseEvent) => void
@@ -35,14 +33,17 @@ function Lines(props: {
     if (!node || key === last) return
     last = key
     // Solid's `content` prop takes strings only; styled text goes in directly.
-    node.content = styledText(props.lines, props.theme, props.bg ?? "bg")
+    node.content = styledText(props.lines, props.theme)
   })
+  const selection = selectionColors(props.theme)
   return (
     <text
       ref={node}
-      fg={color("fg", props.theme)}
-      bg={color(props.bg ?? "bg", props.theme)}
-      selectionBg={color("selection", props.theme)}
+      fg={DEFAULT_FG}
+      bg={DEFAULT_BG}
+      // The selection has its own text and background: it reads on dark and light terminals.
+      selectionBg={selection.bg}
+      selectionFg={selection.fg}
       height={props.lines.length}
       flexShrink={0}
       wrapMode="none"
@@ -50,7 +51,6 @@ function Lines(props: {
       onMouseUp={props.onMouseUp}
       onMouseDrag={props.onMouseDrag}
       onMouseDown={props.onMouseDown}
-      {...(props.width !== undefined ? { width: props.width } : {})}
     />
   )
 }
@@ -117,8 +117,8 @@ export function Window(props: { app: App; theme: ThemeName }) {
     app.scroll.release()
     bump()
   })
-  renderer.setBackgroundColor(color("bg", props.theme))
-  renderer.setCursorColor(color("accent", props.theme))
+  // The terminal's own background, everywhere.
+  renderer.setBackgroundColor(DEFAULT_BG)
   const current = createMemo(() => {
     rev()
     return screen(app, renderer.width, renderer.height)
@@ -134,47 +134,26 @@ export function Window(props: { app: App; theme: ThemeName }) {
     const owner = current().owners[event.y - current().chatTop]
     if (owner !== undefined) app.toggle(owner)
   }
-  const bg = () => color("bg", props.theme)
   return (
     <box
       flexDirection="column"
       width="100%"
       height="100%"
-      backgroundColor={bg()}
       onMouseScroll={(event: MouseEvent) => {
         const direction = event.scroll?.direction
         if (direction === "up" || direction === "down") app.wheel(direction)
       }}
     >
-      <Lines lines={[current().bar]} theme={props.theme} bg="panel" />
-      <box height={current().chatTop - 1} flexShrink={0} backgroundColor={bg()} />
-      <box flexDirection="row" height={current().chat.length} flexShrink={0} backgroundColor={bg()}>
-        <box width={current().left} flexShrink={0} backgroundColor={bg()} />
-        <Lines
-          lines={current().chat}
-          theme={props.theme}
-          width={current().width}
-          selectable
-          onMouseUp={click}
-          // While text is selected the chat stays put, so the selection stays on its text.
-          onMouseDown={() => app.scroll.release()}
-          onMouseDrag={() => app.scroll.hold()}
-        />
-        <box flexGrow={1} backgroundColor={bg()} />
-      </box>
+      <Lines
+        lines={current().chat}
+        theme={props.theme}
+        selectable
+        onMouseUp={click}
+        // While text is selected the chat stays put, so the selection stays on its text.
+        onMouseDown={() => app.scroll.release()}
+        onMouseDrag={() => app.scroll.hold()}
+      />
       <Lines lines={current().bottom} theme={props.theme} />
-      <Show when={current().overlay !== undefined}>
-        <box
-          position="absolute"
-          left={current().overlay?.x ?? 0}
-          top={current().overlay?.y ?? 0}
-          width={current().width}
-          height={current().overlay?.lines.length ?? 0}
-          zIndex={10}
-        >
-          <Lines lines={current().overlay?.lines ?? []} theme={props.theme} bg="panel" width={current().width} />
-        </box>
-      </Show>
     </box>
   )
 }
