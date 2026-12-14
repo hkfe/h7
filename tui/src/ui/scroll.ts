@@ -1,8 +1,7 @@
 // The chat area's scroll position. It follows new output until the user
 // scrolls up (or selects text); then it stays put and says new messages
-// came below. A chat shorter than the window sits at its top, as in
-// Claude Code, blank rows under it. The mouse
-// wheel eases: a notch moves part of the way at once and the rest over
+// came below. A chat shorter than the window sits at its top, `~` rows
+// under it. The mouse wheel eases: a notch moves part of the way at once and the rest over
 // the next frames.
 
 export class Scroll {

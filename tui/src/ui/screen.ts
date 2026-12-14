@@ -1,116 +1,128 @@
-// The whole window, as rows of styled text, after Claude Code: the chat
-// flows from the top (the welcome box first), and the input is pinned at
-// the bottom with a dim hint line under it. While a turn runs, the
-// spinner line sits just over the input. No top bar, no backgrounds.
+// The whole window, as rows of styled text: a top bar (`h7` on the left,
+// plugin status on the right), the chat under it, and the input pinned at
+// the bottom with a dim hint line under it. While the chat is empty, the
+// chat area is the start screen. While a turn runs, the spinner line sits
+// just over the input. Nothing is painted but text.
 //
-//   ╭──────────────────────────────╮
-//   │ * Welcome to H7!             │
-//   ╰──────────────────────────────╯
+//    h7                                         12% context · $0.04 · opus 5.5
+//      you  make hello.py take a name
 //
-//   > make hello.py take a name
+//       h7  I'll update hello.py to read a name.
+//           ▸ read    hello.py · 6 lines
+//   ~
+//           ⠋ thinking · 4s · esc to stop
+//    ╭──────────────────────────────────────────────────────────────────────╮
+//    │ ❯                                                                    │
+//    ╰──────────────────────────────────────────────────────────────────────╯
+//      ? for shortcuts
 //
-//   ● Read(hello.py)
-//     └ Read 6 lines
-//
-//   · Pondering… (4s · esc to interrupt)
-//
-//   ╭──────────────────────────────────────────────────────────────╮
-//   │ >                                                            │
-//   ╰──────────────────────────────────────────────────────────────╯
-//     ? for shortcuts                                12% context · opus 5.5
-//
-// The `/` menu lists under the input, in the hint line's place; an
-// approval, a question or a picker takes the input's place. Nothing here
-// knows about OpenTUI: tests read the frame as text.
+// The `/` menu, the chat picker and the shortcuts are rounded boxes just
+// over the input, over the bottom of the chat: they never move it. An
+// approval or a question is a box just over the input too, with the end
+// of the chat over it, and the input dimmed. Nothing here knows about
+// OpenTUI: tests read the frame as text.
 
 import type { App } from "../state/app"
-import { type Line, type Span, clip, fill, plain, span, width, wrapHanging } from "../view/text"
+import { type Line, type Span, type Style, clip, fill, plain, span, width, wrapHanging } from "../view/text"
+import { TEXT_COLUMN } from "../view/transcript"
 import { box } from "./box"
-import { approvalPopup, questionPopup } from "./cards"
+import { approvalBox, questionBox } from "./cards"
 import { inputBox, MAX_INPUT_ROWS } from "./composer"
-import { recentChats, welcome } from "./home"
-import { MENU_ROWS, menuRows } from "./menu"
-import { pickerPopup } from "./picker"
-import type { Popup } from "./popup"
+import { startScreen, TILDE } from "./home"
+import { MENU_ROWS, menuBox } from "./menu"
+import { pickerBox } from "./picker"
 import { workingLine } from "./spinner"
 
 export interface Screen {
   columns: number
   rows: number
-  /** The content's first column and width: the whole window. */
-  left: number
-  width: number
-  /** The chat's rows, from the top of the window. */
+  /** The top bar's rows (one, or none in a tiny window). */
+  top: Line[]
+  /** The chat's rows that show, from the row after the top bar. */
   chat: Line[]
   /** The first row of the chat. */
   chatTop: number
   /** The transcript item each chat row shows, if any. */
   owners: (number | undefined)[]
+  /** A box over the bottom of the chat: the menu, a picker, an approval, a question, the shortcuts. */
+  overlay: Line[]
   /** The rows under the chat: panels, the spinner line, the input and its hint line. */
   bottom: Line[]
   /** [column, row] of the cursor; `undefined` hides it. */
   cursor: [number, number] | undefined
 }
 
-const DIM = { fg: "dim" as const }
+const DIM: Style = { fg: "dim" }
+const ACCENT: Style = { fg: "accent" }
 
 export function screen(app: App, columns: number, rows: number, now = app.now()): Screen {
   columns = Math.max(10, columns)
   rows = Math.max(3, rows)
-  const w = columns
-  const roomy = rows >= 12
+  // Boxes keep a column clear on each side, when there is room.
+  const margin = columns >= 24 ? 1 : 0
+  const bw = columns - 2 * margin
+  const indent = (lines: Line[]): Line[] => (margin ? lines.map((l) => [span(" ".repeat(margin)), ...l]) : lines)
 
-  // In the input's place: an approval, a question or a picker, else the input.
-  const popup = currentPopup(app, w, now, Math.max(5, rows - 3))
+  const top = rows >= 8 ? [topBar(app, columns)] : []
+  const card = app.editing === undefined ? app.cards[0] : undefined
+  const entries = app.menu()
+  const waiting = card !== undefined && !app.picker
+
+  // The input, dimmed while an approval or a question waits over it.
   const inputRows = Math.max(1, Math.min(MAX_INPUT_ROWS, rows - 8))
-  const input = popup ? undefined : inputBox(app, w, inputRows)
-  const boxLines = popup?.lines ?? input!.lines
-
-  // Under it: the `/` menu, the shortcuts, or the hint line.
-  const entries = popup ? undefined : app.menu()
-  let under: Line[]
-  if (entries) under = menuRows(app, entries, w, Math.max(1, Math.min(MENU_ROWS, rows - boxLines.length - 4)))
-  else if (app.shortcuts && !popup) under = shortcuts(w)
-  else under = [hintLine(app, w, popup)]
+  const input = inputBox(app, bw, inputRows, waiting)
+  const hint = hintLine(app, columns, entries !== undefined || app.picker !== undefined || waiting || app.shortcuts)
 
   // Over it: the spinner line while a turn runs (not while Claude waits on the user).
-  const word = app.verb()
+  const doing = app.doing()
   const elapsed = app.workingFor(now)
-  const spinning = word !== undefined && elapsed !== undefined && app.cards.length === 0
-  const over: Line[] = spinning ? [[], workingLine(word, elapsed)] : []
-  const gap: Line[] = roomy ? [[]] : []
+  const spinning = doing !== undefined && elapsed !== undefined && app.cards.length === 0 && !app.picker
+  const over: Line[] = spinning ? [workingLine(doing, elapsed, TEXT_COLUMN)] : []
 
   // Plugin panels, over the rest, as many as fit leaving the chat some rows.
-  let panelRows = panels(app, w)
-  const fixed = boxLines.length + under.length + over.length + gap.length
-  const keep = Math.max(0, rows - fixed - 4)
+  let panelRows = indent(panels(app, bw))
+  const fixed = top.length + input.lines.length + 1 + over.length
+  const keep = Math.max(0, rows - fixed - 6)
   if (panelRows.length > keep) panelRows = panelRows.slice(panelRows.length - keep)
 
-  let bottom = [...panelRows, ...over, ...gap, ...boxLines, ...under]
+  // What waits on the user sits just over the input, the chat's end just over it.
+  let ask: Line[] = []
+  const askRoom = Math.max(4, rows - top.length - input.lines.length - 1 - 3)
+  if (waiting && card.kind === "approval") ask = approvalBox(card, app.cardChoice, bw, app.transcript.cwd, askRoom)
+  else if (waiting && card.kind === "questions") ask = questionBox(card.questions, bw) ?? []
+  // A box taller than the room loses its top rows, never the options and keys at its bottom.
+  if (ask.length > askRoom) ask = ask.slice(ask.length - askRoom)
+
+  let bottom = [...panelRows, ...indent(ask), ...over, ...indent(input.lines), hint]
   // A window too short for all of it keeps the input and what is under it.
-  const cut = Math.max(0, bottom.length - rows)
+  const cut = Math.max(0, bottom.length - (rows - top.length))
   bottom = bottom.slice(cut)
-  const chatHeight = rows - bottom.length
-  const { chat, owners } = chatRows(app, w, chatHeight, now)
+  const chatHeight = rows - top.length - bottom.length
 
-  const boxTop = chatHeight + Math.max(0, panelRows.length + over.length + gap.length - cut)
+  // Over the bottom of the chat, without moving it: what the input opened.
+  let overlay: Line[] = []
+  const room = Math.max(0, chatHeight - 1)
+  if (app.picker) overlay = pickerBox(app.picker, app.cwd, bw, now, room - 2)
+  else if (entries) overlay = menuBox(app, entries, bw, Math.min(MENU_ROWS, room - 2))
+  else if (app.shortcuts && !waiting) overlay = shortcuts(bw)
+  if (overlay.length > room) overlay = overlay.slice(overlay.length - room)
+  overlay = indent(overlay)
+
+  const small = columns <= 80 || rows <= 24
+  const all = chatRows(app, columns, chatHeight, now, small)
+  const shown = chatHeight - overlay.length
+  const chat = all.chat.slice(0, shown)
+  const owners = all.owners.slice(0, shown)
+
+  const boxTop = top.length + chatHeight + Math.max(0, panelRows.length + ask.length + over.length - cut)
   let cursor: [number, number] | undefined
-  if (popup?.cursor) cursor = [popup.cursor[0], boxTop + popup.cursor[1]]
-  else if (input && app.recentSelected === undefined && cut === 0) cursor = [input.cursor[0], boxTop + input.cursor[1]]
-  return { columns, rows, left: 0, width: w, chat, chatTop: 0, owners, bottom, cursor }
-}
-
-function currentPopup(app: App, columns: number, now: number, rows: number): Popup | undefined {
-  const card = app.editing === undefined ? app.cards[0] : undefined
-  if (app.picker) return pickerPopup(app.picker, app.cwd, columns, now, rows)
-  if (card?.kind === "approval") return approvalPopup(card, app.cardChoice, columns, app.transcript.cwd, rows)
-  if (card?.kind === "questions") return questionPopup(card.questions, columns)
-  return undefined
+  if (!waiting && app.recentSelected === undefined && cut === 0) cursor = [margin + input.cursor[0], boxTop + input.cursor[1]]
+  return { columns, rows, top, chat, chatTop: top.length, owners, overlay, bottom, cursor }
 }
 
 /** All rows of the frame, each `columns` wide. */
 export function frame(s: Screen): Line[] {
-  return [...s.chat, ...s.bottom].map((line) => fill(clip(line, s.columns), s.columns))
+  return [...s.top, ...s.chat, ...s.overlay, ...s.bottom].map((line) => fill(clip(line, s.columns), s.columns))
 }
 
 /** The frame as plain text, a string per row with trailing spaces trimmed. */
@@ -120,36 +132,39 @@ export function frameText(s: Screen): string[] {
 
 // The parts.
 
-/**
- * The dim line under the input: what keys do on the left (or a toast),
- * plugin status segments on the right, in order of their keys.
- */
-function hintLine(app: App, w: number, popup: Popup | undefined): Line {
-  const toast = app.toastText()
-  let left: Line
-  if (toast) left = [span(toast)]
-  else if (app.editing !== undefined) left = [span("editing the tool's input · enter to allow · esc to go back", { fg: "accent" })]
-  else if (popup) left = [span(popup.hint, DIM)]
-  else if (app.recentSelected !== undefined) left = [span("enter to open · esc to cancel", DIM)]
-  else {
-    const mode = app.session?.mode
-    left = mode && mode !== "default" ? [span(`${modeName(mode)} on`, { fg: "violet" })] : [span("? for shortcuts", DIM)]
-  }
-  left = [span("  "), ...left]
+/** `h7` in the accent on the left; plugin status segments on the right, dim, in order of their keys. */
+function topBar(app: App, w: number): Line {
+  const left: Line = [span(" "), span("h7", { fg: "accent", bold: true })]
   const segments = [...app.segments.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, s]) => s)
-  const room = Math.max(0, w - width(plain(left)) - 4)
+  const room = Math.max(0, w - width(plain(left)) - 3)
   let right: Span[] = []
   // Segments that do not fit go, the first ones first.
   for (let from = 0; from <= segments.length; from++) {
     right = segments.slice(from).flatMap((s, i) => [...(i > 0 ? [span(" · ", DIM)] : []), span(s.text, s.style ?? DIM)])
     if (width(plain(right)) <= room) break
   }
-  if (right.length === 0) return clip(left, w)
-  const gap = Math.max(1, w - 2 - width(plain(left)) - width(plain(right)))
+  if (right.length === 0) return left
+  const gap = Math.max(1, w - 1 - width(plain(left)) - width(plain(right)))
   return clip([...left, span(" ".repeat(gap)), ...right], w)
 }
 
-/** Claude Code's names for the permission modes. */
+/**
+ * The dim line under the input: a toast, what keys do, or the permission
+ * mode. While a box is open over the input, its keys are in its border.
+ */
+function hintLine(app: App, w: number, boxOpen: boolean): Line {
+  const toast = app.toastText()
+  const mode = app.session?.mode
+  let left: Line = []
+  if (toast) left = [span(toast)]
+  else if (app.editing !== undefined) left = [span("editing the tool's input · enter to allow · esc to go back", ACCENT)]
+  else if (app.recentSelected !== undefined) left = [span("enter to open · esc to cancel", DIM)]
+  else if (mode && mode !== "default") left = [span(`${modeName(mode)} on`, { fg: "violet" })]
+  else if (!boxOpen) left = [span("? for shortcuts", DIM)]
+  return clip([span("  "), ...left], w)
+}
+
+/** Names for the permission modes. */
 function modeName(mode: string): string {
   const names: Record<string, string> = {
     acceptEdits: "accept edits",
@@ -159,43 +174,54 @@ function modeName(mode: string): string {
   return names[mode] ?? mode
 }
 
-const SHORTCUTS: [string, string, string][] = [
-  ["/ for commands", "shift+enter for new line", "ctrl+o to expand tools"],
-  ["ctrl+r for chats", "↑↓ for history", "ctrl+c to clear or quit"],
-  ["esc to interrupt", "pgup/pgdn to scroll", "drag to select and copy"],
+const SHORTCUTS: [string, string][] = [
+  ["enter", "send"],
+  ["shift+enter", "new line"],
+  ["/", "commands"],
+  ["ctrl+r", "recent chats"],
+  ["↑ ↓", "history"],
+  ["ctrl+o", "expand tools"],
+  ["esc", "stop the turn"],
+  ["pgup pgdn", "scroll"],
+  ["ctrl+c", "clear or quit"],
+  ["drag", "select and copy"],
+  ["shift+drag", "terminal select"],
+  ["ctrl+d", "quit"],
 ]
 
-/** `?` on an empty input: the keys, in three columns, in the hint line's place. */
+/** `?` on an empty input: the keys, in columns, in a box over the input. */
 function shortcuts(w: number): Line[] {
-  const col = Math.max(12, Math.floor((w - 2) / 3))
-  return SHORTCUTS.map((row) => {
-    const cells = w >= 72 ? row : row.slice(0, 2)
-    return [span("  "), ...cells.map((cell, i) => span(i < cells.length - 1 ? cell.padEnd(col) : cell, DIM))]
-  })
+  const inner = Math.max(8, w - 4)
+  const keyWidth = 13
+  const cell = 31
+  const per = Math.max(1, Math.min(3, Math.floor(inner / cell)))
+  const rows: Line[] = []
+  for (let i = 0; i < SHORTCUTS.length; i += per) {
+    const row: Line = []
+    SHORTCUTS.slice(i, i + per).forEach(([k, what], n, cells) => {
+      row.push(span(k.padEnd(keyWidth), ACCENT), span(n < cells.length - 1 ? what.padEnd(cell - keyWidth) : what))
+    })
+    rows.push(row)
+  }
+  return box(rows, w, { title: [span("shortcuts", { bold: true })], footer: [span("? or esc close", DIM)] })
 }
 
-function chatRows(app: App, w: number, height: number, now: number): { chat: Line[]; owners: (number | undefined)[] } {
-  const lines: Line[] = [...welcome(app, w)]
-  const owners: (number | undefined)[] = lines.map(() => undefined)
-  const recent = app.isHome() ? recentChats(app, w, now) : []
-  if (recent.length > 0) {
-    lines.push([], ...recent)
-    owners.push(undefined, ...recent.map(() => undefined))
-  }
+function chatRows(app: App, w: number, height: number, now: number, small: boolean): { chat: Line[]; owners: (number | undefined)[] } {
+  if (app.isHome()) return { chat: startScreen(app, w, height, now, small), owners: [] }
   const all = app.transcript.rows(w, {
     expanded: (i) => app.isExpanded(i),
     shown: (item) => (item.kind === "assistant" ? app.shownText(item, now) : undefined),
-    blink: app.blink(now),
+    spinner: app.spinner(now),
   })
-  if (all.lines.length > 0) {
-    lines.push([], ...all.lines)
-    owners.push(undefined, ...all.owners)
-  }
+  // A row to spare under the last line, so it never touches the input.
+  const lines: Line[] = [[], ...all.lines, []]
+  const owners: (number | undefined)[] = [undefined, ...all.owners, undefined]
   const top = app.scroll.window(lines.length, height)
   const chat: Line[] = []
   const shown: (number | undefined)[] = []
   for (let i = 0; i < height; i++) {
-    chat.push(lines[top + i] ?? [])
+    // Past the end of the chat, a dim `~`, as in an empty Neovim buffer.
+    chat.push(lines[top + i] ?? TILDE)
     shown.push(owners[top + i])
   }
   if (app.scroll.below && height > 0) {

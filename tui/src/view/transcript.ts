@@ -2,20 +2,21 @@
 // and a live one go through the same `apply`. The whole chat is drawn as
 // rows for a width; finished items keep their rows until the width or
 // their folding changes, so Markdown is parsed once per finished answer.
-// It reads like Claude Code, one blank row between items:
+// Who says what is in a gutter on the left: the speaker's name, on the
+// first row of each turn, and the text in a column to its right. A blank
+// row between turns; a turn's tools and thoughts sit together.
 //
-//   > make hello.py take a name
+//     you  make hello.py take a name
 //
-//   ● Read(hello.py)
-//     └ Read 6 lines
-//
-//   ● I'll update hello.py to read a name.
+//      h7  I'll update hello.py to read
+//          a name from the command line.
+//          ▸ read    hello.py · 6 lines
+//          ▸ edit    hello.py  +2 −1
 
 import type { Event } from "../protocol"
 import { markdownLines } from "./markdown"
-import { MARK } from "../ui/spinner"
 import { type Line, type Style, span, wrap, wrapHanging } from "./text"
-import { type Tool, toolRows } from "./tools"
+import { MARKER, type Tool, toolRows } from "./tools"
 
 export type Item =
   | { kind: "user"; text: string }
@@ -38,8 +39,8 @@ export interface RowOptions {
   expanded?: (index: number) => boolean
   /** The part of a streaming answer shown so far, if not all of it. */
   shown?: (item: Item) => string | undefined
-  /** Running tools' bullets are off, this frame: they blink. */
-  blink?: boolean
+  /** The spinner's frame, this frame: running tools show it. */
+  spinner?: string
 }
 
 function finished(item: Item): boolean {
@@ -57,8 +58,19 @@ function finished(item: Item): boolean {
 /** Items that fold: tools and thinking. */
 export const folds = (item: Item | undefined) => item?.kind === "tool" || item?.kind === "thinking"
 
-/** Columns an item's text is indented by, after its bullet. */
-export const INDENT = 2
+/** The speaker gutter's width: names are right-aligned in it. */
+export const GUTTER = 5
+/** The column the chat's text starts at: after the gutter and two spaces. */
+export const TEXT_COLUMN = GUTTER + 2
+
+/** Tools and thoughts: they sit right under what came before in their turn. */
+const compact = (item: Item) => item.kind === "tool" || item.kind === "thinking"
+
+/** The gutter of a turn's first row: the name, right-aligned. */
+function nameGutter(name: "you" | "h7"): Line {
+  const style: Style = name === "h7" ? { fg: "accent", bold: true } : { bold: true }
+  return [span(" ".repeat(GUTTER - name.length)), span(name, style), span("  ")]
+}
 
 export class Transcript {
   items: Item[] = []
@@ -151,29 +163,39 @@ export class Transcript {
   /** The whole chat as rows of at most `columns`. */
   rows(columns: number, options: RowOptions = {}): Rows {
     const expanded = options.expanded ?? (() => false)
+    const inner = Math.max(8, columns - TEXT_COLUMN - 1)
+    const pad = span(" ".repeat(TEXT_COLUMN))
     const lines: Line[] = []
     const owners: number[] = []
+    /** The name the next row shows: a turn's first. */
+    let name: "you" | "h7" | undefined = "h7"
+    /** The last item drawn. */
+    let previous: Item | undefined
     this.items.forEach((item, i) => {
       const open = folds(item) && expanded(i)
       const shown = item.kind === "assistant" ? options.shown?.(item) : undefined
-      const key = `${columns}:${open}`
+      const key = `${inner}:${open}`
       let cached = this.cache.get(item)
       const keep = finished(item) && shown === undefined
       if (!cached || cached.key !== key || !keep) {
         const drawn: Item = shown === undefined ? item : { kind: "assistant", text: shown, done: false }
-        cached = { key, lines: itemLines(drawn, columns, open, this.cwd, options.blink) }
+        cached = { key, lines: itemLines(drawn, inner, open, this.cwd, options.spinner) }
         if (keep) this.cache.set(item, cached)
       }
       if (cached.lines.length === 0) return
-      // One blank row between items.
-      if (lines.length > 0) {
+      if (item.kind === "user") name = "you"
+      const first = name
+      // A blank row between turns, and after tools; an answer and its tools and thoughts sit together.
+      if (lines.length > 0 && (first !== undefined || (!compact(item) && previous?.kind === "tool"))) {
         lines.push([])
         owners.push(i)
       }
-      for (const line of cached.lines) {
-        lines.push(line)
+      cached.lines.forEach((line, n) => {
+        lines.push(n === 0 && first ? [...nameGutter(first), ...line] : line.length > 0 ? [pad, ...line] : line)
         owners.push(i)
-      }
+      })
+      name = item.kind === "user" ? "h7" : undefined
+      previous = item
     })
     return { lines, owners }
   }
@@ -185,54 +207,42 @@ export class Transcript {
   }
 }
 
-/** `bullet` then `body`, its rows lined up after the bullet. */
-function bulleted(bullet: Line, body: Line[]): Line[] {
-  return body.map((row, i) => (i === 0 ? [...bullet, ...row] : row.length > 0 ? [span(" ".repeat(INDENT)), ...row] : row))
-}
-
-/** One item's rows at `columns`. */
-export function itemLines(item: Item, columns: number, expanded: boolean, cwd: string, blink = false): Line[] {
-  const inner = Math.max(1, columns - INDENT)
+/** One item's rows at `columns`, from the chat's text column. */
+export function itemLines(item: Item, columns: number, expanded: boolean, cwd: string, spinner?: string): Line[] {
   switch (item.kind) {
-    case "user": {
-      const rows = item.text
+    case "user":
+      return item.text
         .replace(/\n$/, "")
         .split("\n")
-        .flatMap((row) => wrap([span(row, USER)], inner))
-      return bulleted([span("> ", USER)], rows)
-    }
-    case "assistant": {
-      const rows = markdownLines(item.text, inner)
-      if (rows.length === 0) return []
-      return bulleted([span("● ")], rows)
-    }
+        .flatMap((row) => wrap([span(row)], columns))
+    case "assistant":
+      return markdownLines(item.text, columns)
     case "thinking":
       return thinkingLines(item, columns, expanded)
     case "tool":
-      return toolRows(item.tool, cwd, columns, expanded, blink)
+      return toolRows(item.tool, cwd, columns, expanded, spinner)
     case "notice": {
       const error = item.level === "error" || item.text.startsWith("error") || item.text.startsWith("could not")
       const warn = item.level === "warn"
-      if (!error && !warn) return wrapHanging([span("  └ ", DIM), span(item.text, DIM)], columns)
-      const bullet = span("● ", { fg: error ? "red" : "yellow" })
-      return wrapHanging([bullet, span(item.text)], columns)
+      if (!error && !warn) return wrap([span(item.text, DIM)], columns)
+      const mark = error ? span("× ", { fg: "red" }) : span("! ", { fg: "yellow" })
+      return wrapHanging([mark, span(item.text)], columns)
     }
     case "info":
       return item.lines.flatMap((line) => wrapHanging(line, columns))
   }
 }
 
-const USER: Style = { fg: "dim" }
 const DIM: Style = { fg: "dim" }
 
-/** A thought: its last line while it streams, its first when done, all of it unfolded. */
+/** A thought: one dim line, all of it under the line when unfolded. */
 function thinkingLines(item: Extract<Item, { kind: "thinking" }>, columns: number, expanded: boolean): Line[] {
   const style: Style = { fg: "dim", italic: true }
   const text = item.text.trim()
   // Thinking Claude does not show (redacted) shows only on the spinner line.
   if (!text) return []
-  const head = item.done ? `${MARK} Thought` : `${MARK} Thinking…`
-  if (!expanded) return [[span(item.done ? `${head} (ctrl+o to expand)` : head, style)]]
-  const rows = text.split("\n").flatMap((row) => wrapHanging([span("  ", style), span(row, style)], columns))
-  return [[span(head, style)], ...rows]
+  const head: Line = [span(`${MARKER} `, DIM), span(item.done ? "thinking" : "thinking…", style)]
+  if (!expanded) return [head]
+  const rows = text.split("\n").flatMap((row) => wrapHanging([span("    "), span(row, style)], columns))
+  return [head, ...rows]
 }

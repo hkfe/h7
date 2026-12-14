@@ -2,8 +2,8 @@
 // the terminal's own background. It redraws on every change and on
 // resize, and runs a frame clock (about 60 fps) only while something
 // moves: the spinner, a streamed answer catching up, the wheel easing.
-// Idle, it draws nothing. The chat is its own text, so a mouse selection
-// takes chat text only.
+// Idle, it draws nothing. The top bar, the chat, the box over it and the
+// input are each their own text, so a mouse selection takes chat text only.
 
 import { type MouseEvent, type Selection, TextRenderable } from "@opentui/core"
 import { onResize, useRenderer } from "@opentui/solid"
@@ -144,6 +144,7 @@ export function Window(props: { app: App; theme: ThemeName }) {
         if (direction === "up" || direction === "down") app.wheel(direction)
       }}
     >
+      <Lines lines={current().top} theme={props.theme} />
       <Lines
         lines={current().chat}
         theme={props.theme}
@@ -153,6 +154,7 @@ export function Window(props: { app: App; theme: ThemeName }) {
         onMouseDown={() => app.scroll.release()}
         onMouseDrag={() => app.scroll.hold()}
       />
+      <Lines lines={current().overlay} theme={props.theme} />
       <Lines lines={current().bottom} theme={props.theme} />
     </box>
   )

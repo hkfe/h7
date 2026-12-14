@@ -1,4 +1,4 @@
-// A small Markdown renderer for answers, after Claude Code: headings in
+// A small Markdown renderer for answers: headings in
 // bold, clean lists with hanging indents, quotes, rules, fenced code
 // indented with light syntax colours (no box, no background), `code` in
 // colour, **bold**, *italic* and links. Anything else is shown as
