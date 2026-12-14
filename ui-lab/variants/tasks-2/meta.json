@@ -1,0 +1,5 @@
+{
+  "title": "Todos at scale: plan and agents tabs",
+  "direction": "Todos at scale",
+  "notes": "The same popup with two tabs on its edge: \"plan 4/14\" and \"agents 31/70\". enter on a plan item drills into its agent's list (current step, todos, the plan item it serves); [ ] steps between agents; esc goes up to the agents tab, one row per agent with a bar and the todo it is on."
+}

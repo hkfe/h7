@@ -1,0 +1,5 @@
+{
+  "title": "Amber DOS shell",
+  "direction": "Retro / hacker / character",
+  "notes": "Monochrome amber phosphor: one hue in four intensities, nothing else. You are the echoed DOS-style prompt (h7-test> in bright bold), the agent is indented plain amber; tools are [VERB] rows with dotted leaders and removed diff lines are struck through. Paints only the reverse-video status bar on the bottom row."
+}

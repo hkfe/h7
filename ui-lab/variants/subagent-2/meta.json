@@ -1,0 +1,5 @@
+{
+  "title": "Subagents: nested live steps",
+  "direction": "Subagents",
+  "notes": "Like option 1, but while an agent runs its steps stream nested under it in a ├/└ tree, each collapsing as it finishes; when the agent is done the tree folds to one result line (openable). Shows the most, and the transcript jumps as steps arrive."
+}

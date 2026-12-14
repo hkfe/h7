@@ -1,0 +1,5 @@
+{
+  "title": "Panel: full-screen dashboard",
+  "direction": "Agents: panel",
+  "notes": "ctrl+b opens an htop-like screen: a stacked state meter, totals, a sortable table (#, STATE, TIME, TOKENS, the sorted header in orange with ↓), and a live preview of the selected agent's transcript under it. Paints the header row, the selected row and the key bar; esc goes back to the chat."
+}

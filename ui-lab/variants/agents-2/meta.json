@@ -1,0 +1,5 @@
+{
+  "title": "Default: count + chat lines for waiting/failed",
+  "direction": "Agents: default view",
+  "notes": "The same count, plus one line in the chat for each agent that needs you or failed: \"◆ agent 2 · write users migration  needs approval: psql …\" with a live wait timer flush right, or a red × line with the error. Running and finished agents never post."
+}

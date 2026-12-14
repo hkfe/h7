@@ -1,0 +1,5 @@
+{
+  "title": "Questions: picker replaces input",
+  "direction": "Questions",
+  "notes": "AskUserQuestion as a picker in the input's place, like Claude Code: a progress row of questions (○ open, ✓ answered, ► Submit), numbered options with dim descriptions, [✓] boxes for multi-select, and \"Other\" turning into a text field in place. A review step lists the answers before submitting."
+}

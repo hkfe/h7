@@ -1,0 +1,5 @@
+{
+  "title": "Helix",
+  "direction": "Minimal & calm",
+  "notes": "Helix-flavoured: a bufferline on top turns recent chats into tabs, a statusline with mode and a progress spinner (like Helix LSP progress) sits under a boxed input, and the / menu is a boxed completion popup. You get a lilac half-block bar; finished tools get a green dot. Outlines only, no paint."
+}

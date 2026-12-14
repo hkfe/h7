@@ -1,0 +1,5 @@
+{
+  "title": "Switch in: full-screen, you can talk to it",
+  "direction": "Agents: switch in",
+  "notes": "Same screen, but the input is addressed to the agent (\"to agent 4\", ember border and ❯): your message lands in its transcript as your orange band and it answers. When the agent you step to is waiting, its approval or question box replaces the input right there. [ ] step through agents."
+}

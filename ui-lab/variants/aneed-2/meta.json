@@ -1,0 +1,5 @@
+{
+  "title": "Needs you: orange badge, open and switch in",
+  "direction": "Agents: needs you",
+  "notes": "Nothing interrupts: an orange \" 2 waiting \" badge (a small painted chip) appears in the status line. ctrl+b, tab to the waiting filter, enter switches into the agent where its box replaces the input; ] jumps to the next waiting agent. The badge empties as you answer."
+}

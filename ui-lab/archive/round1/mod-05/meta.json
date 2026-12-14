@@ -1,0 +1,5 @@
+{
+  "title": "Lualine",
+  "direction": "Polished modern app",
+  "notes": "Neovim done properly: a tabline on top, a gutter that labels speakers like line numbers and marks the diff like gitsigns, a powerline statusline carrying mode, model, context and the live task, and a one-row command line as the input. The '/' menu is a borderless pum. Paints the tab chips, the statusline and the pum."
+}

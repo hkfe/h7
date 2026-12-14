@@ -1,0 +1,5 @@
+{
+  "title": "Two lanes",
+  "direction": "Chat-first",
+  "notes": "The screen is split into lanes like a two-person chat: h7 owns the wide left lane (ice blue), you own the narrow right lane (warm sand), each with its own header. Timestamps sit on the speaker's side of the divider. Your input and the / menu (grouped by source) live in your lane, so the agent's live output is never covered."
+}

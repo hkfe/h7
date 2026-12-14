@@ -1,0 +1,5 @@
+{
+  "title": "btop boxes",
+  "direction": "Dense power-user",
+  "notes": "btop look: rounded boxes with ┐titles┌ set into the borders, a violet-to-pink gradient for meters, headings and the selected command, key hints cut into the input box bottom border, and a right column with ctx meters, a tools table with duration bars and live cargo output. Agent text hangs off a faint rail. Paints only selected rows."
+}

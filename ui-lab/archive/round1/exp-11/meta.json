@@ -1,0 +1,5 @@
+{
+  "title": "Screenplay",
+  "direction": "Experimental layouts",
+  "notes": "Laid out like a screenplay: speaker cues (YOU in rose, H7 in white) are centred over a dialogue column, and tool calls are italic stage directions on the left ('reads hello.py', 'runs cargo test'). The working state is a parenthetical, the input waits under a YOU cue, and the start screen is a title page."
+}

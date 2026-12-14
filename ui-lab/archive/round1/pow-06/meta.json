@@ -1,0 +1,5 @@
+{
+  "title": "Timeline gutter",
+  "direction": "Dense power-user",
+  "notes": "A vertical timeline down the left: timestamps and nodes (◆ you, ○ h7, ● tool, spinner for running) joined by a thin line, so turns read as events in time. A quiet right column holds context, cost, files, tools and keys. The / menu grows up from a tall ▌ input as an unboxed list. No painted cells."
+}

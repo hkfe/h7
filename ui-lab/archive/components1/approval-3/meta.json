@@ -1,0 +1,5 @@
+{
+  "title": "Approvals: one-line prompt",
+  "direction": "Approvals",
+  "notes": "Lightest touch: one line above the input, \"Run rm -rf build?  1 yes · 2 always · 3 no\". tab expands it upward to show the full command or the diff and the three full Claude Code options; the diff rows paint a faint red/green background. The input stays live."
+}

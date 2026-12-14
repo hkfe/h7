@@ -1,0 +1,5 @@
+{
+  "title": "Default: status-line count only",
+  "direction": "Agents: default view",
+  "notes": "Nothing in the chat: the status line carries \"⠋ 15 agents · 9 running · 2 waiting · 4 done · 1 failed  ctrl+b\", each number in its state colour (waiting in bold orange, failed red) and flashing when it changes. The composer's ember light runs slow and faint while only agents are busy."
+}

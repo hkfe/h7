@@ -1,0 +1,5 @@
+{
+  "title": "Questions: tabbed panel",
+  "direction": "Questions",
+  "notes": "For several questions: a full-width panel with a numbered tab per question plus Review (the active tab has a faint ember fill and an orange underline). Options on the left, the highlighted option's description and a live preview of the resulting config on the right. Paints only the selected row and tab."
+}

@@ -1,0 +1,5 @@
+{
+  "title": "tmux panes",
+  "direction": "Dense power-user",
+  "notes": "A tmux session: the chat pane plus a live tools pane (timestamped log, then streaming cargo output) and a context pane, titled in the pane borders, with the active border green. You type at a shell-style prompt; the / menu is a tmux display-menu with (m) shortcuts. Paints the one-row green status bar and the selected menu item."
+}

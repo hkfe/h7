@@ -1,0 +1,5 @@
+{
+  "title": "Needs you: an inbox you clear one by one",
+  "direction": "Agents: needs you",
+  "notes": "Requests queue in an inbox line above the input (\"◆ inbox 2 · 1 agent 2 needs approval: … · 2 agent 6 asks: …\"), oldest first, without popping up. ctrl+n opens the next one as the usual box tagged \"inbox 1 of 3\"; answering opens the next until \"✓ inbox clear\"."
+}

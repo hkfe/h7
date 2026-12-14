@@ -1,0 +1,5 @@
+{
+  "title": "Turn cards",
+  "direction": "Chat-first",
+  "notes": "Each exchange is one card: your message sits top-right under the card edge, a divider, then the agent's answer below. Tools are a tidy aligned table; the open turn's bottom edge carries the busy indicator. The / menu is a card with source tabs, and status is printed into the input's bottom border."
+}

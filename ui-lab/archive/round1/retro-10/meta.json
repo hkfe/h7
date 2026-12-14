@@ -1,0 +1,5 @@
+{
+  "title": "Commodore 64",
+  "direction": "Retro / hacker / character",
+  "notes": "The C64 boot screen in lavender on black: the header line carries the status, the start screen \"loads\" the recent chats as a disk directory (with \"88% context free.\" as BLOCKS FREE) and lists ways to start as BASIC REM lines. Your messages are reverse-video like RVS ON typing. Paints only your message rows and the menu selection."
+}

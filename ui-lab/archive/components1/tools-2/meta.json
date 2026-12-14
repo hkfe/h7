@@ -1,0 +1,5 @@
+{
+  "title": "Tool lines: Claude-style",
+  "direction": "Tool lines",
+  "notes": "Two lines per tool, as in Claude Code: ● Verb(arg) and a └ result line in words (\"Added 2 lines, removed 1\"); live output and errors sit on the └ line. A folded batch is \"● Read 1 file, edited 1 file, ran 1 command\" with \"└ 14 passed · ctrl+o to expand\". Familiar, but twice the height."
+}

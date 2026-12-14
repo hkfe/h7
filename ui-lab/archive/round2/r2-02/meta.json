@@ -1,0 +1,5 @@
+{
+  "title": "Tide",
+  "direction": "Round 2: iteration 01 chat, made better",
+  "notes": "Teal and rounded. The status rule lives in the input box's top border, so the spinner sits on what you type into. Worked shows kind-coloured counters on the right, and live output hangs off a green rail. The chat name is centred in the top slot. Paint: faint user band, diff tints and the selected menu row only."
+}

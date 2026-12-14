@@ -1,0 +1,5 @@
+{
+  "title": "Arcade cabinet",
+  "direction": "Retro / hacker / character",
+  "notes": "Attract-mode arcade: score header (context, cost, model, mode) across the top, a chunky shadowed logo, \"type a message to start\" as the insert-coin prompt and recent chats as a coloured high-score table. In chat you are a red 1P chip, h7 a yellow H7 chip; the working line has a TIME counter. Paints the two small chips."
+}

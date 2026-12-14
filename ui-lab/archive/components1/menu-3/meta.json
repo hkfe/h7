@@ -1,0 +1,5 @@
+{
+  "title": "/ menu: rounded, tags + detail",
+  "direction": "/ menu",
+  "notes": "A rounded ember box: a flat list where each source is a coloured tag, a full-row warm band on the selection, ↑↓ arrows on the border when it scrolls, a 4/21 position, and a footer row with the long description of the selected command."
+}

@@ -1,0 +1,5 @@
+{
+  "title": "Threads",
+  "direction": "Polished modern app",
+  "notes": "t3code-like two-pane app: a thread sidebar on the left (recent chats live there, so the start screen only has to be calm), a centred 72-column reading column, your messages as right-aligned peach-tinted bubbles, and a composer whose footer holds model, mode, context and cost. Paints the user bubbles and the selected sidebar/menu rows."
+}

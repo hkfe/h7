@@ -1,0 +1,5 @@
+{
+  "title": "Palette with preview",
+  "direction": "Dense power-user",
+  "notes": "Everything about the session in one top bar (folder, chat, model, mode, ctx, cost), an always-visible KEYS cheat column, turns separated by labelled rules (gold you, teal h7) and a two-pane command palette whose right side previews the highlighted command. The bottom hint line changes with context. Paints the h7 chip and selected row."
+}

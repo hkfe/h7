@@ -1,0 +1,5 @@
+{
+  "title": "Tool lines: Codex-short",
+  "direction": "Tool lines",
+  "notes": "One line per tool: ▸ Verb arg · result (spinner while it runs, × and red when it fails). Small diffs and live output hang under it on a quiet │ rail; a folded batch reads \"▸ 3 tools · read 1 file, edited 1 file, ran 1 command · 14 passed · 4.9s\". Densest of the three."
+}

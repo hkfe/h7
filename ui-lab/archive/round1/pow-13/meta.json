@@ -1,0 +1,5 @@
+{
+  "title": "Weechat nick column",
+  "direction": "Dense power-user",
+  "notes": "IRC-client layout like weechat: buflist of chats, a time + right-aligned nick column where you, h7 and each tool (read, edit, run) are speakers, a nicklist of touched files and active tools, and a completion list whose sources sit in the nick column. Paints the title bar, status bar and selected rows."
+}

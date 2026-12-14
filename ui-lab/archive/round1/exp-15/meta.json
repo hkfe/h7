@@ -1,0 +1,5 @@
+{
+  "title": "Document headlines",
+  "direction": "Experimental layouts",
+  "notes": "Document mode: each prompt becomes a headline with a chartreuse double underline, h7's reply reads as the article beneath it, and tool calls are a single row of bracketed chips with the diff and output under them. The input is the next headline, writing on a full-width double rule, with the top / match ghosted in."
+}

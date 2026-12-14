@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>exp-05 Centred column</title>
+<style>
+html,body{margin:0;background:#0c0c0c}
+pre.scr{display:block;margin:0;padding:0;font-family:"Cascadia Mono",Consolas,monospace;font-size:calc(100vw / 72.6);line-height:1.25;color:#cccccc;background:#0c0c0c;white-space:pre;overflow:hidden}
+.gap{height:8px;background:#1d1d1d}
+.c0{color:#5fd7d7;font-weight:bold}
+.c1{color:#5a5a5a}
+.c2{color:#808080}
+.c3{color:#5fd7d7}
+.c4{color:#333333}
+.c5{background:#cccccc}
+.c6{color:#98c379}
+.c7{color:#e8737b}
+.c8{color:#eeeeee;font-weight:bold}
+.c9{color:#c792ea}
+.c10{color:#82aaff}
+.c11{color:#f2a272}
+.c12{color:#a9d18e}
+.c13{color:#eeeeee}
+</style>
+</head>
+<body>
+<pre class="scr">                                                <span class="c0">h7</span>   <span class="c1">h7-test</span>   <span class="c2">new</span> <span class="c2">chat</span>                                                 
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                           <span class="c0">h7</span>                                                           
+                                                         <span class="c1">v0.1.0</span>                                                         
+                                                                                                                        
+                                             ~\Documents\workspaces\h7-test                                             
+                                                        <span class="c2">opus</span> <span class="c2">5.5</span>                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                      start a new chat              <span class="c3">type</span> <span class="c3">a</span> <span class="c3">message</span>                                      
+                                      recent chats                          <span class="c3">ctrl+r</span>                                      
+                                      commands                                   <span class="c3">/</span>                                      
+                                      shortcuts                                  <span class="c3">?</span>                                      
+                                                                                                                        
+                                                                                                                        
+                                                         <span class="c1">recent</span>                                                         
+                                                                                                                        
+                                      fix login button                      <span class="c1">2m</span> <span class="c1">ago</span>                                      
+                                      add goodbye function                  <span class="c1">1h</span> <span class="c1">ago</span>                                      
+                                      refactor parser                    <span class="c1">yesterday</span>                                      
+                                      write the release notes               <span class="c1">3d</span> <span class="c1">ago</span>                                      
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                        <span class="c4">────────────────────────────────────────────────────────────────────────</span>                        
+                      <span class="c0">›</span> <span class="c5"> </span> <span class="c1">type</span> <span class="c1">a</span> <span class="c1">message</span>                                                                                
+                        <span class="c4">────────────────────────────────────────────────────────────────────────</span>                        
+ <span class="c3">default</span>                                                                                  <span class="c1">opus</span> <span class="c1">5.5</span> <span class="c1">·</span> <span class="c1">0%</span> <span class="c1">context</span> <span class="c1">·</span> <span class="c1">$0.00</span> </pre>
+<div class="gap"></div>
+<pre class="scr">                                        <span class="c0">h7</span>   <span class="c1">h7-test</span>   <span class="c2">make</span> <span class="c2">hello.py</span> <span class="c2">take</span> <span class="c2">a</span> <span class="c2">name</span>                                        
+                                                                                                                        
+                        <span class="c4">─────────────────────────────────────────────</span>  <span class="c0">make</span> <span class="c0">hello.py</span> <span class="c0">take</span> <span class="c0">a</span> <span class="c0">name</span>                        
+                                                                                                                        
+                      <span class="c6">✓</span> <span class="c2">read</span>  hello.py                                                   <span class="c1">6</span> <span class="c1">lines</span>                        
+                      <span class="c6">✓</span> <span class="c2">edit</span>  hello.py                                                     <span class="c6">+2</span> <span class="c7">-1</span>                        
+                              <span class="c7">-</span>    <span class="c7">print('hello')</span>                                                                       
+                              <span class="c6">+</span>    <span class="c6">name</span> <span class="c6">=</span> <span class="c6">sys.argv[1]</span> <span class="c6">if</span> <span class="c6">len(sys.argv)</span> <span class="c6">&gt;</span> <span class="c6">1</span> <span class="c6">else</span> <span class="c6">'world'</span>                                 
+                              <span class="c6">+</span>    <span class="c6">print(f'hello,</span> <span class="c6">{name}')</span>                                                              
+                      <span class="c6">✓</span> <span class="c2">run</span>   python hello.py Ada                                         <span class="c1">exit</span> <span class="c1">0</span>                        
+                              <span class="c2">→</span> <span class="c2">hello,</span> <span class="c2">Ada</span>                                                                              
+                                                                                                                        
+                        I'll update <span class="c8">hello.py</span> to read a name from the command line.                                      
+                                                                                                                        
+                        <span class="c8">What</span> <span class="c8">changed</span>                                                                                    
+                      <span class="c3">•</span> reads the <span class="c8">first</span> <span class="c8">argument</span> with <span class="c3">sys.argv</span>                                                          
+                      <span class="c3">•</span> falls back to <span class="c3">world</span> when none is given                                                          
+                                                                                                                        
+                        <span class="c4">│</span> <span class="c9">import</span> sys                                                                                    
+                        <span class="c4">│</span> <span class="c9">def</span> <span class="c10">main</span>():                                                                                   
+                        <span class="c4">│</span>     name = sys.argv[<span class="c11">1</span>] <span class="c9">if</span> <span class="c10">len</span>(sys.argv) &gt; <span class="c11">1</span> <span class="c9">else</span> <span class="c12">'world'</span>                                      
+                        <span class="c4">│</span>     <span class="c10">print</span>(<span class="c12">f'hello,</span> <span class="c12">{name}'</span>)                                                                   
+                                                                                                                        
+                        <span class="c4">─────────────────────────────────────────────────────</span>  <span class="c0">now</span> <span class="c0">run</span> <span class="c0">the</span> <span class="c0">tests</span>                        
+                                                                                                                        
+                      <span class="c3">⠹</span> <span class="c2">run</span>   cargo test                                                 <span class="c1">running</span>                        
+                        <span class="c3">working</span> <span class="c1">·</span> <span class="c1">12s</span> <span class="c1">·</span> esc <span class="c1">to</span> <span class="c1">interrupt</span>                                                                
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                    <span class="c4">╭─</span> <span class="c3">/mo</span> <span class="c4">──────────────────────────────────────────────────────</span> <span class="c1">tab</span> <span class="c1">to</span> <span class="c1">complete</span> <span class="c4">─╮</span>                    
+                    <span class="c4">│</span> <span class="c3">▸</span> <span class="c0">/model</span>     switch the model                                           <span class="c1">h7</span>   <span class="c4">│</span>                    
+                    <span class="c4">│</span>   <span class="c13">/mode</span>      <span class="c2">switch</span> <span class="c2">the</span> <span class="c2">permission</span> <span class="c2">mode</span>                                 <span class="c1">h7</span>   <span class="c4">│</span>                    
+                    <span class="c4">│</span>   <span class="c4">/memory</span>    <span class="c4">edit</span> <span class="c4">memory</span> <span class="c4">files</span>                                      <span class="c4">claude</span>   <span class="c4">│</span>                    
+                    <span class="c4">│</span>   <span class="c4">/compact</span>   <span class="c4">summarise</span> <span class="c4">the</span> <span class="c4">chat</span> <span class="c4">so</span> <span class="c4">far</span>                              <span class="c4">claude</span>   <span class="c4">│</span>                    
+                    <span class="c4">╰──────────────────────────────────────────────────────────────────────────────╯</span>                    
+                        <span class="c4">────────────────────────────────────────────────────────────────────────</span>                        
+                      <span class="c0">›</span> <span class="c13">/mo</span><span class="c5"> </span>                                                                                            
+                        <span class="c4">────────────────────────────────────────────────────────────────────────</span>                        
+ <span class="c3">default</span>                                                                                 <span class="c1">opus</span> <span class="c1">5.5</span> <span class="c1">·</span> <span class="c1">12%</span> <span class="c1">context</span> <span class="c1">·</span> <span class="c1">$0.04</span> </pre>
+</body>
+</html>

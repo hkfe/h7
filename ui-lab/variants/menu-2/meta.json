@@ -1,0 +1,5 @@
+{
+  "title": "/ menu: grouped, no box",
+  "direction": "/ menu",
+  "notes": "No box: a hairline with the typed query on it, then commands grouped under coloured source headers (h7, claude, user, project, skill, plugin). The selection is only an orange ▌ and bold name, the source lights up in its colour; ↑/↓ more counts show the scroll."
+}

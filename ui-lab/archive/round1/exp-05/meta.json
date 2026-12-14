@@ -1,0 +1,5 @@
+{
+  "title": "Centred column",
+  "direction": "Experimental layouts",
+  "notes": "Everything lives in one 72-column centred column with wide empty margins; your messages are right-aligned cyan text closing a faint rule, while tool marks and bullets hang out in the left margin. The status is pushed to the two bottom corners and the start screen is a Neovim-style centred list."
+}

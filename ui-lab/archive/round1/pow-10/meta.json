@@ -1,0 +1,5 @@
+{
+  "title": "Ledger with dot leaders",
+  "direction": "Dense power-user",
+  "notes": "Panel-free and typographic: one hairline splits the chat from a side column of SESSION / USAGE / FILES / TOOLS / KEYS sections, and dot leaders tie every label to its value, including tool calls and the double-ruled / menu. Your messages hang on a sand ▌. No painted cells."
+}

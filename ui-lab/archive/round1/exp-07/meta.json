@@ -1,0 +1,5 @@
+{
+  "title": "Asymmetric rail",
+  "direction": "Experimental layouts",
+  "notes": "Asymmetric page: a ragged-left rail of right-aligned metadata (folder, chat, files touched, context gauge, cost, model, mode) faces the conversation across an empty gutter, with no box lines. Your turns and the input share a lime bar; tools and menu rows are dotted-leader lines, like an index."
+}

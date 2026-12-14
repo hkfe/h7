@@ -1,0 +1,5 @@
+{
+  "title": "Timeline spine",
+  "direction": "Experimental layouts",
+  "notes": "A timeline spine runs down the screen: you are a filled teal node, h7 a grey diamond, tools branch off it with ├─, and the gutter carries clock times and tool durations. The spine ends in the input (the 'now' node); the start screen lays recent chats on the same spine, oldest first."
+}

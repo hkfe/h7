@@ -1,0 +1,5 @@
+{
+  "title": "Subagents: status-line count + panel",
+  "direction": "Subagents",
+  "notes": "Agents never touch the transcript: the status line shows \"⠋ 2 agents\" (then \"1 agent · 1 done\", then \"✓ 2 agents done\" for a few seconds), and ctrl+b opens a small boxed panel above the input with each agent's current step, tool count and time. The panel paints over the transcript."
+}

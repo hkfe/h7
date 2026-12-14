@@ -1,0 +1,5 @@
+{
+  "title": "Bubbles with ring avatars",
+  "direction": "Chat-first",
+  "notes": "Classic messenger: your messages are teal-outlined bubbles on the right, the agent speaks from a grey bubble on the left with a block ring avatar and its name cut into the border. The / menu is fused onto the input box (shared edge); the busy indicator lives in the bottom status line. No painted areas."
+}

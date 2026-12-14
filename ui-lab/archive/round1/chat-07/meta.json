@@ -1,0 +1,5 @@
+{
+  "title": "Framed threads",
+  "direction": "Chat-first",
+  "notes": "An email-thread rhythm inside a double-line app frame. Every message opens with a header rule: h7's runs from the left with its name first, yours is a short sand rule on the right ending in \"you\", with your text right-aligned below. Tools fold open/closed ([+]/[-]). Status and the busy indicator are printed into the frame's bottom edge."
+}

@@ -1,0 +1,5 @@
+{
+  "title": "Kernel debugger",
+  "direction": "Retro / hacker / character",
+  "notes": "SoftICE-style stacked windows split by labelled rules: a register line for status, the chat as a \"disassembly\" with message:line addresses, tools as CALL instructions with ; comments, and a command window whose completions are plain lines above the : prompt. Paints only the bar behind your messages."
+}

@@ -1,0 +1,5 @@
+{
+  "title": "Rose",
+  "direction": "Round 2: iteration 01 chat, made better",
+  "notes": "No top line (the slot is empty, so it takes zero rows). The space goes to the batch, shown clicked open as a full tree with the edit expanded. Worked gives each action its own kind-coloured dot. Paint: faint user band, diff tints and the selected menu row."
+}

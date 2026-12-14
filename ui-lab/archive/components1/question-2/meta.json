@@ -1,0 +1,5 @@
+{
+  "title": "Questions: inline card",
+  "direction": "Questions",
+  "notes": "The questions live in a card in the chat, options on one row each with the description beside them. Each answered question folds into a ✓ line at the top of the card; the next one opens below. Input locked meanwhile. No review step: the last answer submits."
+}

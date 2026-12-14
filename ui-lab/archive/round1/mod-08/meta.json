@@ -1,0 +1,5 @@
+{
+  "title": "Labelled rules",
+  "direction": "Polished modern app",
+  "notes": "Status lives in the top bar as chips: a painted cyan brand chip, folder, a thin context meter, cost and mode. Messages are separated by labelled hairlines (cyan \"you\", grey \"h7\" with model and time) and tool calls line up as a table with durations. The command menu is a real table with column headers."
+}

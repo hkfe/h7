@@ -1,0 +1,5 @@
+{
+  "title": "Default: live strip of agent glyphs",
+  "direction": "Agents: default view",
+  "notes": "A one-row strip above the input with one glyph per agent: an ember spinner while running, a blinking orange ◆ when waiting, a green ✓ when done, a red × when failed. A selected glyph (faint fill) shows that agent's name, step and time; it follows each change, rests on waiting agents, otherwise slowly cycles."
+}

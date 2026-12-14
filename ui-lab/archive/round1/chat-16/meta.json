@@ -1,0 +1,5 @@
+{
+  "title": "Neovim buffer",
+  "direction": "Chat-first",
+  "notes": "The chat as a Neovim buffer: a sign column tells speakers apart (mint bar for you, grey for h7) and blame-style virtual text on the right says who and when. Tildes past the end, a tabline of recent chats, a pmenu-style / popup with [source] kinds, and an INSERT statusline at the very bottom. Paints the popup and the one-row statusline."
+}

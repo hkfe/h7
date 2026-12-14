@@ -1,0 +1,5 @@
+{
+  "title": "Todo status: popup checklist",
+  "direction": "Todo status",
+  "notes": "\"3/5 tasks  ctrl+t\" in the status line (the count flashes ember when it ticks). ctrl+t opens a small boxed checklist above the input, right-aligned under the count, over the transcript: ✓ done, ◆ current, ○ to do."
+}

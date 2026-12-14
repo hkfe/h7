@@ -1,0 +1,5 @@
+{
+  "title": "Name gutter",
+  "direction": "Chat-first",
+  "notes": "Slack/IRC rhythm: a fixed gutter with time and speaker, and the vertical rule takes the speaker's colour (amber you, lavender h7) so turns read as coloured stripes. Tool rows put the verb in the gutter; the / menu reuses the gutter for its source column, and the input is just your next gutter row."
+}

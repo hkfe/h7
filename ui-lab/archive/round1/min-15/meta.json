@@ -1,0 +1,5 @@
+{
+  "title": "Manual page",
+  "direction": "Minimal & calm",
+  "notes": "Unix man page as the identity: header and footer lines in the corners (status lives in the footer), body on the classic 8-column indent, subheadings outdented. Roles are colour only: whatever you type is cyan (messages, the input, the menu) and everything the agent says is grey. Start screen is h7(1)."
+}

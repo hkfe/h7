@@ -1,0 +1,5 @@
+{
+  "title": "Cards",
+  "direction": "Polished modern app",
+  "notes": "Every turn is a rounded card titled in its border: your cards are amber-edged and fit their text, h7 cards span the width with tools drawn as a tick tree. The input card carries the mode in its top border and model/context/cost in its bottom border, so there is no separate status bar. No painted areas."
+}

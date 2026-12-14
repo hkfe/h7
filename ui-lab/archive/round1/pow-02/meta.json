@@ -1,0 +1,5 @@
+{
+  "title": "k9s resource table",
+  "direction": "Dense power-user",
+  "notes": "k9s grammar end to end: an info header with key hints and a block logo, the chat as a sortable table (ROLE, WHAT, STATUS, AGE) so tools read as resources with states, a commands(/mo)[2] popup table, ghost-text completion and breadcrumb chips. Paints the selected row and the two crumb chips."
+}

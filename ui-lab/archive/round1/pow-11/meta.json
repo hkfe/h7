@@ -1,0 +1,5 @@
+{
+  "title": "Neovim splits",
+  "direction": "Dense power-user",
+  "notes": "Neovim honest: a tabline of chats, the chat as a buffer with a number column and sign column (► you, ✓ tool, spinner running), ~ past the end, a quickfix window of tool calls, statuslines with a mode chip, a horizontal wildmenu for / and a Neovim-intro start screen. Paints the statuslines, wildmenu and the active tab."
+}

@@ -1,0 +1,5 @@
+{
+  "title": "Status: top bar + scanner",
+  "direction": "Status & spinner",
+  "notes": "Status moves to a top bar (mode │ model │ meter │ cost │ tasks, plugins on the right, a hairline under it). The working line sits under the input, led by a ░▒▓█ scanner that bounces in a 10-cell track, then the verb, timer and tokens."
+}

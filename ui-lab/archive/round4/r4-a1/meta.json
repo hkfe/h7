@@ -1,0 +1,5 @@
+{
+  "title": "Tree",
+  "direction": "Activity display",
+  "notes": "Iteration 01's self-folding tree, refined. One row per action (● Verb arg, result on the right, ▸/−); the running action is open with live output, the latest one shows its diff or hits, a failure stays open until a re-run passes, and when the model writes text the batch folds into one Worked line. Thinking is ◇ (visible text while it streams, redacted shows only its duration); the plan and the background agent nest under their row. Your message is now an ember band: faint warm background, orange ▌, bright bold text."
+}

@@ -1,0 +1,5 @@
+{
+  "title": "Badges and tabs",
+  "direction": "Polished modern app",
+  "notes": "Chat tabs across the top, speakers as small painted badges (orange \"you\", graphite \"h7\") with text hanging after them, tool verbs as coloured tags, and a full-width command palette grouped into matches and other suggestions. Status sits on the input row itself. Paints the badges, active tab and selected row."
+}

@@ -1,0 +1,5 @@
+{
+  "title": "Switch in: full-screen, read-only",
+  "direction": "Agents: switch in",
+  "notes": "enter on an agent opens its whole transcript full-screen: the brief from h7 on a dark apricot band, its steps as tool lines, live. A painted ember header bar (\"viewing agent 4/15: … · running · read-only\", [ ] prev/next, esc to return), an ember rail down the left and \"agent 4/15\" in the status line mean you never mistake it for the main chat. The input becomes a read-only notice."
+}

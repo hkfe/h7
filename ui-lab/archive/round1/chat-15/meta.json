@@ -1,0 +1,5 @@
+{
+  "title": "Command centre",
+  "direction": "Chat-first",
+  "notes": "A dense header does the work: logo, folder, model, mode, a context meter, cost, and the recent chats as tabs. In the chat, you are right-aligned with a gold dot, h7 left-aligned with a white dot; tools use dotted leaders. The / menu is a horizontal strip of chips above the input. Start screen shows the ways in as keycaps. Paints the selected chip only."
+}

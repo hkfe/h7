@@ -1,0 +1,5 @@
+{
+  "title": "Todo status: inline expand",
+  "direction": "Todo status",
+  "notes": "Same count in the status line; ctrl+t grows the list in place between the input and the status line, pushing the input up instead of covering anything. No box, no overlay."
+}

@@ -1,0 +1,5 @@
+{
+  "title": "Timeline",
+  "direction": "Polished modern app",
+  "notes": "The conversation is a vertical timeline: times in a left column, a hairline rail with filled rose nodes for you, diamonds for h7 and hollow nodes for tools, and a spinner node for live work. On the start screen the rail shows your recent chats as past events. Inline menu with matched letters underlined. No paint."
+}

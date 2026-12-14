@@ -1,0 +1,5 @@
+{
+  "title": "Tool side lane",
+  "direction": "Experimental layouts",
+  "notes": "Split view: the conversation keeps only words, and every tool call lives in an amber-labelled side lane on the right, joined to the turn that made it by a dotted leader. The lane's foot holds the session status with a context gauge; the / menu is a small boxed list resting on the input rule."
+}

@@ -1,0 +1,5 @@
+{
+  "title": "Periwinkle",
+  "direction": "Round 2: iteration 01 chat, made better",
+  "notes": "Everything about input lives in one rounded box: the status rule in its top border, the statusline in its bottom border, and key hints under it. A periwinkle accent with a teal user colour. Paint: faint user band, diff tints and the selected menu row."
+}

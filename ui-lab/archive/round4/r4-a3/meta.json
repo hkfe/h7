@@ -1,0 +1,5 @@
+{
+  "title": "Steps",
+  "direction": "Activity display",
+  "notes": "The model's own todo list drives the display: a pinned plan header (progress bar, current step, chips for all four) and the transcript grouped into steps. The current step is open with its thinking, tools and output; finished steps fold to one line with a summary, diff total and time; later steps wait in dim. Enter reopens a finished step. Your message is now an ember band: faint warm background, orange ▌, bright bold text."
+}

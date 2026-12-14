@@ -1,0 +1,5 @@
+{
+  "title": "Inspector",
+  "direction": "Polished modern app",
+  "notes": "Chat on the left, a live inspector on the right: the chat keeps tool calls to one line each while the inspector shows the diff and the streaming cargo test output, plus the session meters. On the start screen the inspector becomes a recent-chats panel. Lime accent, no painted areas."
+}

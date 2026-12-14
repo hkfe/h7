@@ -1,0 +1,5 @@
+{
+  "title": "Status: in the input border",
+  "direction": "Status & spinner",
+  "notes": "Everything lives in the input box's border: the working label sits in the top edge while a soft ember light runs along it, and the bottom edge carries model ─ context ─ cost ─ tasks ─ plugins. No extra rows at all: the transcript gets two more lines."
+}

@@ -1,0 +1,5 @@
+{
+  "title": "Footnote drawer",
+  "direction": "Experimental layouts",
+  "notes": "Footnotes: the conversation keeps only prose, marked with orange [1][2][3] references, and every tool call is a numbered note in a drawer above the input (diffs and output included). The / menu has source tabs (all, h7, claude, user, skill); on the start screen the drawer lists recent chats as [1]-[4]."
+}

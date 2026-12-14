@@ -1,0 +1,5 @@
+{
+  "title": "Lane",
+  "direction": "Activity display",
+  "notes": "Two columns: the conversation and thinking stay on the left with one quiet → chip per tool batch, while the tools run in a lane on the right (plan pinned on top, live output under the running action, a background section for the subagent at the bottom). Browse mode selects lane items to open them in place. Your message is now an ember band: faint warm background, orange ▌, bright bold text."
+}

@@ -1,0 +1,5 @@
+{
+  "title": "Subagents: one live line each",
+  "direction": "Subagents",
+  "notes": "Each background agent is a single live line, \"⠋ Task: find flaky tests · 4 tools · 31s\", that becomes \"▸ Task: … · 5 tools · 32s · 2 flaky tests\" when done. Its steps stay hidden until you open it. Calmest transcript."
+}

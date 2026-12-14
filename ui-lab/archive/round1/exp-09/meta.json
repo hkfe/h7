@@ -1,0 +1,5 @@
+{
+  "title": "Ledger table",
+  "direction": "Experimental layouts",
+  "notes": "The chat as a ledger: every message and tool call is a numbered row with time, who (you / tool / h7), what and result columns, so a long session scans like a log table. The input is literally the next row (09, now, you); the / menu is a sub-table and the status is a table footer."
+}

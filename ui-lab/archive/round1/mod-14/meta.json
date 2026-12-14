@@ -1,0 +1,5 @@
+{
+  "title": "Dashboard",
+  "direction": "Polished modern app",
+  "notes": "jcode-flavoured dashboard: a strip of bordered widgets across the top (app, model, context meter, cost, mode), your prompts as full-width tinted strips, tool rows with durations and an indeterminate progress bar for live work, and a two-pane menu with a preview of the selected command. Paints the prompt strips."
+}

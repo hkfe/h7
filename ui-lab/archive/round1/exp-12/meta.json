@@ -1,0 +1,5 @@
+{
+  "title": "Outliner tree",
+  "direction": "Experimental layouts",
+  "notes": "An outliner: each of your prompts is a bold tree root and everything h7 does is a child joined by ├─ guides, so turns can fold. Tabs of open chats run along the top, the / menu is itself a tree grouped by source, and a Neovim-style status line sits at the bottom (the DEFAULT mode block is a small painted cell run)."
+}

@@ -1,0 +1,5 @@
+{
+  "title": "Panel: live side panel",
+  "direction": "Agents: panel",
+  "notes": "ctrl+b opens a 46-column panel on the right that stays open while you chat; the transcript narrows. Focused (ember edge) it takes ↑↓, tab filters, s sorts and the selected agent shows its step on a second line; esc hands the keys back but the panel stays live, with waiting agents keeping their second line."
+}

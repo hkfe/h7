@@ -1,0 +1,5 @@
+{
+  "title": "IRC client",
+  "direction": "Retro / hacker / character",
+  "notes": "irssi-style: a topic bar, every line has a timestamp and a right-aligned nick column against a vertical rule, tool calls are /me actions (\"* h7 reads hello.py\"), and the status bar sits right above the input like a real IRC client. Teal accent. Paints the topic bar, the status bar and the menu selection."
+}

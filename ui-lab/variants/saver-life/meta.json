@@ -1,0 +1,5 @@
+{
+  "title": "Life",
+  "direction": "Screensaver",
+  "notes": "Iteration 01's screensaver: Conway's Game of Life over the whole screen in braille (2x4 dots per cell), ember tint brighter towards the middle, 3 generations a second, reseeding with a fade every 120 generations. The caption sits centred in a cleared box."
+}

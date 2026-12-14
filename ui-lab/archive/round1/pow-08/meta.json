@@ -1,0 +1,5 @@
+{
+  "title": "Split inspector",
+  "direction": "Dense power-user",
+  "notes": "Two panes: a compact chat where tool calls are numbered one-liners and your messages sit right-aligned against a magenta ▐ edge, and an inspector showing the selected call live (status, cwd, streaming cargo output). The / menu is two-pane: list plus a detail card. Paints only the selected rows."
+}

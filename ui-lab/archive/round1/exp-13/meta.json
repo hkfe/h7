@@ -1,0 +1,5 @@
+{
+  "title": "Bottom dock, mono + red",
+  "direction": "Experimental layouts",
+  "notes": "Monochrome with a single red: no top bar, and the input, session status and hints live together in a bottom dock under a double rule. Your turns get a small reversed 'you' chip (a tiny painted cell run); the / menu is a Vim-style wildmenu, one line of candidates with the selected one's description beneath. The start screen sinks onto the dock."
+}

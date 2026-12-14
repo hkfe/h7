@@ -1,0 +1,5 @@
+{
+  "title": "Timeline",
+  "direction": "Minimal & calm",
+  "notes": "One faint vertical rail runs down the left like a git graph: cyan ● nodes are you, a hollow ○ starts the agent's reply, small dots are tool calls, and the spinner sits on the rail while it works. The rail flows into the input, which is itself the next ● node. Start screen is the top of that same timeline."
+}

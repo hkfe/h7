@@ -1,0 +1,5 @@
+{
+  "title": "Margin bars",
+  "direction": "Chat-first",
+  "notes": "No boxes at all: who is speaking is told by which screen edge a message hugs. Your messages are right-aligned with a pink half-block bar on the right edge; h7 sits on the left with a grey bar. The input carries your pink bar too. Start screen is a calm, centred Neovim-style intro."
+}

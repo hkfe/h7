@@ -1,0 +1,5 @@
+{
+  "title": "Status: above / below the input",
+  "direction": "Status & spinner",
+  "notes": "Claude Code's layout: a braille spinner that flickers ember-to-gold and \"Running pytest… (0:12 · ↓ 1.2k tokens · esc to interrupt)\" above the input; under it one status line, mode on the left, model · context meter · cost · 3/5 tasks │ plugin segments (git, ci) on the right."
+}

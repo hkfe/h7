@@ -1,0 +1,5 @@
+{
+  "title": "Rail and sidebar",
+  "direction": "Polished modern app",
+  "notes": "opencode-style layout: your messages wear a teal half-block rail, h7 answers sit unmarked with a small model footer, and a right sidebar holds the session (context meter, cost, model, mode, modified files). Bottom status bar with a painted mode chip; the only painted areas are that chip, the diff rows and the selected menu row."
+}

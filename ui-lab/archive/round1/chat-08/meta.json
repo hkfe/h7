@@ -1,0 +1,5 @@
+{
+  "title": "Phone column",
+  "direction": "Chat-first",
+  "notes": "A phone-sized conversation column in the middle with filled bubbles: yours are solid blue on the right, h7's dark grey on the left, with delivered/read receipts. Side columns hold the session (folder, model, context bar, cost, mode) and the chat list. Paints backgrounds inside bubbles only."
+}

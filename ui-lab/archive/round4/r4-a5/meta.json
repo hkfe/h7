@@ -1,0 +1,5 @@
+{
+  "title": "Narrator",
+  "direction": "Activity display",
+  "notes": "Minimal: every action becomes one quiet sentence in the past tense (\"Searched for \"argv\" · 7 hits in 3 files\"), present tense with a spinner while it runs, a single red line for an unfixed failure. Plan ticks are their own quiet lines. Nothing else is shown until you select a line and press enter: the detail opens in a hairline bracket under it. Your message is now an ember band: faint warm background, orange ▌, bright bold text."
+}

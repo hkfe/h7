@@ -1,0 +1,5 @@
+{
+  "title": "Tool lines: result right-aligned",
+  "direction": "Tool lines",
+  "notes": "Iteration 01's layout: ● Verb arg on the left, dim … leaders, the result and a ▸/− open marker flush right, so results line up in one column you can scan. Uses the full width; a failure turns the verb and result red."
+}

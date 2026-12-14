@@ -1,0 +1,5 @@
+{
+  "title": "Chat sidebar",
+  "direction": "Experimental layouts",
+  "notes": "A permanent chat sidebar (t3code-like) lists today's and earlier chats with the current one marked by a mint bar; the main pane has a title bar carrying the status. Your messages sit on a faint green tinted strip (painted, one row each), tools are grouped behind a thin rail, and / menu sources are colour-coded."
+}

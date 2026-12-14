@@ -1,0 +1,5 @@
+{
+  "title": "Palette as hero",
+  "direction": "Experimental layouts",
+  "notes": "A command palette is the hero: on the start screen a launcher docked on the input offers recent chats, ways to start and the session, with a pink selected row (a small painted highlight). Typing / turns it into a four-column palette, one column per source (h7, claude, user, skill), so non-matches stay visible but quiet."
+}

@@ -1,0 +1,5 @@
+{
+  "title": "Sections",
+  "direction": "Minimal & calm",
+  "notes": "The chat reads like a document: each of your messages opens a section (green §, bold title, hairline rule, age at the right) and the agent writes the body. Tool calls become italic past-tense notes (\"read hello.py, 6 lines\"). Start is a title page with a dotted-leader table of contents for recent chats."
+}

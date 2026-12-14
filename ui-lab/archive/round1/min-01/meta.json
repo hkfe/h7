@@ -1,0 +1,5 @@
+{
+  "title": "Neovim buffer",
+  "direction": "Minimal & calm",
+  "notes": "Neovim as the template: no top bar, `~` marks empty buffer lines, the statusline (mode, folder, rule, model/context/cost) sits above a cmdline-style input. The sign column carries roles: teal ❯ for you, a dot for finished tools and the spinner for a live one; code and diff get line numbers."
+}

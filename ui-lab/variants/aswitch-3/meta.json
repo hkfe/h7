@@ -1,0 +1,5 @@
+{
+  "title": "Switch in: peek split under the chat",
+  "direction": "Agents: switch in",
+  "notes": "enter peeks instead: the agent's transcript opens in a 15-row split under your chat, behind an ember rule (\"peek · agent 4/15: … · running\") and an ember rail. The input stays the main chat's; [ ] change the agent being peeked at, esc closes."
+}

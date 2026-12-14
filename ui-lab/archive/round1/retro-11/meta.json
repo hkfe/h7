@@ -1,0 +1,5 @@
+{
+  "title": "ISPF / 3270 mainframe",
+  "direction": "Retro / hacker / character",
+  "notes": "IBM ISPF panels: the start screen is a Primary Option Menu, the chat is an editor dataset with \"Top of Data\" and a label column (=YOU=> yellow, =H7==> green, =TOOL> pink, real diff line numbers), dot-leader field labels for status and the Command ===> line pinned at the bottom with PF keys. No painted cells."
+}

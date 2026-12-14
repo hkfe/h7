@@ -1,0 +1,5 @@
+{
+  "title": "Mutt index and pager",
+  "direction": "Dense power-user",
+  "notes": "Mail-client layout: a help bar, a message index of the turns with a -> cursor, a mutt status bar, then a pager where each message has a From: line and tool calls appear as quoted text (> call, >> its diff or output). The / menu is a mutt list under its own bar. Paints the two amber-on-brown bars, the menu bar and the selected index row."
+}

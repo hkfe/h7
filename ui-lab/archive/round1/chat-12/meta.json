@@ -1,0 +1,5 @@
+{
+  "title": "Channel with pixel avatars",
+  "direction": "Chat-first",
+  "notes": "Discord-like: everyone is left-aligned and told apart by tiny half-block pixel-art avatars (a blurple robot for h7, a warm bust for you), coloured names and an AGENT tag. Tools render as embeds with an accent bar, the / menu is a full-width popup, and \"h7 is working…\" sits under the input like a typing notice. Paints the pixel avatars, the tag and the selected menu row."
+}

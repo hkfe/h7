@@ -1,0 +1,5 @@
+{
+  "title": "Numbered turns",
+  "direction": "Minimal & calm",
+  "notes": "Turns are numbered in a left gutter like line numbers: your turns get a bold rose number, agent turns a faint one, and the input already shows the next number (5). Tools are hollow ◇ when done and a rose ◆ when running. Start screen is a dashboard-style menu with keys right-aligned and numbered recents."
+}

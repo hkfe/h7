@@ -1,0 +1,5 @@
+{
+  "title": "Gutter",
+  "direction": "Activity display",
+  "notes": "A compact timeline: a left gutter with the clock time each action started, a rail of kind-coloured nodes, a fixed label column (think, plan, search, read, edit, run, fetch, mcp, agent) and a right gutter of durations, so slow steps stand out. Failures turn the rail and duration red; the agent branches off the rail with its own nodes; plan ticks are rows of their own. Your message is now an ember band: faint warm background, orange ▌, bright bold text."
+}

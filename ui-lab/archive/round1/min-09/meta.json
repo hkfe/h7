@@ -1,0 +1,5 @@
+{
+  "title": "Sidebar",
+  "direction": "Minimal & calm",
+  "notes": "A quiet left sidebar divided by a single hairline: name, folder, chat list (current chat marked in jade) and model/context/cost/mode as a key-value footer. The chat column stays clean: jade › for you, ticks for finished tools. Nothing painted; the start screen keeps the sidebar and centres the hints."
+}

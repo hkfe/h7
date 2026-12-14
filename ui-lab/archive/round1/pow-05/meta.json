@@ -1,0 +1,5 @@
+{
+  "title": "Ranger columns",
+  "direction": "Dense power-user",
+  "notes": "Miller columns like ranger: chats, then the events of the open chat as a file-like list (you, read, edit, run, h7) with sizes, then a preview column holding the transcript. The / menu is a full-width key drawer that pushes the columns up; status sits in a ranger statusbar over the input. Paints only the selected entries."
+}

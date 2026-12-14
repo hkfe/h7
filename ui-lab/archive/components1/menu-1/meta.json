@@ -1,0 +1,5 @@
+{
+  "title": "/ menu: box, flat list",
+  "direction": "/ menu",
+  "notes": "A square hairline box over the left of the input: flat list, ❯ and a warm fill on the selection, fuzzy matches underlined, source in a dim right column and a scrollbar thumb on the right border. Header shows \"6 of 21\", footer the keys."
+}

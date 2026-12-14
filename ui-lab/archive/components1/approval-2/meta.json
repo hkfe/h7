@@ -1,0 +1,5 @@
+{
+  "title": "Approvals: inline card",
+  "direction": "Approvals",
+  "notes": "The prompt is a hairline card in the chat, right where the tool call happens, so the command or diff reads in context. The input stays on screen but locked (dim ❯, \"answer the card above\"). When answered the card turns back into the tool line, which runs and collapses."
+}

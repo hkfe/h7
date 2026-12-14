@@ -1,0 +1,5 @@
+{
+  "title": "Inbox with sidebar",
+  "direction": "Chat-first",
+  "notes": "A messaging app layout: a chat list on the left (new chat, recent chats, then model, context bar, cost and mode at the foot) and the conversation on the right. Your messages are cyan-outlined bubbles on the right with the time beside them; h7 replies flat on the left under a name line. The busy indicator sits in the conversation header."
+}

@@ -1,0 +1,5 @@
+{
+  "title": "Screenplay",
+  "direction": "Chat-first",
+  "notes": "The chat as a script. Character cues in caps tell who is speaking: YOU in red, right-aligned with your line under it; H7 on the left in cream, its tool calls written as italic stage directions (\"reads hello.py, six lines\"). A slugline opens the scene, the start screen is a title page, the footer has a page number."
+}

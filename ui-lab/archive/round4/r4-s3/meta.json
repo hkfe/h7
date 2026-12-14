@@ -1,0 +1,5 @@
+{
+  "title": "Clock",
+  "direction": "Screensaver",
+  "notes": "A useful screensaver: a big dim half-block clock with a blinking colon, the date, and one row per session (running with its live last action and timer, waiting with what it needs, idle with the last thing it did). The block shifts a few cells every 20 s against burn-in."
+}

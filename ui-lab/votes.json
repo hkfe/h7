@@ -1,0 +1,62 @@
+{
+  "min-04": {
+    "score": 1,
+    "note": "owner likes this: calm centred start, key table, boxed input, status line. No tabs though."
+  },
+  "r2-10": {
+    "score": 1,
+    "note": "owner is quite a fan. Wants replay/animation, a much better home screen and logo, brand h7.dev"
+  },
+  "r3-01": {
+    "score": 1,
+    "note": "owner really likes Forge. User band should be orange (ember) not blue. Themes configurable via plugin later."
+  },
+  "saver-life": {
+    "score": 1,
+    "note": "owner picked Game of Life screensaver"
+  },
+  "base-forge": {
+    "score": 1,
+    "note": "base design: Forge home + Ember chat, user band orange"
+  },
+  "approval-1": {
+    "score": 1,
+    "note": "chosen"
+  },
+  "menu-2": {
+    "score": 1,
+    "note": "chosen"
+  },
+  "msg-1": {
+    "score": 1,
+    "note": "chosen"
+  },
+  "question-1": {
+    "score": 1,
+    "note": "chosen, but restyle as the same box as approval-1 for consistency"
+  },
+  "status-1": {
+    "score": 1,
+    "note": "chosen; add status-2's orange fade animation on the composer"
+  },
+  "subagent-3": {
+    "score": 1,
+    "note": "liked; must scale to ~15 subagents and allow switching into a subagent"
+  },
+  "subagent-2": {
+    "score": 1,
+    "note": "also liked"
+  },
+  "thinking-2": {
+    "score": 1,
+    "note": "chosen; after thinking say 'thought for Ns about <very short topic>'"
+  },
+  "todo-1": {
+    "score": 1,
+    "note": "chosen; same scale/UX considerations as subagents"
+  },
+  "tools-3": {
+    "score": 1,
+    "note": "chosen; consider which features could be plugins"
+  }
+}

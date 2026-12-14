@@ -1,0 +1,5 @@
+{
+  "title": "Needs you: its box pops up in your chat",
+  "direction": "Agents: needs you",
+  "notes": "The approval-1 box takes the input's place as soon as an agent needs you, with \"from agent 2 · write users migration\" on its top edge; your draft is kept. With two at once it says \"1 of 2\" and lists the next under the options; answering one opens the next, and each leaves a one-line record."
+}

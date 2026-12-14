@@ -1,0 +1,5 @@
+{
+  "title": "Zed outline",
+  "direction": "Minimal & calm",
+  "notes": "Zed-like editor chrome: breadcrumb top bar over a hairline, your messages in outlined cards tagged \"you\", code in a labelled outline, and a full-width rounded input whose borders carry the live state (working timer on top, mode/context/cost on the bottom). Outlines only, nothing painted."
+}

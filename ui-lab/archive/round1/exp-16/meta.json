@@ -1,0 +1,5 @@
+{
+  "title": "HUD corners + tiles",
+  "direction": "Experimental layouts",
+  "notes": "A HUD: the four corners carry h7 and version, model, mode, and context/cost inside short bracket marks, leaving the middle for the conversation (you flush in teal, h7 indented, tools as amber [tags]). The / menu is a row of tiles above the input, and the start screen shows recent chats as tiles too."
+}

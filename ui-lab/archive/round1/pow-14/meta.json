@@ -1,0 +1,5 @@
+{
+  "title": "Tiles, cards and pills",
+  "direction": "Dense power-user",
+  "notes": "A breadcrumb over a strip of metric tiles (context, cost, tokens, model, mode, turn, state), turns as rail cards (rose for you, grey for h7), all tool calls of a turn packed into one row of [pills] with the diff beneath, and a / menu grouped by source. Start screen is a card grid of recent chats. No painted cells."
+}

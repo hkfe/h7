@@ -1,0 +1,5 @@
+{
+  "title": "htop meters and tree",
+  "direction": "Dense power-user",
+  "notes": "htop all the way: bracket meters for context, tokens and spend over a header line, tool calls drawn as a process tree under each h7 turn, your messages as highlighted band rows, a column-headed command list with a cyan selection, and the F-key bar. Paints the user bands, header rows, selection and the bottom key bar."
+}

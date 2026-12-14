@@ -1,0 +1,5 @@
+{
+  "title": "Todos at scale: grouped tree in the popup",
+  "direction": "Todos at scale",
+  "notes": "todo-1's popup with the 14-item plan. Each delegated item names its agent with a mini progress rule (or \"3 agents\" when split); its state comes from its agents (spinner, orange ◆ when one waits on you, red × when one failed). → opens the agent's own todos nested under the item, ← closes."
+}

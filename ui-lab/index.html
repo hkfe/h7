@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>H7 UI lab</title>
+<style>
+  :root { color-scheme: dark; --bg:#0e0e10; --panel:#16161a; --line:#26262c; --dim:#8a8a96; --fg:#e6e6ea; --acc:#2ac3de; --up:#35c27a; --down:#e5534b; }
+  * { box-sizing: border-box; }
+  body { margin:0; height:100vh; display:flex; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui, "Segoe UI", sans-serif; overflow:hidden; }
+  button { font:inherit; color:var(--fg); background:#202026; border:1px solid var(--line); border-radius:8px; padding:6px 12px; cursor:pointer; }
+  button:hover { border-color:#3a3a44; } button.sel { background:var(--acc); color:#061317; border-color:var(--acc); font-weight:600; }
+  kbd { font:12px "Cascadia Mono", Consolas, monospace; background:#24242b; border:1px solid #33333c; border-bottom-width:2px; border-radius:5px; padding:1px 6px; color:#cfcfd6; }
+
+  /* sidebar */
+  #side { width:290px; flex:none; display:flex; flex-direction:column; background:var(--panel); border-right:1px solid var(--line); }
+  #side .top { padding:14px 14px 10px; border-bottom:1px solid var(--line); }
+  #side h1 { margin:0 0 2px; font-size:17px; } #side h1 span { color:var(--acc); }
+  #progress { color:var(--dim); font-size:12px; margin-bottom:10px; }
+  #bar { height:4px; background:#24242b; border-radius:4px; overflow:hidden; margin-bottom:10px; } #bar div { height:100%; background:var(--acc); width:0; transition:width .3s; }
+  #q { width:100%; background:#0f0f12; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:7px 10px; margin-bottom:8px; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; } .chips button { padding:3px 9px; font-size:12px; border-radius:20px; }
+  #list { overflow-y:auto; flex:1; padding:6px 0 20px; }
+  .grp { padding:12px 14px 4px; font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); display:flex; justify-content:space-between; cursor:pointer; user-select:none; }
+  .row { display:flex; align-items:center; gap:8px; padding:5px 14px 5px 12px; cursor:pointer; border-left:3px solid transparent; }
+  .row:hover { background:#1c1c22; } .row.cur { background:#1f2a2e; border-left-color:var(--acc); }
+  .row .dot { width:8px; height:8px; border-radius:50%; background:#33333c; flex:none; }
+  .row .dot.up { background:var(--up); } .row .dot.down { background:var(--down); }
+  .row .id { font:12px "Cascadia Mono", Consolas, monospace; color:var(--dim); width:56px; flex:none; }
+  .row .tt { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1; }
+  .row .pin { color:var(--acc); font-size:12px; }
+  .row.down .tt { color:#6c6c76; text-decoration:line-through; }
+  #side .foot { border-top:1px solid var(--line); padding:10px 14px; color:var(--dim); font-size:12px; }
+
+  /* main */
+  #main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  #head { display:flex; align-items:center; gap:14px; padding:12px 18px; border-bottom:1px solid var(--line); }
+  #head .info { flex:1; min-width:0; }
+  #head .title { font-size:18px; font-weight:650; } #head .title small { font:12px "Cascadia Mono", Consolas, monospace; color:var(--dim); margin-left:8px; font-weight:400; }
+  #head .notes { color:var(--dim); font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .seg { display:flex; border:1px solid var(--line); border-radius:9px; overflow:hidden; } .seg button { border:0; border-radius:0; padding:6px 12px; background:#1a1a1f; } .seg button.sel { background:var(--acc); }
+  .vote { font-size:20px; padding:4px 14px; } .vote.up.on { background:var(--up); border-color:var(--up); } .vote.down.on { background:var(--down); border-color:var(--down); }
+  #stage { flex:1; display:flex; align-items:center; justify-content:center; padding:18px; overflow:auto; min-height:0; position:relative; }
+  .term { background:#0c0c0c; border-radius:10px; box-shadow:0 0 0 1px #2a2a30, 0 20px 60px #000a; overflow:hidden; flex:none; position:relative; }
+  .term .tb { height:26px; background:#1d1d22; display:flex; align-items:center; gap:7px; padding:0 10px; font-size:12px; color:var(--dim); }
+  .term .tb i { width:11px; height:11px; border-radius:50%; background:#3a3a42; display:inline-block; }
+  .term iframe { display:block; border:0; background:#0c0c0c; }
+  .term .lbl { margin-left:auto; font:11px "Cascadia Mono", Consolas, monospace; }
+  #grid { display:grid; gap:16px; width:100%; align-self:start; }
+  .cell { cursor:pointer; } .cell .cap { display:flex; justify-content:space-between; font-size:12px; color:var(--dim); padding:6px 2px 0; }
+  .cell.up .term { box-shadow:0 0 0 2px var(--up); } .cell.down { opacity:.4; }
+  #notebar { display:flex; gap:10px; padding:10px 18px; border-top:1px solid var(--line); align-items:center; }
+  #note { flex:1; background:#0f0f12; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font:inherit; }
+  #saved { color:var(--dim); font-size:12px; width:60px; }
+  #help { position:fixed; inset:0; background:#000c; display:none; align-items:center; justify-content:center; z-index:9; }
+  #help .box { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:24px 30px; min-width:420px; }
+  #help h2 { margin:0 0 14px; font-size:16px; } #help table { border-spacing:0 7px; } #help td:first-child { padding-right:22px; text-align:right; }
+  #toast { position:fixed; bottom:70px; left:50%; transform:translateX(-50%); background:#24242b; border:1px solid var(--line); padding:8px 16px; border-radius:20px; opacity:0; transition:opacity .2s; pointer-events:none; }
+  .empty { color:var(--dim); font-size:15px; }
+</style>
+</head>
+<body>
+<aside id="side">
+  <div class="top">
+    <h1><span>h7</span> UI lab</h1>
+    <div id="progress"></div><div id="bar"><div></div></div>
+    <input id="q" placeholder="Search titles, notes, batches…">
+    <div class="chips" id="chips"></div>
+  </div>
+  <div id="list"></div>
+  <div class="foot">Press <kbd>?</kbd> for keyboard shortcuts</div>
+</aside>
+<section id="main">
+  <div id="head">
+    <div class="info"><div class="title" id="title"></div><div class="notes" id="notes"></div></div>
+    <div class="seg" id="screens"><button data-s="0">Start</button><button data-s="1">Chat</button><button data-s="2">Both</button></div>
+    <div class="seg" id="modes"><button data-m="one">Focus</button><button data-m="grid">Grid</button><button data-m="cmp">Compare</button></div>
+    <button class="vote up" id="up" title="Like (1)">👍</button>
+    <button class="vote down" id="down" title="Dislike (2)">👎</button>
+    <button id="pin" title="Add to compare (C)">＋ compare</button>
+  </div>
+  <div id="stage"></div>
+  <div id="notebar"><input id="note" placeholder="What do you like or hate about this one? (N to type, Enter to save)"><span id="saved"></span></div>
+</section>
+<div id="help"><div class="box"><h2>Keyboard</h2><table>
+  <tr><td><kbd>→</kbd> <kbd>J</kbd></td><td>next design</td></tr>
+  <tr><td><kbd>←</kbd> <kbd>K</kbd></td><td>previous design</td></tr>
+  <tr><td><kbd>1</kbd> / <kbd>2</kbd> / <kbd>0</kbd></td><td>like / dislike / clear (likes jump to the next one)</td></tr>
+  <tr><td><kbd>Tab</kbd> or <kbd>S</kbd></td><td>switch Start → Chat → Both</td></tr>
+  <tr><td><kbd>F</kbd> <kbd>G</kbd> <kbd>V</kbd></td><td>Focus / Grid / Compare view</td></tr>
+  <tr><td><kbd>C</kbd></td><td>add or remove from compare (up to 4)</td></tr>
+  <tr><td><kbd>N</kbd></td><td>write a note (Enter saves, Esc leaves)</td></tr>
+  <tr><td><kbd>U</kbd></td><td>jump to the next unrated design</td></tr>
+  <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>previous / next batch</td></tr>
+  <tr><td><kbd>?</kbd></td><td>this help</td></tr>
+</table></div></div>
+<div id="toast"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const BATCH = { min:'Minimal', mod:'Modern', pow:'Power-user', chat:'Chat-first', retro:'Retro', exp:'Experimental', base:'Base (Forge)', tools:'Tool lines', subagent:'Subagents', approval:'Approvals', question:'Questions', todo:'Todo status', thinking:'Thinking', msg:'Messages', menu:'/ menu', status:'Status & spinner', saver:'Screensaver', agents:'Agents: default view', apanel:'Agents: panel', aswitch:'Agents: switch in', aneed:'Agents: needs you', tasks:'Todos at scale' };
+const st = Object.assign({ cur:null, screen:1, mode:'one', filter:'all', pins:[], collapsed:{} }, JSON.parse(localStorage.lab || '{}'));
+let items = [], shown = [];
+const save = () => localStorage.lab = JSON.stringify(st);
+const batchOf = (v) => v.id.split('-')[0];
+const score = (v) => (v.vote && v.vote.score) || 0;
+
+async function load(keep) {
+  const fresh = await (await fetch('/api/variants')).json();
+  fresh.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+  items = fresh;
+  if (!st.cur || !items.find(v => v.id === st.cur)) st.cur = items[0] && items[0].id;
+  renderSide(); if (!keep) renderMain();
+}
+function filtered() {
+  const q = $('q').value.toLowerCase();
+  return items.filter(v => {
+    const s = score(v);
+    if (st.filter === 'up' && s !== 1) return false;
+    if (st.filter === 'down' && s !== -1) return false;
+    if (st.filter === 'new' && s !== 0) return false;
+    if (st.filter === 'pins' && !st.pins.includes(v.id)) return false;
+    return !q || [v.id, v.title, v.direction, v.notes, BATCH[batchOf(v)]].join(' ').toLowerCase().includes(q);
+  });
+}
+function renderSide() {
+  shown = filtered();
+  const rated = items.filter(v => score(v) !== 0).length, liked = items.filter(v => score(v) === 1).length;
+  $('progress').textContent = `${rated} of ${items.length} rated · ${liked} liked · ${st.pins.length} in compare`;
+  $('bar').firstChild.style.width = (items.length ? rated / items.length * 100 : 0) + '%';
+  const chips = [['all','All'],['new','Unrated'],['up','Liked'],['down','Disliked'],['pins','Compare']];
+  $('chips').innerHTML = chips.map(([k, l]) => `<button class="${st.filter === k ? 'sel' : ''}" data-f="${k}">${l}</button>`).join('');
+  $('chips').querySelectorAll('button').forEach(b => b.onclick = () => { st.filter = b.dataset.f; save(); renderSide(); });
+  const list = $('list'); list.innerHTML = '';
+  let last = null;
+  shown.forEach(v => {
+    const b = batchOf(v);
+    if (b !== last) {
+      last = b;
+      const n = shown.filter(x => batchOf(x) === b).length, l = shown.filter(x => batchOf(x) === b && score(x) === 1).length;
+      const g = document.createElement('div'); g.className = 'grp';
+      g.innerHTML = `<span>${st.collapsed[b] ? '▸' : '▾'} ${BATCH[b] || b}</span><span>${l ? l + ' ♥ · ' : ''}${n}</span>`;
+      g.onclick = () => { st.collapsed[b] = !st.collapsed[b]; save(); renderSide(); };
+      list.appendChild(g);
+    }
+    if (st.collapsed[b]) return;
+    const s = score(v), r = document.createElement('div');
+    r.className = 'row' + (v.id === st.cur ? ' cur' : '') + (s === -1 ? ' down' : '');
+    r.innerHTML = `<span class="dot ${s === 1 ? 'up' : s === -1 ? 'down' : ''}"></span><span class="id">${v.id}</span><span class="tt">${v.title}</span>${st.pins.includes(v.id) ? '<span class="pin">◆</span>' : ''}`;
+    r.onclick = () => go(v.id);
+    list.appendChild(r);
+  });
+  const cur = list.querySelector('.row.cur'); if (cur) cur.scrollIntoView({ block: 'nearest' });
+}
+
+// Fit an iframe showing one screen (or both) inside a box, measuring the page's real proportions.
+function term(v, screen, boxW, boxH, label) {
+  const t = document.createElement('div'); t.className = 'term';
+  t.innerHTML = `<div class="tb"><i></i><i></i><i></i><span>${v.id} · ${v.title}</span><span class="lbl">${label || ''}</span></div>`;
+  const f = document.createElement('iframe'); f.loading = 'lazy'; f.src = `variants/${v.id}/index.html`; f.scrolling = 'no';
+  t.appendChild(f);
+  f.style.width = boxW + 'px'; f.style.height = Math.round(boxW * 0.42) + 'px'; t.style.width = boxW + 'px';
+  f.onload = () => {
+    const d = f.contentDocument; if (!d) return;
+    d.documentElement.style.overflow = 'hidden'; d.body.style.overflow = 'hidden';
+    const fit = () => {
+      const kids = [...d.body.children].filter(e => e.offsetHeight > 60);
+      const total = d.documentElement.scrollHeight;
+      let top = 0, h = total;
+      if (screen < 2) {
+        if (kids.length >= 2) { const k = kids[Math.min(screen, kids.length - 1)]; top = k.offsetTop; h = k.offsetHeight; }
+        else if (kids.length === 1) { top = kids[0].offsetTop; h = kids[0].offsetHeight; }
+      }
+      const ratio = h / f.clientWidth;                 // height per width unit at this width
+      let w = Math.min(boxW, (boxH - 26) / ratio);
+      w = Math.max(200, Math.floor(w));
+      f.style.width = w + 'px'; t.style.width = w + 'px';
+      requestAnimationFrame(() => {
+        const kids2 = [...d.body.children].filter(e => e.offsetHeight > 60), total2 = d.documentElement.scrollHeight;
+        let top2 = 0, h2 = total2;
+        if (screen < 2) {
+          if (kids2.length >= 2) { const k = kids2[Math.min(screen, kids2.length - 1)]; top2 = k.offsetTop; h2 = k.offsetHeight; }
+          else if (kids2.length === 1) { top2 = kids2[0].offsetTop; h2 = kids2[0].offsetHeight; }
+        }
+        f.style.height = Math.ceil(h2) + 'px';
+        f.contentWindow.scrollTo(0, top2);
+      });
+    };
+    fit();
+  };
+  return t;
+}
+
+function renderMain() {
+  const v = items.find(x => x.id === st.cur);
+  document.querySelectorAll('#screens button').forEach(b => b.classList.toggle('sel', +b.dataset.s === st.screen));
+  document.querySelectorAll('#modes button').forEach(b => b.classList.toggle('sel', b.dataset.m === st.mode));
+  const stage = $('stage'); stage.innerHTML = '';
+  if (!v) { stage.innerHTML = '<div class="empty">No designs yet.</div>'; return; }
+  const s = score(v);
+  $('title').innerHTML = `${v.title}<small>${v.id} · ${BATCH[batchOf(v)] || ''} · ${v.direction}</small>`;
+  $('notes').textContent = v.notes || ''; $('notes').title = v.notes || '';
+  $('up').classList.toggle('on', s === 1); $('down').classList.toggle('on', s === -1);
+  $('pin').textContent = st.pins.includes(v.id) ? '◆ in compare' : '＋ compare';
+  if (document.activeElement !== $('note')) $('note').value = (v.vote && v.vote.note) || '';
+  const W = stage.clientWidth - 36, H = stage.clientHeight - 36;
+  const lbl = ['start screen', 'chat', 'both screens'][st.screen];
+  if (st.mode === 'one') {
+    if (st.screen === 2) {
+      stage.style.alignItems = 'center';
+      const wrap = document.createElement('div'); wrap.style.cssText = 'display:flex;gap:18px;align-items:center';
+      const half = (W - 18) / 2;
+      wrap.appendChild(term(v, 0, half, H, 'start')); wrap.appendChild(term(v, 1, half, H, 'chat'));
+      stage.appendChild(wrap);
+    } else stage.appendChild(term(v, st.screen, W, H, lbl));
+  } else {
+    const list = st.mode === 'cmp' ? st.pins.map(id => items.find(x => x.id === id)).filter(Boolean) : shown;
+    if (!list.length) { stage.innerHTML = `<div class="empty">${st.mode === 'cmp' ? 'Nothing to compare yet: press C on a design to add it (up to 4).' : 'No designs match.'}</div>`; return; }
+    const cols = st.mode === 'cmp' ? (list.length === 1 ? 1 : 2) : Math.max(1, Math.floor(W / 520));
+    const cw = (W - (cols - 1) * 16) / cols;
+    const ch = st.mode === 'cmp' ? (list.length > 2 ? (H - 40) / 2 : H - 30) : cw * 0.75;
+    const g = document.createElement('div'); g.id = 'grid'; g.style.gridTemplateColumns = `repeat(${cols}, ${cw}px)`;
+    stage.style.alignItems = 'flex-start';
+    list.forEach(x => {
+      const c = document.createElement('div'); const sc = score(x);
+      c.className = 'cell' + (sc === 1 ? ' up' : sc === -1 ? ' down' : '');
+      c.appendChild(term(x, st.screen === 2 ? 1 : st.screen, cw, ch, sc === 1 ? '♥' : ''));
+      const cap = document.createElement('div'); cap.className = 'cap'; cap.innerHTML = `<span>${x.title}</span><span>${x.id}</span>`;
+      c.appendChild(cap);
+      c.onclick = () => { st.cur = x.id; st.mode = 'one'; save(); renderSide(); renderMain(); };
+      g.appendChild(c);
+    });
+    stage.appendChild(g);
+    return;
+  }
+  stage.style.alignItems = 'center';
+}
+function go(id) { st.cur = id; save(); renderSide(); renderMain(); }
+function step(d) {
+  const ids = shown.filter(v => !st.collapsed[batchOf(v)]).map(v => v.id);
+  if (!ids.length) return;
+  const i = ids.indexOf(st.cur);
+  go(ids[Math.max(0, Math.min(ids.length - 1, (i < 0 ? 0 : i + d)))]);
+}
+function batchStep(d) {
+  const bs = [...new Set(shown.map(batchOf))], cur = items.find(v => v.id === st.cur);
+  const i = bs.indexOf(cur ? batchOf(cur) : bs[0]), nb = bs[Math.max(0, Math.min(bs.length - 1, i + d))];
+  const first = shown.find(v => batchOf(v) === nb); if (first) { st.collapsed[nb] = false; go(first.id); }
+}
+function toast(t) { const e = $('toast'); e.textContent = t; e.style.opacity = 1; clearTimeout(toast.t); toast.t = setTimeout(() => e.style.opacity = 0, 1200); }
+async function vote(sc, note) {
+  const v = items.find(x => x.id === st.cur); if (!v) return;
+  const body = { id: v.id }; if (sc !== undefined) body.score = sc; if (note !== undefined) body.note = note;
+  await fetch('/api/vote', { method: 'POST', body: JSON.stringify(body) });
+  v.vote = v.vote || {}; if (sc !== undefined) v.vote.score = sc; if (note !== undefined) v.vote.note = note;
+  if (note !== undefined) { $('saved').textContent = 'saved ✓'; setTimeout(() => $('saved').textContent = '', 1200); }
+  if (sc === 1) { toast('♥ liked ' + v.id); renderSide(); step(1); return; }
+  if (sc === -1) { toast('disliked ' + v.id); renderSide(); step(1); return; }
+  renderSide(); renderMain();
+}
+function togglePin() {
+  const i = st.pins.indexOf(st.cur);
+  if (i >= 0) st.pins.splice(i, 1); else { if (st.pins.length >= 4) { toast('compare holds 4: remove one first'); return; } st.pins.push(st.cur); }
+  toast(i >= 0 ? 'removed from compare' : 'added to compare (' + st.pins.length + '/4)');
+  save(); renderSide(); renderMain();
+}
+$('up').onclick = () => vote(score(items.find(x => x.id === st.cur)) === 1 ? 0 : 1);
+$('down').onclick = () => vote(score(items.find(x => x.id === st.cur)) === -1 ? 0 : -1);
+$('pin').onclick = togglePin;
+document.querySelectorAll('#screens button').forEach(b => b.onclick = () => { st.screen = +b.dataset.s; save(); renderMain(); });
+document.querySelectorAll('#modes button').forEach(b => b.onclick = () => { st.mode = b.dataset.m; save(); renderMain(); });
+$('q').oninput = () => { renderSide(); if (st.mode === 'grid') renderMain(); };
+$('note').onkeydown = (e) => { if (e.key === 'Enter') { vote(undefined, $('note').value); $('note').blur(); } if (e.key === 'Escape') $('note').blur(); };
+$('note').onblur = () => { const v = items.find(x => x.id === st.cur); if (v && $('note').value !== ((v.vote && v.vote.note) || '')) vote(undefined, $('note').value); };
+$('help').onclick = () => $('help').style.display = 'none';
+document.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT') { if (e.key === 'Escape') e.target.blur(); return; }
+  const k = e.key;
+  if (k === 'ArrowRight' || k === 'j') step(1);
+  else if (k === 'ArrowLeft' || k === 'k') step(-1);
+  else if (k === 'ArrowDown') { e.preventDefault(); step(1); }
+  else if (k === 'ArrowUp') { e.preventDefault(); step(-1); }
+  else if (k === '1') vote(1); else if (k === '2') vote(-1); else if (k === '0') vote(0);
+  else if (k === 'Tab' || k === 's') { e.preventDefault(); st.screen = (st.screen + 1) % 3; save(); renderMain(); }
+  else if (k === 'f') { st.mode = 'one'; save(); renderMain(); }
+  else if (k === 'g') { st.mode = 'grid'; save(); renderMain(); }
+  else if (k === 'v') { st.mode = 'cmp'; save(); renderMain(); }
+  else if (k === 'c') togglePin();
+  else if (k === 'n') { e.preventDefault(); $('note').focus(); }
+  else if (k === 'u') { const n = shown.find(v => score(v) === 0 && v.id !== st.cur); if (n) go(n.id); else toast('everything is rated'); }
+  else if (k === '[') batchStep(-1); else if (k === ']') batchStep(1);
+  else if (k === '?') $('help').style.display = $('help').style.display === 'flex' ? 'none' : 'flex';
+  else if (k === 'Escape') $('help').style.display = 'none';
+});
+let rt; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(renderMain, 120); });
+load();
+setInterval(async () => { const n = await (await fetch('/api/variants')).json(); if (n.length !== items.length) load(true); }, 8000);
+</script>
+</body>
+</html>

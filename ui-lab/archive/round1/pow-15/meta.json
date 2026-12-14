@@ -1,0 +1,5 @@
+{
+  "title": "Foldable tree outline",
+  "direction": "Dense power-user",
+  "notes": "The whole chat is an outline tree: each turn is a [-] node, tool calls are children with their diff or output folded beneath, the reply is a node too, and a right-aligned column carries times, sizes and exit codes. The start screen and the / menu (with non-matching sources folded as [+]) use the same tree. Paints only the selected row."
+}

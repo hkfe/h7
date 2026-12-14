@@ -1,0 +1,5 @@
+{
+  "title": "Panel: popup list above the input",
+  "direction": "Agents: panel",
+  "notes": "/agents (it is in the / menu) or ctrl+b opens a square ember box above the input: filter tabs with counts on its top edge (all · running · waiting · done · failed), one row per agent (state, number, name, current step, tools, time), 8 rows with ↑/↓ more, s to sort by number, state or time. Only the selected row is painted."
+}

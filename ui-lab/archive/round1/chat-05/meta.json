@@ -1,0 +1,5 @@
+{
+  "title": "Timeline rail",
+  "direction": "Chat-first",
+  "notes": "The chat is a vertical timeline. Your messages are hollow coral nodes with the text pulled to the right edge by a dotted leader; h7 is a solid node on the left with its tools branching off the rail. While busy, the agent's node becomes the spinner. The input is the next (empty) node and the / menu branches off the rail above it. No top bar: the rail starts at a session node."
+}

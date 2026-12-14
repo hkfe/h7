@@ -1,0 +1,5 @@
+{
+  "title": "Lazygit panels",
+  "direction": "Dense power-user",
+  "notes": "Lazygit-style numbered rounded panels: a left column of Session, Chats, Files and a live Tools timeline beside a big Chat panel; the focused Message panel is lit teal and the command popup is a lazygit list. Paints only the selected row in lists."
+}
