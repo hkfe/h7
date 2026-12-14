@@ -1,4 +1,4 @@
--- The model viewer: the chat's model on the hint line under the input, shortly
+-- The model viewer: the chat's model on the top bar, shortly
 -- ("claude-opus-5-5" shows as "opus 5.5").
 --
 -- To use it, copy this file to %USERPROFILE%\.h7\scripts (or

@@ -15,7 +15,7 @@ export type Color =
   | "fg"
   /** Secondary text: hints, borders, summaries. */
   | "dim"
-  /** Inline code and what waits on the user (Claude Code's blue-violet). */
+  /** Inline code and the permission mode (a blue-violet). */
   | "violet"
   /** Diff line backgrounds. */
   | "added"

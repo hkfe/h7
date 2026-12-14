@@ -8,8 +8,9 @@ import type { Key } from "../input/key"
 import type { Chat, Command, Event, SessionInfo, UiPiece } from "../protocol"
 import { Reveal } from "../ui/reveal"
 import { Scroll } from "../ui/scroll"
-import { SPINNER_STEP_MS, verb } from "../ui/spinner"
+import { type Doing, SPINNER_STEP_MS, spinnerFrame } from "../ui/spinner"
 import { type Line, type Style, pluginStyle, span } from "../view/text"
+import { running } from "../view/tools"
 import { folds, type Item, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query } from "./menu"
 import { Picker, chatPicker } from "./picker"
@@ -27,15 +28,12 @@ const HELP: [string, string][] = [
   ["ctrl+o, click", "unfold tools and thoughts"],
   ["drag", "select chat text and copy it (shift+drag: the terminal's own selection)"],
   ["up, down (empty chat)", "pick a recent chat; enter opens it"],
-  ["? (empty input)", "show the shortcuts under the input"],
+  ["? (empty input)", "show the shortcuts"],
   ["1, 2, 3 or y, e, n", "answer an approval: yes, edit the input first, no"],
 ]
 
-/** How long a running tool's bullet shows, then hides: it blinks. */
-const BLINK_MS = 480
-
-/** Recent chats the home screen lists. */
-const RECENT = 6
+/** Recent chats the start screen lists. */
+const RECENT = 4
 
 /** How long a toast shows. */
 export const TOAST_MS = 2500
@@ -95,7 +93,7 @@ export class App {
   /** The highlighted `/` menu entry. */
   menuSelected = 0
   commands: Command[] = []
-  /** Status segments from plugins, by key: on the right of the hint line. */
+  /** Status segments from plugins, by key: on the right of the top bar. */
   segments = new Map<string, Segment>()
   /** Panels from plugins, by key. */
   panels = new Map<string, Panel>()
@@ -201,16 +199,19 @@ export class App {
     return this.transcript.items.length === 0 && this.workingFor() === undefined
   }
 
-  /** The running turn's verb for the spinner line (`Pondering`), while one runs. */
-  verb(): string | undefined {
-    const start = this.turnStarted ?? this.sentAt
-    return start === undefined ? undefined : verb(start)
+  /** What the running turn does now, for the spinner line, while one runs. */
+  doing(): Doing | undefined {
+    if (this.workingFor() === undefined) return undefined
+    const last = this.transcript.items[this.transcript.items.length - 1]
+    if (last?.kind === "tool" && running(last.tool)) return "running"
+    if (last?.kind === "assistant" && !last.done) return "writing"
+    return "thinking"
   }
 
-  /** True while running tools' bullets are off: they blink while a turn runs. */
-  blink(now = this.now()): boolean {
+  /** The spinner's frame at `now` while a turn runs; running tools show it. */
+  spinner(now = this.now()): string | undefined {
     const elapsed = this.workingFor(now)
-    return elapsed !== undefined && Math.floor(elapsed / BLINK_MS) % 2 === 1
+    return elapsed === undefined ? undefined : spinnerFrame(elapsed)
   }
 
   /** The part of a streamed answer that shows at `now`; `undefined` once all of it does. */

@@ -1,8 +1,9 @@
 // Every colour the TUI draws, in one place. There is one theme, the
 // terminal's: text is the terminal's own foreground on its own background,
 // and the TUI never paints a background but on diff lines and the mouse
-// selection. A handful of colours, after Claude Code's, have a shade for
-// dark terminals and one for light ones; the terminal says which it is.
+// selection. H7's accent is a teal; it and a handful of other colours
+// have a shade for dark terminals and one for light ones; the terminal
+// says which it is.
 // Nothing outside this module names a colour value.
 
 import { RGBA, StyledText, TextAttributes, type TextChunk } from "@opentui/core"
@@ -19,7 +20,7 @@ export type Palette = Record<Exclude<Color, "fg">, string>
 
 const PALETTES: Record<ThemeName, Palette> = {
   dark: {
-    accent: "#d77757",
+    accent: "#2ac3de",
     dim: "#999999",
     violet: "#b1b9f9",
     green: "#4eba65",
@@ -32,7 +33,7 @@ const PALETTES: Record<ThemeName, Palette> = {
     removed: "#5a2330",
   },
   light: {
-    accent: "#d77757",
+    accent: "#007f91",
     dim: "#6b6b6b",
     violet: "#5769f7",
     green: "#2c7a39",

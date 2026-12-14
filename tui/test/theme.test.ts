@@ -19,12 +19,12 @@ test("the theme: H7_THEME, then config.toml, then what the terminal says, then d
   expect(pickTheme({ home: temp(), env: "purple", detected: null })).toBe("dark")
 })
 
-test("one terminal theme: the terminal's own foreground and background, Claude Code's few colours", () => {
+test("one terminal theme: the terminal's own foreground and background, H7's teal accent", () => {
   for (const theme of ["dark", "light"] as const) {
     const p = palette(theme)
     for (const value of Object.values(p)) expect(value).toMatch(/^#[0-9a-f]{6}$/)
     expect(Object.keys(p).sort()).toEqual(Object.keys(palette("dark")).sort())
-    expect(p.accent).toBe("#d77757")
+    expect(p.accent).toBe(theme === "dark" ? "#2ac3de" : "#007f91")
     // Text without a colour, and every background but a diff line's, is the terminal's own.
     expect(color("fg", theme).intent).toBe("default")
     const plain = chunk("x", undefined, theme)

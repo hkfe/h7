@@ -107,14 +107,14 @@ end)
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
   `:set_mode(m)`, `:status()`, `:history()`; `ctx.notify(text, level?)`
   shows a line in the chat; `ctx.status(text, style?)` sets this script's
-  segment on the right of the hint line under the input (segments go in order of their
+  segment on the right of the top bar (segments go in order of their
   script's file name); `ctx.panel(key, title, lines)` shows a block above
   the input; `ctx.pick(title, options, fn(index, ctx))` asks the user to pick;
   `ctx.action(name)` runs `resume`, `help`, `quit` or `clear_screen`.
 
 ### Example plugins
 
-H7 shows no model or cost itself; plugins add them to the hint line. `examples\plugins` has
+H7 shows no model or cost itself; plugins add them to the top bar. `examples\plugins` has
 three to start from:
 
 - `model.luau`: the chat's model, shortly (`opus 5.5`).
