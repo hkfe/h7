@@ -111,6 +111,8 @@ Error codes: `protocol_mismatch`, `bad_request`, `not_found`, `busy`,
 | `commands.list` | `session_id?`, `cwd` | `{commands: [Command]}` |
 | `command.run` | `session_id?`, `cwd`, `name`, `args` | `{handled: bool}` (`false`: send the text to Claude) |
 | `ui.reply` | `ui_id`, `value` | `{}` (answer to a plugin pick-list) |
+| `ui.load` | `cwd` | `{pieces: [{ui_id, piece}]}` (the folder's `theme` and `keys`) |
+| `ui.key` | `session_id?`, `cwd`, `key`, `view?`, `columns`, `rows` | `{handled: bool}` (a key scripts bound, or one for their screen or popup `view`) |
 | `server.stop` | | `{}` then the server exits |
 
 A client receives `event` messages for every session it opened or
@@ -209,26 +211,49 @@ Event `kind`s, matching `h7-claude`'s events:
 ```
 
 `piece.kind`:
-- `status {key, text, style?}`: a segment on the right of the TUI's hint
-  line, under the input, in order of `key`; empty text removes it.
+- `status {key, text, style?, spans?}`: a segment on the right of the
+  TUI's status line, in order of `key`; `spans` (styled) are shown instead
+  of `text` (the same text, plain). Empty text removes it.
 - `notice {text, level: "info"|"warn"|"error"}`: a one-off line.
 - `pick {title, options: [{label, description?}]}`: the TUI shows a
   pick-list and answers with `ui.reply` (`value` = the chosen index,
   counted from 0, or `null` if dismissed).
 - `panel {key, title, lines: [[{text, style?}]]}`: a block of styled lines
   shown above the composer; empty `lines` removes it.
-- `action {name: "resume"|"help"|"quit"|"clear_screen"}`: built-in UI
-  actions.
+- `action {name: "resume"|"help"|"quit"|"clear_screen"|"open_agent",
+  arg?}`: built-in UI actions; `open_agent` switches to the transcript of
+  subagent `arg`.
+- `theme {name, colors: {name: "#rrggbb"}}`: the palette. The TUI paints
+  with it (its own built-in palette until one comes) and never paints the
+  window's background.
+- `keys {bindings: [{key, description, after_ms?}]}`: keys scripts bound
+  (`ctrl+b`, `f2`, ...). The TUI sends them with `ui.key` when it does not
+  use them itself; `idle` is sent once after `after_ms` without input.
+- `screen {key, lines, view?: {agent_id}, hint?: [span], tick_ms?}`: a
+  full-window view; a newer one with the same key replaces it. Keys go to
+  it (`ui.key` with `view` = its key), and a `tick` key every `tick_ms`.
+  `view` shows a subagent's transcript under the lines; `hint` is a line
+  at the bottom.
+- `popup {key, title, right?, footer?, lines, width?}`: a box over the
+  chat at the right; keys go to it as to a screen.
+- `close {key}`: closes the screen or popup.
+- `label {target, text}`: a few words for a transcript item, e.g. the
+  topic of thinking block `target` (its id); empty text removes it.
 
-`style`: `{fg?, bold?, dim?, italic?}`, `fg` one of `accent`, `green`,
-`red`, `yellow`, `blue`, `magenta`, `cyan`, `dim`.
+`style`: `{fg?, bg?, bold?, dim?, italic?, underline?, spin?}`. A colour
+is a palette name (`accent`, `t3`, `ok`, `err`, `user_bg`, ...; also
+`green`, `red`, `yellow`, `blue`, `magenta`, `cyan`, `dim`) or `#rrggbb`.
+`spin`: the client shows an animated spinner frame instead of the text.
 
 Who gets a piece:
 - From a `command.run` or a `ui.reply`: the client that sent it, before the
   reply. Its `session_id` is the command's session, if any.
-- `status` and `panel` pieces of a session go to all its clients instead,
-  and the server keeps the latest per key: a client that attaches later
-  gets them right after the attach reply.
+- From a `ui.key`: the client that sent it, before the reply.
+- `status`, `panel` and `label` pieces of a session go to all its clients
+  instead, and the server keeps the latest per key: a client that attaches
+  later gets them right after the attach reply.
+- `theme` and `keys` come in the `ui.load` reply, and again to a folder's
+  sessions when its scripts reload.
 - From an event handler: all clients of the session.
 - `ui_id`s are unique while the server runs. A pick is answered once;
   another `ui.reply` for it gets `not_found`.
@@ -245,26 +270,41 @@ id, they answer with a `warn` notice. `command.run` trims `args`.
 
 ### Plugins
 
-One Luau runtime per folder, on the server: `builtin.luau`, then
-`<h7-home>/scripts/*.luau` and `<folder>/.h7/scripts/*.luau`, reloaded when
-a file changes. With a `session_id`, `commands.list` and `command.run` use
+One Luau runtime per folder, on the server: `builtin.luau`, H7's bundled
+scripts, then `<h7-home>/scripts/*.luau` and `<folder>/.h7/scripts/*.luau`,
+reloaded when a file changes. A user script with a bundled script's file
+name replaces it; `plugins.disabled = ["saver"]` in `config.toml` turns
+bundled ones off. With a `session_id`, `commands.list` and `command.run` use
 the session's folder (and its CLI's slash commands); otherwise `cwd`.
 
 ```lua
 h7.command(name, description, function(args, ctx) end)
 h7.on(kind, function(event, ctx) end)   -- protocol events, or "*"
 h7.rename_chat(chat_id, name)  h7.pin_chat(chat_id, pinned)
+h7.theme(name, colors)         -- the palette; the last one set wins
+h7.key(key, description, function(ctx) end, {after_ms = n}?)
+h7.config(key)                 -- a config.toml value: "thinking.summary"
+h7.sessions()                  -- every session: {session_id, cwd, busy,
+                               -- waiting, ...} (SessionInfo)
 
 ctx.session                    -- nil without one: send, interrupt,
-                               -- set_model, set_mode, status, history
+                               -- set_model, set_mode, status, history,
+                               -- agents, todos
+ctx.size                       -- {columns, rows}, with a key
 ctx.notify(text, level?)       -- notice; level "info" (default)|"warn"|"error"
-ctx.status(text, style?)       -- status piece, keyed by the script's file
-ctx.panel(key, title, lines)   -- lines: strings or lists of spans
-                               -- (a string or {text, style})
+ctx.status(text_or_spans, style?)  -- status piece, keyed by the script's file
+ctx.panel(key, title, lines)   -- lines: strings or lists of spans: a string,
+                               -- {text, style} or {text, fg = .., bold = ..}
 ctx.pick(title, options, function(index, ctx) end)
                                -- options: strings or {label, description};
                                -- index counts from 1, nil if dismissed
-ctx.action(name)               -- "resume"|"help"|"quit"|"clear_screen"
+ctx.screen(key, lines, {view = {agent_id}, hint = spans, tick_ms = n,
+           on_key = function(key, ctx) end}?)
+ctx.popup(key, {title, right, footer, lines, width}, function(key, ctx) end?)
+ctx.close(key)                 -- closes a screen or popup
+ctx.label(target, text)        -- e.g. ctx.label("t3", "parsing argv")
+ctx.action(name, arg?)         -- "resume"|"help"|"quit"|"clear_screen"|
+                               -- "open_agent" (arg: an agent id)
 ```
 
 A script error shows as an `error` notice.
@@ -279,7 +319,7 @@ Users copy them to `<h7-home>/scripts`.
 
 ```
 Chat        {id, title, cwd, updated_at, pinned, name?}
-SessionInfo {session_id, chat_id?, cwd, model?, mode, busy, attached_clients}
+SessionInfo {session_id, chat_id?, cwd, model?, mode, busy, waiting, attached_clients}
 Agent       {id, n, name, kind, state, action?, started_at, ended_at?, tools, tokens, todos, result?}
 Todo        {content, status, active_form?}
 Command     {name, description, source, detail?, runs: bool}

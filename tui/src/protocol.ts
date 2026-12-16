@@ -22,6 +22,8 @@ export type ClientMessage =
   | { "type": "commands.list", id: number, session_id?: string, cwd: string }
   | { "type": "command.run", id: number, session_id?: string, cwd: string, name: string, args: string }
   | { "type": "ui.reply", id: number, ui_id: string, value: number | null }
+  | { "type": "ui.load", id: number, cwd: string }
+  | { "type": "ui.key", id: number, session_id?: string, cwd: string, key: string, view?: string, columns: number, rows: number }
   | { "type": "server.stop", id: number }
 
 export type ServerMessage =
@@ -54,11 +56,17 @@ export type Event =
   | { "kind": "todos", todos: Array<Todo> }
 
 export type UiPiece =
-  | { "kind": "status", key: string, text: string, style?: Style }
+  | { "kind": "status", key: string, text: string, style?: Style, spans?: Array<Span> }
   | { "kind": "notice", text: string, level: Level }
   | { "kind": "pick", title: string, options: Array<PickOption> }
   | { "kind": "panel", key: string, title: string, lines: Array<Array<Span>> }
-  | { "kind": "action", name: Action }
+  | { "kind": "action", name: Action, arg?: string }
+  | { "kind": "theme", name: string, colors: Record<string, string> }
+  | { "kind": "keys", bindings: Array<KeyBinding> }
+  | { "kind": "screen", key: string, lines: Array<Array<Span>>, view?: ScreenView, hint?: Array<Span>, tick_ms?: number }
+  | { "kind": "popup", key: string, title: string, right?: string, footer?: string, lines: Array<Array<Span>>, width?: number }
+  | { "kind": "close", key: string }
+  | { "kind": "label", target: string, text: string }
 
 export type Chat = {
   id: string,
@@ -76,6 +84,7 @@ export type SessionInfo = {
   model?: string,
   mode: string,
   busy: boolean,
+  waiting: boolean,
   attached_clients: number,
 };
 
@@ -137,15 +146,26 @@ export type Span = {
 };
 
 export type Style = {
-  fg?: Color,
+  fg?: string,
+  bg?: string,
   bold?: boolean,
   dim?: boolean,
   italic?: boolean,
+  underline?: boolean,
+  spin?: boolean,
 };
 
-export type Color = "accent" | "green" | "red" | "yellow" | "blue" | "magenta" | "cyan" | "dim";
+export type KeyBinding = {
+  key: string,
+  description: string,
+  after_ms?: number,
+};
 
-export type Action = "resume" | "help" | "quit" | "clear_screen";
+export type ScreenView = {
+  agent_id: string,
+};
+
+export type Action = "resume" | "help" | "quit" | "clear_screen" | "open_agent";
 
 export type ErrorCode = "protocol_mismatch" | "bad_request" | "not_found" | "busy" | "claude_failed" | "internal";
 
@@ -177,4 +197,17 @@ export type CommandRunResult = {
 export type AgentResult = {
   agent: Agent,
   events: Array<Event>,
+};
+
+export type UiItem = {
+  ui_id: string,
+  piece: UiPiece,
+};
+
+export type UiLoadResult = {
+  pieces: Array<UiItem>,
+};
+
+export type UiKeyResult = {
+  handled: boolean,
 };

@@ -8,7 +8,8 @@ use std::time::UNIX_EPOCH;
 use h7_core::{Approval, Open, Scope as CoreScope, Session};
 use h7_protocol::{
     AgentResult, Chat, ChatsListResult, ClientMessage, Command, CommandRunResult,
-    CommandsListResult, Decision, ErrorCode, Scope, SessionsListResult, Source,
+    CommandsListResult, Decision, ErrorCode, Scope, SessionsListResult, Source, UiItem,
+    UiKeyResult, UiLoadResult,
 };
 use serde_json::json;
 
@@ -17,6 +18,7 @@ use crate::conn::Conn;
 use crate::events;
 use crate::hub::Hub;
 use crate::log;
+use crate::plugins;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow {
@@ -112,6 +114,30 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 }
                 None => Err((ErrorCode::NotFound, format!("no pick-list {ui_id}"))),
             }
+        }
+        ClientMessage::UiLoad { cwd, .. } => {
+            let pieces = hub
+                .plugins
+                .load(PathBuf::from(cwd))
+                .into_iter()
+                .map(|ui| UiItem {
+                    ui_id: ui.ui_id,
+                    piece: ui.piece,
+                })
+                .collect();
+            Ok(json!(UiLoadResult { pieces }))
+        }
+        ClientMessage::UiKey {
+            session_id,
+            cwd,
+            key,
+            view,
+            columns,
+            rows,
+            ..
+        } => {
+            let size = h7_lua::Size { columns, rows };
+            ui_key(hub, conn, session_id, cwd, key, view, size)
         }
         ClientMessage::ServerStop { .. } => {
             conn.ok(id, json!({}));
@@ -277,6 +303,42 @@ fn run_command(
         hub.deliver(Some(conn), shown);
     }
     Ok(json!(CommandRunResult { handled }))
+}
+
+/// Passes a key to the scripts: one they bound, or one for their open
+/// screen or popup `view`.
+fn ui_key(
+    hub: &Hub,
+    conn: &Conn,
+    session_id: Option<String>,
+    cwd: String,
+    key: String,
+    view: Option<String>,
+    size: h7_lua::Size,
+) -> Result<serde_json::Value, Failure> {
+    let session = match session_id {
+        Some(id) => {
+            let session = hub.session(&id).ok_or_else(|| no_session(&id))?;
+            Some((id, session))
+        }
+        None => None,
+    };
+    let cwd = match &session {
+        Some((_, session)) => session.status().cwd,
+        None => PathBuf::from(cwd),
+    };
+    let shown = hub.plugins.key(plugins::Key {
+        cwd,
+        key,
+        view,
+        size,
+        session,
+    });
+    let handled = shown.is_some();
+    if let Some(shown) = shown {
+        hub.deliver(Some(conn), shown);
+    }
+    Ok(json!(UiKeyResult { handled }))
 }
 
 /// A subagent and its own events so far.

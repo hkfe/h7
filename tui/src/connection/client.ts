@@ -13,6 +13,8 @@ import {
   type ServerMessage,
   type SessionResult,
   type SessionsListResult,
+  type UiKeyResult,
+  type UiLoadResult,
 } from "../protocol"
 import { encode, LineReader } from "./lines"
 
@@ -43,6 +45,8 @@ export interface Results {
   "commands.list": CommandsListResult
   "command.run": CommandRunResult
   "ui.reply": Record<string, never>
+  "ui.load": UiLoadResult
+  "ui.key": UiKeyResult
   "server.stop": Record<string, never>
 }
 

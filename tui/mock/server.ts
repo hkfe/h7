@@ -167,6 +167,7 @@ export class MockServer {
             model: this.script.model,
             mode: "default",
             busy: false,
+            waiting: false,
             attached_clients: 1,
           },
           seq: 0,

@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use h7_core::{Core, Event, Open, Session};
-use h7_lua::{Level, Scripts, Setup, UiPiece};
-use h7_protocol::{Action, Color, PickOption, Span, Style};
+use h7_lua::{KeyBinding, Level, Scripts, SessionInfo, Setup, Size, UiPiece};
+use h7_protocol::{Action, PickOption, ScreenView, Span, Style};
 
 fn fake_claude() -> PathBuf {
     let exe = std::env::current_exe().expect("test exe path");
@@ -132,7 +132,8 @@ fn handlers_hear_core_events_and_set_status_segments() {
             UiPiece::Status {
                 key: "cost.luau".into(),
                 text: "spent $0.50".into(),
-                style: None
+                style: None,
+                spans: None,
             },
             notice("hi")
         ]
@@ -206,7 +207,7 @@ fn built_in_commands_go_before_the_users_and_need_no_session() {
                  ctx.notify(ctx.session and "with a session" or "no session", "warn")
                end)"#,
         ),
-        core: None,
+        ..Setup::default()
     });
     let commands: Vec<_> = scripts
         .commands()
@@ -256,10 +257,11 @@ fn ui_pieces_come_out_and_a_pick_hears_its_answer() {
                 key: "ui.luau".into(),
                 text: "busy".into(),
                 style: Some(Style {
-                    fg: Some(Color::Green),
+                    fg: Some("green".into()),
                     bold: Some(true),
                     ..Style::default()
-                })
+                }),
+                spans: None,
             },
             UiPiece::Panel {
                 key: "todo".into(),
@@ -284,7 +286,10 @@ fn ui_pieces_come_out_and_a_pick_hears_its_answer() {
                     ],
                 ]
             },
-            UiPiece::Action { name: Action::Help },
+            UiPiece::Action {
+                name: Action::Help,
+                arg: None
+            },
             UiPiece::Pick {
                 title: "Choose".into(),
                 options: vec![
@@ -323,4 +328,237 @@ fn a_bad_action_or_level_is_a_script_error() {
             ..
         }]
     ));
+}
+
+fn size() -> Size {
+    Size {
+        columns: 80,
+        rows: 24,
+    }
+}
+
+fn span(text: &str, style: Option<Style>) -> Span {
+    Span {
+        text: text.into(),
+        style,
+    }
+}
+
+#[test]
+fn a_theme_and_keys_last_and_a_bound_key_runs_its_script() {
+    let world = World::new();
+    world.script(
+        "look.luau",
+        r##"h7.theme("ember", {accent = "#ff8f40", user_bg = "#2a1d13"})
+           h7.key("ctrl+b", "agents", function(ctx)
+             ctx.notify(string.format("%dx%d", ctx.size.columns, ctx.size.rows))
+           end)
+           h7.key("idle", "screensaver", function(ctx) end, {after_ms = 300000})"##,
+    );
+    let mut scripts = world.scripts();
+    let lasting: Vec<UiPiece> = scripts.lasting().into_iter().map(|ui| ui.piece).collect();
+    let UiPiece::Theme { name, colors } = &lasting[0] else {
+        panic!("no theme: {lasting:?}");
+    };
+    assert_eq!(name, "ember");
+    assert_eq!(colors["accent"], "#ff8f40");
+    assert_eq!(colors["user_bg"], "#2a1d13");
+    assert_eq!(
+        lasting[1],
+        UiPiece::Keys {
+            bindings: vec![
+                KeyBinding {
+                    key: "ctrl+b".into(),
+                    description: "agents".into(),
+                    after_ms: None
+                },
+                KeyBinding {
+                    key: "idle".into(),
+                    description: "screensaver".into(),
+                    after_ms: Some(300000)
+                },
+            ]
+        }
+    );
+    assert!(scripts.key("ctrl+b", None, size()));
+    assert!(!scripts.key("ctrl+q", None, size()));
+    assert_eq!(pieces(&mut scripts), [notice("80x24")]);
+}
+
+#[test]
+fn a_screen_takes_keys_and_ticks_until_it_is_closed() {
+    let world = World::new();
+    world.script(
+        "screen.luau",
+        r##"local n = 0
+           local function draw(ctx)
+             ctx.screen("board", {"n = " .. n}, {
+               view = {agent_id = "toolu_1"},
+               hint = {{text = "esc", fg = "accent"}, " back"},
+               tick_ms = 330,
+               on_key = function(key, ctx)
+                 if key == "esc" then ctx.close("board") return end
+                 n = n + 1
+                 draw(ctx)
+               end,
+             })
+           end
+           h7.key("f2", "board", draw)"##,
+    );
+    let mut scripts = world.scripts();
+    assert!(scripts.key("f2", None, size()));
+    let accent = Some(Style {
+        fg: Some("accent".into()),
+        ..Style::default()
+    });
+    let screen = |n: u32| UiPiece::Screen {
+        key: "board".into(),
+        lines: vec![vec![span(&format!("n = {n}"), None)]],
+        view: Some(ScreenView {
+            agent_id: "toolu_1".into(),
+        }),
+        hint: Some(vec![span("esc", accent.clone()), span(" back", None)]),
+        tick_ms: Some(330),
+    };
+    assert_eq!(pieces(&mut scripts), [screen(0)]);
+    assert!(scripts.view_key("board", "tick", None, size()));
+    assert!(scripts.view_key("board", "down", None, size()));
+    assert_eq!(pieces(&mut scripts), [screen(1), screen(2)]);
+    assert!(scripts.view_key("board", "esc", None, size()));
+    assert_eq!(
+        pieces(&mut scripts),
+        [UiPiece::Close {
+            key: "board".into()
+        }]
+    );
+    assert!(!scripts.view_key("board", "down", None, size()));
+}
+
+#[test]
+fn popups_labels_spans_and_actions() {
+    let world = World::new();
+    world.script(
+        "bits.luau",
+        r##"h7.command("bits", "Bits", function(args, ctx)
+             ctx.popup("tasks", {title = "tasks", right = "3/14", footer = "esc close", width = 76,
+               lines = {{{text = "⠴", fg = "#ff8f40", spin = true}, " parse argv"}}},
+               function(key, ctx) ctx.close("tasks") end)
+             ctx.label("t3", "parsing argv")
+             ctx.status({"2/5 tasks", {text = "  ctrl+t", fg = "t3"}})
+             ctx.action("open_agent", "toolu_1")
+           end)"##,
+    );
+    let mut scripts = world.scripts();
+    assert!(scripts.run_command("bits", "", None));
+    let spinner = Style {
+        fg: Some("#ff8f40".into()),
+        spin: Some(true),
+        ..Style::default()
+    };
+    let faint = Style {
+        fg: Some("t3".into()),
+        ..Style::default()
+    };
+    assert_eq!(
+        pieces(&mut scripts),
+        [
+            UiPiece::Popup {
+                key: "tasks".into(),
+                title: "tasks".into(),
+                right: Some("3/14".into()),
+                footer: Some("esc close".into()),
+                lines: vec![vec![span("⠴", Some(spinner)), span(" parse argv", None)]],
+                width: Some(76),
+            },
+            UiPiece::Label {
+                target: "t3".into(),
+                text: "parsing argv".into()
+            },
+            UiPiece::Status {
+                key: "bits.luau".into(),
+                text: "2/5 tasks  ctrl+t".into(),
+                style: None,
+                spans: Some(vec![span("2/5 tasks", None), span("  ctrl+t", Some(faint))]),
+            },
+            UiPiece::Action {
+                name: Action::OpenAgent,
+                arg: Some("toolu_1".into())
+            },
+        ]
+    );
+    assert!(scripts.view_key("tasks", "esc", None, size()));
+}
+
+#[test]
+fn config_and_sessions_are_readable() {
+    let world = World::new();
+    let home = world.temp.path().join("h7");
+    let config = fs::read_to_string(home.join("config.toml")).unwrap();
+    fs::write(
+        home.join("config.toml"),
+        format!("{config}[thinking]\nsummary = 'off'\n"),
+    )
+    .unwrap();
+    world.script(
+        "read.luau",
+        r#"h7.command("read", "Read", function(args, ctx)
+             local list = h7.sessions()
+             ctx.notify(tostring(h7.config("thinking.summary")) .. " " .. tostring(h7.config("nope"))
+               .. " " .. #list .. " " .. tostring(list[1].waiting))
+           end)"#,
+    );
+    let core = h7_core::Core::new(home, world.temp.path().join("claude")).unwrap();
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![world.scripts_dir.clone()],
+        core: Some(std::sync::Arc::new(core)),
+        sessions: Some(std::sync::Arc::new(|| {
+            vec![SessionInfo {
+                session_id: "s1".into(),
+                chat_id: None,
+                cwd: "here".into(),
+                model: None,
+                mode: "default".into(),
+                busy: true,
+                waiting: true,
+                attached_clients: 1,
+            }]
+        })),
+        ..Setup::default()
+    });
+    scripts.run_command("read", "", None);
+    assert_eq!(pieces(&mut scripts), [notice("off nil 1 true")]);
+}
+
+#[test]
+fn a_bundled_script_is_replaced_by_the_users_or_turned_off() {
+    let world = World::new();
+    world.script(
+        "mine.luau",
+        r#"h7.command("b", "Mine", function(args, ctx) ctx.notify("mine") end)"#,
+    );
+    let load = |disabled: Vec<String>| {
+        Scripts::load_with(Setup {
+            dirs: vec![world.scripts_dir.clone()],
+            bundled: vec![
+                ("mine.luau", r#"h7.command("b", "Bundled", function() end)"#),
+                ("other.luau", r#"h7.command("o", "Other", function() end)"#),
+            ],
+            disabled,
+            ..Setup::default()
+        })
+    };
+    let names = |scripts: &Scripts| -> Vec<(String, String)> {
+        scripts
+            .commands()
+            .into_iter()
+            .map(|c| (c.name, c.description))
+            .collect()
+    };
+    let scripts = load(vec![]);
+    assert_eq!(
+        names(&scripts),
+        [("o".into(), "Other".into()), ("b".into(), "Mine".into())]
+    );
+    let scripts = load(vec!["other".into()]);
+    assert_eq!(names(&scripts), [("b".to_string(), "Mine".to_string())]);
 }

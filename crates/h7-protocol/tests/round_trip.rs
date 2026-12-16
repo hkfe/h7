@@ -243,6 +243,7 @@ fn server_messages() {
             session_id: None,
             piece: UiPiece::Action {
                 name: Action::ClearScreen,
+                arg: None,
             },
         },
         json!({"type":"ui","ui_id":"u1","piece":{"kind":"action","name":"clear_screen"}}),
@@ -435,10 +436,11 @@ fn ui_pieces() {
             key: "cost".into(),
             text: "$1".into(),
             style: Some(Style {
-                fg: Some(Color::Green),
+                fg: Some("green".into()),
                 bold: Some(true),
                 ..Style::default()
             }),
+            spans: None,
         },
         json!({"kind":"status","key":"cost","text":"$1","style":{"fg":"green","bold":true}}),
     );
@@ -474,7 +476,7 @@ fn ui_pieces() {
                 style: Some(Style {
                     dim: Some(true),
                     italic: Some(true),
-                    fg: Some(Color::Accent),
+                    fg: Some("accent".into()),
                     ..Style::default()
                 }),
             }]],
@@ -482,7 +484,107 @@ fn ui_pieces() {
         json!({"kind":"panel","key":"p","title":"P",
                "lines":[[{"text":"x","style":{"fg":"accent","dim":true,"italic":true}}]]}),
     );
+    check(
+        UiPiece::Status {
+            key: "s".into(),
+            text: "2/5 tasks".into(),
+            style: None,
+            spans: Some(vec![Span {
+                text: "⠹".into(),
+                style: Some(Style {
+                    fg: Some("#ff8f40".into()),
+                    bg: Some("head_bg".into()),
+                    underline: Some(true),
+                    spin: Some(true),
+                    ..Style::default()
+                }),
+            }]),
+        },
+        json!({"kind":"status","key":"s","text":"2/5 tasks","spans":[{"text":"⠹",
+               "style":{"fg":"#ff8f40","bg":"head_bg","underline":true,"spin":true}}]}),
+    );
+    check(
+        UiPiece::Action {
+            name: Action::OpenAgent,
+            arg: Some("toolu_1".into()),
+        },
+        json!({"kind":"action","name":"open_agent","arg":"toolu_1"}),
+    );
+    check(
+        UiPiece::Theme {
+            name: "ember".into(),
+            colors: [("accent".to_string(), "#ff8f40".to_string())].into(),
+        },
+        json!({"kind":"theme","name":"ember","colors":{"accent":"#ff8f40"}}),
+    );
+    check(
+        UiPiece::Keys {
+            bindings: vec![KeyBinding {
+                key: "idle".into(),
+                description: "screensaver".into(),
+                after_ms: Some(300000),
+            }],
+        },
+        json!({"kind":"keys","bindings":[{"key":"idle","description":"screensaver","after_ms":300000}]}),
+    );
+    check(
+        UiPiece::Screen {
+            key: "agents".into(),
+            lines: vec![],
+            view: Some(ScreenView {
+                agent_id: "toolu_1".into(),
+            }),
+            hint: None,
+            tick_ms: Some(330),
+        },
+        json!({"kind":"screen","key":"agents","lines":[],"view":{"agent_id":"toolu_1"},"tick_ms":330}),
+    );
+    check(
+        UiPiece::Popup {
+            key: "tasks".into(),
+            title: "tasks".into(),
+            right: None,
+            footer: Some("esc".into()),
+            lines: vec![],
+            width: Some(76),
+        },
+        json!({"kind":"popup","key":"tasks","title":"tasks","footer":"esc","lines":[],"width":76}),
+    );
+    check(
+        UiPiece::Close {
+            key: "tasks".into(),
+        },
+        json!({"kind":"close","key":"tasks"}),
+    );
+    check(
+        UiPiece::Label {
+            target: "t1".into(),
+            text: "argv".into(),
+        },
+        json!({"kind":"label","target":"t1","text":"argv"}),
+    );
+    check(
+        ClientMessage::UiKey {
+            id: 3,
+            session_id: None,
+            cwd: "/w".into(),
+            key: "tick".into(),
+            view: Some("saver".into()),
+            columns: 80,
+            rows: 24,
+        },
+        json!({"type":"ui.key","id":3,"cwd":"/w","key":"tick","view":"saver","columns":80,"rows":24}),
+    );
+    check(
+        ClientMessage::UiLoad {
+            id: 4,
+            cwd: "/w".into(),
+        },
+        json!({"type":"ui.load","id":4,"cwd":"/w"}),
+    );
+    check(UiKeyResult { handled: true }, json!({"handled":true}));
     for (action, name) in [
+        (Action::OpenAgent, "open_agent"),
         (Action::Resume, "resume"),
         (Action::Help, "help"),
         (Action::Quit, "quit"),
@@ -515,6 +617,7 @@ fn shapes_and_results() {
         model: None,
         mode: "default".into(),
         busy: false,
+        waiting: false,
         attached_clients: 1,
     };
     check(
@@ -523,14 +626,14 @@ fn shapes_and_results() {
             transcript: vec![Event::User { text: "hi".into() }],
         },
         json!({"session":{"session_id":"s1","cwd":"/w","mode":"default","busy":false,
-               "attached_clients":1},"transcript":[{"kind":"user","text":"hi"}]}),
+               "waiting":false,"attached_clients":1},"transcript":[{"kind":"user","text":"hi"}]}),
     );
     check(
         SessionsListResult {
             sessions: vec![session],
         },
         json!({"sessions":[{"session_id":"s1","cwd":"/w","mode":"default","busy":false,
-               "attached_clients":1}]}),
+               "waiting":false,"attached_clients":1}]}),
     );
     check(
         CommandsListResult {

@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use h7_lua::{Scripts, UiPiece};
-use h7_protocol::{Color, Event, Style};
+use h7_protocol::{Event, Style};
 
 fn examples() -> Scripts {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins");
@@ -27,7 +27,9 @@ fn segments(scripts: &mut Scripts, event: &Event) -> Vec<(String, String, Option
         .take_output()
         .into_iter()
         .map(|ui| match ui.piece {
-            UiPiece::Status { key, text, style } => (key, text, style),
+            UiPiece::Status {
+                key, text, style, ..
+            } => (key, text, style),
             other => panic!("not a status piece: {other:?}"),
         })
         .collect()
@@ -43,7 +45,7 @@ fn status(model: &str) -> Event {
 
 fn dim() -> Option<Style> {
     Some(Style {
-        fg: Some(Color::Dim),
+        fg: Some("dim".into()),
         ..Style::default()
     })
 }
@@ -100,7 +102,7 @@ fn context_and_cost_show_after_a_turn() {
         ]
     );
     let red = Some(Style {
-        fg: Some(Color::Red),
+        fg: Some("red".into()),
         ..Style::default()
     });
     let shown = segments(&mut scripts, &ended(170_000, 0.0));

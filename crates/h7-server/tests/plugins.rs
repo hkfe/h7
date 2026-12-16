@@ -224,3 +224,52 @@ async fn a_new_script_is_picked_up_while_the_server_runs() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
+
+#[tokio::test]
+async fn ui_load_gives_the_theme_and_keys_and_ui_key_runs_them() {
+    let server = Server::start();
+    script(
+        &server,
+        "keys.luau",
+        r##"h7.theme("ember", {accent = "#ff8f40"})
+           h7.key("ctrl+b", "agents", function(ctx)
+             ctx.screen("agents", {"agents in " .. ctx.size.columns .. " columns"}, {
+               on_key = function(key, ctx)
+                 if key == "esc" then ctx.close("agents") end
+               end,
+             })
+           end)"##,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let loaded = client
+        .request(json!({"type":"ui.load","cwd":dir}))
+        .await
+        .unwrap();
+    let pieces: Vec<&Value> = loaded["pieces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| &p["piece"])
+        .collect();
+    assert_eq!(pieces[0]["kind"], "theme");
+    assert_eq!(pieces[0]["colors"]["accent"], "#ff8f40");
+    assert_eq!(pieces[1]["bindings"][0]["key"], "ctrl+b");
+
+    let key = |key: &str, view: Option<&str>| json!({"type":"ui.key","cwd":dir,"key":key,"view":view,"columns":100,"rows":30});
+    let reply = client.request(key("ctrl+b", None)).await.unwrap();
+    assert_eq!(reply["handled"], true);
+    let shown = next_ui(&mut client).await;
+    assert_eq!(shown["piece"]["kind"], "screen");
+    assert_eq!(
+        shown["piece"]["lines"][0][0]["text"],
+        "agents in 100 columns"
+    );
+    let reply = client.request(key("esc", Some("agents"))).await.unwrap();
+    assert_eq!(reply["handled"], true);
+    assert_eq!(next_ui(&mut client).await["piece"]["kind"], "close");
+    let reply = client.request(key("esc", Some("agents"))).await.unwrap();
+    assert_eq!(reply["handled"], false);
+    let reply = client.request(key("ctrl+q", None)).await.unwrap();
+    assert_eq!(reply["handled"], false);
+}

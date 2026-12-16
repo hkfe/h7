@@ -381,6 +381,7 @@ fn info(session_id: &str, live: &Live) -> SessionInfo {
         model: status.model,
         mode: status.mode,
         busy: status.busy,
+        waiting: live.session.waiting(),
         attached_clients: live.clients.len() as u32,
     }
 }
@@ -393,12 +394,18 @@ fn ui_message(session_id: &str, ui: &Ui) -> ServerMessage {
     }
 }
 
-/// Keeps a footer segment or panel (an empty one removes it). True for
-/// those pieces, which last; false for one-off pieces.
+/// Keeps a status segment, panel or label (an empty one removes it). True
+/// for those pieces, which last; false for one-off pieces.
 fn remember(kept: &mut BTreeMap<(&'static str, String), Ui>, ui: &Ui) -> bool {
     let (slot, empty) = match &ui.piece {
-        UiPiece::Status { key, text, .. } => (("status", key.clone()), text.is_empty()),
+        UiPiece::Status {
+            key, text, spans, ..
+        } => (
+            ("status", key.clone()),
+            text.is_empty() && spans.as_ref().is_none_or(|s| s.is_empty()),
+        ),
         UiPiece::Panel { key, lines, .. } => (("panel", key.clone()), lines.is_empty()),
+        UiPiece::Label { target, text } => (("label", target.clone()), text.is_empty()),
         _ => return false,
     };
     if empty {

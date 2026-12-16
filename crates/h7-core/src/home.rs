@@ -37,6 +37,19 @@ impl Config {
     }
 }
 
+/// A value of `config.toml` by its dotted key (`thinking.summary`), read
+/// now so edits apply without a restart. `None` when missing or unreadable.
+pub fn setting(home: &Path, key: &str) -> Option<toml::Value> {
+    let text = fs::read_to_string(home.join("config.toml")).ok()?;
+    let table: toml::Table = toml::from_str(&text).ok()?;
+    let mut parts = key.split('.');
+    let mut value = table.get(parts.next()?)?;
+    for part in parts {
+        value = value.get(part)?;
+    }
+    Some(value.clone())
+}
+
 /// What H7 keeps about a chat, keyed by Claude's session id in `chats.json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -65,6 +78,25 @@ pub fn save_extras(home: &Path, extras: &AllExtras) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_setting_is_found_by_its_dotted_key() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(setting(dir.path(), "thinking.summary"), None);
+        fs::write(
+            dir.path().join("config.toml"),
+            "model = 'haiku'\n[thinking]\nsummary = 'off'\n",
+        )
+        .unwrap();
+        let summary = setting(dir.path(), "thinking.summary");
+        assert_eq!(
+            summary
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .as_deref(),
+            Some("off")
+        );
+        assert_eq!(setting(dir.path(), "thinking.nope"), None);
+    }
 
     #[test]
     fn a_missing_config_is_the_default_unknown_keys_are_ignored_and_a_bad_one_is_an_error() {

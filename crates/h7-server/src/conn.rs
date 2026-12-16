@@ -20,7 +20,7 @@ use crate::requests::{self, Flow};
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 enum Outgoing {
-    Message(ServerMessage),
+    Message(Box<ServerMessage>),
     /// Answered once everything queued before it is written.
     Flush(oneshot::Sender<()>),
 }
@@ -34,7 +34,7 @@ pub struct Conn {
 
 impl Conn {
     pub fn send(&self, message: ServerMessage) {
-        let _ = self.outbox.send(Outgoing::Message(message));
+        let _ = self.outbox.send(Outgoing::Message(Box::new(message)));
     }
 
     pub fn ok(&self, id: u64, result: impl Serialize) {

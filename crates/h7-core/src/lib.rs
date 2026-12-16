@@ -69,6 +69,11 @@ impl Core {
         &self.h7_home
     }
 
+    /// A `config.toml` value by its dotted key, read now.
+    pub fn setting(&self, key: &str) -> Option<toml::Value> {
+        home::setting(&self.h7_home, key)
+    }
+
     /// Chats, pinned first, then this folder's, newest first. A name given
     /// in H7 replaces the title.
     pub fn list_chats(&self, scope: Scope) -> Vec<ChatSummary> {

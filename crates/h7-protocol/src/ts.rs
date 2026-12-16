@@ -38,7 +38,8 @@ fn generate() -> String {
         PickOption::decl(&cfg),
         Span::decl(&cfg),
         Style::decl(&cfg),
-        Color::decl(&cfg),
+        KeyBinding::decl(&cfg),
+        ScreenView::decl(&cfg),
         Action::decl(&cfg),
         ErrorCode::decl(&cfg),
         Scope::decl(&cfg),
@@ -49,6 +50,9 @@ fn generate() -> String {
         CommandsListResult::decl(&cfg),
         CommandRunResult::decl(&cfg),
         AgentResult::decl(&cfg),
+        UiItem::decl(&cfg),
+        UiLoadResult::decl(&cfg),
+        UiKeyResult::decl(&cfg),
     ];
     let mut out = format!("{HEADER}\nexport const PROTOCOL = {PROTOCOL}\n");
     for decl in decls {

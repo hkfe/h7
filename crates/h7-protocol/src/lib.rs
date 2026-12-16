@@ -16,10 +16,11 @@ mod ui;
 pub use event::{Event, Level, Question, QuestionOption};
 pub use message::{
     AgentResult, ChatsListResult, ClientMessage, CommandRunResult, CommandsListResult, Decision,
-    ErrorCode, Scope, ServerMessage, SessionResult, SessionsListResult,
+    ErrorCode, Scope, ServerMessage, SessionResult, SessionsListResult, UiItem, UiKeyResult,
+    UiLoadResult,
 };
 pub use shapes::{Agent, AgentState, Chat, Command, SessionInfo, Source, Todo};
-pub use ui::{Action, Color, PickOption, Span, Style, UiPiece};
+pub use ui::{Action, KeyBinding, PickOption, ScreenView, Span, Style, UiPiece};
 
 /// The protocol version both sides send in the handshake.
 pub const PROTOCOL: u32 = 2;
