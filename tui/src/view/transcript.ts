@@ -2,32 +2,46 @@
 // and a live one go through the same `apply`. The whole chat is drawn as
 // rows for a width; finished items keep their rows until the width or
 // their folding changes, so Markdown is parsed once per finished answer.
-// Who says what is in a gutter on the left: the speaker's name, on the
-// first row of each turn, and the text in a column to its right. A blank
-// row between turns; a turn's tools and thoughts sit together.
 //
-//     you  make hello.py take a name
+// Your message is a warm band with an ember `▌`; the answer follows a `•`.
+// Tools sit one to a line; tools with nothing between them are a batch,
+// and once the model moves on a batch of three or more folds into one
+// line. Thinking is one quiet line. A blank row between blocks.
 //
-//      h7  I'll update hello.py to read
-//          a name from the command line.
-//          ▸ read    hello.py · 6 lines
-//          ▸ edit    hello.py  +2 −1
+//  ▌ make hello.py take a name
+//
+//  ● Read hello.py ……………………………………………………………………… 6 lines  ▸
+//  ● Edit hello.py ……………………………………………………………………………… +2 −1
+//    │   5 -  print('hello')
+//
+//  ▸ thought for 4s about reading argv
+//
+//  • Done. hello.py reads a name.
 
 import type { Event } from "../protocol"
 import { markdownLines } from "./markdown"
-import { type Line, type Style, span, wrap, wrapHanging } from "./text"
-import { MARKER, type Tool, toolRows } from "./tools"
+import { type Line, type Style, clip, fill, span, wrap, wrapHanging } from "./text"
+import { type Tool, dur, outcome, running, toolLine, toolRows, toolVerb } from "./tools"
 
 export type Item =
   | { kind: "user"; text: string }
   | { kind: "assistant"; text: string; done: boolean }
-  | { kind: "thinking"; text: string; done: boolean }
+  | {
+      kind: "thinking"
+      text: string
+      done: boolean
+      /** The thought's id, once the whole of it came. */
+      id?: string
+      started?: number
+      /** How long it took, when known. */
+      ms?: number
+    }
   | { kind: "tool"; tool: Tool }
   | { kind: "notice"; text: string; level: "info" | "warn" | "error" }
   /** Lines shown as they are (help). */
   | { kind: "info"; lines: Line[] }
 
-/** The chat's rows, and the item each row belongs to. */
+/** The chat's rows, and the item each row belongs to: a folded batch's row belongs to `batchKey(first)`. */
 export interface Rows {
   lines: Line[]
   owners: number[]
@@ -35,13 +49,25 @@ export interface Rows {
 
 /** How rows are drawn besides the width. */
 export interface RowOptions {
-  /** True if item `index` is unfolded. */
+  /** True if item `index` (or batch `batchKey(first)`) is open. */
   expanded?: (index: number) => boolean
   /** The part of a streaming answer shown so far, if not all of it. */
   shown?: (item: Item) => string | undefined
-  /** The spinner's frame, this frame: running tools show it. */
+  /** The spinner's frame, this frame: running tools and thoughts show it. */
   spinner?: string
+  /** Now, for how long running tools and thoughts have run. */
+  now?: number
 }
+
+/** The column the chat starts at. */
+export const TEXT_COLUMN = 1
+/** Your message's rows past this many fold into `[+N lines]`. */
+export const USER_ROWS = 8
+/** A batch of this many tools folds once the model moves on. */
+export const FOLD_AT = 3
+
+/** The key a batch's folding is kept under: below every item's index. */
+export const batchKey = (first: number) => -(first + 1)
 
 function finished(item: Item): boolean {
   switch (item.kind) {
@@ -55,48 +81,56 @@ function finished(item: Item): boolean {
   }
 }
 
-/** Items that fold: tools and thinking. */
+/** Items that open: tools and thoughts. */
 export const folds = (item: Item | undefined) => item?.kind === "tool" || item?.kind === "thinking"
 
-/** The speaker gutter's width: names are right-aligned in it. */
-export const GUTTER = 5
-/** The column the chat's text starts at: after the gutter and two spaces. */
-export const TEXT_COLUMN = GUTTER + 2
+const T1: Style = { fg: "t1" }
+const T2: Style = { fg: "t2" }
+const T3: Style = { fg: "t3" }
+const T4: Style = { fg: "t4" }
 
-/** Tools and thoughts: they sit right under what came before in their turn. */
-const compact = (item: Item) => item.kind === "tool" || item.kind === "thinking"
-
-/** The gutter of a turn's first row: the name, right-aligned. */
-function nameGutter(name: "you" | "h7"): Line {
-  const style: Style = name === "h7" ? { fg: "accent", bold: true } : { bold: true }
-  return [span(" ".repeat(GUTTER - name.length)), span(name, style), span("  ")]
-}
+/** A block: one item, or a batch of tools. */
+type Block = { kind: "item"; index: number } | { kind: "batch"; first: number; last: number; closed: boolean }
 
 export class Transcript {
   items: Item[] = []
+  /** Short labels scripts gave thoughts, by the thought's id. */
+  labels = new Map<string, string>()
   private cache = new Map<Item, { key: string; lines: Line[] }>()
 
   /** `cwd`: the folder paths are shown relative to. */
   constructor(public cwd = "") {}
 
-  apply(event: Event) {
+  /** Applies a server event; `now` when it comes live, to time tools and thoughts. */
+  apply(event: Event, now?: number) {
     const last = this.items[this.items.length - 1]
     switch (event.kind) {
       case "user":
-        this.settle()
+        this.settle(now)
         this.items.push({ kind: "user", text: event.text })
         break
       case "thinking_delta":
         if (last?.kind === "thinking" && !last.done) last.text += event.text
-        else this.items.push({ kind: "thinking", text: event.text, done: false })
+        else this.items.push({ kind: "thinking", text: event.text, done: false, started: now })
         break
+      case "thinking": {
+        // The whole thought: it ends the one streaming, or stands alone in a stored chat.
+        const open = last?.kind === "thinking" && last.id === undefined ? last : undefined
+        const item = open ?? { kind: "thinking" as const, text: "", done: true }
+        if (!open) this.items.push(item)
+        item.id = event.id
+        if (event.text) item.text = event.text
+        item.done = true
+        item.ms = event.duration_ms ?? (item.started !== undefined && now !== undefined ? now - item.started : item.ms)
+        break
+      }
       case "text_delta":
-        this.finishThinking()
+        this.finishThinking(now)
         if (last?.kind === "assistant" && !last.done) last.text += event.text
         else this.items.push({ kind: "assistant", text: event.text, done: false })
         break
       case "text": {
-        this.finishThinking()
+        this.finishThinking(now)
         const current = this.items[this.items.length - 1]
         if (current?.kind === "assistant" && !current.done) {
           current.text = event.text
@@ -107,16 +141,19 @@ export class Transcript {
         break
       }
       case "tool_call":
-        this.settle()
-        this.items.push({ kind: "tool", tool: { id: event.id, name: event.name, input: event.input, ended: false } })
+        this.settle(now)
+        this.items.push({ kind: "tool", tool: { id: event.id, name: event.name, input: event.input, ended: false, started: now } })
         break
+      case "tool_output": {
+        const tool = this.tool(event.id)
+        if (tool) tool.live = [...(tool.live ?? []), ...event.text.replace(/\r/g, "").replace(/\n$/, "").split("\n")].slice(-20)
+        break
+      }
       case "tool_result": {
-        for (let i = this.items.length - 1; i >= 0; i--) {
-          const item = this.items[i]!
-          if (item.kind === "tool" && item.tool.id === event.id) {
-            item.tool.result = { output: event.output, isError: event.is_error }
-            break
-          }
+        const tool = this.tool(event.id)
+        if (tool) {
+          tool.result = { output: event.output, isError: event.is_error }
+          tool.finished = now
         }
         break
       }
@@ -124,15 +161,28 @@ export class Transcript {
         this.items.push({ kind: "notice", text: event.text, level: event.level })
         break
       case "turn_ended":
-        this.close()
+        this.close(now)
         break
       case "ended":
-        this.close()
+        this.close(now)
         this.items.push({ kind: "notice", text: event.reason, level: "info" })
         break
       default:
         break
     }
+  }
+
+  private tool(id: string): Tool | undefined {
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const item = this.items[i]!
+      if (item.kind === "tool" && item.tool.id === id) return item.tool
+    }
+    return undefined
+  }
+
+  /** A script's label for thought `id`. */
+  label(id: string, text: string) {
+    this.labels.set(id, text)
   }
 
   notice(text: string, level: "info" | "warn" | "error" = "info") {
@@ -144,105 +194,225 @@ export class Transcript {
   }
 
   /** Marks everything finished: streaming text, and tools that will get no result. */
-  close() {
-    this.settle()
+  close(now?: number) {
+    this.settle(now)
     for (const item of this.items) if (item.kind === "tool") item.tool.ended = true
   }
 
-  private finishThinking() {
+  private finishThinking(now?: number) {
     const last = this.items[this.items.length - 1]
-    if (last?.kind === "thinking") last.done = true
+    if (last?.kind === "thinking" && !last.done) {
+      last.done = true
+      if (last.ms === undefined && last.started !== undefined && now !== undefined) last.ms = now - last.started
+    }
   }
 
-  private settle() {
-    this.finishThinking()
+  private settle(now?: number) {
+    this.finishThinking(now)
     const last = this.items[this.items.length - 1]
     if (last?.kind === "assistant") last.done = true
+  }
+
+  /** The chat in blocks: lone items, and runs of tools. */
+  private blocks(): Block[] {
+    const out: Block[] = []
+    this.items.forEach((item, i) => {
+      const previous = out[out.length - 1]
+      if (item.kind === "tool" && previous?.kind === "batch" && previous.last === i - 1) previous.last = i
+      else if (item.kind === "tool") out.push({ kind: "batch", first: i, last: i, closed: false })
+      else out.push({ kind: "item", index: i })
+    })
+    out.forEach((b, n) => {
+      if (b.kind === "batch") b.closed = n < out.length - 1
+    })
+    return out
+  }
+
+  /** True if the batch starting at `first` folds into one line. */
+  private folded(b: Extract<Block, { kind: "batch" }>): boolean {
+    if (!b.closed || b.last - b.first + 1 < FOLD_AT) return false
+    for (let i = b.first; i <= b.last; i++) {
+      const item = this.items[i]!
+      if (item.kind === "tool" && running(item.tool)) return false
+    }
+    return true
+  }
+
+  /** The keys of the folded batches, for Ctrl+O. */
+  foldedBatches(): number[] {
+    return this.blocks().flatMap((b) => (b.kind === "batch" && this.folded(b) ? [batchKey(b.first)] : []))
   }
 
   /** The whole chat as rows of at most `columns`. */
   rows(columns: number, options: RowOptions = {}): Rows {
     const expanded = options.expanded ?? (() => false)
-    const inner = Math.max(8, columns - TEXT_COLUMN - 1)
-    const pad = span(" ".repeat(TEXT_COLUMN))
+    const inner = Math.max(8, columns - 1)
     const lines: Line[] = []
     const owners: number[] = []
-    /** The name the next row shows: a turn's first. */
-    let name: "you" | "h7" | undefined = "h7"
-    /** The last item drawn. */
-    let previous: Item | undefined
-    this.items.forEach((item, i) => {
-      const open = folds(item) && expanded(i)
-      const shown = item.kind === "assistant" ? options.shown?.(item) : undefined
-      const key = `${inner}:${open}`
-      let cached = this.cache.get(item)
-      const keep = finished(item) && shown === undefined
-      if (!cached || cached.key !== key || !keep) {
-        const drawn: Item = shown === undefined ? item : { kind: "assistant", text: shown, done: false }
-        cached = { key, lines: itemLines(drawn, inner, open, this.cwd, options.spinner) }
-        if (keep) this.cache.set(item, cached)
+    const push = (rows: Line[], owner: number, indent = TEXT_COLUMN) => {
+      for (const row of rows) {
+        lines.push(row.length > 0 && indent > 0 ? [span(" ".repeat(indent)), ...row] : row)
+        owners.push(owner)
       }
-      if (cached.lines.length === 0) return
-      if (item.kind === "user") name = "you"
-      const first = name
-      // A blank row between turns, and after tools; an answer and its tools and thoughts sit together.
-      if (lines.length > 0 && (first !== undefined || (!compact(item) && previous?.kind === "tool"))) {
+    }
+    for (const block of this.blocks()) {
+      const owner = block.kind === "item" ? block.index : block.first
+      if (lines.length > 0) {
         lines.push([])
-        owners.push(i)
+        owners.push(owner)
       }
-      cached.lines.forEach((line, n) => {
-        lines.push(n === 0 && first ? [...nameGutter(first), ...line] : line.length > 0 ? [pad, ...line] : line)
-        owners.push(i)
-      })
-      name = item.kind === "user" ? "h7" : undefined
-      previous = item
-    })
+      if (block.kind === "item") {
+        push(this.itemRows(block.index, inner, expanded(block.index), options), block.index, this.items[block.index]!.kind === "user" ? 0 : 1)
+        continue
+      }
+      if (this.folded(block)) {
+        const key = batchKey(block.first)
+        const open = expanded(key)
+        push([this.batchLine(block.first, block.last, inner, open)], key)
+        if (open) for (let i = block.first; i <= block.last; i++) push(this.itemRows(i, inner - 3, expanded(i), options), i, 4)
+        continue
+      }
+      for (let i = block.first; i <= block.last; i++) push(this.itemRows(i, inner, expanded(i), options), i)
+    }
     return { lines, owners }
   }
 
-  /** True while the model is thinking (and has not started answering). */
-  thinking(): boolean {
-    const last = this.items[this.items.length - 1]
-    return last?.kind === "thinking" && !last.done
+  /** Item `i`'s rows, from the cache when it is finished. */
+  private itemRows(i: number, columns: number, open: boolean, options: RowOptions): Line[] {
+    const item = this.items[i]!
+    const shown = item.kind === "assistant" ? options.shown?.(item) : undefined
+    const label = item.kind === "thinking" && item.id ? this.labels.get(item.id) : undefined
+    const key = `${columns}:${open}:${label ?? ""}`
+    let cached = this.cache.get(item)
+    const keep = finished(item) && shown === undefined
+    if (!cached || cached.key !== key || !keep) {
+      const drawn: Item = shown === undefined ? item : { kind: "assistant", text: shown, done: false }
+      cached = { key, lines: itemLines(drawn, columns, open, this.cwd, options.spinner, options.now, label) }
+      if (keep) this.cache.set(item, cached)
+    }
+    return cached.lines
+  }
+
+  /** A folded batch: `● 3 tools  read 1 file · edited 2 files ……… 14 passed · 4.2s  ▸`. */
+  private batchLine(first: number, last: number, columns: number, open: boolean): Line {
+    const tools: Tool[] = []
+    for (let i = first; i <= last; i++) {
+      const item = this.items[i]!
+      if (item.kind === "tool") tools.push(item.tool)
+    }
+    const counts = new Map<string, number>()
+    for (const tool of tools) {
+      const { verb } = toolVerb(tool.name, tool.input, this.cwd)
+      counts.set(verb, (counts.get(verb) ?? 0) + 1)
+    }
+    const words: string[] = []
+    const say = (verb: string, one: string, many: (n: number) => string) => {
+      const n = counts.get(verb)
+      if (n) words.push(n === 1 ? one : many(n))
+      counts.delete(verb)
+    }
+    say("Read", "read 1 file", (n) => `read ${n} files`)
+    say("Search", "searched 1 pattern", (n) => `searched ${n}`)
+    say("Edit", "edited 1 file", (n) => `edited ${n} files`)
+    say("Write", "wrote 1 file", (n) => `wrote ${n} files`)
+    say("Run", "ran 1 command", (n) => `ran ${n} commands`)
+    const others = [...counts.values()].reduce((a, b) => a + b, 0)
+    if (others > 0) words.push(others === 1 ? "1 other" : `${others} others`)
+    const lastTool = tools[tools.length - 1]!
+    const right: Line = []
+    if (lastTool.name === "Bash" || lastTool.name === "PowerShell") {
+      // The last command's result, without its time: the batch has its own.
+      const result = outcome(lastTool, this.cwd, columns).right
+      if (result.length > 0) right.push(...result, span(" · ", T4))
+    }
+    const start = tools[0]!.started
+    const end = lastTool.finished
+    if (start !== undefined && end !== undefined) right.push(span(dur(end - start), T3))
+    else if (right.length > 0) right.pop()
+    right.push(span("  "), span(open ? "−" : "▸", T3))
+    return toolLine(
+      [span("●", T2)],
+      [span(`${tools.length} tools`, { fg: "t0b", bold: true })],
+      [span(" ", T1), span(words.join(" · "), T2)],
+      right,
+      columns,
+      true,
+    )
   }
 }
 
-/** One item's rows at `columns`, from the chat's text column. */
-export function itemLines(item: Item, columns: number, expanded: boolean, cwd: string, spinner?: string): Line[] {
+/** One item's rows at `columns`. */
+export function itemLines(
+  item: Item,
+  columns: number,
+  open: boolean,
+  cwd: string,
+  spinner?: string,
+  now?: number,
+  label?: string,
+): Line[] {
   switch (item.kind) {
     case "user":
-      return item.text
-        .replace(/\n$/, "")
-        .split("\n")
-        .flatMap((row) => wrap([span(row)], columns))
-    case "assistant":
-      return markdownLines(item.text, columns)
+      return userLines(item.text, columns + 1)
+    case "assistant": {
+      const rows = markdownLines(item.text, Math.max(4, columns - 2))
+      return rows.map((row, i) => (i === 0 ? [span("•", { fg: "accent" }), span(" "), ...row] : row.length > 0 ? [span("  "), ...row] : row))
+    }
     case "thinking":
-      return thinkingLines(item, columns, expanded)
+      return thinkingLines(item, columns, open, spinner, now, label)
     case "tool":
-      return toolRows(item.tool, cwd, columns, expanded, spinner)
+      return toolRows(item.tool, cwd, columns, open, spinner, now)
     case "notice": {
       const error = item.level === "error" || item.text.startsWith("error") || item.text.startsWith("could not")
       const warn = item.level === "warn"
-      if (!error && !warn) return wrap([span(item.text, DIM)], columns)
-      const mark = error ? span("× ", { fg: "red" }) : span("! ", { fg: "yellow" })
-      return wrapHanging([mark, span(item.text)], columns)
+      if (!error && !warn) return wrap([span(item.text, T3)], columns)
+      const mark = error ? span("× ", { fg: "err" }) : span("! ", { fg: "accent" })
+      return wrapHanging([mark, span(item.text, T1)], columns)
     }
     case "info":
       return item.lines.flatMap((line) => wrapHanging(line, columns))
   }
 }
 
-const DIM: Style = { fg: "dim" }
+/** Your message: a warm band the width of the chat, `▌` down its left; long ones fold. */
+export function userLines(text: string, columns: number): Line[] {
+  const band = (row: Line): Line =>
+    fill(clip([span(" ", { bg: "user_bg" }), span("▌", { fg: "user_mark", bg: "user_bg" }), span(" ", { bg: "user_bg" }), ...row], columns), columns, {
+      bg: "user_bg",
+    })
+  const style: Style = { fg: "user_fg", bold: true, bg: "user_bg" }
+  const rows = text
+    .replace(/\n$/, "")
+    .split("\n")
+    .flatMap((row) => wrap([span(row, style)], Math.max(4, columns - 4)))
+  if (rows.length <= USER_ROWS) return rows.map(band)
+  const more = rows.length - USER_ROWS
+  return [...rows.slice(0, USER_ROWS).map(band), band([span(`[+${more} lines]`, { fg: "accent", bg: "user_bg" })])]
+}
 
-/** A thought: one dim line, all of it under the line when unfolded. */
-function thinkingLines(item: Extract<Item, { kind: "thinking" }>, columns: number, expanded: boolean): Line[] {
-  const style: Style = { fg: "dim", italic: true }
+/**
+ * A thought: `⠋ thinking · 2s` while it runs; then `▸ thought for 4s about
+ * <label>`, or `· thought for 6s` when Claude kept it to itself; open, its
+ * text on a rail.
+ */
+function thinkingLines(
+  item: Extract<Item, { kind: "thinking" }>,
+  columns: number,
+  open: boolean,
+  spinner?: string,
+  now?: number,
+  label?: string,
+): Line[] {
   const text = item.text.trim()
-  // Thinking Claude does not show (redacted) shows only on the spinner line.
-  if (!text) return []
-  const head: Line = [span(`${MARKER} `, DIM), span(item.done ? "thinking" : "thinking…", style)]
-  if (!expanded) return [head]
-  const rows = text.split("\n").flatMap((row) => wrapHanging([span("    "), span(row, style)], columns))
+  if (!item.done) {
+    const took = item.started !== undefined && now !== undefined ? [span(" · ", T4), span(dur(now - item.started), T3)] : []
+    return [[span(spinner ?? "∙", { fg: "think" }), span(" "), span("thinking", T2), ...took]]
+  }
+  const secs = item.ms !== undefined ? ` for ${Math.max(1, Math.round(item.ms / 1000))}s` : ""
+  const about = label ? ` about ${label}` : ""
+  if (!text) return [[span("·", T4), span(" "), span(`thought${secs}`, T3)]]
+  const head: Line = [span(open ? "−" : "▸", { fg: "think" }), span(" "), span(`thought${secs}${about}`, T3)]
+  if (!open) return [head]
+  const rows = text.split("\n").flatMap((row) => wrapHanging([span("  "), span("│ ", T4), span(row, { fg: "think_txt", italic: true })], columns))
   return [head, ...rows]
 }

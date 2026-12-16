@@ -74,7 +74,7 @@ test("the window: the top line, the chat under it, the composer pinned at the bo
   const top = frame(screen(w.app, 100, 24))[0]!
   expect(top.find((s) => s.text === "h7")?.style).toEqual({ fg: "accent", bold: true })
   expect(top.find((s) => s.text === ".dev")?.style).toEqual({ fg: "accent_dim" })
-  expect(rows.slice(1, 6)).toEqual(["", "  you  Reply with exactly: pong", "", "   h7  pong", ""])
+  expect(rows.slice(1, 6)).toEqual(["", " ▌ Reply with exactly: pong", "", " • pong", ""])
   // The composer spans the window, square; the status line under it.
   const box = inputBox(rows)
   expect(box).toEqual([`┌${"─".repeat(98)}┐`, `│ ❯${" ".repeat(96)}│`, `└${"─".repeat(98)}┘`])
@@ -171,6 +171,8 @@ test("the moment a message is sent, the working line shows over the composer and
   await waitFor(() => w.turns() === 1 && w.app.workingFor() === undefined, "the end of the turn")
   rows = shown(w, 120, 24)
   expect(rows.join("\n")).not.toContain("esc to interrupt")
+  // What the turn took stays over the composer until the next one.
+  expect(rows[rows.indexOf(inputBox(rows)[0]!) - 1]).toMatch(/^ ✓ Worked for \d+:\d\d( · [\d.k]+ tokens)?$/)
   const edgeAfter = frame(screen(w.app, 120, 24))[rows.indexOf(inputBox(rows)[0]!)]!
   expect(edgeAfter).toEqual([span(`┌${"─".repeat(118)}┐`, { fg: "t4" })])
   expect(duration(185_000)).toBe("3m 05s")
@@ -363,12 +365,15 @@ test("ctrl+o unfolds every tool, and again folds them", async () => {
   w = await world()
   w.app.transcript.apply({ kind: "tool_call", id: "1", name: "Bash", input: { command: "seq 5" } })
   w.app.transcript.apply({ kind: "tool_result", id: "1", output: "1\n2\n3\n4\n5\n", is_error: false })
-  const folded = [at("▸ run    seq 5 · 5 lines"), at("    1"), at("    2"), at("    3"), at("    … +2 lines · ctrl+o to expand")]
-  expect(shown(w, 60, 20).join("\n")).toContain(folded.slice(1).join("\n"))
+  let rows = shown(w, 60, 20)
+  expect(rows[2]).toMatch(/^ ● Run seq 5 …+ 5 {2}▸$/)
+  expect(rows.join("\n")).not.toContain("│ 1")
   press(w.app, ctrl("o"))
-  expect(shown(w, 60, 20).join("\n")).toContain(`${at("    4")}\n${at("    5")}`)
+  rows = shown(w, 60, 20)
+  expect(rows[2]).toEndWith("5  −")
+  expect(rows.slice(3, 8)).toEqual(["   │ 1", "   │ 2", "   │ 3", "   │ 4", "   │ 5"])
   press(w.app, ctrl("o"))
-  expect(shown(w, 60, 20).join("\n")).not.toContain(at("    5"))
+  expect(shown(w, 60, 20).join("\n")).not.toContain("│ 5")
 })
 
 test("an approval is a box over the input, which dims; the spinner waits", async () => {
@@ -396,7 +401,7 @@ test("an approval is a box over the input, which dims; the spinner waits", async
   const lines = frame(s)
   expect(lines[rows.indexOf(input[1]!)]!.find((sp) => sp.text === "❯")?.style?.fg).toBe("t4")
   // The chat's end shows over it.
-  expect(rows.slice(0, rows.indexOf(box[0]!)).join("\n")).toContain("  you  create a file")
+  expect(rows.slice(0, rows.indexOf(box[0]!)).join("\n")).toContain(" ▌ create a file")
   // Its border is the accent, and so is the chosen option.
   expect(lines[rows.indexOf(box[0]!)]![1]!.style?.fg).toBe("accent")
   const yes = lines[rows.findIndex((r) => r.includes("❯ 1. yes"))]!
@@ -410,9 +415,9 @@ test("an edit's approval shows the numbered diff", async () => {
   const rows = frameText(s)
   expect(rows.join("\n")).toContain("╭─ edit file? ")
   expect(rows.join("\n")).toContain("│   a.py")
-  expect(rows.some((r) => r.startsWith(" │   1 - x = 1"))).toBe(true)
-  expect(rows.some((r) => r.startsWith(" │   1 + x = 2"))).toBe(true)
-  expect(backgrounds(s)).toEqual(["added", "removed"])
+  expect(rows.some((r) => /^ │ +1 - +x = 1/.test(r))).toBe(true)
+  expect(rows.some((r) => /^ │ +1 \+ +x = 2/.test(r))).toBe(true)
+  expect(backgrounds(s)).toEqual(["add_bg", "del_bg"])
 })
 
 test("the menu is a box over the input; so is the chat picker, whose filter is typed in the input", async () => {
@@ -473,7 +478,7 @@ test("help lists the keys, then commands grouped by where they come from", async
   w = await world()
   await waitFor(() => w.app.commands.length > 0, "the commands")
   w.app.help()
-  const rows = shown(w, 120, 90).map((r) => r.slice(7))
+  const rows = shown(w, 120, 90).map((r) => r.slice(1))
   const at = (text: string) => rows.indexOf(text)
   expect(at("Keys")).toBeGreaterThan(0)
   expect(rows.some((r) => r.includes("shift+enter, ctrl+j") && r.includes("new line"))).toBe(true)
@@ -501,7 +506,7 @@ test("plugin panels show in a dim box above the input", async () => {
   expect(inputBox(rows)[0]).not.toBe(rows[at])
 })
 
-test("no background is painted but on diff lines: not the chat, the start screen, the boxes, the menu or the picker", async () => {
+test("no background is painted but on your message's band and diff lines: not the answers, the home screen, the boxes, the menu or the picker", async () => {
   w = await world()
   await waitFor(() => w.app.commands.length > 0, "the commands")
   await waitFor(() => w.app.recent.length > 0, "the recent chats")
@@ -520,19 +525,19 @@ test("no background is painted but on diff lines: not the chat, the start screen
   w.app.transcript.apply({ kind: "tool_call", id: "1", name: "Bash", input: { command: "false" } })
   w.app.transcript.apply({ kind: "tool_result", id: "1", output: "boom", is_error: true })
   w.app.transcript.apply({ kind: "notice", text: "careful", level: "warn" })
-  expect(backgrounds(screen(w.app, 100, 40))).toEqual([])
+  expect(backgrounds(screen(w.app, 100, 40))).toEqual(["user_bg"])
   w.app.cards.push({ kind: "approval", requestId: "r", tool: "Bash", input: { command: "rm -rf build" } })
-  expect(backgrounds(screen(w.app, 100, 40))).toEqual([])
+  expect(backgrounds(screen(w.app, 100, 40))).toEqual(["user_bg"])
   w.app.cards = []
   w.app.transcript.apply({ kind: "tool_call", id: "2", name: "Edit", input: { file_path: "/x/a.rs", old_string: "a", new_string: "b" } })
   w.app.transcript.apply({ kind: "tool_result", id: "2", output: "ok", is_error: false })
-  expect(backgrounds(screen(w.app, 100, 40))).toEqual(["added", "removed"])
+  expect(backgrounds(screen(w.app, 100, 40))).toEqual(["add_bg", "del_bg", "user_bg"])
   type(w.app, "/")
-  expect(backgrounds(screen(w.app, 100, 40))).toEqual(["added", "removed"])
+  expect(backgrounds(screen(w.app, 100, 40))).toEqual(["add_bg", "del_bg", "user_bg"])
   w.app.composer.clear()
   press(w.app, ctrl("r"))
   await waitFor(() => w.app.picker !== undefined, "the picker")
-  expect(backgrounds(screen(w.app, 100, 40))).toEqual(["added", "removed"])
+  expect(backgrounds(screen(w.app, 100, 40))).toEqual(["add_bg", "del_bg", "user_bg"])
 })
 
 test("on a terminal: the window fills it on the terminal's own colours, the wheel scrolls, and it redraws on resize", async () => {
@@ -564,8 +569,9 @@ test("on a terminal: the window fills it on the terminal's own colours, the whee
     frame = setup.captureCharFrame().split("\n")
     expect(frame[11]).toStartWith("│ ❯")
     expect(frame.slice(0, 10).join("\n")).toContain("answer 19")
-    // No cell has a painted background: the terminal's own shows everywhere.
+    // No cell has a painted background but your messages' band: the terminal's own shows everywhere else.
     for (const line of setup.captureSpans().lines) {
+      if (line.spans.some((s) => s.text.includes("▌"))) continue
       for (const s of line.spans) expect({ text: s.text, bg: s.bg.intent }).toEqual({ text: s.text, bg: "default" })
     }
   } finally {
@@ -582,14 +588,14 @@ test("on a terminal: a click on a tool unfolds it", async () => {
     w.app.changed()
     await setup.renderOnce()
     let frame = setup.captureCharFrame()
-    const row = frame.split("\n").findIndex((r) => r.includes("▸ run    seq 5"))
+    const row = frame.split("\n").findIndex((r) => r.includes("● Run seq 5"))
     expect(row).toBeGreaterThan(0)
-    expect(frame).not.toContain("    5")
+    expect(frame).not.toContain("│ 5")
     await setup.mockMouse.click(10, row)
     await setup.renderOnce()
     frame = setup.captureCharFrame()
-    expect(frame).toContain("    4")
-    expect(frame).toContain("    5")
+    expect(frame).toContain("│ 4")
+    expect(frame).toContain("│ 5")
   } finally {
     setup.renderer.destroy()
   }
@@ -648,13 +654,13 @@ test("on a terminal: a streaming answer is drawn delta by delta, and whole when 
     press(w.app, "enter")
     expect(await frame()).toContain("esc to interrupt")
     await waitFor(() => JSON.stringify(w.app.transcript.items).includes("Hey! What"), "the first delta")
-    expect(await frame()).toContain("h7  Hey! What")
+    expect(await frame()).toContain("• Hey! What")
     expect(await frame()).toContain("esc to interrupt")
     await waitFor(() => JSON.stringify(w.app.transcript.items).includes('working on"'), "the second delta")
-    expect(await frame()).toContain("h7  Hey! What are you working on")
+    expect(await frame()).toContain("• Hey! What are you working on")
     await waitFor(() => w.turns() === 1 && w.app.workingFor() === undefined, "the end of the turn")
     const done = await frame()
-    expect(done).toContain("h7  Hey! What are you working on today?")
+    expect(done).toContain("• Hey! What are you working on today?")
     expect(done).not.toContain("esc to interrupt")
   } finally {
     setup.renderer.destroy()
