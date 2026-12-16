@@ -321,10 +321,15 @@ id, they answer with a `warn` notice. `command.run` trims `args`.
 ### Plugins
 
 One Luau runtime per folder, on the server: `builtin.luau`, H7's bundled
-scripts, then `<h7-home>/scripts/*.luau` and `<folder>/.h7/scripts/*.luau`,
-reloaded when a file changes. A user script with a bundled script's file
-name replaces it; `plugins.disabled = ["saver"]` in `config.toml` turns
-bundled ones off. With a `session_id`, `commands.list` and `command.run` use
+scripts, then `<h7-home>/plugins`, `<h7-home>/scripts` and
+`<folder>/.h7/scripts`, reloaded when a file changes. Each of those
+folders holds loose scripts (`hello.luau`) and plugin folders
+(`motion/init.luau` plus any other files). A plugin folder's other
+`*.luau` files are its modules, loaded only when required
+(`h7.require("motion/easings")`). A plugin in a later folder replaces one
+of the same name in an earlier folder, and any user plugin replaces a
+bundled one; `plugins.disabled = ["saver"]` in `config.toml` turns any
+plugin off by name. With a `session_id`, `commands.list` and `command.run` use
 the session's folder (and its CLI's slash commands); otherwise `cwd`.
 
 ```lua
