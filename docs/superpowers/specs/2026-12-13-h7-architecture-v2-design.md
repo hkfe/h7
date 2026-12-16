@@ -284,7 +284,7 @@ shows. The screensaver's generations dissolve into each other this way.
 
 `motion {tokens: {name: ms}, easings: {name: [x1, y1, x2, y2]}, presets:
 {name: anim}, reduced, fps?}`: timing tokens (`fast` 120, `normal` 240,
-`slow` 480, `step` 80, ...), easings as CSS `cubic-bezier` control points
+`slow` 480, `step` 80, `generation` 330, `refresh` 1000, ...), easings as CSS `cubic-bezier` control points
 (`linear`, `standard`, `enter`, `exit`, `sine`), and the named animations
 (`spinner`, `spinner_dots`, `spinner_line`, `twinkle`, `flicker`, `pulse`,
 `ember_sweep`, `bead`, `bead_idle`, `fade_in`, `fade_out`, `tween`). The
@@ -390,22 +390,32 @@ tested by `h7-lua`'s `bundled` tests):
 - `status.luau`: one status segment: the short model name, a 6-cell
   context meter and percent, the cost, `n/m tasks  ctrl+t` from the main
   todo list, then `   │   ` and the subagents: a spinner while any runs,
-  `N agents · n running · n waiting · n done · n failed  ctrl+b`.
+  `N agents · n running · n waiting · n done · n failed  ctrl+b`. The
+  spinner is the motion plugin's `spinner`; the waiting count pulses
+  (`pulse`).
 - `agents.luau`: `ctrl+b` opens the `agents` screen: a meter of every
   agent by state, totals, a filter row, a table (`#`, AGENT, STATE, NOW,
   TOOLS, TOKENS, TIME; `s` cycles the sort, `tab` the filter, `↑↓` the
   selection), and the selected agent's transcript as the screen's `view`;
-  `enter` sends `open_agent`; `esc` closes. It refreshes every second.
+  `enter` sends `open_agent`; `esc` closes. It refreshes every `refresh`
+  (1000 ms) and, like the tasks popup, fades in (`fade`, `fast`,
+  `first_only`).
   `ctrl+t` opens the `tasks` popup: the main todo list, then each agent
   with a bar of its own todos, which `→`/`←` open and close under it.
 - `thinking.luau`: labels each finished thinking block with the first
   words of its text (`thinking.summary = "visible"`, the default);
-  `"model"` is not built yet and does the same; `"off"` adds nothing.
+  `"model"` is not built yet and does the same; `"off"` adds nothing. A
+  label fades in (`fade_in`).
 - `saver.luau`: on `idle` after 60000 ms, a `saver` screen with Conway's
   Game of Life in braille dots, tinted ember and brighter towards the
-  middle, `tick_ms = 330`, reseeded with a fade every 120 generations; a
+  middle, a generation every `generation` (330 ms, `tick_ms`), each
+  dissolving into the next in the TUI (`transition: dissolve`, linear,
+  over a generation), reseeded with a fade every 120 generations; a
   caption `h7 · N sessions · N running · N waiting · any key` in a cleared
-  box. Any key closes it.
+  box. Any key closes it. With `motion.reduced` it holds one still frame.
+- `status`, `agents`, `thinking` and `saver` take their timings from
+  `motion` (`h7.require("motion")`); with `motion` turned off they do not
+  load, each with an `error` notice saying so.
 
 ### Shapes
 

@@ -2,7 +2,10 @@
 --   opus 5.5 · ────── 21% · $1.84 · 2/14 tasks  ctrl+t   │   ⠹ 15 agents · 9 running · 2 waiting · 4 done  ctrl+b
 -- the model, how full the context is, the chat's cost, the todo list's
 -- progress, and the subagents by state. Parts with nothing to say are left
--- out.
+-- out. The agents' spinner turns and the waiting count pulses, as the
+-- motion plugin says.
+
+local motion = h7.require("motion")
 
 -- "claude-opus-5-5[1m]" -> "opus 5.5", "claude-3-5-haiku-20241022" -> "haiku 3.5".
 local function short(model: string?): string
@@ -58,7 +61,7 @@ local function agents_part(agents)
   end
   local busy = count.running > 0
   local spans = {
-    if busy then s("⠋", "agent", { spin = true }) else s("●", "agent"),
+    if busy then motion.span("⠋", "agent", "spinner") else s("●", "agent"),
     s(" " .. #agents .. (if #agents == 1 then " agent" else " agents"), "t1"),
   }
   local looks = {
@@ -70,9 +73,14 @@ local function agents_part(agents)
   for _, look in looks do
     local n = count[look[1]]
     if n > 0 then
+      -- Agents waiting for you pulse, so they are seen.
+      local count = s(tostring(n), look[2], { bold = look[4] })
+      if look[1] == "waiting" then
+        count.anim = motion.anim("pulse")
+      end
       append(spans, {
         s(" · ", "t4"),
-        s(tostring(n), look[2], { bold = look[4] }),
+        count,
         s(" " .. look[1], look[3]),
       })
     end

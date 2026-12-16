@@ -7,6 +7,9 @@
 --            server-side model call yet, so this does what "visible" does;
 --   "off":   no words, only the duration.
 -- Redacted thinking has no text: its line shows only the duration.
+-- A label fades in (the motion plugin's `fade_in`).
+
+local motion = h7.require("motion")
 
 local LEADS = {
   "the user wants me to ", "the user wants ", "the user is asking me to ", "the user is asking ",
@@ -44,6 +47,6 @@ h7.on("thinking", function(event, ctx)
   -- "model" falls back to "visible" until there is a model to ask.
   local summary = words(event.text)
   if summary ~= "" then
-    ctx.label(event.id, summary)
+    ctx.label(event.id, summary, motion.style("fade_in"))
   end
 end)

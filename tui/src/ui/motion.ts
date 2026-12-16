@@ -26,7 +26,7 @@ const BRAILLE = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", 
 
 /** The motion plugin's defaults (`motion.luau`). */
 export const FALLBACK_MOTION: Motion = {
-  tokens: { instant: 0, fast: 120, normal: 240, slow: 480, step: 80, generation: 330, pulse: 1200, sweep: 2200, rest: 3800 },
+  tokens: { instant: 0, fast: 120, normal: 240, slow: 480, step: 80, generation: 330, refresh: 1000, pulse: 1200, sweep: 2200, rest: 3800 },
   easings: {
     linear: [0, 0, 1, 1],
     standard: [0.4, 0, 0.2, 1],

@@ -31,6 +31,8 @@ motion.tokens = {
   step = 80,
   -- the screensaver's generations
   generation = 330,
+  -- how often live views (the agents dashboard) refresh
+  refresh = 1000,
   -- a pulse's cycle
   pulse = 1200,
   -- the home screen's light: one crossing, then a rest
