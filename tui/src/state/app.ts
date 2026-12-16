@@ -5,15 +5,14 @@ import type { EventMessage, Request, Results, UiMessage } from "../connection/cl
 import { Burst, type Input } from "../input/burst"
 import { Composer } from "../input/composer"
 import type { Key } from "../input/key"
-import type { Agent, Chat, Command, Decision, Event, KeyBinding, SessionInfo, UiPiece } from "../protocol"
+import type { Agent, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
 import { Reveal } from "../ui/reveal"
 import { Scroll } from "../ui/scroll"
 import { FALLBACK, type Palette } from "../ui/theme"
-import { SPINNER_STEP_MS, spinnerFrame } from "../ui/spinner"
+import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../ui/motion"
+import { Blends } from "../ui/blend"
 import { type Line, type Style, pluginStyle, span } from "../view/text"
-import { LOOP_MS, sweeping } from "../ui/home"
 import { running, toolVerb } from "../view/tools"
-import { spins } from "../ui/plugin"
 import { folds, type Item, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query } from "./menu"
 import { Picker, chatPicker } from "./picker"
@@ -88,6 +87,8 @@ export interface PluginScreen {
   view?: string
   hint?: Line
   tickMs?: number
+  /** How it blends into new lines. */
+  transition?: Transition
 }
 
 /** A script's popup over the chat. */
@@ -98,6 +99,7 @@ export interface PluginPopup {
   footer?: string
   lines: Line[]
   width?: number
+  transition?: Transition
 }
 
 /** Keys H7 itself uses, which scripts cannot take. */
@@ -158,6 +160,14 @@ export class App {
   shortcuts = false
   /** The colours, from the server's theme; the built-in ember until it comes. */
   palette: Palette = FALLBACK
+  /** How things move, from the server's motion plugin; the same built-in values until it comes. */
+  motion: Motion = FALLBACK_MOTION
+  /** Draws what moves each frame, and knows when the frame next changes. */
+  animator = new Animator()
+  /** Screens and popups blending into their new lines. */
+  blends = new Blends()
+  /** When a script's timer (a screen's tick, an idle key) is next due. */
+  private timerAt: number | undefined
   /** Keys scripts bound: sent to the server when the TUI does not use them. */
   bindings: KeyBinding[] = []
   /** Scripts' full-window screens and popups, by key; the last opened is on top. */
@@ -411,45 +421,50 @@ export class App {
   /** The spinner's frame at `now` while a turn runs; running tools show it. */
   spinner(now = this.now()): string | undefined {
     const elapsed = this.workingFor(now)
-    return elapsed === undefined ? undefined : spinnerFrame(elapsed)
+    return elapsed === undefined ? undefined : this.spin(elapsed)
+  }
+
+  /** The spinner's frame `t` ms in (the `spinner` preset); the frame clock comes back for the next. */
+  spin(t: number): string {
+    const { frame, next } = spinAt(this.motion, t)
+    if (next !== undefined) this.animator.need(next)
+    return frame
+  }
+
+  /** What `slot` shows: `lines`, or a blend into them while its `transition` runs. */
+  blend(slot: string, lines: Line[], transition: Transition | undefined, now = this.now()): Line[] {
+    return this.blends.show(slot, lines, transition, now, this.motion, this.palette, (ms) => this.animator.need(ms))
   }
 
   /** The part of a streamed answer that shows at `now`; `undefined` once all of it does. */
   shownText(item: Extract<Item, { kind: "assistant" }>, now = this.now()): string | undefined {
+    if (this.motion.reduced) return undefined
     const shown = this.reveal.shown(item, item.text, now)
-    return shown.length < item.text.length ? shown : undefined
+    if (shown.length >= item.text.length) return undefined
+    this.animator.need(0)
+    return shown
   }
 
   /**
-   * One frame of animation: eases the wheel. Returns a key that changes
-   * whenever the frame looks different (the spinner, the seconds, the
-   * streamed text), and whether anything still moves.
+   * Before a frame: eases the wheel a step, and sends the scripts' timed
+   * keys that are due (a screen's `tick`, an idle key).
    */
-  animate(now = this.now()): { key: string; moving: boolean; wakeIn?: number } {
-    const scrolled = this.scroll.step()
-    const elapsed = this.workingFor(now)
-    const last = this.transcript.items[this.transcript.items.length - 1]
-    let revealing = false
-    let shown = 0
-    if (last?.kind === "assistant") {
-      shown = this.shownText(last, now)?.length ?? last.text.length
-      revealing = this.reveal.behind(last, last.text)
+  animate(now = this.now()) {
+    if (this.motion.reduced) {
+      while (this.scroll.step());
+      while (this.agentScroll.step());
+    } else {
+      this.scroll.step()
+      this.agentScroll.step()
     }
-    // While a turn runs, the light on the composer moves a cell every 40 ms.
-    const step = elapsed === undefined ? (this.agentsRunning() ? Math.floor(now / 85) : -1) : Math.floor(elapsed / 40)
-    // On the home screen, the wordmark's light sweeps for 2.2 s every 6 s.
-    const home = this.isHome()
-    const sweep = home && sweeping(now) ? Math.floor(now / 40) : -1
-    const key = `${step}|${sweep}|${this.viewing ?? ""}|${this.transcript.items.length}|${shown}|${scrolled ? now : ""}`
-    const moving = scrolled || this.scroll.easing || elapsed !== undefined || revealing || this.agentsRunning() || sweep >= 0
-    // Scripts' spinners turn; their screens tick; idle keys go when due.
-    const spinning = this.pluginSpins()
-    const timer = this.timers(now)
-    // Between sweeps the home screen sleeps until the next one.
-    const sleep = home && !moving ? LOOP_MS - (now % LOOP_MS) : undefined
-    const wakeIn = sleep === undefined ? timer : timer === undefined ? sleep : Math.min(sleep, timer)
-    const frame = spinning ? Math.floor(now / SPINNER_STEP_MS) : -1
-    return { key: `${key}|${frame}`, moving: moving || spinning, wakeIn }
+    const wait = this.timers(now)
+    this.timerAt = wait === undefined ? undefined : now + wait
+  }
+
+  /** In a frame, after `animator.begin`: what of the app's own will move. */
+  moves(now: number) {
+    if (this.scroll.easing || this.agentScroll.easing) this.animator.need(0)
+    if (this.timerAt !== undefined) this.animator.need(this.timerAt - now)
   }
 
   // Sessions.
@@ -702,6 +717,7 @@ export class App {
           view: piece.view?.agent_id,
           hint: piece.hint ? pluginLine(piece.hint) : undefined,
           tickMs: piece.tick_ms,
+          transition: piece.transition,
         })
         if (piece.view && !this.agentComplete.has(piece.view.agent_id)) this.fetchAgent(piece.view.agent_id)
         break
@@ -714,9 +730,14 @@ export class App {
         this.screens.delete(piece.key)
         this.popups.delete(piece.key)
         this.ticked.delete(piece.key)
+        this.blends.forget(`screen:${piece.key}`)
+        this.blends.forget(`popup:${piece.key}`)
         break
       case "label":
-        this.transcript.label(piece.target, piece.text)
+        this.transcript.label(piece.target, piece.text, pluginStyle(piece.style))
+        break
+      case "motion":
+        this.motion = motionFrom(piece)
         break
       default:
         break
@@ -858,17 +879,6 @@ export class App {
   pluginOnTop(): string | undefined {
     const last = <T>(m: Map<string, T>) => [...m.keys()].pop()
     return last(this.screens) ?? last(this.popups)
-  }
-
-  /** Whether anything a script drew has a spinner. */
-  private pluginSpins(): boolean {
-    const screen = this.screenOnTop()
-    if (screen) return spins(screen.lines) || (screen.hint ? spins([screen.hint]) : false)
-    return (
-      [...this.segments.values()].some((s) => spins([s.spans])) ||
-      [...this.panels.values()].some((p) => spins(p.lines)) ||
-      [...this.popups.values()].some((p) => spins(p.lines))
-    )
   }
 
   /** The screen on top, if one is open. */

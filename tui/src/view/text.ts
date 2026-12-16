@@ -1,6 +1,8 @@
 // Styled text as the TUI draws it: lines of spans, measured in terminal
 // columns, wrapped to a width. Nothing here knows about OpenTUI.
 
+import type { Anim } from "../protocol"
+
 /**
  * A colour: a palette name (`accent`, `t3`, `user_bg`, ...), a `#rrggbb`,
  * or `fg`, the terminal's own text colour. The theme module resolves it.
@@ -18,8 +20,8 @@ export interface Style {
   underline?: boolean
   /** A link the terminal can open (OSC 8). */
   link?: string
-  /** The text is a spinner frame, turned as time goes. */
-  spin?: boolean
+  /** The span moves (a spinner, a pulse, a sweep, a fade): `ui/motion` draws it each frame. */
+  anim?: Anim
 }
 
 export interface Span {
@@ -178,6 +180,7 @@ export function pluginStyle(style?: {
   italic?: boolean
   underline?: boolean
   spin?: boolean
+  anim?: Anim
 }): Style | undefined {
   if (!style) return undefined
   const out: Style = {}
@@ -187,6 +190,8 @@ export function pluginStyle(style?: {
   if (style.bold) out.bold = true
   if (style.italic) out.italic = true
   if (style.underline) out.underline = true
-  if (style.spin) out.spin = true
+  // `spin` is the spinner preset.
+  if (style.anim) out.anim = style.anim
+  else if (style.spin) out.anim = { preset: "spinner" }
   return out
 }

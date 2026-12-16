@@ -14,8 +14,6 @@ import { dirname, join } from "node:path"
 
 import type { App } from "../state/app"
 import { type Line, type Span, type Style, clip, cutTo, plain, span, width } from "../view/text"
-import { spinnerFrame } from "./spinner"
-import { mix } from "./theme"
 
 const T1: Style = { fg: "t1" }
 const T2: Style = { fg: "t2" }
@@ -132,10 +130,12 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
   return clip([...left, span(" ".repeat(gap)), ...right], columns)
 }
 
-/** The spinner's colour: the accent, flickering towards gold. */
-function flicker(app: App, now: number): Style {
-  const on = Math.floor(now / 120) % 6 < 2
-  return { fg: mix("accent", "gold", on ? 1 : 0.5, app.palette) }
+/** The spinner's colour: the accent, breathing towards gold (the `flicker` preset). */
+const FLICKER: Style = { fg: "accent", anim: { preset: "flicker" } }
+
+/** `0:12` changes on the second: the frame clock comes back then. */
+function nextSecond(app: App, ms: number) {
+  app.animator.need(1000 - (Math.max(0, ms) % 1000))
 }
 
 /**
@@ -152,12 +152,15 @@ export function workingLine(app: App, now: number, columns = 80): Line | undefin
     return [span(" "), span("✓", { fg: "ok" }), span(" "), span(`Worked for ${clock(done.ms)}${tokensWritten}`, T3)]
   }
   if (app.cards.length > 0) {
-    const head = [span(" "), span("◆", ACCB), span(" waiting for you", T1), span(" · ", T4), span(clock(app.waitingFor(now)), T2), span("  ")]
+    const waited = app.waitingFor(now)
+    nextSecond(app, waited)
+    const head = [span(" "), span("◆", ACCB), span(" waiting for you", T1), span(" · ", T4), span(clock(waited), T2), span("  ")]
     return [...head, span("─".repeat(Math.max(0, columns - 2 - width(plain(head)))), T4)]
   }
+  nextSecond(app, elapsed)
   const line: Span[] = [
     span(" "),
-    span(spinnerFrame(elapsed), flicker(app, now)),
+    span(app.spin(elapsed), FLICKER),
     span(" "),
     span(`${app.activity()}…`, ACC),
     span("  (", T3),

@@ -22,6 +22,7 @@ import type { App } from "../state/app"
 import { ago, chatTitle } from "../state/picker"
 import { type Line, type Style, clip, cutTo, plain, span, width } from "../view/text"
 import { shortModel } from "./chrome"
+import { ease, glow, resolve } from "./motion"
 import { mix } from "./theme"
 
 const T0: Style = { fg: "t0" }
@@ -31,10 +32,6 @@ const T3: Style = { fg: "t3" }
 const T4: Style = { fg: "t4" }
 const HAIR: Style = { fg: "hair" }
 const ACC: Style = { fg: "accent" }
-
-/** The ambient loop: the light sweeps for the first 2.2 s of every 6 s. */
-export const LOOP_MS = 6000
-export const SWEEP_MS = 2200
 
 /** The 6x8 pixel font, two-pixel strokes. */
 const F6: Record<string, string[]> = {
@@ -70,18 +67,30 @@ export function wordmark(text = "h7.dev"): string[] {
 const MARK = wordmark()
 const GRADIENT = ["forge_1", "forge_2", "forge_3", "forge_4"]
 
-/** The wordmark's rows at `now`, the light sweeping across them. */
+/**
+ * The wordmark's rows at `now`, the light (the `ember_sweep` preset)
+ * crossing them on a slant, then resting; between crossings the frame
+ * clock sleeps until the next.
+ */
 function markRows(app: App, now: number): Line[] {
   const w = MARK[0]!.length
-  const phase = now % LOOP_MS
-  const pos = phase < SWEEP_MS ? -10 + ((w + 20) * phase) / SWEEP_MS : undefined
-  return MARK.map((row, r) => {
+  const r = resolve(app.motion, { preset: "ember_sweep" })
+  const cycle = r.ms + r.delay
+  const phase = now % cycle
+  let pos: number | undefined
+  if (!app.motion.reduced) {
+    if (phase < r.ms) {
+      pos = -2.5 * r.width + (w + 5 * r.width) * ease(app.motion, r.ease, phase / r.ms)
+      app.animator.need(0)
+    } else app.animator.need(cycle - phase)
+  }
+  return MARK.map((row, y) => {
     const line: Line = []
     ;[...row].forEach((ch, c) => {
-      let fg = GRADIENT[r]!
+      let fg = GRADIENT[y]!
       if (ch !== " " && pos !== undefined) {
-        const d = Math.abs(c + r * 2 - pos)
-        if (d < 4) fg = mix(fg, "forge_light", (1 - d / 4) * 0.9, app.palette)
+        const g = glow(Math.abs(c + y * 2 - pos), r.width) * r.strength
+        if (g > 0) fg = mix(fg, r.to ?? "forge_light", g, app.palette)
       }
       const last = line[line.length - 1]
       if (last && last.style?.fg === fg) last.text += ch
@@ -90,9 +99,6 @@ function markRows(app: App, now: number): Line[] {
     return line
   })
 }
-
-/** True while the wordmark's light moves at `now`. */
-export const sweeping = (now: number) => now % LOOP_MS < SWEEP_MS
 
 const KEYS: [string, string][] = [
   ["enter", "type a message"],

@@ -151,7 +151,9 @@ test("a status segment's spin span turns", async () => {
   expect(at(0)).toEndWith(`${spinnerFrame(0)} 2 agents`)
   expect(at(400)).toEndWith(`${spinnerFrame(400)} 2 agents`)
   expect(spinnerFrame(0)).not.toBe(spinnerFrame(400))
-  expect(w.app.animate(0).moving).toBe(true)
+  // The frame clock comes back for the next spinner frame, 80 ms on (the home screen's light rests till 6000).
+  screen(w.app, 60, 12, 3010)
+  expect(w.app.animator.next).toBe(3040)
 })
 
 const shown = (w: World, columns = 60, rows = 16) => frameText(screen(w.app, columns, rows))

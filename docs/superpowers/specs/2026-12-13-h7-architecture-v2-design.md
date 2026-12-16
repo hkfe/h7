@@ -515,11 +515,24 @@ terminal says). Every glyph is one Cascadia Mono has.
   scrolling; Enter, Shift+Enter, Ctrl+J, recall, `[Pasted N lines]`,
   Windows paste detection. Plugin panels are dim boxes above the input;
   notices are lines in the chat. Toasts show on the hint line.
-- Smoothness: a frame clock runs at about 60 fps only while something
-  moves (the spinner, a streamed answer, the wheel). Streamed text comes
+- Smoothness: one frame clock for the whole window (`ui/clock.ts`). While
+  something moves it ticks on OpenTUI's shared animation clock, whose due
+  times are whole multiples of the frame period, at the motion piece's
+  `fps` (60): frames come at a steady pace, and a late one is not
+  followed by a burst. A frame that is due lays the window out once and
+  runs every animation in it in one pass (`ui/motion.ts`), however many
+  there are; the renderer then paints once, writing only the cells that
+  changed. Changes from the server or the keyboard wait for the next tick
+  too, so they share the frame's one paint. Each animation says when it
+  next looks different: nothing moving stops the clock (no timers left),
+  and a long rest (the home screen's light) sleeps until it ends. If
+  frames take longer than the terminal can take, the rate steps down (48,
+  40, 30, ... fps) and back up once they are quick. Streamed text comes
   out at an even pace, catching up within about 150 ms. Finished answers
   keep their rendered rows, so Markdown is parsed once per answer and
-  width.
+  width. With `motion.reduced`, every animation is a still frame, the
+  wheel jumps, streamed text shows at once, and the clock wakes only for
+  the working line's seconds.
 - Glyphs stay within Cascadia Mono, Windows Terminal's font: `● └ · + × *
   ❯ ╭ ╮ ╰ ╯ │ ─ • ◦ □ ■ ✓ ↑ ↓ …`. It has none of Claude Code's `⎿ ✻ ✢ ✳ ✶
   ✽`, so the summary hangs off `└` and the stars are `*` and a `· + × *`
