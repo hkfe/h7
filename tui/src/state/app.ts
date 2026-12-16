@@ -5,9 +5,10 @@ import type { EventMessage, Request, Results, UiMessage } from "../connection/cl
 import { Burst, type Input } from "../input/burst"
 import { Composer } from "../input/composer"
 import type { Key } from "../input/key"
-import type { Chat, Command, Event, SessionInfo, UiPiece } from "../protocol"
+import type { Chat, Command, Event, KeyBinding, SessionInfo, UiPiece } from "../protocol"
 import { Reveal } from "../ui/reveal"
 import { Scroll } from "../ui/scroll"
+import { FALLBACK, type Palette } from "../ui/theme"
 import { type Doing, SPINNER_STEP_MS, spinnerFrame } from "../ui/spinner"
 import { type Line, type Style, pluginStyle, span } from "../view/text"
 import { running } from "../view/tools"
@@ -114,6 +115,11 @@ export class App {
   reveal = new Reveal()
   /** `?` on an empty input: the shortcuts show under it. */
   shortcuts = false
+  /** The colours, from the server's theme; the built-in ember until it comes. */
+  palette: Palette = FALLBACK
+  /** Keys scripts bound: sent to the server when the TUI does not use them. */
+  bindings: KeyBinding[] = []
+  private uiLoaded = false
   quit = false
   private turnStarted: number | undefined
   /** A message was sent and the server has not said the turn started yet. */
@@ -242,8 +248,21 @@ export class App {
 
   // Sessions.
 
+  /** The folder's theme and keys from the server's scripts. */
+  async loadUi() {
+    this.uiLoaded = true
+    try {
+      const { pieces } = await this.server.request({ type: "ui.load", cwd: this.cwd })
+      for (const item of pieces) this.piece({ type: "ui", ui_id: item.ui_id, piece: item.piece })
+      this.changed()
+    } catch {
+      // An older server, or none: the built-in look.
+    }
+  }
+
   /** Opens a chat, or a new one without `chatId`. */
   async open(chatId?: string, cwd = this.cwd) {
+    if (!this.uiLoaded) await this.loadUi()
     const previous = this.session
     const opened = await this.server.request({ type: "session.open", cwd, ...(chatId ? { chat_id: chatId } : {}) })
     if (previous && previous.session_id !== opened.session.session_id) {
@@ -424,11 +443,21 @@ export class App {
       case "action":
         this.action(piece.name)
         break
+      case "theme":
+        this.palette = { ...FALLBACK, ...piece.colors }
+        break
+      case "keys":
+        this.bindings = piece.bindings
+        break
+      default:
+        break
     }
   }
 
   private action(name: Extract<UiPiece, { kind: "action" }>["name"]) {
     switch (name) {
+      case "open_agent":
+        return
       case "resume":
         return void this.openChatPicker()
       case "help":

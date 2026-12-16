@@ -12,7 +12,7 @@ import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import type { App } from "../state/app"
 import type { Line } from "../view/text"
 import { screen } from "./screen"
-import { DEFAULT_BG, DEFAULT_FG, selectionColors, styledText, type ThemeName } from "./theme"
+import { DEFAULT_BG, DEFAULT_FG, type Palette, selectionColors, styledText } from "./theme"
 
 /** The frame clock's period while something moves. */
 const FRAME_MS = 16
@@ -20,7 +20,7 @@ const FRAME_MS = 16
 /** Lines as one text node; redrawn only when they change. */
 function Lines(props: {
   lines: Line[]
-  theme: ThemeName
+  palette: Palette
   selectable?: boolean
   onMouseUp?: (event: MouseEvent) => void
   onMouseDrag?: (event: MouseEvent) => void
@@ -29,19 +29,19 @@ function Lines(props: {
   let node: TextRenderable | undefined
   let last = ""
   createEffect(() => {
-    const key = JSON.stringify(props.lines)
+    const key = JSON.stringify(props.lines) + JSON.stringify(props.palette)
     if (!node || key === last) return
     last = key
     // Solid's `content` prop takes strings only; styled text goes in directly.
-    node.content = styledText(props.lines, props.theme)
+    node.content = styledText(props.lines, props.palette)
   })
-  const selection = selectionColors(props.theme)
+  const selection = selectionColors()
   return (
     <text
       ref={node}
       fg={DEFAULT_FG}
       bg={DEFAULT_BG}
-      // The selection has its own text and background: it reads on dark and light terminals.
+      // The selection has its own text and background.
       selectionBg={selection.bg}
       selectionFg={selection.fg}
       height={props.lines.length}
@@ -55,7 +55,7 @@ function Lines(props: {
   )
 }
 
-export function Window(props: { app: App; theme: ThemeName }) {
+export function Window(props: { app: App }) {
   const renderer = useRenderer()
   const app = props.app
   const [rev, setRev] = createSignal(0)
@@ -144,18 +144,18 @@ export function Window(props: { app: App; theme: ThemeName }) {
         if (direction === "up" || direction === "down") app.wheel(direction)
       }}
     >
-      <Lines lines={current().top} theme={props.theme} />
+      <Lines lines={current().top} palette={app.palette} />
       <Lines
         lines={current().chat}
-        theme={props.theme}
+        palette={app.palette}
         selectable
         onMouseUp={click}
         // While text is selected the chat stays put, so the selection stays on its text.
         onMouseDown={() => app.scroll.release()}
         onMouseDrag={() => app.scroll.hold()}
       />
-      <Lines lines={current().overlay} theme={props.theme} />
-      <Lines lines={current().bottom} theme={props.theme} />
+      <Lines lines={current().overlay} palette={app.palette} />
+      <Lines lines={current().bottom} palette={app.palette} />
     </box>
   )
 }

@@ -10,7 +10,6 @@ import { CLIENT_VERSION, Client } from "./connection/client"
 import { connectOrStart } from "./connection/start"
 import { fromTerminal } from "./input/terminal"
 import { App } from "./state/app"
-import { pickTheme } from "./ui/theme"
 import { Window } from "./ui/window"
 
 /** Leaves the alternate screen: the terminal shows what it showed before `h7`. */
@@ -43,7 +42,6 @@ async function run(args: Extract<Args, { kind: "run" }>) {
     targetFps: 60,
     useKittyKeyboard: { events: process.platform === "win32" },
   })
-  const theme = pickTheme({ env: process.env.H7_THEME, home: h7Home(), detected: renderer.themeMode })
   let leaving = false
   const leave = async (code: number, message?: string) => {
     if (leaving) return
@@ -65,7 +63,7 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   app.onChange(() => {
     if (app.quit) void leave(0)
   })
-  await render(() => <Window app={app} theme={theme} />, renderer)
+  await render(() => <Window app={app} />, renderer)
 }
 
 async function stop() {

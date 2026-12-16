@@ -1,25 +1,11 @@
 // Styled text as the TUI draws it: lines of spans, measured in terminal
 // columns, wrapped to a width. Nothing here knows about OpenTUI.
 
-/** Named colours plugins may use; the theme picks their shades. */
-export type PluginColor = "accent" | "green" | "red" | "yellow" | "blue" | "magenta" | "cyan"
-
 /**
- * Every named colour. Text without a colour is the terminal's own
- * foreground, and nothing has a background but the few that may:
- * `added` and `removed` (diff lines). The selection is the window's.
+ * A colour: a palette name (`accent`, `t3`, `user_bg`, ...), a `#rrggbb`,
+ * or `fg`, the terminal's own text colour. The theme module resolves it.
  */
-export type Color =
-  | PluginColor
-  /** The terminal's default foreground. */
-  | "fg"
-  /** Secondary text: hints, borders, summaries. */
-  | "dim"
-  /** Inline code and the permission mode (a blue-violet). */
-  | "violet"
-  /** Diff line backgrounds. */
-  | "added"
-  | "removed"
+export type Color = string
 
 export interface Style {
   fg?: Color
@@ -32,6 +18,8 @@ export interface Style {
   underline?: boolean
   /** A link the terminal can open (OSC 8). */
   link?: string
+  /** The text is a spinner frame, turned as time goes. */
+  spin?: boolean
 }
 
 export interface Span {
@@ -46,6 +34,9 @@ export const span = (text: string, style?: Style): Span => (style ? { text, styl
 export const DIM: Style = { dim: true }
 export const BOLD: Style = { bold: true }
 export const ACCENT: Style = { fg: "accent" }
+
+/** A style by palette name, with bold. */
+export const ink = (fg: Color, more: Style = {}): Style => ({ fg, ...more })
 
 /** A line's text without styles. */
 export function plain(line: Line): string {
@@ -178,15 +169,24 @@ function row(cells: Cell[]): Line {
   return spans
 }
 
-const COLORS = new Set<string>(["accent", "green", "red", "yellow", "blue", "magenta", "cyan"] satisfies PluginColor[])
-
-/** A style a plugin sent; its `fg: "dim"` is the dim attribute. */
-export function pluginStyle(style?: { fg?: string; bold?: boolean; dim?: boolean; italic?: boolean }): Style | undefined {
+/** A style a plugin sent: colours by palette name or `#rrggbb`. */
+export function pluginStyle(style?: {
+  fg?: string
+  bg?: string
+  bold?: boolean
+  dim?: boolean
+  italic?: boolean
+  underline?: boolean
+  spin?: boolean
+}): Style | undefined {
   if (!style) return undefined
   const out: Style = {}
-  if (style.fg && COLORS.has(style.fg)) out.fg = style.fg as PluginColor
-  if (style.fg === "dim" || style.dim) out.dim = true
+  if (style.fg) out.fg = style.fg
+  if (style.bg) out.bg = style.bg
+  if (style.dim && !style.fg) out.fg = "t3"
   if (style.bold) out.bold = true
   if (style.italic) out.italic = true
+  if (style.underline) out.underline = true
+  if (style.spin) out.spin = true
   return out
 }

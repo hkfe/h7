@@ -20,6 +20,10 @@ export interface Script {
   chats?: (Chat & { transcript?: Event[] })[]
   /** Extra commands (Claude's, skills, ...), after the built-ins and demo scripts. */
   commands?: Command[]
+  /** What `ui.load` gives: the theme and keys. */
+  ui?: UiPiece[]
+  /** Keys a script takes, with the pieces it shows for each. */
+  keys?: Record<string, UiPiece[]>
   turns: Turn[]
 }
 
@@ -66,6 +70,8 @@ export class MockServer {
   private server: NetServer | undefined
   private sessions = new Map<string, Session>()
   private picks = new Map<string, (value: unknown) => void>()
+  /** Every `ui.key` request, in order. */
+  readonly keys: Extract<ClientMessage, { type: "ui.key" }>[] = []
   private nextId = 1
   private connections = new Set<Connection>()
   private segments = new Set<string>()
@@ -226,6 +232,16 @@ export class MockServer {
         this.picks.delete(m.ui_id)
         this.ok(c, m.id)
         return resolve?.(m.value)
+      }
+      case "ui.load":
+        return this.ok(c, m.id, { pieces: (this.script.ui ?? []).map((piece, i) => ({ ui_id: `l${i}`, piece })) })
+      case "ui.key": {
+        this.keys.push(m)
+        const shown = this.script.keys?.[m.view ? `${m.view}:${m.key}` : m.key]
+        for (const piece of shown ?? []) {
+          this.write(c, { type: "ui", ui_id: `k${this.keys.length}`, ...(m.session_id ? { session_id: m.session_id } : {}), piece })
+        }
+        return this.ok(c, m.id, { handled: shown !== undefined })
       }
       case "server.stop":
         this.ok(c, m.id)
