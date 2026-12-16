@@ -5,7 +5,7 @@ import type { EventMessage, Request, Results, UiMessage } from "../connection/cl
 import { Burst, type Input } from "../input/burst"
 import { Composer } from "../input/composer"
 import type { Key } from "../input/key"
-import type { Chat, Command, Event, KeyBinding, SessionInfo, UiPiece } from "../protocol"
+import type { Agent, Chat, Command, Decision, Event, KeyBinding, SessionInfo, UiPiece } from "../protocol"
 import { Reveal } from "../ui/reveal"
 import { Scroll } from "../ui/scroll"
 import { FALLBACK, type Palette } from "../ui/theme"
@@ -16,7 +16,9 @@ import { running } from "../view/tools"
 import { folds, type Item, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query } from "./menu"
 import { Picker, chatPicker } from "./picker"
-import { Questions } from "./questions"
+import { approvalOptions } from "../ui/cards"
+import { grouped } from "../ui/menu"
+import { Questions, type Step } from "./questions"
 
 const HELP: [string, string][] = [
   ["enter", "send"],
@@ -48,8 +50,8 @@ export interface Server {
 }
 
 export type Card =
-  | { kind: "approval"; requestId: string; tool: string; input: unknown }
-  | { kind: "questions"; questions: Questions }
+  | { kind: "approval"; requestId: string; tool: string; input: unknown; always?: string; agentId?: string }
+  | { kind: "questions"; questions: Questions; agentId?: string }
 
 /** The request a card answers. */
 const cardId = (card: Card) => (card.kind === "approval" ? card.requestId : card.questions.requestId)
@@ -94,6 +96,8 @@ export class App {
   picker: PickerState | undefined
   /** The highlighted `/` menu entry. */
   menuSelected = 0
+  /** The first row the menu shows. */
+  menuTop = 0
   commands: Command[] = []
   /** Status segments from plugins, by key: on the right of the top bar. */
   segments = new Map<string, Segment>()
@@ -124,6 +128,8 @@ export class App {
   quit = false
   /** When the first box still waiting on the user came. */
   private askedAt: number | undefined
+  /** The session's subagents, by id. */
+  agents = new Map<string, Agent>()
   /** How long the last turn took and what it wrote, until the next one. */
   worked: { ms: number; tokens: number } | undefined
   /** Output tokens of the running turn so far. */
@@ -264,7 +270,13 @@ export class App {
 
   /** True while a subagent runs. */
   agentsRunning(): boolean {
+    for (const agent of this.agents.values()) if (agent.state === "running" || agent.state === "waiting") return true
     return false
+  }
+
+  /** The subagent `id`, when known. */
+  agentOf(id: string | undefined): Agent | undefined {
+    return id === undefined ? undefined : this.agents.get(id)
   }
 
   /** The spinner's frame at `now` while a turn runs; running tools show it. */
@@ -343,6 +355,7 @@ export class App {
     this.scroll.toBottom()
     this.cost = 0
     this.context = { used: 0, window: 0 }
+    this.agents.clear()
     this.transcript = new Transcript(session.cwd || this.cwd)
     this.recent = []
     this.recentSelected = undefined
@@ -410,11 +423,18 @@ export class App {
       case "approval_needed":
         if (this.cards.length === 0) this.cardChoice = 0
         if (this.cards.length === 0) this.askedAt = this.now()
-        this.cards.push({ kind: "approval", requestId: event.request_id, tool: event.tool, input: event.input })
+        this.cards.push({
+          kind: "approval",
+          requestId: event.request_id,
+          tool: event.tool,
+          input: event.input,
+          always: event.always,
+          agentId: event.agent_id,
+        })
         break
       case "question":
         if (this.cards.length === 0) this.askedAt = this.now()
-        this.cards.push({ kind: "questions", questions: new Questions(event.request_id, event.questions) })
+        this.cards.push({ kind: "questions", questions: new Questions(event.request_id, event.questions), agentId: event.agent_id })
         break
       case "approval_cancelled":
         this.cards = this.cards.filter((c) => cardId(c) !== event.request_id)
@@ -425,6 +445,9 @@ export class App {
         break
       case "usage":
         this.turnTokens = event.output_tokens
+        break
+      case "agent":
+        this.agents.set(event.agent.id, event.agent)
         break
       case "turn_ended":
         this.cards = []
@@ -598,7 +621,7 @@ export class App {
     if (this.editing !== undefined || this.cards.length > 0) return undefined
     const q = query(this.composer.text())
     if (q === undefined) return undefined
-    const shown = filter(this.commands, q)
+    const shown = grouped(filter(this.commands, q), q)
     return shown.length > 0 ? shown : undefined
   }
 
@@ -735,21 +758,29 @@ export class App {
   }
 
   /**
-   * An approval: 1 or y allows, 2 or e edits the input first, 3, n or Esc
-   * says no and stops the turn, so the user can say what to do instead.
+   * An approval: 1 or y allows; 2 allows and stops asking for the rest of
+   * the session, when Claude offers it; the last, n or Esc says no and
+   * stops the turn, so the user can say what to do instead. e edits the
+   * input first.
    */
   private approvalKey(key: Key, card: Extract<Card, { kind: "approval" }>) {
-    const keys: Record<string, string> = { "1": "y", y: "y", "2": "e", e: "e", "3": "n", n: "n" }
-    let choice: string
+    const options = approvalOptions(card)
+    const last = options.length - 1
+    let answer: "yes" | "always" | "no" | "edit"
+    const n = key.name === "char" && !key.ctrl && /^[1-9]$/.test(key.char ?? "") ? Number(key.char) - 1 : undefined
     if (key.name === "up") return void (this.cardChoice = Math.max(0, this.cardChoice - 1))
-    if (key.name === "down") return void (this.cardChoice = Math.min(2, this.cardChoice + 1))
-    if (key.name === "enter") choice = ["y", "e", "n"][Math.min(2, this.cardChoice)]!
-    else if (key.name === "char" && !key.ctrl && keys[key.char ?? ""]) choice = keys[key.char!]!
-    else if (key.name === "escape") choice = "n"
+    if (key.name === "down") return void (this.cardChoice = Math.min(last, this.cardChoice + 1))
+    if (key.name === "enter") answer = options[Math.min(last, this.cardChoice)]!.answer
+    else if (n !== undefined && n <= last) answer = options[n]!.answer
+    else if (key.name === "char" && !key.ctrl && key.char === "y") answer = "yes"
+    else if (key.name === "char" && !key.ctrl && key.char === "n") answer = "no"
+    else if (key.name === "char" && !key.ctrl && key.char === "e") answer = "edit"
+    else if (key.name === "escape") answer = "no"
     else return
     this.cardChoice = 0
-    if (choice === "y") this.approve(card.requestId, { decision: "allow" })
-    else if (choice === "n") {
+    if (answer === "yes") this.approve(card.requestId, { decision: "allow" })
+    else if (answer === "always") this.approve(card.requestId, { decision: "always" })
+    else if (answer === "no") {
       this.approve(card.requestId, { decision: "deny", reason: "The user said no and will say what to do instead." })
       if (this.session?.busy) this.interrupt()
     } else {
@@ -758,7 +789,7 @@ export class App {
     }
   }
 
-  private approve(requestId: string, answer: { decision: "allow" | "deny"; input?: unknown; reason?: string }) {
+  private approve(requestId: string, answer: { decision: Decision; input?: unknown; reason?: string }) {
     this.cards = this.cards.filter((c) => cardId(c) !== requestId)
     const session = this.session
     if (!session) return
@@ -768,33 +799,46 @@ export class App {
   }
 
   private questionKey(key: Key, questions: Questions): void {
+    let step: Step = "stay"
+    if (questions.typing !== undefined) {
+      if (key.name === "char" && key.char && !key.ctrl && !key.alt) step = questions.type(key.char)
+      else if (key.name === "enter" || key.name === "escape" || key.name === "backspace") step = questions.type(key.name)
+      return this.questionStep(step, questions)
+    }
     // A number picks that option: a single choice answers at once, a multiple one ticks it.
     const n = key.name === "char" && !key.ctrl && /^[1-9]$/.test(key.char ?? "") ? Number(key.char) - 1 : undefined
-    const count = questions.current()?.options.length ?? 0
+    const count = questions.reviewing() ? 2 : (questions.current()?.options.length ?? 0) + 1
     if (n !== undefined && n < count) {
       questions.cursor = n
-      if (questions.current()?.multi_select) return questions.toggle()
-      return this.questionKey({ name: "enter" }, questions)
+      if (questions.current()?.multi_select && n < count - 1) return questions.toggle()
+      return this.questionStep(questions.choose(), questions)
     }
     if (key.name === "up") questions.moveBy(-1)
     else if (key.name === "down") questions.moveBy(1)
+    else if (key.name === "tab" && key.shift) questions.go(-1)
+    else if (key.name === "tab") questions.go(1)
+    else if (key.name === "left") questions.go(-1)
+    else if (key.name === "right") questions.go(1)
     else if (key.name === "char" && key.char === " ") questions.toggle()
-    else if (key.name === "enter") {
-      if (!questions.choose()) return
-      this.cards.shift()
-      const session = this.session
-      if (!session) return
-      this.server
-        .request({
-          type: "session.answer",
-          session_id: session.session_id,
-          request_id: questions.requestId,
-          answers: questions.answers,
-        })
-        .catch((error) => this.fail("could not answer", error))
-    } else if (key.name === "escape") {
-      this.approve(questions.requestId, { decision: "deny", reason: "The user dismissed the questions." })
-    }
+    else if (key.name === "enter") step = questions.choose()
+    else if (key.name === "escape") step = "cancel"
+    this.questionStep(step, questions)
+  }
+
+  private questionStep(step: Step, questions: Questions) {
+    if (step === "cancel") return this.approve(questions.requestId, { decision: "deny", reason: "The user dismissed the questions." })
+    if (step !== "submit") return
+    this.cards = this.cards.filter((c) => cardId(c) !== questions.requestId)
+    const session = this.session
+    if (!session) return
+    this.server
+      .request({
+        type: "session.answer",
+        session_id: session.session_id,
+        request_id: questions.requestId,
+        answers: questions.answers,
+      })
+      .catch((error) => this.fail("could not answer", error))
   }
 
   private pickerKey(key: Key) {

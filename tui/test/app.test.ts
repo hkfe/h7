@@ -128,7 +128,8 @@ test("arrow keys choose an approval option; No denies and stops the turn", async
   await approval(w)
   press(w.app, "down")
   press(w.app, "down")
-  expect(w.app.cardChoice).toBe(2)
+  // Yes and No: Claude offered no "don't ask again".
+  expect(w.app.cardChoice).toBe(1)
   press(w.app, "enter")
   await waitFor(() => sent(w, "session.interrupt").length > 0, "the interrupt")
   expect(sent(w, "session.approve")[0]).toMatchObject({ decision: "deny" })
@@ -141,6 +142,17 @@ test("number keys answer an approval: 1 allows", async () => {
   press(w.app, { name: "char", char: "1" })
   await waitFor(idle(w), "the turn")
   expect(sent(w, "session.approve")[0]).toMatchObject({ decision: "allow" })
+  expect(sent(w, "session.interrupt")).toEqual([])
+})
+
+test("2 allows and stops asking for the rest of the session, when Claude offers it", async () => {
+  w = await world()
+  await approval(w)
+  const card = w.app.cards[0]!
+  if (card.kind === "approval") card.always = "Write"
+  press(w.app, { name: "char", char: "2" })
+  await waitFor(() => sent(w, "session.approve").length > 0, "the answer")
+  expect(sent(w, "session.approve")[0]).toMatchObject({ request_id: "r1", decision: "always" })
   expect(sent(w, "session.interrupt")).toEqual([])
 })
 

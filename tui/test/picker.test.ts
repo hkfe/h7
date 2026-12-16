@@ -36,17 +36,43 @@ test("ages are short words", () => {
   expect(ago(now - 30 * 86_400_000, now)).toBe("4w")
 })
 
-test("single and multi-select answers", () => {
+test("single and multi-select answers, then the review", () => {
   const options = ["A", "B", "C"].map((label) => ({ label, description: "" }))
   const q = new Questions("r", [
     { question: "One?", header: "H", multi_select: false, options },
     { question: "Many?", header: "H", multi_select: true, options },
   ])
   q.moveBy(1)
-  expect(q.choose()).toBe(false)
+  expect(q.choose()).toBe("stay")
   q.toggle()
   q.moveBy(2)
   q.toggle()
-  expect(q.choose()).toBe(true)
+  expect(q.choose()).toBe("stay")
+  expect(q.reviewing()).toBe(true)
   expect(q.answers).toEqual({ "One?": "B", "Many?": "A, C" })
+  // Back to change one, then on to the review again.
+  q.go(-1)
+  expect(q.index).toBe(1)
+  q.go(1)
+  q.moveBy(1)
+  expect(q.choose()).toBe("cancel")
+  q.moveBy(-1)
+  expect(q.choose()).toBe("submit")
+})
+
+test("Other takes a typed answer; one question goes at once", () => {
+  const q = new Questions("r", [{ question: "Where?", header: "Location", multi_select: false, options: [{ label: "here", description: "" }] }])
+  q.moveBy(5)
+  expect(q.cursor).toBe(1)
+  expect(q.choose()).toBe("stay")
+  expect(q.typing).toBe("")
+  for (const c of "only $X") q.type(c)
+  q.type("backspace")
+  expect(q.type("escape")).toBe("stay")
+  expect(q.typing).toBeUndefined()
+  q.choose()
+  expect(q.typing).toBe("")
+  for (const c of "there") q.type(c)
+  expect(q.type("enter")).toBe("submit")
+  expect(q.answers).toEqual({ "Where?": "there" })
 })

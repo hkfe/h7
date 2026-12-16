@@ -1,17 +1,27 @@
-// An AskUserQuestion call being answered, one question at a time.
+// An AskUserQuestion call being answered, one question at a time. Each
+// question has its options and an `Other` to type into; with several,
+// Tab and Shift+Tab move between them and a last step reviews the answers
+// before they go.
 
 import type { Event } from "../protocol"
 
 export type Question = Extract<Event, { kind: "question" }>["questions"][number]
 
+/** What a key did: moved on, sent the answers, or cancelled. */
+export type Step = "stay" | "submit" | "cancel"
+
 export class Questions {
-  /** The question shown. */
+  /** The question shown; `questions.length` is the review. */
   index = 0
-  /** The highlighted option. */
+  /** The highlighted option; the one after the options is `Other`. */
   cursor = 0
-  /** Ticked options of a multi-select question. */
+  /** Ticked options of the shown multi-select question. */
   ticked = new Set<number>()
   answers: Record<string, string> = {}
+  /** The answer being typed into `Other`, while it is. */
+  typing: string | undefined
+  /** What was typed into each question's `Other`. */
+  private others = new Map<number, string>()
 
   constructor(
     readonly requestId: string,
@@ -22,30 +32,98 @@ export class Questions {
     return this.questions[this.index]
   }
 
+  /** True on the last step of several questions: the review. */
+  reviewing(): boolean {
+    return this.questions.length > 1 && this.index >= this.questions.length
+  }
+
+  /** True once question `i` has an answer. */
+  answered(i: number): boolean {
+    const question = this.questions[i]
+    return question !== undefined && this.answers[question.question] !== undefined
+  }
+
+  /** What was typed into question `i`'s `Other`. */
+  typed(i: number): string | undefined {
+    return this.others.get(i)
+  }
+
+  /** Options to move between: the options and `Other`, or Submit and Cancel. */
+  private count(): number {
+    if (this.reviewing()) return 2
+    return (this.current()?.options.length ?? 0) + 1
+  }
+
   moveBy(step: number) {
-    const count = this.current()?.options.length ?? 0
-    if (count > 0) this.cursor = Math.min(count - 1, Math.max(0, this.cursor + step))
+    this.cursor = Math.min(this.count() - 1, Math.max(0, this.cursor + step))
   }
 
   /** Space: ticks or unticks the highlighted option of a multi-select. */
   toggle() {
-    if (!this.current()?.multi_select) return
+    const question = this.current()
+    if (!question?.multi_select || this.cursor >= question.options.length) return
     if (!this.ticked.delete(this.cursor)) this.ticked.add(this.cursor)
   }
 
-  /** Enter: records the answer and moves on. True when all are answered. */
-  choose(): boolean {
-    const question = this.current()
-    if (!question) return true
-    const picked =
-      question.multi_select && this.ticked.size > 0 ? [...this.ticked].sort((a, b) => a - b) : [this.cursor]
-    this.answers[question.question] = picked
-      .map((i) => question.options[i]?.label)
-      .filter((l) => l !== undefined)
-      .join(", ")
-    this.index++
+  /** Tab and Shift+Tab: to the next or the previous step. */
+  go(step: number) {
+    const last = this.questions.length > 1 ? this.questions.length : this.questions.length - 1
+    this.show(Math.min(last, Math.max(0, this.index + step)))
+  }
+
+  private show(index: number) {
+    this.index = index
     this.cursor = 0
     this.ticked.clear()
-    return this.index >= this.questions.length
+    this.typing = undefined
+  }
+
+  /** Enter. */
+  choose(): Step {
+    if (this.reviewing()) return this.cursor === 0 ? "submit" : "cancel"
+    const question = this.current()
+    if (!question) return "submit"
+    if (this.cursor === question.options.length) {
+      this.typing = this.others.get(this.index) ?? ""
+      return "stay"
+    }
+    const picked = question.multi_select && this.ticked.size > 0 ? [...this.ticked].sort((a, b) => a - b) : [this.cursor]
+    this.answer(
+      picked
+        .map((i) => question.options[i]?.label)
+        .filter((l) => l !== undefined)
+        .join(", "),
+    )
+    return this.next()
+  }
+
+  /** While typing into `Other`: a character, Backspace, Enter, Esc. */
+  type(key: "enter" | "escape" | "backspace" | string): Step {
+    if (this.typing === undefined) return "stay"
+    if (key === "escape") this.typing = undefined
+    else if (key === "backspace") this.typing = [...this.typing].slice(0, -1).join("")
+    else if (key === "enter") {
+      const text = this.typing.trim()
+      this.typing = undefined
+      if (!text) return "stay"
+      this.others.set(this.index, text)
+      this.answer(text)
+      return this.next()
+    } else this.typing += key
+    return "stay"
+  }
+
+  private answer(text: string) {
+    const question = this.current()
+    if (question) this.answers[question.question] = text
+  }
+
+  /** On to the next question, the review, or done. */
+  private next(): Step {
+    const single = this.questions.length === 1
+    if (single) return "submit"
+    // The next question; after the last, the review.
+    this.show(this.index + 1)
+    return "stay"
   }
 }

@@ -53,8 +53,8 @@
     {
       "match": "create|write|edit",
       "steps": [
-        { "event": { "kind": "approval_needed", "request_id": "r1", "tool": "Write", "input": { "file_path": "probe.txt", "content": "probe\n" } } },
         { "event": { "kind": "tool_call", "id": "t3", "name": "Write", "input": { "file_path": "probe.txt", "content": "probe\n" } } },
+        { "event": { "kind": "approval_needed", "request_id": "r1", "tool": "Write", "input": { "file_path": "probe.txt", "content": "probe\n" } } },
         { "delay": 200 },
         { "event": { "kind": "tool_result", "id": "t3", "output": "ok", "is_error": false } },
         { "event": { "kind": "tool_call", "id": "t4", "name": "Edit", "input": { "file_path": "probe.txt", "old_string": "probe", "new_string": "probe\nmore" } } },

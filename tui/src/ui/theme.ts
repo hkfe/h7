@@ -74,6 +74,7 @@ export const FALLBACK: Palette = {
   src_project: "#a3cf8a",
   src_skill: "#d6a7d0",
   src_plugin: "#8fc1b6",
+  src_script: "#e7a87c",
   gold: "#ffd08a",
   forge_1: "#ffd08a",
   forge_2: "#ffa552",
