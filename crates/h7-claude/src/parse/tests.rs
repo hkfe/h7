@@ -109,6 +109,7 @@ fn can_use_tool_becomes_approval_needed() {
         request_id: "c77288bc-646e-43e9-ab69-6646ede63098".into(),
         tool: "Write".into(),
         input: json!({"file_path": "REDACTED_PATH\\probe.txt", "content": "hi"}),
+        tool_use_id: Some("toolu_011mNBy9tWuWGH5PZGajhN3h".into()),
     }));
 }
 
@@ -128,6 +129,7 @@ fn ask_user_question_becomes_a_question() {
         request_id,
         questions,
         input,
+        ..
     }) = events.iter().find(|e| matches!(e, Event::Question { .. }))
     else {
         panic!("no Question: {events:?}");
@@ -222,11 +224,50 @@ fn a_line_that_is_not_json_is_a_notice() {
     assert!(parser.line(r#"{"type":"rate_limit_event"}"#).is_empty());
 }
 
+const SUBAGENTS: &str = include_str!("../../tests/fixtures/subagents.jsonl");
+
 #[test]
-fn subagent_lines_are_skipped() {
+fn subagent_lines_are_nested_under_their_task() {
+    let events = parse_all(SUBAGENTS);
+    let nested: Vec<&Event> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Nested { parent, event } if parent == "toolu_task1" => Some(event.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(nested[0], Event::ToolCall { name, .. } if name == "TodoWrite"));
+    assert!(nested.contains(&&Event::Text {
+        text: "The auth module is fine.".into()
+    }));
+    assert!(nested.contains(&&Event::Usage { output_tokens: 40 }));
+    assert!(
+        nested
+            .iter()
+            .any(|e| matches!(e, Event::ToolResult { id, .. } if id == "toolu_n2"))
+    );
+    // The main chat's own events stay as they are.
+    assert!(events.contains(&Event::Text {
+        text: "Done.".into()
+    }));
+    let approval = events
+        .iter()
+        .find_map(|e| match e {
+            Event::ApprovalNeeded { tool_use_id, .. } => tool_use_id.clone(),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(approval, "toolu_n2");
+}
+
+#[test]
+fn a_subagent_message_counts_its_tokens_once() {
     let mut parser = Parser::new();
-    let line = r#"{"type":"assistant","parent_tool_use_id":"toolu_x","message":{"content":[{"type":"text","text":"inner"}]}}"#;
-    assert!(parser.line(line).is_empty());
+    let line = r#"{"type":"assistant","parent_tool_use_id":"p","message":{"id":"m1","usage":{"output_tokens":9},"content":[{"type":"text","text":"a"}]}}"#;
+    assert_eq!(parser.line(line).len(), 2);
+    assert_eq!(parser.line(line).len(), 1);
+    let streamed = r#"{"type":"stream_event","parent_tool_use_id":"p","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"a"}}}"#;
+    assert!(parser.line(streamed).is_empty());
 }
 
 #[test]

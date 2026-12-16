@@ -15,10 +15,10 @@ mod ui;
 
 pub use event::{Event, Level, Question, QuestionOption};
 pub use message::{
-    ChatsListResult, ClientMessage, CommandRunResult, CommandsListResult, Decision, ErrorCode,
-    Scope, ServerMessage, SessionResult, SessionsListResult,
+    AgentResult, ChatsListResult, ClientMessage, CommandRunResult, CommandsListResult, Decision,
+    ErrorCode, Scope, ServerMessage, SessionResult, SessionsListResult,
 };
-pub use shapes::{Chat, Command, SessionInfo, Source};
+pub use shapes::{Agent, AgentState, Chat, Command, SessionInfo, Source, Todo};
 pub use ui::{Action, Color, PickOption, Span, Style, UiPiece};
 
 /// The protocol version both sides send in the handshake.

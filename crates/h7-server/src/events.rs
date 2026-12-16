@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use h7_core::Event as Core;
-use h7_protocol::{Event, Level, Question, QuestionOption};
+use h7_protocol::{Agent, AgentState, Event, Level, Question, QuestionOption, Todo};
 
 /// The protocol event for a core event, if clients see it. Model and mode
 /// changes show as `status` events instead (see [`Status`]).
@@ -46,11 +46,13 @@ pub fn convert(event: &Core) -> Option<Event> {
             request_id,
             tool,
             input,
+            ..
         } => Event::ApprovalNeeded {
             always: h7_core::Rule::for_request(&tool, &input).map(|r| r.label()),
             request_id,
             tool,
             input,
+            agent_id: None,
         },
         Core::Question {
             request_id,
@@ -59,6 +61,7 @@ pub fn convert(event: &Core) -> Option<Event> {
         } => Event::Question {
             request_id,
             questions: questions.into_iter().map(question).collect(),
+            agent_id: None,
         },
         Core::ApprovalCancelled { request_id } => Event::ApprovalCancelled { request_id },
         Core::Compacted { .. } => notice("conversation compacted", Level::Info),
@@ -79,7 +82,61 @@ pub fn convert(event: &Core) -> Option<Event> {
         },
         Core::Ended { reason } => Event::Ended { reason },
         Core::ModelChanged { .. } | Core::ModeChanged { .. } => return None,
+        // Subagent events come as `agent_event`s (see [`nested`]).
+        Core::Nested { .. } => return None,
     })
+}
+
+/// One event of subagent `agent_id`'s own stream, as clients see it:
+/// thinking is named after the agent and its index; token counts are in
+/// the agent's `tokens` instead.
+pub fn nested(agent_id: &str, index: u64, event: &Core) -> Option<Event> {
+    let inner = match event {
+        Core::Thinking { text } => Event::Thinking {
+            id: format!("{agent_id}-t{index}"),
+            text: text.clone(),
+            duration_ms: None,
+        },
+        Core::Usage { .. } => return None,
+        other => convert(other)?,
+    };
+    Some(Event::AgentEvent {
+        agent_id: agent_id.into(),
+        index,
+        event: Box::new(inner),
+    })
+}
+
+pub fn agent(a: &h7_core::Agent) -> Agent {
+    Agent {
+        id: a.id.clone(),
+        n: a.n,
+        name: a.name.clone(),
+        kind: a.kind.clone(),
+        state: match a.state {
+            h7_core::AgentState::Running => AgentState::Running,
+            h7_core::AgentState::Waiting => AgentState::Waiting,
+            h7_core::AgentState::Done => AgentState::Done,
+            h7_core::AgentState::Failed => AgentState::Failed,
+        },
+        action: a.action.clone(),
+        started_at: a.started_at,
+        ended_at: a.ended_at,
+        tools: a.tools,
+        tokens: a.tokens,
+        todos: todos(&a.todos),
+        result: a.result.clone(),
+    }
+}
+
+pub fn todos(list: &[h7_core::Todo]) -> Vec<Todo> {
+    list.iter()
+        .map(|t| Todo {
+            content: t.content.clone(),
+            status: t.status.clone(),
+            active_form: t.active_form.clone(),
+        })
+        .collect()
 }
 
 /// Extra events that follow a core event: a notice for a turn that ended

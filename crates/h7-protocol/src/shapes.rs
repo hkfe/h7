@@ -67,3 +67,57 @@ pub enum Source {
     Plugin,
     Script,
 }
+
+/// One of Claude's subagents (its `Task` tool), as the server follows it.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Agent {
+    /// The id of the tool call that started it.
+    pub id: String,
+    /// 1 for the session's first subagent, and so on.
+    pub n: u32,
+    /// The task's description, else its agent type.
+    pub name: String,
+    /// The agent type, e.g. `general-purpose`; empty if not given.
+    pub kind: String,
+    pub state: AgentState,
+    /// What it does now (or last did), e.g. `Bash cargo test`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// Unix time in milliseconds.
+    pub started_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<u64>,
+    /// Tool calls so far.
+    pub tools: u32,
+    /// Output tokens so far.
+    pub tokens: u64,
+    pub todos: Vec<Todo>,
+    /// The first line of its result, once it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    Running,
+    /// One of its approvals or questions waits for an answer.
+    Waiting,
+    Done,
+    Failed,
+}
+
+/// One item of a `TodoWrite` list.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Todo {
+    pub content: String,
+    /// `pending`, `in_progress` or `completed`.
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_form: Option<String>,
+}

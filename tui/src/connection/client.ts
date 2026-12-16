@@ -4,6 +4,7 @@
 import { connect, type Socket } from "node:net"
 
 import {
+  type AgentResult,
   type ChatsListResult,
   type ClientMessage,
   type CommandRunResult,
@@ -37,6 +38,7 @@ export interface Results {
   "session.interrupt": Record<string, never>
   "session.set_model": Record<string, never>
   "session.set_mode": Record<string, never>
+  "session.agent": AgentResult
   "sessions.list": SessionsListResult
   "commands.list": CommandsListResult
   "command.run": CommandRunResult

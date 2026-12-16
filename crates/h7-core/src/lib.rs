@@ -1,6 +1,7 @@
 //! The core API: chats and sessions. The TUI and scripts use only this;
 //! they never run `claude` or read Claude's files themselves.
 
+pub mod agents;
 mod home;
 pub mod rules;
 mod session;
@@ -8,11 +9,12 @@ mod session;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub use agents::{Agent, AgentState, Change, Todo};
 pub use h7_claude::{Approval, Event, Question, QuestionOption};
 pub use h7_history::{ChatSummary, Kind, SlashCommand, Source, with_cli_commands};
 pub use home::{AllExtras, ChatExtras, Config};
 pub use rules::Rule;
-pub use session::{Session, Status};
+pub use session::{Session, Status, Update};
 
 use h7_history::Entry;
 

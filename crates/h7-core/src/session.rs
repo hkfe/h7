@@ -11,7 +11,16 @@ use std::thread;
 use h7_claude::{Approval, Claude, Event, Launch};
 use serde_json::Value;
 
+use crate::agents::{Agent, Agents, Change, Todo};
 use crate::rules::Rule;
+
+/// What a session's listeners hear: its events, and what they changed
+/// about its subagents and todos.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Update {
+    Event(Event),
+    Agent(Change),
+}
 
 /// What a status line shows about a session.
 #[derive(Debug, Clone, PartialEq)]
@@ -52,6 +61,8 @@ struct State {
     /// What "don't ask again" allowed for the rest of the session.
     rules: Vec<Rule>,
     subscribers: Vec<Sender<Event>>,
+    listeners: Vec<Sender<Update>>,
+    agents: Agents,
     /// Counts processes, so events of an old one are ignored.
     generation: u64,
 }
@@ -65,6 +76,7 @@ impl Session {
         mode: Option<String>,
         history: Vec<Event>,
     ) -> Session {
+        let cwd_for_agents = cwd.clone();
         let status = Status {
             cwd,
             session_id,
@@ -84,6 +96,8 @@ impl Session {
             pending: HashMap::new(),
             rules: Vec::new(),
             subscribers: Vec::new(),
+            listeners: Vec::new(),
+            agents: Agents::new(&cwd_for_agents),
             generation: 0,
         };
         Session {
@@ -104,6 +118,33 @@ impl Session {
         let (sender, receiver) = mpsc::channel();
         self.state().subscribers.push(sender);
         receiver
+    }
+
+    /// Events and subagent changes from now on.
+    pub fn listen(&self) -> Receiver<Update> {
+        let (sender, receiver) = mpsc::channel();
+        self.state().listeners.push(sender);
+        receiver
+    }
+
+    /// The session's subagents, in the order they started.
+    pub fn agents(&self) -> Vec<Agent> {
+        self.state().agents.list()
+    }
+
+    /// The main agent's todo list.
+    pub fn todos(&self) -> Vec<Todo> {
+        self.state().agents.todos()
+    }
+
+    /// A subagent and its own events so far.
+    pub fn agent(&self, id: &str) -> Option<(Agent, Vec<Event>)> {
+        self.state().agents.get(id)
+    }
+
+    /// The subagent an open approval or question is from, if any.
+    pub fn agent_for_request(&self, request_id: &str) -> Option<String> {
+        self.state().agents.for_request(request_id)
     }
 
     pub fn status(&self) -> Status {
@@ -136,6 +177,7 @@ impl Session {
     pub fn approve(&self, request_id: &str, approval: Approval) -> io::Result<()> {
         let mut state = self.state();
         let (_, input) = state.pending.remove(request_id).unwrap_or_default();
+        state.answered(request_id);
         state.claude_mut()?.approve(request_id, &input, approval)
     }
 
@@ -163,6 +205,7 @@ impl Session {
     pub fn answer(&self, request_id: &str, answers: BTreeMap<String, String>) -> io::Result<()> {
         let mut state = self.state();
         let (_, input) = state.pending.remove(request_id).unwrap_or_default();
+        state.answered(request_id);
         state.claude_mut()?.answer(request_id, &input, &answers)
     }
 
@@ -241,8 +284,17 @@ fn pump(inner: Weak<Inner>, generation: u64, events: Receiver<Event>) {
             continue;
         }
         state.fold(&event);
+        let changes = state.agents.fold(&event, now_ms());
         state.broadcast(event);
+        state.tell(changes);
     }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 impl State {
@@ -325,6 +377,21 @@ impl State {
 
     fn broadcast(&mut self, event: Event) {
         self.subscribers.retain(|s| s.send(event.clone()).is_ok());
+        let update = Update::Event(event);
+        self.listeners.retain(|s| s.send(update.clone()).is_ok());
+    }
+
+    fn tell(&mut self, changes: Vec<Change>) {
+        for change in changes {
+            let update = Update::Agent(change);
+            self.listeners.retain(|s| s.send(update.clone()).is_ok());
+        }
+    }
+
+    /// An approval or question was answered: its subagent, if any, runs on.
+    fn answered(&mut self, request_id: &str) {
+        let changes = self.agents.answered(request_id);
+        self.tell(changes);
     }
 
     fn claude_mut(&mut self) -> io::Result<&mut Claude> {

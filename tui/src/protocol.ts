@@ -17,6 +17,7 @@ export type ClientMessage =
   | { "type": "session.interrupt", id: number, session_id: string }
   | { "type": "session.set_model", id: number, session_id: string, model: string }
   | { "type": "session.set_mode", id: number, session_id: string, mode: string }
+  | { "type": "session.agent", id: number, session_id: string, agent_id: string }
   | { "type": "sessions.list", id: number }
   | { "type": "commands.list", id: number, session_id?: string, cwd: string }
   | { "type": "command.run", id: number, session_id?: string, cwd: string, name: string, args: string }
@@ -41,13 +42,16 @@ export type Event =
   | { "kind": "tool_output", id: string, text: string }
   | { "kind": "tool_call", id: string, name: string, input: unknown }
   | { "kind": "tool_result", id: string, output: string, is_error: boolean }
-  | { "kind": "approval_needed", request_id: string, tool: string, input: unknown, always?: string }
-  | { "kind": "question", request_id: string, questions: Array<Question> }
+  | { "kind": "approval_needed", request_id: string, tool: string, input: unknown, always?: string, agent_id?: string }
+  | { "kind": "question", request_id: string, questions: Array<Question>, agent_id?: string }
   | { "kind": "approval_cancelled", request_id: string }
   | { "kind": "turn_ended", usage: unknown, cost_usd: number, duration_ms: number, context_used: number, context_window: number }
   | { "kind": "status", model?: string, mode: string, busy: boolean }
   | { "kind": "ended", reason: string }
   | { "kind": "notice", text: string, level: Level }
+  | { "kind": "agent", agent: Agent }
+  | { "kind": "agent_event", agent_id: string, index: number, event: Event }
+  | { "kind": "todos", todos: Array<Todo> }
 
 export type UiPiece =
   | { "kind": "status", key: string, text: string, style?: Style }
@@ -84,6 +88,29 @@ export type Command = {
 };
 
 export type Source = "h7" | "claude" | "user" | "project" | "skill" | "plugin" | "script";
+
+export type Agent = {
+  id: string,
+  n: number,
+  name: string,
+  kind: string,
+  state: AgentState,
+  action?: string,
+  started_at: number,
+  ended_at?: number,
+  tools: number,
+  tokens: number,
+  todos: Array<Todo>,
+  result?: string,
+};
+
+export type AgentState = "running" | "waiting" | "done" | "failed";
+
+export type Todo = {
+  content: string,
+  status: string,
+  active_form?: string,
+};
 
 export type Question = {
   question: string,
@@ -145,4 +172,9 @@ export type CommandsListResult = {
 
 export type CommandRunResult = {
   handled: boolean,
+};
+
+export type AgentResult = {
+  agent: Agent,
+  events: Array<Event>,
 };

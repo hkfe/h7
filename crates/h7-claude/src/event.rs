@@ -64,12 +64,16 @@ pub enum Event {
         request_id: String,
         tool: String,
         input: Value,
+        /// The tool call it is about, when the CLI says (a subagent's call
+        /// tells which subagent asks).
+        tool_use_id: Option<String>,
     },
     /// Claude asks the user questions (its AskUserQuestion tool).
     Question {
         request_id: String,
         questions: Vec<Question>,
         input: Value,
+        tool_use_id: Option<String>,
     },
     /// Claude withdrew an approval or question (e.g. after an interrupt).
     ApprovalCancelled {
@@ -103,6 +107,14 @@ pub enum Event {
     /// The `claude` process exited.
     Ended {
         reason: String,
+    },
+    /// Something a subagent did: `parent` is the id of the `Task` (or
+    /// `Agent`) tool call that started it. `event` is a finished `Text`,
+    /// `Thinking`, `ToolCall`, `ToolResult` or `ToolOutput`, or the
+    /// `Usage` of one of its messages.
+    Nested {
+        parent: String,
+        event: Box<Event>,
     },
 }
 
