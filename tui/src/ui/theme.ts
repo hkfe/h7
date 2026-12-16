@@ -1,64 +1,97 @@
-// Every colour the TUI draws, in one place. There is one theme, the
-// terminal's: text is the terminal's own foreground on its own background,
-// and the TUI never paints a background but on diff lines and the mouse
-// selection. H7's accent is a teal; it and a handful of other colours
-// have a shade for dark terminals and one for light ones; the terminal
-// says which it is.
+// Every colour the TUI draws comes from a palette: names (`accent`, `t3`,
+// `user_bg`, ...) to `#rrggbb`. The server sends it (the bundled themes
+// plugin, or the user's); until it does, and for names it leaves out, the
+// built-in ember palette here stands in. A colour may also be a `#rrggbb`
+// of its own, or `fg`, the terminal's own text colour. Text without a
+// colour is the terminal's own; nothing paints a background but the spans
+// that ask for one (your message's band, diff lines, the selection row),
+// so the window keeps the terminal's background.
 // Nothing outside this module names a colour value.
 
 import { RGBA, StyledText, TextAttributes, type TextChunk } from "@opentui/core"
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
 
-import type { Color, Line, Style } from "../view/text"
+import type { Line, Style } from "../view/text"
 
-/** Which shades: for a dark terminal background or a light one. */
-export type ThemeName = "dark" | "light"
+/** Colour names to `#rrggbb`. */
+export type Palette = Record<string, string>
 
-/** Every named colour's shade; `fg` is the terminal's own. */
-export type Palette = Record<Exclude<Color, "fg">, string>
-
-const PALETTES: Record<ThemeName, Palette> = {
-  dark: {
-    accent: "#2ac3de",
-    dim: "#999999",
-    violet: "#b1b9f9",
-    green: "#4eba65",
-    red: "#ff6b80",
-    yellow: "#ffc107",
-    blue: "#6fa8ff",
-    magenta: "#c678dd",
-    cyan: "#56b6c2",
-    added: "#1f4a2a",
-    removed: "#5a2330",
-  },
-  light: {
-    accent: "#007f91",
-    dim: "#6b6b6b",
-    violet: "#5769f7",
-    green: "#2c7a39",
-    red: "#ab2b3f",
-    yellow: "#966c1e",
-    blue: "#2f6fdd",
-    magenta: "#a626a4",
-    cyan: "#0e7c86",
-    added: "#d3f3d9",
-    removed: "#fbdde1",
-  },
+/** The ember palette: the server's themes plugin sends the same. */
+export const FALLBACK: Palette = {
+  bg: "#0c0c0c",
+  fg: "#cccccc",
+  t0: "#ececec",
+  t0b: "#f2f2f2",
+  t1: "#cccccc",
+  t2: "#8c8c8c",
+  t3: "#5f5f5f",
+  t4: "#363636",
+  hair: "#262626",
+  faint: "#1f1f1f",
+  cursor: "#d0d0d0",
+  accent: "#ff8f40",
+  accent_dim: "#a8602e",
+  accent_deep: "#5a3018",
+  user_bg: "#2a1d13",
+  user_mark: "#ff8f40",
+  user_fg: "#fff4ea",
+  assistant: "#d2ccc6",
+  strong: "#f6f2ee",
+  code: "#ffb27a",
+  heading: "#ff9a52",
+  code_kw: "#ff8f40",
+  code_str: "#c9c48a",
+  lnum: "#4a4440",
+  look: "#e2bf8a",
+  edit: "#ff8f40",
+  create: "#ffc48a",
+  run: "#a3cf8a",
+  fail: "#ef7a68",
+  web: "#8fc1b6",
+  mcp: "#d6a7d0",
+  agent: "#e7a87c",
+  think: "#9d8f84",
+  think_txt: "#857a72",
+  plan: "#ff8f40",
+  ok: "#a3cf8a",
+  err: "#ef7a68",
+  err_dim: "#b0645a",
+  add_fg: "#a3cf8a",
+  del_fg: "#ef7a68",
+  add_bg: "#15200f",
+  del_bg: "#2a1512",
+  diff_txt: "#d6d0ca",
+  sel_bg: "#2e2016",
+  meter_on: "#ff8f40",
+  meter_off: "#2e2a27",
+  agent_band: "#1b1511",
+  agent_rail: "#4a3526",
+  head_bg: "#3a2214",
+  badge_bg: "#ff8f40",
+  badge_fg: "#1a0e06",
+  src_h7: "#ff8f40",
+  src_claude: "#e2bf8a",
+  src_user: "#ffc48a",
+  src_project: "#a3cf8a",
+  src_skill: "#d6a7d0",
+  src_plugin: "#8fc1b6",
 }
 
-/** The mouse selection: its own text and background, so it reads on any terminal. */
-const SELECTION: Record<ThemeName, { fg: string; bg: string }> = {
-  dark: { fg: "#ffffff", bg: "#264f78" },
-  light: { fg: "#000000", bg: "#add6ff" },
+/** Older plugin colour names, and the TUI's own few, as palette names. */
+const ALIASES: Record<string, string> = {
+  green: "ok",
+  red: "err",
+  yellow: "accent",
+  dim: "t3",
+  violet: "code",
+  blue: "web",
+  cyan: "web",
+  magenta: "mcp",
+  added: "add_bg",
+  removed: "del_bg",
 }
 
-/** The colours that may paint a background. */
-export const BACKGROUNDS: readonly Color[] = ["added", "removed"]
-
-export function palette(theme: ThemeName): Palette {
-  return PALETTES[theme]
-}
+/** The mouse selection: its own text and background. */
+const SELECTION = { fg: "#ffffff", bg: "#5a3018" }
 
 const cache = new Map<string, RGBA>()
 
@@ -72,12 +105,30 @@ function rgba(hex: string): RGBA {
 export const DEFAULT_FG = RGBA.defaultForeground()
 export const DEFAULT_BG = RGBA.defaultBackground()
 
-export function color(name: Color, theme: ThemeName): RGBA {
-  return name === "fg" ? DEFAULT_FG : rgba(PALETTES[theme][name])
+/** `#rrggbb` for a colour name or value, or `undefined` for the terminal's own. */
+export function hex(name: string, palette: Palette = FALLBACK): string | undefined {
+  if (name === "fg") return undefined
+  if (/^#[0-9a-fA-F]{6}$/.test(name)) return name
+  const key = ALIASES[name] ?? name
+  return palette[key] ?? FALLBACK[key]
 }
 
-export function selectionColors(theme: ThemeName): { fg: RGBA; bg: RGBA } {
-  return { fg: rgba(SELECTION[theme].fg), bg: rgba(SELECTION[theme].bg) }
+export function color(name: string, palette: Palette = FALLBACK): RGBA {
+  const value = hex(name, palette)
+  return value ? rgba(value) : DEFAULT_FG
+}
+
+/** `a` mixed towards `b` by `t` (0 to 1); colours by name or value. */
+export function mix(a: string, b: string, t: number, palette: Palette = FALLBACK): string {
+  const ca = hex(a, palette) ?? FALLBACK.fg!
+  const cb = hex(b, palette) ?? FALLBACK.fg!
+  const part = (c: string, i: number) => Number.parseInt(c.slice(1 + 2 * i, 3 + 2 * i), 16)
+  const out = [0, 1, 2].map((i) => Math.round(part(ca, i) + (part(cb, i) - part(ca, i)) * Math.min(1, Math.max(0, t))))
+  return `#${out.map((n) => n.toString(16).padStart(2, "0")).join("")}`
+}
+
+export function selectionColors(): { fg: RGBA; bg: RGBA } {
+  return { fg: rgba(SELECTION.fg), bg: rgba(SELECTION.bg) }
 }
 
 function attributes(style: Style): number {
@@ -91,42 +142,23 @@ function attributes(style: Style): number {
 
 /**
  * A span as an OpenTUI chunk: the terminal's foreground unless it has a
- * colour, and the terminal's background unless it is a diff line.
+ * colour, and the terminal's background unless it asks for one.
  */
-export function chunk(text: string, style: Style | undefined, theme: ThemeName): TextChunk {
-  const fg = style?.fg ? color(style.fg, theme) : style?.dim ? color("dim", theme) : DEFAULT_FG
-  const bg = style?.bg && BACKGROUNDS.includes(style.bg) ? color(style.bg, theme) : DEFAULT_BG
-  const out: TextChunk = { __isChunk: true, text, fg, bg }
+export function chunk(text: string, style: Style | undefined, palette: Palette = FALLBACK): TextChunk {
+  const fg = style?.fg ? color(style.fg, palette) : style?.dim ? color("t3", palette) : DEFAULT_FG
+  const bg = style?.bg ? color(style.bg, palette) : DEFAULT_BG
+  const out: TextChunk = { __isChunk: true, text, fg, bg: bg === DEFAULT_FG ? DEFAULT_BG : bg }
   if (style?.link) out.link = { url: style.link }
   if (style) out.attributes = attributes(style)
   return out
 }
 
 /** Lines as one styled text, a row each. */
-export function styledText(lines: Line[], theme: ThemeName = "dark"): StyledText {
+export function styledText(lines: Line[], palette: Palette = FALLBACK): StyledText {
   const chunks: TextChunk[] = []
   lines.forEach((line, i) => {
-    if (i > 0) chunks.push(chunk("\n", undefined, theme))
-    for (const s of line) if (s.text) chunks.push(chunk(s.text, s.style, theme))
+    if (i > 0) chunks.push(chunk("\n", undefined, palette))
+    for (const s of line) if (s.text) chunks.push(chunk(s.text, s.style, palette))
   })
   return new StyledText(chunks)
-}
-
-/**
- * Dark or light shades: `H7_THEME`, else `theme = "dark" | "light"` in the
- * H7 home's `config.toml`, else what the terminal says its background is,
- * else dark.
- */
-export function pickTheme(options: { env?: string; home: string; detected?: string | null }): ThemeName {
-  const valid = (v: string | undefined | null): v is ThemeName => v === "dark" || v === "light"
-  if (valid(options.env)) return options.env
-  let configured: string | undefined
-  try {
-    const text = readFileSync(join(options.home, "config.toml"), "utf8")
-    configured = /^\s*theme\s*=\s*["']([a-z]+)["']/m.exec(text)?.[1]
-  } catch {
-    // No config: not configured.
-  }
-  if (valid(configured)) return configured
-  return options.detected === "light" ? "light" : "dark"
 }

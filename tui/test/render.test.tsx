@@ -507,7 +507,7 @@ test("no background is painted but on diff lines: not the chat, the start screen
 test("on a terminal: the window fills it on the terminal's own colours, the wheel scrolls, and it redraws on resize", async () => {
   w = await world({ ...demo })
   fill(w, 20)
-  const setup = await testRender(() => <Window app={w.app} theme="dark" />, { width: 80, height: 24, useMouse: true })
+  const setup = await testRender(() => <Window app={w.app} />, { width: 80, height: 24, useMouse: true })
   try {
     w.app.changed()
     await setup.renderOnce()
@@ -546,7 +546,7 @@ test("on a terminal: a click on a tool unfolds it", async () => {
   w = await world()
   w.app.transcript.apply({ kind: "tool_call", id: "1", name: "Bash", input: { command: "seq 5" } })
   w.app.transcript.apply({ kind: "tool_result", id: "1", output: "1\n2\n3\n4\n5\n", is_error: false })
-  const setup = await testRender(() => <Window app={w.app} theme="dark" />, { width: 60, height: 20, useMouse: true })
+  const setup = await testRender(() => <Window app={w.app} />, { width: 60, height: 20, useMouse: true })
   try {
     w.app.changed()
     await setup.renderOnce()
@@ -568,7 +568,7 @@ test("on a terminal: the menu opens over the input without moving the chat", asy
   w = await world()
   await waitFor(() => w.app.commands.length > 0, "the commands")
   fill(w, 20)
-  const setup = await testRender(() => <Window app={w.app} theme="dark" />, { width: 80, height: 24, useMouse: true })
+  const setup = await testRender(() => <Window app={w.app} />, { width: 80, height: 24, useMouse: true })
   try {
     w.app.changed()
     await setup.renderOnce()
@@ -607,7 +607,7 @@ test("on a terminal: a streaming answer is drawn delta by delta, and whole when 
     ],
   }
   w = await world({ ...demo, turns: [hey, ...demo.turns] })
-  const setup = await testRender(() => <Window app={w.app} theme="dark" />, { width: 80, height: 24 })
+  const setup = await testRender(() => <Window app={w.app} />, { width: 80, height: 24 })
   const frame = async () => {
     await setup.renderOnce()
     return setup.captureCharFrame()
@@ -641,7 +641,7 @@ test("on a terminal: selected text shows in the selection's own colours, and sta
   w = await world()
   w.app.transcript.apply({ kind: "user", text: "hello there" })
   w.app.transcript.apply({ kind: "text", text: "the quick brown fox jumps over" })
-  const setup = await testRender(() => <Window app={w.app} theme="dark" />, { width: 60, height: 14, useMouse: true })
+  const setup = await testRender(() => <Window app={w.app} />, { width: 60, height: 14, useMouse: true })
   try {
     w.app.changed()
     await setup.renderOnce()
@@ -653,7 +653,7 @@ test("on a terminal: selected text shows in the selection's own colours, and sta
       }
       return out
     }
-    const selection = selectionColors("dark")
+    const selection = selectionColors()
     const selected = () => cells().filter((cell) => cell.bg === hex(selection.bg))
     const text = () => selected().map((cell) => cell.c).join("")
     expect(selected()).toEqual([])
