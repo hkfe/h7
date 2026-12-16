@@ -11,6 +11,7 @@ h7-lua = { path = "../h7-lua" }
 h7-protocol = { path = "../h7-protocol" }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 tokio.workspace = true
 
 [dev-dependencies]

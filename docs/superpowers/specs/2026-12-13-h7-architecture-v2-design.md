@@ -380,8 +380,21 @@ part of a cycle stops the script that needs it with one `error` notice
 (`script saver.luau: needs the motion plugin, which is turned off
 (plugins.disabled in config.toml)`); the other scripts still load.
 
-Bundled plugins (`h7-server/src/plugins/*.luau`, built into the server,
-tested by `h7-lua`'s `bundled` tests):
+Default plugins (`h7-server/src/plugins/*.luau`, built into the server,
+tested by `h7-lua`'s `bundled` tests). The server does not load them
+from the binary. At every start it seeds them (`h7-server/src/seed.rs`)
+into `<h7-home>/plugins/<name>/` (`init.luau` and `plugin.toml`) as
+ordinary plugins the user can edit or remove, and records each in
+`<h7-home>/plugins/lock.json` with `source = "default"` and its content
+hash. Seeding again installs only defaults the lockfile does not know,
+never overwrites a plugin whose files no longer match its hash (an
+edit), never brings back one the user removed (listed under `removed`,
+whether removed with `h7 plugin remove` or by deleting its folder), and
+updates an unedited one this H7 ships differently. A folder of a
+default's name the lockfile does not know is the user's own and is left
+alone. `h7-server seed --reset [--force] [name...]` brings defaults back
+as shipped; edited ones only with `--force`. Seeding is Rust, in the
+server, so it works without Python and ships with the code it installs:
 - `motion.luau`: the one place for how H7 moves. It sends the `motion`
   piece and is a module for the others (`local motion =
   h7.require("motion")`): `motion.tokens`, `motion.easings`,

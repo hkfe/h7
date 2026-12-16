@@ -2,8 +2,9 @@
 -- behind your messages. The TUI paints with it and never paints the
 -- window's background (`bg` is only what colours fade towards).
 --
--- To change colours, copy this file to <h7-home>/scripts/themes.luau and
--- edit it: a script of the same name replaces this one.
+-- H7 installs this file as <h7-home>/plugins/themes/init.luau. To change
+-- colours, edit it there: H7 never overwrites your edits
+-- (`h7 plugin reset-defaults themes --force` brings the original back).
 
 h7.theme("ember", {
   bg = "#0c0c0c", fg = "#cccccc",

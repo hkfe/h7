@@ -1,0 +1,517 @@
+//! The default plugins. They ship inside `h7-server`, but H7 does not load
+//! them from there: the server installs them into `<home>/plugins` as
+//! ordinary plugins the user can edit or remove, and records them in the
+//! lockfile, `<home>/plugins/lock.json`, which the Python install handler
+//! (`tools/h7pkg`) shares.
+//!
+//! Seeding runs at every server start and never needs Python:
+//! - a default the lockfile does not know, with no folder of that name, is
+//!   installed;
+//! - one the user removed (`h7 plugin remove`, or by deleting its folder)
+//!   is listed under `removed` and never comes back;
+//! - one the user edited (its files no longer match the lockfile's hash)
+//!   is left alone;
+//! - an unedited one that this version of H7 ships differently is
+//!   updated.
+//!
+//! [`reset`] (`h7-server seed --reset`, `h7 plugin reset-defaults`,
+//! `/plugin reset-defaults`) brings removed defaults back and replaces
+//! outdated ones; edited ones only with `force`.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// A default plugin: its name, what it does, what it needs, and its code.
+pub struct Default {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub requires: &'static [&'static str],
+    pub code: &'static str,
+}
+
+pub const DEFAULTS: &[Default] = &[
+    Default {
+        name: "motion",
+        description: "How H7 moves: timings, easings and named animations",
+        requires: &[],
+        code: include_str!("plugins/motion.luau"),
+    },
+    Default {
+        name: "themes",
+        description: "The ember palette",
+        requires: &[],
+        code: include_str!("plugins/themes.luau"),
+    },
+    Default {
+        name: "status",
+        description: "The status line: model, context, cost, tasks and agents",
+        requires: &["motion"],
+        code: include_str!("plugins/status.luau"),
+    },
+    Default {
+        name: "agents",
+        description: "The agents screen (ctrl+b) and the tasks popup (ctrl+t)",
+        requires: &["motion"],
+        code: include_str!("plugins/agents.luau"),
+    },
+    Default {
+        name: "thinking",
+        description: "A few words about each finished thinking block",
+        requires: &["motion"],
+        code: include_str!("plugins/thinking.luau"),
+    },
+    Default {
+        name: "saver",
+        description: "The Game of Life screensaver",
+        requires: &["motion"],
+        code: include_str!("plugins/saver.luau"),
+    },
+];
+
+/// Where a lockfile entry came from.
+pub const FROM_DEFAULTS: &str = "default";
+
+/// `<home>/plugins/lock.json`: what is installed, and the defaults the
+/// user removed.
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Lock {
+    #[serde(default = "lock_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub plugins: BTreeMap<String, Entry>,
+    /// Defaults the user removed: seeding never brings them back.
+    #[serde(default)]
+    pub removed: Vec<String>,
+    /// Keys a newer H7 wrote, kept as they are.
+    #[serde(flatten)]
+    pub other: BTreeMap<String, serde_json::Value>,
+}
+
+fn lock_version() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Entry {
+    pub version: String,
+    /// [`hash_dir`] of the files as installed.
+    pub hash: String,
+    /// `default` (seeded from the binary) or `registry`.
+    pub source: String,
+    #[serde(default)]
+    pub requires: Vec<String>,
+    #[serde(flatten)]
+    pub other: BTreeMap<String, serde_json::Value>,
+}
+
+pub fn plugins_dir(home: &Path) -> PathBuf {
+    home.join("plugins")
+}
+
+fn lock_path(home: &Path) -> PathBuf {
+    plugins_dir(home).join("lock.json")
+}
+
+/// The lockfile; a missing one is empty.
+pub fn read_lock(home: &Path) -> io::Result<Lock> {
+    match fs::read_to_string(lock_path(home)) {
+        Ok(text) => serde_json::from_str(&text).map_err(io::Error::other),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Lock {
+            version: lock_version(),
+            ..Lock::default()
+        }),
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes the lockfile through a temporary file, so a reader never sees
+/// half of it.
+pub fn write_lock(home: &Path, lock: &Lock) -> io::Result<()> {
+    let path = lock_path(home);
+    fs::create_dir_all(plugins_dir(home))?;
+    let mut text = serde_json::to_string_pretty(lock).map_err(io::Error::other)?;
+    text.push('\n');
+    let temp = path.with_extension("json.tmp");
+    fs::write(&temp, text)?;
+    fs::rename(temp, path)
+}
+
+/// A plugin's content hash: SHA-256 over its files, sorted by their path
+/// relative to the plugin folder (`/`-separated). Each file adds
+/// `<path>\0<sha256 of its bytes>\n`, with CRLF line ends read as LF so a
+/// checkout's line ends do not count as an edit. The Python handler and
+/// `scripts/registry.py` compute the same.
+pub fn hash_files(files: &[(String, Vec<u8>)]) -> String {
+    let mut sorted: Vec<&(String, Vec<u8>)> = files.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut all = Sha256::new();
+    for (path, bytes) in sorted {
+        let text = lf(bytes);
+        all.update(path.as_bytes());
+        all.update(b"\0");
+        all.update(format!("{:x}", Sha256::digest(&text)).as_bytes());
+        all.update(b"\n");
+    }
+    format!("{:x}", all.finalize())
+}
+
+fn lf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+/// [`hash_files`] of every file under `dir`.
+pub fn hash_dir(dir: &Path) -> io::Result<String> {
+    let mut files = Vec::new();
+    collect(dir, "", &mut files)?;
+    Ok(hash_files(&files))
+}
+
+fn collect(dir: &Path, prefix: &str, files: &mut Vec<(String, Vec<u8>)>) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let rel = format!("{prefix}{name}");
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            collect(&entry.path(), &format!("{rel}/"), files)?;
+        } else if kind.is_file() {
+            files.push((rel, fs::read(entry.path())?));
+        }
+    }
+    Ok(())
+}
+
+impl Default {
+    /// The files H7 installs for it: `init.luau` and `plugin.toml`.
+    pub fn files(&self) -> Vec<(String, Vec<u8>)> {
+        let requires: Vec<String> = self.requires.iter().map(|r| format!("{r:?}")).collect();
+        let manifest = format!(
+            "name = {:?}\nversion = {:?}\ndescription = {:?}\nauthor = \"h7\"\nrequires = [{}]\nmin_h7 = {:?}\n",
+            self.name,
+            env!("CARGO_PKG_VERSION"),
+            self.description,
+            requires.join(", "),
+            env!("CARGO_PKG_VERSION"),
+        );
+        vec![
+            ("init.luau".into(), self.code.as_bytes().to_vec()),
+            ("plugin.toml".into(), manifest.into_bytes()),
+        ]
+    }
+
+    fn entry(&self) -> Entry {
+        Entry {
+            version: env!("CARGO_PKG_VERSION").into(),
+            hash: hash_files(&self.files()),
+            source: FROM_DEFAULTS.into(),
+            requires: self.requires.iter().map(|r| r.to_string()).collect(),
+            other: BTreeMap::new(),
+        }
+    }
+
+    /// Replaces its folder with the shipped files.
+    fn install(&self, home: &Path) -> io::Result<()> {
+        let dir = plugins_dir(home).join(self.name);
+        if dir.exists() {
+            fs::remove_dir_all(&dir)?;
+        }
+        fs::create_dir_all(&dir)?;
+        for (path, bytes) in self.files() {
+            fs::write(dir.join(path), bytes)?;
+        }
+        Ok(())
+    }
+}
+
+/// What seeding did, one line per plugin it touched.
+pub type Report = Vec<String>;
+
+/// Installs the defaults the user has not removed, and updates unedited
+/// ones. Never overwrites an edit.
+pub fn seed(home: &Path) -> io::Result<Report> {
+    let mut lock = read_lock(home)?;
+    let mut report = Vec::new();
+    let mut changed = !lock_path(home).exists();
+    for plugin in DEFAULTS {
+        let name = plugin.name.to_string();
+        if lock.removed.contains(&name) {
+            continue;
+        }
+        let dir = plugins_dir(home).join(plugin.name);
+        let shipped = plugin.entry();
+        match lock.plugins.get(&name) {
+            None if dir.exists() => {
+                // The user's own plugin of that name: theirs to keep.
+            }
+            None => {
+                plugin.install(home)?;
+                lock.plugins.insert(name.clone(), shipped);
+                report.push(format!("installed {name}"));
+                changed = true;
+            }
+            Some(entry) if entry.source != FROM_DEFAULTS => {}
+            Some(_) if !dir.exists() => {
+                // Deleted by hand: a removal like any other.
+                lock.plugins.remove(&name);
+                lock.removed.push(name.clone());
+                report.push(format!("{name} was removed; it stays removed"));
+                changed = true;
+            }
+            Some(entry) => {
+                let on_disk = hash_dir(&dir)?;
+                if on_disk != entry.hash {
+                    continue;
+                }
+                if on_disk != shipped.hash {
+                    plugin.install(home)?;
+                    lock.plugins.insert(name.clone(), shipped);
+                    report.push(format!("updated {name}"));
+                    changed = true;
+                }
+            }
+        }
+    }
+    if changed {
+        write_lock(home, &lock)?;
+    }
+    Ok(report)
+}
+
+/// Brings the defaults named (all with none) back as shipped: removed ones
+/// return and outdated ones are replaced. An edited one, or a plugin of
+/// the user's own with that name, is replaced only with `force`.
+pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
+    for name in names {
+        if !DEFAULTS.iter().any(|d| d.name == name) {
+            let all: Vec<&str> = DEFAULTS.iter().map(|d| d.name).collect();
+            return Err(io::Error::other(format!(
+                "{name} is not a default plugin (they are {})",
+                all.join(", ")
+            )));
+        }
+    }
+    let mut lock = read_lock(home)?;
+    let mut report = Vec::new();
+    for plugin in DEFAULTS {
+        let name = plugin.name.to_string();
+        if !names.is_empty() && !names.contains(&name) {
+            continue;
+        }
+        let dir = plugins_dir(home).join(plugin.name);
+        let shipped = plugin.entry();
+        if dir.exists() && !force {
+            let on_disk = hash_dir(&dir)?;
+            let known = lock.plugins.get(&name).map(|e| e.hash.as_str());
+            if on_disk == shipped.hash {
+                lock.removed.retain(|r| r != &name);
+                lock.plugins.insert(name.clone(), shipped);
+                continue;
+            }
+            if known != Some(on_disk.as_str()) {
+                report.push(format!(
+                    "kept {name}: its files were changed (--force replaces them)"
+                ));
+                continue;
+            }
+        }
+        plugin.install(home)?;
+        lock.removed.retain(|r| r != &name);
+        lock.plugins.insert(name.clone(), shipped);
+        report.push(format!("restored {name}"));
+    }
+    write_lock(home, &lock)?;
+    if report.is_empty() {
+        report.push("the default plugins are as shipped".into());
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn home() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    fn installed(home: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(plugins_dir(home))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().join("init.luau").is_file())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_hash_ignores_line_ends_and_file_order() {
+        // The same vector is in tools/h7pkg/tests: both sides must agree.
+        let files = vec![
+            ("init.luau".to_string(), b"return 1\n".to_vec()),
+            ("lib/a.luau".to_string(), b"x\r\ny\n".to_vec()),
+        ];
+        let expected = "ed399986d0afd193f0244fbab6f99fc88b27bcbfb1304bf2e9a11257cc9a180d";
+        let hash = hash_files(&files);
+        let mut reversed = files.clone();
+        reversed.reverse();
+        reversed[0].1 = b"x\ny\n".to_vec();
+        assert_eq!(hash, hash_files(&reversed));
+        assert_eq!(hash, expected);
+    }
+
+    #[test]
+    fn the_first_run_installs_every_default_and_records_it() {
+        let home = home();
+        let report = seed(home.path()).unwrap();
+        assert_eq!(report.len(), DEFAULTS.len());
+        let mut all: Vec<String> = DEFAULTS.iter().map(|d| d.name.to_string()).collect();
+        all.sort();
+        assert_eq!(installed(home.path()), all);
+        let lock = read_lock(home.path()).unwrap();
+        assert_eq!(lock.plugins.len(), DEFAULTS.len());
+        let motion = &lock.plugins["motion"];
+        assert_eq!(motion.source, "default");
+        assert_eq!(
+            motion.hash,
+            hash_dir(&plugins_dir(home.path()).join("motion")).unwrap()
+        );
+        assert_eq!(lock.plugins["saver"].requires, ["motion"]);
+        let manifest =
+            fs::read_to_string(plugins_dir(home.path()).join("saver/plugin.toml")).unwrap();
+        assert!(manifest.contains("requires = [\"motion\"]"), "{manifest}");
+        // Again: nothing to do.
+        assert_eq!(seed(home.path()).unwrap(), Report::new());
+    }
+
+    #[test]
+    fn seeding_again_keeps_edits_and_removals() {
+        let home = home();
+        seed(home.path()).unwrap();
+        let plugins = plugins_dir(home.path());
+        let edited = plugins.join("themes/init.luau");
+        fs::write(&edited, "-- mine\n").unwrap();
+        fs::remove_dir_all(plugins.join("saver")).unwrap();
+        let report = seed(home.path()).unwrap();
+        assert_eq!(report, ["saver was removed; it stays removed"]);
+        assert_eq!(fs::read_to_string(&edited).unwrap(), "-- mine\n");
+        let lock = read_lock(home.path()).unwrap();
+        assert_eq!(lock.removed, ["saver"]);
+        assert!(!lock.plugins.contains_key("saver"));
+        assert_eq!(seed(home.path()).unwrap(), Report::new());
+        assert!(!plugins.join("saver").exists());
+    }
+
+    #[test]
+    fn an_unedited_outdated_default_is_updated_and_an_edited_one_is_not() {
+        let home = home();
+        seed(home.path()).unwrap();
+        let plugins = plugins_dir(home.path());
+        // As if an older H7 had installed both.
+        let mut lock = read_lock(home.path()).unwrap();
+        for name in ["motion", "agents"] {
+            fs::write(plugins.join(name).join("init.luau"), "-- old\n").unwrap();
+            let hash = hash_dir(&plugins.join(name)).unwrap();
+            lock.plugins.get_mut(name).unwrap().hash = hash;
+        }
+        write_lock(home.path(), &lock).unwrap();
+        fs::write(plugins.join("agents/init.luau"), "-- old, and mine\n").unwrap();
+        assert_eq!(seed(home.path()).unwrap(), ["updated motion"]);
+        let motion = fs::read_to_string(plugins.join("motion/init.luau")).unwrap();
+        assert_eq!(motion, DEFAULTS[0].code);
+        assert_eq!(
+            fs::read_to_string(plugins.join("agents/init.luau")).unwrap(),
+            "-- old, and mine\n"
+        );
+    }
+
+    #[test]
+    fn a_users_own_plugin_with_a_defaults_name_is_left_alone() {
+        let home = home();
+        let mine = plugins_dir(home.path()).join("themes");
+        fs::create_dir_all(&mine).unwrap();
+        fs::write(mine.join("init.luau"), "-- my themes\n").unwrap();
+        let report = seed(home.path()).unwrap();
+        assert!(!report.contains(&"installed themes".to_string()));
+        assert_eq!(
+            fs::read_to_string(mine.join("init.luau")).unwrap(),
+            "-- my themes\n"
+        );
+        assert!(
+            !read_lock(home.path())
+                .unwrap()
+                .plugins
+                .contains_key("themes")
+        );
+    }
+
+    #[test]
+    fn reset_brings_back_removed_defaults_and_replaces_edits_only_with_force() {
+        let home = home();
+        seed(home.path()).unwrap();
+        let plugins = plugins_dir(home.path());
+        fs::remove_dir_all(plugins.join("saver")).unwrap();
+        seed(home.path()).unwrap();
+        fs::write(plugins.join("themes/init.luau"), "-- mine\n").unwrap();
+
+        let report = reset(home.path(), &[], false).unwrap();
+        assert_eq!(
+            report,
+            [
+                "kept themes: its files were changed (--force replaces them)",
+                "restored saver"
+            ]
+        );
+        let lock = read_lock(home.path()).unwrap();
+        assert!(lock.removed.is_empty());
+        assert!(lock.plugins.contains_key("saver"));
+
+        let report = reset(home.path(), &["themes".into()], true).unwrap();
+        assert_eq!(report, ["restored themes"]);
+        assert_eq!(
+            fs::read_to_string(plugins.join("themes/init.luau")).unwrap(),
+            DEFAULTS[1].code
+        );
+        assert!(reset(home.path(), &["nope".into()], false).is_err());
+        assert_eq!(
+            reset(home.path(), &[], false).unwrap(),
+            ["the default plugins are as shipped"]
+        );
+    }
+
+    #[test]
+    fn an_unknown_key_in_the_lockfile_survives() {
+        let home = home();
+        seed(home.path()).unwrap();
+        let path = lock_path(home.path());
+        let mut value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        value["registry"] = serde_json::json!("somewhere");
+        value["plugins"]["motion"]["ref"] = serde_json::json!("master");
+        fs::write(&path, value.to_string()).unwrap();
+        fs::remove_dir_all(plugins_dir(home.path()).join("saver")).unwrap();
+        seed(home.path()).unwrap();
+        let after: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["registry"], "somewhere");
+        assert_eq!(after["plugins"]["motion"]["ref"], "master");
+    }
+}
