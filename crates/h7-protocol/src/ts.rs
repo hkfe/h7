@@ -29,6 +29,9 @@ fn generate() -> String {
         SessionInfo::decl(&cfg),
         Command::decl(&cfg),
         Source::decl(&cfg),
+        Agent::decl(&cfg),
+        AgentState::decl(&cfg),
+        Todo::decl(&cfg),
         Question::decl(&cfg),
         QuestionOption::decl(&cfg),
         Level::decl(&cfg),
@@ -45,6 +48,7 @@ fn generate() -> String {
         SessionsListResult::decl(&cfg),
         CommandsListResult::decl(&cfg),
         CommandRunResult::decl(&cfg),
+        AgentResult::decl(&cfg),
     ];
     let mut out = format!("{HEADER}\nexport const PROTOCOL = {PROTOCOL}\n");
     for decl in decls {

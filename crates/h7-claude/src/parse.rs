@@ -4,6 +4,8 @@
 //! `tests/fixtures/README.md`). Lines this parser does not know are
 //! skipped; a line that is not JSON becomes a [`Event::Notice`].
 
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 use crate::event::{Event, Question, QuestionOption};
@@ -16,6 +18,9 @@ pub const QUESTION_TOOL: &str = "AskUserQuestion";
 pub struct Parser {
     session_id: Option<String>,
     context_tokens: u64,
+    /// The last message id seen of each subagent, so each of its messages
+    /// counts its tokens once.
+    nested_messages: HashMap<String, String>,
 }
 
 impl Parser {
@@ -39,15 +44,15 @@ impl Parser {
         };
         match value["type"].as_str().unwrap_or_default() {
             "system" => self.system(&value),
-            "stream_event" => stream_event(&value),
+            "stream_event" => nest(&value, stream_event(&value)),
             "assistant" => self.assistant(&value),
-            "user" => tool_results(&value),
+            "user" => nest(&value, tool_results(&value)),
             "control_request" => control_request(&value),
             "control_cancel_request" => vec![Event::ApprovalCancelled {
                 request_id: string(&value["request_id"]),
             }],
             "control_response" => control_response(&value["response"]),
-            "tool_progress" => tool_progress(&value),
+            "tool_progress" => nest(&value, tool_progress(&value)),
             "result" => vec![self.result(&value)],
             _ => Vec::new(),
         }
@@ -83,8 +88,8 @@ impl Parser {
     }
 
     fn assistant(&mut self, value: &Value) -> Vec<Event> {
-        if !value["parent_tool_use_id"].is_null() {
-            return Vec::new();
+        if let Some(parent) = value["parent_tool_use_id"].as_str() {
+            return self.nested_assistant(parent, value);
         }
         let usage = &value["message"]["usage"];
         if usage.is_object() {
@@ -97,25 +102,21 @@ impl Parser {
             .map(|k| usage[k].as_u64().unwrap_or(0))
             .sum();
         }
-        blocks(value)
-            .filter_map(|block| match block["type"].as_str()? {
-                "text" => Some(Event::Text {
-                    text: string(&block["text"]),
-                }),
-                "thinking" => Some(Event::Thinking {
-                    text: string(&block["thinking"]),
-                }),
-                "redacted_thinking" => Some(Event::Thinking {
-                    text: String::new(),
-                }),
-                "tool_use" => Some(Event::ToolCall {
-                    id: string(&block["id"]),
-                    name: string(&block["name"]),
-                    input: block["input"].clone(),
-                }),
-                _ => None,
-            })
-            .collect()
+        assistant_blocks(value)
+    }
+
+    /// A subagent's message: its blocks, and its tokens once per message.
+    fn nested_assistant(&mut self, parent: &str, value: &Value) -> Vec<Event> {
+        let mut events = assistant_blocks(value);
+        let id = string(&value["message"]["id"]);
+        let tokens = value["message"]["usage"]["output_tokens"].as_u64();
+        if let Some(output_tokens) = tokens
+            && self.nested_messages.get(parent) != Some(&id)
+        {
+            self.nested_messages.insert(parent.to_string(), id);
+            events.push(Event::Usage { output_tokens });
+        }
+        nest(value, events)
     }
 
     fn result(&mut self, value: &Value) -> Event {
@@ -134,6 +135,31 @@ impl Parser {
     }
 }
 
+/// The events of an assistant message's blocks.
+fn assistant_blocks(value: &Value) -> Vec<Event> {
+    blocks(value)
+        .filter_map(|block| match block["type"].as_str()? {
+            "text" => Some(Event::Text {
+                text: string(&block["text"]),
+            }),
+            "thinking" => Some(Event::Thinking {
+                text: string(&block["thinking"]),
+            }),
+            "redacted_thinking" => Some(Event::Thinking {
+                text: String::new(),
+            }),
+            "tool_use" => Some(Event::ToolCall {
+                id: string(&block["id"]),
+                name: string(&block["name"]),
+                input: block["input"].clone(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A streaming event. A subagent's are skipped: its finished messages
+/// say the same.
 fn stream_event(value: &Value) -> Vec<Event> {
     let event = &value["event"];
     if !value["parent_tool_use_id"].is_null() {
@@ -174,9 +200,6 @@ fn stream_event(value: &Value) -> Vec<Event> {
 /// carries output text (`output` or `content`), it becomes
 /// [`Event::ToolOutput`]. Lines with only a timer are skipped.
 fn tool_progress(value: &Value) -> Vec<Event> {
-    if !value["parent_tool_use_id"].is_null() {
-        return Vec::new();
-    }
     let text = [
         &value["output"],
         &value["content"],
@@ -195,9 +218,6 @@ fn tool_progress(value: &Value) -> Vec<Event> {
 }
 
 fn tool_results(value: &Value) -> Vec<Event> {
-    if !value["parent_tool_use_id"].is_null() {
-        return Vec::new();
-    }
     blocks(value)
         .filter(|block| block["type"] == "tool_result")
         .map(|block| Event::ToolResult {
@@ -208,6 +228,20 @@ fn tool_results(value: &Value) -> Vec<Event> {
         .collect()
 }
 
+/// A line's events as a subagent's, when it has a `parent_tool_use_id`.
+fn nest(value: &Value, events: Vec<Event>) -> Vec<Event> {
+    match value["parent_tool_use_id"].as_str() {
+        Some(parent) => events
+            .into_iter()
+            .map(|event| Event::Nested {
+                parent: parent.to_string(),
+                event: Box::new(event),
+            })
+            .collect(),
+        None => events,
+    }
+}
+
 fn control_request(value: &Value) -> Vec<Event> {
     let request = &value["request"];
     if request["subtype"] != "can_use_tool" {
@@ -216,6 +250,7 @@ fn control_request(value: &Value) -> Vec<Event> {
     let request_id = string(&value["request_id"]);
     let tool = string(&request["tool_name"]);
     let input = request["input"].clone();
+    let tool_use_id = request["tool_use_id"].as_str().map(str::to_owned);
     if tool == QUESTION_TOOL {
         let questions = input["questions"]
             .as_array()
@@ -227,12 +262,14 @@ fn control_request(value: &Value) -> Vec<Event> {
             request_id,
             questions,
             input,
+            tool_use_id,
         }];
     }
     vec![Event::ApprovalNeeded {
         request_id,
         tool,
         input,
+        tool_use_id,
     }]
 }
 

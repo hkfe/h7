@@ -7,13 +7,14 @@ use std::time::UNIX_EPOCH;
 
 use h7_core::{Approval, Open, Scope as CoreScope, Session};
 use h7_protocol::{
-    Chat, ChatsListResult, ClientMessage, Command, CommandRunResult, CommandsListResult, Decision,
-    ErrorCode, Scope, SessionsListResult, Source,
+    AgentResult, Chat, ChatsListResult, ClientMessage, Command, CommandRunResult,
+    CommandsListResult, Decision, ErrorCode, Scope, SessionsListResult, Source,
 };
 use serde_json::json;
 
 use crate::commands;
 use crate::conn::Conn;
+use crate::events;
 use crate::hub::Hub;
 use crate::log;
 
@@ -85,6 +86,11 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         ClientMessage::SessionSetMode {
             session_id, mode, ..
         } => with_session(hub, &session_id, |s| s.set_mode(&mode)),
+        ClientMessage::SessionAgent {
+            session_id,
+            agent_id,
+            ..
+        } => agent(hub, &session_id, &agent_id),
         ClientMessage::SessionsList { .. } => Ok(json!(SessionsListResult {
             sessions: hub.infos()
         })),
@@ -271,6 +277,28 @@ fn run_command(
         hub.deliver(Some(conn), shown);
     }
     Ok(json!(CommandRunResult { handled }))
+}
+
+/// A subagent and its own events so far.
+fn agent(hub: &Hub, session_id: &str, agent_id: &str) -> Result<serde_json::Value, Failure> {
+    let session = hub
+        .session(session_id)
+        .ok_or_else(|| no_session(session_id))?;
+    let (agent, own) = session
+        .agent(agent_id)
+        .ok_or_else(|| (ErrorCode::NotFound, format!("no agent {agent_id}")))?;
+    let events = own
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| match events::nested(agent_id, i as u64, e)? {
+            h7_protocol::Event::AgentEvent { event, .. } => Some(*event),
+            _ => None,
+        })
+        .collect();
+    Ok(json!(AgentResult {
+        agent: events::agent(&agent),
+        events,
+    }))
 }
 
 fn no_session(session_id: &str) -> Failure {

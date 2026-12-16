@@ -106,6 +106,7 @@ Error codes: `protocol_mismatch`, `bad_request`, `not_found`, `busy`,
 | `session.interrupt` | `session_id` | `{}` |
 | `session.set_model` | `session_id`, `model` | `{}` |
 | `session.set_mode` | `session_id`, `mode` | `{}` |
+| `session.agent` | `session_id`, `agent_id` | `{agent: Agent, events: [Event]}` (a subagent and its own events so far) |
 | `sessions.list` | | `{sessions: [SessionInfo]}` |
 | `commands.list` | `session_id?`, `cwd` | `{commands: [Command]}` |
 | `command.run` | `session_id?`, `cwd`, `name`, `args` | `{handled: bool}` (`false`: send the text to Claude) |
@@ -152,11 +153,12 @@ Event `kind`s, matching `h7-claude`'s events:
 `text {text}`, `thinking {id, text, duration_ms?}`, `usage {output_tokens}`,
 `tool_call {id, name, input}`, `tool_output {id, text}`,
 `tool_result {id, output, is_error}`,
-`approval_needed {request_id, tool, input, always?}`,
-`question {request_id, questions}`,
+`approval_needed {request_id, tool, input, always?, agent_id?}`,
+`question {request_id, questions, agent_id?}`,
 `approval_cancelled {request_id}`,
 `turn_ended {usage, cost_usd, duration_ms, context_used, context_window}`,
-`status {model?, mode, busy}`, `ended {reason}`, `notice {text, level}`.
+`status {model?, mode, busy}`, `ended {reason}`, `notice {text, level}`,
+`agent {agent}`, `agent_event {agent_id, index, event}`, `todos {todos}`.
 
 - `questions`: `[{question, header, multi_select, options: [{label,
   description}]}]`.
@@ -171,6 +173,22 @@ Event `kind`s, matching `h7-claude`'s events:
 - `tool_output`: output of a running tool, from a `tool_progress` line
   that carries text (`output` or `content`). The CLI's own Bash tool
   reports no output until it ends, so this is rare.
+- Subagents: Claude's `Task` (or `Agent`) tool starts one; the CLI's lines
+  of its work carry `parent_tool_use_id` (h7-claude's `Event::Nested`).
+  `h7_core::agents` follows them per session: `agent {agent}` whenever
+  one changes (`Agent` below), and `agent_event {agent_id, index, event}`
+  for each of its own events (`text`, `thinking` with id
+  `<agent_id>-t<index>`, `tool_call`, `tool_result`, `tool_output`;
+  `index` counts from 0 per agent). Its own events are sent live but are
+  not in the session's transcript; `session.agent` returns them. The
+  transcript keeps only each agent's latest `agent` event.
+- An agent is `waiting` while one of its approvals or questions is open:
+  the CLI's `can_use_tool` names the tool call (`tool_use_id`), and
+  `approval_needed`/`question` then carry the agent's id in `agent_id`.
+  It is `done` or `failed` (an error result) once its Task call has its
+  result, and `failed` if `claude` stops first.
+- `todos`: the main agent's latest `TodoWrite` list (the transcript keeps
+  only the latest). A subagent's are in its `Agent.todos`.
 - `approval_needed.always`: what "Yes, and don't ask again this session"
   would allow: a shell command's program, plus its subcommand for tools
   that have one (`cargo test`, `git push`, `psql`), or another tool's name
@@ -262,10 +280,22 @@ Users copy them to `<h7-home>/scripts`.
 ```
 Chat        {id, title, cwd, updated_at, pinned, name?}
 SessionInfo {session_id, chat_id?, cwd, model?, mode, busy, attached_clients}
+Agent       {id, n, name, kind, state, action?, started_at, ended_at?, tools, tokens, todos, result?}
+Todo        {content, status, active_form?}
 Command     {name, description, source, detail?, runs: bool}
             source: "h7"|"claude"|"user"|"project"|"skill"|"plugin"|"script"
 ```
 
+- `Agent {id, n, name, kind, state, action?, started_at, ended_at?, tools,
+  tokens, todos: [Todo], result?}`: `id` is its Task call's id; `n` counts
+  from 1 per session; `name` is the Task's description (else its agent
+  type, `kind`); `state` is `running`, `waiting`, `done` or `failed`;
+  `action` is what it does now or last did (`Bash cargo test`);
+  `started_at`/`ended_at` are Unix milliseconds; `tools` counts its tool
+  calls and `tokens` its output tokens; `result` is its result's first
+  line.
+- `Todo {content, status, active_form?}`: `status` is `pending`,
+  `in_progress` or `completed`.
 - `Chat.updated_at`: Unix time in milliseconds. `cwd` is empty when
   unknown. `title` is the H7 name if there is one.
 - `SessionInfo.session_id` is the server's id for the session;

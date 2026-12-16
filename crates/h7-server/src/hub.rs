@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_core::{Core, Session};
+use h7_core::{Change, Core, Session, Update};
 use h7_lua::{Ui, UiPiece};
 use h7_protocol::{Event, ServerMessage, SessionInfo, SessionResult};
 
@@ -72,7 +72,7 @@ impl Hub {
 
     /// Takes in a session and starts passing its events on. Its id.
     pub fn add(self: &Arc<Self>, session: Session) -> String {
-        let events = session.subscribe();
+        let events = session.listen();
         let log: Vec<Event> = session
             .history()
             .iter()
@@ -174,7 +174,9 @@ impl Hub {
             .collect()
     }
 
-    /// Numbers, logs and sends events to the session's clients.
+    /// Numbers, logs and sends events to the session's clients. A
+    /// subagent's own events are sent but not logged (`session.agent`
+    /// returns them); an `agent` or `todos` event replaces the one before it.
     pub fn publish(&self, session_id: &str, events: Vec<Event>) {
         let mut state = self.state();
         let Some(live) = state.sessions.get_mut(session_id) else {
@@ -186,7 +188,19 @@ impl Hub {
             if finishes_block(&event) {
                 live.log.retain(|e| !is_delta(e));
             }
-            live.log.push(event.clone());
+            match &event {
+                Event::AgentEvent { .. } => {}
+                Event::Agent { agent } => {
+                    live.log
+                        .retain(|e| !matches!(e, Event::Agent { agent: a } if a.id == agent.id));
+                    live.log.push(event.clone());
+                }
+                Event::Todos { .. } => {
+                    live.log.retain(|e| !matches!(e, Event::Todos { .. }));
+                    live.log.push(event.clone());
+                }
+                _ => live.log.push(event.clone()),
+            }
             for conn in live.clients.values() {
                 conn.send(ServerMessage::Event {
                     session_id: session_id.into(),
@@ -276,20 +290,55 @@ impl Hub {
     }
 
     /// Passes one session's core events on until the session is gone.
-    fn forward(&self, session_id: &str, events: Receiver<h7_core::Event>, mut status: Status) {
+    fn forward(&self, session_id: &str, updates: Receiver<Update>, mut status: Status) {
         let mut blocks = Blocks::default();
-        for event in events {
-            let out: Vec<Event> = [
-                events::convert(&event),
-                blocks.follow(&event),
-                events::after(&event),
-                status.follow(&event),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
+        for update in updates {
+            let session = self.session(session_id);
+            let mut out: Vec<Event> = match update {
+                Update::Event(event) => [
+                    events::convert(&event),
+                    blocks.follow(&event),
+                    events::after(&event),
+                    status.follow(&event),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+                Update::Agent(Change::Agent(agent)) => vec![Event::Agent {
+                    agent: events::agent(&agent),
+                }],
+                Update::Agent(Change::Todos(todos)) => vec![Event::Todos {
+                    todos: events::todos(&todos),
+                }],
+                Update::Agent(Change::Event {
+                    agent_id,
+                    index,
+                    event,
+                }) => {
+                    let nested = events::nested(&agent_id, index, &event);
+                    self.publish(session_id, nested.into_iter().collect());
+                    continue;
+                }
+            };
+            if let Some(session) = &session {
+                for event in &mut out {
+                    if let Event::ApprovalNeeded {
+                        request_id,
+                        agent_id,
+                        ..
+                    }
+                    | Event::Question {
+                        request_id,
+                        agent_id,
+                        ..
+                    } = event
+                    {
+                        *agent_id = session.agent_for_request(request_id);
+                    }
+                }
+            }
             self.publish(session_id, out.clone());
-            if let Some(session) = self.session(session_id) {
+            if let Some(session) = session {
                 for event in out {
                     self.plugins.event(session_id, session.clone(), event);
                 }

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Chat, Command, Event, SessionInfo, UiPiece};
+use crate::{Agent, Chat, Command, Event, SessionInfo, UiPiece};
 
 /// A message a client sends. Every one carries an `id` the reply repeats.
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -78,6 +78,13 @@ pub enum ClientMessage {
         session_id: String,
         mode: String,
     },
+    /// A subagent and its own events so far.
+    #[serde(rename = "session.agent")]
+    SessionAgent {
+        id: u64,
+        session_id: String,
+        agent_id: String,
+    },
     #[serde(rename = "sessions.list")]
     SessionsList { id: u64 },
     #[serde(rename = "commands.list")]
@@ -123,6 +130,7 @@ impl ClientMessage {
             | ClientMessage::SessionInterrupt { id, .. }
             | ClientMessage::SessionSetModel { id, .. }
             | ClientMessage::SessionSetMode { id, .. }
+            | ClientMessage::SessionAgent { id, .. }
             | ClientMessage::SessionsList { id }
             | ClientMessage::CommandsList { id, .. }
             | ClientMessage::CommandRun { id, .. }
@@ -237,4 +245,12 @@ pub struct CommandsListResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommandRunResult {
     pub handled: bool,
+}
+
+/// `result` of `session.agent`.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentResult {
+    pub agent: Agent,
+    pub events: Vec<Event>,
 }

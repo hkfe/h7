@@ -183,5 +183,7 @@ impl UserData for LuaSession {
             Ok(table)
         });
         methods.add_method("history", |lua, this, ()| lua.to_value(&this.0.history()));
+        methods.add_method("agents", |lua, this, ()| lua.to_value(&this.0.agents()));
+        methods.add_method("todos", |lua, this, ()| lua.to_value(&this.0.todos()));
     }
 }

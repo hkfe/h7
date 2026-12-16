@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::{Agent, Todo};
+
 /// One event of a session; sent in `event` messages and in transcripts.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(optional_fields))]
@@ -70,11 +72,17 @@ pub enum Event {
         /// `cargo test`, `psql` or `Edit`; absent when it is not offered.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         always: Option<String>,
+        /// The subagent that asks, if not the main agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
     },
     /// Claude's AskUserQuestion; answered with `session.answer`.
     Question {
         request_id: String,
         questions: Vec<Question>,
+        /// The subagent that asks, if not the main agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
     },
     /// Claude withdrew an approval or a question (e.g. after an interrupt).
     ApprovalCancelled {
@@ -103,6 +111,21 @@ pub enum Event {
     Notice {
         text: String,
         level: Level,
+    },
+    /// A subagent's new state.
+    Agent {
+        agent: Agent,
+    },
+    /// One event of a subagent's own stream. `index` counts from 0 per
+    /// agent; `session.agent` returns them all.
+    AgentEvent {
+        agent_id: String,
+        index: u64,
+        event: Box<Event>,
+    },
+    /// The main agent's todo list (its latest `TodoWrite`).
+    Todos {
+        todos: Vec<Todo>,
     },
 }
 

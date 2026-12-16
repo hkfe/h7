@@ -318,6 +318,7 @@ fn events() {
             tool: "Write".into(),
             input: json!({}),
             always: None,
+            agent_id: None,
         },
         json!({"kind":"approval_needed","request_id":"r1","tool":"Write","input":{}}),
     );
@@ -327,9 +328,10 @@ fn events() {
             tool: "Bash".into(),
             input: json!({"command": "psql -f x.sql"}),
             always: Some("psql".into()),
+            agent_id: Some("toolu_t".into()),
         },
         json!({"kind":"approval_needed","request_id":"r1","tool":"Bash",
-               "input":{"command":"psql -f x.sql"},"always":"psql"}),
+               "input":{"command":"psql -f x.sql"},"always":"psql","agent_id":"toolu_t"}),
     );
     check(
         Event::Question {
@@ -343,9 +345,48 @@ fn events() {
                     description: "d".into(),
                 }],
             }],
+            agent_id: None,
         },
         json!({"kind":"question","request_id":"r2","questions":[{"question":"Which?","header":"H",
                "multi_select":false,"options":[{"label":"A","description":"d"}]}]}),
+    );
+    let agent = Agent {
+        id: "toolu_t".into(),
+        n: 1,
+        name: "audit".into(),
+        kind: String::new(),
+        state: AgentState::Waiting,
+        action: Some("Bash cargo test".into()),
+        started_at: 5,
+        ended_at: None,
+        tools: 2,
+        tokens: 90,
+        todos: vec![Todo {
+            content: "read".into(),
+            status: "completed".into(),
+            active_form: None,
+        }],
+        result: None,
+    };
+    check(
+        Event::Agent {
+            agent: agent.clone(),
+        },
+        json!({"kind":"agent","agent":{"id":"toolu_t","n":1,"name":"audit","kind":"","state":"waiting",
+               "action":"Bash cargo test","started_at":5,"tools":2,"tokens":90,
+               "todos":[{"content":"read","status":"completed"}]}}),
+    );
+    check(
+        Event::AgentEvent {
+            agent_id: "toolu_t".into(),
+            index: 3,
+            event: Box::new(Event::Text { text: "hi".into() }),
+        },
+        json!({"kind":"agent_event","agent_id":"toolu_t","index":3,"event":{"kind":"text","text":"hi"}}),
+    );
+    check(
+        Event::Todos { todos: vec![] },
+        json!({"kind":"todos","todos":[]}),
     );
     check(
         Event::ApprovalCancelled {
