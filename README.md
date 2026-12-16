@@ -129,6 +129,12 @@ end)
   `ctx.screen(...)` and `ctx.popup(...)` show a full-window view or a box
   that takes keys; `ctx.label(id, text)` names a transcript item;
   `h7.config(key)` reads `config.toml`; `h7.sessions()` lists sessions.
+- `h7.require(name)` gives another script's module (what its file
+  returns), loading it first: `local motion = h7.require("motion")`.
+- Things that move are declared, not drawn frame by frame: a span's `anim`
+  (`motion.span("⠋", "agent", "spinner")`, a pulse, a sweep, a fade) and a
+  screen's or popup's `transition` (`motion.transition("dissolve",
+  "generation")`). The TUI runs them on its own frame clock.
   The spec (`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`)
   has the details.
 
@@ -137,6 +143,9 @@ end)
 H7's own look is made of plugins in `crates/h7-server/src/plugins`, built
 into the server and on by default:
 
+- `motion.luau`: how H7 moves: timing tokens (`fast`, `normal`, `slow`,
+  ...), easings, spinner styles and named animations, for the TUI and for
+  the other plugins (`h7.require("motion")`).
 - `themes.luau`: the ember palette.
 - `status.luau`: the status line's right side: the model, how full the
   context is, the cost, `2/5 tasks` and the subagents by state.
@@ -145,7 +154,8 @@ into the server and on by default:
 - `thinking.luau`: a few words about each thinking block. `thinking.summary`
   in `config.toml` is `"visible"` (default: the first words of the visible
   text), `"model"` (not yet: it does what `visible` does) or `"off"`.
-- `saver.luau`: the Game of Life screensaver after one idle minute.
+- `saver.luau`: the Game of Life screensaver after one idle minute; the TUI
+  dissolves each generation into the next.
 
 To change one, copy it to `%USERPROFILE%\.h7\scripts` and edit it: a
 script with the same file name replaces the bundled one. To turn one off:
@@ -154,6 +164,14 @@ script with the same file name replaces the bundled one. To turn one off:
 # %USERPROFILE%\.h7\config.toml
 [plugins]
 disabled = ["saver"]
+```
+
+`status`, `agents`, `thinking` and `saver` need `motion`: with it turned
+off they say so in the chat and stay off. To keep everything still:
+
+```toml
+[motion]
+reduced = true
 ```
 
 ## Layout

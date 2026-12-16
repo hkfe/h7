@@ -4,7 +4,14 @@
 -- 120 generations it fades out and starts again from a new seed. A caption
 -- says how the sessions are doing. Any key goes back.
 --
+-- The server works out each generation; the TUI dissolves one into the
+-- next, dot by dot, over a generation (the motion plugin's `generation`),
+-- so it moves continuously. With `motion.reduced` it shows one still
+-- frame.
+--
 -- Turn it off with `plugins.disabled = ["saver"]` in config.toml.
+
+local motion = h7.require("motion")
 
 local GENERATIONS = 120
 local FADE = 6
@@ -119,7 +126,7 @@ end
 
 local function draw(ctx)
   local columns, rows = life.columns, life.rows
-  local fade = math.min(1, (life.gen + 1) / FADE, (GENERATIONS - life.gen) / FADE)
+  local fade = motion.ease("sine", math.min(1, (life.gen + 1) / FADE, (GENERATIONS - life.gen) / FADE))
   local words = caption()
   local cw = 0
   for _, span in words do
@@ -154,7 +161,9 @@ local function draw(ctx)
     end
   end
   ctx.screen("saver", lines, {
-    tick_ms = 330,
+    tick_ms = if motion.reduced then nil else motion.ms("generation"),
+    -- linear: generations chain into one another at an even pace
+    transition = motion.transition("dissolve", "generation", { ease = "linear" }),
     on_key = function(key, ctx)
       if key ~= "tick" then
         ctx.close("saver")

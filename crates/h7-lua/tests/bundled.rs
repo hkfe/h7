@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use h7_core::{Approval, Core, Event as CoreEvent, Open, Session, Update};
 use h7_lua::{Scripts, SessionInfo, Setup, Size, UiPiece};
-use h7_protocol::{AnimKind, Event, Span};
+use h7_protocol::{Anim, AnimKind, Event, Span, Style, Transition, TransitionKind};
 
 const NAMES: &[&str] = &[
     "motion.luau",
@@ -257,6 +257,19 @@ fn the_screensaver_fills_the_window_and_moves() {
         panic!("no screen: {output:?}");
     };
     assert_eq!((key.as_str(), *tick_ms), ("saver", Some(330)));
+    // The TUI dissolves each generation into the next, over a generation.
+    let UiPiece::Screen { transition, .. } = &output[0].piece else {
+        unreachable!()
+    };
+    assert_eq!(
+        transition.as_ref(),
+        Some(&Transition {
+            kind: TransitionKind::Dissolve,
+            ms: 330,
+            ease: Some("linear".into()),
+            first_only: None,
+        })
+    );
     assert_eq!(lines.len(), 12);
     for line in lines {
         let row = plain(line);
@@ -300,7 +313,15 @@ fn thinking_is_labelled_with_its_first_words_unless_off() {
         UiPiece::Label {
             target: "t1".into(),
             text: "a --shout flag on greet".into(),
-            style: None,
+            style: Some(Style {
+                anim: Some(Anim {
+                    kind: Some(AnimKind::Fade),
+                    ms: Some(240),
+                    ease: Some("enter".into()),
+                    ..Anim::default()
+                }),
+                ..Style::default()
+            }),
         }
     );
     let redacted = Event::Thinking {
@@ -346,6 +367,23 @@ fn the_status_line_counts_tasks_and_agents_and_the_keys_open_their_views() {
     };
     assert_eq!(key, "agents");
     assert_eq!(view.as_ref().unwrap().agent_id, "toolu_task1");
+    // Its refresh and its fade in are the motion plugin's.
+    let UiPiece::Screen {
+        tick_ms,
+        transition,
+        ..
+    } = &output[0].piece
+    else {
+        unreachable!()
+    };
+    assert_eq!(*tick_ms, Some(1000));
+    let fade_in = Some(Transition {
+        kind: TransitionKind::Fade,
+        ms: 120,
+        ease: Some("standard".into()),
+        first_only: Some(true),
+    });
+    assert_eq!(*transition, fade_in);
     let all: Vec<String> = lines.iter().map(|l| plain(l)).collect();
     assert!(
         all.iter()
@@ -369,9 +407,16 @@ fn the_status_line_counts_tasks_and_agents_and_the_keys_open_their_views() {
     };
     assert!(scripts.key("ctrl+t", Some(&session), tall));
     let output = scripts.take_output();
-    let UiPiece::Popup { right, lines, .. } = &output[0].piece else {
+    let UiPiece::Popup {
+        right,
+        lines,
+        transition,
+        ..
+    } = &output[0].piece
+    else {
         panic!("no tasks: {output:?}");
     };
+    assert_eq!(*transition, fade_in);
     assert_eq!(right.as_deref(), Some("0/2 · 1 agent"));
     assert_eq!(lines.len(), 3);
     assert!(plain(&lines[2]).contains("audit the auth module"));
@@ -389,4 +434,45 @@ fn the_status_line_counts_tasks_and_agents_and_the_keys_open_their_views() {
         "{rows:#?}"
     );
     assert!(rows.iter().all(|r| r.chars().count() <= 74), "{rows:#?}");
+}
+
+#[test]
+fn reduced_motion_holds_the_screensaver_still() {
+    let mut scripts = World::new("[motion]\nreduced = true\n").scripts();
+    assert!(scripts.key("idle", None, size()));
+    let UiPiece::Screen { tick_ms, .. } = &scripts.take_output()[0].piece else {
+        panic!("no screen");
+    };
+    assert_eq!(*tick_ms, None);
+}
+
+#[test]
+fn without_motion_the_plugins_that_need_it_say_so_and_the_rest_load() {
+    let world = World::new("");
+    let mut scripts = Scripts::load_with(Setup {
+        bundled: bundled(),
+        disabled: vec!["motion".into()],
+        core: Some(Arc::clone(&world.core)),
+        ..Setup::default()
+    });
+    let notices: Vec<String> = scripts
+        .take_output()
+        .into_iter()
+        .filter_map(|u| match u.piece {
+            UiPiece::Notice { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    let why = "needs the motion plugin, which is turned off (plugins.disabled in config.toml)";
+    assert_eq!(
+        notices,
+        ["status", "agents", "thinking", "saver"].map(|n| format!("script {n}.luau: {why}"))
+    );
+    // The theme still loads.
+    assert!(
+        scripts
+            .lasting()
+            .iter()
+            .any(|u| matches!(u.piece, UiPiece::Theme { .. }))
+    );
 }

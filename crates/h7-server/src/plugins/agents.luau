@@ -7,8 +7,11 @@
 --
 -- ctrl+t: the todo list in a box: the main agent's plan, then each agent
 -- with its own todos under it (→ opens, ← closes).
+--
+-- How they move comes from the motion plugin: the spinners, the dashboard
+-- and the box fading in, the refresh.
 
-local SPIN = "⠋"
+local motion = h7.require("motion")
 local FILTERS = {
   { "all", nil },
   { "running", "running" },
@@ -125,7 +128,7 @@ end
 
 local function glyph(agent)
   if agent.state == "running" then
-    return s(SPIN, "agent", { spin = true })
+    return motion.span("⠋", "agent", "spinner")
   elseif agent.state == "waiting" then
     return s("◆", "accent", { bold = true })
   elseif agent.state == "done" then
@@ -377,7 +380,13 @@ local function draw_dash(ctx)
     table.insert(hint, s(" " .. key[1] .. " ", "t0", { bold = true, bg = "head_bg" }))
     table.insert(hint, s(" " .. key[2] .. "  ", "t3"))
   end
-  ctx.screen("agents", lines, { view = view, hint = hint, tick_ms = 1000, on_key = dash_key })
+  ctx.screen("agents", lines, {
+    view = view,
+    hint = hint,
+    tick_ms = motion.ms("refresh"),
+    transition = motion.transition("fade", "fast", { first_only = true }),
+    on_key = dash_key,
+  })
 end
 
 dash_key = function(key, ctx)
@@ -554,6 +563,7 @@ local function draw_tasks(ctx)
     footer = "↑↓ move · →← open/close · ctrl+t close",
     lines = lines,
     width = POPUP_W,
+    transition = motion.transition("fade", "fast", { first_only = true }),
   }, tasks_key)
   tasks.rows = rows
   tasks.picks = picks
