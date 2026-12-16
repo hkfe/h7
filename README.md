@@ -56,12 +56,23 @@ H7 continues any Claude Code chat.
 
 Keys: Enter sends, Shift+Enter (or Ctrl+J) makes a new line, Up and Down
 recall what you sent, Esc stops the turn, Ctrl+C stops / clears / quits,
-Ctrl+R opens the chat list. PageUp/PageDown, Ctrl+Up/Down and the mouse
-wheel scroll the chat (Ctrl+End goes back down); Ctrl+O or a click unfolds
-tools. Dragging selects chat text and copies it (Shift+drag uses the
-terminal's own selection). When Claude asks to run a tool: `y` allow, `n`
-deny, `e` edit the input (Enter allows with it). Questions show as a
-picker.
+Ctrl+R opens the chat list (on the home screen, `1`-`9` open a recent
+chat). PageUp/PageDown, Ctrl+Up/Down and the mouse wheel scroll the chat
+(Ctrl+End goes back down); Ctrl+O or a click unfolds tools and folded
+batches. Dragging selects chat text and copies it (Shift+drag uses the
+terminal's own selection). `?` on an empty input lists the keys.
+
+When Claude asks to run a tool, a box takes the input's place: `1` (or
+`y`) allows, `2` allows and stops asking for the rest of the session when
+Claude offers it, the last (or `n`, or Esc) says no; `e` edits the input
+first. Questions use the same box: the options by number, `Other` to type
+your own answer, Tab and Shift+Tab between questions, then a review.
+A subagent's ask shows in the same box, labelled with the agent.
+
+Subagents: `ctrl+b` opens the dashboard; Enter there shows an agent's
+whole transcript full-screen and read-only, `[` and `]` step between
+agents and Esc goes back. `ctrl+t` shows the todo list with each agent's
+own todos.
 
 `/` opens the command menu: H7's own (`/clear`, `/model <name>`,
 `/mode <mode>`, `/resume`, `/rename <name>`, `/pin`, `/unpin`, `/help`,
