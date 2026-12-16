@@ -9,10 +9,11 @@ import type { Agent, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Ui
 import { Reveal } from "../ui/reveal"
 import { Scroll } from "../ui/scroll"
 import { FALLBACK, type Palette } from "../ui/theme"
-import { spinnerFrame } from "../ui/spinner"
+import { SPINNER_STEP_MS, spinnerFrame } from "../ui/spinner"
 import { type Line, type Style, pluginStyle, span } from "../view/text"
 import { LOOP_MS, sweeping } from "../ui/home"
 import { running, toolVerb } from "../view/tools"
+import { spins } from "../ui/plugin"
 import { folds, type Item, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query } from "./menu"
 import { Picker, chatPicker } from "./picker"
@@ -79,6 +80,41 @@ export interface AppOptions {
   now?: () => number
 }
 
+/** A script's full-window screen. */
+export interface PluginScreen {
+  key: string
+  lines: Line[]
+  /** A subagent whose transcript shows under the lines. */
+  view?: string
+  hint?: Line
+  tickMs?: number
+}
+
+/** A script's popup over the chat. */
+export interface PluginPopup {
+  key: string
+  title: string
+  right?: string
+  footer?: string
+  lines: Line[]
+  width?: number
+}
+
+/** Keys H7 itself uses, which scripts cannot take. */
+const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+j", "ctrl+o", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end"])
+
+/** A script's line of spans, in H7's styles. */
+const pluginLine = (row: { text: string; style?: Parameters<typeof pluginStyle>[0] }[]): Line =>
+  row.map((s) => span(s.text, pluginStyle(s.style)))
+
+/** A key as scripts name it: `ctrl+b`, `shift+tab`, `esc`, `up`, `s`. */
+export function keyName(key: Key): string {
+  const mods = `${key.ctrl ? "ctrl+" : ""}${key.alt ? "alt+" : ""}`
+  if (key.name === "char") return `${mods}${key.char ?? ""}`
+  const name = key.name === "escape" ? "esc" : key.name
+  return `${mods}${key.shift ? "shift+" : ""}${name}`
+}
+
 export class App {
   readonly cwd: string
   readonly version: string
@@ -124,6 +160,16 @@ export class App {
   palette: Palette = FALLBACK
   /** Keys scripts bound: sent to the server when the TUI does not use them. */
   bindings: KeyBinding[] = []
+  /** Scripts' full-window screens and popups, by key; the last opened is on top. */
+  screens = new Map<string, PluginScreen>()
+  popups = new Map<string, PluginPopup>()
+  /** The window's size, for scripts that draw to it. */
+  size = { columns: 80, rows: 24 }
+  /** When the last key came; which `after_ms` keys went since. */
+  private lastInput = 0
+  private idleSent = new Set<string>()
+  /** When each screen last had its `tick`. */
+  private ticked = new Map<string, number>()
   private uiLoaded = false
   quit = false
   /** When the first box still waiting on the user came. */
@@ -327,8 +373,14 @@ export class App {
     }
     this.viewing = id
     this.changed()
+    if (!this.agentComplete.has(id)) this.fetchAgent(id)
+  }
+
+  /** Fetches subagent `id`'s whole transcript. */
+  private fetchAgent(id: string) {
     const session = this.session
-    if (!session || this.agentComplete.has(id)) return
+    if (!session) return
+    this.agentComplete.add(id)
     this.server
       .request({ type: "session.agent", session_id: session.session_id, agent_id: id })
       .then((result) => {
@@ -339,7 +391,10 @@ export class App {
         this.agentComplete.add(id)
         this.changed()
       })
-      .catch((error) => this.fail("could not open the agent", error))
+      .catch((error) => {
+        this.agentComplete.delete(id)
+        this.fail("could not open the agent", error)
+      })
   }
 
   /** Keys inside a subagent: [ and ] step between agents, Esc goes back; it is read-only. */
@@ -387,9 +442,14 @@ export class App {
     const sweep = home && sweeping(now) ? Math.floor(now / 40) : -1
     const key = `${step}|${sweep}|${this.viewing ?? ""}|${this.transcript.items.length}|${shown}|${scrolled ? now : ""}`
     const moving = scrolled || this.scroll.easing || elapsed !== undefined || revealing || this.agentsRunning() || sweep >= 0
+    // Scripts' spinners turn; their screens tick; idle keys go when due.
+    const spinning = this.pluginSpins()
+    const timer = this.timers(now)
     // Between sweeps the home screen sleeps until the next one.
-    const wakeIn = home && !moving ? LOOP_MS - (now % LOOP_MS) : undefined
-    return { key, moving, wakeIn }
+    const sleep = home && !moving ? LOOP_MS - (now % LOOP_MS) : undefined
+    const wakeIn = sleep === undefined ? timer : timer === undefined ? sleep : Math.min(sleep, timer)
+    const frame = spinning ? Math.floor(now / SPINNER_STEP_MS) : -1
+    return { key: `${key}|${frame}`, moving: moving || spinning, wakeIn }
   }
 
   // Sessions.
@@ -633,6 +693,28 @@ export class App {
       case "keys":
         this.bindings = piece.bindings
         break
+      case "screen": {
+        const lines = piece.lines.map(pluginLine)
+        this.screens.delete(piece.key)
+        this.screens.set(piece.key, {
+          key: piece.key,
+          lines,
+          view: piece.view?.agent_id,
+          hint: piece.hint ? pluginLine(piece.hint) : undefined,
+          tickMs: piece.tick_ms,
+        })
+        if (piece.view && !this.agentComplete.has(piece.view.agent_id)) this.fetchAgent(piece.view.agent_id)
+        break
+      }
+      case "popup":
+        this.popups.delete(piece.key)
+        this.popups.set(piece.key, { ...piece, lines: piece.lines.map(pluginLine) })
+        break
+      case "close":
+        this.screens.delete(piece.key)
+        this.popups.delete(piece.key)
+        this.ticked.delete(piece.key)
+        break
       case "label":
         this.transcript.label(piece.target, piece.text)
         break
@@ -744,7 +826,22 @@ export class App {
   }
 
   key(key: Key) {
+    this.lastInput = this.now()
+    this.idleSent.clear()
+    // A script's screen or popup takes every key; ctrl+c closes it if the script does not.
+    const shown = this.pluginOnTop()
+    if (shown) {
+      if (key.ctrl && key.name === "char" && key.char === "c") {
+        this.screens.delete(shown)
+        this.popups.delete(shown)
+        return
+      }
+      return this.sendKey(keyName(key), shown)
+    }
     if (this.viewing !== undefined && !this.scrollKey(key)) return this.viewKey(key)
+    // A key a script bound, which H7 does not use.
+    const name = keyName(key)
+    if (!CORE_KEYS.has(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) return this.sendKey(name)
     if (key.ctrl && key.name === "char" && key.char === "c") return this.cancel()
     if (this.scrollKey(key)) return
     if (this.picker) return this.pickerKey(key)
@@ -755,6 +852,78 @@ export class App {
     const entries = this.menu()
     if (entries && this.menuKey(key, entries)) return
     this.inputKey(key)
+  }
+
+  /** The screen or popup keys go to, if one is open: the screen over a popup, the newest of each. */
+  pluginOnTop(): string | undefined {
+    const last = <T>(m: Map<string, T>) => [...m.keys()].pop()
+    return last(this.screens) ?? last(this.popups)
+  }
+
+  /** Whether anything a script drew has a spinner. */
+  private pluginSpins(): boolean {
+    const screen = this.screenOnTop()
+    if (screen) return spins(screen.lines) || (screen.hint ? spins([screen.hint]) : false)
+    return (
+      [...this.segments.values()].some((s) => spins([s.spans])) ||
+      [...this.panels.values()].some((p) => spins(p.lines)) ||
+      [...this.popups.values()].some((p) => spins(p.lines))
+    )
+  }
+
+  /** The screen on top, if one is open. */
+  screenOnTop(): PluginScreen | undefined {
+    const key = [...this.screens.keys()].pop()
+    return key === undefined ? undefined : this.screens.get(key)
+  }
+
+  /** Sends `key` to the scripts: for screen or popup `view`, or a key they bound. */
+  private sendKey(key: string, view?: string) {
+    this.server
+      .request({
+        type: "ui.key",
+        cwd: this.cwd,
+        key,
+        columns: this.size.columns,
+        rows: this.size.rows,
+        ...(view ? { view } : {}),
+        ...(this.session ? { session_id: this.session.session_id } : {}),
+      })
+      .catch(() => {})
+  }
+
+  /**
+   * Time-driven keys for the scripts: `tick` to the screen on top every
+   * `tick_ms`, and each `after_ms` key once after that long without input.
+   * Returns how long until the next is due.
+   */
+  timers(now = this.now()): number | undefined {
+    let next: number | undefined
+    const due = (ms: number) => {
+      next = next === undefined ? ms : Math.min(next, ms)
+    }
+    const top = this.screenOnTop()
+    if (top?.tickMs) {
+      const last = this.ticked.get(top.key)
+      if (last === undefined) {
+        this.ticked.set(top.key, now)
+        due(top.tickMs)
+      } else if (now - last >= top.tickMs) {
+        this.ticked.set(top.key, now)
+        this.sendKey("tick", top.key)
+        due(top.tickMs)
+      } else due(top.tickMs - (now - last))
+    }
+    if (this.lastInput === 0) this.lastInput = now
+    for (const binding of this.bindings) {
+      if (binding.after_ms === undefined || this.idleSent.has(binding.key)) continue
+      const left = binding.after_ms - (now - this.lastInput)
+      if (left <= 0) {
+        this.idleSent.add(binding.key)
+        this.sendKey(binding.key)
+      } else due(left)
+    }
+    return next
   }
 
   /** Keys that scroll the chat or unfold tools, whatever has the focus. False if not one. */

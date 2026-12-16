@@ -1,0 +1,157 @@
+// What scripts draw: screens, popups, bound keys, idle and ticks, spinners.
+
+import { afterEach, expect, test } from "bun:test"
+
+import type { Script } from "../mock/server"
+import type { Span, UiPiece } from "../src/protocol"
+import { keyName } from "../src/state/app"
+import { ctrl } from "../src/input/key"
+import { frame, frameText, screen } from "../src/ui/screen"
+import { spinnerFrame } from "../src/ui/spinner"
+import { type World, demo, press, type, waitFor, world } from "./helpers"
+
+let w: World | undefined
+afterEach(async () => {
+  await w?.close()
+  w = undefined
+})
+
+const s = (text: string, fg?: string, more: object = {}): Span => ({ text, style: { ...(fg ? { fg } : {}), ...more } })
+
+const dash: UiPiece = {
+  kind: "screen",
+  key: "agents",
+  lines: [[s(" h7.dev", "accent", { bold: true }), s("  agents")], [s("─".repeat(40), "hair")], [s("  1  "), s("⠋", "agent", { spin: true }), s(" running")]],
+  hint: [s(" esc ", "t0", { bold: true }), s(" chat", "t3")],
+  tick_ms: 1000,
+}
+const tasks: UiPiece = {
+  kind: "popup",
+  key: "tasks",
+  title: "tasks",
+  right: "1/3",
+  footer: "↑↓ move · ctrl+t close",
+  lines: [[s("   ✓ plan", "ok")], [s("▌", "accent"), s("  ○ build")], [s("   ○ ship")]],
+  width: 30,
+}
+const script: Script = {
+  ...demo,
+  ui: [{ kind: "keys", bindings: [{ key: "ctrl+b", description: "agents" }, { key: "ctrl+t", description: "tasks" }, { key: "idle", description: "screensaver", after_ms: 300000 }] }],
+  keys: {
+    "ctrl+b": [dash],
+    "ctrl+t": [tasks],
+    "agents:esc": [{ kind: "close", key: "agents" }],
+    "tasks:esc": [{ kind: "close", key: "tasks" }],
+  },
+}
+
+const keysSent = (w: World) => w.server.keys.map((k) => (k.type === "ui.key" ? `${k.view ? `${k.view}:` : ""}${k.key}` : ""))
+
+test("keys are named as scripts name them", () => {
+  expect(keyName(ctrl("b"))).toBe("ctrl+b")
+  expect(keyName({ name: "escape" })).toBe("esc")
+  expect(keyName({ name: "tab", shift: true })).toBe("shift+tab")
+  expect(keyName({ name: "char", char: "s" })).toBe("s")
+  expect(keyName({ name: "up" })).toBe("up")
+})
+
+test("a bound key H7 does not use goes to the scripts; their screen takes the window and its keys", async () => {
+  w = await world(script)
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  type(w.app, "hi")
+  press(w.app, ctrl("b"))
+  await waitFor(() => w!.app.screens.size > 0, "the screen")
+  // The draft is untouched; ctrl+b did not reach the composer.
+  expect(w.app.composer.text()).toBe("hi")
+  const sc = screen(w.app, 60, 10, 0)
+  const rows = frameText(sc)
+  expect(rows[0]).toBe(" h7.dev  agents")
+  expect(rows[2]).toBe(`  1  ${spinnerFrame(0)} running`)
+  expect(rows[9]).toBe(" esc  chat")
+  expect(rows.slice(3, 9).every((r) => r === "")).toBe(true)
+  expect(sc.cursor).toBeUndefined()
+  expect(frame(sc)[2]![1]!.style?.fg).toBe("agent")
+  // Its keys go to it, with the window's size.
+  press(w.app, { name: "char", char: "s" })
+  press(w.app, "escape")
+  await waitFor(() => w!.app.screens.size === 0, "the screen to close")
+  const sent = w.server.keys.filter((k) => k.type === "ui.key")
+  expect(keysSent(w)).toEqual(["ctrl+b", "agents:s", "agents:esc"])
+  expect(sent[1]).toMatchObject({ columns: 60, rows: 10, view: "agents" })
+  expect(shown(w)[0]).toStartWith(" h7.dev")
+})
+
+test("a key H7 uses itself never goes to the scripts", async () => {
+  w = await world({ ...script, ui: [{ kind: "keys", bindings: [{ key: "ctrl+r", description: "mine" }] }] })
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  press(w.app, ctrl("r"))
+  await waitFor(() => w!.app.picker !== undefined, "the chat picker")
+  expect(keysSent(w)).toEqual([])
+})
+
+test("a popup sits at the right over the bottom of the chat, the chat still showing to its left", async () => {
+  w = await world(script)
+  type(w.app, "hello")
+  press(w.app, "enter")
+  await waitFor(() => w!.turns() > 0, "the turn")
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  press(w.app, ctrl("t"))
+  await waitFor(() => w!.app.popups.size > 0, "the popup")
+  const rows = shown(w, 60, 16)
+  const top = rows.findIndex((r) => r.includes("┌─ tasks"))
+  // 30 wide, two columns from the right edge.
+  const pad = " ".repeat(28)
+  expect(rows[top]).toBe(`${pad}┌─ tasks ────────────── 1/3 ─┐`)
+  expect(rows.slice(top + 1, top + 5)).toEqual([
+    `${pad}│${"   ✓ plan".padEnd(28)}│`,
+    `${pad}│${"▌  ○ build".padEnd(28)}│`,
+    `${pad}│${"   ○ ship".padEnd(28)}│`,
+    `${pad}└─── ↑↓ move · ctrl+t close ─┘`,
+  ])
+  // Just over the working line and the composer.
+  expect(rows[top + 5]).toMatch(/^ ✓ Worked for/)
+  expect(rows[top + 6]).toMatch(/^┌─+┐$/)
+  // The chat shows to its left.
+  expect(rows.slice(0, top).join("\n")).toContain("hello")
+  press(w.app, "down")
+  press(w.app, "escape")
+  await waitFor(() => w!.app.popups.size === 0, "the popup to close")
+  expect(keysSent(w)).toEqual(["ctrl+t", "tasks:down", "tasks:esc"])
+})
+
+test("idle goes once after after_ms without input; a screen gets a tick every tick_ms", async () => {
+  w = await world(script)
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  const t0 = w.app.now()
+  w.app.timers(t0)
+  expect(w.app.timers(t0 + 299000)).toBeLessThanOrEqual(1000)
+  expect(keysSent(w)).toEqual([])
+  w.app.timers(t0 + 300500)
+  w.app.timers(t0 + 400000)
+  await waitFor(() => keysSent(w!).length === 1, "idle")
+  expect(keysSent(w)).toEqual(["idle"])
+  // A key starts the wait again.
+  press(w.app, ctrl("b"))
+  await waitFor(() => w!.app.screens.size > 0, "the screen")
+  const t1 = w.app.now()
+  w.app.timers(t1)
+  w.app.timers(t1 + 500)
+  w.app.timers(t1 + 1000)
+  w.app.timers(t1 + 2100)
+  await waitFor(() => keysSent(w!).filter((k) => k === "agents:tick").length === 2, "two ticks")
+  expect(keysSent(w).filter((k) => k === "idle")).toHaveLength(1)
+})
+
+test("a status segment's spin span turns", async () => {
+  w = await world({ ...script, keys: { "ctrl+b": [{ kind: "status", key: "z", text: "", spans: [s("⠋", "agent", { spin: true }), s(" 2 agents", "t2")] }] } })
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  press(w.app, ctrl("b"))
+  await waitFor(() => w!.app.segments.size > 0, "the segment")
+  const at = (now: number) => frameText(screen(w!.app, 60, 12, now))[11]!
+  expect(at(0)).toEndWith(`${spinnerFrame(0)} 2 agents`)
+  expect(at(400)).toEndWith(`${spinnerFrame(400)} 2 agents`)
+  expect(spinnerFrame(0)).not.toBe(spinnerFrame(400))
+  expect(w.app.animate(0).moving).toBe(true)
+})
+
+const shown = (w: World, columns = 60, rows = 16) => frameText(screen(w.app, columns, rows))

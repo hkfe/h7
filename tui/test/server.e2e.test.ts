@@ -10,6 +10,7 @@ import { dirname, join } from "node:path"
 import { canonicalHome, serverAddress } from "../src/connection/address"
 import type { EventMessage } from "../src/connection/client"
 import { connectOrStart } from "../src/connection/start"
+import { ctrl } from "../src/input/key"
 import { App } from "../src/state/app"
 import { hasText, press, type, waitFor } from "./helpers"
 
@@ -109,6 +110,17 @@ test.skipIf(!SERVER)(
       press(app, "enter")
       await until(() => kinds().filter((k) => k === "turn_ended").length === 2, "the second turn")
       await until(() => hasText(app, "pong"), "the reply")
+
+      // The agents plugin's ctrl+b screen and ctrl+t popup, through ui.key.
+      await until(() => app.bindings.some((b) => b.key === "ctrl+b"), "the bound keys")
+      press(app, ctrl("b"))
+      await until(() => app.screens.has("agents"), "the agents screen")
+      press(app, "escape")
+      await until(() => !app.screens.has("agents"), "the agents screen to close")
+      press(app, ctrl("t"))
+      await until(() => app.popups.has("tasks"), "the tasks popup")
+      press(app, "escape")
+      await until(() => !app.popups.has("tasks"), "the tasks popup to close")
 
       // /clear: a new chat in this folder, the old session kept by the server.
       type(app, "/clear")
