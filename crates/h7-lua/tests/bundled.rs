@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use h7_core::{Approval, Core, Event as CoreEvent, Open, Session, Update};
 use h7_lua::{Scripts, SessionInfo, Setup, Size, UiPiece};
-use h7_protocol::{Event, Span};
+use h7_protocol::{AnimKind, Event, Span};
 
 const NAMES: &[&str] = &[
+    "motion.luau",
     "themes.luau",
     "status.luau",
     "agents.luau",
@@ -131,7 +132,8 @@ fn the_theme_is_ember() {
     assert_eq!(colors["accent"], "#ff8f40");
     assert_eq!(colors["user_bg"], "#2a1d13");
     assert_eq!(colors["head_bg"], "#3a2214");
-    let UiPiece::Keys { bindings } = &lasting[1] else {
+    assert!(matches!(lasting[1], UiPiece::Motion { .. }));
+    let UiPiece::Keys { bindings } = &lasting[2] else {
         panic!("no keys: {lasting:?}");
     };
     let keys: Vec<(&str, Option<u64>)> = bindings
@@ -141,6 +143,102 @@ fn the_theme_is_ember() {
     assert_eq!(
         keys,
         [("ctrl+b", None), ("ctrl+t", None), ("idle", Some(60000))]
+    );
+}
+
+/// The motion piece the bundled scripts keep for clients.
+fn motion_piece(scripts: &Scripts) -> UiPiece {
+    scripts
+        .lasting()
+        .into_iter()
+        .map(|u| u.piece)
+        .find(|p| matches!(p, UiPiece::Motion { .. }))
+        .expect("a motion piece")
+}
+
+#[test]
+fn motion_tells_the_tui_its_tokens_easings_and_presets() {
+    let scripts = World::new("").scripts();
+    let UiPiece::Motion {
+        tokens,
+        easings,
+        presets,
+        reduced,
+        fps,
+    } = motion_piece(&scripts)
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (tokens["fast"], tokens["normal"], tokens["slow"]),
+        (120, 240, 480)
+    );
+    assert_eq!(easings["standard"], [0.4, 0.0, 0.2, 1.0]);
+    assert_eq!(easings["linear"], [0.0, 0.0, 1.0, 1.0]);
+    let spinner = &presets["spinner"];
+    assert_eq!(spinner.kind, Some(AnimKind::Spin));
+    assert_eq!(spinner.ms, Some(80));
+    assert_eq!(spinner.frames.as_ref().unwrap()[0], "⠋");
+    let sweep = &presets["ember_sweep"];
+    assert_eq!(
+        (sweep.kind, sweep.ms, sweep.delay_ms),
+        (Some(AnimKind::Sweep), Some(2200), Some(3800))
+    );
+    for name in [
+        "flicker",
+        "pulse",
+        "bead",
+        "bead_idle",
+        "fade_in",
+        "fade_out",
+        "tween",
+    ] {
+        assert!(presets.contains_key(name), "{name}");
+    }
+    assert!(!reduced);
+    assert_eq!(fps, Some(60));
+    // `motion.reduced = true` in config.toml.
+    let scripts = World::new("[motion]\nreduced = true\n").scripts();
+    assert!(matches!(
+        motion_piece(&scripts),
+        UiPiece::Motion { reduced: true, .. }
+    ));
+}
+
+#[test]
+fn plugins_require_motion_for_tokens_presets_and_easings() {
+    let world = World::new("");
+    let mut bundled = bundled();
+    bundled.push((
+        "probe.luau",
+        r#"local motion = h7.require("motion")
+           h7.command("probe", "", function(_, ctx)
+             local a = motion.anim("pulse", {ms = "slow", ["loop"] = false})
+             local s = motion.span("x", "agent", "spinner")
+             local tr = motion.transition("dissolve", "generation")
+             ctx.notify(table.concat({
+               a.kind, a.ms, tostring(a["loop"]), a.to,
+               s.anim.kind, s.anim.frames[2],
+               tr.kind, tr.ms, tr.ease,
+               motion.ease("linear", 0.25), motion.ease("standard", 0), motion.ease("standard", 1),
+               string.format("%.2f", motion.ease("standard", 0.5)),
+               tostring(motion.reduced),
+             }, " "))
+           end)"#,
+    ));
+    let mut scripts = Scripts::load_with(Setup {
+        bundled,
+        core: Some(Arc::clone(&world.core)),
+        ..Setup::default()
+    });
+    assert_eq!(scripts.take_output(), []);
+    assert!(scripts.run_command("probe", "", None));
+    let UiPiece::Notice { text, .. } = &scripts.take_output()[0].piece else {
+        panic!("no notice")
+    };
+    assert_eq!(
+        text,
+        "pulse 480 false gold spin ⠙ dissolve 330 standard 0.25 0 1 0.78 false"
     );
 }
 
@@ -201,7 +299,8 @@ fn thinking_is_labelled_with_its_first_words_unless_off() {
         scripts.take_output()[0].piece,
         UiPiece::Label {
             target: "t1".into(),
-            text: "a --shout flag on greet".into()
+            text: "a --shout flag on greet".into(),
+            style: None,
         }
     );
     let redacted = Event::Thinking {

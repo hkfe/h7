@@ -536,8 +536,15 @@ fn ui_pieces() {
             }),
             hint: None,
             tick_ms: Some(330),
+            transition: Some(Transition {
+                kind: TransitionKind::Dissolve,
+                ms: 330,
+                ease: Some("standard".into()),
+                first_only: None,
+            }),
         },
-        json!({"kind":"screen","key":"agents","lines":[],"view":{"agent_id":"toolu_1"},"tick_ms":330}),
+        json!({"kind":"screen","key":"agents","lines":[],"view":{"agent_id":"toolu_1"},"tick_ms":330,
+               "transition":{"kind":"dissolve","ms":330,"ease":"standard"}}),
     );
     check(
         UiPiece::Popup {
@@ -547,6 +554,7 @@ fn ui_pieces() {
             footer: Some("esc".into()),
             lines: vec![],
             width: Some(76),
+            transition: None,
         },
         json!({"kind":"popup","key":"tasks","title":"tasks","footer":"esc","lines":[],"width":76}),
     );
@@ -560,8 +568,48 @@ fn ui_pieces() {
         UiPiece::Label {
             target: "t1".into(),
             text: "argv".into(),
+            style: None,
         },
         json!({"kind":"label","target":"t1","text":"argv"}),
+    );
+    let sweep = Anim {
+        kind: Some(AnimKind::Sweep),
+        ms: Some(2200),
+        ease: Some("sine".into()),
+        looping: Some(true),
+        delay_ms: Some(3800),
+        to: Some("forge_light".into()),
+        strength: Some(0.9),
+        width: Some(4),
+        ..Anim::default()
+    };
+    check(
+        UiPiece::Motion {
+            tokens: BTreeMap::from([("fast".into(), 120), ("normal".into(), 240)]),
+            easings: BTreeMap::from([("standard".into(), [0.4, 0.0, 0.2, 1.0])]),
+            presets: BTreeMap::from([("ember_sweep".into(), sweep)]),
+            reduced: false,
+            fps: Some(60),
+        },
+        json!({"kind":"motion","tokens":{"fast":120,"normal":240},"easings":{"standard":[0.4,0.0,0.2,1.0]},
+               "presets":{"ember_sweep":{"kind":"sweep","ms":2200,"ease":"sine","loop":true,"delay_ms":3800,
+                                         "to":"forge_light","strength":0.9,"width":4}},
+               "reduced":false,"fps":60}),
+    );
+    check(
+        Span {
+            text: "⠋".into(),
+            style: Some(Style {
+                fg: Some("agent".into()),
+                anim: Some(Anim {
+                    preset: Some("spinner".into()),
+                    frames: Some(vec!["a".into(), "b".into()]),
+                    ..Anim::default()
+                }),
+                ..Style::default()
+            }),
+        },
+        json!({"text":"⠋","style":{"fg":"agent","anim":{"preset":"spinner","frames":["a","b"]}}}),
     );
     check(
         ClientMessage::UiKey {

@@ -7,13 +7,13 @@ use std::sync::Arc;
 use std::collections::BTreeMap;
 
 use h7_core::Session;
-use h7_protocol::{KeyBinding, Level, ScreenView, UiPiece};
+use h7_protocol::{Anim, KeyBinding, Level, ScreenView, Transition, UiPiece};
 use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods, Value};
 
 use crate::{BUILTIN, Pick, Registry, ScriptCommand, Setup, Size, View, require, ui};
 
 /// Sets the global `h7` table: `h7.command(name, description, fn)`,
-/// `h7.on(event_kind, fn)`, `h7.theme(name, colors)`,
+/// `h7.on(event_kind, fn)`, `h7.theme(name, colors)`, `h7.motion(spec)`,
 /// `h7.key(key, description, fn(ctx), opts?)`, `h7.config(key)`,
 /// `h7.sessions()`, `h7.require(name)` (another script's module), and with a core `h7.rename_chat(id, name)` and
 /// `h7.pin_chat(id, pinned)`.
@@ -61,6 +61,23 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
                 Ok(())
             },
         )?,
+    )?;
+    let r = Rc::clone(registry);
+    h7.set(
+        "motion",
+        lua.create_function(move |lua, spec: Table| {
+            let tokens: BTreeMap<String, u64> = lua.from_value(spec.get("tokens")?)?;
+            let easings: BTreeMap<String, [f64; 4]> = lua.from_value(spec.get("easings")?)?;
+            let presets: BTreeMap<String, Anim> = lua.from_value(spec.get("presets")?)?;
+            r.borrow_mut().motion = Some(UiPiece::Motion {
+                tokens,
+                easings,
+                presets,
+                reduced: spec.get::<Option<bool>>("reduced")?.unwrap_or(false),
+                fps: spec.get("fps")?,
+            });
+            Ok(())
+        })?,
     )?;
     let r = Rc::clone(registry);
     h7.set(
@@ -129,9 +146,9 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
 /// (with a key) and the UI pieces: `notify(text, level?)`,
 /// `status(text_or_spans, style?)` (this script's status line segment),
 /// `pick(title, options, fn(index))`, `panel(key, title, lines)`,
-/// `screen(key, lines, {view, hint, tick_ms, on_key})`,
-/// `popup(key, {title, right, footer, lines, width}, on_key?)`,
-/// `close(key)`, `label(target, text)` and `action(name, arg?)`.
+/// `screen(key, lines, {view, hint, tick_ms, transition, on_key})`,
+/// `popup(key, {title, right, footer, lines, width, transition}, on_key?)`,
+/// `close(key)`, `label(target, text, style?)` and `action(name, arg?)`.
 pub fn context(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
@@ -254,6 +271,7 @@ pub fn context(
                     view,
                     hint,
                     tick_ms: opts.get("tick_ms")?,
+                    transition: transition(lua, opts.get("transition")?)?,
                 };
                 let view = View {
                     script: owner.clone(),
@@ -284,6 +302,7 @@ pub fn context(
                     footer: popup.get("footer")?,
                     lines,
                     width: popup.get("width")?,
+                    transition: transition(lua, popup.get("transition")?)?,
                 };
                 let view = View {
                     script: owner.clone(),
@@ -310,13 +329,29 @@ pub fn context(
     let r = Rc::clone(registry);
     ctx.set(
         "label",
-        lua.create_function(move |_, (target, text): (String, Option<String>)| {
-            let text = text.unwrap_or_default();
-            r.borrow_mut().show(UiPiece::Label { target, text });
-            Ok(())
-        })?,
+        lua.create_function(
+            move |lua, (target, text, style): (String, Option<String>, Value)| {
+                let text = text.unwrap_or_default();
+                let style = ui::style(lua, style)?;
+                r.borrow_mut().show(UiPiece::Label {
+                    target,
+                    text,
+                    style,
+                });
+                Ok(())
+            },
+        )?,
     )?;
     Ok(ctx)
+}
+
+/// A screen's or popup's `transition`: `{kind = "dissolve", ms = 330}`,
+/// or nil.
+fn transition(lua: &Lua, value: Value) -> Result<Option<Transition>> {
+    match value {
+        Value::Nil => Ok(None),
+        value => lua.from_value(value).map(Some),
+    }
 }
 
 /// The core session as Lua sees it.

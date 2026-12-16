@@ -22,6 +22,7 @@ const BUILTIN: &str = include_str!("builtin.luau");
 /// H7's bundled scripts: on by default; a user script of the same name
 /// replaces one, and `plugins.disabled` in `config.toml` turns one off.
 const BUNDLED: &[(&str, &str)] = &[
+    ("motion.luau", include_str!("plugins/motion.luau")),
     ("themes.luau", include_str!("plugins/themes.luau")),
     ("status.luau", include_str!("plugins/status.luau")),
     ("agents.luau", include_str!("plugins/agents.luau")),

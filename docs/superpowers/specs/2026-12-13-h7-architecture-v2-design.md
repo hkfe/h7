@@ -229,23 +229,71 @@ Event `kind`s, matching `h7-claude`'s events:
 - `keys {bindings: [{key, description, after_ms?}]}`: keys scripts bound
   (`ctrl+b`, `f2`, ...). The TUI sends them with `ui.key` when it does not
   use them itself; `idle` is sent once after `after_ms` without input.
-- `screen {key, lines, view?: {agent_id}, hint?: [span], tick_ms?}`: a
-  full-window view; a newer one with the same key replaces it. Keys go to
-  it (`ui.key` with `view` = its key), and a `tick` key every `tick_ms`.
-  `view` shows a subagent's transcript under the lines; `hint` is a line
-  at the bottom.
-- `popup {key, title, right?, footer?, lines, width?}`: a box over the
-  chat at the right; keys go to it as to a screen. Ctrl+C closes a screen
+- `screen {key, lines, view?: {agent_id}, hint?: [span], tick_ms?,
+  transition?}`: a full-window view; a newer one with the same key
+  replaces it. Keys go to it (`ui.key` with `view` = its key), and a
+  `tick` key every `tick_ms`. `view` shows a subagent's transcript under
+  the lines; `hint` is a line at the bottom.
+- `popup {key, title, right?, footer?, lines, width?, transition?}`: a box
+  over the chat at the right; keys go to it as to a screen. Ctrl+C closes a screen
   or popup in the TUI whatever the script does with keys, so none can
   trap the user.
 - `close {key}`: closes the screen or popup.
-- `label {target, text}`: a few words for a transcript item, e.g. the
-  topic of thinking block `target` (its id); empty text removes it.
+- `label {target, text, style?}`: a few words for a transcript item, e.g.
+  the topic of thinking block `target` (its id); empty text removes it.
+  `style` may carry an `anim` (the thinking plugin fades its labels in).
+- `motion {tokens, easings, presets, reduced, fps?}`: how things move (see
+  Motion below). It comes in the `ui.load` reply with `theme` and `keys`.
 
-`style`: `{fg?, bg?, bold?, dim?, italic?, underline?, spin?}`. A colour
-is a palette name (`accent`, `t3`, `ok`, `err`, `user_bg`, ...; also
-`green`, `red`, `yellow`, `blue`, `magenta`, `cyan`, `dim`) or `#rrggbb`.
-`spin`: the client shows an animated spinner frame instead of the text.
+`style`: `{fg?, bg?, bold?, dim?, italic?, underline?, spin?, anim?}`. A
+colour is a palette name (`accent`, `t3`, `ok`, `err`, `user_bg`, ...;
+also `green`, `red`, `yellow`, `blue`, `magenta`, `cyan`, `dim`) or
+`#rrggbb`. `spin`: the client shows an animated spinner frame instead of
+the text (the `spinner` preset). `anim`: the span moves (below).
+
+### Motion
+
+Smoothness happens in the client, never over the wire: a plugin says
+*what* moves, once, and the TUI draws it on its own frame clock. Nothing
+sends frame after frame.
+
+`anim` (on a span's style): `{kind?, preset?, ms?, ease?, loop?,
+delay_ms?, from?, to?, strength?, width?, frames?, from_value?}`. Fields
+left out come from `preset` (a name in the `motion` piece), then the
+kind's defaults.
+
+| `kind` | What moves | Defaults |
+|---|---|---|
+| `spin` | the text is `frames[i]`, a new one every `ms` | the `spinner` preset's frames, 80 ms, loops |
+| `pulse` | the colour swings from the span's own to `to` (by `strength`) and back, every `ms` | `gold`, 1200 ms, `sine`, loops |
+| `sweep` | a light of `to`, `width` cells wide, crosses the text in `ms`, then rests `delay_ms` | `forge_light`, 4 cells, loops |
+| `fade` | the colour goes from `from` (default `bg`) to the span's own, or from its own to `to`, in `ms`, once | `normal`, `enter` |
+| `tween` | like `fade` between `from` and `to`; with `from_value`, the first number in the text counts from it | `normal`, `standard` |
+
+`delay_ms` also waits before the first run. A one-off (`fade`, `tween`)
+starts when the client first shows that span (the same text and anim in
+the same place keep their start).
+
+`transition` (on a `screen` or `popup`): `{kind: "fade"|"dissolve", ms,
+ease?, first_only?}`. When the piece's lines change (or it first shows),
+the client blends from what it showed to the new lines over `ms`:
+`fade` fades each changed cell out and its new text in; `dissolve` makes
+each changed cell switch at its own moment, each braille dot on its own,
+while colours blend. `first_only` blends only when the piece first
+shows. The screensaver's generations dissolve into each other this way.
+
+`motion {tokens: {name: ms}, easings: {name: [x1, y1, x2, y2]}, presets:
+{name: anim}, reduced, fps?}`: timing tokens (`fast` 120, `normal` 240,
+`slow` 480, `step` 80, ...), easings as CSS `cubic-bezier` control points
+(`linear`, `standard`, `enter`, `exit`, `sine`), and the named animations
+(`spinner`, `spinner_dots`, `spinner_line`, `twinkle`, `flicker`, `pulse`,
+`ember_sweep`, `bead`, `bead_idle`, `fade_in`, `fade_out`, `tween`). The
+TUI's own animations use them too: the working spinner (`spinner`,
+`flicker`), the home screen's light (`ember_sweep`) and the composer's
+glow while a turn runs (`bead`, `bead_idle` while only agents do).
+`reduced` turns every animation into a still frame. `fps` is the frame
+rate to aim for. The bundled `motion.luau` sends it; the TUI has the same
+values built in until it comes.
 
 Who gets a piece:
 - From a `command.run` or a `ui.reply`: the client that sent it, before the
@@ -285,6 +333,8 @@ h7.on(kind, function(event, ctx) end)   -- protocol events, or "*"
 h7.rename_chat(chat_id, name)  h7.pin_chat(chat_id, pinned)
 h7.theme(name, colors)         -- the palette; the last one set wins
 h7.key(key, description, function(ctx) end, {after_ms = n}?)
+h7.motion(spec)                -- the motion piece: {tokens, easings,
+                               -- presets, reduced, fps}; the last one wins
 h7.config(key)                 -- a config.toml value: "thinking.summary"
 h7.sessions()                  -- every session: {session_id, cwd, busy,
                                -- waiting, ...} (SessionInfo)
@@ -303,10 +353,12 @@ ctx.pick(title, options, function(index, ctx) end)
                                -- options: strings or {label, description};
                                -- index counts from 1, nil if dismissed
 ctx.screen(key, lines, {view = {agent_id}, hint = spans, tick_ms = n,
+           transition = {kind, ms, ease, first_only},
            on_key = function(key, ctx) end}?)
-ctx.popup(key, {title, right, footer, lines, width}, function(key, ctx) end?)
+ctx.popup(key, {title, right, footer, lines, width, transition},
+          function(key, ctx) end?)
 ctx.close(key)                 -- closes a screen or popup
-ctx.label(target, text)        -- e.g. ctx.label("t3", "parsing argv")
+ctx.label(target, text, style?) -- e.g. ctx.label("t3", "parsing argv")
 ctx.action(name, arg?)         -- "resume"|"help"|"quit"|"clear_screen"|
                                -- "open_agent" (arg: an agent id)
 ```
@@ -325,6 +377,15 @@ part of a cycle stops the script that needs it with one `error` notice
 
 Bundled plugins (`h7-server/src/plugins/*.luau`, built into the server,
 tested by `h7-lua`'s `bundled` tests):
+- `motion.luau`: the one place for how H7 moves. It sends the `motion`
+  piece and is a module for the others (`local motion =
+  h7.require("motion")`): `motion.tokens`, `motion.easings`,
+  `motion.spinners` (`braille`, `dots`, `line`, `twinkle`),
+  `motion.presets`, `motion.reduced` (`motion.reduced = true` in
+  `config.toml`), `motion.ms(token)`, `motion.anim(preset, overrides)`,
+  `motion.span(text, fg, preset, overrides)`, `motion.style(preset,
+  overrides)`, `motion.transition(kind, token, opts)` and
+  `motion.ease(name, x)`.
 - `themes.luau`: the `ember` palette (every colour the TUI uses, by name).
 - `status.luau`: one status segment: the short model name, a 6-cell
   context meter and percent, the cost, `n/m tasks  ctrl+t` from the main

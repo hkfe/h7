@@ -8,7 +8,9 @@ use std::time::{Duration, SystemTime};
 
 use h7_core::{Core, Event, Open, Session};
 use h7_lua::{KeyBinding, Level, Scripts, SessionInfo, Setup, Size, UiPiece};
-use h7_protocol::{Action, PickOption, ScreenView, Span, Style};
+use h7_protocol::{
+    Action, Anim, AnimKind, PickOption, ScreenView, Span, Style, Transition, TransitionKind,
+};
 
 fn fake_claude() -> PathBuf {
     let exe = std::env::current_exe().expect("test exe path");
@@ -419,6 +421,7 @@ fn a_screen_takes_keys_and_ticks_until_it_is_closed() {
         }),
         hint: Some(vec![span("esc", accent.clone()), span(" back", None)]),
         tick_ms: Some(330),
+        transition: None,
     };
     assert_eq!(pieces(&mut scripts), [screen(0)]);
     assert!(scripts.view_key("board", "tick", None, size()));
@@ -441,9 +444,10 @@ fn popups_labels_spans_and_actions() {
         "bits.luau",
         r##"h7.command("bits", "Bits", function(args, ctx)
              ctx.popup("tasks", {title = "tasks", right = "3/14", footer = "esc close", width = 76,
-               lines = {{{text = "⠴", fg = "#ff8f40", spin = true}, " parse argv"}}},
+               lines = {{{text = "⠴", fg = "#ff8f40", spin = true}, " parse argv"}},
+               transition = {kind = "fade", ms = 120, first_only = true}},
                function(key, ctx) ctx.close("tasks") end)
-             ctx.label("t3", "parsing argv")
+             ctx.label("t3", "parsing argv", {anim = {kind = "fade", ms = 240, ease = "enter"}})
              ctx.status({"2/5 tasks", {text = "  ctrl+t", fg = "t3"}})
              ctx.action("open_agent", "toolu_1")
            end)"##,
@@ -469,10 +473,25 @@ fn popups_labels_spans_and_actions() {
                 footer: Some("esc close".into()),
                 lines: vec![vec![span("⠴", Some(spinner)), span(" parse argv", None)]],
                 width: Some(76),
+                transition: Some(Transition {
+                    kind: TransitionKind::Fade,
+                    ms: 120,
+                    ease: None,
+                    first_only: Some(true),
+                }),
             },
             UiPiece::Label {
                 target: "t3".into(),
-                text: "parsing argv".into()
+                text: "parsing argv".into(),
+                style: Some(Style {
+                    anim: Some(Anim {
+                        kind: Some(AnimKind::Fade),
+                        ms: Some(240),
+                        ease: Some("enter".into()),
+                        ..Anim::default()
+                    }),
+                    ..Style::default()
+                }),
             },
             UiPiece::Status {
                 key: "bits.luau".into(),
@@ -666,4 +685,60 @@ fn a_missing_turned_off_or_broken_dependency_is_a_clear_notice() {
     );
     let names: Vec<_> = scripts.commands().into_iter().map(|c| c.name).collect();
     assert_eq!(names, ["fine"]);
+}
+
+#[test]
+fn motion_is_kept_with_the_theme_and_its_spans_animate() {
+    let world = World::new();
+    world.script(
+        "moves.luau",
+        r##"h7.motion({
+               tokens = {fast = 100, normal = 200},
+               easings = {standard = {0.4, 0, 0.2, 1}},
+               presets = {pulse = {kind = "pulse", ms = 1200, to = "gold", ease = "sine", strength = 0.5}},
+               reduced = true,
+             })
+             h7.command("glow", "", function(_, ctx)
+               ctx.status({{text = "2 waiting", fg = "accent", anim = {preset = "pulse", ["loop"] = false}}})
+             end)"##,
+    );
+    let mut scripts = world.scripts();
+    let lasting: Vec<UiPiece> = scripts.lasting().into_iter().map(|u| u.piece).collect();
+    let pulse = Anim {
+        kind: Some(AnimKind::Pulse),
+        ms: Some(1200),
+        to: Some("gold".into()),
+        ease: Some("sine".into()),
+        strength: Some(0.5),
+        ..Anim::default()
+    };
+    assert_eq!(
+        lasting[0],
+        UiPiece::Motion {
+            tokens: [("fast".into(), 100), ("normal".into(), 200)].into(),
+            easings: [("standard".into(), [0.4, 0.0, 0.2, 1.0])].into(),
+            presets: [("pulse".into(), pulse)].into(),
+            reduced: true,
+            fps: None,
+        }
+    );
+    assert!(matches!(lasting[1], UiPiece::Keys { .. }));
+    scripts.run_command("glow", "", None);
+    let UiPiece::Status { spans, .. } = &pieces(&mut scripts)[0] else {
+        panic!("no status")
+    };
+    let anim = spans.as_ref().unwrap()[0]
+        .style
+        .as_ref()
+        .unwrap()
+        .anim
+        .clone();
+    assert_eq!(
+        anim,
+        Some(Anim {
+            preset: Some("pulse".into()),
+            looping: Some(false),
+            ..Anim::default()
+        })
+    );
 }

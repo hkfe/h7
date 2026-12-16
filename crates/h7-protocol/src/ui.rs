@@ -62,6 +62,11 @@ pub enum UiPiece {
         hint: Option<Vec<Span>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tick_ms: Option<u64>,
+        /// How the client blends from what the screen showed to these
+        /// lines, so states the server sends a few times a second look
+        /// continuous.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transition: Option<Transition>,
     },
     /// A box over the chat, at the right. Keys go to it as to a screen.
     Popup {
@@ -75,12 +80,130 @@ pub enum UiPiece {
         /// Columns, border included.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         width: Option<u32>,
+        /// How the client blends from what the popup showed (nothing,
+        /// when it opens) to these lines.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transition: Option<Transition>,
     },
     /// Closes the screen or popup with this key.
     Close { key: String },
     /// A word for a transcript item, e.g. the topic of a thinking block
     /// (`target` is its id). Empty text removes it.
-    Label { target: String, text: String },
+    Label {
+        target: String,
+        text: String,
+        /// Its look, e.g. an `anim` that fades it in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<Style>,
+    },
+    /// How things move: timing tokens, easings and named animations the
+    /// client uses for its own animations (the spinner, the home screen's
+    /// light, the composer's glow) and for `preset`s. `reduced` turns every
+    /// animation into a still frame. The last one a folder's scripts set
+    /// wins; the client has the same defaults built in.
+    Motion {
+        /// Durations by name, in milliseconds: `fast`, `normal`, `slow`, ...
+        tokens: BTreeMap<String, u64>,
+        /// Easing curves by name, as cubic Bezier control points
+        /// `[x1, y1, x2, y2]` (CSS `cubic-bezier`).
+        easings: BTreeMap<String, [f64; 4]>,
+        /// Named animations: `spinner`, `ember_sweep`, `pulse`, ...
+        presets: BTreeMap<String, Anim>,
+        #[serde(default)]
+        reduced: bool,
+        /// The frame rate to aim for; the client may go lower if the
+        /// terminal cannot keep up.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fps: Option<u32>,
+    },
+}
+
+/// A span's animation, run by the client on its own frame clock: the
+/// server says what moves, never frame by frame. Fields left out come
+/// from `preset` (a name in the `motion` piece), then the kind's defaults.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Anim {
+    /// `spin`: the text is a frame of `frames`, one every `ms`;
+    /// `pulse`: the colour swings to `to` and back every `ms`;
+    /// `sweep`: a light of `to`, `width` cells wide, crosses the text in
+    /// `ms`; `fade`: the colour goes from `from` (default `bg`) to the
+    /// span's own, or from its own to `to`, in `ms`, once; `tween`: like
+    /// `fade` between `from` and `to`, and a number in the text counts
+    /// from `from_value`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<AnimKind>,
+    /// A preset of the `motion` piece this starts from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    /// One cycle (one frame for `spin`), in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ms: Option<u64>,
+    /// An easing of the `motion` piece: `linear`, `standard`, `enter`,
+    /// `exit`, `sine`, ...
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ease: Option<String>,
+    /// Runs again and again (`spin`, `pulse` and `sweep` loop unless
+    /// this is false; `fade` and `tween` run once).
+    #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub looping: Option<bool>,
+    /// Milliseconds to wait before it starts, and between loops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<u64>,
+    /// Colours: a palette name or `#rrggbb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// How far towards `to` a pulse or a sweep goes, 0 to 1 (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f64>,
+    /// A sweep's light, in cells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// A spinner's frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames: Option<Vec<String>>,
+    /// A tween's number counts from this to the one in the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_value: Option<f64>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimKind {
+    Spin,
+    Pulse,
+    Sweep,
+    Fade,
+    Tween,
+}
+
+/// How a screen or popup blends from what it showed to its new lines.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Transition {
+    /// `fade`: a changed cell fades out, then its new text fades in;
+    /// `dissolve`: each changed cell (each braille dot) switches at its
+    /// own moment, while colours blend.
+    pub kind: TransitionKind,
+    pub ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ease: Option<String>,
+    /// Only when it first shows, not when it changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_only: Option<bool>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionKind {
+    Fade,
+    Dissolve,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -136,9 +259,13 @@ pub struct Style {
     pub italic: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub underline: Option<bool>,
-    /// The span's text is replaced by a spinner frame the client animates.
+    /// The span's text is replaced by a spinner frame the client animates
+    /// (the `spinner` preset; `anim` says more).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spin: Option<bool>,
+    /// The span moves: see [`Anim`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anim: Option<Anim>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
