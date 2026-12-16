@@ -129,8 +129,9 @@ export class Blends {
     palette: Palette,
     need: (ms: number) => void,
   ): Line[] {
-    const key = JSON.stringify(lines)
     let state = this.states.get(slot)
+    // The same lines as last frame (the piece did not change): nothing to compare.
+    const key = state && lines === state.to ? state.key : JSON.stringify(lines)
     const moving = transition && !motion.reduced && transition.ms > 0
     if (!state) {
       state = { to: lines, key, cells: lines.map(cellsOf), from: [], start: now, transition: moving ? transition : undefined }
