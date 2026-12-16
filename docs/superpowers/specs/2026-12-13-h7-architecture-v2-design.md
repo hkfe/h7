@@ -321,13 +321,14 @@ id, they answer with a `warn` notice. `command.run` trims `args`.
 ### Plugins
 
 One Luau runtime per folder, on the server: `builtin.luau`, H7's bundled
-scripts, then `<h7-home>/plugins`, `<h7-home>/scripts` and
+scripts, then `<h7-home>/scripts` (the user's plugin folder) and
 `<folder>/.h7/scripts`, reloaded when a file changes. Each of those
 folders holds loose scripts (`hello.luau`) and plugin folders
 (`motion/init.luau` plus any other files). A plugin folder's other
 `*.luau` files are its modules, loaded only when required
 (`h7.require("motion/easings")`). A plugin in a later folder replaces one
-of the same name in an earlier folder, and any user plugin replaces a
+of the same name in an earlier folder; in one folder a loose script
+replaces a plugin folder of the same name; any user plugin replaces a
 bundled one; `plugins.disabled = ["saver"]` in `config.toml` turns any
 plugin off by name. With a `session_id`, `commands.list` and `command.run` use
 the session's folder (and its CLI's slash commands); otherwise `cwd`.
@@ -383,16 +384,16 @@ part of a cycle stops the script that needs it with one `error` notice
 Default plugins (`h7-server/src/plugins/*.luau`, built into the server,
 tested by `h7-lua`'s `bundled` tests). The server does not load them
 from the binary. At every start it seeds them (`h7-server/src/seed.rs`)
-into `<h7-home>/plugins/<name>/` (`init.luau` and `plugin.toml`) as
+into `<h7-home>/scripts/<name>/` (`init.luau` and `plugin.toml`) as
 ordinary plugins the user can edit or remove, and records each in
-`<h7-home>/plugins/lock.json` with `source = "default"` and its content
+`<h7-home>/scripts/lock.json` with `source = "default"` and its content
 hash. Seeding again installs only defaults the lockfile does not know,
 never overwrites a plugin whose files no longer match its hash (an
 edit), never brings back one the user removed (listed under `removed`,
 whether removed with `h7 plugin remove` or by deleting its folder), and
-updates an unedited one this H7 ships differently. A folder of a
-default's name the lockfile does not know is the user's own and is left
-alone. `h7-server seed --reset [--force] [name...]` brings defaults back
+updates an unedited one this H7 ships differently. A plugin of a
+default's name the lockfile does not know (`themes/` or `themes.luau`)
+is the user's own and is left alone. `h7-server seed --reset [--force] [name...]` brings defaults back
 as shipped; edited ones only with `--force`. Seeding is Rust, in the
 server, so it works without Python and ships with the code it installs:
 - `motion.luau`: the one place for how H7 moves. It sends the `motion`

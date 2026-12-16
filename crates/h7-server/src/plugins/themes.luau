@@ -2,7 +2,7 @@
 -- behind your messages. The TUI paints with it and never paints the
 -- window's background (`bg` is only what colours fade towards).
 --
--- H7 installs this file as <h7-home>/plugins/themes/init.luau. To change
+-- H7 installs this file as <h7-home>/scripts/themes/init.luau. To change
 -- colours, edit it there: H7 never overwrites your edits
 -- (`h7 plugin reset-defaults themes --force` brings the original back).
 
