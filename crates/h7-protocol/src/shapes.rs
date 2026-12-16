@@ -36,6 +36,9 @@ pub struct SessionInfo {
     pub model: Option<String>,
     pub mode: String,
     pub busy: bool,
+    /// An approval or question waits for an answer.
+    #[serde(default)]
+    pub waiting: bool,
     pub attached_clients: u32,
 }
 

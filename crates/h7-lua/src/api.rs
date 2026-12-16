@@ -4,16 +4,21 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use h7_core::{Core, Session};
-use h7_protocol::{Level, UiPiece};
+use std::collections::BTreeMap;
+
+use h7_core::Session;
+use h7_protocol::{KeyBinding, Level, ScreenView, UiPiece};
 use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods, Value};
 
-use crate::{BUILTIN, Pick, Registry, ScriptCommand, ui};
+use crate::{BUILTIN, Pick, Registry, ScriptCommand, Setup, Size, View, ui};
 
 /// Sets the global `h7` table: `h7.command(name, description, fn)`,
-/// `h7.on(event_kind, fn)`, and with a core `h7.rename_chat(id, name)` and
+/// `h7.on(event_kind, fn)`, `h7.theme(name, colors)`,
+/// `h7.key(key, description, fn(ctx), opts?)`, `h7.config(key)`,
+/// `h7.sessions()`, and with a core `h7.rename_chat(id, name)` and
 /// `h7.pin_chat(id, pinned)`.
-pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, core: Option<Arc<Core>>) -> Result<()> {
+pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Result<()> {
+    let core = setup.core.clone();
     let h7 = lua.create_table()?;
     let r = Rc::clone(registry);
     h7.set(
@@ -47,6 +52,56 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, core: Option<Arc<Cor
             Ok(())
         })?,
     )?;
+    let r = Rc::clone(registry);
+    h7.set(
+        "theme",
+        lua.create_function(
+            move |_, (name, colors): (String, BTreeMap<String, String>)| {
+                r.borrow_mut().theme = Some(UiPiece::Theme { name, colors });
+                Ok(())
+            },
+        )?,
+    )?;
+    let r = Rc::clone(registry);
+    h7.set(
+        "key",
+        lua.create_function(
+            move |_, (key, description, f, opts): (String, String, Function, Option<Table>)| {
+                let after_ms = match opts {
+                    Some(opts) => opts.get("after_ms")?,
+                    None => None,
+                };
+                let mut registry = r.borrow_mut();
+                let script = registry.loading.clone();
+                registry.keys.retain(|(b, ..)| b.key != key);
+                let binding = KeyBinding {
+                    key,
+                    description,
+                    after_ms,
+                };
+                registry.keys.push((binding, script, f));
+                Ok(())
+            },
+        )?,
+    )?;
+    let c = core.clone();
+    h7.set(
+        "config",
+        lua.create_function(move |lua, key: String| {
+            match c.as_ref().and_then(|core| core.setting(&key)) {
+                Some(value) => lua.to_value(&value),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+    let sessions = setup.sessions.clone();
+    h7.set(
+        "sessions",
+        lua.create_function(move |lua, ()| {
+            let list = sessions.as_ref().map(|f| f()).unwrap_or_default();
+            lua.to_value(&list)
+        })?,
+    )?;
     if let Some(core) = core {
         let c = Arc::clone(&core);
         h7.set(
@@ -65,19 +120,29 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, core: Option<Arc<Cor
     lua.globals().set("h7", h7)
 }
 
-/// The `ctx` a callback gets: `ctx.session` (nil without one) and the UI
-/// pieces: `notify(text, level?)`, `status(text, style?)` (this script's
-/// footer segment), `pick(title, options, fn(index))`,
-/// `panel(key, title, lines)` and `action(name)`.
+/// The `ctx` a callback gets: `ctx.session` (nil without one), `ctx.size`
+/// (with a key) and the UI pieces: `notify(text, level?)`,
+/// `status(text_or_spans, style?)` (this script's status line segment),
+/// `pick(title, options, fn(index))`, `panel(key, title, lines)`,
+/// `screen(key, lines, {view, hint, tick_ms, on_key})`,
+/// `popup(key, {title, right, footer, lines, width}, on_key?)`,
+/// `close(key)`, `label(target, text)` and `action(name, arg?)`.
 pub fn context(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
     script: &str,
     session: Option<&Session>,
+    size: Option<Size>,
 ) -> Result<Table> {
     let ctx = lua.create_table()?;
     if let Some(session) = session {
         ctx.set("session", LuaSession(session.clone()))?;
+    }
+    if let Some(size) = size {
+        let table = lua.create_table()?;
+        table.set("columns", size.columns)?;
+        table.set("rows", size.rows)?;
+        ctx.set("size", table)?;
     }
     let r = Rc::clone(registry);
     ctx.set(
@@ -95,14 +160,22 @@ pub fn context(
     let key = script.to_string();
     ctx.set(
         "status",
-        lua.create_function(move |lua, (text, style): (Option<String>, Value)| {
-            let text = text.unwrap_or_default();
+        lua.create_function(move |lua, (text, style): (Value, Value)| {
             let style = ui::style(lua, style)?;
-            let mut registry = r.borrow_mut();
-            registry.show(UiPiece::Status {
+            let (text, spans) = match text {
+                Value::Table(_) => {
+                    let spans = ui::spans(lua, text)?;
+                    let plain = spans.iter().map(|s| s.text.as_str()).collect();
+                    (plain, (!spans.is_empty()).then_some(spans))
+                }
+                Value::Nil => (String::new(), None),
+                value => (value.to_string()?, None),
+            };
+            r.borrow_mut().show(UiPiece::Status {
                 key: key.clone(),
                 text,
                 style,
+                spans,
             });
             Ok(())
         })?,
@@ -143,9 +216,98 @@ pub fn context(
     let r = Rc::clone(registry);
     ctx.set(
         "action",
-        lua.create_function(move |lua, name: String| {
+        lua.create_function(move |lua, (name, arg): (String, Option<String>)| {
             let name = lua.from_value(Value::String(lua.create_string(&name)?))?;
-            r.borrow_mut().show(UiPiece::Action { name });
+            r.borrow_mut().show(UiPiece::Action { name, arg });
+            Ok(())
+        })?,
+    )?;
+    let r = Rc::clone(registry);
+    let (owner, owner_session) = (script.to_string(), session.cloned());
+    ctx.set(
+        "screen",
+        lua.create_function(
+            move |lua, (key, lines, opts): (String, Table, Option<Table>)| {
+                let lines = ui::lines(lua, lines)?;
+                let opts = match opts {
+                    Some(opts) => opts,
+                    None => lua.create_table()?,
+                };
+                let view = match opts.get::<Option<Table>>("view")? {
+                    Some(view) => Some(ScreenView {
+                        agent_id: view.get("agent_id")?,
+                    }),
+                    None => None,
+                };
+                let hint = match opts.get::<Value>("hint")? {
+                    Value::Nil => None,
+                    hint => Some(ui::spans(lua, hint)?),
+                };
+                let piece = UiPiece::Screen {
+                    key: key.clone(),
+                    lines,
+                    view,
+                    hint,
+                    tick_ms: opts.get("tick_ms")?,
+                };
+                let view = View {
+                    script: owner.clone(),
+                    on_key: opts.get("on_key")?,
+                    session: owner_session.clone(),
+                };
+                let mut registry = r.borrow_mut();
+                registry.views.insert(key, view);
+                registry.show(piece);
+                Ok(())
+            },
+        )?,
+    )?;
+    let r = Rc::clone(registry);
+    let (owner, owner_session) = (script.to_string(), session.cloned());
+    ctx.set(
+        "popup",
+        lua.create_function(
+            move |lua, (key, popup, on_key): (String, Table, Option<Function>)| {
+                let lines = match popup.get::<Option<Table>>("lines")? {
+                    Some(lines) => ui::lines(lua, lines)?,
+                    None => Vec::new(),
+                };
+                let piece = UiPiece::Popup {
+                    key: key.clone(),
+                    title: popup.get::<Option<String>>("title")?.unwrap_or_default(),
+                    right: popup.get("right")?,
+                    footer: popup.get("footer")?,
+                    lines,
+                    width: popup.get("width")?,
+                };
+                let view = View {
+                    script: owner.clone(),
+                    on_key,
+                    session: owner_session.clone(),
+                };
+                let mut registry = r.borrow_mut();
+                registry.views.insert(key, view);
+                registry.show(piece);
+                Ok(())
+            },
+        )?,
+    )?;
+    let r = Rc::clone(registry);
+    ctx.set(
+        "close",
+        lua.create_function(move |_, key: String| {
+            let mut registry = r.borrow_mut();
+            registry.views.remove(&key);
+            registry.show(UiPiece::Close { key });
+            Ok(())
+        })?,
+    )?;
+    let r = Rc::clone(registry);
+    ctx.set(
+        "label",
+        lua.create_function(move |_, (target, text): (String, Option<String>)| {
+            let text = text.unwrap_or_default();
+            r.borrow_mut().show(UiPiece::Label { target, text });
             Ok(())
         })?,
     )?;

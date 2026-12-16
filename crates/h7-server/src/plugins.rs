@@ -1,6 +1,7 @@
 //! The Luau runtime lives on its own thread (Lua state cannot move between
-//! threads). There is one runtime per folder: the built-ins, the user's
-//! scripts in `<home>/scripts` and the folder's `.h7/scripts`.
+//! threads). There is one runtime per folder: the built-ins, H7's bundled
+//! scripts, the user's scripts in `<home>/scripts` and the folder's
+//! `.h7/scripts`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -10,13 +11,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use h7_core::{Core, Session};
-use h7_lua::{ScriptCommand, Scripts, Setup, Ui, UiPiece, next_ui_id};
+use h7_lua::{ScriptCommand, Scripts, Setup, Size, Ui, UiPiece, next_ui_id};
 use h7_protocol::{Event, Level};
 
 use crate::hub::Hub;
 use crate::log;
 
 const BUILTIN: &str = include_str!("builtin.luau");
+
+/// H7's bundled scripts: on by default; a user script of the same name
+/// replaces one, and `plugins.disabled` in `config.toml` turns one off.
+const BUNDLED: &[(&str, &str)] = &[];
 
 /// How often script files are checked for changes.
 const RELOAD_CHECK: Duration = Duration::from_millis(500);
@@ -49,6 +54,27 @@ enum Job {
         value: Option<u64>,
         reply: Sender<Option<Shown>>,
     },
+    Load {
+        cwd: PathBuf,
+        reply: Sender<Vec<Ui>>,
+    },
+    Key {
+        cwd: PathBuf,
+        key: String,
+        view: Option<String>,
+        size: Size,
+        session: Option<(String, Session)>,
+        reply: Sender<Option<Shown>>,
+    },
+}
+
+/// A key for the scripts: a bound key, or one for an open screen or popup.
+pub struct Key {
+    pub cwd: PathBuf,
+    pub key: String,
+    pub view: Option<String>,
+    pub size: Size,
+    pub session: Option<(String, Session)>,
 }
 
 pub struct Plugins {
@@ -116,6 +142,27 @@ impl Plugins {
             session,
             event,
         });
+    }
+
+    /// The folder's theme and keys.
+    pub fn load(&self, cwd: PathBuf) -> Vec<Ui> {
+        let (reply, answer) = mpsc::channel();
+        let _ = self.jobs.send(Job::Load { cwd, reply });
+        answer.recv().unwrap_or_default()
+    }
+
+    /// Passes a key to the scripts. `None` if none took it.
+    pub fn key(&self, key: Key) -> Option<Shown> {
+        let (reply, answer) = mpsc::channel();
+        let _ = self.jobs.send(Job::Key {
+            cwd: key.cwd,
+            key: key.key,
+            view: key.view,
+            size: key.size,
+            session: key.session,
+            reply,
+        });
+        answer.recv().ok().flatten()
     }
 
     /// Answers a pick-list. `None` if none waits under `ui_id`.
@@ -188,6 +235,28 @@ impl Host {
                 let shown = answered.map(|(cwd, session_id, ui)| self.shown(&cwd, session_id, ui));
                 let _ = reply.send(shown);
             }
+            Job::Load { cwd, reply } => {
+                let _ = reply.send(self.scripts(&cwd).lasting());
+            }
+            Job::Key {
+                cwd,
+                key,
+                view,
+                size,
+                session,
+                reply,
+            } => {
+                let (session_id, session) = session.unzip();
+                let scripts = self.scripts(&cwd);
+                let handled = match &view {
+                    Some(view) => scripts.view_key(view, &key, session.as_ref(), size),
+                    None => scripts.key(&key, session.as_ref(), size),
+                };
+                let shown = handled
+                    .then(|| scripts.take_output())
+                    .map(|ui| self.shown(&cwd, session_id, ui));
+                let _ = reply.send(shown);
+            }
         }
     }
 
@@ -204,14 +273,27 @@ impl Host {
 
     fn scripts(&mut self, cwd: &Path) -> &mut Scripts {
         let core = &self.core;
+        let hub = self.hub.clone();
         self.runtimes.entry(cwd.to_path_buf()).or_insert_with(|| {
+            let disabled = core
+                .setting("plugins.disabled")
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect();
             Scripts::load_with(Setup {
                 dirs: vec![
                     core.h7_home().join("scripts"),
                     cwd.join(".h7").join("scripts"),
                 ],
                 builtin: Some(BUILTIN),
+                bundled: BUNDLED.to_vec(),
+                disabled,
                 core: Some(Arc::clone(core)),
+                sessions: Some(Arc::new(move || {
+                    hub.upgrade().map(|hub| hub.infos()).unwrap_or_default()
+                })),
             })
         })
     }
@@ -227,6 +309,7 @@ impl Host {
             }
             log::write(format!("scripts reloaded for {}", cwd.display()));
             let mut ui = scripts.take_output();
+            ui.extend(scripts.lasting());
             ui.push(Ui {
                 ui_id: next_ui_id(),
                 piece: UiPiece::Notice {

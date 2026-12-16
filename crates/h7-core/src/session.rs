@@ -127,6 +127,11 @@ impl Session {
         receiver
     }
 
+    /// An approval or question waits for an answer.
+    pub fn waiting(&self) -> bool {
+        !self.state().pending.is_empty()
+    }
+
     /// The session's subagents, in the order they started.
     pub fn agents(&self) -> Vec<Agent> {
         self.state().agents.list()

@@ -112,6 +112,26 @@ pub enum ClientMessage {
         #[cfg_attr(test, ts(optional = false))]
         value: Option<u64>,
     },
+    /// The folder's lasting script UI (`theme`, `keys`), in the reply.
+    #[serde(rename = "ui.load")]
+    UiLoad { id: u64, cwd: String },
+    /// A key scripts bound (see the `keys` piece), or a key for the
+    /// screen or popup `view` (also `tick`). `columns` and `rows` are the
+    /// window's size.
+    #[serde(rename = "ui.key")]
+    UiKey {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        cwd: String,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<String>,
+        #[serde(default)]
+        columns: u32,
+        #[serde(default)]
+        rows: u32,
+    },
     #[serde(rename = "server.stop")]
     ServerStop { id: u64 },
 }
@@ -135,6 +155,8 @@ impl ClientMessage {
             | ClientMessage::CommandsList { id, .. }
             | ClientMessage::CommandRun { id, .. }
             | ClientMessage::UiReply { id, .. }
+            | ClientMessage::UiLoad { id, .. }
+            | ClientMessage::UiKey { id, .. }
             | ClientMessage::ServerStop { id } => *id,
         }
     }
@@ -253,4 +275,27 @@ pub struct CommandRunResult {
 pub struct AgentResult {
     pub agent: Agent,
     pub events: Vec<Event>,
+}
+
+/// A script UI piece and its id.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UiItem {
+    pub ui_id: String,
+    pub piece: UiPiece,
+}
+
+/// `result` of `ui.load`.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UiLoadResult {
+    pub pieces: Vec<UiItem>,
+}
+
+/// `result` of `ui.key`: false when no script took the key. What the
+/// script shows comes as `ui` messages before the reply.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UiKeyResult {
+    pub handled: bool,
 }
