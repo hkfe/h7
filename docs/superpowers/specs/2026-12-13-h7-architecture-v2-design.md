@@ -328,7 +328,7 @@ tested by `h7-lua`'s `bundled` tests):
 - `thinking.luau`: labels each finished thinking block with the first
   words of its text (`thinking.summary = "visible"`, the default);
   `"model"` is not built yet and does the same; `"off"` adds nothing.
-- `saver.luau`: on `idle` after 300000 ms, a `saver` screen with Conway's
+- `saver.luau`: on `idle` after 60000 ms, a `saver` screen with Conway's
   Game of Life in braille dots, tinted ember and brighter towards the
   middle, `tick_ms = 330`, reseeded with a fade every 120 generations; a
   caption `h7 · N sessions · N running · N waiting · any key` in a cleared
