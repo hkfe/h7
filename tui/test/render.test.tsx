@@ -7,10 +7,15 @@ import { duration } from "../src/state/picker"
 import { Reveal } from "../src/ui/reveal"
 import { frame, frameText, screen } from "../src/ui/screen"
 import { Scroll } from "../src/ui/scroll"
-import { spinnerFrame, workingLine } from "../src/ui/spinner"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { gitBranch, shortModel } from "../src/ui/chrome"
+import { wordmark } from "../src/ui/home"
+import { spinnerFrame } from "../src/ui/spinner"
 import { selectionColors } from "../src/ui/theme"
 import { Window } from "../src/ui/window"
-import { plain, width } from "../src/view/text"
+import { span, width } from "../src/view/text"
 import { demo, press, type, waitFor, type World, world } from "./helpers"
 
 let w: World
@@ -36,10 +41,10 @@ function fill(w: World, n: number, from = 0) {
   }
 }
 
-/** The rows of the last box (the input): from its top border to its bottom border. */
+/** The composer's rows: from its top border to its bottom border. */
 const inputBox = (rows: string[]) => {
-  const top = rows.findLastIndex((r) => r.trimStart().startsWith("╭"))
-  return rows.slice(top, rows.findIndex((r, i) => i > top && r.trimStart().startsWith("╰")) + 1)
+  const top = rows.findLastIndex((r) => r.startsWith("┌"))
+  return rows.slice(top, rows.findIndex((r, i) => i > top && r.startsWith("└")) + 1)
 }
 
 /** The rows of the box whose top border starts with `title`. */
@@ -58,76 +63,78 @@ function backgrounds(s: ReturnType<typeof screen>): string[] {
   return [...found].sort()
 }
 
-test("the window: the top bar, the chat under it with who says what, the input pinned at the bottom with a hint line", async () => {
+test("the window: the top line, the chat under it, the composer pinned at the bottom over the status line", async () => {
   w = await world()
   await pong(w)
   const rows = shown(w, 100, 24)
   expect(rows.length).toBe(24)
   for (const row of rows) expect(width(row)).toBeLessThanOrEqual(100)
-  // The top bar: h7 in the accent.
-  expect(rows[0]).toBe(" h7")
-  expect(frame(screen(w.app, 100, 24))[0]!.find((s) => s.text === "h7")?.style).toEqual({ fg: "accent", bold: true })
-  // The chat: names in a gutter, a blank row between turns, `~` past its end.
-  expect(rows.slice(1, 7)).toEqual(["", "  you  Reply with exactly: pong", "", "   h7  pong", "", "~"])
-  // The input spans the window but a column each side, a hint line under it.
+  // The top line: h7.dev, the chat's title.
+  expect(rows[0]).toStartWith(" h7.dev  Reply with exactly: pong")
+  const top = frame(screen(w.app, 100, 24))[0]!
+  expect(top.find((s) => s.text === "h7")?.style).toEqual({ fg: "accent", bold: true })
+  expect(top.find((s) => s.text === ".dev")?.style).toEqual({ fg: "accent_dim" })
+  expect(rows.slice(1, 6)).toEqual(["", "  you  Reply with exactly: pong", "", "   h7  pong", ""])
+  // The composer spans the window, square; the status line under it.
   const box = inputBox(rows)
-  expect(box).toEqual([` ╭${"─".repeat(96)}╮`, ` │ ❯${" ".repeat(94)}│`, ` ╰${"─".repeat(96)}╯`])
+  expect(box).toEqual([`┌${"─".repeat(98)}┐`, `│ ❯${" ".repeat(96)}│`, `└${"─".repeat(98)}┘`])
   expect(rows.indexOf(box[2]!)).toBe(22)
-  expect(rows[23]).toBe("  ? for shortcuts")
+  expect(rows[23]).toBe("  default")
   expect(rows.join("\n")).not.toContain("claude-fable")
 })
 
-test("plugin segments go on the right of the top bar, in order of their keys", async () => {
+test("script segments go on the right of the status line, in order of their keys, joined by a bar", async () => {
   w = await world()
-  w.app.segments.set("model.luau", { text: "opus 5.5" })
-  w.app.segments.set("context.luau", { text: "12% context" })
-  w.app.segments.set("cost.luau", { text: "$0.04" })
-  const bar = shown(w, 80, 20)[0]!
-  expect(bar).toStartWith(" h7 ")
-  expect(bar).toEndWith("12% context · $0.04 · opus 5.5")
-  expect(width(bar)).toBe(79)
+  w.app.segments.set("b.luau", { spans: [span("opus 5.5", { fg: "t2" }), span(" · ", { fg: "t4" }), span("$0.04", { fg: "t2" })] })
+  w.app.segments.set("c.luau", { spans: [span("3 agents", { fg: "t1" })] })
+  w.app.segments.set("a.luau", { spans: [span("git main", { fg: "t2" })] })
+  const line = shown(w, 80, 20)[19]!
+  expect(line).toStartWith("  default ")
+  expect(line).toEndWith("git main   │   opus 5.5 · $0.04   │   3 agents")
+  expect(width(line)).toBe(78)
   // Too narrow for all: the first ones go.
-  const narrow = shown(w, 30, 20)[0]!
-  expect(narrow).toEndWith("$0.04 · opus 5.5")
-  expect(narrow).not.toContain("context")
-  // The segments are dim unless the plugin styled them; the hint line has none.
-  const line = frame(screen(w.app, 80, 20))[0]!
-  expect(line.find((s) => s.text === "opus 5.5")?.style).toEqual({ fg: "dim" })
-  expect(shown(w, 80, 20)[19]).toBe("  ? for shortcuts")
+  const narrow = shown(w, 50, 20)[19]!
+  expect(narrow).toEndWith("opus 5.5 · $0.04   │   3 agents")
+  expect(narrow).not.toContain("git")
+  // The scripts' own styles; the mode bold in the accent.
+  const spans = frame(screen(w.app, 80, 20))[19]!
+  expect(spans.find((s) => s.text === "default")?.style).toEqual({ fg: "accent", bold: true })
+  expect(spans.find((s) => s.text === "3 agents")?.style).toEqual({ fg: "t1" })
+  expect(spans.find((s) => s.text === "   │   ")?.style).toEqual({ fg: "t4" })
 })
 
-test("a permission mode other than the default shows on the hint line", async () => {
+test("the permission mode shows on the left of the status line", async () => {
   w = await world()
   w.app.session!.mode = "acceptEdits"
-  expect(shown(w, 80, 20)[19]).toBe("  accept edits on")
+  expect(shown(w, 80, 20)[19]).toBe("  accept edits")
 })
 
-test("the input spans the window but a column on each side", async () => {
+test("the composer spans the window", async () => {
   w = await world()
   fill(w, 1)
   const s = screen(w.app, 160, 30)
   expect(s.columns).toBe(160)
-  expect(inputBox(frameText(s))[0]).toBe(` ╭${"─".repeat(156)}╮`)
+  expect(inputBox(frameText(s))[0]).toBe(`┌${"─".repeat(158)}┐`)
 })
 
-test("the layout fits at 120x35, 80x24 and 50x12", async () => {
+test("the layout fits at 120x40, 80x24 and 50x12", async () => {
   w = await world()
   fill(w, 3)
   for (const [columns, rows] of [
-    [120, 35],
+    [120, 40],
     [80, 24],
     [50, 12],
   ] as const) {
     const s = screen(w.app, columns, rows)
     const text = frameText(s)
     expect(text.length).toBe(rows)
-    expect(text[0]).toBe(" h7")
+    expect(text[0]).toStartWith(" h7.dev")
     const box = inputBox(text)
     expect(box.length).toBe(3)
-    expect(box[1]).toStartWith(" │ ❯ ")
-    expect(text[rows - 1]).toStartWith("  ? for shortcuts")
+    expect(box[1]).toStartWith("│ ❯ ")
+    expect(text[rows - 1]).toBe("  default")
     for (const row of text) expect(width(row)).toBeLessThanOrEqual(columns)
-    expect(s.cursor).toEqual([5, rows - 3])
+    expect(s.cursor).toEqual([4, rows - 3])
   }
   // Tiny windows still draw, without throwing.
   for (const [columns, rows] of [
@@ -140,29 +147,46 @@ test("the layout fits at 120x35, 80x24 and 50x12", async () => {
   }
 })
 
-test("the moment a message is sent, the spinner line shows over the input, saying what the turn does", async () => {
+test("the moment a message is sent, the working line shows over the composer and a light runs along its edge", async () => {
   w = await world()
   type(w.app, "Read the file")
   press(w.app, "enter")
   // Before the server answers.
   expect(w.app.workingFor()).toBeDefined()
-  expect(w.app.doing()).toBe("thinking")
+  expect(w.app.activity()).toBe("Thinking")
   let rows = shown(w, 120, 24)
-  const row = rows.findIndex((r) => r.includes("esc to stop"))
-  expect(rows[row]).toMatch(/^ {7}[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] thinking · \d+s · esc to stop$/)
-  // Just over the input.
-  expect(rows[row + 1]).toStartWith(" ╭")
+  const row = rows.findIndex((r) => r.includes("esc to interrupt"))
+  expect(rows[row]).toMatch(/^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Thinking…  \(0:\d\d · esc to interrupt\)$/)
+  // Just over the composer.
+  expect(rows[row + 1]).toStartWith("┌")
   const line = frame(screen(w.app, 120, 24))[row]!
-  expect(line[1]!.style?.fg).toBe("accent")
-  expect(line[2]!.style?.fg).toBe("accent")
-  expect(line[3]!.style?.fg).toBe("dim")
+  expect(line.find((s) => s.text === "Thinking…")?.style).toEqual({ fg: "accent" })
+  expect(line.find((s) => s.text === " to interrupt")?.style).toEqual({ fg: "t3" })
+  // The light: some cells of the top edge in another colour than the border.
+  const edge = frame(screen(w.app, 120, 24, w.app.now()))[row + 1]!
+  expect(edge.some((s) => s.style?.fg?.startsWith("#"))).toBe(true)
+  w.app.turnTokens = 1500
+  expect(shown(w, 120, 24)[row]).toContain(" · ↓ 1.5k tokens · esc to interrupt)")
   await waitFor(() => w.app.transcript.items.some((i) => i.kind === "tool"), "the tool")
   await waitFor(() => w.turns() === 1 && w.app.workingFor() === undefined, "the end of the turn")
   rows = shown(w, 120, 24)
-  expect(rows.join("\n")).not.toContain("esc to stop")
-  expect(plain(workingLine("running", 12_400))).toBe(`${spinnerFrame(12_400)} running · 12s · esc to stop`)
+  expect(rows.join("\n")).not.toContain("esc to interrupt")
+  const edgeAfter = frame(screen(w.app, 120, 24))[rows.indexOf(inputBox(rows)[0]!)]!
+  expect(edgeAfter).toEqual([span(`┌${"─".repeat(118)}┐`, { fg: "t4" })])
   expect(duration(185_000)).toBe("3m 05s")
-  expect(duration(3_723_000)).toBe("1h 02m 03s")
+})
+
+test("the working line says what the turn does", async () => {
+  w = await world()
+  const t = w.app.transcript
+  t.apply({ kind: "tool_call", id: "1", name: "Bash", input: { command: "python -m pytest -q" } })
+  expect(w.app.activity()).toBe("Running pytest")
+  t.apply({ kind: "tool_call", id: "2", name: "Read", input: { file_path: "/work/demo/src/hello.py" } })
+  expect(w.app.activity()).toBe("Reading hello.py")
+  t.apply({ kind: "text_delta", text: "So" })
+  expect(w.app.activity()).toBe("Writing")
+  expect(shortModel("claude-opus-5-5[1m]")).toBe("opus 5.5")
+  expect(shortModel("claude-3-5-haiku-20241022")).toBe("haiku 3.5")
 })
 
 test("the spinner turns in braille, which Cascadia Mono has", () => {
@@ -172,45 +196,51 @@ test("the spinner turns in braille, which Cascadia Mono has", () => {
   for (let t = 0; t < 800; t += 80) expect(spinnerFrame(t)).toMatch(/^[\u2800-\u28ff]$/)
 })
 
-test("an empty chat is the start screen: `~` down the left, the logo, the keys and this folder's recent chats", async () => {
+test("an empty chat is the home screen: the h7.dev wordmark, a meta line, recent chats and the start keys, a tip", async () => {
   w = await world()
   await waitFor(() => w.app.recent.length > 0, "the recent chats")
-  // Roomy: the logo, centred.
-  let rows = shown(w, 120, 35)
-  for (const row of rows.slice(1, 30)) expect(row).toStartWith("~")
-  const logo = rows.findIndex((r) => r.includes("██╗  ██╗ ███████╗"))
-  expect(logo).toBeGreaterThan(1)
-  expect(rows[logo]!.indexOf("█")).toBe(Math.floor((120 - 17) / 2))
-  expect(rows.join("\n")).not.toContain("Welcome")
-  expect(rows.some((r) => /^~ +h7 v0\.1\.0 · \/work\/demo$/.test(r))).toBe(true)
-  expect(rows.some((r) => /^~ +new chat {12}type and press enter$/.test(r))).toBe(true)
-  const keys = frame(screen(w.app, 120, 35))[rows.findIndex((r) => r.includes("recent chats"))]!
-  expect(keys.find((s) => s.text === "ctrl+r")?.style?.fg).toBe("accent")
-  // Small: no logo, the text centred.
-  rows = shown(w, 80, 24)
-  expect(rows.join("\n")).not.toContain("█")
-  const at = rows.findIndex((r) => /^~ +recent$/.test(r))
-  expect(rows[at + 1]).toMatch(/^~ +Earlier question +(\d+[mhdw] ago|now|yesterday)$/)
+  // Roomy: the wordmark, centred, with the meta line, the two columns and the tip under it.
+  let rows = shown(w, 120, 40)
+  const mark = rows.findIndex((r) => r.includes("█"))
+  expect(mark).toBe(8)
+  expect(rows.slice(mark, mark + 4).map((r) => r.trimEnd())).toEqual(wordmark().map((r) => `${" ".repeat(Math.floor((120 - r.length) / 2))}${r}`.trimEnd()))
+  expect(rows[mark + 7]).toMatch(/^ +v0\.1\.0 {3}· {3}fable 5\.2 {3}· {3}\/work\/demo$/)
+  expect(rows[mark + 11]).toMatch(/^ {19}recent {29}1-1 to open {10}start$/)
+  expect(rows[mark + 12]).toBe(` ${" ".repeat(18)}${"─".repeat(46)}${" ".repeat(10)}${"─".repeat(26)}`)
+  expect(rows[mark + 13]).toMatch(/^ {19}1 {3}Earlier question ·+ {2}(\d+[mhdw]|now|yesterday) {11}enter {2}type a message$/)
+  expect(rows[mark + 14]).toMatch(/ctrl\+r {2}recent chats$/)
+  expect(rows[mark + 20]).toMatch(/^ +tip {3}ctrl\+o opens a folded tool batch$/)
+  // The gradient, top to bottom.
+  const at = (n: number) => frame(screen(w.app, 120, 40, 3000))[mark + n]!.find((s) => s.text.includes("█"))?.style?.fg
+  expect([0, 1, 2, 3].map(at)).toEqual(["forge_1", "forge_2", "forge_3", "forge_4"])
+  // The light sweeps in the first 2.2 s of every 6 s.
+  expect(frame(screen(w.app, 120, 40, 1000))[mark + 1]!.some((s) => s.style?.fg?.startsWith("#"))).toBe(true)
   // Only this folder's chats.
   expect(rows.join("\n")).not.toContain("Plan the release")
+  // The composer says what to do; the cursor sits at its start.
   const box = inputBox(rows)
-  expect(box[1]).toStartWith(" │ ❯")
-  const s = screen(w.app, 80, 24)
-  expect(s.cursor![1]).toBe(rows.indexOf(box[1]!))
+  expect(box[1]).toStartWith("│ ❯ ask h7 to change, explain or run something")
+  expect(screen(w.app, 120, 40).cursor).toEqual([4, rows.indexOf(box[1]!)])
+  // Narrow: one column, the recent chats.
+  rows = shown(w, 80, 30)
+  expect(rows.join("\n")).toContain("█")
+  expect(rows.some((r) => /^ {17}1 {3}Earlier question ·+ {2}\S+$/.test(r))).toBe(true)
+  expect(rows.join("\n")).not.toContain("type a message")
+  // Short: no wordmark.
+  rows = shown(w, 80, 16)
+  expect(rows.join("\n")).not.toContain("█")
+  expect(rows.some((r) => r.includes("Earlier question"))).toBe(true)
 
-  // Up picks a recent chat; typing goes to the input; Enter opens a picked one.
+  // Up picks a recent chat; typing goes to the composer; Enter opens a picked one.
   press(w.app, "up")
   expect(w.app.recentSelected).toBe(0)
-  rows = shown(w, 80, 24)
-  expect(rows[at + 1]).toMatch(/^~ +❯ Earlier question/)
-  expect(rows[23]).toBe("  enter to open · esc to cancel")
   expect(screen(w.app, 80, 24).cursor).toBeUndefined()
   type(w.app, "x")
   expect(w.app.recentSelected).toBeUndefined()
   expect(w.app.composer.text()).toBe("x")
   w.app.composer.clear()
-  press(w.app, "down")
-  press(w.app, "enter")
+  // A number opens that chat.
+  type(w.app, "1")
   await waitFor(() => w.app.session?.chat_id === "chat-1", "the chat")
   expect(w.app.isHome()).toBe(false)
   expect(shown(w, 80, 24).join("\n")).toContain("What is in this folder?")
@@ -226,7 +256,7 @@ test("? shows the shortcuts in a box over the input", async () => {
   expect(box.join("\n")).toMatch(/ctrl\+o +expand tools/)
   expect(box[box.length - 1]).toContain("? or esc close")
   expect(rows.indexOf(box[box.length - 1]!) + 1).toBe(rows.indexOf(inputBox(rows)[0]!))
-  expect(rows[23]).toBe("")
+  expect(rows[23]).toBe("  default")
   type(w.app, "?")
   expect(titled(shown(w, 100, 24), "shortcuts")).toEqual([])
 })
@@ -237,8 +267,8 @@ test("the input grows to eight rows, then scrolls", async () => {
   w.app.paste("one\ntwo\nthree")
   let rows = shown(w, 40, 24)
   let box = inputBox(rows)
-  expect(box.slice(1, 4)).toEqual([" │ ❯ one".padEnd(38) + "│", " │   two".padEnd(38) + "│", " │   three".padEnd(38) + "│"])
-  expect(screen(w.app, 40, 24).cursor).toEqual([10, rows.indexOf(box[3]!)])
+  expect(box.slice(1, 4)).toEqual(["│ ❯ one".padEnd(39) + "│", "│   two".padEnd(39) + "│", "│   three".padEnd(39) + "│"])
+  expect(screen(w.app, 40, 24).cursor).toEqual([9, rows.indexOf(box[3]!)])
   w.app.composer.clear()
   w.app.paste(Array.from({ length: 10 }, (_, i) => `l${i}`).join("\n"))
   rows = shown(w, 40, 24)
@@ -355,15 +385,16 @@ test("an approval is a box over the input, which dims; the spinner waits", async
   expect(box.join("\n")).toContain(" │   2. edit the input first ")
   expect(box.join("\n")).toContain(" │   3. no, and tell h7 what to do instead ")
   expect(box[box.length - 1]).toContain("↑↓ select · enter confirm")
-  // Just over the input, which stays, dimmed and without the cursor.
+  // Just over the input, which stays, dimmed and without the cursor; the working line waits.
   const input = inputBox(rows)
-  expect(rows.indexOf(box[box.length - 1]!) + 1).toBe(rows.indexOf(input[0]!))
+  expect(rows[rows.indexOf(input[0]!) - 1]).toMatch(/^ ◆ waiting for you · 0:\d\d  ─+$/)
+  expect(rows.indexOf(box[box.length - 1]!) + 2).toBe(rows.indexOf(input[0]!))
   expect(rows.indexOf(input[2]!)).toBe(22)
-  expect(rows[23]).toBe("")
-  expect(rows.join("\n")).not.toContain("esc to stop")
+  expect(rows[23]).toBe("  default")
+  expect(rows.join("\n")).not.toContain("esc to interrupt")
   expect(s.cursor).toBeUndefined()
   const lines = frame(s)
-  expect(lines[rows.indexOf(input[1]!)]!.find((sp) => sp.text === "❯ ")?.style?.fg).toBe("dim")
+  expect(lines[rows.indexOf(input[1]!)]!.find((sp) => sp.text === "❯")?.style?.fg).toBe("t4")
   // The chat's end shows over it.
   expect(rows.slice(0, rows.indexOf(box[0]!)).join("\n")).toContain("  you  create a file")
   // Its border is the accent, and so is the chosen option.
@@ -391,7 +422,7 @@ test("the menu is a box over the input; so is the chat picker, whose filter is t
   let s = screen(w.app, 80, 24)
   let rows = frameText(s)
   const input = inputBox(rows)
-  expect(input[1]).toStartWith(" │ ❯ /res")
+  expect(input[1]).toStartWith("│ ❯ /res")
   const menu = titled(rows, "commands")
   expect(menu[0]).toMatch(/^ ╭─ commands ─+ 1 ─╮$/)
   expect(menu[1]).toMatch(/^ │ ❯ \/resume +Open another chat +h7 +│$/)
@@ -415,10 +446,10 @@ test("the menu is a box over the input; so is the chat picker, whose filter is t
   // The cursor sits in the input, which holds the filter.
   const row = rows[s.cursor![1]]!
   expect(row).toContain("❯ type to filter chats")
-  expect(s.cursor![0]).toBe(5)
+  expect(s.cursor![0]).toBe(4)
   type(w.app, "plan")
   rows = shown(w, 80, 24)
-  expect(inputBox(rows)[1]).toStartWith(" │ ❯ plan")
+  expect(inputBox(rows)[1]).toStartWith("│ ❯ plan")
   expect(titled(rows, "chats").join("\n")).not.toContain("Earlier question")
 })
 
@@ -474,7 +505,7 @@ test("no background is painted but on diff lines: not the chat, the start screen
   w = await world()
   await waitFor(() => w.app.commands.length > 0, "the commands")
   await waitFor(() => w.app.recent.length > 0, "the recent chats")
-  w.app.segments.set("cost.luau", { text: "$0.04" })
+  w.app.segments.set("cost.luau", { spans: [span("$0.04")] })
   expect(backgrounds(screen(w.app, 120, 35))).toEqual([])
   expect(backgrounds(screen(w.app, 100, 30))).toEqual([])
   press(w.app, "up")
@@ -512,9 +543,9 @@ test("on a terminal: the window fills it on the terminal's own colours, the whee
     w.app.changed()
     await setup.renderOnce()
     let frame = setup.captureCharFrame().split("\n")
-    expect(frame[0]).toStartWith(" h7")
-    expect(frame[21]).toStartWith(" │ ❯")
-    expect(frame[23]).toStartWith("  ? for shortcuts")
+    expect(frame[0]).toStartWith(" h7.dev")
+    expect(frame[21]).toStartWith("│ ❯")
+    expect(frame[23]).toStartWith("  default")
     expect(frame.join("\n")).toContain("answer 19")
 
     await setup.mockMouse.scroll(20, 10, "up")
@@ -531,7 +562,7 @@ test("on a terminal: the window fills it on the terminal's own colours, the whee
     await setup.renderOnce()
     await setup.renderOnce()
     frame = setup.captureCharFrame().split("\n")
-    expect(frame[11]).toStartWith(" │ ❯")
+    expect(frame[11]).toStartWith("│ ❯")
     expect(frame.slice(0, 10).join("\n")).toContain("answer 19")
     // No cell has a painted background: the terminal's own shows everywhere.
     for (const line of setup.captureSpans().lines) {
@@ -577,7 +608,7 @@ test("on a terminal: the menu opens over the input without moving the chat", asy
     w.app.changed()
     await setup.renderOnce()
     const after = setup.captureCharFrame().split("\n")
-    const box = after.findLastIndex((r) => r.startsWith(" │ ❯ /res"))
+    const box = after.findLastIndex((r) => r.startsWith("│ ❯ /res"))
     expect(after[box - 2]).toMatch(/^ ╰─+ ↑↓ select/)
     expect(after[box - 3]).toMatch(/^ │ ❯ \/resume +Open another chat/)
     // The chat over the menu has not moved.
@@ -615,16 +646,16 @@ test("on a terminal: a streaming answer is drawn delta by delta, and whole when 
   try {
     type(w.app, "hey")
     press(w.app, "enter")
-    expect(await frame()).toContain("esc to stop")
+    expect(await frame()).toContain("esc to interrupt")
     await waitFor(() => JSON.stringify(w.app.transcript.items).includes("Hey! What"), "the first delta")
     expect(await frame()).toContain("h7  Hey! What")
-    expect(await frame()).toContain("esc to stop")
+    expect(await frame()).toContain("esc to interrupt")
     await waitFor(() => JSON.stringify(w.app.transcript.items).includes('working on"'), "the second delta")
     expect(await frame()).toContain("h7  Hey! What are you working on")
     await waitFor(() => w.turns() === 1 && w.app.workingFor() === undefined, "the end of the turn")
     const done = await frame()
     expect(done).toContain("h7  Hey! What are you working on today?")
-    expect(done).not.toContain("esc to stop")
+    expect(done).not.toContain("esc to interrupt")
   } finally {
     setup.renderer.destroy()
   }
@@ -692,5 +723,21 @@ test("on a terminal: selected text shows in the selection's own colours, and sta
     expect(w.app.scroll.following).toBe(true)
   } finally {
     setup.renderer.destroy()
+  }
+})
+
+test("the top line shows the folder's git branch, read from .git/HEAD up the tree", () => {
+  const root = mkdtempSync(join(tmpdir(), "h7-branch-"))
+  try {
+    mkdirSync(join(root, ".git"))
+    mkdirSync(join(root, "src", "deep"), { recursive: true })
+    writeFileSync(join(root, ".git", "HEAD"), "ref: refs/heads/feature/x\n")
+    expect(gitBranch(join(root, "src", "deep"), 1)).toBe("feature/x")
+    // A detached head shows its commit, short.
+    writeFileSync(join(root, ".git", "HEAD"), "0123456789abcdef\n")
+    expect(gitBranch(root, 10_000)).toBe("0123456")
+    expect(gitBranch(tmpdir(), 1)).toBe("")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
   }
 })

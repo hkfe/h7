@@ -251,8 +251,8 @@ test("plugin pieces: footer status, notice, panel and a pick-list answered with 
     press(w.app, "enter")
     await waitFor(done, text)
   }
-  await run("/status", () => w.app.segments.get("demo")?.text === "demo on")
-  expect(w.app.segments.get("demo")?.style).toEqual({ fg: "green" })
+  await run("/status", () => w.app.segments.get("demo")?.spans[0]?.text === "demo on")
+  expect(w.app.segments.get("demo")?.spans[0]?.style).toEqual({ fg: "green" })
   await run("/status", () => !w.app.segments.has("demo"))
   await run("/panel", () => w.app.panels.has("demo"))
   await run("/hello", () => hasText(w.app, "Hello from hello.luau"))

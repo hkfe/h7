@@ -1,0 +1,164 @@
+// The frame around the chat: the top line, the working line over the
+// composer, and the status line under it.
+//
+//  h7.dev  run the tests and fix what fails                                      main
+//  ...
+//  ⠹ Running pytest…  (0:06 · ↓ 1.5k tokens · esc to interrupt)
+// ┌──────────────────────────────────────────────────────────────────────────────────┐
+// │ ❯ now run the tests                                                              │
+// └──────────────────────────────────────────────────────────────────────────────────┘
+//   default                 opus 5.5 · ────── 8% · $0.02 · 2/5 tasks  ctrl+t   │   ...
+
+import { existsSync, readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+
+import type { App } from "../state/app"
+import { type Line, type Span, type Style, clip, cutTo, plain, span, width } from "../view/text"
+import { spinnerFrame } from "./spinner"
+import { mix } from "./theme"
+
+const T1: Style = { fg: "t1" }
+const T2: Style = { fg: "t2" }
+const T3: Style = { fg: "t3" }
+const T4: Style = { fg: "t4" }
+const ACC: Style = { fg: "accent" }
+const ACCB: Style = { fg: "accent", bold: true }
+
+/** `0:08`, `12:34`. */
+export function clock(ms: number): string {
+  const secs = Math.max(0, Math.floor(ms / 1000))
+  return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`
+}
+
+/** `292`, `1.5k`. */
+export function tokens(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
+}
+
+/** `claude-opus-5-5[1m]` → `opus 5.5`, `claude-3-5-haiku-20241022` → `haiku 3.5`. */
+export function shortModel(model: string | undefined): string {
+  if (!model) return ""
+  const name = model
+    .toLowerCase()
+    .replace(/\[.*\]$/, "")
+    .replace(/^claude-/, "")
+    .replace(/-\d{8}$/, "")
+  const a = /^([a-z]+)-([\d-]+)$/.exec(name)
+  if (a) return `${a[1]} ${a[2]!.replace(/-/g, ".")}`
+  const b = /^([\d-]+)-([a-z]+)$/.exec(name)
+  if (b) return `${b[2]} ${b[1]!.replace(/-/g, ".")}`
+  return name
+}
+
+const branches = new Map<string, { at: number; branch: string }>()
+
+/** The git branch of `folder` (from `.git/HEAD`, looked up the tree), or "". */
+export function gitBranch(folder: string, now = Date.now()): string {
+  const known = branches.get(folder)
+  if (known && now - known.at < 5000) return known.branch
+  let branch = ""
+  let dir = folder
+  for (let i = 0; i < 40 && dir; i++) {
+    const head = join(dir, ".git", "HEAD")
+    if (existsSync(head)) {
+      try {
+        const text = readFileSync(head, "utf8").trim()
+        branch = text.startsWith("ref: ") ? text.replace(/^ref: refs\/heads\//, "") : text.slice(0, 7)
+      } catch {
+        // A worktree's `.git` is a file: no HEAD to read here.
+      }
+      break
+    }
+    const worktree = join(dir, ".git")
+    if (existsSync(worktree)) {
+      try {
+        const pointer = /^gitdir: (.+)$/m.exec(readFileSync(worktree, "utf8"))?.[1]?.trim()
+        if (pointer) {
+          const text = readFileSync(join(pointer, "HEAD"), "utf8").trim()
+          branch = text.startsWith("ref: ") ? text.replace(/^ref: refs\/heads\//, "") : text.slice(0, 7)
+        }
+      } catch {
+        // Not a readable worktree: no branch.
+      }
+      break
+    }
+    const up = dirname(dir)
+    if (up === dir) break
+    dir = up
+  }
+  branches.set(folder, { at: now, branch })
+  return branch
+}
+
+/** ` h7.dev  <title> ……… main`. */
+export function topLine(app: App, columns: number, now: number): Line {
+  const left: Line = [span(" "), span("h7", ACCB), span(".dev", { fg: "accent_dim" })]
+  const branch = gitBranch(app.session?.cwd || app.cwd, now)
+  const right: Line = branch ? [span(branch, T2), span("  ")] : []
+  const title = app.title()
+  const room = columns - 9 - width(plain(right)) - 3
+  if (title && room > 4) left.push(span("  "), span(cutTo(title, room), T2))
+  const gap = Math.max(1, columns - width(plain(left)) - width(plain(right)))
+  return clip([...left, span(" ".repeat(gap)), ...right], columns)
+}
+
+/** Names for the permission modes. */
+export function modeName(mode: string | undefined): string {
+  const names: Record<string, string> = {
+    acceptEdits: "accept edits",
+    plan: "plan mode",
+    bypassPermissions: "bypass permissions",
+  }
+  return mode ? (names[mode] ?? mode) : "default"
+}
+
+/**
+ * The status line: the permission mode (or a toast) on the left; the
+ * scripts' segments on the right, in order of their keys, joined by `│`.
+ */
+export function statusLine(app: App, columns: number): Line {
+  const toast = app.toastText()
+  const left: Line = toast ? [span("  "), span(toast, T1)] : [span("  "), span(modeName(app.session?.mode), ACCB)]
+  const segments = [...app.segments.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, s]) => s.spans)
+  const room = Math.max(0, columns - width(plain(left)) - 4)
+  let right: Line = []
+  // Segments that do not fit go, the first ones first.
+  for (let from = 0; from <= segments.length; from++) {
+    right = segments.slice(from).flatMap((s, i) => [...(i > 0 ? [span("   │   ", T4)] : []), ...s])
+    if (width(plain(right)) <= room) break
+  }
+  if (right.length === 0) return clip(left, columns)
+  const gap = Math.max(1, columns - 2 - width(plain(left)) - width(plain(right)))
+  return clip([...left, span(" ".repeat(gap)), ...right], columns)
+}
+
+/** The spinner's colour: the accent, flickering towards gold. */
+function flicker(app: App, now: number): Style {
+  const on = Math.floor(now / 120) % 6 < 2
+  return { fg: mix("accent", "gold", on ? 1 : 0.5, app.palette) }
+}
+
+/**
+ * Over the composer while a turn runs:
+ * `⠹ Thinking…  (0:12 · ↓ 1.2k tokens · esc to interrupt)`; while a box
+ * waits on the user: `◆ waiting for you · 0:04  ─────`.
+ */
+export function workingLine(app: App, now: number, columns = 80): Line | undefined {
+  const elapsed = app.workingFor(now)
+  if (elapsed === undefined) return undefined
+  if (app.cards.length > 0) {
+    const head = [span(" "), span("◆", ACC), span(" "), span("waiting for you", ACC), span(" · ", T4), span(clock(app.waitingFor(now)), T2), span("  ")]
+    return [...head, span("─".repeat(Math.max(0, columns - 1 - width(plain(head)))), { fg: "hair" })]
+  }
+  const line: Span[] = [
+    span(" "),
+    span(spinnerFrame(elapsed), flicker(app, now)),
+    span(" "),
+    span(`${app.activity()}…`, ACC),
+    span("  (", T3),
+    span(clock(elapsed), T2),
+  ]
+  if (app.turnTokens > 0) line.push(span(" · ", T4), span(`↓ ${tokens(app.turnTokens)} tokens`, T2))
+  line.push(span(" · ", T4), span("esc", T2), span(" to interrupt", T3), span(")", T3))
+  return line
+}
