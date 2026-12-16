@@ -32,6 +32,24 @@ pub enum Event {
     Text {
         text: String,
     },
+    /// A finished thinking block. `id` (`t1`, `t2`, ...) names it for
+    /// `label` pieces; `text` is empty when the thinking was redacted;
+    /// `duration_ms` is how long it took, when the server saw it start.
+    Thinking {
+        id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+    },
+    /// Output tokens of the running turn so far.
+    Usage {
+        output_tokens: u64,
+    },
+    /// Output of a running tool, when the CLI reports it.
+    ToolOutput {
+        id: String,
+        text: String,
+    },
     ToolCall {
         id: String,
         name: String,

@@ -36,6 +36,9 @@ export type Event =
   | { "kind": "text_delta", text: string }
   | { "kind": "thinking_delta", text: string }
   | { "kind": "text", text: string }
+  | { "kind": "thinking", id: string, text: string, duration_ms?: number }
+  | { "kind": "usage", output_tokens: number }
+  | { "kind": "tool_output", id: string, text: string }
   | { "kind": "tool_call", id: string, name: string, input: unknown }
   | { "kind": "tool_result", id: string, output: string, is_error: boolean }
   | { "kind": "approval_needed", request_id: string, tool: string, input: unknown, always?: string }

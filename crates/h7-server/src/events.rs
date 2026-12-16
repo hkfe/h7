@@ -1,5 +1,7 @@
 //! Core events as protocol events.
 
+use std::time::Instant;
+
 use h7_core::Event as Core;
 use h7_protocol::{Event, Level, Question, QuestionOption};
 
@@ -27,6 +29,9 @@ pub fn convert(event: &Core) -> Option<Event> {
         Core::TextDelta { text } => Event::TextDelta { text },
         Core::ThinkingDelta { text } => Event::ThinkingDelta { text },
         Core::Text { text } => Event::Text { text },
+        Core::ToolOutput { id, text } => Event::ToolOutput { id, text },
+        // `Blocks` turns these into events: they need the session's state.
+        Core::ThinkingStarted | Core::Thinking { .. } | Core::Usage { .. } => return None,
         Core::ToolCall { id, name, input } => Event::ToolCall { id, name, input },
         Core::ToolResult {
             id,
@@ -109,6 +114,47 @@ fn question(q: h7_core::Question) -> Question {
     }
 }
 
+/// Thinking blocks and token counts of a session: numbers its thinking
+/// blocks, times them from start to end, and sums a turn's output tokens.
+#[derive(Debug, Default)]
+pub struct Blocks {
+    started: Option<Instant>,
+    thinking: u64,
+    tokens: u64,
+}
+
+impl Blocks {
+    /// Follows `event`; the `thinking` or `usage` event it makes, if any.
+    pub fn follow(&mut self, event: &Core) -> Option<Event> {
+        match event {
+            Core::ThinkingStarted | Core::ThinkingDelta { .. } => {
+                self.started.get_or_insert_with(Instant::now);
+                None
+            }
+            Core::Thinking { text } => {
+                self.thinking += 1;
+                let duration_ms = self.started.take().map(|t| t.elapsed().as_millis() as u64);
+                Some(Event::Thinking {
+                    id: format!("t{}", self.thinking),
+                    text: text.clone(),
+                    duration_ms,
+                })
+            }
+            Core::UserMessage { .. } => {
+                self.tokens = 0;
+                None
+            }
+            Core::Usage { output_tokens } => {
+                self.tokens += output_tokens;
+                Some(Event::Usage {
+                    output_tokens: self.tokens,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// A session's model, mode and busy, followed from its events.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
@@ -147,6 +193,43 @@ impl Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thinking_blocks_are_numbered_and_timed_and_tokens_add_up_per_turn() {
+        let mut blocks = Blocks::default();
+        assert_eq!(blocks.follow(&Core::ThinkingStarted), None);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let Some(Event::Thinking {
+            id,
+            text,
+            duration_ms,
+        }) = blocks.follow(&Core::Thinking { text: "hm".into() })
+        else {
+            panic!("no thinking event");
+        };
+        assert_eq!((id.as_str(), text.as_str()), ("t1", "hm"));
+        assert!(duration_ms.unwrap() >= 20);
+        let second = blocks.follow(&Core::Thinking {
+            text: String::new(),
+        });
+        assert!(
+            matches!(second, Some(Event::Thinking { ref id, duration_ms: None, .. }) if id == "t2")
+        );
+        let usage = |n| Core::Usage { output_tokens: n };
+        assert_eq!(
+            blocks.follow(&usage(5)),
+            Some(Event::Usage { output_tokens: 5 })
+        );
+        assert_eq!(
+            blocks.follow(&usage(7)),
+            Some(Event::Usage { output_tokens: 12 })
+        );
+        blocks.follow(&Core::UserMessage { text: "x".into() });
+        assert_eq!(
+            blocks.follow(&usage(1)),
+            Some(Event::Usage { output_tokens: 1 })
+        );
+    }
 
     #[test]
     fn status_events_come_only_on_change() {
