@@ -116,9 +116,9 @@ export function modeName(mode: string | undefined): string {
  * The status line: the permission mode (or a toast) on the left; the
  * scripts' segments on the right, in order of their keys, joined by `│`.
  */
-export function statusLine(app: App, columns: number): Line {
+export function statusLine(app: App, columns: number, own?: Line): Line {
   const toast = app.toastText()
-  const left: Line = toast ? [span("  "), span(toast, T1)] : [span("  "), span(modeName(app.session?.mode), ACCB)]
+  const left: Line = toast ? [span("  "), span(toast, T1)] : [span("  "), ...(own ?? [span(modeName(app.session?.mode), ACCB)])]
   const segments = [...app.segments.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, s]) => s.spans)
   const room = Math.max(0, columns - width(plain(left)) - 4)
   let right: Line = []

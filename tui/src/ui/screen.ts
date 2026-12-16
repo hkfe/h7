@@ -23,12 +23,14 @@
 import type { App } from "../state/app"
 import { type Line, type Style, clip, fill, plain, span, width, wrapHanging } from "../view/text"
 import { box } from "./box"
-import { approvalBox, questionBox } from "./cards"
+import { agentScreen } from "./agent"
+import { type Queue, approvalBox, questionBox } from "./cards"
 import { statusLine, topLine, workingLine } from "./chrome"
 import { inputBox, MAX_INPUT_ROWS } from "./composer"
 import { homeScreen } from "./home"
 import { MENU_ROWS, menuRows } from "./menu"
 import { pickerBox } from "./picker"
+import { toolVerb } from "../view/tools"
 
 export interface Screen {
   columns: number
@@ -55,6 +57,8 @@ const ACCENT: Style = { fg: "accent" }
 export function screen(app: App, columns: number, rows: number, now = app.now()): Screen {
   columns = Math.max(10, columns)
   rows = Math.max(3, rows)
+  const viewing = app.agentOf(app.viewing)
+  if (viewing && columns >= 20 && rows >= 8) return agentScreen(app, viewing, columns, rows, now)
   // Boxes over the chat keep a column clear on each side, when there is room.
   const margin = columns >= 24 ? 1 : 0
   const bw = columns - 2 * margin
@@ -70,10 +74,12 @@ export function screen(app: App, columns: number, rows: number, now = app.now())
   // In the composer's place while it waits on the user: the approval or the question.
   const askRoom = Math.max(4, rows - top.length - 1 - 1 - 3)
   let ask: { lines: Line[]; cursor?: [number, number] } | undefined
+  // More than one waiting: which this is, and what comes next.
+  const queue = waiting ? queueOf(app) : undefined
   if (waiting && card.kind === "approval") {
-    ask = { lines: approvalBox(card, app.cardChoice, columns, app.transcript.cwd, askRoom, app.agentOf(card.agentId)) }
+    ask = { lines: approvalBox(card, app.cardChoice, columns, app.transcript.cwd, askRoom, app.agentOf(card.agentId), queue) }
   } else if (waiting && card.kind === "questions") {
-    ask = questionBox(card.questions, columns, askRoom, app.agentOf(card.agentId))
+    ask = questionBox(card.questions, columns, askRoom, app.agentOf(card.agentId), queue)
   }
   const inputRows = Math.max(1, Math.min(MAX_INPUT_ROWS, rows - 8))
   const input = ask ?? inputBox(app, columns, inputRows, now)
@@ -112,6 +118,28 @@ export function screen(app: App, columns: number, rows: number, now = app.now())
   const at = input.cursor
   if (at && app.recentSelected === undefined && cut === 0) cursor = [at[0], boxTop + at[1]]
   return { columns, rows, top, chat, chatTop: top.length, owners, overlay, bottom, cursor }
+}
+
+/** `1 of 2`, the next ask, and whether a draft waits in the composer. */
+function queueOf(app: App): Queue {
+  const next = app.cards[1]
+  let nextLine: Line | undefined
+  if (next) {
+    const agent = app.agentOf(next.agentId)
+    const who: Line = agent
+      ? [span(`agent ${agent.n}`, { fg: "agent", bold: true }), span(" · ", { fg: "t4" }), span(agent.name, { fg: "t1" })]
+      : [span("h7", { fg: "accent", bold: true })]
+    const what =
+      next.kind === "questions"
+        ? [span(" asks: ", { fg: "accent" }), span(next.questions.questions[0]?.question ?? "", { fg: "t2" })]
+        : [span(" asks to run ", { fg: "accent" }), span(toolVerb(next.tool, next.input, app.transcript.cwd).target || next.tool, { fg: "t2" })]
+    nextLine = [span("◆", { fg: "accent", bold: true }), span(" next: ", { fg: "t3" }), ...who, ...what]
+  }
+  return {
+    tag: app.cards.length > 1 ? `1 of ${app.cards.length}` : undefined,
+    next: nextLine,
+    draft: !app.composer.isEmpty(),
+  }
 }
 
 /** All rows of the frame, each `columns` wide. */

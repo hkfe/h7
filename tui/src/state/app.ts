@@ -12,7 +12,7 @@ import { FALLBACK, type Palette } from "../ui/theme"
 import { spinnerFrame } from "../ui/spinner"
 import { type Line, type Style, pluginStyle, span } from "../view/text"
 import { LOOP_MS, sweeping } from "../ui/home"
-import { running } from "../view/tools"
+import { running, toolVerb } from "../view/tools"
 import { folds, type Item, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query } from "./menu"
 import { Picker, chatPicker } from "./picker"
@@ -130,6 +130,15 @@ export class App {
   private askedAt: number | undefined
   /** The session's subagents, by id. */
   agents = new Map<string, Agent>()
+  /** Each subagent's own transcript, by its id. */
+  private agentTranscripts = new Map<string, Transcript>()
+  /** Subagents whose transcript came whole, from their first event. */
+  private agentComplete = new Set<string>()
+  /** The subagent shown full-screen, if one is. */
+  viewing: string | undefined
+  /** Where the subagent view is scrolled, and which of its items are open. */
+  agentScroll = new Scroll()
+  agentExpanded = new Set<number>()
   /** How long the last turn took and what it wrote, until the next one. */
   worked: { ms: number; tokens: number } | undefined
   /** Output tokens of the running turn so far. */
@@ -189,6 +198,10 @@ export class App {
 
   /** Folds or unfolds one tool or thought, or a folded batch (`batchKey`). */
   toggle(index: number) {
+    if (this.viewing !== undefined) {
+      if (!this.agentExpanded.delete(index)) this.agentExpanded.add(index)
+      return this.changed()
+    }
     if (index >= 0 && !folds(this.transcript.items[index])) return
     if (!this.expanded.delete(index)) this.expanded.add(index)
     this.changed()
@@ -203,7 +216,7 @@ export class App {
 
   /** The mouse wheel over the chat: it eases over a few frames. */
   wheel(direction: "up" | "down") {
-    this.scroll.ease(direction === "up" ? -3 : 3)
+    ;(this.viewing !== undefined ? this.agentScroll : this.scroll).ease(direction === "up" ? -3 : 3)
     this.changed()
   }
 
@@ -279,6 +292,67 @@ export class App {
     return id === undefined ? undefined : this.agents.get(id)
   }
 
+  /** Subagent `id`'s own transcript. */
+  agentTranscript(id: string): Transcript {
+    let transcript = this.agentTranscripts.get(id)
+    if (!transcript) {
+      transcript = new Transcript(this.transcript.cwd)
+      this.agentTranscripts.set(id, transcript)
+    }
+    return transcript
+  }
+
+  /** What h7 asked subagent `id` to do: its Task call's prompt. */
+  agentBrief(id: string): string {
+    for (const item of this.transcript.items) {
+      if (item.kind === "tool" && item.tool.id === id) {
+        const prompt = (item.tool.input as Record<string, unknown> | null)?.prompt
+        return typeof prompt === "string" ? prompt : ""
+      }
+    }
+    return ""
+  }
+
+  /** The subagents in their order. */
+  agentList(): Agent[] {
+    return [...this.agents.values()].sort((a, b) => a.n - b.n)
+  }
+
+  /** Shows subagent `id` full-screen; fetches its transcript when it did not all come live. */
+  openAgent(id: string) {
+    if (!this.agents.has(id)) return
+    if (this.viewing !== id) {
+      this.agentScroll = new Scroll()
+      this.agentExpanded.clear()
+    }
+    this.viewing = id
+    this.changed()
+    const session = this.session
+    if (!session || this.agentComplete.has(id)) return
+    this.server
+      .request({ type: "session.agent", session_id: session.session_id, agent_id: id })
+      .then((result) => {
+        const transcript = new Transcript(this.transcript.cwd)
+        for (const event of result.events) transcript.apply(event)
+        this.agentTranscripts.set(id, transcript)
+        this.agents.set(id, result.agent)
+        this.agentComplete.add(id)
+        this.changed()
+      })
+      .catch((error) => this.fail("could not open the agent", error))
+  }
+
+  /** Keys inside a subagent: [ and ] step between agents, Esc goes back; it is read-only. */
+  private viewKey(key: Key) {
+    const list = this.agentList()
+    const at = list.findIndex((a) => a.id === this.viewing)
+    if (key.name === "escape" || (key.ctrl && key.name === "char" && key.char === "c")) this.viewing = undefined
+    else if (key.name === "char" && key.char === "[" && at > 0) this.openAgent(list[at - 1]!.id)
+    else if (key.name === "char" && key.char === "]" && at < list.length - 1) this.openAgent(list[at + 1]!.id)
+    else if (key.name === "up") this.agentScroll.by(-1)
+    else if (key.name === "down") this.agentScroll.by(1)
+  }
+
   /** The spinner's frame at `now` while a turn runs; running tools show it. */
   spinner(now = this.now()): string | undefined {
     const elapsed = this.workingFor(now)
@@ -311,7 +385,7 @@ export class App {
     // On the home screen, the wordmark's light sweeps for 2.2 s every 6 s.
     const home = this.isHome()
     const sweep = home && sweeping(now) ? Math.floor(now / 40) : -1
-    const key = `${step}|${sweep}|${this.transcript.items.length}|${shown}|${scrolled ? now : ""}`
+    const key = `${step}|${sweep}|${this.viewing ?? ""}|${this.transcript.items.length}|${shown}|${scrolled ? now : ""}`
     const moving = scrolled || this.scroll.easing || elapsed !== undefined || revealing || this.agentsRunning() || sweep >= 0
     // Between sweeps the home screen sleeps until the next one.
     const wakeIn = home && !moving ? LOOP_MS - (now % LOOP_MS) : undefined
@@ -356,6 +430,9 @@ export class App {
     this.cost = 0
     this.context = { used: 0, window: 0 }
     this.agents.clear()
+    this.agentTranscripts.clear()
+    this.agentComplete.clear()
+    this.viewing = undefined
     this.transcript = new Transcript(session.cwd || this.cwd)
     this.recent = []
     this.recentSelected = undefined
@@ -449,8 +526,15 @@ export class App {
       case "agent":
         this.agents.set(event.agent.id, event.agent)
         break
+      case "agent_event": {
+        const known = this.agentTranscripts.has(event.agent_id)
+        if (!known && event.index === 0) this.agentComplete.add(event.agent_id)
+        this.agentTranscript(event.agent_id).apply(event.event, live ? this.now() : undefined)
+        break
+      }
       case "turn_ended":
-        this.cards = []
+        // A subagent may still ask after the main turn ends.
+        this.cards = this.cards.filter((card) => card.agentId !== undefined)
         this.editing = undefined
         this.context = { used: event.context_used, window: event.context_window }
         this.cost = event.cost_usd
@@ -541,7 +625,7 @@ export class App {
         } else this.panels.delete(piece.key)
         break
       case "action":
-        this.action(piece.name)
+        this.action(piece.name, piece.arg)
         break
       case "theme":
         this.palette = { ...FALLBACK, ...piece.colors }
@@ -557,9 +641,10 @@ export class App {
     }
   }
 
-  private action(name: Extract<UiPiece, { kind: "action" }>["name"]) {
+  private action(name: Extract<UiPiece, { kind: "action" }>["name"], arg?: string) {
     switch (name) {
       case "open_agent":
+        if (arg) this.openAgent(arg)
         return
       case "resume":
         return void this.openChatPicker()
@@ -659,6 +744,7 @@ export class App {
   }
 
   key(key: Key) {
+    if (this.viewing !== undefined && !this.scrollKey(key)) return this.viewKey(key)
     if (key.ctrl && key.name === "char" && key.char === "c") return this.cancel()
     if (this.scrollKey(key)) return
     if (this.picker) return this.pickerKey(key)
@@ -674,12 +760,13 @@ export class App {
   /** Keys that scroll the chat or unfold tools, whatever has the focus. False if not one. */
   private scrollKey(key: Key): boolean {
     const pickerOpen = this.picker !== undefined
-    if (key.name === "pageup" && !pickerOpen) this.scroll.page(-1)
-    else if (key.name === "pagedown" && !pickerOpen) this.scroll.page(1)
-    else if (key.ctrl && key.name === "up") this.scroll.by(-3)
-    else if (key.ctrl && key.name === "down") this.scroll.by(3)
-    else if (key.ctrl && key.name === "home") this.scroll.by(-Number.MAX_SAFE_INTEGER)
-    else if (key.ctrl && key.name === "end") this.scroll.toBottom()
+    const scroll = this.viewing !== undefined ? this.agentScroll : this.scroll
+    if (key.name === "pageup" && !pickerOpen) scroll.page(-1)
+    else if (key.name === "pagedown" && !pickerOpen) scroll.page(1)
+    else if (key.ctrl && key.name === "up") scroll.by(-3)
+    else if (key.ctrl && key.name === "down") scroll.by(3)
+    else if (key.ctrl && key.name === "home") scroll.by(-Number.MAX_SAFE_INTEGER)
+    else if (key.ctrl && key.name === "end") scroll.toBottom()
     else if (key.ctrl && key.name === "char" && key.char === "o") this.toggleAll()
     else return false
     return true
@@ -778,6 +865,13 @@ export class App {
     else if (key.name === "escape") answer = "no"
     else return
     this.cardChoice = 0
+    const agent = this.agentOf(card.agentId)
+    if (agent && answer !== "edit") {
+      const { target } = toolVerb(card.tool, card.input, this.transcript.cwd)
+      const verb = answer === "no" ? "declined" : "approved"
+      const number = options.findIndex((o) => o.answer === answer) + 1
+      this.transcript.record({ n: agent.n, name: agent.name, verb, what: target || card.tool, answer: String(number), question: false })
+    }
     if (answer === "yes") this.approve(card.requestId, { decision: "allow" })
     else if (answer === "always") this.approve(card.requestId, { decision: "always" })
     else if (answer === "no") {
@@ -828,6 +922,13 @@ export class App {
   private questionStep(step: Step, questions: Questions) {
     if (step === "cancel") return this.approve(questions.requestId, { decision: "deny", reason: "The user dismissed the questions." })
     if (step !== "submit") return
+    const card = this.cards.find((c) => cardId(c) === questions.requestId)
+    const agent = this.agentOf(card?.agentId)
+    if (agent) {
+      const first = questions.questions[0]
+      const answer = Object.values(questions.answers).join("; ")
+      this.transcript.record({ n: agent.n, name: agent.name, verb: "answered", what: first?.question ?? "", answer, question: true })
+    }
     this.cards = this.cards.filter((c) => cardId(c) !== questions.requestId)
     const session = this.session
     if (!session) return

@@ -40,6 +40,8 @@ export type Item =
   | { kind: "notice"; text: string; level: "info" | "warn" | "error" }
   /** Lines shown as they are (help). */
   | { kind: "info"; lines: Line[] }
+  /** What the user answered a subagent: `◆ agent 2 · name   approved <what> ……… 1 · by you`. */
+  | { kind: "record"; n: number; name: string; verb: string; what: string; answer: string; question: boolean }
 
 /** The chat's rows, and the item each row belongs to: a folded batch's row belongs to `batchKey(first)`. */
 export interface Rows {
@@ -195,6 +197,11 @@ export class Transcript {
     this.items.push({ kind: "info", lines })
   }
 
+  /** A record of what the user answered subagent `n`. */
+  record(item: Omit<Extract<Item, { kind: "record" }>, "kind">) {
+    this.items.push({ kind: "record", ...item })
+  }
+
   /** Marks everything finished: streaming text, and tools that will get no result. */
   close(now?: number) {
     this.settle(now)
@@ -257,9 +264,14 @@ export class Transcript {
         owners.push(owner)
       }
     }
+    const isRecord = (b: Block | undefined) => b?.kind === "item" && this.items[b.index]!.kind === "record"
+    let previous: Block | undefined
     for (const block of this.blocks()) {
       const owner = block.kind === "item" ? block.index : block.first
-      if (lines.length > 0) {
+      // Records of answers sit together.
+      const together = isRecord(block) && isRecord(previous)
+      previous = block
+      if (lines.length > 0 && !together) {
         lines.push([])
         owners.push(owner)
       }
@@ -375,6 +387,17 @@ export function itemLines(
     }
     case "info":
       return item.lines.flatMap((line) => wrapHanging(line, columns))
+    case "record":
+      return [
+        toolLine(
+          [span("◆", { fg: "accent_dim" })],
+          [span(`agent ${item.n}`, { fg: "agent", bold: true }), span(" · ", T4), span(item.name, T2)],
+          [span(`  ${item.verb} `, T2), span(item.what, T3)],
+          [span(item.answer, item.question ? { fg: "accent" } : T3), span(" · by you", T3), span("  ")],
+          columns,
+          true,
+        ),
+      ]
   }
 }
 

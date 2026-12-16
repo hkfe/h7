@@ -1,0 +1,109 @@
+// Subagents: asking from the main chat (aneed-1) and switching in (aswitch-1).
+
+import { afterEach, expect, test } from "bun:test"
+
+import { frame, frameText, screen } from "../src/ui/screen"
+import { type World, press, type, waitFor, world } from "./helpers"
+
+let w: World | undefined
+afterEach(async () => {
+  await w?.close()
+  w = undefined
+})
+
+const shown = (w: World, columns = 100, rows = 24) => frameText(screen(w.app, columns, rows))
+
+/** Starts the demo's two agents and waits until agent 2 asks. */
+async function agents(): Promise<World> {
+  const w = await world()
+  type(w.app, "split it into agents")
+  press(w.app, "enter")
+  await waitFor(() => w.app.cards.length > 0, "agent 2's approval")
+  return w
+}
+
+test("a subagent's approval shows in the main chat's box, labelled with the agent; answering it leaves a record", async () => {
+  w = await agents()
+  // A draft waits in the composer while you answer.
+  w.app.composer.set("also bump tokio")
+  let rows = shown(w)
+  const top = rows.findIndex((r) => r.startsWith("╭"))
+  expect(rows[top]).toMatch(/^╭─ Bash command ─+ from agent 2 · write users migration ──╮$/)
+  expect(rows.slice(top + 1, top + 9).map((r) => r.slice(2, 80).trimEnd())).toEqual([
+    "",
+    "  psql $DEV_DB -f migrations/0042_users_email.sql",
+    "  Apply the new migration to the dev database",
+    "",
+    "Do you want to proceed?",
+    "❯ 1. Yes",
+    "  2. Yes, and don't ask again for psql this session",
+    "  3. No, and tell it what to do differently (esc)",
+  ])
+  expect(rows[top + 9]).toMatch(/^╰─ your draft is kept ─+ 1-3 or ↑↓ enter ──╯$/)
+  press(w.app, { name: "char", char: "1" })
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "assistant"), "the turn's end")
+  rows = shown(w, 120)
+  expect(rows.find((r) => r.includes("approved"))).toMatch(
+    /^ ◆ agent 2 · write users migration {3}approved psql \$DEV_DB -f migrations\/0042_users_email\.sql …+ 1 · by you$/,
+  )
+  // The draft is back.
+  expect(rows.some((r) => r.startsWith("│ ❯ also bump tokio"))).toBe(true)
+})
+
+test("two asks: `1 of 2` on the box and the next one under the options", async () => {
+  w = await agents()
+  w.app.cards.push({ kind: "approval", requestId: "x", tool: "Bash", input: { command: "cargo test" }, agentId: "a1" })
+  const rows = shown(w, 100, 30)
+  expect(rows.find((r) => r.startsWith("╭"))).toMatch(/^╭─ 1 of 2 · Bash command ─+/)
+  expect(rows.some((r) => r.startsWith("│ ◆ next: agent 1 · fix flaky test asks to run cargo test"))).toBe(true)
+})
+
+test("switching into an agent: its transcript full-screen, read-only, an ember header and rail; [ ] step, esc goes back", async () => {
+  w = await agents()
+  press(w.app, { name: "char", char: "1" })
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "assistant"), "the turn's end")
+  w.app.openAgent("a1")
+  const s = screen(w.app, 120, 16)
+  const rows = frameText(s)
+  expect(rows[0]).toMatch(/^ ← viewing agent 1\/2: fix flaky test · \S running \d+:\d\d · read-only +\[ \] prev\/next {3}esc to return$/)
+  expect(rows.slice(1, 7)).toEqual([
+    "│",
+    "│▌ task from h7  ·  agent 1 of 2",
+    "│▌ parser::tests::nested_arrays fails about 1 run in 20. Find the cause and fix it.",
+    "│",
+    expect.stringMatching(/^│● Read src\/lexer\.rs …+ 12 lines {2}▸$/),
+    "│",
+  ])
+  expect(rows[12]).toMatch(/^┌─ read-only ─+┐$/)
+  expect(rows[13]).toMatch(/^│ \S it is working; you are watching +\[ \] other agents · esc back to the main chat │$/)
+  expect(rows[15]).toMatch(/^ {2}agent 1\/2 {3}main chat idle/)
+  expect(s.cursor).toBeUndefined()
+  const lines = frame(s)
+  expect(lines[0]!.every((sp) => sp.style?.bg === "head_bg")).toBe(true)
+  expect(lines[1]![0]!.style?.fg).toBe("agent_rail")
+  expect(lines[2]!.find((sp) => sp.text === "task from h7")?.style).toEqual({ fg: "agent", bold: true, bg: "agent_band" })
+  // ] goes to agent 2, which has finished; [ comes back; typing does nothing.
+  press(w.app, { name: "char", char: "]" })
+  await waitFor(() => shown(w!)[0]!.includes("agent 2/2"), "agent 2")
+  expect(shown(w)[0]).toMatch(/write users migration · ✓ done 0:59 {2}/)
+  expect(shown(w).some((r) => r.startsWith("│● Run psql"))).toBe(true)
+  expect(shown(w).some((r) => r.includes("✓ it has finished"))).toBe(true)
+  type(w.app, "x")
+  expect(w.app.composer.isEmpty()).toBe(true)
+  press(w.app, { name: "char", char: "[" })
+  expect(w.app.viewing).toBe("a1")
+  press(w.app, "escape")
+  expect(w.app.viewing).toBeUndefined()
+  expect(shown(w)[0]).toStartWith(" h7.dev")
+})
+
+test("an agent opened after its events went by is fetched with session.agent", async () => {
+  w = await agents()
+  press(w.app, { name: "char", char: "1" })
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "assistant"), "the turn's end")
+  // Reopen the chat: agent events are replayed, but the TUI asks for the agent's own.
+  const chat = w.app.session!
+  await w.app.open(chat.chat_id!, w.app.cwd)
+  w.app.openAgent("a2")
+  await waitFor(() => shown(w!).some((r) => r.startsWith("│● Run psql")), "agent 2's transcript")
+})
