@@ -121,7 +121,8 @@ attached, until it detaches or disconnects.
   attaches to that session instead of starting a second one.
 - A session's transcript is the stored chat, then every event since it was
   opened, except the `text_delta`/`thinking_delta` events of blocks that
-  have finished (a `text`, `tool_call`, `turn_ended` or `ended` drops them).
+  have finished (a `text`, `thinking`, `tool_call`, `turn_ended` or `ended`
+  drops them).
 - A session stays while a client is attached, a turn runs, or an approval
   or question waits for an answer. Once none of these has held for 30
   minutes (`IDLE_TIMEOUT` in `hub.rs`; tests set `H7_IDLE_TIMEOUT_MS`), the
@@ -148,7 +149,8 @@ transcript and then every `event` in order.
 Event `kind`s, matching `h7-claude`'s events:
 `started {session_id, model, cwd, tools, mcp_servers, slash_commands}`,
 `user {text}`, `text_delta {text}`, `thinking_delta {text}`,
-`text {text}`, `tool_call {id, name, input}`,
+`text {text}`, `thinking {id, text, duration_ms?}`, `usage {output_tokens}`,
+`tool_call {id, name, input}`, `tool_output {id, text}`,
 `tool_result {id, output, is_error}`,
 `approval_needed {request_id, tool, input, always?}`,
 `question {request_id, questions}`,
@@ -158,6 +160,17 @@ Event `kind`s, matching `h7-claude`'s events:
 
 - `questions`: `[{question, header, multi_select, options: [{label,
   description}]}]`.
+- `thinking`: a finished thinking block (from the assistant message's
+  `thinking` or `redacted_thinking` block). `id` is `t1`, `t2`, ... per
+  session; `text` is empty when the thinking is redacted; `duration_ms` is
+  the time from the block's start (`content_block_start`, or its first
+  delta) to its end, when the server saw both. It ends the block: its
+  `thinking_delta`s leave the transcript.
+- `usage.output_tokens`: the running turn's output tokens so far (the sum
+  of its messages' `message_delta` usage); it starts again at each `user`.
+- `tool_output`: output of a running tool, from a `tool_progress` line
+  that carries text (`output` or `content`). The CLI's own Bash tool
+  reports no output until it ends, so this is rare.
 - `approval_needed.always`: what "Yes, and don't ask again this session"
   would allow: a shell command's program, plus its subcommand for tools
   that have one (`cargo test`, `git push`, `psql`), or another tool's name

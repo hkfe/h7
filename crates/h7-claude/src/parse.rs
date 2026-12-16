@@ -47,6 +47,7 @@ impl Parser {
                 request_id: string(&value["request_id"]),
             }],
             "control_response" => control_response(&value["response"]),
+            "tool_progress" => tool_progress(&value),
             "result" => vec![self.result(&value)],
             _ => Vec::new(),
         }
@@ -101,6 +102,12 @@ impl Parser {
                 "text" => Some(Event::Text {
                     text: string(&block["text"]),
                 }),
+                "thinking" => Some(Event::Thinking {
+                    text: string(&block["thinking"]),
+                }),
+                "redacted_thinking" => Some(Event::Thinking {
+                    text: String::new(),
+                }),
                 "tool_use" => Some(Event::ToolCall {
                     id: string(&block["id"]),
                     name: string(&block["name"]),
@@ -129,8 +136,27 @@ impl Parser {
 
 fn stream_event(value: &Value) -> Vec<Event> {
     let event = &value["event"];
-    if !value["parent_tool_use_id"].is_null() || event["type"] != "content_block_delta" {
+    if !value["parent_tool_use_id"].is_null() {
         return Vec::new();
+    }
+    match event["type"].as_str().unwrap_or_default() {
+        "content_block_delta" => {}
+        "content_block_start" => {
+            let kind = &event["content_block"]["type"];
+            return if kind == "thinking" || kind == "redacted_thinking" {
+                vec![Event::ThinkingStarted]
+            } else {
+                Vec::new()
+            };
+        }
+        "message_delta" => {
+            return event["usage"]["output_tokens"]
+                .as_u64()
+                .map(|output_tokens| Event::Usage { output_tokens })
+                .into_iter()
+                .collect();
+        }
+        _ => return Vec::new(),
     }
     let delta = &event["delta"];
     match delta["type"].as_str().unwrap_or_default() {
@@ -139,6 +165,30 @@ fn stream_event(value: &Value) -> Vec<Event> {
         }],
         "thinking_delta" => vec![Event::ThinkingDelta {
             text: string(&delta["thinking"]),
+        }],
+        _ => Vec::new(),
+    }
+}
+
+/// A `tool_progress` line. The CLI sends them for long tools; when one
+/// carries output text (`output` or `content`), it becomes
+/// [`Event::ToolOutput`]. Lines with only a timer are skipped.
+fn tool_progress(value: &Value) -> Vec<Event> {
+    if !value["parent_tool_use_id"].is_null() {
+        return Vec::new();
+    }
+    let text = [
+        &value["output"],
+        &value["content"],
+        &value["data"]["output"],
+    ]
+    .into_iter()
+    .map(content_text)
+    .find(|t| !t.is_empty());
+    match (value["tool_use_id"].as_str(), text) {
+        (Some(id), Some(text)) => vec![Event::ToolOutput {
+            id: id.into(),
+            text,
         }],
         _ => Vec::new(),
     }

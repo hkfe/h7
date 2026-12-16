@@ -292,6 +292,27 @@ fn events() {
         json!({"kind":"tool_result","id":"t1","output":"x","is_error":false}),
     );
     check(
+        Event::Thinking {
+            id: "t1".into(),
+            text: String::new(),
+            duration_ms: Some(4200),
+        },
+        json!({"kind":"thinking","id":"t1","text":"","duration_ms":4200}),
+    );
+    check(
+        Event::Usage {
+            output_tokens: 1200,
+        },
+        json!({"kind":"usage","output_tokens":1200}),
+    );
+    check(
+        Event::ToolOutput {
+            id: "x".into(),
+            text: "ok".into(),
+        },
+        json!({"kind":"tool_output","id":"x","text":"ok"}),
+    );
+    check(
         Event::ApprovalNeeded {
             request_id: "r1".into(),
             tool: "Write".into(),

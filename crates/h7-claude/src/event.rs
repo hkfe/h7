@@ -30,6 +30,21 @@ pub enum Event {
     ThinkingDelta {
         text: String,
     },
+    /// The model started a thinking block (it may stay redacted: no text).
+    ThinkingStarted,
+    /// A finished thinking block; `text` is empty when it is redacted.
+    Thinking {
+        text: String,
+    },
+    /// Output tokens of one finished model message.
+    Usage {
+        output_tokens: u64,
+    },
+    /// Output of a running tool, if the CLI reports any (`tool_progress`).
+    ToolOutput {
+        id: String,
+        text: String,
+    },
     /// A finished block of assistant text.
     Text {
         text: String,

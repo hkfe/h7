@@ -228,3 +228,31 @@ fn subagent_lines_are_skipped() {
     let line = r#"{"type":"assistant","parent_tool_use_id":"toolu_x","message":{"content":[{"type":"text","text":"inner"}]}}"#;
     assert!(parser.line(line).is_empty());
 }
+
+#[test]
+fn thinking_blocks_start_and_finish_and_messages_count_their_tokens() {
+    let events = parse_all(PARTIAL);
+    let start = events.iter().position(|e| *e == Event::ThinkingStarted);
+    let end = events.iter().position(|e| {
+        *e == Event::Thinking {
+            text: String::new(),
+        }
+    });
+    assert!(start.unwrap() < end.unwrap(), "{events:?}");
+    assert!(events.contains(&Event::Usage { output_tokens: 157 }));
+}
+
+#[test]
+fn tool_progress_with_output_becomes_tool_output() {
+    let mut parser = Parser::new();
+    let line = r#"{"type":"tool_progress","tool_use_id":"t1","parent_tool_use_id":null,"output":"running 3 tests"}"#;
+    assert_eq!(
+        parser.line(line),
+        vec![Event::ToolOutput {
+            id: "t1".into(),
+            text: "running 3 tests".into()
+        }]
+    );
+    let timer = r#"{"type":"tool_progress","tool_use_id":"t1","parent_tool_use_id":null,"elapsed_time_seconds":3}"#;
+    assert!(parser.line(timer).is_empty());
+}

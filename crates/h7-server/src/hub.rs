@@ -14,7 +14,7 @@ use h7_lua::{Ui, UiPiece};
 use h7_protocol::{Event, ServerMessage, SessionInfo, SessionResult};
 
 use crate::conn::Conn;
-use crate::events::{self, Status};
+use crate::events::{self, Blocks, Status};
 use crate::log;
 use crate::plugins::{Plugins, Shown};
 
@@ -277,9 +277,11 @@ impl Hub {
 
     /// Passes one session's core events on until the session is gone.
     fn forward(&self, session_id: &str, events: Receiver<h7_core::Event>, mut status: Status) {
+        let mut blocks = Blocks::default();
         for event in events {
             let out: Vec<Event> = [
                 events::convert(&event),
+                blocks.follow(&event),
                 events::after(&event),
                 status.follow(&event),
             ]
@@ -366,6 +368,10 @@ fn is_delta(event: &Event) -> bool {
 fn finishes_block(event: &Event) -> bool {
     matches!(
         event,
-        Event::Text { .. } | Event::ToolCall { .. } | Event::TurnEnded { .. } | Event::Ended { .. }
+        Event::Text { .. }
+            | Event::Thinking { .. }
+            | Event::ToolCall { .. }
+            | Event::TurnEnded { .. }
+            | Event::Ended { .. }
     )
 }
