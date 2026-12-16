@@ -14,8 +14,9 @@
 -- `motion.reduced = true` in config.toml turns every animation into a
 -- still frame.
 --
--- To change how H7 moves, copy this file to <h7-home>/scripts/motion.luau
--- and edit it: a script of the same name replaces this one.
+-- H7 installs this file as <h7-home>/plugins/motion/init.luau. To change
+-- how H7 moves, edit it there: H7 never overwrites your edits
+-- (`h7 plugin reset-defaults motion --force` brings the original back).
 
 local motion = {}
 

@@ -1,7 +1,8 @@
 //! The Luau runtime lives on its own thread (Lua state cannot move between
-//! threads). There is one runtime per folder: the built-ins, H7's bundled
-//! scripts, the installed plugins in `<home>/plugins`, the user's scripts
-//! in `<home>/scripts` and the folder's `.h7/scripts`.
+//! threads). There is one runtime per folder: the built-ins, the installed
+//! plugins in `<home>/plugins` (the defaults are seeded there, see
+//! [`crate::seed`]), the user's scripts in `<home>/scripts` and the
+//! folder's `.h7/scripts`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,17 +19,6 @@ use crate::hub::Hub;
 use crate::log;
 
 const BUILTIN: &str = include_str!("builtin.luau");
-
-/// H7's bundled scripts: on by default; a user script of the same name
-/// replaces one, and `plugins.disabled` in `config.toml` turns one off.
-const BUNDLED: &[(&str, &str)] = &[
-    ("motion.luau", include_str!("plugins/motion.luau")),
-    ("themes.luau", include_str!("plugins/themes.luau")),
-    ("status.luau", include_str!("plugins/status.luau")),
-    ("agents.luau", include_str!("plugins/agents.luau")),
-    ("thinking.luau", include_str!("plugins/thinking.luau")),
-    ("saver.luau", include_str!("plugins/saver.luau")),
-];
 
 /// How often script files are checked for changes.
 const RELOAD_CHECK: Duration = Duration::from_millis(500);
@@ -296,9 +286,9 @@ impl Host {
                     cwd.join(".h7").join("scripts"),
                 ],
                 builtin: Some(BUILTIN),
-                bundled: BUNDLED.to_vec(),
                 disabled,
                 core: Some(Arc::clone(core)),
+                bundled: Vec::new(),
                 sessions: Some(Arc::new(move || {
                     hub.upgrade().map(|hub| hub.infos()).unwrap_or_default()
                 })),

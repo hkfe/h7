@@ -1,6 +1,10 @@
 //! `h7-server`: one per H7 home. It owns every session and serves clients
 //! JSON lines over a local pipe (see `h7-protocol`). Sessions keep running
 //! when clients go away; `server.stop` ends it.
+//!
+//! `h7-server seed [--reset] [--force] [name...]` installs the default
+//! plugins into the H7 home and exits (see [`seed`]); the server seeds by
+//! itself at every start.
 
 mod commands;
 mod conn;
@@ -10,6 +14,7 @@ mod listener;
 mod log;
 mod plugins;
 mod requests;
+mod seed;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -23,6 +28,10 @@ use crate::hub::Hub;
 use crate::listener::Listener;
 
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("seed") {
+        return seed_command(&args[1..]);
+    }
     let home = match transport::canonical_home(&transport::resolve_home()) {
         Ok(home) => home,
         Err(e) => {
@@ -31,6 +40,12 @@ fn main() -> ExitCode {
         }
     };
     log::init(&home);
+    match seed::seed(&home) {
+        Ok(report) => report
+            .into_iter()
+            .for_each(|line| log::write(format!("default plugins: {line}"))),
+        Err(e) => log::write(format!("cannot install the default plugins: {e}")),
+    }
     let core = match Core::with_home(home.clone()) {
         Ok(core) => core,
         Err(e) => return fail(format!("cannot read the config: {e}")),
@@ -76,6 +91,50 @@ async fn serve(home: &Path, core: Core) -> ExitCode {
     let _ = tokio::task::spawn_blocking(move || hub.shutdown()).await;
     listener::cleanup(&endpoint);
     ExitCode::SUCCESS
+}
+
+/// `h7-server seed [--reset] [--force] [name...]`: installs the default
+/// plugins (as at every start), or with `--reset` brings them back as
+/// shipped. Prints what it did.
+fn seed_command(args: &[String]) -> ExitCode {
+    let mut reset = false;
+    let mut force = false;
+    let mut names = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            "--reset" => reset = true,
+            "--force" => force = true,
+            other if other.starts_with('-') => {
+                eprintln!("usage: h7-server seed [--reset] [--force] [name...]");
+                return ExitCode::from(2);
+            }
+            name => names.push(name.to_string()),
+        }
+    }
+    let home = match transport::canonical_home(&transport::resolve_home()) {
+        Ok(home) => home,
+        Err(e) => {
+            eprintln!("h7-server: cannot use the H7 home: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let report = if reset || !names.is_empty() || force {
+        seed::reset(&home, &names, force)
+    } else {
+        seed::seed(&home)
+    };
+    match report {
+        Ok(report) => {
+            for line in report {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("h7-server: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn fail(text: String) -> ExitCode {
