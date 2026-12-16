@@ -105,27 +105,44 @@ end)
   `text`, `tool_call`, `tool_result`, `approval_needed`, `question`,
   `turn_ended`, `status`, `ended`, ...; `*` for all).
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
-  `:set_mode(m)`, `:status()`, `:history()`; `ctx.notify(text, level?)`
-  shows a line in the chat; `ctx.status(text, style?)` sets this script's
-  segment on the right of the top bar (segments go in order of their
-  script's file name); `ctx.panel(key, title, lines)` shows a block above
-  the input; `ctx.pick(title, options, fn(index, ctx))` asks the user to pick;
-  `ctx.action(name)` runs `resume`, `help`, `quit` or `clear_screen`.
+  `:set_mode(m)`, `:status()`, `:history()`, `:agents()`, `:todos()`;
+  `ctx.notify(text, level?)` shows a line in the chat;
+  `ctx.status(text_or_spans, style?)` sets this script's segment on the
+  right of the status line (in order of their script's file name);
+  `ctx.panel(key, title, lines)` shows a block above the input;
+  `ctx.pick(title, options, fn(index, ctx))` asks the user to pick;
+  `ctx.action(name, arg?)` runs `resume`, `help`, `quit`, `clear_screen`
+  or `open_agent`.
+- `h7.theme(name, colors)` sets the palette; `h7.key(key, description,
+  fn(ctx), {after_ms})` binds a key (`idle` fires after a quiet spell);
+  `ctx.screen(...)` and `ctx.popup(...)` show a full-window view or a box
+  that takes keys; `ctx.label(id, text)` names a transcript item;
+  `h7.config(key)` reads `config.toml`; `h7.sessions()` lists sessions.
+  The spec (`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`)
+  has the details.
 
-### Example plugins
+### Bundled plugins
 
-H7 shows no model or cost itself; plugins add them to the top bar. `examples\plugins` has
-three to start from:
+H7's own look is made of plugins in `crates/h7-server/src/plugins`, built
+into the server and on by default:
 
-- `model.luau`: the chat's model, shortly (`opus 5.5`).
-- `context.luau`: how full the context is (`12% context`).
-- `cost.luau`: what the chat has cost so far (`$0.04`).
+- `themes.luau`: the ember palette.
+- `status.luau`: the status line's right side: the model, how full the
+  context is, the cost, `2/5 tasks` and the subagents by state.
+- `agents.luau`: `ctrl+b` opens the subagents dashboard, `ctrl+t` the todo
+  list.
+- `thinking.luau`: a few words about each thinking block. `thinking.summary`
+  in `config.toml` is `"visible"` (default: the first words of the visible
+  text), `"model"` (not yet: it does what `visible` does) or `"off"`.
+- `saver.luau`: the Game of Life screensaver after five idle minutes.
 
-To use one, copy it to `%USERPROFILE%\.h7\scripts` (or
-`<H7_HOME>\scripts` with a separate H7 home):
+To change one, copy it to `%USERPROFILE%\.h7\scripts` and edit it: a
+script with the same file name replaces the bundled one. To turn one off:
 
-```
-copy examples\plugins\*.luau %USERPROFILE%\.h7\scripts\
+```toml
+# %USERPROFILE%\.h7\config.toml
+[plugins]
+disabled = ["saver"]
 ```
 
 ## Layout
@@ -135,14 +152,13 @@ crates/
   h7-protocol/   messages between the TUI and the server, framing, the pipe
                  name; generates tui/src/protocol.ts
   h7-server/     the server: listener, connections, sessions, scripts,
-                 builtin.luau (H7's own commands)
+                 builtin.luau (H7's own commands), plugins/ (bundled)
   h7-core/       sessions and the core API
   h7-claude/     drives the `claude` CLI in stream-json mode
   h7-history/    reads Claude Code's files: chats, transcripts, commands
   h7-lua/        the Luau runtime for scripts
   fake-claude/   a stand-in for `claude` in tests
 tui/             the terminal UI (Bun, OpenTUI, Solid)
-examples/        example plugins (examples/plugins/*.luau), tested by h7-lua
 scripts/build    builds both into dist/ (scripts\build.cmd from cmd.exe)
 docs/            design specs and plans
 ```

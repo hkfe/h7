@@ -1,0 +1,293 @@
+//! H7's bundled scripts (`h7-server/src/plugins`), loaded from their files.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use h7_core::{Approval, Core, Event as CoreEvent, Open, Session, Update};
+use h7_lua::{Scripts, SessionInfo, Setup, Size, UiPiece};
+use h7_protocol::{Event, Span};
+
+const NAMES: &[&str] = &[
+    "themes.luau",
+    "status.luau",
+    "agents.luau",
+    "thinking.luau",
+    "saver.luau",
+];
+
+fn bundled() -> Vec<(&'static str, &'static str)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../h7-server/src/plugins");
+    NAMES
+        .iter()
+        .map(|name| {
+            let code = fs::read_to_string(dir.join(name)).unwrap();
+            (*name, &*Box::leak(code.into_boxed_str()))
+        })
+        .collect()
+}
+
+fn fake_claude() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let dir = exe.parent().and_then(|d| d.parent()).unwrap();
+    dir.join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX))
+}
+
+struct World {
+    _temp: tempfile::TempDir,
+    core: Arc<Core>,
+    chat: PathBuf,
+}
+
+impl World {
+    fn new(config: &str) -> World {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("h7");
+        fs::create_dir_all(&home).unwrap();
+        let claude = fake_claude().display().to_string();
+        fs::write(
+            home.join("config.toml"),
+            format!("claude = '{claude}'\n{config}"),
+        )
+        .unwrap();
+        let chat = temp.path().join("chat");
+        fs::create_dir_all(&chat).unwrap();
+        let core = Core::new(home, temp.path().join("claude")).unwrap();
+        World {
+            _temp: temp,
+            core: Arc::new(core),
+            chat,
+        }
+    }
+
+    fn scripts(&self) -> Scripts {
+        let mut scripts = Scripts::load_with(Setup {
+            bundled: bundled(),
+            core: Some(Arc::clone(&self.core)),
+            sessions: Some(Arc::new(|| {
+                let info = |busy, waiting| SessionInfo {
+                    session_id: "s".into(),
+                    chat_id: None,
+                    cwd: "c".into(),
+                    model: None,
+                    mode: "default".into(),
+                    busy,
+                    waiting,
+                    attached_clients: 1,
+                };
+                vec![info(true, false), info(false, true), info(false, false)]
+            })),
+            ..Setup::default()
+        });
+        // Loading shows nothing, not even an error.
+        assert_eq!(scripts.take_output(), []);
+        scripts
+    }
+
+    /// A session that ran `fixture` to the end of its turn, approving what
+    /// it asked.
+    fn session(&self, fixture: &str) -> Session {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../h7-claude/tests/fixtures")
+            .join(fixture);
+        fs::copy(path, self.chat.join("fake-claude.jsonl")).unwrap();
+        let session = self.core.open(Open::New(self.chat.clone())).unwrap();
+        let updates = session.listen();
+        session.send("go").unwrap();
+        loop {
+            match updates.recv_timeout(Duration::from_secs(10)).unwrap() {
+                Update::Event(CoreEvent::ApprovalNeeded { request_id, .. }) => {
+                    session.approve(&request_id, Approval::Allow).unwrap();
+                }
+                Update::Event(CoreEvent::TurnEnded { .. }) => return session,
+                _ => {}
+            }
+        }
+    }
+}
+
+fn plain(line: &[Span]) -> String {
+    line.iter().map(|s| s.text.as_str()).collect()
+}
+
+fn size() -> Size {
+    Size {
+        columns: 60,
+        rows: 12,
+    }
+}
+
+#[test]
+fn the_theme_is_ember() {
+    let scripts = World::new("").scripts();
+    let lasting: Vec<UiPiece> = scripts.lasting().into_iter().map(|u| u.piece).collect();
+    let UiPiece::Theme { name, colors } = &lasting[0] else {
+        panic!("no theme: {lasting:?}");
+    };
+    assert_eq!(name, "ember");
+    assert_eq!(colors["accent"], "#ff8f40");
+    assert_eq!(colors["user_bg"], "#2a1d13");
+    assert_eq!(colors["head_bg"], "#3a2214");
+    let UiPiece::Keys { bindings } = &lasting[1] else {
+        panic!("no keys: {lasting:?}");
+    };
+    let keys: Vec<(&str, Option<u64>)> = bindings
+        .iter()
+        .map(|b| (b.key.as_str(), b.after_ms))
+        .collect();
+    assert_eq!(
+        keys,
+        [("ctrl+b", None), ("ctrl+t", None), ("idle", Some(300000))]
+    );
+}
+
+#[test]
+fn the_screensaver_fills_the_window_and_moves() {
+    let mut scripts = World::new("").scripts();
+    assert!(scripts.key("idle", None, size()));
+    let output = scripts.take_output();
+    let UiPiece::Screen {
+        key,
+        lines,
+        tick_ms,
+        ..
+    } = &output[0].piece
+    else {
+        panic!("no screen: {output:?}");
+    };
+    assert_eq!((key.as_str(), *tick_ms), ("saver", Some(330)));
+    assert_eq!(lines.len(), 12);
+    for line in lines {
+        let row = plain(line);
+        assert_eq!(row.chars().count(), 60, "{row:?}");
+        assert!(row.chars().all(|c| c == ' '
+            || ('\u{2800}'..='\u{28ff}').contains(&c)
+            || "h7·sessionrunigwatyk 0123456789".contains(c)));
+    }
+    let caption = "h7 · 3 sessions · 1 running · 1 waiting · any key";
+    let middle = plain(&lines[6]);
+    let at = middle.find(caption).expect("caption in the middle row");
+    let before = middle[..at].chars().count();
+    assert!(before.abs_diff(60 - before - caption.chars().count()) <= 1);
+    assert!(middle[..at].ends_with("   "));
+    let first = lines.clone();
+    assert!(scripts.view_key("saver", "tick", None, size()));
+    let UiPiece::Screen { lines, .. } = &scripts.take_output()[0].piece else {
+        panic!("no next generation");
+    };
+    assert_ne!(*lines, first, "a generation changes the dots");
+    assert!(scripts.view_key("saver", "x", None, size()));
+    assert_eq!(
+        scripts.take_output()[0].piece,
+        UiPiece::Close {
+            key: "saver".into()
+        }
+    );
+}
+
+#[test]
+fn thinking_is_labelled_with_its_first_words_unless_off() {
+    let thinking = Event::Thinking {
+        id: "t1".into(),
+        text: "The user wants a --shout flag on greet. First find argv.".into(),
+        duration_ms: Some(7000),
+    };
+    let mut scripts = World::new("").scripts();
+    scripts.dispatch(&thinking, None);
+    assert_eq!(
+        scripts.take_output()[0].piece,
+        UiPiece::Label {
+            target: "t1".into(),
+            text: "a --shout flag on greet".into()
+        }
+    );
+    let redacted = Event::Thinking {
+        id: "t2".into(),
+        text: String::new(),
+        duration_ms: Some(6000),
+    };
+    scripts.dispatch(&redacted, None);
+    assert_eq!(scripts.take_output(), []);
+    let world = World::new("[thinking]\nsummary = 'off'\n");
+    let setting = world.core.setting("thinking.summary");
+    let mut off = world.scripts();
+    off.dispatch(&thinking, None);
+    assert_eq!(off.take_output(), [], "{setting:?}");
+}
+
+#[test]
+fn the_status_line_counts_tasks_and_agents_and_the_keys_open_their_views() {
+    let world = World::new("");
+    let session = world.session("subagents.jsonl");
+    let mut scripts = world.scripts();
+    scripts.dispatch(&Event::Todos { todos: vec![] }, Some(&session));
+    let output = scripts.take_output();
+    let UiPiece::Status {
+        key, text, spans, ..
+    } = &output[0].piece
+    else {
+        panic!("no status: {output:?}");
+    };
+    assert_eq!(key, "status.luau");
+    assert!(text.contains("haiku 5.5"), "{text}");
+    assert!(text.contains("0/2 tasks  ctrl+t"), "{text}");
+    assert!(text.ends_with("│   ● 1 agent · 1 done  ctrl+b"), "{text}");
+    assert!(spans.is_some());
+
+    assert!(scripts.key("ctrl+b", Some(&session), size()));
+    let output = scripts.take_output();
+    let UiPiece::Screen {
+        key, lines, view, ..
+    } = &output[0].piece
+    else {
+        panic!("no dashboard: {output:?}");
+    };
+    assert_eq!(key, "agents");
+    assert_eq!(view.as_ref().unwrap().agent_id, "toolu_task1");
+    let all: Vec<String> = lines.iter().map(|l| plain(l)).collect();
+    assert!(
+        all.iter()
+            .any(|l| l.contains("audit the auth module") && l.contains("✓ done")),
+        "{all:#?}"
+    );
+    assert!(all.iter().any(|l| l.contains("TOKENS")), "{all:#?}");
+    assert!(scripts.view_key("agents", "enter", Some(&session), size()));
+    let pieces: Vec<UiPiece> = scripts.take_output().into_iter().map(|u| u.piece).collect();
+    assert_eq!(
+        pieces[1],
+        UiPiece::Action {
+            name: h7_protocol::Action::OpenAgent,
+            arg: Some("toolu_task1".into())
+        }
+    );
+
+    let tall = Size {
+        columns: 100,
+        rows: 30,
+    };
+    assert!(scripts.key("ctrl+t", Some(&session), tall));
+    let output = scripts.take_output();
+    let UiPiece::Popup { right, lines, .. } = &output[0].piece else {
+        panic!("no tasks: {output:?}");
+    };
+    assert_eq!(right.as_deref(), Some("0/2 · 1 agent"));
+    assert_eq!(lines.len(), 3);
+    assert!(plain(&lines[2]).contains("audit the auth module"));
+    scripts.view_key("tasks", "down", Some(&session), tall);
+    scripts.view_key("tasks", "down", Some(&session), tall);
+    scripts.view_key("tasks", "right", Some(&session), tall);
+    let output = scripts.take_output();
+    let UiPiece::Popup { lines, .. } = &output.last().unwrap().piece else {
+        panic!("no tasks: {output:?}");
+    };
+    let rows: Vec<String> = lines.iter().map(|l| plain(l)).collect();
+    assert_eq!(rows.len(), 6, "{rows:#?}");
+    assert!(
+        rows[3].contains("├ ") && rows[5].contains("└ ○ write the report"),
+        "{rows:#?}"
+    );
+    assert!(rows.iter().all(|r| r.chars().count() <= 74), "{rows:#?}");
+}

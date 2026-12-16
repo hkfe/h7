@@ -309,11 +309,28 @@ ctx.action(name, arg?)         -- "resume"|"help"|"quit"|"clear_screen"|
 
 A script error shows as an `error` notice.
 
-H7 ships no plugins of its own beyond `builtin.luau`. `examples/plugins`
-holds examples, tested by `h7-lua`'s tests: `model.luau` (the model
-viewer: the short model name, from `status`, `started` and `turn_ended`
-events), `context.luau` (context used) and `cost.luau` (the chat's cost).
-Users copy them to `<h7-home>/scripts`.
+Bundled plugins (`h7-server/src/plugins/*.luau`, built into the server,
+tested by `h7-lua`'s `bundled` tests):
+- `themes.luau`: the `ember` palette (every colour the TUI uses, by name).
+- `status.luau`: one status segment: the short model name, a 6-cell
+  context meter and percent, the cost, `n/m tasks  ctrl+t` from the main
+  todo list, then `   │   ` and the subagents: a spinner while any runs,
+  `N agents · n running · n waiting · n done · n failed  ctrl+b`.
+- `agents.luau`: `ctrl+b` opens the `agents` screen: a meter of every
+  agent by state, totals, a filter row, a table (`#`, AGENT, STATE, NOW,
+  TOOLS, TOKENS, TIME; `s` cycles the sort, `tab` the filter, `↑↓` the
+  selection), and the selected agent's transcript as the screen's `view`;
+  `enter` sends `open_agent`; `esc` closes. It refreshes every second.
+  `ctrl+t` opens the `tasks` popup: the main todo list, then each agent
+  with a bar of its own todos, which `→`/`←` open and close under it.
+- `thinking.luau`: labels each finished thinking block with the first
+  words of its text (`thinking.summary = "visible"`, the default);
+  `"model"` is not built yet and does the same; `"off"` adds nothing.
+- `saver.luau`: on `idle` after 300000 ms, a `saver` screen with Conway's
+  Game of Life in braille dots, tinted ember and brighter towards the
+  middle, `tick_ms = 330`, reseeded with a fade every 120 generations; a
+  caption `h7 · N sessions · N running · N waiting · any key` in a cleared
+  box. Any key closes it.
 
 ### Shapes
 
@@ -392,7 +409,7 @@ terminal says). Every glyph is one Cascadia Mono has.
   input is pinned at the bottom with a dim hint line under it: `? for
   shortcuts` (or the permission mode, a toast, the keys of what is open)
   on the left, plugin `status` pieces on the right in order of their keys
-  (examples: `examples/plugins`). `?` on an empty input shows the
+  (see `status.luau`). `?` on an empty input shows the
   shortcuts there.
 - While a chat is empty, the folder's six latest chats list under the
   welcome box (Up/Down from an empty input picks one, Enter opens it).

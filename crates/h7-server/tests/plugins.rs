@@ -16,6 +16,14 @@ fn script(server: &Server, name: &str, code: &str) {
     fs::write(dir.join(name), code).unwrap();
 }
 
+/// Turns H7's bundled plugins off, for tests of scripts alone.
+fn without_bundled(server: &Server) {
+    let path = server.home.join("config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let all = r#"["themes", "status", "agents", "thinking", "saver"]"#;
+    fs::write(&path, format!("{config}[plugins]\ndisabled = {all}\n")).unwrap();
+}
+
 async fn run(client: &mut Client, session: &Value, cwd: &std::path::Path, line: &str) -> bool {
     let (name, args) = line.split_once(' ').unwrap_or((line, ""));
     let mut request = json!({"type":"command.run","cwd":cwd,"name":name,"args":args});
@@ -78,6 +86,7 @@ async fn commands_list_has_the_built_ins_first_then_scripts() {
 #[tokio::test]
 async fn built_ins_ask_the_client_for_ui_actions_and_drive_the_session() {
     let server = Server::start();
+    without_bundled(&server);
     let dir = server.folder("chat", "text.jsonl");
     let mut client = server.client().await;
 
@@ -155,6 +164,7 @@ async fn a_pick_list_is_answered_with_ui_reply() {
 #[tokio::test]
 async fn event_handlers_show_status_to_every_client_and_late_ones_get_it() {
     let server = Server::start();
+    without_bundled(&server);
     script(
         &server,
         "done.luau",
@@ -228,6 +238,7 @@ async fn a_new_script_is_picked_up_while_the_server_runs() {
 #[tokio::test]
 async fn ui_load_gives_the_theme_and_keys_and_ui_key_runs_them() {
     let server = Server::start();
+    without_bundled(&server);
     script(
         &server,
         "keys.luau",
@@ -272,4 +283,33 @@ async fn ui_load_gives_the_theme_and_keys_and_ui_key_runs_them() {
     assert_eq!(reply["handled"], false);
     let reply = client.request(key("ctrl+q", None)).await.unwrap();
     assert_eq!(reply["handled"], false);
+}
+
+#[tokio::test]
+async fn the_bundled_plugins_give_the_ember_theme_and_their_keys() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let loaded = client
+        .request(json!({"type":"ui.load","cwd":dir}))
+        .await
+        .unwrap();
+    let pieces = &loaded["pieces"];
+    assert_eq!(pieces[0]["piece"]["name"], "ember");
+    assert_eq!(pieces[0]["piece"]["colors"]["user_bg"], "#2a1d13");
+    let keys: Vec<&str> = pieces[1]["piece"]["bindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["ctrl+b", "ctrl+t", "idle"]);
+    let saver = client
+        .request(json!({"type":"ui.key","cwd":dir,"key":"idle","columns":40,"rows":10}))
+        .await
+        .unwrap();
+    assert_eq!(saver["handled"], true);
+    let shown = next_ui(&mut client).await;
+    assert_eq!(shown["piece"]["key"], "saver");
+    assert_eq!(shown["piece"]["lines"].as_array().unwrap().len(), 10);
 }
