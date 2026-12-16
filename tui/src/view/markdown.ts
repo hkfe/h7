@@ -7,16 +7,18 @@
 
 import { type Line, type Span, type Style, span, wrapHanging } from "./text"
 
-const CODE_SPAN: Style = { fg: "violet" }
-const PLAIN_CODE: Style = {}
-const STRING: Style = { fg: "green" }
-const KEYWORD: Style = { fg: "magenta" }
-const NUMBER: Style = { fg: "yellow" }
-const CALL: Style = { fg: "blue" }
-const TYPE: Style = { fg: "cyan" }
-const PUNCT: Style = {}
-const COMMENT: Style = { fg: "dim", italic: true }
-const LINK: Style = { fg: "blue", underline: true }
+const CODE_SPAN: Style = { fg: "code" }
+const PLAIN_CODE: Style = { fg: "t1" }
+const STRING: Style = { fg: "code_str" }
+const KEYWORD: Style = { fg: "code_kw" }
+const NUMBER: Style = { fg: "code" }
+const CALL: Style = { fg: "t0" }
+const TYPE: Style = { fg: "heading" }
+const PUNCT: Style = { fg: "t2" }
+const COMMENT: Style = { fg: "t3", italic: true }
+const LINK: Style = { fg: "web", underline: true }
+/** The answer's own text. */
+const TEXT: Style = { fg: "assistant" }
 
 /** Columns a code block is indented by. */
 const CODE_PAD = 2
@@ -71,13 +73,13 @@ function blockRows(raw: string, columns: number): Line[] {
   const heading = /^(#{1,6})\s+(.*)$/.exec(trimmed)
   if (heading) {
     const level = heading[1]!.length
-    const style: Style = level === 1 ? { bold: true, underline: true } : { bold: true }
+    const style: Style = level === 1 ? { fg: "heading", bold: true, underline: true } : { fg: "heading", bold: true }
     return wrapHanging([span(""), ...inline(heading[2]!.replace(/\s+#+\s*$/, ""), style)], columns)
   }
-  if (/^([-*_])(\s*\1){2,}\s*$/.test(trimmed)) return [[span("─".repeat(columns), { fg: "dim" })]]
+  if (/^([-*_])(\s*\1){2,}\s*$/.test(trimmed)) return [[span("─".repeat(columns), { fg: "hair" })]]
   if (trimmed.startsWith(">")) {
-    const body = inline(trimmed.replace(/^>\s?/, ""), { fg: "dim", italic: true })
-    return hanging(span("│ ", { fg: "dim" }), body, columns)
+    const body = inline(trimmed.replace(/^>\s?/, ""), { fg: "t2", italic: true })
+    return hanging(span("│ ", { fg: "t4" }), body, columns)
   }
   const bullet = /^[-*+]\s+/.exec(trimmed)
   if (bullet) {
@@ -86,13 +88,13 @@ function blockRows(raw: string, columns: number): Line[] {
     const done = task !== null && task[1] !== " "
     const marker = task ? (done ? "✓ " : "□ ") : depth >= 2 ? "◦ " : "• "
     const body = task ? rest.slice(task[0].length) : rest
-    return hanging(span(`${indent}${marker}`, done ? { fg: "green" } : undefined), inline(body, done ? { fg: "dim", strike: true } : undefined), columns)
+    return hanging(span(`${indent}${marker}`, done ? { fg: "ok" } : { fg: "accent_dim" }), inline(body, done ? { fg: "t3", strike: true } : TEXT), columns)
   }
   const numbered = /^(\d+[.)])\s+/.exec(trimmed)
   if (numbered) {
-    return hanging(span(`${indent}${numbered[1]} `), inline(trimmed.slice(numbered[0].length), undefined), columns)
+    return hanging(span(`${indent}${numbered[1]} `, { fg: "accent_dim" }), inline(trimmed.slice(numbered[0].length), TEXT), columns)
   }
-  return wrapHanging([span(indent), ...inline(trimmed, undefined)], columns)
+  return wrapHanging([span(indent), ...inline(trimmed, TEXT)], columns)
 }
 
 /** `body` after `marker`, wrapped rows lining up after the marker. */
@@ -135,7 +137,7 @@ export function inline(text: string, base: Style | undefined): Span[] {
     }
     if (at > 0) spans.push(span(rest.slice(0, at), base))
     const style: Style =
-      token === "`" ? { ...base, ...CODE_SPAN } : token === "*" ? { ...base, italic: true } : { ...base, bold: true }
+      token === "`" ? { ...base, ...CODE_SPAN } : token === "*" ? { ...base, italic: true } : { ...base, fg: "strong", bold: true }
     spans.push(span(after.slice(0, end), style))
     rest = after.slice(end + token.length)
   }
@@ -165,7 +167,7 @@ export function codeLine(raw: string, lang: string): Line {
   raw = raw.replace(/\t/g, "    ")
   if (lang === "diff") {
     const first = raw[0]
-    const style: Style = first === "+" ? { fg: "green" } : first === "-" ? { fg: "red" } : first === "@" ? { fg: "cyan" } : PLAIN_CODE
+    const style: Style = first === "+" ? { fg: "add_fg" } : first === "-" ? { fg: "del_fg" } : first === "@" ? { fg: "t3" } : PLAIN_CODE
     return [span(raw, style)]
   }
   const spans: Span[] = []

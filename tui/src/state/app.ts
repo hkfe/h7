@@ -124,6 +124,8 @@ export class App {
   quit = false
   /** When the first box still waiting on the user came. */
   private askedAt: number | undefined
+  /** How long the last turn took and what it wrote, until the next one. */
+  worked: { ms: number; tokens: number } | undefined
   /** Output tokens of the running turn so far. */
   turnTokens = 0
   private turnStarted: number | undefined
@@ -179,16 +181,16 @@ export class App {
     return this.expanded.has(index)
   }
 
-  /** Folds or unfolds one tool or thought. */
+  /** Folds or unfolds one tool or thought, or a folded batch (`batchKey`). */
   toggle(index: number) {
-    if (!folds(this.transcript.items[index])) return
+    if (index >= 0 && !folds(this.transcript.items[index])) return
     if (!this.expanded.delete(index)) this.expanded.add(index)
     this.changed()
   }
 
   /** Ctrl+O: unfolds every tool and thought, or folds them all if all are open. */
   toggleAll() {
-    const foldable = this.transcript.items.flatMap((item, i) => (folds(item) ? [i] : []))
+    const foldable = [...this.transcript.foldedBatches(), ...this.transcript.items.flatMap((item, i) => (folds(item) ? [i] : []))]
     const allOpen = foldable.length > 0 && foldable.every((i) => this.expanded.has(i))
     this.expanded = allOpen ? new Set() : new Set(foldable)
   }
@@ -350,6 +352,7 @@ export class App {
       this.transcript.close()
     }
     this.setBusy(session.busy)
+    this.worked = undefined
     for (const event of this.early.get(session.session_id) ?? []) this.follow(event)
     for (const message of this.earlyUi.get(session.session_id) ?? []) this.piece(message)
     this.early.clear()
@@ -452,7 +455,7 @@ export class App {
       default:
         break
     }
-    this.transcript.apply(event)
+    this.transcript.apply(event, live ? this.now() : undefined)
     // A live answer comes out at an even pace.
     if (live && (event.kind === "text_delta" || event.kind === "text")) {
       const last = this.transcript.items[this.transcript.items.length - 1]
@@ -464,7 +467,9 @@ export class App {
     if (busy && this.turnStarted === undefined) {
       this.turnStarted = this.sentAt ?? this.now()
       this.turnTokens = 0
+      this.worked = undefined
     }
+    if (!busy && this.turnStarted !== undefined) this.worked = { ms: this.now() - this.turnStarted, tokens: this.turnTokens }
     if (!busy) this.turnStarted = undefined
     this.sentAt = undefined
   }
@@ -520,6 +525,9 @@ export class App {
         break
       case "keys":
         this.bindings = piece.bindings
+        break
+      case "label":
+        this.transcript.label(piece.target, piece.text)
         break
       default:
         break

@@ -145,10 +145,15 @@ function flicker(app: App, now: number): Style {
  */
 export function workingLine(app: App, now: number, columns = 80): Line | undefined {
   const elapsed = app.workingFor(now)
-  if (elapsed === undefined) return undefined
+  if (elapsed === undefined) {
+    const done = app.worked
+    if (!done) return undefined
+    const tokensWritten = done.tokens > 0 ? ` · ${tokens(done.tokens)} tokens` : ""
+    return [span(" "), span("✓", { fg: "ok" }), span(" "), span(`Worked for ${clock(done.ms)}${tokensWritten}`, T3)]
+  }
   if (app.cards.length > 0) {
-    const head = [span(" "), span("◆", ACC), span(" "), span("waiting for you", ACC), span(" · ", T4), span(clock(app.waitingFor(now)), T2), span("  ")]
-    return [...head, span("─".repeat(Math.max(0, columns - 1 - width(plain(head)))), { fg: "hair" })]
+    const head = [span(" "), span("◆", ACCB), span(" waiting for you", T1), span(" · ", T4), span(clock(app.waitingFor(now)), T2), span("  ")]
+    return [...head, span("─".repeat(Math.max(0, columns - 2 - width(plain(head)))), T4)]
   }
   const line: Span[] = [
     span(" "),

@@ -164,6 +164,7 @@ function chatRows(app: App, w: number, height: number, now: number): { chat: Lin
     expanded: (i) => app.isExpanded(i),
     shown: (item) => (item.kind === "assistant" ? app.shownText(item, now) : undefined),
     spinner: app.spinner(now),
+    now,
   })
   // A row to spare under the last line, so it never touches the input.
   const lines: Line[] = [[], ...all.lines, []]

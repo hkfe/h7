@@ -1,33 +1,30 @@
-// How a tool call reads, H7's way: one line, a marker, a lowercase verb
-// (dim, fixed-width so targets line up), what it works on, and a dim
-// detail. While it runs an accent spinner takes the marker's place; a
-// failure has a red `×` and the error, dim. What it showed (a diff, a
-// file, output) sits indented under it, numbered, a diff on subtle red
-// and green lines.
+// How a tool call reads: one line, a dot in the colour of what it does,
+// the verb, what it works on, and on the right what came of it, with a
+// row of leaders between. While it runs a spinner takes the dot's place,
+// the right says for how long, and the command's last three lines of
+// output scroll under it. A failure is one red line. A small edit shows
+// its diff under it; anything else it showed opens with a click or
+// Ctrl+O (`▸` says it opens, `−` that it is open).
 //
-//   ▸ read    hello.py · 6 lines
-//   ▸ edit    hello.py  +2 −1
-//       4 -     print('hello')
-//       4 +     name = sys.argv[1] if len(sys.argv) > 1 else 'world'
-//   ▸ run     python hello.py Ada · 1 line
-//       hello, Ada
-//   × run     cargo test · exit 101
-//
-// Cascadia Mono has no ✗, so a failure is a `×`.
+//  ● Read hello.py ……………………………………………………………………………………………… 6 lines  ▸
+//  ● Edit hello.py ……………………………………………………………………………………………… +2 −1
+//    │   5 -      print('hello')
+//    │   5 +      name = sys.argv[1] if len(sys.argv) > 1 else 'world'
+//  ⠸ Run cargo test                                                     0.4s
+//    │    Compiling hello v0.1.0
+//  × Run cargo test ……………………………………………………… exit 101 · 1 failed, 13 passed  ▸
 
 import { readFileSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 
 import { type Line, type Style, clip, cut, cutTo, fill, plain, span, width, wrapHanging } from "./text"
 
-/** Output lines a folded tool shows. */
-const OUTPUT_LINES = 3
-/** Diff lines a folded edit shows. */
-const DIFF_LINES = 12
-/** Lines a folded write shows. */
-const WRITE_LINES = 5
-/** The most lines an unfolded tool shows. */
-const EXPANDED_LINES = 200
+/** The most lines an open tool shows. */
+const OPEN_LINES = 200
+/** Diffs up to this many lines show under an edit without opening it. */
+export const INLINE_DIFF = 8
+/** Lines of a running command's output that show under it. */
+const LIVE_LINES = 3
 
 export interface Tool {
   id: string
@@ -37,6 +34,11 @@ export interface Tool {
   result?: { output: string; isError: boolean }
   /** The turn ended without a result. */
   ended: boolean
+  /** When it started and finished, when seen live. */
+  started?: number
+  finished?: number
+  /** Output while it runs, line by line. */
+  live?: string[]
 }
 
 type Input = Record<string, unknown>
@@ -49,107 +51,126 @@ const field = (input: unknown, key: string): string => {
 /** True while the tool runs. */
 export const running = (tool: Tool) => !tool.result && !tool.ended
 
-const DIM: Style = { fg: "dim" }
-/** The marker of a finished tool and of a thought. */
-export const MARKER = "▸"
-/** A failed tool's marker: Cascadia Mono has no ✗. */
-export const FAILED = "×"
-/** Verbs are padded to this many columns, so targets line up. */
-export const VERB_WIDTH = 6
-/** What goes under a tool is indented by this much past its marker. */
-const UNDER = "    "
-const EXPAND = "ctrl+o to expand"
+const T0B: Style = { fg: "t0b", bold: true }
+const T1: Style = { fg: "t1" }
+const T2: Style = { fg: "t2" }
+const T3: Style = { fg: "t3" }
+const T4: Style = { fg: "t4" }
+const ERR: Style = { fg: "err" }
+const RAIL = "│ "
 
-/** H7's verb for a tool, and what it works on. */
-export function toolVerb(name: string, input: unknown, cwd: string): { verb: string; target: string } {
+/** What a tool does, for its colour. */
+export type ToolKind = "look" | "edit" | "create" | "run" | "web" | "mcp" | "agent" | "plan"
+
+/** 0.4s, 12s, 1:05. */
+export function dur(ms: number): string {
+  const s = Math.max(0, ms) / 1000
+  if (s < 10) return `${s.toFixed(1)}s`
+  if (s < 60) return `${Math.floor(s)}s`
+  return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`
+}
+
+/** The tool's verb, what it works on, and its kind. */
+export function toolVerb(name: string, input: unknown, cwd: string): { verb: string; target: string; kind: ToolKind } {
   const path = (key: string) => relative(field(input, key), cwd)
   switch (name) {
     case "Bash":
     case "PowerShell":
-      return { verb: "run", target: firstLine(field(input, "command")) }
+      return { verb: "Run", target: firstLine(field(input, "command")), kind: "run" }
     case "Read":
-      return { verb: "read", target: path("file_path") }
+      return { verb: "Read", target: path("file_path"), kind: "look" }
     case "Write":
-      return { verb: "write", target: path("file_path") }
+      return { verb: "Write", target: path("file_path"), kind: "create" }
     case "Edit":
     case "MultiEdit":
-      return { verb: "edit", target: path("file_path") }
+      return { verb: "Edit", target: path("file_path"), kind: "edit" }
     case "NotebookEdit":
-      return { verb: "edit", target: path("notebook_path") }
+      return { verb: "Edit", target: path("notebook_path"), kind: "edit" }
     case "Grep": {
       const where = field(input, "path")
-      return { verb: "search", target: `"${field(input, "pattern")}"${where ? ` in ${path("path")}` : ""}` }
+      return { verb: "Search", target: `'${field(input, "pattern")}'${where ? ` in ${path("path")}` : ""}`, kind: "look" }
     }
     case "Glob":
-      return { verb: "search", target: field(input, "pattern") }
+      return { verb: "Search", target: field(input, "pattern"), kind: "look" }
     case "WebFetch":
-      return { verb: "fetch", target: field(input, "url") }
+      return { verb: "Fetch", target: field(input, "url"), kind: "web" }
     case "WebSearch":
-      return { verb: "search", target: `"${field(input, "query")}" on the web` }
+      return { verb: "Search", target: `'${field(input, "query")}' on the web`, kind: "web" }
     case "Task":
     case "Agent":
-      return { verb: "task", target: field(input, "description") }
+      return { verb: "Task", target: field(input, "description"), kind: "agent" }
     case "Skill":
-      return { verb: "skill", target: field(input, "skill") }
+      return { verb: "Skill", target: field(input, "skill"), kind: "agent" }
     case "TodoWrite":
-      return { verb: "todos", target: "" }
+      return { verb: "Todos", target: todoCount(input), kind: "plan" }
+    case "AskUserQuestion":
+      return { verb: "Asked", target: firstQuestion(input), kind: "plan" }
     default:
       if (name.startsWith("mcp__")) {
         const [server, ...rest] = name.slice(5).split("__")
-        return { verb: `${server}:${rest.join("__")}`.toLowerCase(), target: summary(input) }
+        return { verb: `${server}:${rest.join("__")}`, target: summary(input), kind: "mcp" }
       }
-      return { verb: name.toLowerCase(), target: summary(input) }
+      return { verb: name, target: summary(input), kind: "mcp" }
   }
 }
 
-/** `verb` dim and padded, so the targets of short verbs line up. */
-export function verbSpan(verb: string): Line {
-  return [span(verb.padEnd(VERB_WIDTH), DIM), span(" ")]
+function todoCount(input: unknown): string {
+  const todos = (input as Input | null)?.todos
+  if (!Array.isArray(todos)) return ""
+  const done = todos.filter((t) => (t as Input)?.status === "completed").length
+  return `${done}/${todos.length} done`
 }
 
-type Row = { line: Line; diff?: boolean }
-
-/**
- * A tool's rows at `columns` (the chat's text column on): its line and what
- * goes under it. `expanded` shows all its output; `spinner` is the frame a
- * running tool shows in its marker's place.
- */
-export function toolRows(tool: Tool, cwd: string, columns: number, expanded = false, spinner = MARKER): Line[] {
-  const failed = tool.result?.isError === true
-  const busy = running(tool)
-  const marker = failed ? span(`${FAILED} `, { fg: "red" }) : busy ? span(`${spinner} `, { fg: "accent" }) : span(`${MARKER} `, DIM)
-  const { verb, target } = toolVerb(tool.name, tool.input, cwd)
-  const { detail, under } = details(tool, cwd, expanded, Math.max(8, columns - UNDER.length))
-  const head: Line = [marker, ...verbSpan(verb)]
-  const used = width(plain(head))
-  const after = detail.length > 0 ? [span(detail[0]!.text.startsWith(" ") ? "" : " · ", DIM), ...detail] : []
-  const room = Math.max(4, columns - used - width(plain(after)))
-  if (target) head.push(span(cutTo(target, room)))
-  const rows: Line[] = [clip([...head, ...after], columns)]
-  for (const row of under) {
-    if (row.diff) rows.push([span(UNDER), ...row.line])
-    else rows.push(...wrapHanging([span(UNDER), ...row.line], columns))
-  }
-  return rows
+function firstQuestion(input: unknown): string {
+  const questions = (input as Input | null)?.questions
+  const first = Array.isArray(questions) ? (questions[0] as Input | undefined) : undefined
+  return typeof first?.question === "string" ? first.question : ""
 }
 
-const text = (line: string, style: Style = DIM): Row => ({ line: [span(line, style)] })
+/** What came of a tool, and the rows that open under it. */
+export interface Outcome {
+  /** On the right of its line. */
+  right: Line
+  /** After it: how long a command took. */
+  time?: Line
+  /** Rows always shown under it: a small diff. */
+  shown: Line[]
+  /** Rows shown when it is open. */
+  open: Line[]
+}
+
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
 
-/** The dim detail after the target, and the rows under the tool's line. */
-function details(tool: Tool, cwd: string, expanded: boolean, room: number): { detail: Line; under: Row[] } {
+const lines = (value: unknown): string[] =>
+  typeof value === "string" && value.length > 0 ? value.replace(/\r/g, "").replace(/\n$/, "").split("\n") : []
+
+/** `14 passed` from test output, with the failures first. */
+function testCount(output: string): Line | undefined {
+  const passed = [...output.matchAll(/(\d+) passed/g)].pop()?.[1]
+  const failed = [...output.matchAll(/(\d+) failed/g)].pop()?.[1]
+  if (failed && Number(failed) > 0) return [span(`${failed} failed${passed ? `, ${passed} passed` : ""}`, ERR)]
+  if (passed) return [span(`${passed} passed`, { fg: "ok" })]
+  return undefined
+}
+
+/** What came of a finished tool. */
+export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
   const input = (tool.input ?? {}) as Input
   const name = tool.name
-  if (name === "TodoWrite") return { detail: [], under: todos(input) }
-  if (running(tool)) return { detail: [], under: [] }
   const result = tool.result
-  if (!result) return { detail: [span("interrupted", DIM)], under: [] }
+  const took = tool.started !== undefined && tool.finished !== undefined ? tool.finished - tool.started : undefined
+  if (!result) return { right: [span("interrupted", T3)], shown: [], open: [] }
   const output = stripAnsi(result.output).replace(/\r/g, "").trimEnd()
   const outLines = output ? output.split("\n") : []
+  const text = (rows: string[]) => rows.slice(0, OPEN_LINES).map((l): Line => [span(l, T2)])
   if (result.isError) {
-    const first = outLines[0] ?? "failed"
-    const rest = outLines.slice(1).map((l) => text(l))
-    return { detail: [span(cutTo(first, 200), DIM)], under: expanded ? limit(rest, EXPANDED_LINES) : more(rest.length) }
+    const code = /exit code (\d+)/i.exec(output)?.[1]
+    const count = testCount(output)
+    const first = outLines.find((l) => l.trim() && !/^exit code \d+$/i.test(l.trim())) ?? "failed"
+    const right: Line = code
+      ? [span(`exit ${code}`, ERR), ...(count ? [span(" · ", ERR), span(plain(count), ERR)] : [])]
+      : [span(cutTo(first.trim(), 48), ERR)]
+    return { right, shown: [], open: text(outLines.slice(-OPEN_LINES)) }
   }
   switch (name) {
     case "Edit":
@@ -157,100 +178,124 @@ function details(tool: Tool, cwd: string, expanded: boolean, room: number): { de
       const edits = name === "Edit" ? [input] : Array.isArray(input.edits) ? (input.edits as Input[]) : []
       let added = 0
       let removed = 0
-      const diff: Row[] = []
+      const diff: Line[] = []
       for (const edit of edits) {
         added += lines(edit.new_string).length
         removed += lines(edit.old_string).length
         const start = startLine(absolute(field(input, "file_path"), cwd), field(edit, "new_string"), output)
-        for (const line of diffRows(edit.old_string, edit.new_string, start, room)) diff.push({ line, diff: true })
+        diff.push(...diffRows(edit.old_string, edit.new_string, start, columns))
       }
-      const detail = [span("  "), span(`+${added}`, { fg: "green" }), span(" "), span(`−${removed}`, { fg: "red" })]
-      return { detail, under: limitRows(diff, expanded ? EXPANDED_LINES : DIFF_LINES) }
+      const right: Line = [span(`+${added}`, { fg: "add_fg" }), span(" ", T1), span(`−${removed}`, { fg: "del_fg" })]
+      return diff.length <= INLINE_DIFF ? { right, shown: diff, open: [] } : { right, shown: [], open: diff.slice(0, OPEN_LINES) }
     }
     case "Write": {
       const content = lines(input.content)
-      return { detail: [span(plural(content.length, "line"), DIM)], under: limitRows(numbered(content), expanded ? EXPANDED_LINES : WRITE_LINES) }
+      return { right: [span(plural(content.length, "line"), T2)], shown: [], open: numbered(content) }
     }
-    case "Read": {
-      const shown = expanded ? limit(numbered(outLines.map((l) => l.replace(/^\s*\d+[\t→]/, ""))), EXPANDED_LINES) : []
-      return { detail: [span(plural(outLines.length, "line"), DIM)], under: shown }
-    }
+    case "Read":
+      return {
+        right: [span(plural(outLines.length, "line"), T2)],
+        shown: [],
+        open: numbered(outLines.map((l) => l.replace(/^\s*\d+[\t→]/, ""))),
+      }
     case "Grep":
     case "Glob": {
+      if (outLines.length === 0 || /^no (files|matches) found/i.test(output)) return { right: [span("0 hits", T2)], shown: [], open: [] }
       const files = name === "Glob" || field(input, "output_mode") !== "content"
-      const shown = expanded ? limit(outLines.map((l) => text(l)), EXPANDED_LINES) : []
-      return { detail: [span(plural(outLines.length, files ? "file" : "line"), DIM)], under: shown }
+      return { right: [span(plural(outLines.length, files ? "file" : "hit"), T2)], shown: [], open: text(outLines) }
     }
+    case "TodoWrite":
+      return { right: [], shown: [], open: [] }
     default: {
       const bash = name === "Bash" || name === "PowerShell"
-      if (outLines.length === 0) return { detail: [span(bash ? "no output" : "done", DIM)], under: [] }
-      const detail = bash ? [span(plural(outLines.length, "line"), DIM)] : []
-      return { detail, under: limitRows(outLines.map((l) => text(l)), expanded ? EXPANDED_LINES : OUTPUT_LINES) }
+      const time: Line = took !== undefined ? [span(" · ", T4), span(dur(took), T3)] : []
+      if (outLines.length === 0) return { right: [span(bash ? "no output" : "done", T3)], time, shown: [], open: [] }
+      const last = outLines.filter((l) => l.trim()).pop() ?? ""
+      const said: Line = (bash && testCount(output)) || [span(cutTo(last.trim(), 40), T2)]
+      return { right: said, time, shown: [], open: text(outLines) }
     }
   }
 }
 
 /** Rows numbered from 1, the numbers dim. */
-function numbered(rows: string[]): Row[] {
+function numbered(rows: string[]): Line[] {
   const w = String(rows.length).length
-  return rows.map((l, i) => ({ line: [span(`${String(i + 1).padStart(w)}  `, DIM), span(l)] }))
+  return rows.slice(0, OPEN_LINES).map((l, i) => [span(`${String(i + 1).padStart(w)}  `, { fg: "lnum" }), span(l, T2)])
 }
-
-function todos(input: Input): Row[] {
-  const rows: Row[] = []
-  for (const todo of Array.isArray(input.todos) ? (input.todos as Input[]) : []) {
-    const t = typeof todo.content === "string" ? todo.content : ""
-    if (todo.status === "completed") rows.push({ line: [span("✓ ", { fg: "green" }), span(t, { fg: "dim", strike: true })] })
-    else if (todo.status === "in_progress") rows.push({ line: [span("□ ", { fg: "accent" }), span(t, { bold: true })] })
-    else rows.push({ line: [span("□ ", DIM), span(t)] })
-  }
-  return rows.length > 0 ? rows : [text("(no todos)")]
-}
-
-/** `… +N lines · ctrl+o to expand`, when there are more. */
-function more(n: number): Row[] {
-  return n > 0 ? [text(`… +${plural(n, "line")} · ${EXPAND}`)] : []
-}
-
-/** At most `max` rows, then how many more there were. */
-function limit(rows: Row[], max: number): Row[] {
-  if (rows.length <= max) return rows
-  return [...rows.slice(0, max), text(`… +${plural(rows.length - max, "line")}`)]
-}
-
-/** At most `max` rows, then how many more, and that ctrl+o shows them. */
-function limitRows(rows: Row[], max: number): Row[] {
-  if (rows.length <= max) return rows
-  return [...rows.slice(0, max), ...more(rows.length - max)]
-}
-
-const lines = (value: unknown): string[] =>
-  typeof value === "string" && value.length > 0 ? value.replace(/\r/g, "").replace(/\n$/, "").split("\n") : []
 
 /**
- * A diff: removed lines, then added ones, each
- * numbered from `start`, on a red or green line `columns` wide.
+ * A tool's line, `columns` wide: the marker and verb and target on the
+ * left, `right` on the right with leaders between (none while it runs).
+ */
+export function toolLine(marker: Line, verb: Line, target: Line, right: Line, columns: number, leaders: boolean): Line {
+  const rightWidth = width(plain(right))
+  const left: Line = [...marker, span(" ", T1), ...verb, ...(target.length > 0 ? [span(" ", T1), ...target] : [])]
+  const room = Math.max(4, columns - rightWidth - 2)
+  const head = clip(left, room)
+  const used = width(plain(head))
+  const gap = Math.max(1, columns - 1 - rightWidth - used)
+  const between = leaders && gap >= 3 ? [span(" "), span("…".repeat(gap - 2), T4), span(" ")] : [span(" ".repeat(gap))]
+  return [...head, ...between, ...right, span(" ")]
+}
+
+/**
+ * A tool's rows `columns` wide: its line, then the rows under it on a
+ * rail. `open` shows what it showed; `spinner` is the frame a running tool
+ * shows in its dot's place; `now` times it.
+ */
+export function toolRows(tool: Tool, cwd: string, columns: number, open = false, spinner = "●", now?: number): Line[] {
+  const { verb, target, kind } = toolVerb(tool.name, tool.input, cwd)
+  const busy = running(tool)
+  const failed = tool.result?.isError === true
+  if (busy) {
+    const elapsed = tool.started !== undefined && now !== undefined ? dur(now - tool.started) : ""
+    const line = toolLine([span(spinner, { fg: kind })], [span(verb, T0B)], [span(target, T1)], [span(elapsed, T2), span("  ")], columns, false)
+    const live = (tool.live ?? []).slice(-LIVE_LINES).map((l) => clip([span("  "), span(RAIL, T4), span(stripAnsi(l), T3)], columns))
+    return [line, ...live]
+  }
+  const result = outcome(tool, cwd, Math.max(8, columns - 4))
+  const opens = result.open.length > 0
+  const sign = span(opens ? (open ? "−" : "▸") : " ", T3)
+  const said = [...result.right, ...(result.time ?? [])]
+  const right: Line = said.length > 0 ? [...said, span("  "), sign] : [sign]
+  const line = failed
+    ? toolLine([span("×", ERR)], [span(verb, { fg: "err", bold: true })], [span(target, ERR)], right, columns, true)
+    : toolLine([span("●", { fg: kind })], [span(verb, T0B)], [span(target, T1)], right, columns, true)
+  const under = [...result.shown, ...(open ? result.open : [])]
+  return [line, ...under.flatMap((row) => railed(row, columns))]
+}
+
+/** A row under a tool, on its rail; a diff row keeps its background to the edge. */
+function railed(row: Line, columns: number): Line[] {
+  const bg = row.find((s) => s.style?.bg)?.style?.bg
+  if (bg) return [[span("  "), span(RAIL, T4), ...fill(clip(row, columns - 4), columns - 4, { bg })]]
+  return wrapHanging([span("  "), span(RAIL, T4), ...row], columns)
+}
+
+/**
+ * A diff: removed lines, then added ones, each numbered from `start`, on
+ * a red or green row `columns` wide.
  *
- *    4 -    print('hello')
- *    4 +    print(f'hello, {name}')
+ *    4 -  print('hello')
+ *    4 +  print(f'hello, {name}')
  */
 export function diffRows(oldText: unknown, newText: unknown, start: number, columns: number): Line[] {
   const removed = lines(oldText)
   const added = lines(newText)
-  const width = String(start + Math.max(removed.length, added.length, 1) - 1).length
-  const row = (n: number, sign: string, line: string, bg: "added" | "removed"): Line => {
-    const style: Style = { bg }
-    const mark: Style = { bg, fg: bg === "added" ? "green" : "red" }
+  const row = (n: number, sign: string, line: string, bg: "add_bg" | "del_bg"): Line => {
     const body = clip(
-      [span(String(n).padStart(width), { bg, fg: "dim" }), span(` ${sign} `, mark), span(line.replace(/\t/g, "    "), style)],
+      [
+        span(String(n).padStart(3), { bg, fg: "lnum" }),
+        span(" ", { bg }),
+        span(sign, { bg, fg: bg === "add_bg" ? "add_fg" : "del_fg" }),
+        span("  ", { bg }),
+        span(line.replace(/\t/g, "    "), { bg, fg: "diff_txt" }),
+      ],
       columns,
     )
-    return fill(body, columns, style)
+    return fill(body, columns, { bg })
   }
-  return [
-    ...removed.map((l, i) => row(start + i, "-", l, "removed")),
-    ...added.map((l, i) => row(start + i, "+", l, "added")),
-  ]
+  return [...removed.map((l, i) => row(start + i, "-", l, "del_bg")), ...added.map((l, i) => row(start + i, "+", l, "add_bg"))]
 }
 
 const starts = new Map<string, number>()

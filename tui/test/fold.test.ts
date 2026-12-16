@@ -1,0 +1,70 @@
+import { describe, expect, test } from "bun:test"
+
+import type { Event } from "../src/protocol"
+import { plain } from "../src/view/text"
+import { Transcript, batchKey } from "../src/view/transcript"
+
+const call = (id: string, name: string, input: unknown): Event => ({ kind: "tool_call", id, name, input })
+const result = (id: string, output: string, is_error = false): Event => ({ kind: "tool_result", id, output, is_error })
+const squeeze = (row: string) => row.replace(/ …+ /g, " … ").replace(/(\S) {3,}(?=\S)/g, "$1  ").trimEnd()
+
+function rows(t: Transcript, open: (i: number) => boolean = () => false): string[] {
+  return t
+    .rows(100, { expanded: open })
+    .lines.map((l) => squeeze(plain(l)))
+    .filter(Boolean)
+}
+
+/** Read, edit, run: a batch of three, timed from 1 s to 5.2 s. */
+function three(t: Transcript, run = true) {
+  t.apply(call("r", "Read", { file_path: "a.py" }), 1000)
+  t.apply(result("r", "1\n2\n"), 1300)
+  t.apply(call("e", "Edit", { file_path: "a.py", old_string: "x", new_string: "y" }), 1400)
+  t.apply(result("e", "ok"), 1600)
+  t.apply(call("b", "Bash", { command: "pytest" }), 1700)
+  if (run) t.apply(result("b", "== 14 passed in 0.4s =="), 5200)
+}
+
+describe("batches", () => {
+  test("two tools stay two lines, whatever follows", () => {
+    const t = new Transcript()
+    t.apply(call("r", "Read", { file_path: "a.py" }))
+    t.apply(result("r", "1\n"))
+    t.apply(call("g", "Grep", { pattern: "x" }))
+    t.apply(result("g", "a.py"))
+    t.apply({ kind: "text", text: "next" })
+    expect(rows(t)).toEqual([" ● Read a.py … 1 line  ▸", " ● Search 'x' … 1 file  ▸", " • next"])
+  })
+
+  test("three or more fold into one line once the model moves on", () => {
+    const t = new Transcript()
+    three(t)
+    expect(rows(t).length).toBe(5)
+    t.apply({ kind: "text", text: "Done." })
+    expect(rows(t)).toEqual([" ● 3 tools  read 1 file · edited 1 file · ran 1 command … 14 passed · 4.2s  ▸", " • Done."])
+    const line = t.rows(100).lines[0]!
+    expect(line.find((s) => s.text === "3 tools")?.style).toEqual({ fg: "t0b", bold: true })
+    expect(line.find((s) => s.text === "14 passed")?.style?.fg).toBe("ok")
+  })
+
+  test("a running tool keeps its batch open", () => {
+    const t = new Transcript()
+    three(t, false)
+    t.apply({ kind: "notice", text: "meanwhile", level: "info" })
+    expect(rows(t).length).toBe(6)
+    expect(t.foldedBatches()).toEqual([])
+  })
+
+  test("a folded batch opens to its tools, indented under it", () => {
+    const t = new Transcript()
+    three(t)
+    t.apply({ kind: "text", text: "Done." })
+    expect(t.foldedBatches()).toEqual([batchKey(0)])
+    const open = rows(t, (i) => i === batchKey(0))
+    expect(open[0]).toEndWith("4.2s  −")
+    expect(open.slice(1, 6).map((r) => r.slice(0, 12))).toEqual(["    ● Read a", "    ● Edit a", "      │  1 -", "      │  1 +", "    ● Run py"])
+    // Its rows belong to its tools; its line to the batch.
+    const { owners } = t.rows(100, { expanded: (i) => i === batchKey(0) })
+    expect(owners.slice(0, 4)).toEqual([batchKey(0), 0, 1, 1])
+  })
+})
