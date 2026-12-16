@@ -26,3 +26,9 @@ in a scratch folder holding only `.claude/commands/h7probe.md`
 (`Reply with exactly this text and nothing else: PROBE-OK $ARGUMENTS`),
 in the default permission mode, with prompts that use no tools. The
 compact summary text was replaced with a one-line stand-in.
+
+Hand-built in the recorded line format (no recording), for H7's own tests:
+
+| File | What it shows |
+|---|---|
+| `approval_always.jsonl` | two `can_use_tool` requests for `cargo test a` and `cargo test b` |

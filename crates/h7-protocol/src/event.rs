@@ -48,6 +48,10 @@ pub enum Event {
         tool: String,
         #[cfg_attr(test, ts(type = "unknown"))]
         input: Value,
+        /// What "Yes, and don't ask again this session" would allow, e.g.
+        /// `cargo test`, `psql` or `Edit`; absent when it is not offered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        always: Option<String>,
     },
     /// Claude's AskUserQuestion; answered with `session.answer`.
     Question {

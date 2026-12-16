@@ -25,7 +25,7 @@ fn client_messages() {
             client: "h7-tui".into(),
             version: "0.1.0".into(),
         },
-        json!({"type":"hello","id":1,"protocol":1,"client":"h7-tui","version":"0.1.0"}),
+        json!({"type":"hello","id":1,"protocol":2,"client":"h7-tui","version":"0.1.0"}),
     );
     check(
         C::ChatsList {
@@ -96,6 +96,18 @@ fn client_messages() {
         },
         json!({"type":"session.approve","id":7,"session_id":"s1","request_id":"r1",
                "decision":"deny","reason":"no"}),
+    );
+    check(
+        C::SessionApprove {
+            id: 7,
+            session_id: "s1".into(),
+            request_id: "r1".into(),
+            decision: Decision::Always,
+            input: None,
+            reason: None,
+        },
+        json!({"type":"session.approve","id":7,"session_id":"s1","request_id":"r1",
+               "decision":"always"}),
     );
     check(
         C::SessionAnswer {
@@ -181,10 +193,10 @@ fn server_messages() {
     check(
         S::HelloOk {
             id: 1,
-            protocol: 1,
+            protocol: 2,
             server_version: "0.1.0".into(),
         },
-        json!({"type":"hello_ok","id":1,"protocol":1,"server_version":"0.1.0"}),
+        json!({"type":"hello_ok","id":1,"protocol":2,"server_version":"0.1.0"}),
     );
     check(
         S::Ok {
@@ -284,8 +296,19 @@ fn events() {
             request_id: "r1".into(),
             tool: "Write".into(),
             input: json!({}),
+            always: None,
         },
         json!({"kind":"approval_needed","request_id":"r1","tool":"Write","input":{}}),
+    );
+    check(
+        Event::ApprovalNeeded {
+            request_id: "r1".into(),
+            tool: "Bash".into(),
+            input: json!({"command": "psql -f x.sql"}),
+            always: Some("psql".into()),
+        },
+        json!({"kind":"approval_needed","request_id":"r1","tool":"Bash",
+               "input":{"command":"psql -f x.sql"},"always":"psql"}),
     );
     check(
         Event::Question {

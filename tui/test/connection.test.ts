@@ -98,7 +98,9 @@ test("a protocol mismatch is refused", async () => {
   await new Promise<void>((r) => server.listen(address, () => r()))
   try {
     const error = await Client.connect(address).catch((e) => e)
-    expect((error as ServerError).code).toBe("protocol_mismatch")
+    // The user is told how to get a server of the same version.
+    expect((error as Error).message).toContain("h7 stop")
+    expect((error as Error).message).toContain("need protocol 2")
   } finally {
     server.close()
   }

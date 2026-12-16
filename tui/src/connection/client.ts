@@ -91,6 +91,9 @@ export class Client {
       await client.hello()
     } catch (error) {
       client.close()
+      if (error instanceof ServerError && error.code === "protocol_mismatch") {
+        throw new Error(`h7-server is another version (${error.message}); stop it with \`h7 stop\` and start h7 again`)
+      }
       throw error
     }
     return client

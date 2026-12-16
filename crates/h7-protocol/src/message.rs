@@ -195,6 +195,9 @@ pub enum Scope {
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
     Allow,
+    /// Allow, and allow the calls the approval's `always` rule covers
+    /// without asking for the rest of the session.
+    Always,
     Deny,
 }
 
