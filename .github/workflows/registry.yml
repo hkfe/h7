@@ -1,0 +1,57 @@
+name: Plugin registry
+
+# The plugin registry and the install handler: the index is up to date,
+# names are unique, dependencies resolve without cycles (scripts/registry.py
+# check), the handler's tests pass, and every registry Luau file loads in
+# the server's test harness (cargo test -p h7-server --test registry).
+
+on:
+  pull_request:
+    paths:
+      - "registry/**"
+      - "tools/h7pkg/**"
+      - "scripts/registry.py"
+      - "crates/h7-server/src/seed.rs"
+      - "crates/h7-server/src/plugins/**"
+      - "crates/h7-server/tests/registry.rs"
+      - "crates/h7-lua/**"
+      - ".github/workflows/registry.yml"
+  push:
+    branches: [preview-iteration02, staging, master]
+    paths:
+      - "registry/**"
+      - "tools/h7pkg/**"
+      - "scripts/registry.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Registry index, names and dependencies
+        run: python scripts/registry.py check
+      - name: Install handler tests
+        run: python -m unittest discover -s tools -v
+
+  luau:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Every registry plugin loads
+        run: cargo test -p h7-server --test registry

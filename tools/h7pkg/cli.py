@@ -1,0 +1,99 @@
+"""``h7 plugin <command>``: the command line of the install engine."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+
+from . import core
+
+USAGE = """\
+h7 plugin <command> [options]
+
+  search [text]          List registry plugins, or those matching text
+  info <name>            Show a plugin's details
+  install <name>...      Install plugins and what they need
+  update [name...]       Update registry plugins (all without names)
+  remove <name>...       Remove plugins (a removed default stays removed)
+  list                   List installed plugins
+  reset-defaults [name...]
+                         Bring the default plugins back as H7 ships them
+
+Options:
+  --registry PATH|URL    Use this registry instead of GitHub's
+  --ref REF              The h7 branch or tag to read the registry from
+  --force                Replace or remove plugins even if you edited them
+"""
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="h7 plugin", usage=USAGE, add_help=False)
+    p.add_argument("command", nargs="?")
+    p.add_argument("names", nargs="*")
+    p.add_argument("--registry")
+    p.add_argument("--ref")
+    p.add_argument("--force", action="store_true")
+    p.add_argument("-h", "--help", action="store_true")
+    return p
+
+
+def run(argv: list[str], env: dict[str, str] | None = None) -> tuple[int, list[str]]:
+    """Runs a command; returns its exit code and output lines."""
+    env = dict(os.environ) if env is None else env
+    try:
+        args = parser().parse_args(argv)
+    except SystemExit:
+        return 2, [USAGE.rstrip()]
+    if args.help or not args.command or args.command == "help":
+        return 0, [USAGE.rstrip()]
+    home = core.Home.open(core.h7_home(env))
+    version = env.get("H7_VERSION")
+    server = env.get("H7_SERVER")
+    registry = lambda: core.Registry.locate(home.path, args.registry, args.ref, env)  # noqa: E731
+    command, names = args.command, args.names
+    try:
+        if command == "search":
+            return 0, core.search(" ".join(names), registry(), home)
+        if command == "info":
+            if len(names) != 1:
+                return 2, ["usage: h7 plugin info <name>"]
+            return 0, core.info(names[0], registry(), home)
+        if command == "install":
+            if not names:
+                return 2, ["usage: h7 plugin install <name>..."]
+            lines = core.install(
+                names, registry(), home, force=args.force, h7_version=version, server=server
+            )
+            return 0, lines or ["nothing to do: already installed"]
+        if command == "update":
+            return 0, core.update(
+                names, registry(), home, force=args.force, h7_version=version, server=server
+            )
+        if command == "remove":
+            if not names:
+                return 2, ["usage: h7 plugin remove <name>..."]
+            return 0, core.remove(names, home, force=args.force)
+        if command == "list":
+            return 0, core.listing(home)
+        if command == "reset-defaults":
+            return 0, core.reset_defaults(names, server, force=args.force)
+    except core.Failure as e:
+        return 1, [f"error: {e}"]
+    except OSError as e:
+        return 1, [f"error: {e}"]
+    return 2, [f"unknown command: {command}", "", USAGE.rstrip()]
+
+
+def main(argv: list[str] | None = None) -> int:
+    if not sys.stdout.isatty():
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    code, lines = run(sys.argv[1:] if argv is None else argv)
+    out = sys.stderr if code else sys.stdout
+    for line in lines:
+        print(line, file=out)
+    return code
