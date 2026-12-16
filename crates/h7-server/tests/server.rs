@@ -23,7 +23,7 @@ async fn the_handshake_checks_the_protocol_and_bad_lines_get_errors() {
     let early = client.request(json!({"type":"sessions.list"})).await;
     assert_eq!(early.unwrap_err()["code"], "bad_request");
     let hello = client.hello().await;
-    assert_eq!(hello["protocol"], 1);
+    assert_eq!(hello["protocol"], 2);
     assert!(hello["server_version"].is_string());
 
     client.send_line("not json\n").await;
@@ -116,6 +116,39 @@ async fn approvals_are_answered_through_the_server() {
     assert!(kinds(&rest).contains(&"tool_result".to_string()));
     let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
     assert!(log.contains("\"behavior\":\"allow\""));
+}
+
+#[tokio::test]
+async fn dont_ask_again_allows_the_same_command_for_the_rest_of_the_session() {
+    let server = Server::start();
+    let dir = server.folder("chat", "approval_always.jsonl");
+    let mut client = server.client().await;
+    let id = open_new(&mut client, &dir).await["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"run the tests"}))
+        .await
+        .unwrap();
+    let events = client.events_until("approval_needed").await;
+    let approval = &events.last().unwrap()["event"];
+    assert_eq!(approval["input"]["command"], "cargo test a");
+    assert_eq!(approval["always"], "cargo test");
+    client
+        .request(json!({"type":"session.approve","session_id":id,
+                        "request_id":approval["request_id"],"decision":"always"}))
+        .await
+        .unwrap();
+    let rest = client.events_until("turn_ended").await;
+    assert!(!kinds(&rest).contains(&"approval_needed".to_string()));
+    assert_eq!(
+        kinds(&rest)
+            .iter()
+            .filter(|k| k.as_str() == "tool_result")
+            .count(),
+        2
+    );
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert!(log.contains("req-always-1"));
+    assert_eq!(log.matches("\"behavior\":\"allow\"").count(), 2);
 }
 
 #[tokio::test]

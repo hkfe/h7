@@ -55,6 +55,13 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             ..
         } => {
             let approval = match (decision, input) {
+                (Decision::Always, _) => {
+                    return reply(
+                        conn,
+                        id,
+                        with_session(hub, &session_id, |s| s.approve_always(&request_id)),
+                    );
+                }
                 (Decision::Allow, None) => Approval::Allow,
                 (Decision::Allow, Some(input)) => Approval::AllowEdited(input),
                 (Decision::Deny, _) => {
@@ -105,6 +112,10 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             return Flow::Stop;
         }
     };
+    reply(conn, id, result)
+}
+
+fn reply(conn: &Conn, id: u64, result: Result<serde_json::Value, Failure>) -> Flow {
     match result {
         Ok(value) => conn.ok(id, value),
         Err((code, message)) => conn.error(Some(id), code, message),

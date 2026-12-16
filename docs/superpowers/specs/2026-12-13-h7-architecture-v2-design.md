@@ -68,14 +68,15 @@ scripts/build    builds h7-server and the TUI into dist/
 
 ## Protocol
 
-Version `1`. Every message has a `type`. Requests carry an `id` (a
+Version `2` (version 1 had no `always`; a TUI that meets a server of
+another version says to run `h7 stop`). Every message has a `type`. Requests carry an `id` (a
 client-chosen integer); the reply has the same `id`.
 
 ### Handshake
 
 ```json
-{"type":"hello","id":1,"protocol":1,"client":"h7-tui","version":"0.1.0"}
-{"type":"hello_ok","id":1,"protocol":1,"server_version":"0.1.0"}
+{"type":"hello","id":1,"protocol":2,"client":"h7-tui","version":"0.1.0"}
+{"type":"hello_ok","id":1,"protocol":2,"server_version":"0.1.0"}
 {"type":"error","id":1,"code":"protocol_mismatch","message":"..."}
 ```
 
@@ -100,7 +101,7 @@ Error codes: `protocol_mismatch`, `bad_request`, `not_found`, `busy`,
 | `session.attach` | `session_id` | `{session: SessionInfo, transcript: [Event]}` |
 | `session.detach` | `session_id` | `{}` |
 | `session.send` | `session_id`, `text` | `{}` |
-| `session.approve` | `session_id`, `request_id`, `decision: "allow" \| "deny"`, `input?`, `reason?` | `{}` |
+| `session.approve` | `session_id`, `request_id`, `decision: "allow" \| "always" \| "deny"`, `input?`, `reason?` | `{}` |
 | `session.answer` | `session_id`, `request_id`, `answers: {question: label}` | `{}` |
 | `session.interrupt` | `session_id` | `{}` |
 | `session.set_model` | `session_id`, `model` | `{}` |
@@ -149,7 +150,7 @@ Event `kind`s, matching `h7-claude`'s events:
 `user {text}`, `text_delta {text}`, `thinking_delta {text}`,
 `text {text}`, `tool_call {id, name, input}`,
 `tool_result {id, output, is_error}`,
-`approval_needed {request_id, tool, input}`,
+`approval_needed {request_id, tool, input, always?}`,
 `question {request_id, questions}`,
 `approval_cancelled {request_id}`,
 `turn_ended {usage, cost_usd, duration_ms, context_used, context_window}`,
@@ -157,6 +158,13 @@ Event `kind`s, matching `h7-claude`'s events:
 
 - `questions`: `[{question, header, multi_select, options: [{label,
   description}]}]`.
+- `approval_needed.always`: what "Yes, and don't ask again this session"
+  would allow: a shell command's program, plus its subcommand for tools
+  that have one (`cargo test`, `git push`, `psql`), or another tool's name
+  (`Edit`); absent for a compound command (`&&`, `;`, `|`, redirects).
+  `session.approve` with `decision: "always"` allows the request and adds
+  the rule to the session (`h7_core::Rule`): later requests it covers are
+  allowed by the server and never reach a client.
 - `approval_cancelled`: Claude withdrew an approval or question (after an
   interrupt, say); the client drops its card.
 - `turn_ended.usage`: the CLI's own `usage` object for the turn, as is.

@@ -9,7 +9,7 @@ import { encode, LineReader, MAX_LINE } from "../src/connection/lines"
 import type { ClientMessage, ServerMessage } from "../src/protocol"
 
 const client: ClientMessage[] = [
-  { type: "hello", id: 1, protocol: 1, client: "h7-tui", version: "0.1.0" },
+  { type: "hello", id: 1, protocol: 2, client: "h7-tui", version: "0.1.0" },
   { type: "chats.list", id: 2, cwd: "/w", scope: "here" },
   { type: "session.open", id: 3, cwd: "/w" },
   { type: "session.open", id: 4, chat_id: "c1", cwd: "/w" },
@@ -31,7 +31,7 @@ const client: ClientMessage[] = [
 ]
 
 const server: ServerMessage[] = [
-  { type: "hello_ok", id: 1, protocol: 1, server_version: "0.1.0" },
+  { type: "hello_ok", id: 1, protocol: 2, server_version: "0.1.0" },
   { type: "error", id: 1, code: "protocol_mismatch", message: "no" },
   { type: "ok", id: 7, result: { handled: false } },
   { type: "event", session_id: "s1", seq: 1, event: { kind: "text_delta", text: "…" } },

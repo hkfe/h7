@@ -42,6 +42,7 @@ pub fn convert(event: &Core) -> Option<Event> {
             tool,
             input,
         } => Event::ApprovalNeeded {
+            always: h7_core::Rule::for_request(&tool, &input).map(|r| r.label()),
             request_id,
             tool,
             input,

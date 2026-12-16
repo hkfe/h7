@@ -4,7 +4,7 @@
 import { createServer, type Server as NetServer, type Socket } from "node:net"
 
 import { encode, LineReader } from "../src/connection/lines"
-import type { Chat, ClientMessage, Command, Event, ServerMessage, SessionInfo, UiPiece } from "../src/protocol"
+import { type Chat, type ClientMessage, type Command, type Event, PROTOCOL, type ServerMessage, type SessionInfo, type UiPiece } from "../src/protocol"
 
 export type Step = { delay: number } | { event: Event; denied?: Step[] }
 
@@ -136,9 +136,9 @@ export class MockServer {
   private async handle(c: Connection, m: ClientMessage) {
     this.received.push(m)
     if (m.type === "hello") {
-      if (m.protocol !== 1) return this.error(c, m.id, "protocol_mismatch", `protocol ${m.protocol} is not 1`)
+      if (m.protocol !== PROTOCOL) return this.error(c, m.id, "protocol_mismatch", `protocol ${m.protocol} is not ${PROTOCOL}`)
       c.helloDone = true
-      return this.write(c, { type: "hello_ok", id: m.id, protocol: 1, server_version: "0.1.0-mock" })
+      return this.write(c, { type: "hello_ok", id: m.id, protocol: PROTOCOL, server_version: "0.1.0-mock" })
     }
     if (!c.helloDone) return this.error(c, m.id, "bad_request", "say hello first")
     const session = "session_id" in m && m.session_id ? this.sessions.get(m.session_id) : undefined

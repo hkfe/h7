@@ -11,6 +11,8 @@ use std::thread;
 use h7_claude::{Approval, Claude, Event, Launch};
 use serde_json::Value;
 
+use crate::rules::Rule;
+
 /// What a status line shows about a session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
@@ -44,8 +46,11 @@ struct State {
     history: Vec<Event>,
     slash_commands: Vec<String>,
     claude: Option<Claude>,
-    /// Open approvals and questions: request id to the input Claude asked about.
-    pending: HashMap<String, Value>,
+    /// Open approvals and questions: request id to the tool and the input
+    /// Claude asked about.
+    pending: HashMap<String, (String, Value)>,
+    /// What "don't ask again" allowed for the rest of the session.
+    rules: Vec<Rule>,
     subscribers: Vec<Sender<Event>>,
     /// Counts processes, so events of an old one are ignored.
     generation: u64,
@@ -77,6 +82,7 @@ impl Session {
             slash_commands: Vec::new(),
             claude: None,
             pending: HashMap::new(),
+            rules: Vec::new(),
             subscribers: Vec::new(),
             generation: 0,
         };
@@ -129,14 +135,34 @@ impl Session {
     /// Answers an approval.
     pub fn approve(&self, request_id: &str, approval: Approval) -> io::Result<()> {
         let mut state = self.state();
-        let input = state.pending.remove(request_id).unwrap_or(Value::Null);
+        let (_, input) = state.pending.remove(request_id).unwrap_or_default();
         state.claude_mut()?.approve(request_id, &input, approval)
+    }
+
+    /// Allows an approval and, for the rest of the session, the calls its
+    /// rule covers (see [`Rule`]); they are allowed without asking.
+    pub fn approve_always(&self, request_id: &str) -> io::Result<()> {
+        let mut state = self.state();
+        let (tool, input) = state.pending.remove(request_id).unwrap_or_default();
+        if let Some(rule) = Rule::for_request(&tool, &input)
+            && !state.rules.contains(&rule)
+        {
+            state.rules.push(rule);
+        }
+        state
+            .claude_mut()?
+            .approve(request_id, &input, Approval::Allow)
+    }
+
+    /// The labels of the session's "don't ask again" rules.
+    pub fn rules(&self) -> Vec<String> {
+        self.state().rules.iter().map(Rule::label).collect()
     }
 
     /// Answers a question: question text to the chosen label(s).
     pub fn answer(&self, request_id: &str, answers: BTreeMap<String, String>) -> io::Result<()> {
         let mut state = self.state();
-        let input = state.pending.remove(request_id).unwrap_or(Value::Null);
+        let (_, input) = state.pending.remove(request_id).unwrap_or_default();
         state.claude_mut()?.answer(request_id, &input, &answers)
     }
 
@@ -211,12 +237,36 @@ fn pump(inner: Weak<Inner>, generation: u64, events: Receiver<Event>) {
         if state.generation != generation {
             return;
         }
+        if state.allowed_by_rule(&event) {
+            continue;
+        }
         state.fold(&event);
         state.broadcast(event);
     }
 }
 
 impl State {
+    /// Answers an approval a "don't ask again" rule covers. True if it did:
+    /// nobody is asked.
+    fn allowed_by_rule(&mut self, event: &Event) -> bool {
+        let Event::ApprovalNeeded {
+            request_id,
+            tool,
+            input,
+            ..
+        } = event
+        else {
+            return false;
+        };
+        if !self.rules.iter().any(|r| r.allows(tool, input)) {
+            return false;
+        }
+        match self.claude.as_mut() {
+            Some(claude) => claude.approve(request_id, input, Approval::Allow).is_ok(),
+            None => false,
+        }
+    }
+
     fn fold(&mut self, event: &Event) {
         let status = &mut self.status;
         match event {
@@ -233,12 +283,19 @@ impl State {
                 self.slash_commands = slash_commands.clone();
             }
             Event::ApprovalNeeded {
-                request_id, input, ..
+                request_id,
+                tool,
+                input,
+                ..
+            } => {
+                let asked = (tool.clone(), input.clone());
+                self.pending.insert(request_id.clone(), asked);
             }
-            | Event::Question {
+            Event::Question {
                 request_id, input, ..
             } => {
-                self.pending.insert(request_id.clone(), input.clone());
+                let asked = (h7_claude::QUESTION_TOOL.to_string(), input.clone());
+                self.pending.insert(request_id.clone(), asked);
             }
             Event::ApprovalCancelled { request_id } => {
                 self.pending.remove(request_id);

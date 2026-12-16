@@ -3,7 +3,7 @@
 // Generated from the h7-protocol crate; do not edit. To regenerate:
 // H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts
 
-export const PROTOCOL = 1
+export const PROTOCOL = 2
 
 export type ClientMessage =
   | { "type": "hello", id: number, protocol: number, client: string, version: string }
@@ -38,7 +38,7 @@ export type Event =
   | { "kind": "text", text: string }
   | { "kind": "tool_call", id: string, name: string, input: unknown }
   | { "kind": "tool_result", id: string, output: string, is_error: boolean }
-  | { "kind": "approval_needed", request_id: string, tool: string, input: unknown }
+  | { "kind": "approval_needed", request_id: string, tool: string, input: unknown, always?: string }
   | { "kind": "question", request_id: string, questions: Array<Question> }
   | { "kind": "approval_cancelled", request_id: string }
   | { "kind": "turn_ended", usage: unknown, cost_usd: number, duration_ms: number, context_used: number, context_window: number }
@@ -121,7 +121,7 @@ export type ErrorCode = "protocol_mismatch" | "bad_request" | "not_found" | "bus
 
 export type Scope = "here" | "all";
 
-export type Decision = "allow" | "deny";
+export type Decision = "allow" | "always" | "deny";
 
 export type ChatsListResult = {
   chats: Array<Chat>,

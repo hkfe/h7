@@ -2,6 +2,7 @@
 //! they never run `claude` or read Claude's files themselves.
 
 mod home;
+pub mod rules;
 mod session;
 
 use std::io;
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 pub use h7_claude::{Approval, Event, Question, QuestionOption};
 pub use h7_history::{ChatSummary, Kind, SlashCommand, Source, with_cli_commands};
 pub use home::{AllExtras, ChatExtras, Config};
+pub use rules::Rule;
 pub use session::{Session, Status};
 
 use h7_history::Entry;

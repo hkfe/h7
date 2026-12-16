@@ -22,4 +22,4 @@ pub use shapes::{Chat, Command, SessionInfo, Source};
 pub use ui::{Action, Color, PickOption, Span, Style, UiPiece};
 
 /// The protocol version both sides send in the handshake.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
