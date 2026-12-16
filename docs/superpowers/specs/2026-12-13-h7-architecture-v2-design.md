@@ -235,7 +235,9 @@ Event `kind`s, matching `h7-claude`'s events:
   `view` shows a subagent's transcript under the lines; `hint` is a line
   at the bottom.
 - `popup {key, title, right?, footer?, lines, width?}`: a box over the
-  chat at the right; keys go to it as to a screen.
+  chat at the right; keys go to it as to a screen. Ctrl+C closes a screen
+  or popup in the TUI whatever the script does with keys, so none can
+  trap the user.
 - `close {key}`: closes the screen or popup.
 - `label {target, text}`: a few words for a transcript item, e.g. the
   topic of thinking block `target` (its id); empty text removes it.

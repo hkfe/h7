@@ -24,6 +24,7 @@ import type { App } from "../state/app"
 import { type Line, type Style, clip, fill, plain, span, width, wrapHanging } from "../view/text"
 import { box } from "./box"
 import { agentScreen } from "./agent"
+import { pluginScreen, popupBox, spun } from "./plugin"
 import { type Queue, approvalBox, questionBox } from "./cards"
 import { statusLine, topLine, workingLine } from "./chrome"
 import { inputBox, MAX_INPUT_ROWS } from "./composer"
@@ -57,6 +58,9 @@ const ACCENT: Style = { fg: "accent" }
 export function screen(app: App, columns: number, rows: number, now = app.now()): Screen {
   columns = Math.max(10, columns)
   rows = Math.max(3, rows)
+  app.size = { columns, rows }
+  const script = app.screenOnTop()
+  if (script) return pluginScreen(app, script, columns, rows, now)
   const viewing = app.agentOf(app.viewing)
   if (viewing && columns >= 20 && rows >= 8) return agentScreen(app, viewing, columns, rows, now)
   // Boxes over the chat keep a column clear on each side, when there is room.
@@ -111,13 +115,24 @@ export function screen(app: App, columns: number, rows: number, now = app.now())
   const all = chatRows(app, columns, chatHeight, now)
   const shown = chatHeight - overlay.length
   const chat = all.chat.slice(0, shown)
+  // A script's popup: at the right over the bottom of the chat, the chat still showing to its left.
+  const popup = [...app.popups.values()].pop()
+  if (popup && overlay.length === 0) {
+    const boxRows = popupBox(popup, columns, shown - 1, now)
+    const left = width(plain(boxRows[0]!.slice(0, 1)))
+    boxRows.forEach((row, i) => {
+      const at = shown - boxRows.length + i
+      if (at < 0) return
+      chat[at] = [...fill(clip(chat[at] ?? [], left), left), ...row.slice(1)]
+    })
+  }
   const owners = all.owners.slice(0, shown)
 
   const boxTop = top.length + chatHeight + Math.max(0, panelRows.length + over.length - cut)
   let cursor: [number, number] | undefined
   const at = input.cursor
   if (at && app.recentSelected === undefined && cut === 0) cursor = [at[0], boxTop + at[1]]
-  return { columns, rows, top, chat, chatTop: top.length, owners, overlay, bottom, cursor }
+  return { columns, rows, top, chat, chatTop: top.length, owners, overlay: spun(overlay, now), bottom: spun(bottom, now), cursor }
 }
 
 /** `1 of 2`, the next ask, and whether a draft waits in the composer. */
