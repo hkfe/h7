@@ -20,9 +20,15 @@
 //! out of [`Scripts::take_output`] as protocol UI pieces; the theme and
 //! keys out of [`Scripts::lasting`].
 //!
-//! H7's bundled scripts load like the user's. A user script with the same
-//! file name replaces one, and `plugins.disabled` in `config.toml` turns
-//! one off.
+//! A folder holds loose scripts (`hello.luau`) and plugin folders
+//! (`motion/init.luau`, plus any other files). A plugin folder's other
+//! `*.luau` files are its modules: `h7.require("motion/easings")` loads
+//! `motion/easings.luau`. In a later folder a plugin of the same name
+//! replaces an earlier one.
+//!
+//! Bundled scripts, given in [`Setup::bundled`], load like the user's. A
+//! user script or plugin of the same name replaces one, and
+//! `plugins.disabled` in `config.toml` turns any plugin off by name.
 //!
 //! A script is also a module: what its chunk returns is what
 //! `h7.require(name)` gives another script (`local motion =
@@ -71,7 +77,9 @@ pub struct ScriptCommand {
 /// What to load.
 #[derive(Default)]
 pub struct Setup {
-    /// Folders of `*.luau` files (missing folders are fine).
+    /// Folders of `*.luau` files and plugin folders (`<name>/init.luau`),
+    /// earliest first: a later one's plugin replaces an earlier one's of
+    /// the same name. Missing folders are fine.
     pub dirs: Vec<PathBuf>,
     /// An embedded script loaded first, as `builtin.luau`; its commands are
     /// H7's own and go before the user's.
@@ -79,7 +87,8 @@ pub struct Setup {
     /// H7's bundled scripts: file name and code, loaded after the built-in
     /// one and before the user's.
     pub bundled: Vec<(&'static str, &'static str)>,
-    /// Bundled scripts not to load, by file name with or without `.luau`.
+    /// Plugins not to load, bundled or the user's, by name with or without
+    /// `.luau`.
     pub disabled: Vec<String>,
     /// Gives scripts `h7.rename_chat`, `h7.pin_chat` and `h7.config`.
     pub core: Option<Arc<Core>>,
@@ -139,7 +148,7 @@ struct Registry {
 enum Source {
     /// Its file name and code.
     Code(String, String),
-    /// A bundled script `plugins.disabled` turns off.
+    /// A plugin `plugins.disabled` turns off.
     Disabled,
     /// A file that could not be read: the error.
     Unreadable(String),
@@ -179,7 +188,12 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
         Some(Source::Unreadable(error)) => {
             return Err(needs(name, &format!("could not be read: {error}")));
         }
-        None => return Err(needs(name, &format!("is missing (no {name}.luau)"))),
+        None => {
+            return Err(needs(
+                name,
+                &format!("is missing (no {name}.luau or {name}/init.luau)"),
+            ));
+        }
     };
     let outer = {
         let mut r = registry.borrow_mut();
@@ -294,7 +308,7 @@ impl Scripts {
 
     /// Reloads all scripts when a file was added, changed or removed.
     pub fn reload_if_changed(&mut self) -> bool {
-        if stamps(&self.setup.dirs) == self.stamps {
+        if stamps(&scan(&self.setup.dirs)) == self.stamps {
             return false;
         }
         self.reload();
@@ -308,13 +322,21 @@ impl Scripts {
             output,
             ..Registry::default()
         }));
-        self.stamps = stamps(&self.setup.dirs);
+        let found = scan(&self.setup.dirs);
+        self.stamps = stamps(&found);
         if let Err(e) = api::install(&self.lua, &self.registry, &self.setup) {
             self.error("h7", &e);
             return;
         }
         // Every script by name, in load order: the built-in, the bundled
-        // ones, then the user's; a user's replaces a bundled one.
+        // ones, then the user's; a user's replaces a bundled one, and a
+        // later folder's an earlier one's.
+        let off = |name: &str| {
+            self.setup
+                .disabled
+                .iter()
+                .any(|d| module_name(d) == module_name(name))
+        };
         let mut order = Vec::new();
         let mut sources = BTreeMap::new();
         if let Some(code) = self.setup.builtin {
@@ -322,33 +344,37 @@ impl Scripts {
             sources.insert(name.clone(), Source::Code(BUILTIN.into(), code.into()));
             order.push(name);
         }
-        let users: Vec<String> = self.stamps.iter().map(|(p, _)| script_name(p)).collect();
+        let users: BTreeSet<&str> = found
+            .iter()
+            .filter(|f| f.entry)
+            .map(|f| f.name.as_str())
+            .collect();
         for (file, code) in self.setup.bundled.clone() {
-            if users.iter().any(|u| u == file) {
+            let name = module_name(file).to_string();
+            if users.contains(name.as_str()) {
                 continue;
             }
-            let off = self
-                .setup
-                .disabled
-                .iter()
-                .any(|d| d == file || format!("{d}.luau") == file);
-            let name = module_name(file).to_string();
-            if off {
+            if off(&name) {
                 sources.insert(name, Source::Disabled);
             } else {
                 sources.insert(name.clone(), Source::Code(file.into(), code.into()));
                 order.push(name);
             }
         }
-        for (path, _) in &self.stamps {
-            let file = script_name(path);
-            let name = module_name(&file).to_string();
-            let source = match fs::read_to_string(path) {
-                Ok(code) => Source::Code(file, code),
-                Err(e) => Source::Unreadable(e.to_string()),
+        for f in &found {
+            let source = if f.entry && off(&f.name) {
+                Source::Disabled
+            } else {
+                match fs::read_to_string(&f.path) {
+                    Ok(code) => Source::Code(f.file.clone(), code),
+                    Err(e) => Source::Unreadable(e.to_string()),
+                }
             };
-            sources.insert(name.clone(), source);
-            order.push(name);
+            let disabled = matches!(source, Source::Disabled);
+            sources.insert(f.name.clone(), source);
+            if f.entry && !disabled {
+                order.push(f.name.clone());
+            }
         }
         self.registry.borrow_mut().sources = sources;
         // A script that needs another loads it first, from `h7.require`;
@@ -546,24 +572,82 @@ impl Scripts {
 
 const BUILTIN: &str = "builtin.luau";
 
-fn script_name(path: &Path) -> String {
+fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
 }
 
-/// The script files and their change times, sorted by path.
-fn stamps(dirs: &[PathBuf]) -> Vec<(PathBuf, Option<SystemTime>)> {
-    let mut found: Vec<_> = dirs
-        .iter()
-        .flat_map(|dir| fs::read_dir(dir).into_iter().flatten())
+/// A script file in one of the folders.
+struct Found {
+    path: PathBuf,
+    /// Its module name: `hello`, `motion`, `motion/easings`.
+    name: String,
+    /// How errors name it: `hello.luau`, `motion/init.luau`.
+    file: String,
+    /// A loose script or a plugin's `init.luau`: it loads by itself. A
+    /// plugin's other files load only when required.
+    entry: bool,
+    time: Option<SystemTime>,
+}
+
+/// The `*.luau` files directly in `dir`, sorted by path.
+fn luau_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|e| e == "luau") && p.is_file())
-        .map(|p| {
-            let time = fs::metadata(&p).and_then(|m| m.modified()).ok();
-            (p, time)
-        })
         .collect();
-    found.sort();
-    found
+    files.sort();
+    files
+}
+
+/// Every script in `dirs`, folder by folder in order: the loose scripts,
+/// then each plugin folder's files.
+fn scan(dirs: &[PathBuf]) -> Vec<Found> {
+    let found = |path: PathBuf, name: String, file: String, entry: bool| {
+        let time = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        Found {
+            path,
+            name,
+            file,
+            entry,
+            time,
+        }
+    };
+    let mut all = Vec::new();
+    for dir in dirs {
+        for path in luau_files(dir) {
+            let file = file_name(&path);
+            let name = module_name(&file).to_string();
+            all.push(found(path, name, file, true));
+        }
+        let mut plugins: Vec<PathBuf> = fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.join("init.luau").is_file())
+            .collect();
+        plugins.sort();
+        for plugin in plugins {
+            let folder = file_name(&plugin);
+            for path in luau_files(&plugin) {
+                let file = file_name(&path);
+                let entry = file == "init.luau";
+                let name = if entry {
+                    folder.clone()
+                } else {
+                    format!("{folder}/{}", module_name(&file))
+                };
+                all.push(found(path, name, format!("{folder}/{file}"), entry));
+            }
+        }
+    }
+    all
+}
+
+/// The script files and their change times.
+fn stamps(found: &[Found]) -> Vec<(PathBuf, Option<SystemTime>)> {
+    found.iter().map(|f| (f.path.clone(), f.time)).collect()
 }

@@ -1,7 +1,7 @@
 //! The Luau runtime lives on its own thread (Lua state cannot move between
 //! threads). There is one runtime per folder: the built-ins, H7's bundled
-//! scripts, the user's scripts in `<home>/scripts` and the folder's
-//! `.h7/scripts`.
+//! scripts, the installed plugins in `<home>/plugins`, the user's scripts
+//! in `<home>/scripts` and the folder's `.h7/scripts`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -291,6 +291,7 @@ impl Host {
                 .collect();
             Scripts::load_with(Setup {
                 dirs: vec![
+                    core.h7_home().join("plugins"),
                     core.h7_home().join("scripts"),
                     cwd.join(".h7").join("scripts"),
                 ],

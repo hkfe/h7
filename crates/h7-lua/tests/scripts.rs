@@ -676,7 +676,7 @@ fn a_missing_turned_off_or_broken_dependency_is_a_clear_notice() {
     assert_eq!(
         errors[1..],
         [
-            "script a.luau: needs the nowhere plugin, which is missing (no nowhere.luau)",
+            "script a.luau: needs the nowhere plugin, which is missing (no nowhere.luau or nowhere/init.luau)",
             "script b.luau: needs the off plugin, which is turned off (plugins.disabled in config.toml)",
             "script c.luau: needs the broken plugin, which failed to load",
             "script e.luau: plugins need each other in a cycle: d -> e -> d",
@@ -741,4 +741,79 @@ fn motion_is_kept_with_the_theme_and_its_spans_animate() {
             ..Anim::default()
         })
     );
+}
+
+#[test]
+fn plugin_folders_load_their_init_and_require_their_modules() {
+    let world = World::new();
+    let plugins = world.temp.path().join("plugins");
+    let lib = plugins.join("lib");
+    fs::create_dir_all(&lib).unwrap();
+    fs::write(
+        lib.join("init.luau"),
+        r#"local util = h7.require("lib/util")
+           return { name = "lib " .. util.word }"#,
+    )
+    .unwrap();
+    fs::write(lib.join("util.luau"), r#"return { word = "folder" }"#).unwrap();
+    fs::write(lib.join("plugin.toml"), "name = \"lib\"\n").unwrap();
+    // Not a plugin: no init.luau.
+    fs::create_dir_all(plugins.join("loose")).unwrap();
+    fs::write(plugins.join("loose").join("x.luau"), "error('never')").unwrap();
+    world.script(
+        "user.luau",
+        r#"local m = h7.require("lib")
+           h7.command("which", "", function(_, ctx) ctx.notify(m.name) end)"#,
+    );
+    let load = |disabled: Vec<String>| {
+        Scripts::load_with(Setup {
+            dirs: vec![plugins.clone(), world.scripts_dir.clone()],
+            disabled,
+            ..Setup::default()
+        })
+    };
+    let mut scripts = load(vec![]);
+    assert_eq!(pieces(&mut scripts), []);
+    scripts.run_command("which", "", None);
+    assert_eq!(pieces(&mut scripts), [notice("lib folder")]);
+
+    // plugins.disabled turns off a user's plugin too.
+    let mut scripts = load(vec!["lib".into()]);
+    assert_eq!(
+        pieces(&mut scripts),
+        [UiPiece::Notice {
+            text: "script user.luau: needs the lib plugin, which is turned off (plugins.disabled in config.toml)".into(),
+            level: Level::Error,
+        }]
+    );
+
+    // A later folder's script of the same name replaces the plugin.
+    world.script("lib.luau", r#"return { name = "loose" }"#);
+    let mut scripts = load(vec![]);
+    scripts.run_command("which", "", None);
+    assert_eq!(pieces(&mut scripts), [notice("loose")]);
+}
+
+#[test]
+fn changing_a_plugin_folders_file_reloads() {
+    let world = World::new();
+    let plugins = world.temp.path().join("plugins");
+    let hello = plugins.join("hello");
+    fs::create_dir_all(&hello).unwrap();
+    fs::write(hello.join("init.luau"), r#"h7.require("hello/words")"#).unwrap();
+    let words = hello.join("words.luau");
+    fs::write(&words, r#"h7.command("hi", "One", function() end)"#).unwrap();
+    let mut scripts = Scripts::load(vec![plugins.clone()]);
+    assert_eq!(scripts.commands()[0].script, "hello/words.luau");
+    assert!(!scripts.reload_if_changed());
+    fs::write(&words, r#"h7.command("hi", "Two", function() end)"#).unwrap();
+    let later = SystemTime::now() + Duration::from_secs(5);
+    fs::File::options()
+        .write(true)
+        .open(&words)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    assert!(scripts.reload_if_changed());
+    assert_eq!(scripts.commands()[0].description, "Two");
 }
