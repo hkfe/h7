@@ -24,7 +24,7 @@ import type { App } from "../state/app"
 import { type Line, type Style, clip, fill, plain, span, width, wrapHanging } from "../view/text"
 import { box } from "./box"
 import { agentScreen } from "./agent"
-import { pluginScreen, popupBox, spun } from "./plugin"
+import { pluginScreen, popupBox } from "./plugin"
 import { type Queue, approvalBox, questionBox } from "./cards"
 import { statusLine, topLine, workingLine } from "./chrome"
 import { inputBox, MAX_INPUT_ROWS } from "./composer"
@@ -55,7 +55,19 @@ export interface Screen {
 const DIM: Style = { fg: "dim" }
 const ACCENT: Style = { fg: "accent" }
 
+/**
+ * The window at `now`: laid out, then every span that moves drawn for this
+ * moment. `app.animator.next` says when it next looks different.
+ */
 export function screen(app: App, columns: number, rows: number, now = app.now()): Screen {
+  app.animator.begin(now)
+  app.moves(now)
+  const s = layout(app, columns, rows, now)
+  const moved = (lines: Line[], slot: string) => app.animator.lines(lines, slot, app.motion, app.palette)
+  return { ...s, top: moved(s.top, "top"), chat: moved(s.chat, "chat"), overlay: moved(s.overlay, "overlay"), bottom: moved(s.bottom, "bottom") }
+}
+
+function layout(app: App, columns: number, rows: number, now: number): Screen {
   columns = Math.max(10, columns)
   rows = Math.max(3, rows)
   app.size = { columns, rows }
@@ -118,12 +130,19 @@ export function screen(app: App, columns: number, rows: number, now = app.now())
   // A script's popup: at the right over the bottom of the chat, the chat still showing to its left.
   const popup = [...app.popups.values()].pop()
   if (popup && overlay.length === 0) {
-    const boxRows = popupBox(popup, columns, shown - 1, now)
-    const left = width(plain(boxRows[0]!.slice(0, 1)))
+    const drawn = popupBox(popup, columns, shown - 1)
+    const left = width(plain(drawn[0]!.slice(0, 1)))
+    // The box without its margin, blending into new lines if it has a transition.
+    const boxRows = app.blend(
+      `popup:${popup.key}`,
+      drawn.map((row) => row.slice(1)),
+      popup.transition,
+      now,
+    )
     boxRows.forEach((row, i) => {
       const at = shown - boxRows.length + i
       if (at < 0) return
-      chat[at] = [...fill(clip(chat[at] ?? [], left), left), ...row.slice(1)]
+      chat[at] = [...fill(clip(chat[at] ?? [], left), left), ...row]
     })
   }
   const owners = all.owners.slice(0, shown)
@@ -132,7 +151,7 @@ export function screen(app: App, columns: number, rows: number, now = app.now())
   let cursor: [number, number] | undefined
   const at = input.cursor
   if (at && app.recentSelected === undefined && cut === 0) cursor = [at[0], boxTop + at[1]]
-  return { columns, rows, top, chat, chatTop: top.length, owners, overlay: spun(overlay, now), bottom: spun(bottom, now), cursor }
+  return { columns, rows, top, chat, chatTop: top.length, owners, overlay, bottom, cursor }
 }
 
 /** `1 of 2`, the next ask, and whether a draft waits in the composer. */

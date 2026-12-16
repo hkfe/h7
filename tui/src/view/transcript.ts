@@ -93,13 +93,19 @@ const T2: Style = { fg: "t2" }
 const T3: Style = { fg: "t3" }
 const T4: Style = { fg: "t4" }
 
+/** A script's few words for a thought, and their look. */
+export interface Label {
+  text: string
+  style?: Style
+}
+
 /** A block: one item, or a batch of tools. */
 type Block = { kind: "item"; index: number } | { kind: "batch"; first: number; last: number; closed: boolean }
 
 export class Transcript {
   items: Item[] = []
-  /** Short labels scripts gave thoughts, by the thought's id. */
-  labels = new Map<string, string>()
+  /** Short labels scripts gave thoughts, by the thought's id, with their style (a fade in, say). */
+  labels = new Map<string, Label>()
   private cache = new Map<Item, { key: string; lines: Line[] }>()
 
   /** `cwd`: the folder paths are shown relative to. */
@@ -184,9 +190,10 @@ export class Transcript {
     return undefined
   }
 
-  /** A script's label for thought `id`. */
-  label(id: string, text: string) {
-    this.labels.set(id, text)
+  /** A script's label for thought `id`; empty text removes it. */
+  label(id: string, text: string, style?: Style) {
+    if (text) this.labels.set(id, style ? { text, style } : { text })
+    else this.labels.delete(id)
   }
 
   notice(text: string, level: "info" | "warn" | "error" = "info") {
@@ -296,7 +303,7 @@ export class Transcript {
     const item = this.items[i]!
     const shown = item.kind === "assistant" ? options.shown?.(item) : undefined
     const label = item.kind === "thinking" && item.id ? this.labels.get(item.id) : undefined
-    const key = `${columns}:${open}:${label ?? ""}`
+    const key = `${columns}:${open}:${label ? JSON.stringify(label) : ""}`
     let cached = this.cache.get(item)
     const keep = finished(item) && shown === undefined
     if (!cached || cached.key !== key || !keep) {
@@ -364,7 +371,7 @@ export function itemLines(
   cwd: string,
   spinner?: string,
   now?: number,
-  label?: string,
+  label?: Label,
   waits = false,
 ): Line[] {
   switch (item.kind) {
@@ -428,7 +435,7 @@ function thinkingLines(
   open: boolean,
   spinner?: string,
   now?: number,
-  label?: string,
+  label?: Label,
 ): Line[] {
   const text = item.text.trim()
   if (!item.done) {
@@ -436,9 +443,9 @@ function thinkingLines(
     return [[span(spinner ?? "∙", { fg: "think" }), span(" "), span("thinking", T2), ...took]]
   }
   const secs = item.ms !== undefined ? ` for ${Math.max(1, Math.round(item.ms / 1000))}s` : ""
-  const about = label ? ` about ${label}` : ""
+  const about: Line = label ? [span(" about ", T3), span(label.text, { ...T3, ...label.style })] : []
   if (!text) return [[span("·", T4), span(" "), span(`thought${secs}`, T3)]]
-  const head: Line = [span(open ? "−" : "▸", { fg: "think" }), span(" "), span(`thought${secs}${about}`, T3)]
+  const head: Line = [span(open ? "−" : "▸", { fg: "think" }), span(" "), span(`thought${secs}`, T3), ...about]
   if (!open) return [head]
   const rows = text.split("\n").flatMap((row) => wrapHanging([span("  "), span("│ ", T4), span(row, { fg: "think_txt", italic: true })], columns))
   return [head, ...rows]

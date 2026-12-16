@@ -1,21 +1,20 @@
 // The full-screen window: the frame from `screen`, drawn with OpenTUI on
-// the terminal's own background. It redraws on every change and on
-// resize, and runs a frame clock (about 60 fps) only while something
-// moves: the spinner, a streamed answer catching up, the wheel easing.
-// Idle, it draws nothing. The top bar, the chat, the box over it and the
+// the terminal's own background. Changes and animations all go through
+// one frame clock (`ui/clock`): at most one redraw and one paint a frame,
+// at a steady 60 fps (the motion piece's `fps`, lower if the terminal
+// cannot keep up) only while something moves: a spinner, a light, a fade,
+// a streamed answer catching up, the wheel. Idle, it draws nothing. The top bar, the chat, the box over it and the
 // input are each their own text, so a mouse selection takes chat text only.
 
-import { type MouseEvent, type Selection, TextRenderable } from "@opentui/core"
+import { type Clock, type MouseEvent, type Selection, TextRenderable } from "@opentui/core"
 import { onResize, useRenderer } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 
 import type { App } from "../state/app"
 import type { Line } from "../view/text"
+import { FrameClock } from "./clock"
 import { screen } from "./screen"
 import { DEFAULT_BG, DEFAULT_FG, type Palette, selectionColors, styledText } from "./theme"
-
-/** The frame clock's period while something moves. */
-const FRAME_MS = 16
 
 /** Lines as one text node; redrawn only when they change. */
 function Lines(props: {
@@ -55,30 +54,48 @@ function Lines(props: {
   )
 }
 
-export function Window(props: { app: App }) {
+export function Window(props: {
+  app: App
+  /** Timers for the frame clock (the renderer's clock in tests). */
+  timers?: Pick<Clock, "setTimeout" | "clearTimeout">
+  /** How long frames take, for the frame clock's rate (tests make them slow). */
+  perf?: () => number
+  /** Hears the frame clock, for tests. */
+  onClock?: (clock: FrameClock) => void
+}) {
   const renderer = useRenderer()
   const app = props.app
   const [rev, setRev] = createSignal(0)
   const bump = () => setRev((n) => n + 1)
   let burstTimer: ReturnType<typeof setTimeout> | undefined
   let toastTimer: ReturnType<typeof setTimeout> | undefined
-  let frameTimer: ReturnType<typeof setTimeout> | undefined
-  let lastKey = ""
+  const timers = props.timers ?? { setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms), clearTimeout: (h: unknown) => clearTimeout(h as number) }
 
-  // The frame clock: runs while something moves, redraws when the frame would differ.
-  const tick = () => {
-    frameTimer = undefined
-    const { key, moving, wakeIn } = app.animate()
-    if (key !== lastKey) {
-      lastKey = key
+  // The frame clock: in a frame that is due, the window is laid out and drawn once, then painted.
+  const clock = new FrameClock(
+    {
+      now: () => app.now(),
+      setTimeout: (fn, ms) => timers.setTimeout(fn, ms),
+      clearTimeout: (h) => timers.clearTimeout(h as ReturnType<typeof setTimeout>),
+      onAnimationTick: (fps, tick) => renderer.onAnimationTick(fps, tick),
+    },
+    () => {
+      app.animate()
       bump()
-    }
-    if (moving) frameTimer = setTimeout(tick, FRAME_MS)
-    else if (wakeIn !== undefined) frameTimer = setTimeout(tick, wakeIn)
-  }
-  const wake = () => {
-    if (frameTimer === undefined) frameTimer = setTimeout(tick, FRAME_MS)
-  }
+      return app.animator.next
+    },
+    () => app.motion.fps,
+    props.perf,
+  )
+  props.onClock?.(clock)
+  // Frames the clock did not start (a key, an event) draw what changed, before they paint.
+  const frame = async () => clock.frame()
+  renderer.setFrameCallback(frame)
+  const painted = () => clock.painted()
+  const dropped = () => clock.dropped()
+  renderer.on("frame", painted)
+  renderer.on("frame:dropped", dropped)
+  const wake = () => clock.changed()
 
   const changed = () => {
     const due = app.burst.deadline()
@@ -88,9 +105,8 @@ export function Window(props: { app: App }) {
     }
     if (app.toast) {
       clearTimeout(toastTimer)
-      toastTimer = setTimeout(bump, Math.max(0, app.toast.until - app.now()) + 10)
+      toastTimer = setTimeout(wake, Math.max(0, app.toast.until - app.now()) + 10)
     }
-    bump()
     wake()
   }
   app.onChange(changed)
@@ -107,16 +123,19 @@ export function Window(props: { app: App }) {
   }
   renderer.on("selection", copy)
   onCleanup(() => {
-    clearTimeout(frameTimer)
+    clock.dispose()
     clearTimeout(burstTimer)
     clearTimeout(toastTimer)
+    renderer.removeFrameCallback(frame)
+    renderer.off("frame", painted)
+    renderer.off("frame:dropped", dropped)
     renderer.off("selection", copy)
   })
   // A selection is of what is on screen: a new layout ends it.
   onResize(() => {
     renderer.clearSelection()
     app.scroll.release()
-    bump()
+    wake()
   })
   // The terminal's own background, everywhere.
   renderer.setBackgroundColor(DEFAULT_BG)

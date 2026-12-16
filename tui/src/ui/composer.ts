@@ -10,6 +10,7 @@
 
 import type { App } from "../state/app"
 import { type Line, type Style, clip, fill, span, width as columnsOf } from "../view/text"
+import { glow, resolve } from "./motion"
 import { hex, mix } from "./theme"
 
 /** The most rows the composer grows to; then it scrolls. */
@@ -39,32 +40,37 @@ export function composerLines(app: App, width: number, rows = MAX_INPUT_ROWS): {
   return { lines, cursor: [cursor[1], cursor[0] - first] }
 }
 
-/** The light along the top edge, `null` when none runs. */
-export function bead(app: App, now: number): { speed: number; peak: number; t: number } | null {
+/** The light along the top edge: its preset (`bead`, or `bead_idle`) and how far in it is; `null` when none runs. */
+export function bead(app: App, now: number): { preset: string; t: number } | null {
+  if (app.motion.reduced) return null
   const elapsed = app.workingFor(now)
-  if (elapsed !== undefined && app.cards.length === 0) return { speed: 40, peak: 1, t: elapsed }
-  if (elapsed === undefined && app.agentsRunning()) return { speed: 85, peak: 0.42, t: now }
+  if (elapsed !== undefined && app.cards.length === 0) return { preset: "bead", t: elapsed }
+  if (elapsed === undefined && app.agentsRunning()) return { preset: "bead_idle", t: now }
   return null
 }
 
-/** The top edge, `columns` wide, with the light on it at `now`. */
+/** The top edge, `columns` wide, with the light on it at `now`, moving a fraction of a cell each frame. */
 function topEdge(app: App, columns: number, now: number): Line {
   const light = bead(app, now)
   if (!light) return [span(`┌${"─".repeat(columns - 2)}┐`, BORDER)]
-  const span_ = columns - 2
-  const pos = 1 + (Math.floor(light.t / light.speed) % (span_ + 30)) - 15
+  const r = resolve(app.motion, { preset: light.preset })
+  app.animator.need(0)
+  const cycle = r.ms + r.delay
+  const phase = light.t % cycle
+  // From the left end to the right one, half the light showing at each, then a rest of `delay_ms`.
+  const pos = phase < r.ms ? -r.width / 2 + (columns + r.width) * (phase / r.ms) : -2 * r.width
   const base = hex("t4", app.palette) ?? "t4"
   const line: Line = [span("┌", BORDER)]
   let run = ""
   for (let c = 1; c < columns - 1; c++) {
-    const d = Math.abs(c - pos)
-    if (d >= 12) {
+    const g = glow(Math.abs(c - pos), r.width) * r.strength
+    if (g <= 0) {
       run += "─"
       continue
     }
     if (run) line.push(span(run, BORDER))
     run = ""
-    line.push(span("─", { fg: mix(base, "accent", light.peak * (1 - d / 12) ** 1.6, app.palette) }))
+    line.push(span("─", { fg: mix(base, r.to ?? "accent", g, app.palette) }))
   }
   if (run) line.push(span(run, BORDER))
   line.push(span("┐", BORDER))

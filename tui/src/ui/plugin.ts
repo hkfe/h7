@@ -1,24 +1,14 @@
 // What scripts draw: full-window screens (the agents dashboard, the
-// screensaver) and popups over the chat (the tasks tree). Spans styled
-// `spin` turn as a spinner.
+// screensaver) and popups over the chat (the tasks tree). A screen with a
+// `transition` blends into its new lines (`ui/blend`); spans that move
+// (`spin`, an `anim`) are drawn each frame by `ui/motion`.
 
 import type { App, PluginPopup, PluginScreen } from "../state/app"
 import { type Line, type Style, clip, fill, plain, span, width } from "../view/text"
 import type { Screen } from "./screen"
-import { spinnerFrame } from "./spinner"
 
 const T3: Style = { fg: "t3" }
 const T4: Style = { fg: "t4" }
-
-/** `lines` with each `spin` span showing the spinner's frame at `now`. */
-export function spun(lines: Line[], now: number): Line[] {
-  return lines.map((line) => (line.some((s) => s.style?.spin) ? line.map((s) => (s.style?.spin ? { ...s, text: spinnerFrame(now) } : s)) : line))
-}
-
-/** Whether any of `lines` has a span that spins. */
-export function spins(lines: Line[]): boolean {
-  return lines.some((line) => line.some((s) => s.style?.spin))
-}
 
 /**
  * A script's screen, the whole window: its lines from the top, the
@@ -27,7 +17,7 @@ export function spins(lines: Line[]): boolean {
  */
 export function pluginScreen(app: App, piece: PluginScreen, columns: number, rows: number, now: number): Screen {
   const hint = piece.hint ? [piece.hint] : []
-  const lines = spun(piece.lines, now).slice(0, Math.max(0, rows - hint.length))
+  const lines = app.blend(`screen:${piece.key}`, piece.lines, piece.transition, now).slice(0, Math.max(0, rows - hint.length))
   const room = rows - lines.length - hint.length
   let view: Line[] = []
   const agent = piece.view ? app.agentOf(piece.view) : undefined
@@ -35,7 +25,7 @@ export function pluginScreen(app: App, piece: PluginScreen, columns: number, row
     const brief = briefRows(app.agentBrief(agent.id) || agent.name, agent.n, app.agents.size, columns)
     const body = app.agentTranscript(agent.id).rows(columns, {
       expanded: () => false,
-      spinner: agent.state === "running" ? spinnerFrame(now) : undefined,
+      spinner: agent.state === "running" ? app.spin(now) : undefined,
       now,
     }).lines
     const all = [...brief, [], ...body]
@@ -43,7 +33,7 @@ export function pluginScreen(app: App, piece: PluginScreen, columns: number, row
   }
   const chat = [...lines, ...view]
   while (chat.length < rows - hint.length) chat.push([])
-  return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: [], bottom: spun(hint, now), cursor: undefined }
+  return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: [], bottom: hint, cursor: undefined }
 }
 
 /** The brief on its band, as in the agent view, a column in. */
@@ -71,7 +61,7 @@ function briefRows(prompt: string, n: number, total: number, columns: number): L
  * from the edge; its title and `right` on the top edge, its footer on the
  * bottom edge, its lines between. `width` is the box's, borders included.
  */
-export function popupBox(piece: PluginPopup, columns: number, room: number, now: number): Line[] {
+export function popupBox(piece: PluginPopup, columns: number, room: number): Line[] {
   const w = Math.max(12, Math.min(piece.width ?? 60, columns - 2))
   const inner = w - 2
   const left = Math.max(0, columns - 2 - w)
@@ -81,7 +71,7 @@ export function popupBox(piece: PluginPopup, columns: number, room: number, now:
   const topRule = Math.max(0, inner - width(plain(title)) - width(plain(right)))
   const footer: Line = piece.footer ? [span(" ", T4), span(piece.footer, T3), span(" ─", T4)] : [span("─", T4)]
   const bottomRule = Math.max(0, inner - width(plain(footer)))
-  const body = spun(piece.lines, now).map((line) => [pad, span("│", T4), ...fill(clip(line, inner), inner), span("│", T4)])
+  const body = piece.lines.map((line) => [pad, span("│", T4), ...fill(clip(line, inner), inner), span("│", T4)])
   const keep = Math.max(0, room - 2)
   const shown = body.length > keep ? body.slice(0, keep) : body
   return [

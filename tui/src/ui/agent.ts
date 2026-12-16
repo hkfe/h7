@@ -18,7 +18,7 @@ import type { App } from "../state/app"
 import { type Line, type Style, clip, fill, plain, span, width, wrap } from "../view/text"
 import { clock, statusLine } from "./chrome"
 import type { Screen } from "./screen"
-import { spinnerFrame } from "./spinner"
+import { FALLBACK_MOTION } from "./motion"
 
 const T1: Style = { fg: "t1" }
 const T2: Style = { fg: "t2" }
@@ -27,11 +27,16 @@ const T4: Style = { fg: "t4" }
 const HEAD = "head_bg"
 const RAIL: Style = { fg: "agent_rail" }
 
-/** An agent's state as a glyph and a word, in its colour. */
-export function stateMark(agent: Agent, now: number): { glyph: string; word: string; style: Style } {
+/** An agent's state as a glyph and a word, in its colour; a running one's glyph spins. */
+export function stateMark(agent: Agent, _now?: number): { glyph: string; word: string; style: Style; glyphStyle?: Style } {
   switch (agent.state) {
     case "running":
-      return { glyph: spinnerFrame(now + agent.n * 37), word: "running", style: { fg: "agent" } }
+      return {
+        glyph: FALLBACK_MOTION.presets.spinner!.frames![0]!,
+        word: "running",
+        style: { fg: "agent" },
+        glyphStyle: { fg: "agent", anim: { preset: "spinner" } },
+      }
     case "waiting":
       return { glyph: "◆", word: "waiting", style: { fg: "accent", bold: true } }
     case "done":
@@ -58,7 +63,7 @@ function header(app: App, agent: Agent, columns: number, now: number): Line {
     span(`agent ${agent.n}/${total}: `, bg("agent", true)),
     span(agent.name, bg("t0b", true)),
     span(" · ", bg("t3")),
-    span(mark.glyph, { ...mark.style, bg: HEAD }),
+    span(mark.glyph, { ...(mark.glyphStyle ?? mark.style), bg: HEAD }),
     span(` ${mark.word}`, { ...mark.style, bg: HEAD }),
     span(` ${clock(agentTime(agent, now))}`, bg("t2")),
   ]
@@ -102,7 +107,7 @@ function notice(agent: Agent, columns: number, now: number): Line[] {
   }[agent.state]
   const keys: Line = [span("[ ]", T2), span(" other agents · ", T3), span("esc", T2), span(" back to the main chat", T3)]
   const inner = columns - 4
-  const left: Line = [span(mark.glyph, mark.style), span(" ", T1), span(say, T2)]
+  const left: Line = [span(mark.glyph, mark.glyphStyle ?? mark.style), span(" ", T1), span(say, T2)]
   const gap = Math.max(1, inner - width(plain(left)) - width(plain(keys)))
   const label: Line = [span("─ ", T4), span("read-only", T2), span(" ", T4)]
   return [
@@ -121,7 +126,7 @@ export function agentScreen(app: App, agent: Agent, columns: number, rows: numbe
   const transcript = app.agentTranscript(agent.id)
   const body = transcript.rows(columns - 1, {
     expanded: (i) => app.agentExpanded.has(i),
-    spinner: agent.state === "running" ? spinnerFrame(now) : undefined,
+    spinner: agent.state === "running" ? app.spin(now) : undefined,
     now,
   })
   // The transcript starts in the second column: the rail takes the first.
