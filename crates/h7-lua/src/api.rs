@@ -10,12 +10,12 @@ use h7_core::Session;
 use h7_protocol::{KeyBinding, Level, ScreenView, UiPiece};
 use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods, Value};
 
-use crate::{BUILTIN, Pick, Registry, ScriptCommand, Setup, Size, View, ui};
+use crate::{BUILTIN, Pick, Registry, ScriptCommand, Setup, Size, View, require, ui};
 
 /// Sets the global `h7` table: `h7.command(name, description, fn)`,
 /// `h7.on(event_kind, fn)`, `h7.theme(name, colors)`,
 /// `h7.key(key, description, fn(ctx), opts?)`, `h7.config(key)`,
-/// `h7.sessions()`, and with a core `h7.rename_chat(id, name)` and
+/// `h7.sessions()`, `h7.require(name)` (another script's module), and with a core `h7.rename_chat(id, name)` and
 /// `h7.pin_chat(id, pinned)`.
 pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Result<()> {
     let core = setup.core.clone();
@@ -93,6 +93,11 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
                 None => Ok(Value::Nil),
             }
         })?,
+    )?;
+    let r = Rc::clone(registry);
+    h7.set(
+        "require",
+        lua.create_function(move |lua, name: String| require(lua, &r, &name))?,
     )?;
     let sessions = setup.sessions.clone();
     h7.set(

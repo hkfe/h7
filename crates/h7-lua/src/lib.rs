@@ -10,7 +10,7 @@
 //! ```
 //!
 //! `h7` also has `theme(name, colors)`, `key(key, description, fn(ctx),
-//! opts?)`, `config(key)` and `sessions()`. `ctx` has `session` (nil
+//! opts?)`, `config(key)`, `sessions()` and `require(name)`. `ctx` has `session` (nil
 //! without one), `size` (`{columns, rows}` when a key sent it),
 //! `notify(text, level?)`, `status(text_or_spans, style?)`,
 //! `pick(title, options, fn(index))`, `panel(key, title, lines)`,
@@ -23,6 +23,12 @@
 //! file name replaces one, and `plugins.disabled` in `config.toml` turns
 //! one off.
 //!
+//! A script is also a module: what its chunk returns is what
+//! `h7.require(name)` gives another script (`local motion =
+//! h7.require("motion")`). A script that needs another loads after it,
+//! whatever their file names; a missing, turned-off or broken dependency
+//! is an `error` notice for the script that needs it, and a cycle too.
+//!
 //! Scripts are the user's own code and are trusted. An error in one is
 //! reported and never stops H7.
 
@@ -30,7 +36,7 @@ mod api;
 mod ui;
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -40,7 +46,7 @@ use std::time::SystemTime;
 
 use h7_core::{Core, Session};
 pub use h7_protocol::{KeyBinding, Level, SessionInfo, UiPiece};
-use mlua::{Function, Lua, LuaSerdeExt};
+use mlua::{Function, Lua, LuaSerdeExt, Value};
 use serde::Serialize;
 
 /// A UI piece a script wants shown. `ui_id`s are unique in the process.
@@ -116,6 +122,127 @@ struct Registry {
     theme: Option<UiPiece>,
     keys: Vec<(KeyBinding, String, Function)>,
     views: BTreeMap<String, View>,
+    /// Every script that may load, by name without `.luau`.
+    sources: BTreeMap<String, Source>,
+    /// What each loaded script returned: its module.
+    modules: BTreeMap<String, Value>,
+    /// Scripts that failed to load; they are not tried again.
+    failed: BTreeSet<String>,
+    /// The scripts being loaded, outermost first: a cycle shows here.
+    stack: Vec<String>,
+}
+
+/// Where a script comes from, as `h7.require` finds it.
+#[derive(Clone)]
+enum Source {
+    /// Its file name and code.
+    Code(String, String),
+    /// A bundled script `plugins.disabled` turns off.
+    Disabled,
+    /// A file that could not be read: the error.
+    Unreadable(String),
+}
+
+/// `motion.luau` -> `motion`.
+fn module_name(name: &str) -> &str {
+    name.strip_suffix(".luau").unwrap_or(name)
+}
+
+/// Loads script `name` (without `.luau`) unless it already is, and returns
+/// its module. A dependency it requires loads first, from inside it.
+fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua::Result<Value> {
+    let source = {
+        let r = registry.borrow();
+        if let Some(module) = r.modules.get(name) {
+            return Ok(module.clone());
+        }
+        if r.stack.iter().any(|s| s == name) {
+            let mut chain: Vec<&str> = r.stack.iter().map(String::as_str).collect();
+            chain.push(name);
+            return Err(mlua::Error::runtime(format!(
+                "plugins need each other in a cycle: {}",
+                chain.join(" -> ")
+            )));
+        }
+        r.sources.get(name).cloned()
+    };
+    let (file, code) = match source {
+        Some(Source::Code(file, code)) => (file, code),
+        Some(Source::Disabled) => {
+            return Err(needs(
+                name,
+                "is turned off (plugins.disabled in config.toml)",
+            ));
+        }
+        Some(Source::Unreadable(error)) => {
+            return Err(needs(name, &format!("could not be read: {error}")));
+        }
+        None => return Err(needs(name, &format!("is missing (no {name}.luau)"))),
+    };
+    let outer = {
+        let mut r = registry.borrow_mut();
+        r.stack.push(name.to_string());
+        std::mem::replace(&mut r.loading, file.clone())
+    };
+    let result = lua.load(code).set_name(format!("@{file}")).eval::<Value>();
+    let mut r = registry.borrow_mut();
+    r.loading = outer;
+    r.stack.pop();
+    match result {
+        Ok(module) => {
+            let module = if module.is_nil() {
+                Value::Boolean(true)
+            } else {
+                module
+            };
+            r.modules.insert(name.to_string(), module.clone());
+            Ok(module)
+        }
+        Err(e) => {
+            r.failed.insert(name.to_string());
+            drop(r);
+            // Its own error goes under its own name, once.
+            registry.borrow_mut().show(UiPiece::Notice {
+                text: format!("script {file}: {}", clean(&e)),
+                level: Level::Error,
+            });
+            Err(needs(name, "failed to load"))
+        }
+    }
+}
+
+/// `h7.require(name)`: the module of script `name`, loading it first if
+/// needed.
+fn require(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua::Result<Value> {
+    let name = module_name(name);
+    if registry.borrow().failed.contains(name) {
+        return Err(needs(name, "failed to load"));
+    }
+    load_module(lua, registry, name)
+}
+
+/// The error a script gets for a dependency it cannot have.
+fn needs(name: &str, why: &str) -> mlua::Error {
+    mlua::Error::runtime(format!("needs the {name} plugin, which {why}"))
+}
+
+/// An error's first line, without mlua's `runtime error: `, the callbacks'
+/// tracebacks, and the position of the `h7.require` call that raised it.
+fn clean(error: &mlua::Error) -> String {
+    let mut error = error;
+    while let mlua::Error::CallbackError { cause, .. } = error {
+        error = cause;
+    }
+    let text = match error {
+        mlua::Error::RuntimeError(text) => text.clone(),
+        other => other.to_string(),
+    };
+    let first = text.lines().next().unwrap_or_default();
+    let first = first.strip_prefix("runtime error: ").unwrap_or(first);
+    match first.find("needs the ") {
+        Some(at) => first[at..].to_string(),
+        None => first.to_string(),
+    }
 }
 
 impl Registry {
@@ -184,33 +311,60 @@ impl Scripts {
             self.error("h7", &e);
             return;
         }
+        // Every script by name, in load order: the built-in, the bundled
+        // ones, then the user's; a user's replaces a bundled one.
+        let mut order = Vec::new();
+        let mut sources = BTreeMap::new();
         if let Some(code) = self.setup.builtin {
-            self.exec(BUILTIN, code.to_string());
+            let name = module_name(BUILTIN).to_string();
+            sources.insert(name.clone(), Source::Code(BUILTIN.into(), code.into()));
+            order.push(name);
         }
         let users: Vec<String> = self.stamps.iter().map(|(p, _)| script_name(p)).collect();
-        for (name, code) in self.setup.bundled.clone() {
+        for (file, code) in self.setup.bundled.clone() {
+            if users.iter().any(|u| u == file) {
+                continue;
+            }
             let off = self
                 .setup
                 .disabled
                 .iter()
-                .any(|d| d == name || format!("{d}.luau") == name);
-            if !off && !users.iter().any(|u| u == name) {
-                self.exec(name, code.to_string());
+                .any(|d| d == file || format!("{d}.luau") == file);
+            let name = module_name(file).to_string();
+            if off {
+                sources.insert(name, Source::Disabled);
+            } else {
+                sources.insert(name.clone(), Source::Code(file.into(), code.into()));
+                order.push(name);
             }
         }
-        for (path, _) in self.stamps.clone() {
-            let name = script_name(&path);
-            match fs::read_to_string(&path) {
-                Ok(code) => self.exec(&name, code),
-                Err(e) => self.error(&name, &mlua::Error::external(e)),
-            }
+        for (path, _) in &self.stamps {
+            let file = script_name(path);
+            let name = module_name(&file).to_string();
+            let source = match fs::read_to_string(path) {
+                Ok(code) => Source::Code(file, code),
+                Err(e) => Source::Unreadable(e.to_string()),
+            };
+            sources.insert(name.clone(), source);
+            order.push(name);
         }
-    }
-
-    fn exec(&mut self, name: &str, code: String) {
-        self.registry.borrow_mut().loading = name.to_string();
-        if let Err(e) = self.lua.load(code).set_name(format!("@{name}")).exec() {
-            self.error(name, &e);
+        self.registry.borrow_mut().sources = sources;
+        // A script that needs another loads it first, from `h7.require`;
+        // each loads once, and one that failed is not tried again.
+        for name in order {
+            let done = {
+                let r = self.registry.borrow();
+                r.modules.contains_key(&name) || r.failed.contains(&name)
+            };
+            if done {
+                continue;
+            }
+            if let Err(e) = load_module(&self.lua, &self.registry, &name) {
+                // A file that could not be read; script errors are reported as they happen.
+                if self.registry.borrow_mut().failed.insert(name.clone()) {
+                    self.error(&format!("{name}.luau"), &e);
+                }
+            }
         }
     }
 
@@ -379,8 +533,7 @@ impl Scripts {
     }
 
     fn error(&self, script: &str, error: &mlua::Error) {
-        let text = error.to_string();
-        let first = text.lines().next().unwrap_or_default();
+        let first = clean(error);
         self.registry.borrow_mut().show(UiPiece::Notice {
             text: format!("script {script}: {first}"),
             level: Level::Error,
