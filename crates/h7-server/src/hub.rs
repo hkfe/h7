@@ -405,7 +405,7 @@ fn remember(kept: &mut BTreeMap<(&'static str, String), Ui>, ui: &Ui) -> bool {
             text.is_empty() && spans.as_ref().is_none_or(|s| s.is_empty()),
         ),
         UiPiece::Panel { key, lines, .. } => (("panel", key.clone()), lines.is_empty()),
-        UiPiece::Label { target, text } => (("label", target.clone()), text.is_empty()),
+        UiPiece::Label { target, text, .. } => (("label", target.clone()), text.is_empty()),
         _ => return false,
     };
     if empty {

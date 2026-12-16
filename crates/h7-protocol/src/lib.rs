@@ -20,7 +20,10 @@ pub use message::{
     UiLoadResult,
 };
 pub use shapes::{Agent, AgentState, Chat, Command, SessionInfo, Source, Todo};
-pub use ui::{Action, KeyBinding, PickOption, ScreenView, Span, Style, UiPiece};
+pub use ui::{
+    Action, Anim, AnimKind, KeyBinding, PickOption, ScreenView, Span, Style, Transition,
+    TransitionKind, UiPiece,
+};
 
 /// The protocol version both sides send in the handshake.
 pub const PROTOCOL: u32 = 2;

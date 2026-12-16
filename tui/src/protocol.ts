@@ -63,10 +63,11 @@ export type UiPiece =
   | { "kind": "action", name: Action, arg?: string }
   | { "kind": "theme", name: string, colors: Record<string, string> }
   | { "kind": "keys", bindings: Array<KeyBinding> }
-  | { "kind": "screen", key: string, lines: Array<Array<Span>>, view?: ScreenView, hint?: Array<Span>, tick_ms?: number }
-  | { "kind": "popup", key: string, title: string, right?: string, footer?: string, lines: Array<Array<Span>>, width?: number }
+  | { "kind": "screen", key: string, lines: Array<Array<Span>>, view?: ScreenView, hint?: Array<Span>, tick_ms?: number, transition?: Transition }
+  | { "kind": "popup", key: string, title: string, right?: string, footer?: string, lines: Array<Array<Span>>, width?: number, transition?: Transition }
   | { "kind": "close", key: string }
-  | { "kind": "label", target: string, text: string }
+  | { "kind": "label", target: string, text: string, style?: Style }
+  | { "kind": "motion", tokens: { [key in string]: number }, easings: { [key in string]: [number, number, number, number] }, presets: { [key in string]: Anim }, reduced: boolean, fps?: number }
 
 export type Chat = {
   id: string,
@@ -153,6 +154,7 @@ export type Style = {
   italic?: boolean,
   underline?: boolean,
   spin?: boolean,
+  anim?: Anim,
 };
 
 export type KeyBinding = {
@@ -164,6 +166,32 @@ export type KeyBinding = {
 export type ScreenView = {
   agent_id: string,
 };
+
+export type Anim = {
+  kind?: AnimKind,
+  preset?: string,
+  ms?: number,
+  ease?: string,
+  loop?: boolean,
+  delay_ms?: number,
+  from?: string,
+  to?: string,
+  strength?: number,
+  width?: number,
+  frames?: Array<string>,
+  from_value?: number,
+};
+
+export type AnimKind = "spin" | "pulse" | "sweep" | "fade" | "tween";
+
+export type Transition = {
+  kind: TransitionKind,
+  ms: number,
+  ease?: string,
+  first_only?: boolean,
+};
+
+export type TransitionKind = "fade" | "dissolve";
 
 export type Action = "resume" | "help" | "quit" | "clear_screen" | "open_agent";
 

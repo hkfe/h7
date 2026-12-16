@@ -10,7 +10,8 @@
 //! ```
 //!
 //! `h7` also has `theme(name, colors)`, `key(key, description, fn(ctx),
-//! opts?)`, `config(key)`, `sessions()` and `require(name)`. `ctx` has `session` (nil
+//! opts?)`, `motion(spec)`, `config(key)`, `sessions()` and
+//! `require(name)`. `ctx` has `session` (nil
 //! without one), `size` (`{columns, rows}` when a key sent it),
 //! `notify(text, level?)`, `status(text_or_spans, style?)`,
 //! `pick(title, options, fn(index))`, `panel(key, title, lines)`,
@@ -120,6 +121,7 @@ struct Registry {
     picks: BTreeMap<String, Pick>,
     output: Vec<Ui>,
     theme: Option<UiPiece>,
+    motion: Option<UiPiece>,
     keys: Vec<(KeyBinding, String, Function)>,
     views: BTreeMap<String, View>,
     /// Every script that may load, by name without `.luau`.
@@ -396,14 +398,15 @@ impl Scripts {
         true
     }
 
-    /// The theme a script set and the keys scripts bound, for clients to
-    /// keep.
+    /// The theme and the motion scripts set and the keys they bound, for
+    /// clients to keep.
     pub fn lasting(&self) -> Vec<Ui> {
         let registry = self.registry.borrow();
         let bindings = registry.keys.iter().map(|(b, ..)| b.clone()).collect();
         registry
             .theme
             .iter()
+            .chain(&registry.motion)
             .cloned()
             .chain([UiPiece::Keys { bindings }])
             .map(|piece| Ui {

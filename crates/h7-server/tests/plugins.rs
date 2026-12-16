@@ -20,7 +20,7 @@ fn script(server: &Server, name: &str, code: &str) {
 fn without_bundled(server: &Server) {
     let path = server.home.join("config.toml");
     let config = fs::read_to_string(&path).unwrap();
-    let all = r#"["themes", "status", "agents", "thinking", "saver"]"#;
+    let all = r#"["motion", "themes", "status", "agents", "thinking", "saver"]"#;
     fs::write(&path, format!("{config}[plugins]\ndisabled = {all}\n")).unwrap();
 }
 
@@ -297,7 +297,9 @@ async fn the_bundled_plugins_give_the_ember_theme_and_their_keys() {
     let pieces = &loaded["pieces"];
     assert_eq!(pieces[0]["piece"]["name"], "ember");
     assert_eq!(pieces[0]["piece"]["colors"]["user_bg"], "#2a1d13");
-    let keys: Vec<&str> = pieces[1]["piece"]["bindings"]
+    assert_eq!(pieces[1]["piece"]["kind"], "motion");
+    assert_eq!(pieces[1]["piece"]["tokens"]["normal"], 240);
+    let keys: Vec<&str> = pieces[2]["piece"]["bindings"]
         .as_array()
         .unwrap()
         .iter()
