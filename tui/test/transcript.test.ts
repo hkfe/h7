@@ -188,6 +188,14 @@ describe("transcript", () => {
     expect(lines[1]![2]).toEqual({ text: "│ ", style: { fg: "t4" } })
   })
 
+  test("a diff that changes line for line shows each old line over its new one", () => {
+    const events: Event[] = [
+      { kind: "tool_call", id: "e", name: "Edit", input: { file_path: "a.py", old_string: "a\nb", new_string: "A\nB" } },
+      result("e", "ok"),
+    ]
+    expect(texts(events).slice(1)).toEqual(["   │  1 -  a", "   │  1 +  A", "   │  2 -  b", "   │  2 +  B"])
+  })
+
   test("a diff over eight lines shows only +N −M, and opens", () => {
     const old = Array.from({ length: 4 }, (_, i) => `old ${i}`).join("\n")
     const add = Array.from({ length: 5 }, (_, i) => `new ${i}`).join("\n")

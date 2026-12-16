@@ -27,7 +27,7 @@ import { approvalBox, questionBox } from "./cards"
 import { statusLine, topLine, workingLine } from "./chrome"
 import { inputBox, MAX_INPUT_ROWS } from "./composer"
 import { homeScreen } from "./home"
-import { MENU_ROWS, menuBox } from "./menu"
+import { MENU_ROWS, menuRows } from "./menu"
 import { pickerBox } from "./picker"
 
 export interface Screen {
@@ -65,10 +65,18 @@ export function screen(app: App, columns: number, rows: number, now = app.now())
   const entries = app.menu()
   const waiting = card !== undefined && !app.picker
 
-  // The composer, locked while an approval or a question waits over it.
-  const inputRows = Math.max(1, Math.min(MAX_INPUT_ROWS, rows - 8))
-  const input = inputBox(app, columns, inputRows, now, waiting)
   const status = statusLine(app, columns)
+
+  // In the composer's place while it waits on the user: the approval or the question.
+  const askRoom = Math.max(4, rows - top.length - 1 - 1 - 3)
+  let ask: { lines: Line[]; cursor?: [number, number] } | undefined
+  if (waiting && card.kind === "approval") {
+    ask = { lines: approvalBox(card, app.cardChoice, columns, app.transcript.cwd, askRoom, app.agentOf(card.agentId)) }
+  } else if (waiting && card.kind === "questions") {
+    ask = questionBox(card.questions, columns, askRoom, app.agentOf(card.agentId))
+  }
+  const inputRows = Math.max(1, Math.min(MAX_INPUT_ROWS, rows - 8))
+  const input = ask ?? inputBox(app, columns, inputRows, now)
 
   // Over it: the working line while a turn runs.
   const working = app.picker ? undefined : workingLine(app, now, columns)
@@ -80,15 +88,7 @@ export function screen(app: App, columns: number, rows: number, now = app.now())
   const keep = Math.max(0, rows - fixed - 6)
   if (panelRows.length > keep) panelRows = panelRows.slice(panelRows.length - keep)
 
-  // What waits on the user sits just over the composer.
-  let ask: Line[] = []
-  const askRoom = Math.max(4, rows - top.length - input.lines.length - 1 - 3)
-  if (waiting && card.kind === "approval") ask = approvalBox(card, app.cardChoice, bw, app.transcript.cwd, askRoom)
-  else if (waiting && card.kind === "questions") ask = questionBox(card.questions, bw) ?? []
-  // A box taller than the room loses its top rows, never the options and keys at its bottom.
-  if (ask.length > askRoom) ask = ask.slice(ask.length - askRoom)
-
-  let bottom = [...panelRows, ...indent(ask), ...over, ...input.lines, status]
+  let bottom = [...panelRows, ...over, ...input.lines, status]
   // A window too short for all of it keeps the composer and what is under it.
   const cut = Math.max(0, bottom.length - (rows - top.length))
   bottom = bottom.slice(cut)
@@ -97,20 +97,20 @@ export function screen(app: App, columns: number, rows: number, now = app.now())
   // Over the bottom of the chat, without moving it: what the composer opened.
   let overlay: Line[] = []
   const room = Math.max(0, chatHeight - 1)
-  if (app.picker) overlay = pickerBox(app.picker, app.cwd, bw, now, room - 2)
-  else if (entries) overlay = menuBox(app, entries, bw, Math.min(MENU_ROWS, room - 2))
-  else if (app.shortcuts && !waiting) overlay = shortcuts(bw)
+  if (app.picker) overlay = indent(pickerBox(app.picker, app.cwd, bw, now, room - 2))
+  else if (entries) overlay = menuRows(app, entries, columns, Math.min(MENU_ROWS + 2, room - 2))
+  else if (app.shortcuts && !waiting) overlay = indent(shortcuts(bw))
   if (overlay.length > room) overlay = overlay.slice(overlay.length - room)
-  overlay = indent(overlay)
 
   const all = chatRows(app, columns, chatHeight, now)
   const shown = chatHeight - overlay.length
   const chat = all.chat.slice(0, shown)
   const owners = all.owners.slice(0, shown)
 
-  const boxTop = top.length + chatHeight + Math.max(0, panelRows.length + ask.length + over.length - cut)
+  const boxTop = top.length + chatHeight + Math.max(0, panelRows.length + over.length - cut)
   let cursor: [number, number] | undefined
-  if (!waiting && app.recentSelected === undefined && cut === 0) cursor = [input.cursor[0], boxTop + input.cursor[1]]
+  const at = input.cursor
+  if (at && app.recentSelected === undefined && cut === 0) cursor = [at[0], boxTop + at[1]]
   return { columns, rows, top, chat, chatTop: top.length, owners, overlay, bottom, cursor }
 }
 
@@ -165,6 +165,7 @@ function chatRows(app: App, w: number, height: number, now: number): { chat: Lin
     shown: (item) => (item.kind === "assistant" ? app.shownText(item, now) : undefined),
     spinner: app.spinner(now),
     now,
+    waiting: (tool) => app.cards.some((card) => card.kind === "approval" && card.tool === tool.name),
   })
   // A row to spare under the last line, so it never touches the input.
   const lines: Line[] = [[], ...all.lines, []]

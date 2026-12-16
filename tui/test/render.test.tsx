@@ -10,6 +10,7 @@ import { Scroll } from "../src/ui/scroll"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { Questions } from "../src/state/questions"
 import { gitBranch, shortModel } from "../src/ui/chrome"
 import { wordmark } from "../src/ui/home"
 import { spinnerFrame } from "../src/ui/spinner"
@@ -376,84 +377,162 @@ test("ctrl+o unfolds every tool, and again folds them", async () => {
   expect(shown(w, 60, 20).join("\n")).not.toContain("│ 5")
 })
 
-test("an approval is a box over the input, which dims; the spinner waits", async () => {
+test("an approval takes the composer's place: a rounded ember box, the ask on its top edge, the keys on its bottom edge", async () => {
   w = await world()
   type(w.app, "create a file")
   press(w.app, "enter")
   await waitFor(() => w.app.cards.length > 0, "the approval")
   const s = screen(w.app, 80, 24)
   const rows = frameText(s)
-  const box = titled(rows, "write file?")
-  expect(box[0]).toMatch(/^ ╭─ write file\? ─+╮$/)
-  expect(box.join("\n")).toContain(" │   probe.txt")
-  expect(box.join("\n")).toContain(" │ ❯ 1. yes ")
-  expect(box.join("\n")).toContain(" │   2. edit the input first ")
-  expect(box.join("\n")).toContain(" │   3. no, and tell h7 what to do instead ")
-  expect(box[box.length - 1]).toContain("↑↓ select · enter confirm")
-  // Just over the input, which stays, dimmed and without the cursor; the working line waits.
-  const input = inputBox(rows)
-  expect(rows[rows.indexOf(input[0]!) - 1]).toMatch(/^ ◆ waiting for you · 0:\d\d  ─+$/)
-  expect(rows.indexOf(box[box.length - 1]!) + 2).toBe(rows.indexOf(input[0]!))
-  expect(rows.indexOf(input[2]!)).toBe(22)
+  const top = rows.findIndex((r) => r.startsWith("╭"))
+  expect(rows[top]).toMatch(/^╭─ Write file ─+ Write ──╮$/)
+  expect(rows.slice(top + 1, top + 10)).toEqual(
+    [
+      "",
+      "  probe.txt   1 line",
+      "",
+      "    1  probe",
+      "",
+      "Do you want to create probe.txt?",
+      "❯ 1. Yes",
+      "  2. No, and tell it what to do differently (esc)",
+    ]
+      .map((r) => `│ ${r.padEnd(77)}│`)
+      .concat([`╰${"─".repeat(59)} 1-2 or ↑↓ enter ──╯`]),
+  )
+  // It ends over the status line, where the composer was; the working line waits over it.
+  expect(rows.indexOf(`╰${"─".repeat(59)} 1-2 or ↑↓ enter ──╯`)).toBe(22)
   expect(rows[23]).toBe("  default")
-  expect(rows.join("\n")).not.toContain("esc to interrupt")
+  expect(rows[top - 1]).toMatch(/^ ◆ waiting for you · 0:\d\d  ─+$/)
+  expect(rows.join("\n")).not.toContain("❯ create")
   expect(s.cursor).toBeUndefined()
+  // The tool that asks waits in the chat.
+  expect(rows.find((r) => r.includes("Write probe.txt"))).toMatch(/^ ◆ Write probe\.txt +waiting for you$/)
   const lines = frame(s)
-  expect(lines[rows.indexOf(input[1]!)]!.find((sp) => sp.text === "❯")?.style?.fg).toBe("t4")
-  // The chat's end shows over it.
-  expect(rows.slice(0, rows.indexOf(box[0]!)).join("\n")).toContain(" ▌ create a file")
-  // Its border is the accent, and so is the chosen option.
-  expect(lines[rows.indexOf(box[0]!)]![1]!.style?.fg).toBe("accent")
-  const yes = lines[rows.findIndex((r) => r.includes("❯ 1. yes"))]!
-  expect(yes.find((sp) => sp.text === "yes")?.style?.fg).toBe("accent")
+  expect(lines[top]![0]!.style?.fg).toBe("accent_dim")
+  expect(lines[top]!.find((sp) => sp.text === "Write file")?.style).toEqual({ fg: "accent", bold: true })
+  const yes = lines[rows.findIndex((r) => r.includes("❯ 1. Yes"))]!
+  expect(yes.find((sp) => sp.text === "Yes")?.style).toEqual({ fg: "accent", bold: true })
+  // Claude offers "don't ask again": a second yes.
+  const card = w.app.cards[0]!
+  if (card.kind === "approval") card.always = "Write"
+  expect(shown(w, 80, 24).some((r) => r.startsWith("│   2. Yes, and don't ask again for Write this session"))).toBe(true)
 })
 
-test("an edit's approval shows the numbered diff", async () => {
+test("an edit's approval shows the path, +N −M and the numbered diff", async () => {
   w = await world()
   w.app.cards.push({ kind: "approval", requestId: "r", tool: "Edit", input: { file_path: "/work/demo/a.py", old_string: "x = 1", new_string: "x = 2" } })
   const s = screen(w.app, 80, 30)
   const rows = frameText(s)
-  expect(rows.join("\n")).toContain("╭─ edit file? ")
-  expect(rows.join("\n")).toContain("│   a.py")
-  expect(rows.some((r) => /^ │ +1 - +x = 1/.test(r))).toBe(true)
-  expect(rows.some((r) => /^ │ +1 \+ +x = 2/.test(r))).toBe(true)
+  expect(rows.some((r) => /^╭─ Edit file ─+ Edit ──╮$/.test(r))).toBe(true)
+  expect(rows).toContain(`│   a.py   +1 −1${" ".repeat(63)}│`)
+  expect(rows.some((r) => r.startsWith("│     1 -  x = 1"))).toBe(true)
+  expect(rows.some((r) => r.startsWith("│     1 +  x = 2"))).toBe(true)
+  expect(rows).toContain(`│ Do you want to make this edit to a.py?${" ".repeat(39)}│`)
   expect(backgrounds(s)).toEqual(["add_bg", "del_bg"])
 })
 
-test("the menu is a box over the input; so is the chat picker, whose filter is typed in the input", async () => {
+test("a question is the same box: steps along the top, options with what they mean, an Other to type into, then a review", async () => {
+  w = await world()
+  const options = [
+    { label: "./greet.toml", description: "next to the project" },
+    { label: "~/.config/greet.toml", description: "per user" },
+  ]
+  const questions = new Questions("q", [
+    { question: "Where should greet look for its config?", header: "Location", multi_select: false, options },
+    { question: "Which settings?", header: "Settings", multi_select: true, options },
+  ])
+  w.app.cards.push({ kind: "questions", questions })
+  let rows = shown(w, 80, 30)
+  const top = rows.findIndex((r) => r.startsWith("╭"))
+  expect(rows[top]).toMatch(/^╭─ h7 has questions ─+╮$/)
+  expect(rows.slice(top + 1, top + 12).map((r) => r.slice(2).trimEnd().replace(/│$/, "").trimEnd())).toEqual([
+    "",
+    "← ○ Location   ○ Settings   ► Submit →",
+    "",
+    "Where should greet look for its config?",
+    "",
+    "❯ 1. ./greet.toml",
+    "       next to the project",
+    "  2. ~/.config/greet.toml",
+    "       per user",
+    "  3. Other",
+    "       type your own answer",
+  ])
+  expect(rows[top + 12]).toMatch(/^╰─+ 1-3 or ↑↓ enter · tab next · esc cancel ──╯$/)
+  // Other: typed into, with the cursor there.
+  press(w.app, { name: "char", char: "3" })
+  type(w.app, "only $X")
+  const s = screen(w.app, 80, 30)
+  rows = frameText(s)
+  expect(rows[s.cursor![1]]).toStartWith("│ ❯ 3. only $X")
+  expect(s.cursor![0]).toBe(14)
+  press(w.app, "enter")
+  // The second question ticks; then the review.
+  expect(questions.index).toBe(1)
+  type(w.app, "1")
+  expect(shown(w, 80, 30).some((r) => r.startsWith("│ ❯ 1. [✓] ./greet.toml"))).toBe(true)
+  press(w.app, "enter")
+  rows = shown(w, 80, 30)
+  expect(rows.some((r) => r.startsWith("│ ← ✓ Location   ✓ Settings   ► Submit →"))).toBe(true)
+  expect(rows.some((r) => r.startsWith("│   ● Location  only $X"))).toBe(true)
+  expect(rows.some((r) => r.startsWith("│ ❯ 1. Submit answers"))).toBe(true)
+})
+
+test("the / menu: a hairline with what is typed and how many match, the commands grouped by where they come from", async () => {
   w = await world()
   await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/res")
-  let s = screen(w.app, 80, 24)
-  let rows = frameText(s)
+  type(w.app, "/h")
+  let rows = shown(w, 80, 24)
   const input = inputBox(rows)
-  expect(input[1]).toStartWith("│ ❯ /res")
-  const menu = titled(rows, "commands")
-  expect(menu[0]).toMatch(/^ ╭─ commands ─+ 1 ─╮$/)
-  expect(menu[1]).toMatch(/^ │ ❯ \/resume +Open another chat +h7 +│$/)
-  expect(menu[2]).toContain("↑↓ select · tab fill")
-  expect(rows.indexOf(menu[2]!) + 1).toBe(rows.indexOf(input[0]!))
-  // The highlighted command is in the accent, its source tag too when it is h7's.
-  const line = frame(s)[rows.indexOf(menu[1]!)]!
-  expect(line.find((sp) => sp.text === "/resume")?.style).toEqual({ fg: "accent", bold: true })
-  expect(line.find((sp) => sp.text === "h7")?.style).toEqual({ fg: "accent" })
-  expect(line.find((sp) => sp.text === "Open another chat")?.style).toEqual({ fg: "dim" })
-  w.app.composer.clear()
+  expect(input[1]).toStartWith("│ ❯ /h")
+  const head = rows.findIndex((r) => r.startsWith(" ── /h "))
+  expect(rows[head]).toMatch(/^ ── \/h ─+ 2 commands ──$/)
+  expect(rows.slice(head + 1, head + 6).map((r) => r.trimEnd())).toEqual([
+    `   h7 ${"─".repeat(24)}`,
+    ` ▌   /help             Keys and commands${" ".repeat(36)}h7`,
+    `   script ${"─".repeat(20)}`,
+    `     /hello            Say hello${" ".repeat(27)}script · hello.luau`,
+    `${" ".repeat(42)}tab complete   enter run   esc close`,
+  ])
+  expect(rows.indexOf(input[0]!)).toBe(head + 6)
+  const lines = frame(screen(w.app, 80, 24))
+  const help = lines[head + 2]!
+  expect(help.find((sp) => sp.text === "▌")?.style?.fg).toBe("accent")
+  expect(help.find((sp) => sp.text === "h")?.style).toEqual({ fg: "accent", underline: true, bold: true })
+  expect(help.find((sp) => sp.text === "elp")?.style).toEqual({ fg: "accent", bold: true })
+  expect(help.find((sp) => sp.text === "Keys and commands")?.style?.fg).toBe("t0")
+  expect(help.find((sp) => sp.text === "h7")?.style?.fg).toBe("src_h7")
+  expect(lines[head + 1]!.find((sp) => sp.text === "h7")?.style).toEqual({ fg: "src_h7", bold: true })
+  // Down moves to the next command, past its group's header.
+  press(w.app, "down")
+  expect(w.app.menu()![w.app.menuSelected]!.name).toBe("hello")
+  rows = shown(w, 80, 24)
+  expect(rows[head + 4]).toStartWith(" ▌   /hello")
+  // Scrolled: how many above, on the hairline; how many below, on the last row.
+  w.app.composer.set("/")
+  w.app.menuSelected = 0
+  for (let i = 0; i < 12; i++) press(w.app, "down")
+  rows = shown(w, 80, 30)
+  expect(rows.some((r) => / ↑ \d+ more ─+ \d+ commands ──$/.test(r))).toBe(true)
+})
+
+test("the chat picker is a box over the composer, whose filter is typed in the composer", async () => {
+  w = await world()
   press(w.app, ctrl("r"))
   await waitFor(() => w.app.picker !== undefined, "the picker")
-  s = screen(w.app, 80, 24)
-  rows = frameText(s)
+  let s = screen(w.app, 80, 24)
+  let rows = frameText(s)
   const chats = titled(rows, "chats")
   expect(chats[0]).toMatch(/^ ╭─ chats ─+ 2 ─╮$/)
   expect(chats.join("\n")).toMatch(/❯ Earlier question\s+here\s+\S+( ago)?\s+│/)
-  expect(chats.join("\n")).toMatch(/ {3}Plan the release\s+other\s+\S+( ago)?\s+│/)
   expect(chats[chats.length - 1]).toContain("↑↓ select · enter open · esc cancel")
-  // The cursor sits in the input, which holds the filter.
-  const row = rows[s.cursor![1]]!
-  expect(row).toContain("❯ type to filter chats")
+  // The cursor sits in the composer, which holds the filter.
+  expect(rows[s.cursor![1]]).toContain("❯ type to filter chats")
   expect(s.cursor![0]).toBe(4)
   type(w.app, "plan")
-  rows = shown(w, 80, 24)
+  s = screen(w.app, 80, 24)
+  rows = frameText(s)
   expect(inputBox(rows)[1]).toStartWith("│ ❯ plan")
   expect(titled(rows, "chats").join("\n")).not.toContain("Earlier question")
 })
@@ -465,13 +544,13 @@ test("menu rows say where each command comes from, on the right", async () => {
   type(w.app, "/")
   let rows = shown(w, 80, 30)
   const row = (name: string) => rows.find((r) => r.includes(` /${name} `)) ?? ""
-  expect(row("clear")).toMatch(/h7 · runs +│$/)
+  expect(row("clear")).toMatch(/h7 · runs$/)
   type(w.app, "d")
   rows = shown(w, 80, 30)
-  expect(row("deploy")).toMatch(/project +│$/)
+  expect(row("deploy")).toMatch(/project$/)
   w.app.composer.set("/h")
   rows = shown(w, 80, 30)
-  expect(rows.some((r) => r.includes("/hello") && / script · hello\.luau +│$/.test(r))).toBe(true)
+  expect(rows.some((r) => r.includes("/hello") && / script · hello\.luau$/.test(r))).toBe(true)
 })
 
 test("help lists the keys, then commands grouped by where they come from", async () => {
@@ -615,10 +694,10 @@ test("on a terminal: the menu opens over the input without moving the chat", asy
     await setup.renderOnce()
     const after = setup.captureCharFrame().split("\n")
     const box = after.findLastIndex((r) => r.startsWith("│ ❯ /res"))
-    expect(after[box - 2]).toMatch(/^ ╰─+ ↑↓ select/)
-    expect(after[box - 3]).toMatch(/^ │ ❯ \/resume +Open another chat/)
+    expect(after[box - 2]).toMatch(/tab complete   enter run   esc close/)
+    expect(after[box - 3]).toMatch(/^ ▌   \/resume +Open another chat/)
     // The chat over the menu has not moved.
-    const menuTop = after.findIndex((r) => r.startsWith(" ╭─ commands"))
+    const menuTop = after.findIndex((r) => r.startsWith(" ── /res"))
     expect(menuTop).toBeGreaterThan(5)
     expect(after.slice(0, menuTop)).toEqual(before.slice(0, menuTop))
   } finally {

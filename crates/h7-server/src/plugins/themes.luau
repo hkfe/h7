@@ -30,7 +30,7 @@ h7.theme("ember", {
   badge_bg = "#ff8f40", badge_fg = "#1a0e06",
   -- where `/` menu entries come from
   src_h7 = "#ff8f40", src_claude = "#e2bf8a", src_user = "#ffc48a", src_project = "#a3cf8a",
-  src_skill = "#d6a7d0", src_plugin = "#8fc1b6",
+  src_skill = "#d6a7d0", src_plugin = "#8fc1b6", src_script = "#e7a87c",
   -- the spinner's flicker, and the home screen's wordmark: top to bottom, and its light
   gold = "#ffd08a",
   forge_1 = "#ffd08a", forge_2 = "#ffa552", forge_3 = "#f47d30", forge_4 = "#c9561d",

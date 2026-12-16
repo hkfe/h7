@@ -243,10 +243,14 @@ export function toolLine(marker: Line, verb: Line, target: Line, right: Line, co
  * rail. `open` shows what it showed; `spinner` is the frame a running tool
  * shows in its dot's place; `now` times it.
  */
-export function toolRows(tool: Tool, cwd: string, columns: number, open = false, spinner = "●", now?: number): Line[] {
+export function toolRows(tool: Tool, cwd: string, columns: number, open = false, spinner = "●", now?: number, waits = false): Line[] {
   const { verb, target, kind } = toolVerb(tool.name, tool.input, cwd)
   const busy = running(tool)
   const failed = tool.result?.isError === true
+  if (busy && waits) {
+    // Waiting on the user's approval: an accent ◆, and what it waits for.
+    return [toolLine([span("◆", { fg: "accent", bold: true })], [span(verb, T0B)], [span(target, T1)], [span("waiting for you", T3), span("  ")], columns, false)]
+  }
   if (busy) {
     const elapsed = tool.started !== undefined && now !== undefined ? dur(now - tool.started) : ""
     const line = toolLine([span(spinner, { fg: kind })], [span(verb, T0B)], [span(target, T1)], [span(elapsed, T2), span("  ")], columns, false)
@@ -294,6 +298,10 @@ export function diffRows(oldText: unknown, newText: unknown, start: number, colu
       columns,
     )
     return fill(body, columns, { bg })
+  }
+  // Line for line, each old line over its new one; else the old lines, then the new.
+  if (removed.length === added.length && removed.length > 1) {
+    return removed.flatMap((l, i) => [row(start + i, "-", l, "del_bg"), row(start + i, "+", added[i]!, "add_bg")])
   }
   return [...removed.map((l, i) => row(start + i, "-", l, "del_bg")), ...added.map((l, i) => row(start + i, "+", l, "add_bg"))]
 }

@@ -1,121 +1,242 @@
-// What Claude waits on, in a rounded box over the input (dimmed under
-// it): an approval, or a question. The title asks; the keys are in the
-// bottom border.
+// What Claude waits on takes the composer's place until it is answered: a
+// rounded ember box the width of the window, the kind of ask on its top
+// edge, what asks on the right of it, and the keys on its bottom edge.
 //
-//   ╭─ run command? ─────────────────────────────────────────╮
-//   │   rm -rf build                                         │
-//   │                                                        │
-//   │ ❯ 1. yes                                               │
-//   │   2. edit the input first                              │
-//   │   3. no, and tell h7 what to do instead                │
-//   ╰──────────────── ↑↓ select · enter confirm · 1-3 y e n ─╯
+// ╭─ Bash command ──────────────────────────────────────────── Bash ──╮
+// │                                                                   │
+// │   rm -rf build                                                    │
+// │   Remove the old build output                                     │
+// │                                                                   │
+// │ Do you want to proceed?                                           │
+// │ ❯ 1. Yes                                                          │
+// │   2. Yes, and don't ask again for rm -rf build this session       │
+// │   3. No, and tell it what to do differently (esc)                 │
+// ╰──────────────────────────────────────────────── 1-3 or ↑↓ enter ──╯
+//
+// A question reads the same way: the questions as steps along the top,
+// the options with what they mean under them, an `Other` to type into,
+// and with several questions a last step to review the answers.
 
+import type { Agent } from "../protocol"
 import type { Card } from "../state/app"
 import type { Questions } from "../state/questions"
-import { type Line, type Style, span, wrap, wrapHanging } from "../view/text"
+import { type Line, type Style, clip, fill, plain, span, width, wrap } from "../view/text"
 import { absolute, diffRows, relative, startLine, toolVerb } from "../view/tools"
-import { box } from "./box"
 
 type Approval = Extract<Card, { kind: "approval" }>
 type Input = Record<string, unknown>
 
-/** The approval's choices, in order; their keys are their numbers. */
-export const APPROVAL_OPTIONS = ["yes", "edit the input first", "no, and tell h7 what to do instead"]
-
-const BORDER: Style = { fg: "accent" }
-const DIM: Style = { fg: "dim" }
-const DETAIL_ROWS = 12
+const BORDER: Style = { fg: "accent_dim" }
+const T0B: Style = { fg: "t0b", bold: true }
+const T1: Style = { fg: "t1" }
+const T2: Style = { fg: "t2" }
+const T3: Style = { fg: "t3" }
+const T4: Style = { fg: "t4" }
+const ACC: Style = { fg: "accent" }
+const ACCB: Style = { fg: "accent", bold: true }
 
 const str = (input: unknown, key: string) => {
   const value = (input as Input | null)?.[key]
   return typeof value === "string" ? value : ""
 }
 
-/** Rows numbered `1  …`, dim numbers. */
-function numbered(text: string, columns: number): Line[] {
-  const rows = text.replace(/\r/g, "").replace(/\n$/, "").split("\n")
-  const w = String(rows.length).length
-  return rows.flatMap((row, i) => wrapHanging([span(`${String(i + 1).padStart(w)}  `, { fg: "dim" }), span(row)], columns))
+/** The options an approval offers, in order: their keys are their numbers. */
+export function approvalOptions(card: Approval): { label: string; answer: "yes" | "always" | "no" }[] {
+  return [
+    { label: "Yes", answer: "yes" },
+    ...(card.always ? [{ label: `Yes, and don't ask again for ${card.always} this session`, answer: "always" as const }] : []),
+    { label: "No, and tell it what to do differently (esc)", answer: "no" },
+  ]
+}
+
+/** `from agent 2 · audit the auth module`, for what an agent asks. */
+function fromAgent(agent: Agent | undefined): Line {
+  if (!agent) return []
+  return [span("from ", T3), span(`agent ${agent.n}`, { fg: "agent", bold: true }), span(" · ", T4), span(agent.name, { fg: "agent" })]
+}
+
+/** An edge: `left` corner, `─`, the left label, a rule, the right label, `──`, `right` corner. */
+function edge(left: string, right: string, columns: number, leftLabel: Line, rightLabel: Line): Line {
+  const label = (l: Line): Line => (l.length > 0 ? [span(" ", BORDER), ...l, span(" ", BORDER)] : [])
+  let a = label(leftLabel)
+  let b = label(rightLabel)
+  const room = columns - 5
+  if (width(plain([...a, ...b])) > room) b = []
+  if (width(plain(a)) > room) a = clip(a, room)
+  const rule = Math.max(0, room - width(plain([...a, ...b])))
+  return [span(`${left}─`, BORDER), ...a, span("─".repeat(rule), BORDER), ...b, span(`──${right}`, BORDER)]
+}
+
+/** A row inside: `│`, the content from the third column, `│`. */
+function inside(row: Line, columns: number): Line {
+  const inner = columns - 3
+  return [span("│ ", BORDER), ...fill(clip(row, inner), inner), span("│", BORDER)]
+}
+
+/** The box: `rows` between the edges; the top rows go when it is taller than `max`. */
+function emberBox(title: Line, right: Line, hint: Line, rows: Line[], columns: number, max: number): Line[] {
+  columns = Math.max(12, columns)
+  const keep = Math.max(1, max - 2)
+  const body = rows.length > keep ? rows.slice(rows.length - keep) : rows
+  return [edge("╭", "╮", columns, title, right), ...body.map((r) => inside(r, columns)), edge("╰", "╯", columns, [], hint)]
+}
+
+/** An option row: `❯ 1. Yes`, the chosen one in the accent. */
+function option(n: number, label: Line, on: boolean): Line {
+  return [span(on ? "❯" : " ", ACCB), span(" ", T1), span(`${n}. `, on ? ACC : T3), ...label.map((s) => (on ? span(s.text, ACCB) : s))]
 }
 
 /** At most `max` rows, then how many more. */
 function cap(rows: Line[], max: number): Line[] {
   if (rows.length <= max) return rows
-  return [...rows.slice(0, Math.max(0, max - 1)), [span(`… +${rows.length - max + 1} lines`, { fg: "dim" })]]
-}
-
-/** The options, numbered, the highlighted one with an accent `❯`. */
-function choices(labels: string[], choice: number): Line[] {
-  return labels.map((label, i) => {
-    const on = i === choice
-    return [span(on ? "❯ " : "  ", BORDER), span(`${i + 1}. `, DIM), span(label, on ? BORDER : {})]
-  })
+  return [...rows.slice(0, Math.max(0, max - 1)), [span(`  … +${rows.length - max + 1} lines`, T3)]]
 }
 
 /**
  * The approval box, `columns` wide and at most `rows` tall; `choice` is
- * the highlighted option.
+ * the highlighted option. `agent` when a subagent asks.
  */
-export function approvalBox(card: Approval, choice: number, columns: number, cwd = "", rows = 24): Line[] {
+export function approvalBox(card: Approval, choice: number, columns: number, cwd = "", rows = 24, agent?: Agent): Line[] {
   const { tool, input } = card
-  const inner = Math.max(8, columns - 4)
-  const room = Math.max(1, Math.min(DETAIL_ROWS, rows - 2 - 1 - APPROVAL_OPTIONS.length))
-  const path = str(input, "file_path")
-  const shown = relative(path, cwd)
-  let title: string
-  let detail: Line[]
+  const inner = Math.max(8, columns - 3)
+  const path = relative(str(input, "file_path"), cwd)
+  const room = Math.max(3, rows - 9)
+  let title = tool
+  let question = "Do you want to proceed?"
+  let body: Line[] = []
   if (tool === "Bash" || tool === "PowerShell") {
-    title = "run command?"
-    detail = str(input, "command")
-      .split("\n")
-      .flatMap((row) => wrap([span(row)], inner - 2))
+    title = tool === "Bash" ? "Bash command" : "PowerShell command"
+    const command = str(input, "command").replace(/\r/g, "")
+    body = cap(
+      command.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner)),
+      room - 1,
+    )
     const description = str(input, "description")
-    const say = description && description !== str(input, "command")
-    detail = cap(detail, say ? room - 1 : room)
-    if (say) detail.push(...wrap([span(description, DIM)], inner - 2).slice(0, 1))
+    if (description) body.push(...wrap([span(`  ${description}`, T3)], inner).slice(0, 1))
   } else if (tool === "Edit" || tool === "MultiEdit") {
-    title = "edit file?"
+    title = "Edit file"
+    const name = path.split(/[\\/]/).pop() || path
+    question = `Do you want to make this edit to ${name}?`
     const edits = tool === "Edit" ? [input as Input] : Array.isArray((input as Input)?.edits) ? ((input as Input).edits as Input[]) : []
+    let added = 0
+    let removed = 0
     const diff: Line[] = []
     for (const edit of edits) {
       const old = str(edit, "old_string")
-      diff.push(...diffRows(old, str(edit, "new_string"), startLine(absolute(path, cwd), old), inner - 2))
+      const fresh = str(edit, "new_string")
+      added += fresh ? fresh.replace(/\n$/, "").split("\n").length : 0
+      removed += old ? old.replace(/\n$/, "").split("\n").length : 0
+      diff.push(...diffRows(old, fresh, startLine(absolute(str(input, "file_path"), cwd), old), Math.max(8, columns - 7)))
     }
-    detail = [[span(shown, { bold: true })], ...cap(diff, room - 1)]
+    body = [
+      [span(`  ${path}`, T0B), span("   "), span(`+${added}`, { fg: "add_fg" }), span(" ", T1), span(`−${removed}`, { fg: "del_fg" })],
+      [],
+      ...cap(
+        diff.map((row) => [span("  "), ...row]),
+        room - 2,
+      ),
+    ]
   } else if (tool === "Write") {
-    title = "write file?"
-    detail = [[span(shown, { bold: true })], ...cap(numbered(str(input, "content"), inner - 2), room - 1)]
+    title = "Write file"
+    const name = path.split(/[\\/]/).pop() || path
+    question = `Do you want to create ${name}?`
+    const content = str(input, "content").replace(/\r/g, "").replace(/\n$/, "")
+    const lines = content ? content.split("\n") : []
+    const w = String(lines.length).length
+    body = [
+      [span(`  ${path}`, T0B), span("   "), span(`${lines.length} line${lines.length === 1 ? "" : "s"}`, T3)],
+      [],
+      ...cap(
+        lines.map((row, i) => clip([span(`  ${String(i + 1).padStart(w + 2)}  `, { fg: "lnum" }), span(row, T2)], inner)),
+        room - 2,
+      ),
+    ]
   } else {
     const t = toolVerb(tool, input, cwd)
-    title = `${t.verb}?`
-    detail = cap(wrap([span(t.target || tool)], inner - 2), room)
+    body = cap(wrap([span(`  ${t.target || tool}`, T0B)], inner), room)
   }
-  const content: Line[] = [...detail.map((row) => [span("  "), ...row]), [], ...choices(APPROVAL_OPTIONS, choice)]
-  return box(content, columns, {
-    border: BORDER,
-    title: [span(title, { ...BORDER, bold: true })],
-    footer: [span("↑↓ select · enter confirm · 1-3 y e n", DIM)],
-  })
+  const options = approvalOptions(card)
+  const content: Line[] = [
+    [],
+    ...body,
+    [],
+    [span(question, T1)],
+    ...options.map((o, i) => option(i + 1, [span(o.label, T1)], i === choice)),
+  ]
+  const right = agent ? fromAgent(agent) : [span(tool, T3)]
+  const hint = [span(`1-${options.length}`, T2), span(" or ", T3), span("↑↓", T2), span(" enter", T3)]
+  return emberBox([span(title, ACCB)], right, hint, content, columns, rows)
 }
 
-/** The question box: the question, then numbered options with their descriptions. */
-export function questionBox(q: Questions, columns: number): Line[] | undefined {
-  const question = q.current()
-  if (!question) return undefined
-  const inner = Math.max(8, columns - 4)
-  const content: Line[] = [...wrap([span(question.question, { bold: true })], inner), []]
-  question.options.forEach((option, i) => {
-    const on = i === q.cursor
-    const tick = !question.multi_select ? "" : q.ticked.has(i) ? "[x] " : "[ ] "
-    content.push([span(on ? "❯ " : "  ", BORDER), span(`${i + 1}. `, DIM), span(`${tick}${option.label}`, on ? BORDER : {})])
-    if (option.description) content.push(...wrap([span(`     ${option.description}`, DIM)], inner))
-  })
-  const keys = question.multi_select ? "space tick · " : ""
-  const more = q.questions.length > 1 ? `${q.index + 1}/${q.questions.length}` : ""
-  return box(content, columns, {
-    border: BORDER,
-    title: [span((question.header || "question").toLowerCase(), { ...BORDER, bold: true })],
-    note: more ? [span(more, DIM)] : [],
-    footer: [span(`↑↓ select · ${keys}enter answer · esc dismiss`, DIM)],
-  })
+/**
+ * The question box, `columns` wide and at most `rows` tall, with the cursor
+ * (relative to the box) while an answer is typed into `Other`.
+ */
+export function questionBox(q: Questions, columns: number, rows = 24, agent?: Agent): { lines: Line[]; cursor?: [number, number] } | undefined {
+  const inner = Math.max(8, columns - 3)
+  const several = q.questions.length > 1
+  const content: Line[] = [[]]
+  if (several) {
+    // The steps: ← ○ Location   ○ Settings   ► Submit →
+    const steps: Line = [span("← ", T3)]
+    q.questions.forEach((question, i) => {
+      const done = q.answered(i)
+      const on = i === q.index
+      const name = question.header || `Question ${i + 1}`
+      steps.push(span(done ? "✓ " : "○ ", done ? { fg: "ok" } : on ? ACC : T3), span(name, on ? ACCB : done ? T1 : T2), span("   "))
+    })
+    const review = q.reviewing()
+    steps.push(span("► ", review ? ACC : T3), span("Submit", review ? ACCB : T2), span(" →", T3))
+    content.push(steps, [])
+  }
+  let hint: Line
+  let cursor: [number, number] | undefined
+  if (q.reviewing()) {
+    content.push([span("Review your answers", T0B)], [])
+    q.questions.forEach((question, i) => {
+      const name = question.header || `Question ${i + 1}`
+      content.push([span("  ● ", ACC), span(name, T1), span("  "), span(q.answers[question.question] ?? "", T2)])
+    })
+    content.push([], [span("Ready to submit your answers?", T1)])
+    content.push(option(1, [span("Submit answers", T1)], q.cursor === 0), option(2, [span("Cancel", T1)], q.cursor === 1))
+    hint = [span("enter", T2), span(" submit · ", T3), span("↑↓", T2), span(" move · ", T3), span("shift+tab", T2), span(" back · ", T3), span("esc", T2), span(" cancel", T3)]
+  } else {
+    const question = q.current()
+    if (!question) return undefined
+    content.push(...wrap([span(question.question, T0B)], inner), [])
+    const multi = question.multi_select
+    question.options.forEach((o, i) => {
+      const on = i === q.cursor
+      const tick = multi ? [span(q.ticked.has(i) ? "[✓] " : "[ ] ", q.ticked.has(i) ? { fg: "ok" } : T3)] : []
+      content.push(option(i + 1, [...tick, span(o.label, T1)], on))
+      if (o.description) content.push(...wrap([span(`       ${o.description}`, T3)], inner))
+    })
+    const other = question.options.length
+    const typing = q.typing !== undefined
+    if (typing) {
+      content.push(option(other + 1, [span(q.typing!, T0B)], true))
+      cursor = [2 + 5 + width(q.typing!), content.length]
+      hint = [span("enter", T2), span(" save · ", T3), span("esc", T2), span(" back", T3)]
+    } else {
+      content.push(option(other + 1, [span(q.typed(q.index) ?? "Other", T1)], q.cursor === other))
+      content.push([span("       type your own answer", T3)])
+      const count = other + 1
+      hint = [
+        span(`1-${count}`, T2),
+        span(" or ", T3),
+        span("↑↓", T2),
+        span(" enter", T3),
+        ...(multi ? [span(" · ", T3), span("space", T2), span(" tick", T3)] : []),
+        ...(several ? [span(" · ", T3), span("tab", T2), span(" next", T3)] : []),
+        span(" · ", T3),
+        span("esc", T2),
+        span(" cancel", T3),
+      ]
+    }
+  }
+  const title = several ? "h7 has questions" : q.current()?.header || "Question"
+  const lines = emberBox([span(title, ACCB)], fromAgent(agent), hint, content, columns, rows)
+  // The cursor sits one row down for the top edge, less the rows cut from the top.
+  const cut = Math.max(0, content.length - Math.max(1, rows - 2))
+  return { lines, cursor: cursor ? [cursor[0], cursor[1] - cut] : undefined }
 }

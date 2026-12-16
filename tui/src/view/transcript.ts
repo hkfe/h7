@@ -57,6 +57,8 @@ export interface RowOptions {
   spinner?: string
   /** Now, for how long running tools and thoughts have run. */
   now?: number
+  /** True for a running tool that waits on the user's approval. */
+  waiting?: (tool: Tool) => boolean
 }
 
 /** The column the chat starts at. */
@@ -287,7 +289,8 @@ export class Transcript {
     const keep = finished(item) && shown === undefined
     if (!cached || cached.key !== key || !keep) {
       const drawn: Item = shown === undefined ? item : { kind: "assistant", text: shown, done: false }
-      cached = { key, lines: itemLines(drawn, columns, open, this.cwd, options.spinner, options.now, label) }
+      const waits = item.kind === "tool" && options.waiting?.(item.tool) === true
+      cached = { key, lines: itemLines(drawn, columns, open, this.cwd, waits ? "◆" : options.spinner, options.now, label, waits) }
       if (keep) this.cache.set(item, cached)
     }
     return cached.lines
@@ -350,6 +353,7 @@ export function itemLines(
   spinner?: string,
   now?: number,
   label?: string,
+  waits = false,
 ): Line[] {
   switch (item.kind) {
     case "user":
@@ -361,7 +365,7 @@ export function itemLines(
     case "thinking":
       return thinkingLines(item, columns, open, spinner, now, label)
     case "tool":
-      return toolRows(item.tool, cwd, columns, open, spinner, now)
+      return toolRows(item.tool, cwd, columns, open, spinner, now, waits)
     case "notice": {
       const error = item.level === "error" || item.text.startsWith("error") || item.text.startsWith("could not")
       const warn = item.level === "warn"
