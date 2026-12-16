@@ -32,3 +32,15 @@
 - Todos: todo-1 (popup), with the same scale and UX questions as subagents.
 - Subagents: subagent-3 (status count plus panel) liked, subagent-2 (nested) also liked. Still open: how to manage about 15 subagents, and switching into a subagent to check on it.
 - Open question: which of these features could be plugins.
+
+## Subagents at scale (owner, 2026-12-16)
+- Default view: agents-1 (status-line count with states; nothing in the chat).
+- Panel: apanel-3 (full-screen htop-style dashboard, Esc back).
+- Switching in: aswitch-1 (full-screen transcript, read-only while it runs, header shows which agent; `[` `]` step between agents; Esc back).
+- Needs you: aneed-1 (its approval/question box pops up in the main chat, labelled with the agent).
+- Todos at scale: tasks-1 (todo-1 popup as a grouped tree: main plan plus each agent's todos).
+
+## Core vs bundled plugins (owner, 2026-12-16)
+- Bundled plugins (on by default, replaceable or removable): the screensaver, themes (the Ember palette), the status segments (model, context %, cost, `3/5 tasks`, agent count), the agents dashboard and todo popup, and the thinking summary.
+- The thinking summary has a setting: `visible` (default, free; uses the start of visible thinking text, otherwise only the duration), `model` (a small model call for a 3–5 word topic), or `off`.
+- Core: displaying tools, the approval and question boxes, the `/` menu, the input and the composer, switching into subagents, and the plugin UI API these plugins need.

@@ -58,5 +58,25 @@
   "tools-3": {
     "score": 1,
     "note": "chosen; consider which features could be plugins"
+  },
+  "agents-1": {
+    "score": 1,
+    "note": "chosen"
+  },
+  "aneed-1": {
+    "score": 1,
+    "note": "chosen"
+  },
+  "apanel-3": {
+    "score": 1,
+    "note": "chosen"
+  },
+  "aswitch-1": {
+    "score": 1,
+    "note": "chosen"
+  },
+  "tasks-1": {
+    "score": 1,
+    "note": "chosen"
   }
 }
