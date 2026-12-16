@@ -288,6 +288,8 @@ h7.key(key, description, function(ctx) end, {after_ms = n}?)
 h7.config(key)                 -- a config.toml value: "thinking.summary"
 h7.sessions()                  -- every session: {session_id, cwd, busy,
                                -- waiting, ...} (SessionInfo)
+h7.require(name)               -- another script's module: what its file
+                               -- returns ("motion" for motion.luau)
 
 ctx.session                    -- nil without one: send, interrupt,
                                -- set_model, set_mode, status, history,
@@ -310,6 +312,16 @@ ctx.action(name, arg?)         -- "resume"|"help"|"quit"|"clear_screen"|
 ```
 
 A script error shows as an `error` notice.
+
+Dependencies: a script is also a module, the value its chunk returns
+(`return motion`). `h7.require("motion")` gives that value, loading
+`motion.luau` first if it has not loaded yet, so a script always loads
+after what it needs whatever the file names; each script loads once. The
+name is found like any script: the user's file, else the bundled one. A
+dependency that is missing, turned off by `plugins.disabled`, broken, or
+part of a cycle stops the script that needs it with one `error` notice
+(`script saver.luau: needs the motion plugin, which is turned off
+(plugins.disabled in config.toml)`); the other scripts still load.
 
 Bundled plugins (`h7-server/src/plugins/*.luau`, built into the server,
 tested by `h7-lua`'s `bundled` tests):

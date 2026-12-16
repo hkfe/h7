@@ -562,3 +562,108 @@ fn a_bundled_script_is_replaced_by_the_users_or_turned_off() {
     let scripts = load(vec!["other".into()]);
     assert_eq!(names(&scripts), [("b".to_string(), "Mine".to_string())]);
 }
+
+#[test]
+fn a_script_requires_another_which_loads_first_and_once() {
+    let world = World::new();
+    // `a_user` sorts first, but needs `z_lib`: z_lib loads first.
+    world.script(
+        "a_user.luau",
+        r#"local lib = h7.require("z_lib")
+           h7.command("twice", "Doubles", function(args, ctx) ctx.notify(tostring(lib.double(21))) end)
+           h7.require("z_lib.luau")"#,
+    );
+    world.script(
+        "z_lib.luau",
+        r#"local lib = {}
+           function lib.double(n) return n * 2 end
+           h7.command("lib", "From the library", function() end)
+           return lib"#,
+    );
+    let mut scripts = world.scripts();
+    let commands: Vec<_> = scripts
+        .commands()
+        .into_iter()
+        .map(|c| (c.name, c.script))
+        .collect();
+    assert_eq!(
+        commands,
+        [
+            ("lib".to_string(), "z_lib.luau".to_string()),
+            ("twice".to_string(), "a_user.luau".to_string())
+        ]
+    );
+    scripts.run_command("twice", "", None);
+    assert_eq!(pieces(&mut scripts), [notice("42")]);
+}
+
+#[test]
+fn a_bundled_module_is_required_by_its_name_and_a_users_replaces_it() {
+    let world = World::new();
+    world.script(
+        "user.luau",
+        r#"local m = h7.require("lib")
+           h7.command("which", "", function(_, ctx) ctx.notify(m.name) end)"#,
+    );
+    let load = || {
+        Scripts::load_with(Setup {
+            dirs: vec![world.scripts_dir.clone()],
+            bundled: vec![("lib.luau", r#"return { name = "bundled" }"#)],
+            ..Setup::default()
+        })
+    };
+    let mut scripts = load();
+    scripts.run_command("which", "", None);
+    assert_eq!(pieces(&mut scripts), [notice("bundled")]);
+    world.script("lib.luau", r#"return { name = "mine" }"#);
+    let mut scripts = load();
+    scripts.run_command("which", "", None);
+    assert_eq!(pieces(&mut scripts), [notice("mine")]);
+}
+
+#[test]
+fn a_missing_turned_off_or_broken_dependency_is_a_clear_notice() {
+    let world = World::new();
+    world.script("a.luau", r#"h7.require("nowhere")"#);
+    world.script("b.luau", r#"h7.require("off")"#);
+    world.script("c.luau", r#"h7.require("broken")"#);
+    world.script("d.luau", r#"h7.require("e")"#);
+    world.script("e.luau", r#"h7.require("d")"#);
+    world.script(
+        "fine.luau",
+        r#"h7.command("fine", "Still loads", function() end)"#,
+    );
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![world.scripts_dir.clone()],
+        bundled: vec![
+            ("off.luau", "return {}"),
+            ("broken.luau", "error('no luck')"),
+        ],
+        disabled: vec!["off".into()],
+        ..Setup::default()
+    });
+    let errors: Vec<String> = pieces(&mut scripts)
+        .into_iter()
+        .map(|p| match p {
+            UiPiece::Notice {
+                text,
+                level: Level::Error,
+            } => text,
+            other => panic!("not an error notice: {other:?}"),
+        })
+        .collect();
+    // Bundled scripts load first: the broken one says why.
+    assert_eq!(errors[0], "script broken.luau: broken.luau:1: no luck");
+    assert_eq!(
+        errors[1..],
+        [
+            "script a.luau: needs the nowhere plugin, which is missing (no nowhere.luau)",
+            "script b.luau: needs the off plugin, which is turned off (plugins.disabled in config.toml)",
+            "script c.luau: needs the broken plugin, which failed to load",
+            "script e.luau: plugins need each other in a cycle: d -> e -> d",
+            "script d.luau: needs the e plugin, which failed to load",
+        ]
+    );
+    let names: Vec<_> = scripts.commands().into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["fine"]);
+}
