@@ -221,6 +221,13 @@ export class MockServer {
         else session!.info.mode = m.mode
         this.ok(c, m.id)
         return this.status(session!)
+      case "session.agent": {
+        if (!needSession()) return
+        const agent = [...session!.transcript].reverse().find((e) => e.kind === "agent" && e.agent.id === m.agent_id)
+        if (!agent || agent.kind !== "agent") return this.error(c, m.id, "not_found", "no such agent")
+        const events = session!.transcript.flatMap((e) => (e.kind === "agent_event" && e.agent_id === m.agent_id ? [e.event] : []))
+        return this.ok(c, m.id, { agent: agent.agent, events })
+      }
       case "sessions.list":
         return this.ok(c, m.id, { sessions: [...this.sessions.values()].map((s) => s.info) })
       case "commands.list":
@@ -356,6 +363,7 @@ export class MockServer {
         slash_commands: [],
       })
     }
+    const started = Date.now()
     const play = async (steps: Step[]): Promise<boolean> => {
       for (const step of steps) {
         if (s.turn !== turn) return false
@@ -365,7 +373,12 @@ export class MockServer {
         }
         await sleep(this.options.stepDelay ?? 0)
         if (s.turn !== turn) return false
-        const event = step.event
+        let event = step.event
+        // Agent times in a script count from the turn's start.
+        if (event.kind === "agent" && event.agent.started_at < 1e12) {
+          const at = (ms: number) => started + ms
+          event = { ...event, agent: { ...event.agent, started_at: at(event.agent.started_at), ended_at: event.agent.ended_at === undefined ? undefined : at(event.agent.ended_at) } }
+        }
         this.emit(s, event)
         if (event.kind === "approval_needed" || event.kind === "question") {
           const reply = await new Promise<ClientMessage>((resolve) => s.waiting.set(event.request_id, resolve))

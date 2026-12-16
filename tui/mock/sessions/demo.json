@@ -31,6 +31,26 @@
   ],
   "turns": [
     {
+      "match": "agents|split",
+      "steps": [
+        { "event": { "kind": "tool_call", "id": "a1", "name": "Task", "input": { "description": "fix flaky test", "prompt": "parser::tests::nested_arrays fails about 1 run in 20. Find the cause and fix it.", "subagent_type": "general-purpose" } } },
+        { "event": { "kind": "agent", "agent": { "id": "a1", "n": 1, "name": "fix flaky test", "kind": "general-purpose", "state": "running", "started_at": 1000, "tools": 0, "tokens": 0, "todos": [] } } },
+        { "event": { "kind": "tool_result", "id": "a1", "output": "started in the background", "is_error": false } },
+        { "event": { "kind": "tool_call", "id": "a2", "name": "Task", "input": { "description": "write users migration", "prompt": "Add an email column to users, with a migration.", "subagent_type": "general-purpose" } } },
+        { "event": { "kind": "agent", "agent": { "id": "a2", "n": 2, "name": "write users migration", "kind": "general-purpose", "state": "running", "started_at": 1000, "tools": 0, "tokens": 0, "todos": [] } } },
+        { "event": { "kind": "tool_result", "id": "a2", "output": "started in the background", "is_error": false } },
+        { "event": { "kind": "agent_event", "agent_id": "a1", "index": 0, "event": { "kind": "tool_call", "id": "a1-r", "name": "Read", "input": { "file_path": "/work/demo/src/lexer.rs" } } } },
+        { "event": { "kind": "agent_event", "agent_id": "a1", "index": 1, "event": { "kind": "tool_result", "id": "a1-r", "output": "fn token_0() {}\nfn token_1() {}\nfn token_2() {}\nfn token_3() {}\nfn token_4() {}\nfn token_5() {}\nfn token_6() {}\nfn token_7() {}\nfn token_8() {}\nfn token_9() {}\nfn token_10() {}\nfn token_11() {}", "is_error": false } } },
+        { "event": { "kind": "agent_event", "agent_id": "a2", "index": 0, "event": { "kind": "tool_call", "id": "a2-b", "name": "Bash", "input": { "command": "psql $DEV_DB -f migrations/0042_users_email.sql", "description": "Apply the new migration to the dev database" } } } },
+        { "event": { "kind": "agent", "agent": { "id": "a2", "n": 2, "name": "write users migration", "kind": "general-purpose", "state": "waiting", "started_at": 1000, "tools": 0, "tokens": 0, "todos": [] } } },
+        { "event": { "kind": "approval_needed", "request_id": "ra2", "tool": "Bash", "input": { "command": "psql $DEV_DB -f migrations/0042_users_email.sql", "description": "Apply the new migration to the dev database" }, "always": "psql", "agent_id": "a2" } },
+        { "event": { "kind": "agent", "agent": { "id": "a2", "n": 2, "name": "write users migration", "kind": "general-purpose", "state": "running", "started_at": 1000, "tools": 0, "tokens": 0, "todos": [] } } },
+        { "event": { "kind": "agent_event", "agent_id": "a2", "index": 1, "event": { "kind": "tool_result", "id": "a2-b", "output": "ALTER TABLE", "is_error": false } } },
+        { "event": { "kind": "agent", "agent": { "id": "a2", "n": 2, "name": "write users migration", "kind": "general-purpose", "state": "done", "started_at": 1000, "tools": 1, "tokens": 0, "todos": [], "ended_at": 60000 } } },
+        { "event": { "kind": "text", "text": "Both agents are on it." } }
+      ]
+    },
+    {
       "match": "pong",
       "steps": [{ "event": { "kind": "text_delta", "text": "po" } }, { "event": { "kind": "text_delta", "text": "ng" } }, { "event": { "kind": "text", "text": "pong" } }]
     },

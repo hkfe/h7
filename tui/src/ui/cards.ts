@@ -55,6 +55,13 @@ function fromAgent(agent: Agent | undefined): Line {
   return [span("from ", T3), span(`agent ${agent.n}`, { fg: "agent", bold: true }), span(" · ", T4), span(agent.name, { fg: "agent" })]
 }
 
+/** More than one ask waiting: `1 of 2` on the top edge, the next one under the options, and a kept draft. */
+export interface Queue {
+  tag?: string
+  next?: Line
+  draft?: boolean
+}
+
 /** An edge: `left` corner, `─`, the left label, a rule, the right label, `──`, `right` corner. */
 function edge(left: string, right: string, columns: number, leftLabel: Line, rightLabel: Line): Line {
   const label = (l: Line): Line => (l.length > 0 ? [span(" ", BORDER), ...l, span(" ", BORDER)] : [])
@@ -74,11 +81,14 @@ function inside(row: Line, columns: number): Line {
 }
 
 /** The box: `rows` between the edges; the top rows go when it is taller than `max`. */
-function emberBox(title: Line, right: Line, hint: Line, rows: Line[], columns: number, max: number): Line[] {
+function emberBox(title: Line, right: Line, hint: Line, rows: Line[], columns: number, max: number, queue: Queue = {}): Line[] {
   columns = Math.max(12, columns)
+  const all = queue.next ? [...rows, [], queue.next] : rows
   const keep = Math.max(1, max - 2)
-  const body = rows.length > keep ? rows.slice(rows.length - keep) : rows
-  return [edge("╭", "╮", columns, title, right), ...body.map((r) => inside(r, columns)), edge("╰", "╯", columns, [], hint)]
+  const body = all.length > keep ? all.slice(all.length - keep) : all
+  const head = queue.tag ? [span(queue.tag, T1), span(" · ", T4), ...title] : title
+  const draft = queue.draft ? [span("your draft is kept", T3)] : []
+  return [edge("╭", "╮", columns, head, right), ...body.map((r) => inside(r, columns)), edge("╰", "╯", columns, draft, hint)]
 }
 
 /** An option row: `❯ 1. Yes`, the chosen one in the accent. */
@@ -96,7 +106,7 @@ function cap(rows: Line[], max: number): Line[] {
  * The approval box, `columns` wide and at most `rows` tall; `choice` is
  * the highlighted option. `agent` when a subagent asks.
  */
-export function approvalBox(card: Approval, choice: number, columns: number, cwd = "", rows = 24, agent?: Agent): Line[] {
+export function approvalBox(card: Approval, choice: number, columns: number, cwd = "", rows = 24, agent?: Agent, queue?: Queue): Line[] {
   const { tool, input } = card
   const inner = Math.max(8, columns - 3)
   const path = relative(str(input, "file_path"), cwd)
@@ -165,14 +175,20 @@ export function approvalBox(card: Approval, choice: number, columns: number, cwd
   ]
   const right = agent ? fromAgent(agent) : [span(tool, T3)]
   const hint = [span(`1-${options.length}`, T2), span(" or ", T3), span("↑↓", T2), span(" enter", T3)]
-  return emberBox([span(title, ACCB)], right, hint, content, columns, rows)
+  return emberBox([span(title, ACCB)], right, hint, content, columns, rows, queue)
 }
 
 /**
  * The question box, `columns` wide and at most `rows` tall, with the cursor
  * (relative to the box) while an answer is typed into `Other`.
  */
-export function questionBox(q: Questions, columns: number, rows = 24, agent?: Agent): { lines: Line[]; cursor?: [number, number] } | undefined {
+export function questionBox(
+  q: Questions,
+  columns: number,
+  rows = 24,
+  agent?: Agent,
+  queue?: Queue,
+): { lines: Line[]; cursor?: [number, number] } | undefined {
   const inner = Math.max(8, columns - 3)
   const several = q.questions.length > 1
   const content: Line[] = [[]]
@@ -235,7 +251,7 @@ export function questionBox(q: Questions, columns: number, rows = 24, agent?: Ag
     }
   }
   const title = several ? "h7 has questions" : q.current()?.header || "Question"
-  const lines = emberBox([span(title, ACCB)], fromAgent(agent), hint, content, columns, rows)
+  const lines = emberBox([span(title, ACCB)], fromAgent(agent), hint, content, columns, rows, queue)
   // The cursor sits one row down for the top edge, less the rows cut from the top.
   const cut = Math.max(0, content.length - Math.max(1, rows - 2))
   return { lines, cursor: cursor ? [cursor[0], cursor[1] - cut] : undefined }
