@@ -14,7 +14,7 @@
 -- `motion.reduced = true` in config.toml turns every animation into a
 -- still frame.
 --
--- H7 installs this file as <h7-home>/plugins/motion/init.luau. To change
+-- H7 installs this file as <h7-home>/scripts/motion/init.luau. To change
 -- how H7 moves, edit it there: H7 never overwrites your edits
 -- (`h7 plugin reset-defaults motion --force` brings the original back).
 

@@ -15,7 +15,7 @@ use support::Server;
 async fn the_server_seeds_the_defaults_which_then_load_from_the_home() {
     let server = Server::start();
     let mut client = server.client().await;
-    let plugins = server.home.join("plugins");
+    let plugins = server.home.join("scripts");
     for name in ["motion", "themes", "status", "agents", "thinking", "saver"] {
         assert!(plugins.join(name).join("init.luau").is_file(), "{name}");
         assert!(plugins.join(name).join("plugin.toml").is_file(), "{name}");
@@ -69,9 +69,9 @@ fn seed_reset_brings_a_removed_default_back() {
         String::from_utf8(out.stdout).unwrap()
     };
     assert!(seed(&[]).contains("installed saver"));
-    fs::remove_dir_all(home.join("plugins/saver")).unwrap();
+    fs::remove_dir_all(home.join("scripts/saver")).unwrap();
     assert!(seed(&[]).contains("saver was removed; it stays removed"));
-    assert!(!home.join("plugins/saver").exists());
+    assert!(!home.join("scripts/saver").exists());
     assert_eq!(seed(&["--reset", "saver"]).trim(), "restored saver");
-    assert!(home.join("plugins/saver/init.luau").is_file());
+    assert!(home.join("scripts/saver/init.luau").is_file());
 }

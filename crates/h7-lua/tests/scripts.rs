@@ -787,6 +787,17 @@ fn plugin_folders_load_their_init_and_require_their_modules() {
         }]
     );
 
+    // In one folder, a loose script replaces a plugin folder.
+    fs::write(
+        plugins.join("lib.luau"),
+        r#"return { name = "same folder" }"#,
+    )
+    .unwrap();
+    let mut scripts = load(vec![]);
+    scripts.run_command("which", "", None);
+    assert_eq!(pieces(&mut scripts), [notice("same folder")]);
+    fs::remove_file(plugins.join("lib.luau")).unwrap();
+
     // A later folder's script of the same name replaces the plugin.
     world.script("lib.luau", r#"return { name = "loose" }"#);
     let mut scripts = load(vec![]);

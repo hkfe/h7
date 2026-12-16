@@ -24,7 +24,8 @@
 //! (`motion/init.luau`, plus any other files). A plugin folder's other
 //! `*.luau` files are its modules: `h7.require("motion/easings")` loads
 //! `motion/easings.luau`. In a later folder a plugin of the same name
-//! replaces an earlier one.
+//! replaces an earlier one; in one folder a loose script replaces a plugin
+//! folder of the same name.
 //!
 //! Bundled scripts, given in [`Setup::bundled`], load like the user's. A
 //! user script or plugin of the same name replaces one, and
@@ -603,8 +604,9 @@ fn luau_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Every script in `dirs`, folder by folder in order: the loose scripts,
-/// then each plugin folder's files.
+/// Every script in `dirs`, folder by folder in order: each plugin
+/// folder's files, then the loose scripts, which replace a plugin folder
+/// of the same name.
 fn scan(dirs: &[PathBuf]) -> Vec<Found> {
     let found = |path: PathBuf, name: String, file: String, entry: bool| {
         let time = fs::metadata(&path).and_then(|m| m.modified()).ok();
@@ -618,11 +620,6 @@ fn scan(dirs: &[PathBuf]) -> Vec<Found> {
     };
     let mut all = Vec::new();
     for dir in dirs {
-        for path in luau_files(dir) {
-            let file = file_name(&path);
-            let name = module_name(&file).to_string();
-            all.push(found(path, name, file, true));
-        }
         let mut plugins: Vec<PathBuf> = fs::read_dir(dir)
             .into_iter()
             .flatten()
@@ -642,6 +639,11 @@ fn scan(dirs: &[PathBuf]) -> Vec<Found> {
                 };
                 all.push(found(path, name, format!("{folder}/{file}"), entry));
             }
+        }
+        for path in luau_files(dir) {
+            let file = file_name(&path);
+            let name = module_name(&file).to_string();
+            all.push(found(path, name, file, true));
         }
     }
     all

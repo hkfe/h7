@@ -1,12 +1,13 @@
 //! The default plugins. They ship inside `h7-server`, but H7 does not load
-//! them from there: the server installs them into `<home>/plugins` as
-//! ordinary plugins the user can edit or remove, and records them in the
-//! lockfile, `<home>/plugins/lock.json`, which the Python install handler
+//! them from there: the server installs them into the user's plugin
+//! folder, `<home>/scripts`, as ordinary plugins the user can edit or
+//! remove (`<home>/scripts/<name>/`), and records them in the lockfile,
+//! `<home>/scripts/lock.json`, which the Python install handler
 //! (`tools/h7pkg`) shares.
 //!
 //! Seeding runs at every server start and never needs Python:
-//! - a default the lockfile does not know, with no folder of that name, is
-//!   installed;
+//! - a default the lockfile does not know is installed, unless the user
+//!   has a plugin of that name (`<name>/` or `<name>.luau`): theirs wins;
 //! - one the user removed (`h7 plugin remove`, or by deleting its folder)
 //!   is listed under `removed` and never comes back;
 //! - one the user edited (its files no longer match the lockfile's hash)
@@ -76,7 +77,7 @@ pub const DEFAULTS: &[Default] = &[
 /// Where a lockfile entry came from.
 pub const FROM_DEFAULTS: &str = "default";
 
-/// `<home>/plugins/lock.json`: what is installed, and the defaults the
+/// `<home>/scripts/lock.json`: what is installed, and the defaults the
 /// user removed.
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Lock {
@@ -109,8 +110,15 @@ pub struct Entry {
     pub other: BTreeMap<String, serde_json::Value>,
 }
 
+/// The user's plugin folder: loose scripts and plugin folders.
 pub fn plugins_dir(home: &Path) -> PathBuf {
-    home.join("plugins")
+    home.join("scripts")
+}
+
+/// A plugin of the user's own with that name, as a folder or a file.
+fn users_own(home: &Path, name: &str) -> bool {
+    let dir = plugins_dir(home);
+    dir.join(name).exists() || dir.join(format!("{name}.luau")).exists()
 }
 
 fn lock_path(home: &Path) -> PathBuf {
@@ -255,7 +263,7 @@ pub fn seed(home: &Path) -> io::Result<Report> {
         let dir = plugins_dir(home).join(plugin.name);
         let shipped = plugin.entry();
         match lock.plugins.get(&name) {
-            None if dir.exists() => {
+            None if users_own(home, plugin.name) => {
                 // The user's own plugin of that name: theirs to keep.
             }
             None => {
@@ -460,6 +468,19 @@ mod tests {
                 .unwrap()
                 .plugins
                 .contains_key("themes")
+        );
+
+        // A loose script of a default's name is the user's own too.
+        let home = self::home();
+        fs::create_dir_all(plugins_dir(home.path())).unwrap();
+        fs::write(plugins_dir(home.path()).join("status.luau"), "-- mine\n").unwrap();
+        seed(home.path()).unwrap();
+        assert!(!plugins_dir(home.path()).join("status").exists());
+        assert!(
+            !read_lock(home.path())
+                .unwrap()
+                .plugins
+                .contains_key("status")
         );
     }
 
