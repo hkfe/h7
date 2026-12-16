@@ -129,6 +129,8 @@ export function color(name: string, palette: Palette = FALLBACK): RGBA {
 export function mix(a: string, b: string, t: number, palette: Palette = FALLBACK): string {
   const ca = hex(a, palette) ?? FALLBACK.fg!
   const cb = hex(b, palette) ?? FALLBACK.fg!
+  if (ca === cb || t <= 0) return ca
+  if (t >= 1) return cb
   const part = (c: string, i: number) => Number.parseInt(c.slice(1 + 2 * i, 3 + 2 * i), 16)
   const out = [0, 1, 2].map((i) => Math.round(part(ca, i) + (part(cb, i) - part(ca, i)) * Math.min(1, Math.max(0, t))))
   return `#${out.map((n) => n.toString(16).padStart(2, "0")).join("")}`
