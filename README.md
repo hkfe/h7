@@ -145,7 +145,7 @@ into the server and on by default:
 - `thinking.luau`: a few words about each thinking block. `thinking.summary`
   in `config.toml` is `"visible"` (default: the first words of the visible
   text), `"model"` (not yet: it does what `visible` does) or `"off"`.
-- `saver.luau`: the Game of Life screensaver after five idle minutes.
+- `saver.luau`: the Game of Life screensaver after one idle minute.
 
 To change one, copy it to `%USERPROFILE%\.h7\scripts` and edit it: a
 script with the same file name replaces the bundled one. To turn one off:
