@@ -9,8 +9,9 @@ import type { Chat, Command, Event, KeyBinding, SessionInfo, UiPiece } from "../
 import { Reveal } from "../ui/reveal"
 import { Scroll } from "../ui/scroll"
 import { FALLBACK, type Palette } from "../ui/theme"
-import { type Doing, SPINNER_STEP_MS, spinnerFrame } from "../ui/spinner"
+import { spinnerFrame } from "../ui/spinner"
 import { type Line, type Style, pluginStyle, span } from "../view/text"
+import { LOOP_MS, sweeping } from "../ui/home"
 import { running } from "../view/tools"
 import { folds, type Item, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query } from "./menu"
@@ -58,9 +59,9 @@ export type PickerState =
   | { kind: "chats"; picker: Picker<Chat> }
   | { kind: "pick"; uiId: string; title: string; picker: Picker<PickOption> }
 
+/** A status line segment from a script: styled spans. */
 export interface Segment {
-  text: string
-  style?: Style
+  spans: Line
 }
 
 export interface Panel {
@@ -121,6 +122,10 @@ export class App {
   bindings: KeyBinding[] = []
   private uiLoaded = false
   quit = false
+  /** When the first box still waiting on the user came. */
+  private askedAt: number | undefined
+  /** Output tokens of the running turn so far. */
+  turnTokens = 0
   private turnStarted: number | undefined
   /** A message was sent and the server has not said the turn started yet. */
   private sentAt: number | undefined
@@ -205,13 +210,59 @@ export class App {
     return this.transcript.items.length === 0 && this.workingFor() === undefined
   }
 
-  /** What the running turn does now, for the spinner line, while one runs. */
-  doing(): Doing | undefined {
-    if (this.workingFor() === undefined) return undefined
+  /** What the turn does now, for the working line: `Thinking`, `Running pytest`. */
+  activity(): string {
     const last = this.transcript.items[this.transcript.items.length - 1]
-    if (last?.kind === "tool" && running(last.tool)) return "running"
-    if (last?.kind === "assistant" && !last.done) return "writing"
-    return "thinking"
+    if (last?.kind === "tool" && running(last.tool)) {
+      const input = (last.tool.input ?? {}) as Record<string, unknown>
+      const str = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "")
+      const base = (path: string) => path.split(/[\\/]/).pop() ?? path
+      switch (last.tool.name) {
+        case "Bash":
+        case "PowerShell": {
+          const words = str("command").trim().split(/\s+/)
+          const skip = new Set(["python", "python3", "py", "-m", "uv", "run", "npx", "bunx", "sudo"])
+          const word = words.find((w) => !skip.has(w)) ?? words[0] ?? ""
+          return word ? `Running ${base(word)}` : "Running"
+        }
+        case "Read":
+          return `Reading ${base(str("file_path"))}`
+        case "Edit":
+        case "MultiEdit":
+          return `Editing ${base(str("file_path"))}`
+        case "Write":
+          return `Writing ${base(str("file_path"))}`
+        case "Grep":
+        case "Glob":
+        case "WebSearch":
+          return "Searching"
+        case "WebFetch":
+          return "Fetching"
+        case "Task":
+        case "Agent":
+          return "Delegating"
+        default:
+          return "Working"
+      }
+    }
+    if (last?.kind === "assistant" && !last.done) return "Writing"
+    return "Thinking"
+  }
+
+  /** How long the box over the composer has waited on the user. */
+  waitingFor(now = this.now()): number {
+    return this.askedAt === undefined ? 0 : Math.max(0, now - this.askedAt)
+  }
+
+  /** The chat's title: its first message. */
+  title(): string {
+    const first = this.transcript.items.find((item) => item.kind === "user")
+    return first?.kind === "user" ? first.text.split("\n")[0]!.trim() : ""
+  }
+
+  /** True while a subagent runs. */
+  agentsRunning(): boolean {
+    return false
   }
 
   /** The spinner's frame at `now` while a turn runs; running tools show it. */
@@ -231,7 +282,7 @@ export class App {
    * whenever the frame looks different (the spinner, the seconds, the
    * streamed text), and whether anything still moves.
    */
-  animate(now = this.now()): { key: string; moving: boolean } {
+  animate(now = this.now()): { key: string; moving: boolean; wakeIn?: number } {
     const scrolled = this.scroll.step()
     const elapsed = this.workingFor(now)
     const last = this.transcript.items[this.transcript.items.length - 1]
@@ -241,9 +292,16 @@ export class App {
       shown = this.shownText(last, now)?.length ?? last.text.length
       revealing = this.reveal.behind(last, last.text)
     }
-    const step = elapsed === undefined ? -1 : Math.floor(elapsed / SPINNER_STEP_MS)
-    const key = `${step}|${this.transcript.items.length}|${shown}|${scrolled ? now : ""}`
-    return { key, moving: scrolled || this.scroll.easing || elapsed !== undefined || revealing }
+    // While a turn runs, the light on the composer moves a cell every 40 ms.
+    const step = elapsed === undefined ? (this.agentsRunning() ? Math.floor(now / 85) : -1) : Math.floor(elapsed / 40)
+    // On the home screen, the wordmark's light sweeps for 2.2 s every 6 s.
+    const home = this.isHome()
+    const sweep = home && sweeping(now) ? Math.floor(now / 40) : -1
+    const key = `${step}|${sweep}|${this.transcript.items.length}|${shown}|${scrolled ? now : ""}`
+    const moving = scrolled || this.scroll.easing || elapsed !== undefined || revealing || this.agentsRunning() || sweep >= 0
+    // Between sweeps the home screen sleeps until the next one.
+    const wakeIn = home && !moving ? LOOP_MS - (now % LOOP_MS) : undefined
+    return { key, moving, wakeIn }
   }
 
   // Sessions.
@@ -348,9 +406,11 @@ export class App {
     switch (event.kind) {
       case "approval_needed":
         if (this.cards.length === 0) this.cardChoice = 0
+        if (this.cards.length === 0) this.askedAt = this.now()
         this.cards.push({ kind: "approval", requestId: event.request_id, tool: event.tool, input: event.input })
         break
       case "question":
+        if (this.cards.length === 0) this.askedAt = this.now()
         this.cards.push({ kind: "questions", questions: new Questions(event.request_id, event.questions) })
         break
       case "approval_cancelled":
@@ -359,6 +419,9 @@ export class App {
           this.editing = undefined
           this.composer.clear()
         }
+        break
+      case "usage":
+        this.turnTokens = event.output_tokens
         break
       case "turn_ended":
         this.cards = []
@@ -398,7 +461,10 @@ export class App {
   }
 
   private setBusy(busy: boolean) {
-    if (busy && this.turnStarted === undefined) this.turnStarted = this.sentAt ?? this.now()
+    if (busy && this.turnStarted === undefined) {
+      this.turnStarted = this.sentAt ?? this.now()
+      this.turnTokens = 0
+    }
     if (!busy) this.turnStarted = undefined
     this.sentAt = undefined
   }
@@ -419,10 +485,16 @@ export class App {
   private piece(message: UiMessage) {
     const piece = message.piece
     switch (piece.kind) {
-      case "status":
-        if (piece.text) this.segments.set(piece.key, { text: piece.text, style: pluginStyle(piece.style) })
+      case "status": {
+        const spans: Line = piece.spans
+          ? piece.spans.map((s) => span(s.text, pluginStyle(s.style)))
+          : piece.text
+            ? [span(piece.text, pluginStyle(piece.style) ?? { fg: "t2" })]
+            : []
+        if (spans.length > 0) this.segments.set(piece.key, { spans })
         else this.segments.delete(piece.key)
         break
+      }
       case "notice":
         this.transcript.notice(piece.text, piece.level)
         break
@@ -587,7 +659,12 @@ export class App {
     if (!this.isHome() || !this.composer.isEmpty() || this.editing !== undefined || this.recent.length === 0) return false
     const last = this.recent.length - 1
     const at = this.recentSelected
-    if (key.name === "up") this.recentSelected = at === undefined ? last : Math.max(0, at - 1)
+    const digit = key.name === "char" && !key.ctrl && !key.alt && /^[1-9]$/.test(key.char ?? "") ? Number(key.char) - 1 : undefined
+    if (digit !== undefined && digit <= last) {
+      const chat = this.recent[digit]!
+      this.recentSelected = undefined
+      this.open(chat.id, chat.cwd || this.cwd).catch((error) => this.fail("could not open the chat", error))
+    } else if (key.name === "up") this.recentSelected = at === undefined ? last : Math.max(0, at - 1)
     else if (key.name === "down") this.recentSelected = at === undefined ? 0 : Math.min(last, at + 1)
     else if (key.name === "escape" && at !== undefined) this.recentSelected = undefined
     else if (key.name === "enter" && at !== undefined && !key.shift && !key.alt) {

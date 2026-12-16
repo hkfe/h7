@@ -74,6 +74,12 @@ export const FALLBACK: Palette = {
   src_project: "#a3cf8a",
   src_skill: "#d6a7d0",
   src_plugin: "#8fc1b6",
+  gold: "#ffd08a",
+  forge_1: "#ffd08a",
+  forge_2: "#ffa552",
+  forge_3: "#f47d30",
+  forge_4: "#c9561d",
+  forge_light: "#fff3dc",
 }
 
 /** Older plugin colour names, and the TUI's own few, as palette names. */

@@ -1,102 +1,224 @@
-// The start screen, after an empty Neovim buffer: while the chat is
-// empty, a dim `~` down the left edge, and in the middle the logo, the
-// version and folder, the keys to start with, and this folder's recent
-// chats (Up and Down pick one). A small window drops the logo.
+// The home screen, while the chat is empty: the `h7.dev` wordmark in a
+// half-block pixel font, an ember gradient from top to bottom, and every
+// six seconds a soft light sweeping across it. Under it one meta line, then
+// two quiet columns: this folder's recent chats (numbered, dot leaders;
+// 1-4 or Up/Down and Enter open one) and the keys to start with; then a
+// tip. A short window drops the wordmark, then the columns.
 //
-//   ~                      ██╗  ██╗ ███████╗
-//   ~                      ██║  ██║ ╚════██║
-//   ~                      ███████║     ██╔╝
-//   ~                      ██╔══██║    ██╔╝
-//   ~                      ██║  ██║    ██║
-//   ~                      ╚═╝  ╚═╝    ╚═╝
-//   ~
-//   ~                  h7 v0.1.0 · ~\Documents\workspaces\h7-test
-//   ~
-//   ~              new chat            type and press enter
-//   ~              recent chats        ctrl+r
-//   ~              commands            /
-//   ~              shortcuts           ?
+//                    ▄▄                      ▄▄
+//                    ██▄▄▄  ▀▀▀▀██     ▄▄▄▄██ ▄▄▄▄▄  ▄▄  ▄▄
+//                    ██  ██   ▄█▀      ██  ██ ██▄▄██ ██  ██
+//                    ██  ██  ██     ██ ▀█▄▄██ ▀█▄▄▄▄  ▀██▀
+//
+//                       v0.1.0   ·   opus 5.5   ·   ~\work\demo
+//
+//      recent                                  1-4 to open          start
+//      ──────────────────────────────────────────────          ──────────────────────────
+//      1   add a --shout flag ··················· 2h            enter  type a message
+//      ...
+//                         tip   ctrl+o opens a folded tool batch
 
 import type { App } from "../state/app"
 import { ago, chatTitle } from "../state/picker"
-import { type Line, type Style, cutTo, plain, span, width } from "../view/text"
+import { type Line, type Style, clip, cutTo, plain, span, width } from "../view/text"
+import { shortModel } from "./chrome"
+import { mix } from "./theme"
 
-const DIM: Style = { fg: "dim" }
-const ACCENT: Style = { fg: "accent" }
+const T0: Style = { fg: "t0" }
+const T1: Style = { fg: "t1" }
+const T2: Style = { fg: "t2" }
+const T3: Style = { fg: "t3" }
+const T4: Style = { fg: "t4" }
+const HAIR: Style = { fg: "hair" }
+const ACC: Style = { fg: "accent" }
 
-/** An empty row's mark, as in Neovim. */
-export const TILDE: Line = [span("~", DIM)]
+/** The ambient loop: the light sweeps for the first 2.2 s of every 6 s. */
+export const LOOP_MS = 6000
+export const SWEEP_MS = 2200
 
-const LOGO = [
-  "██╗  ██╗ ███████╗",
-  "██║  ██║ ╚════██║",
-  "███████║     ██╔╝",
-  "██╔══██║    ██╔╝",
-  "██║  ██║    ██║",
-  "╚═╝  ╚═╝    ╚═╝",
-]
-
-const KEYS: [string, string][] = [
-  ["new chat", "type and press enter"],
-  ["recent chats", "ctrl+r"],
-  ["commands", "/"],
-  ["shortcuts", "?"],
-]
-
-/** The key table's label column. */
-const LABEL = 20
-
-/** A block of rows, each placed from its own column. */
-type Block = { line: Line; at: number }[]
-
-/** `lines` as one block, centred as a whole in `columns`. */
-function centred(lines: Line[], columns: number): Block {
-  const w = Math.max(...lines.map((l) => width(plain(l))))
-  const at = Math.max(2, Math.floor((columns - w) / 2))
-  return lines.map((line) => ({ line, at }))
+/** The 6x8 pixel font, two-pixel strokes. */
+const F6: Record<string, string[]> = {
+  h: ["XX....", "XX....", "XXXXX.", "XX..XX", "XX..XX", "XX..XX", "XX..XX", "XX..XX"],
+  "7": ["XXXXXX", "XXXXXX", "....XX", "...XX.", "..XX..", "..XX..", "..XX..", "..XX.."],
+  ".": ["..", "..", "..", "..", "..", "..", "XX", "XX"],
+  d: ["....XX", "....XX", ".XXXXX", "XX..XX", "XX..XX", "XX..XX", "XX..XX", ".XXXXX"],
+  e: ["......", "......", ".XXXX.", "XX..XX", "XXXXXX", "XX....", "XX....", ".XXXXX"],
+  v: ["......", "......", "XX..XX", "XX..XX", "XX..XX", ".XXXX.", ".XXXX.", "..XX.."],
 }
 
-/** This folder's recent chats: a dim list, the picked one marked. */
-function recentRows(app: App, w: number, now: number): Line[] {
-  if (app.recent.length === 0) return []
-  const rows: Line[] = [[span("  recent", DIM)]]
-  app.recent.forEach((chat, i) => {
-    const on = i === app.recentSelected
-    const raw = ago(chat.updated_at, now)
-    const when = raw === "now" || raw === "yesterday" ? raw : `${raw} ago`
-    const title = cutTo(chatTitle(chat) || "(untitled)", Math.max(4, w - 2 - width(when) - 2))
-    const gap = " ".repeat(Math.max(2, w - 2 - width(title) - width(when)))
-    rows.push([span(on ? "❯ " : "  ", ACCENT), span(title, on ? {} : DIM), span(gap), span(when, DIM)])
+/** `text` in the pixel font, drawn with half blocks: four rows. */
+export function wordmark(text = "h7.dev"): string[] {
+  const rows = F6.h!.length
+  const bits: boolean[][] = []
+  for (let r = 0; r < rows; r++) {
+    const row: boolean[] = []
+    ;[...text].forEach((ch, i) => {
+      if (i > 0) row.push(false)
+      for (const c of F6[ch]![r]!) row.push(c === "X")
+    })
+    bits.push(row)
+  }
+  const out: string[] = []
+  for (let y = 0; y < rows; y += 2) {
+    const top = bits[y]!
+    const bottom = bits[y + 1] ?? top.map(() => false)
+    out.push(top.map((a, i) => (a && bottom[i] ? "█" : a ? "▀" : bottom[i] ? "▄" : " ")).join(""))
+  }
+  return out
+}
+
+const MARK = wordmark()
+const GRADIENT = ["forge_1", "forge_2", "forge_3", "forge_4"]
+
+/** The wordmark's rows at `now`, the light sweeping across them. */
+function markRows(app: App, now: number): Line[] {
+  const w = MARK[0]!.length
+  const phase = now % LOOP_MS
+  const pos = phase < SWEEP_MS ? -10 + ((w + 20) * phase) / SWEEP_MS : undefined
+  return MARK.map((row, r) => {
+    const line: Line = []
+    ;[...row].forEach((ch, c) => {
+      let fg = GRADIENT[r]!
+      if (ch !== " " && pos !== undefined) {
+        const d = Math.abs(c + r * 2 - pos)
+        if (d < 4) fg = mix(fg, "forge_light", (1 - d / 4) * 0.9, app.palette)
+      }
+      const last = line[line.length - 1]
+      if (last && last.style?.fg === fg) last.text += ch
+      else line.push(span(ch, { fg }))
+    })
+    return line
   })
-  return rows
+}
+
+/** True while the wordmark's light moves at `now`. */
+export const sweeping = (now: number) => now % LOOP_MS < SWEEP_MS
+
+const KEYS: [string, string][] = [
+  ["enter", "type a message"],
+  ["ctrl+r", "recent chats"],
+  ["/", "commands"],
+  ["?", "shortcuts"],
+]
+
+/** Columns of the two lists and the gap between them. */
+const LEFT = 46
+const RIGHT = 26
+const GAP = 10
+
+/** `line` centred in `columns`. */
+function centred(line: Line, columns: number): Line {
+  const pad = Math.max(0, Math.floor((columns - width(plain(line))) / 2))
+  return [span(" ".repeat(pad)), ...line]
+}
+
+/** `parts` placed at their columns, one row. */
+function placed(parts: [number, Line][]): Line {
+  const out: Line = []
+  let used = 0
+  for (const [at, line] of parts) {
+    if (at > used) out.push(span(" ".repeat(at - used)))
+    out.push(...line)
+    used = Math.max(used, at) + width(plain(line))
+  }
+  return out
+}
+
+/** The recent chats column's rows, `w` wide. */
+function recentRows(app: App, w: number, now: number): Line[] {
+  return app.recent.map((chat, i) => {
+    const on = i === app.recentSelected
+    const when = ago(chat.updated_at, now)
+    const head: Line = [span(String(i + 1), ACC), span("   ")]
+    const room = Math.max(4, w - width(plain(head)) - width(when) - 4)
+    const title = cutTo(chatTitle(chat) || "(untitled)", room)
+    const used = width(plain(head)) + width(title)
+    const leaders = Math.max(0, w - used - width(when) - 3)
+    return [
+      ...head,
+      span(title, on ? { fg: "t0b", bold: true } : i === 0 ? T0 : T1),
+      span(" "),
+      span("·".repeat(leaders), HAIR),
+      span("  "),
+      span(when, T3),
+    ]
+  })
+}
+
+/** The start keys column's rows. */
+function keyRows(): Line[] {
+  return KEYS.map(([k, what]) => [span(k.padStart(8), ACC), span("  "), span(what, T1)])
 }
 
 /**
- * The start screen: exactly `height` rows of `columns`. `small` drops the
- * logo; so does a window too short for it, and then the recent chats.
+ * The home screen: exactly `height` rows of `columns`. A window too short
+ * for the wordmark drops it; then the columns.
  */
-export function startScreen(app: App, columns: number, height: number, now: number, small: boolean): Line[] {
-  const table = KEYS.map(([label, key]): Line => [span("  "), span(label.padEnd(LABEL)), span(key, ACCENT)])
-  const tableWidth = Math.max(...table.map((l) => width(plain(l))))
-  const recent = recentRows(app, Math.max(tableWidth, 44), now)
-  const version = [span(cutTo(`h7 v${app.version} · ${app.folder()}`, Math.max(8, columns - 4)), DIM)]
-  const logo = centred(LOGO.map((row) => [span(row, ACCENT)]), columns)
-  const keys = centred([...table, ...(recent.length > 0 ? [[], ...recent] : [])], columns)
-  const keysOnly = keys.slice(0, table.length)
-  const versionRow = centred([version], columns)
-  const gap: Block = [{ line: [], at: 0 }]
-  const options: Block[] = [
-    ...(small ? [] : [[...logo, ...gap, ...versionRow, ...gap, ...keys], [...logo, ...gap, ...versionRow, ...gap, ...keysOnly]]),
-    [...versionRow, ...gap, ...keys],
-    [...versionRow, ...gap, ...keysOnly],
-    keysOnly,
+export function homeScreen(app: App, columns: number, height: number, now: number): Line[] {
+  const meta = centred(
+    [
+      span(`v${app.version}`, T3),
+      ...(app.session?.model ? [span("   ·   ", T4), span(shortModel(app.session.model), T2)] : []),
+      span("   ·   ", T4),
+      span(cutTo(app.folder(), Math.max(8, columns - 40)), T2),
+    ],
+    columns,
+  )
+  const tip = centred([span("tip", { fg: "accent_dim" }), span("   ", T4), span("ctrl+o", T2), span(" opens a folded tool batch", T3)], columns)
+  const left = Math.max(1, Math.floor((columns - LEFT - RIGHT - GAP) / 2))
+  const right = left + LEFT + GAP
+  const wide = columns >= LEFT + RIGHT + GAP + 4
+  const narrowWidth = Math.min(LEFT, columns - 4)
+  const recent = recentRows(app, wide ? LEFT : narrowWidth, now)
+  const keys = keyRows()
+  const lists: Line[] = []
+  const opener = (n: number): Line => [span(`1-${n}`, T2), span(" to open", T3)]
+  if (wide) {
+    lists.push(
+      placed([
+        [left, [span("recent", T3)]],
+        ...(recent.length > 0 ? ([[left + LEFT - 11, opener(recent.length)]] as [number, Line][]) : []),
+        [right, [span("start", T3)]],
+      ]),
+      placed([
+        [left, [span("─".repeat(LEFT), HAIR)]],
+        [right, [span("─".repeat(RIGHT), HAIR)]],
+      ]),
+    )
+    for (let i = 0; i < Math.max(recent.length, keys.length); i++) {
+      const parts: [number, Line][] = []
+      if (recent[i]) parts.push([left, recent[i]!])
+      if (keys[i]) parts.push([right - 2, keys[i]!])
+      lists.push(placed(parts))
+    }
+  } else if (recent.length > 0) {
+    // Room for one column: the recent chats.
+    const at = Math.max(1, Math.floor((columns - narrowWidth) / 2))
+    lists.push(
+      placed([
+        [at, [span("recent", T3)]],
+        [at + narrowWidth - 11, opener(recent.length)],
+      ]),
+      placed([[at, [span("─".repeat(narrowWidth), HAIR)]]]),
+    )
+    for (const row of recent) lists.push(placed([[at, row]]))
+  } else {
+    const at = Math.max(1, Math.floor((columns - RIGHT) / 2))
+    lists.push(placed([[at, [span("start", T3)]]]), placed([[at, [span("─".repeat(Math.min(RIGHT, columns - at - 1)), HAIR)]]]))
+    for (const row of keys) lists.push(placed([[at - 2, row]]))
+  }
+  const mark = markRows(app, now).map((row) => centred(row, columns))
+  const gap = (n: number): Line[] => Array.from({ length: n }, () => [])
+  const options: Line[][] = [
+    [...mark, ...gap(3), meta, ...gap(3), ...lists, ...gap(3), tip],
+    [...mark, ...gap(2), meta, ...gap(2), ...lists],
+    [meta, ...gap(2), ...lists, ...gap(2), tip],
+    [meta, ...gap(1), ...lists],
+    [meta],
   ]
-  const block = options.find((b) => b.length + 2 <= height) ?? options[options.length - 1]!.slice(0, Math.max(0, height))
+  const block = options.find((b) => b.length <= height) ?? []
   const top = Math.max(0, Math.floor((height - block.length) / 2))
   const rows: Line[] = []
-  for (let y = 0; y < height; y++) {
-    const row = block[y - top]
-    rows.push(row && row.line.length > 0 ? [...TILDE, span(" ".repeat(Math.max(0, row.at - 1))), ...row.line] : TILDE)
-  }
+  for (let y = 0; y < height; y++) rows.push(clip(block[y - top] ?? [], columns))
   return rows
 }

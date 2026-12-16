@@ -68,12 +68,13 @@ export function Window(props: { app: App }) {
   // The frame clock: runs while something moves, redraws when the frame would differ.
   const tick = () => {
     frameTimer = undefined
-    const { key, moving } = app.animate()
+    const { key, moving, wakeIn } = app.animate()
     if (key !== lastKey) {
       lastKey = key
       bump()
     }
     if (moving) frameTimer = setTimeout(tick, FRAME_MS)
+    else if (wakeIn !== undefined) frameTimer = setTimeout(tick, wakeIn)
   }
   const wake = () => {
     if (frameTimer === undefined) frameTimer = setTimeout(tick, FRAME_MS)
