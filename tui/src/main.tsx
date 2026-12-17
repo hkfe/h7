@@ -56,7 +56,7 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   const leave = async (code: number, message?: string) => {
     if (leaving) return
     leaving = true
-    await app.detach()
+    // The window's thread lets it go as the connection closes.
     // A message not sent yet is not lost with the window.
     const draft = code === 0 ? "" : app.draft()
     await shutdown(renderer)

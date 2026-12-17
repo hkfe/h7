@@ -68,7 +68,14 @@ export class ServerError extends Error {
   }
 }
 
-type Pending = { resolve: (result: unknown) => void; reject: (error: Error) => void }
+/**
+ * Called with a `session.open` or `session.attach` reply as soon as it is
+ * read (its last transcript part, for a long one), before the next message
+ * is: so what follows the reply on the wire is taken in after it.
+ */
+export type Attached = (reply: SessionResult) => void
+
+type Pending = { resolve: (result: unknown) => void; reject: (error: Error) => void; attached?: Attached }
 
 export class Client {
   private nextId = 1
@@ -150,9 +157,10 @@ export class Client {
     this.serverInstance = reply.instance ?? ""
   }
 
-  request<R extends Request>(request: R): Promise<Results[R["type"]]> {
+  /** Sends a request; `attached` takes a session reply in wire order (see `Attached`). */
+  request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]> {
     const message = { ...request, id: this.nextId++ } as ClientMessage
-    return this.send(message) as Promise<Results[R["type"]]>
+    return this.send(message, attached) as Promise<Results[R["type"]]>
   }
 
   onEvent(handler: (message: EventMessage) => void) {
@@ -185,10 +193,10 @@ export class Client {
     this.shut()
   }
 
-  private send(message: ClientMessage): Promise<unknown> {
+  private send(message: ClientMessage, attached?: Attached): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error("the server connection is closed"))
     return new Promise((resolve, reject) => {
-      this.pending.set(message.id, { resolve, reject })
+      this.pending.set(message.id, { resolve, reject, attached })
       this.socket.write(encode(message))
     })
   }
@@ -235,7 +243,10 @@ export class Client {
           this.assembling.set(message.id, { result: result as SessionResult, earlier: [] })
           return
         }
-        return this.settle(message.id, (p) => p.resolve(result))
+        return this.settle(message.id, (p) => {
+          if (result.session) p.attached?.(result as SessionResult)
+          p.resolve(result)
+        })
       }
       case "transcript": {
         const parts = this.assembling.get(message.id)
@@ -244,7 +255,11 @@ export class Client {
         if (!message.last) return
         this.assembling.delete(message.id)
         const transcript = parts.earlier.concat(parts.result.transcript)
-        return this.settle(message.id, (p) => p.resolve({ ...parts.result, transcript, more: false }))
+        const whole = { ...parts.result, transcript, more: false }
+        return this.settle(message.id, (p) => {
+          p.attached?.(whole)
+          p.resolve(whole)
+        })
       }
       case "error":
         if (message.id === undefined) return

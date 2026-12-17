@@ -60,11 +60,16 @@ interface Session {
 interface Connection {
   socket: Socket
   helloDone: boolean
+  /** The one thread it is on. */
+  on?: string
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 export class MockServer {
+  /** As the server's: each mock server is a new one, so no id it gives was another's. */
+  private static epochs = 0
+  private readonly epoch = ++MockServer.epochs
   /** Every request received, in order. */
   readonly received: ClientMessage[] = []
   private server: NetServer | undefined
@@ -77,6 +82,12 @@ export class MockServer {
   private segments = new Set<string>()
   /** Requests answered this many ms late, by type: for races. */
   readonly slow = new Map<ClientMessage["type"], number>()
+  /**
+   * Events each coming attach plays in its thread right after its reply,
+   * written in the same chunk as the reply (live events a client reads
+   * together with it), first in first out.
+   */
+  readonly after: Event[][] = []
   onStop: (() => void) | undefined
   /** This server process, as `hello_ok` says: a new mock is another. */
   readonly instance = `mock-${Math.random().toString(36).slice(2)}`
@@ -144,7 +155,8 @@ export class MockServer {
     socket.on("error", () => {})
     socket.on("close", () => {
       this.connections.delete(connection)
-      for (const s of this.sessions.values()) s.clients.delete(connection)
+      // As the server does: it leaves its thread, which ends if it was empty.
+      this.leave(connection)
     })
   }
 
@@ -211,7 +223,7 @@ export class MockServer {
         if (held) return this.attach(c, m.id, held)
         const stored = m.chat_id ? this.chats(m.cwd).find((chat) => chat.id === m.chat_id) : undefined
         if (m.chat_id && !stored) return this.error(c, m.id, "not_found", `no chat ${m.chat_id}`)
-        const id = `s${this.nextId++}`
+        const id = `s${this.epoch}-${this.nextId++}`
         const s: Session = {
           info: {
             session_id: id,
@@ -225,39 +237,36 @@ export class MockServer {
             mode: "default",
             busy: false,
             waiting: false,
-            attached_clients: 1,
+            attached_clients: 0,
           },
           seq: 0,
           transcript: [...(stored?.transcript ?? [])],
-          clients: new Set([c]),
+          clients: new Set(),
           started: false,
           turn: 0,
           waiting: new Map(),
           pieces: new Map(),
         }
         this.sessions.set(id, s)
-        this.ok(c, m.id, { session: s.info, transcript: s.transcript, more: false, seq: s.seq })
-        return this.tell([s.info])
+        return this.attach(c, m.id, s)
       }
       case "session.attach":
         if (!needSession()) return
         return this.attach(c, m.id, session!)
       case "session.detach":
         if (!needSession()) return
-        session!.clients.delete(c)
-        this.ok(c, m.id)
-        return this.update(session!, { attached_clients: session!.clients.size })
+        if (c.on === m.session_id) this.leave(c)
+        return this.ok(c, m.id)
       case "session.close": {
         if (!needSession()) return
         const s = session!
-        // As the server does: with `if_unused`, a session anyone used is only left.
-        const used = [...s.clients].some((x) => x !== c) || s.transcript.length > 0 || s.info.busy || s.info.waiting || s.info.chat_id !== undefined
-        if (m.if_unused && used) {
-          s.clients.delete(c)
-          this.ok(c, m.id, { closed: false })
-          return this.update(s, { attached_clients: s.clients.size })
+        // As the server does: `if_unused` is a detach; `closed` says whether the thread ended.
+        if (m.if_unused) {
+          const closed = c.on === m.session_id && this.leave(c)
+          return this.ok(c, m.id, { closed })
         }
         this.sessions.delete(m.session_id)
+        for (const x of this.connections) if (x.on === m.session_id) x.on = undefined
         this.ok(c, m.id, { closed: true })
         // As the server does: the windows still on it hear it ended.
         s.seq++
@@ -334,18 +343,59 @@ export class MockServer {
     }
   }
 
-  /** Attaches `c`: the reply, then the session's status and panel pieces. */
+  /**
+   * Puts `c` on `s`, as the server does: it leaves the thread it was on
+   * (which ends if nobody used it), then gets the reply and the thread's
+   * status and panel pieces. On it already: the reply alone, with no
+   * transcript. `after`, given before the reply goes, is written in the
+   * same chunk right after it (a test's live events).
+   */
   private attach(c: Connection, id: number, s: Session) {
-    s.clients.add(c)
-    s.info = { ...s.info, attached_clients: s.clients.size, rev: (s.info.rev ?? 0) + 1 }
+    const again = c.on === s.info.session_id
+    const left = again ? undefined : c.on
+    if (!again) {
+      c.on = s.info.session_id
+      s.clients.add(c)
+      s.info = { ...s.info, attached_clients: s.clients.size, rev: (s.info.rev ?? 0) + 1 }
+    }
     // As the server does: the reply and the session's pieces leave together,
     // so a client reads them in one chunk.
-    const lines: ServerMessage[] = [{ type: "ok", id, result: { session: s.info, transcript: s.transcript, more: false, seq: s.seq } }]
-    for (const piece of s.pieces.values()) {
-      lines.push({ type: "ui", ui_id: `ui-${this.nextId++}`, session_id: s.info.session_id, piece })
+    const transcript = again ? [] : [...s.transcript]
+    const lines: ServerMessage[] = [{ type: "ok", id, result: { session: s.info, transcript, more: false, seq: s.seq } }]
+    if (!again) {
+      for (const piece of s.pieces.values()) {
+        lines.push({ type: "ui", ui_id: `ui-${this.nextId++}`, session_id: s.info.session_id, piece })
+      }
     }
+    lines.push(...(this.after.shift() ?? []).map((event) => this.played(s, event, c)))
     if (!c.socket.destroyed) c.socket.write(lines.map(encode).join(""))
-    this.tell([s.info])
+    if (!again) this.tell([s.info])
+    // After the reply, as the server does.
+    if (left !== undefined) this.leave(c, left)
+  }
+
+  /** Takes `c` off its thread (or `from`); the thread ends if it was its last window and nobody used it. True if it ended. */
+  private leave(c: Connection, from = c.on): boolean {
+    const s = from === undefined ? undefined : this.sessions.get(from)
+    if (c.on === from) c.on = undefined
+    if (!s || !s.clients.delete(c)) return false
+    const used = s.info.chat_id !== undefined || s.info.busy || s.info.waiting || s.transcript.some((e) => e.kind === "user")
+    if (s.clients.size === 0 && !used) {
+      this.sessions.delete(s.info.session_id)
+      this.tell([], [s.info.session_id])
+      return true
+    }
+    this.update(s, { attached_clients: s.clients.size })
+    return false
+  }
+
+  /** Plays `event` in `s` for its transcript and its clients but `to`; the message, for `to`. */
+  private played(s: Session, event: Event, to: Connection): ServerMessage {
+    s.seq++
+    s.transcript.push(event)
+    const message: ServerMessage = { type: "event", session_id: s.info.session_id, seq: s.seq, event }
+    for (const x of s.clients) if (x !== to) this.write(x, message)
+    return message
   }
 
   /** A status or panel piece: kept for later clients and sent to all the session's clients. */

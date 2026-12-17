@@ -4,8 +4,8 @@
 
 import { afterEach, expect, test } from "bun:test"
 
-import { Client, type EventMessage, type UiMessage } from "../src/connection/client"
-import type { ClientMessage, Event, SessionInfo } from "../src/protocol"
+import { type Attached, Client, type EventMessage, type UiMessage } from "../src/connection/client"
+import type { ClientMessage, Event, SessionInfo, SessionResult } from "../src/protocol"
 import { App, type Server } from "../src/state/app"
 import { press, type, waitFor, type World, world } from "./helpers"
 
@@ -78,74 +78,66 @@ test("re-opening the shown chat keeps its pieces, its transcript and its live ev
   expect(sent(w, "session.close")).toEqual([])
 })
 
-// F4-B1 and F5-3: A, then B, then back to A before B's reply came.
-test("A to B and back to A before B opened: A stays as it was and B is let go", async () => {
+// T4b-3 and F5-2: what came in the same chunk as an attach reply (plugin
+// pieces, live events) was taken before the reply, then wiped by it.
+test("events and pieces in the same chunk as an attach reply show once, after the transcript", async () => {
   w = await world()
   await chatted(w)
-  const a = w.app.session!.session_id
-  const items = w.app.transcript.items.length
   const other = await otherWindow(w)
-  w.server.slow.set("session.attach", 60)
-  const toB = w.app.openSession(other.id)
-  await waitFor(() => sent(w!, "session.attach").length === 1, "the attach to go out")
-  await w.app.openSession(a)
-  await toB
-  expect(w.app.session!.session_id).toBe(a)
-  expect(w.app.transcript.items.length).toBe(items)
-  // B: let go (the server keeps it for the other window), A never left.
-  await waitFor(() => sent(w!, "session.close").some((m) => m.session_id === other.id), "B to be let go")
-  expect(await windowsOn(other.client, other.id)).toBe(1)
-  expect(await windowsOn(other.client, a)).toBe(1)
-  expect(sent(w, "session.detach")).toEqual([])
-  // B's events do not pile up in this window.
-  await other.client.request({ type: "session.send", session_id: other.id, text: "Reply with exactly: pong" })
-  await Bun.sleep(100)
-  expect((w.app as unknown as { early: Map<string, unknown> }).early.size).toBe(0)
+  await other.client.request({ type: "command.run", session_id: other.id, cwd: "/work/demo", name: "status", args: "" })
+  // The next attach reply is followed, in its chunk, by a live event.
+  w.server.after.push([{ kind: "notice", text: "right after the reply", level: "info" }])
+  await w.app.openSession(other.id)
+  expect(w.app.session!.session_id).toBe(other.id)
+  expect(w.app.segments.has("demo")).toBe(true)
+  const notices = w.app.transcript.items.filter((i) => i.kind === "notice" && i.text === "right after the reply")
+  expect(notices).toHaveLength(1)
+  expect(w.app.transcript.items.at(-1)).toMatchObject({ kind: "notice", text: "right after the reply" })
 })
 
-// F4-B2 and F5-4: two switches in flight left the first one attached.
-test("a second switch while the first is on its way: the window ends on the second, attached nowhere else", async () => {
+// F4-B1, F4-B2, F5-3, F5-4: switches in flight left attachments behind or
+// ended on the wrong thread; the window let go of them with detach and close.
+test("rapid switches end on the last thread, and the window never sends detach or close", async () => {
   w = await world()
   await chatted(w)
   const start = w.app.session!.session_id
   const one = await otherWindow(w)
   const two = await otherWindow(w)
-  w.server.slow.set("session.attach", 60)
-  const first = w.app.openSession(one.id)
-  await waitFor(() => sent(w!, "session.attach").length === 1, "the first attach")
-  await w.app.openSession(two.id)
-  await first
-  expect(w.app.session!.session_id).toBe(two.id)
-  await waitFor(() => sent(w!, "session.detach").length === 1, "the start chat to be left")
-  expect(sent(w, "session.detach")[0]!.session_id).toBe(start)
-  expect(await windowsOn(one.client, one.id)).toBe(1)
-  expect(await windowsOn(one.client, two.id)).toBe(2)
-  expect(await windowsOn(one.client, start)).toBe(0)
-})
-
-test("switches replaced before they went out never go", async () => {
-  w = await world()
-  await chatted(w)
-  const one = await otherWindow(w)
-  const two = await otherWindow(w)
   const three = await otherWindow(w)
-  const all = [w.app.openSession(one.id), w.app.openSession(two.id), w.app.openSession(three.id)]
-  await Promise.all(all)
+  w.server.slow.set("session.attach", 20)
+  await Promise.all([w.app.openSession(one.id), w.app.openSession(two.id), w.app.openSession(three.id)])
   expect(w.app.session!.session_id).toBe(three.id)
-  expect(sent(w, "session.attach").map((m) => m.session_id)).toEqual([three.id])
+  expect(sent(w, "session.detach")).toEqual([])
+  expect(sent(w, "session.close")).toEqual([])
+  // The server moved the window each time: it is on the last alone.
+  expect(await windowsOn(one.client, start)).toBe(0)
+  expect(await windowsOn(one.client, one.id)).toBe(1)
+  expect(await windowsOn(one.client, two.id)).toBe(1)
+  expect(await windowsOn(one.client, three.id)).toBe(2)
+  // And back to the first, before anything else: as it was, with its turn.
+  await w.app.openSession(start)
+  expect(assistants(w.app)).toBe(1)
 })
 
 /** An app on a server whose `session.open` and `session.attach` replies the test gives. */
 function held() {
   let toEvent: (m: EventMessage) => void = () => {}
   let toUi: (m: UiMessage) => void = () => {}
-  const replies: ((result: unknown) => void)[] = []
+  const replies: ((result: SessionResult) => void)[] = []
   const requests: Record<string, unknown>[] = []
   const answers: Record<string, unknown> = { "ui.load": { pieces: [] }, "commands.list": { commands: [] }, "chats.list": { chats: [] } }
   const server: Server = {
-    request: ((r: { type: string }) => {
+    request: ((r: { type: string }, attached?: Attached) => {
       requests.push(r)
-      if (r.type === "session.open" || r.type === "session.attach") return new Promise((resolve) => replies.push(resolve as (result: unknown) => void))
+      if (r.type === "session.open" || r.type === "session.attach") {
+        // As the client does: the reply is taken in as it is read, then the promise settles.
+        return new Promise((resolve) =>
+          replies.push((result) => {
+            attached?.(result)
+            resolve(result as never)
+          }),
+        )
+      }
       return Promise.resolve(answers[r.type] ?? {})
     }) as Server["request"],
     onEvent: (h) => void (toEvent = h),
@@ -160,68 +152,51 @@ function held() {
     while (replies.length === 0) await Bun.sleep(1)
     replies.shift()!({ session: info(id, change), transcript, more: false, seq })
   }
-  return { app, event, piece, reply, requests }
+  return { app, event, piece, reply, requests, answers, info }
 }
 
 const user = (text: string): Event => ({ kind: "user", text })
 const texts = (app: App) => app.transcript.items.flatMap((i) => (i.kind === "user" ? [i.text] : []))
 
-// F4-2: live events the transcript already held were shown twice.
-test("events the transcript already held are dropped, by seq; later ones are taken", async () => {
-  const h = held()
-  const opening = h.app.open("c-s1")
-  await Bun.sleep(5)
-  // Before the reply is taken in: some the transcript has, one it has not.
-  h.event("s1", 2, user("two"))
-  h.event("s1", 3, user("three"))
-  h.piece("s1", "seg")
-  await h.reply("s1", [user("one"), user("two")], 2)
-  await opening
-  expect(texts(h.app)).toEqual(["one", "two", "three"])
-  expect(h.app.segments.has("seg")).toBe(true)
-  // Live: a repeat is dropped, the next is taken.
-  h.event("s1", 3, user("three"))
-  h.event("s1", 4, user("four"))
-  expect(texts(h.app)).toEqual(["one", "two", "three", "four"])
-})
-
-// F5-3: events of the session left came after the switch and were replayed
-// on top of its transcript when the window came back to it.
-test("events of a session left are dropped, not kept for a return", async () => {
+// T4b-4 and the seq-reset patch: after a restart the same id numbered
+// its events anew, and the window dropped them as ones it had.
+test("a rejoin of the same id after a restart shows the new transcript and the events that follow", async () => {
   const h = held()
   const first = h.app.open("c-s1")
-  await h.reply("s1", [user("one")], 1)
+  await h.reply("s1", [user("one"), user("two"), user("three")], 3)
   await first
-  const second = h.app.openSession("s2")
-  await h.reply("s2", [user("other")], 5)
-  await second
-  // s1's events still on their way after the switch.
-  h.event("s1", 2, user("late"))
-  h.piece("s1", "late")
-  const back = h.app.openSession("s1")
-  await h.reply("s1", [user("one"), user("late")], 2)
+  h.answers["sessions.list"] = { sessions: [h.info("s1")] }
+  h.app.lost()
+  const back = h.app.reconnected()
+  // The restarted server holds the thread with what its chat has.
+  await h.reply("s1", [user("one")], 1)
   await back
-  expect(texts(h.app)).toEqual(["one", "late"])
-  expect(h.app.segments.has("late")).toBe(false)
+  h.event("s1", 2, user("next"))
+  expect(texts(h.app)).toEqual(["one", "next"])
+  expect(h.app.reconnecting).toBe(false)
 })
 
-test("a switch replaced while its reply came lets the session it opened go", async () => {
+// F5-3: a switch overtaken by a later one showed its thread for a moment,
+// or kept its events for a return.
+test("a stale reply is ignored and its events are not shown", async () => {
   const h = held()
   const first = h.app.open("c-s1")
   await h.reply("s1", [user("one")], 1)
   await first
   const toTwo = h.app.openSession("s2")
-  await Bun.sleep(5)
   const toThree = h.app.openSession("s3")
-  // s2's events come while s3's switch waits: never shown, never kept.
   await h.reply("s2", [user("two")], 1)
+  // s2's events and pieces come while s3's reply is on its way.
   h.event("s2", 2, user("two more"))
+  h.piece("s2", "two")
+  expect(h.app.session!.session_id).toBe("s1")
+  expect(texts(h.app)).toEqual(["one"])
   await h.reply("s3", [user("three")], 1)
   await Promise.all([toTwo, toThree])
   expect(h.app.session!.session_id).toBe("s3")
   expect(texts(h.app)).toEqual(["three"])
-  expect(h.requests.filter((r) => r.type === "session.close")).toEqual([{ type: "session.close", session_id: "s2", if_unused: true }])
-  expect(h.requests.filter((r) => r.type === "session.detach").map((d) => d.session_id)).toEqual(["s1"])
+  expect(h.app.segments.has("two")).toBe(false)
+  expect(h.requests.filter((r) => r.type === "session.close" || r.type === "session.detach")).toEqual([])
 })
 
 // F5-1: a thread whose main turn had ended, with a subagent still asking,
@@ -251,7 +226,6 @@ test("opening a thread keeps the approvals and questions its subagents still wai
 test("two switches to the same fresh thread end on it, never closing it", async () => {
   w = await world()
   const { client, id } = await otherWindow(w)
-  await client.request({ type: "session.detach", session_id: id })
   w.server.slow.set("session.attach", 150)
   const first = w.app.openSession(id)
   // The first's request is out when the second comes.
@@ -259,7 +233,8 @@ test("two switches to the same fresh thread end on it, never closing it", async 
   const second = w.app.openSession(id)
   await Promise.all([first, second])
   expect(w.app.session!.session_id).toBe(id)
-  expect(sent(w, "session.close").filter((m) => m.session_id === id)).toEqual([])
+  expect(sent(w, "session.close")).toEqual([])
+  expect(await windowsOn(client, id)).toBe(2)
 })
 
 // T4a-5: a record that came after the thread's removal (a reply read

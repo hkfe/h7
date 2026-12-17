@@ -299,6 +299,7 @@ test("a command the server does not handle goes to Claude as typed", async () =>
 
 test("Ctrl+R opens the chat picker and Enter opens a chat", async () => {
   w = await world()
+  const fresh = w.app.session!.session_id
   press(w.app, ctrl("r"))
   await waitFor(() => w.app.picker !== undefined, "the picker")
   const picker = w.app.picker!
@@ -307,18 +308,21 @@ test("Ctrl+R opens the chat picker and Enter opens a chat", async () => {
   expect(w.app.picker).toBeUndefined()
   await waitFor(() => w.app.session?.chat_id === "chat-1", "the chat")
   expect(w.app.transcript.items[0]).toEqual({ kind: "user", text: "What is in this folder?" })
-  // The new chat it leaves was never written in: it is closed, not kept.
-  expect(sent(w, "session.close").length).toBe(1)
+  // The new chat it leaves was never written in: the server ends it as
+  // the window leaves, and the window sends neither close nor detach.
+  await waitFor(() => !w.app.threads.has(fresh), "the fresh chat to end")
+  expect(sent(w, "session.close").length).toBe(0)
   expect(sent(w, "session.detach").length).toBe(0)
-  // A chat with a message is only detached: it keeps running.
+  // A chat with a message is only left: it keeps running.
   const first = w.app.session!.session_id
   press(w.app, ctrl("r"))
   await waitFor(() => w.app.picker !== undefined, "the picker")
   press(w.app, "down")
   press(w.app, "enter")
   await waitFor(() => w.app.session?.session_id !== first, "the other chat")
-  expect(sent(w, "session.detach")).toMatchObject([{ session_id: first }])
-  expect(sent(w, "session.close").length).toBe(1)
+  await waitFor(() => w.app.threads.get(first)?.attached_clients === 0, "the window to be off it")
+  expect(sent(w, "session.detach").length).toBe(0)
+  expect(sent(w, "session.close").length).toBe(0)
 })
 
 test("help, resume, quit and clear are actions the server asks for", async () => {
@@ -408,10 +412,16 @@ test("a second window on the same chat gets its status and panel pieces after th
   }
   await run("/status", () => w.app.segments.has("demo"))
   await run("/panel", () => w.app.panels.has("demo"))
-  const other = new App(w.client, { cwd: "/work/demo", version: "0.1.0" })
-  await other.open(w.app.session!.chat_id)
-  expect(other.session?.session_id).toBe(w.app.session!.session_id)
-  await waitFor(() => other.segments.has("demo") && other.panels.has("demo"), "the replayed pieces")
+  const { Client } = await import("../src/connection/client")
+  const second = await Client.connect(w.address)
+  try {
+    const other = new App(second, { cwd: "/work/demo", version: "0.1.0" })
+    await other.open(w.app.session!.chat_id)
+    expect(other.session?.session_id).toBe(w.app.session!.session_id)
+    await waitFor(() => other.segments.has("demo") && other.panels.has("demo"), "the replayed pieces")
+  } finally {
+    second.close()
+  }
 })
 
 // The owner: a recalled `/command` opened the `/` menu, which took Up, so
@@ -815,7 +825,7 @@ describe("every thread, from any window", () => {
     }
   })
 
-  test("leaving a fresh chat another window is on only detaches: the server decides", async () => {
+  test("leaving a fresh chat another window is on keeps it: the server decides", async () => {
     w = await world()
     const { Client } = await import("../src/connection/client")
     const other = await Client.connect(w.address)
@@ -823,8 +833,7 @@ describe("every thread, from any window", () => {
       const first = w.app.session!.session_id
       await other.request({ type: "session.attach", session_id: first })
       await w.app.open()
-      await waitFor(() => sent(w, "session.close").length === 1, "the close")
-      expect(sent(w, "session.close")[0]).toMatchObject({ session_id: first, if_unused: true })
+      expect(sent(w, "session.close")).toEqual([])
       // Still there, for the other window.
       await waitFor(() => w.app.threads.get(first)?.attached_clients === 1, "the window to be off it")
       const { sessions } = await other.request({ type: "sessions.list" })

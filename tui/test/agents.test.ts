@@ -114,15 +114,21 @@ test("an agent opened after its events went by is fetched with session.agent", a
 test("open_session (the agents dashboard's enter on a background session) switches to that session and lets the old one go", async () => {
   w = await world()
   const first = w.app.session!.session_id
-  const other = await w.client.request({ type: "session.open", cwd: "/work/elsewhere" })
-  const id = other.session.session_id
-  expect(id).not.toBe(first)
-  w.server.ui({ kind: "action", name: "open_session", arg: id })
-  await waitFor(() => w!.app.session?.session_id === id, "the switch")
-  expect(w.app.session!.cwd).toBe("/work/elsewhere")
-  expect(w.server.received.some((m) => m.type === "session.attach" && m.session_id === id)).toBe(true)
-  // The new chat it leaves was never written in: it is closed.
-  await waitFor(() => w!.server.received.some((m) => m.type === "session.close" && m.session_id === first), "the close")
+  const { Client } = await import("../src/connection/client")
+  const background = await Client.connect(w.address)
+  try {
+    const other = await background.request({ type: "session.open", cwd: "/work/elsewhere" })
+    const id = other.session.session_id
+    expect(id).not.toBe(first)
+    w.server.ui({ kind: "action", name: "open_session", arg: id })
+    await waitFor(() => w!.app.session?.session_id === id, "the switch")
+    expect(w.app.session!.cwd).toBe("/work/elsewhere")
+    expect(w.server.received.some((m) => m.type === "session.attach" && m.session_id === id)).toBe(true)
+    // The new chat it leaves was never written in: the server ends it.
+    await waitFor(() => !w!.app.threads.has(first), "the fresh chat to end")
+  } finally {
+    background.close()
+  }
 })
 
 test("compose puts a plugin's text in the input to edit and send", async () => {

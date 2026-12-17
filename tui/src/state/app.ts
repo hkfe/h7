@@ -1,7 +1,7 @@
 // The TUI's state and what keys do. Everything it shows comes from the
 // server; it decides nothing but what to draw and which request to send.
 
-import type { ChatsChangedMessage, EventMessage, Opened, Request, Results, SessionsChangedMessage, UiMessage } from "../connection/client"
+import type { Attached, ChatsChangedMessage, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "../connection/client"
 import { Burst, type Input } from "../input/burst"
 import { clipboardImage, filesIn, fuzzy, imageOf, mention, mentionAt, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft } from "../input/composer"
@@ -63,11 +63,10 @@ export interface Selection {
 
 /** What the app needs of the server connection. */
 export interface Server {
-  request<R extends Request>(request: R): Promise<Results[R["type"]]>
+  /** `attached` takes a session reply as soon as it is read, before what follows it on the wire. */
+  request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]>
   onEvent(handler: (message: EventMessage) => void): void
   onUi(handler: (message: UiMessage) => void): void
-  /** The server process connected to: another after a restart. Empty or absent if unknown. */
-  readonly instance?: string
   /** Renames and pins of any chat; older or fake servers may not have it. */
   onChats?(handler: (message: ChatsChangedMessage) => void): void
   /** Every session the server holds, as they come, change and go. */
@@ -268,33 +267,16 @@ export class App {
   private turnStarted: number | undefined
   /** A message was sent and the server has not said the turn started yet. */
   private sentAt: number | undefined
-  /**
-   * Events and UI pieces of sessions other than the shown one that came
-   * while a switch's reply was awaited: the session it opens shows its own
-   * after its transcript; the rest are dropped.
-   */
-  private early = new Map<string, EventMessage[]>()
-  private earlyUi = new Map<string, UiMessage[]>()
-  /** The newest event `seq` taken in, per session: a live event at or under it is one the window has. */
-  private seqs = new Map<string, number>()
-  /** Goes up with each switch: a switch a later one replaced lets go of what it opened. */
-  private switches = 0
-  /** Switches run one after another, so their requests reach the server in order. */
-  private switching: Promise<unknown> = Promise.resolve()
-  /** A switch's request is out and its reply not yet taken in. */
-  private opening = false
+  /** Goes up with each attach: only the latest one's reply is shown. */
+  private attaches = 0
+  /** The thread the server has this connection on, from its last attach reply. */
+  private on: string | undefined
   /** The connection dropped and is not back, or the thread is not open again yet. */
   reconnecting = false
   /** It dropped because the server was stopped on purpose (`h7 stop`): the window waits for one to appear. */
   serverStopped = false
-  /** The server process the shown thread was opened on: its session ids mean nothing to another. */
-  private openedOn: string | undefined
-  /** A rejoin's reply is awaited: every session's events and pieces wait for it, the shown one's too. */
-  private rejoining = false
   /** Sessions the server said are gone: a late record of one does not bring it back. */
   private gone = new Set<string>()
-  /** The session the latest switch asked for, when known: a replaced switch never closes it. */
-  private wanted: string | undefined
   /** How many times the connection dropped. */
   private drops = 0
   /** The shown thread went (closed elsewhere): a new chat is being opened. */
@@ -531,9 +513,10 @@ export class App {
       this.threads.delete(id)
       this.gone.add(id)
     }
-    // The shown thread was closed (from another window, or a plugin).
+    // The shown thread was closed (from another window, or a plugin). Not
+    // one the window already left for a thread it is about to show.
     const shown = this.session?.session_id
-    if (shown !== undefined && (message.removed ?? []).includes(shown)) void this.moveOn(shown)
+    if (shown !== undefined && shown === this.on && (message.removed ?? []).includes(shown)) void this.moveOn(shown)
     this.changed()
   }
 
@@ -760,12 +743,34 @@ export class App {
   /** Opens a chat, or a new one without `chatId`. */
   async open(chatId?: string, cwd = this.cwd) {
     if (!this.uiLoaded) await this.loadUi()
-    await this.switchTo(() => this.server.request({ type: "session.open", cwd, ...(chatId ? { chat_id: chatId } : {}) }))
+    await this.attach({ type: "session.open", cwd, ...(chatId ? { chat_id: chatId } : {}) })
   }
 
   /** Switches to a session the server already holds (another window's, a background one). */
   async openSession(sessionId: string) {
-    await this.switchTo(() => this.server.request({ type: "session.attach", session_id: sessionId }), sessionId)
+    await this.attach({ type: "session.attach", session_id: sessionId })
+  }
+
+  /**
+   * Puts the window on the thread `request` names. The server moves this
+   * connection there (it leaves the thread it was on) and replies with
+   * the thread's transcript; everything after the reply on the wire is
+   * new, in order, and nothing of the old thread follows it. The reply is
+   * taken in as soon as it is read, so nothing needs holding back or
+   * dropping twice. Only the latest attach shows its thread: one a later
+   * attach overtook is not shown, and neither are its events.
+   */
+  private async attach(request: Extract<Request, { type: "session.open" | "session.attach" }>) {
+    const n = ++this.attaches
+    await this.server.request(request, (reply) => {
+      const id = reply.session.session_id
+      const again = id === this.on
+      this.on = id
+      if (n !== this.attaches) return
+      // The thread it is on already (opened again): nothing it shows changes.
+      if (again && id === this.session?.session_id) return this.kept(reply.session)
+      this.show(reply.session, reply.transcript)
+    })
   }
 
   /** The connection dropped: the window says so and waits for it to come back; `stopped`: on purpose. */
@@ -773,20 +778,18 @@ export class App {
     this.drops++
     this.reconnecting = true
     this.serverStopped = stopped
-    this.opening = false
-    this.early.clear()
-    this.earlyUi.clear()
+    this.on = undefined
     this.changed()
   }
 
   /**
    * The connection is back (the same server, or a new one after a
-   * restart): the window opens its thread again. The session it was on,
-   * if the server still has it; else its chat, by id (the server reopens
-   * it, with `--resume` once it runs); else, for a chat nobody wrote in
-   * yet, a new one in its folder. What the window missed meanwhile comes
-   * with the transcript; nothing shows twice. A chat that cannot be
-   * opened again leaves a new one, with a notice.
+   * restart): the window attaches to its thread again. The thread it was
+   * on, if the server holds it (an id names one thread across restarts);
+   * else its chat, by id (the server reopens it, with `--resume` once it
+   * runs); else, for a chat nobody wrote in yet, a new one in its folder.
+   * What the window missed meanwhile comes with the transcript. A chat
+   * that cannot be opened again leaves a new one, with a notice.
    */
   async reconnected() {
     const drop = this.drops
@@ -797,23 +800,20 @@ export class App {
       const { sessions } = await this.server.request({ type: "sessions.list" })
       const chat = before?.chat_id
       const hasChat = (s: SessionInfo) => chat !== undefined && (s.chat_id === chat || (s.aliases ?? []).includes(chat))
-      // Session ids start over on a new server: one there with the old id
-      // is another thread (a chat nobody wrote in is opened anew).
-      const sameServer = !!this.openedOn && this.openedOn === this.server.instance
-      const same = before && sameServer
-        ? sessions.find((s) => s.session_id === before.session_id && (chat !== undefined ? hasChat(s) : s.chat_id === undefined && s.cwd === before.cwd))
-        : undefined
-      const held = same ?? sessions.find(hasChat)
-      const request: () => Promise<Opened> = held
-        ? () => this.server.request({ type: "session.attach", session_id: held.session_id })
-        : () => this.server.request({ type: "session.open", cwd, ...(chat ? { chat_id: chat } : {}) })
+      const held = sessions.find((s) => s.session_id === before?.session_id) ?? sessions.find(hasChat)
       try {
-        await this.switchTo(request, undefined, true)
+        await this.attach(
+          held
+            ? { type: "session.attach", session_id: held.session_id }
+            : { type: "session.open", cwd, ...(chat ? { chat_id: chat } : {}) },
+        )
       } catch (error) {
         if (drop !== this.drops) return
-        await this.switchTo(() => this.server.request({ type: "session.open", cwd }), undefined, true)
+        await this.attach({ type: "session.open", cwd })
         this.notice(`could not open the chat again (${(error as Error).message}): this is a new chat`, "warn")
       }
+      // The scripts' views did not come back with it.
+      if (drop === this.drops && this.session) this.dropViews(this.session.session_id)
     } catch (error) {
       // Dropped again: the next connection tries again.
       if (drop !== this.drops) return
@@ -825,67 +825,9 @@ export class App {
     this.changed()
   }
 
-  /**
-   * Switches to the session `request` opens (`target`, when known). The
-   * last switch asked for wins: one replaced before its request went out
-   * never sends it, and one replaced while its reply was coming lets go of
-   * the session it opened. Re-opening the shown session changes nothing
-   * shown: its transcript, live events and plugin pieces stay.
-   */
-  private switchTo(request: () => Promise<Opened>, target?: string, rejoin = false): Promise<void> {
-    const token = ++this.switches
-    this.wanted = target
-    const run = async () => {
-      if (token !== this.switches) return
-      if (!rejoin && target !== undefined && target === this.session?.session_id) return
-      this.opening = true
-      // A rejoin may land on the shown id (the same server): what comes
-      // with its reply is the new attachment's, so it waits for the reply.
-      this.rejoining = rejoin
-      let opened: Opened
-      try {
-        opened = await request()
-      } catch (error) {
-        this.early.clear()
-        this.earlyUi.clear()
-        throw error
-      } finally {
-        this.opening = false
-        this.rejoining = false
-      }
-      const id = opened.session.session_id
-      // A rejoin draws the session again, even the one shown: the window
-      // may have missed events while the connection was down, and after
-      // a restart the same id may number them anew.
-      if (!rejoin && id === this.session?.session_id) return this.kept(opened)
-      if (token !== this.switches) {
-        // Replaced: the window was never on it, so it lets it go (the
-        // server closes it if nobody used it).
-        this.early.delete(id)
-        this.earlyUi.delete(id)
-        this.seqs.delete(id)
-        // Not closed if the switch that replaced it wants it.
-        if (this.wanted !== id) void this.server.request({ type: "session.close", session_id: id, if_unused: true }).catch(() => {})
-        return
-      }
-      const previous = this.session
-      // A rejoin left nothing behind: the old connection's attachment went with it.
-      if (previous && !rejoin) void this.leave(previous)
-      if (rejoin) this.dropViews(opened.session.session_id)
-      this.show(opened.session, opened.transcript, opened.seq)
-    }
-    const done = this.switching.then(run)
-    this.switching = done.catch(() => {})
-    return done
-  }
-
   /** The shown session, opened again: its newer record, and nothing else changes. */
-  private kept(opened: Opened) {
-    const id = opened.session.session_id
-    this.keepRecord(opened.session)
-    if (opened.seq !== undefined) this.seqs.set(id, Math.max(this.seqs.get(id) ?? 0, opened.seq))
-    this.early.clear()
-    this.earlyUi.clear()
+  private kept(session: SessionInfo) {
+    this.keepRecord(session)
     this.changed()
   }
 
@@ -901,8 +843,8 @@ export class App {
     }
   }
 
-  /** Shows an opened session: its transcript goes to history once; `seq` is its newest event's. */
-  private show(session: SessionInfo, transcript: Event[], seq?: number) {
+  /** Shows an opened session: its transcript goes to history once. */
+  private show(session: SessionInfo, transcript: Event[]) {
     // Popups belong to the chat they were opened on: a box left open would
     // act for that chat from this one. They close, and their scripts hear it.
     const before = this.session
@@ -913,7 +855,6 @@ export class App {
       }
     }
     this.session = session
-    this.openedOn = this.server.instance
     this.gone.delete(session.session_id)
     this.keepRecord(session)
     this.cards = []
@@ -943,13 +884,6 @@ export class App {
     }
     this.setBusy(session.busy)
     this.worked = undefined
-    // Live events from here on are those numbered after the transcript.
-    this.seqs.clear()
-    if (seq !== undefined) this.seqs.set(session.session_id, seq)
-    for (const message of this.early.get(session.session_id) ?? []) if (this.fresh(message)) this.follow(message.event)
-    for (const message of this.earlyUi.get(session.session_id) ?? []) this.piece(message)
-    this.early.clear()
-    this.earlyUi.clear()
     this.refreshCommands()
     if (this.transcript.items.length === 0) void this.loadRecent()
     this.changed()
@@ -984,33 +918,13 @@ export class App {
   }
 
   private event(message: EventMessage) {
-    if (!this.session || message.session_id !== this.session.session_id || this.rejoining) {
-      // Another session's: kept only while a switch may be opening it.
-      if (!this.opening) return
-      const early = this.early.get(message.session_id) ?? []
-      early.push(message)
-      this.early.set(message.session_id, early)
-      return
-    }
-    if (!this.fresh(message)) return
+    // Another thread's: one this window left, or one an attach overtaken
+    // by a later one opened.
+    if (message.session_id !== this.session?.session_id) return
     this.follow(message.event)
     this.changed()
   }
 
-  /**
-   * False for an event the window already has: numbered at or under the
-   * newest it took in (its transcript held it). A record has no seq of its
-   * own; its `rev` orders it.
-   */
-  private fresh(message: EventMessage): boolean {
-    if (message.event.kind === "session_updated") return true
-    const last = this.seqs.get(message.session_id)
-    if (last !== undefined && message.seq <= last) return false
-    this.seqs.set(message.session_id, message.seq)
-    return true
-  }
-
-  /** Takes in one event; `live` is false while a transcript is replayed. */
   private follow(event: Event, live = true) {
     const session = this.session
     switch (event.kind) {
@@ -1120,15 +1034,8 @@ export class App {
       this.piece(message)
       return this.changed()
     }
-    if (id && (id !== this.session?.session_id || this.rejoining)) {
-      // Pieces of a session being opened come before its reply is taken in;
-      // those of a session left are dropped.
-      if (!this.opening) return
-      const early = this.earlyUi.get(id) ?? []
-      early.push(message)
-      this.earlyUi.set(id, early)
-      return
-    }
+    // Pieces of a thread this window is not on.
+    if (id && id !== this.session?.session_id) return
     this.piece(message)
     this.changed()
   }
@@ -1883,27 +1790,5 @@ export class App {
   /** What is typed and not sent, for when the window goes without sending it. */
   draft(): string {
     return this.composer.text()
-  }
-
-  /** Leaves the session so the server knows this window is gone. */
-  async detach() {
-    if (!this.session) return
-    await this.leave(this.session)
-  }
-
-  /**
-   * Lets the shown session go: one nobody wrote in here is closed if the
-   * server finds nobody used it at all (it would only wait to be dropped
-   * as idle); the server checks, as another window may be on it. Any other
-   * is detached and keeps running.
-   */
-  private leave(session: SessionInfo): Promise<unknown> {
-    const shown = this.session?.session_id === session.session_id
-    // A switch back to it is queued: it is only let go.
-    const fresh = shown && !this.session?.chat_id && this.transcript.items.length === 0 && this.wanted !== session.session_id
-    const request: Request = fresh
-      ? { type: "session.close", session_id: session.session_id, if_unused: true }
-      : { type: "session.detach", session_id: session.session_id }
-    return this.server.request(request).catch(() => {})
   }
 }
