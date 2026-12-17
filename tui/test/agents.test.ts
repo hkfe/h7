@@ -107,3 +107,16 @@ test("an agent opened after its events went by is fetched with session.agent", a
   w.app.openAgent("a2")
   await waitFor(() => shown(w!).some((r) => r.startsWith("│● Run psql")), "agent 2's transcript")
 })
+
+test("open_session (the agents dashboard's enter on a background session) switches to that session and lets the old one go", async () => {
+  w = await world()
+  const first = w.app.session!.session_id
+  const other = await w.client.request({ type: "session.open", cwd: "/work/elsewhere" })
+  const id = other.session.session_id
+  expect(id).not.toBe(first)
+  w.server.ui({ kind: "action", name: "open_session", arg: id })
+  await waitFor(() => w!.app.session?.session_id === id, "the switch")
+  expect(w.app.session!.cwd).toBe("/work/elsewhere")
+  expect(w.server.received.some((m) => m.type === "session.attach" && m.session_id === id)).toBe(true)
+  await waitFor(() => w!.server.received.some((m) => m.type === "session.detach" && m.session_id === first), "the detach")
+})

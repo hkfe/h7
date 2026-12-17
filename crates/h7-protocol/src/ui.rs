@@ -37,7 +37,8 @@ pub enum UiPiece {
         title: String,
         lines: Vec<Vec<Span>>,
     },
-    /// A built-in UI action; `open_agent` takes an agent id as `arg`.
+    /// A built-in UI action; `open_agent` takes an agent id as `arg`,
+    /// `open_session` a session id.
     Action {
         name: Action,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -308,4 +309,7 @@ pub enum Action {
     ClearScreen,
     /// Switch to a subagent's transcript (`arg` is its id).
     OpenAgent,
+    /// Switch to another session the server holds (`arg` is its
+    /// `session_id`), e.g. a background one from the agents dashboard.
+    OpenSession,
 }

@@ -555,6 +555,15 @@ export class App {
     this.show(opened.session, opened.transcript)
   }
 
+  /** Switches to a session the server already holds (a background one). */
+  async openSession(sessionId: string) {
+    const previous = this.session
+    if (previous?.session_id === sessionId) return
+    const opened = await this.server.request({ type: "session.attach", session_id: sessionId })
+    if (previous) this.server.request({ type: "session.detach", session_id: previous.session_id }).catch(() => {})
+    this.show(opened.session, opened.transcript)
+  }
+
   /** Shows an opened session: its transcript goes to history once. */
   private show(session: SessionInfo, transcript: Event[]) {
     this.session = session
@@ -827,6 +836,9 @@ export class App {
     switch (name) {
       case "open_agent":
         if (arg) this.openAgent(arg)
+        return
+      case "open_session":
+        if (arg) void this.openSession(arg).catch((error) => this.fail("could not open that session", error))
         return
       case "resume":
         return void this.openChatPicker()
