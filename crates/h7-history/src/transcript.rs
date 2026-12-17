@@ -119,31 +119,78 @@ fn line_entries(value: &Value) -> Vec<Entry> {
 
 /// What the user typed in a `user` line, if it is a real user message:
 /// not meta, not a compact summary, not a tool result, not the CLI's own
-/// `<local-command-…>` output. A slash command comes back as `/name args`.
+/// output. A slash command comes back as `/name args`. Blocks the CLI
+/// wraps in a known tag (`<local-command-stdout>`, `<ide_opened_file>`, …)
+/// are left out, the rest kept: a message that starts with `<` is still
+/// the user's. A message of images only shows as `[image]`.
 pub(crate) fn user_text(value: &Value) -> Option<String> {
     if value["type"] != "user" || value["isMeta"] == true || value["isCompactSummary"] == true {
         return None;
     }
     let content = &value["message"]["content"];
-    let text = match content {
-        Value::String(s) => s.clone(),
+    let parts: Vec<&str> = match content {
+        Value::String(s) => vec![s.as_str()],
         Value::Array(items) => {
             if items.iter().any(|i| i["type"] == "tool_result") {
                 return None;
             }
-            content_text(content)
+            items.iter().filter_map(|i| i["text"].as_str()).collect()
         }
         _ => return None,
     };
-    if let Some(name) = tag(&text, "command-name") {
-        let args = tag(&text, "command-args").unwrap_or_default();
+    let raw = parts.join("\n");
+    if let Some(name) = tag(&raw, "command-name") {
+        let args = tag(&raw, "command-args").unwrap_or_default();
         return Some(format!("{name} {args}").trim().to_string());
     }
-    let text = text.trim();
-    if text.is_empty() || text.starts_with('<') {
-        return None;
+    let kept: Vec<&str> = parts
+        .into_iter()
+        .map(without_wrappers)
+        .filter(|t| !t.is_empty())
+        .collect();
+    if kept.is_empty() {
+        let image = blocks(value).any(|b| b["type"] == "image");
+        return image.then(|| "[image]".to_string());
     }
-    Some(text.to_string())
+    Some(kept.join("\n"))
+}
+
+/// Tags Claude Code wraps its own text in when it stores it as a user
+/// message: command output, IDE context, reminders. Only these are hidden.
+const WRAPPERS: &[&str] = &[
+    "local-command-stdout",
+    "local-command-stderr",
+    "local-command-caveat",
+    "command-message",
+    "command-name",
+    "command-args",
+    "bash-input",
+    "bash-stdout",
+    "bash-stderr",
+    "system-reminder",
+    "ide_opened_file",
+    "ide_selection",
+    "ide_diagnostics",
+    "user-prompt-submit-hook",
+    "task-notification",
+];
+
+/// `text` trimmed, without the known wrapper elements it starts with.
+fn without_wrappers(text: &str) -> &str {
+    let mut rest = text.trim();
+    'strip: loop {
+        for name in WRAPPERS {
+            let open = format!("<{name}>");
+            let close = format!("</{name}>");
+            if let Some(inner) = rest.strip_prefix(open.as_str())
+                && let Some(end) = inner.find(&close)
+            {
+                rest = inner[end + close.len()..].trim_start();
+                continue 'strip;
+            }
+        }
+        return rest;
+    }
 }
 
 /// The text inside `<name>…</name>`, trimmed.

@@ -282,3 +282,81 @@ fn chat_ids_lists_every_stored_chat_without_reading_it() {
     assert!(ids.contains("id-a") && ids.contains("id-b"));
     assert!(chat_ids(&temp.path().join("nothing")).is_empty());
 }
+
+/// Writes `lines` as chat `id` of project `dir`.
+fn write_chat(claude_dir: &Path, dir: &Path, id: &str, lines: &[serde_json::Value]) -> PathBuf {
+    let project = claude_dir.join("projects").join(project_key(dir));
+    fs::create_dir_all(&project).unwrap();
+    let path = project.join(format!("{id}.jsonl"));
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    fs::write(&path, text).unwrap();
+    path
+}
+
+fn user(content: serde_json::Value) -> serde_json::Value {
+    json!({"type":"user","isSidechain":false,"cwd":"/work/demo",
+           "message":{"role":"user","content":content}})
+}
+
+// A message that starts with `<` used to be taken for CLI output and
+// dropped, and with it any chat that had no other message.
+#[test]
+fn a_message_that_starts_with_a_tag_is_kept_and_cli_wrappers_are_not() {
+    let temp = tempfile::tempdir().unwrap();
+    let claude = temp.path().join("claude");
+    let dir = Path::new("/work/demo");
+    let path = write_chat(
+        &claude,
+        dir,
+        "angle",
+        &[
+            user(json!("<div class=x> is misaligned, why?")),
+            user(json!([
+                {"type":"text","text":"<ide_opened_file>The user opened a.rs</ide_opened_file>"},
+                {"type":"text","text":"fix the login bug"}
+            ])),
+            user(json!([
+                {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}},
+                {"type":"text","text":""}
+            ])),
+            user(json!("<local-command-stdout>done</local-command-stdout>")),
+            user(json!("<system-reminder>be brief</system-reminder>\nhello")),
+        ],
+    );
+    assert_eq!(
+        load_transcript(&path).unwrap(),
+        vec![
+            Entry::User("<div class=x> is misaligned, why?".into()),
+            Entry::User("fix the login bug".into()),
+            Entry::User("[image]".into()),
+            Entry::User("hello".into()),
+        ]
+    );
+    let chat = find_chat(&claude, "angle").unwrap();
+    assert_eq!(chat.title, "<div class=x> is misaligned, why?");
+
+    // Only IDE context: the chat is still listed and found, by its text.
+    write_chat(
+        &claude,
+        dir,
+        "ide",
+        &[user(json!([
+            {"type":"text","text":"<ide_selection>fn a()</ide_selection>"},
+            {"type":"text","text":"rename this"}
+        ]))],
+    );
+    assert_eq!(find_chat(&claude, "ide").unwrap().title, "rename this");
+
+    // Only CLI output: listed and found, titled by its id.
+    write_chat(
+        &claude,
+        dir,
+        "bash",
+        &[user(json!("<bash-input>ls</bash-input>"))],
+    );
+    let chat = find_chat(&claude, "bash").unwrap();
+    assert_eq!(chat.title, "bash");
+    assert_eq!(chat.cwd, Some(PathBuf::from("/work/demo")));
+    let ids: Vec<_> = list_chats(&claude, dir).into_iter().map(|c| c.id).collect();
+    assert_eq!(ids.len(), 3);
+}
