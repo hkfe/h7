@@ -284,6 +284,46 @@ fn the_debug_section_has_the_run_with_the_long_parts_folded() {
     );
 }
 
+// The issue is public and the chat may be about a private project: its
+// recent events say only kinds, tool names and sizes unless the user asks
+// for them in full.
+#[test]
+fn recent_events_leave_out_what_the_chat_said_unless_asked() {
+    let events = r#"local events = {
+             { kind = "user", text = "why does charge_customer() double-bill ACME Corp?" },
+             { kind = "tool_call", name = "Bash", input = { command = "psql -h db.acme.internal -U billing" } },
+             { kind = "tool_call", name = "Read", input = { file_path = "D:\\work\\acme\\billing\\src\\charge.rs" } },
+             { kind = "tool_result", is_error = true, output = "ERROR: relation acme_invoices_q4 does not exist" },
+             { kind = "notice", level = "warn", text = "acme hook failed in D:\\work\\acme" },
+             { kind = "ended", reason = "exit 1: acme secret stderr" },
+             { kind = "turn_ended", duration_ms = 1500, cost_usd = 0.012 },
+           }"#;
+    let plain = probe(&format!(
+        r#"{events}
+           local lines = {{}}
+           for _, e in events do table.insert(lines, prompt.event(e, false)) end
+           return table.concat(lines, "\n")"#
+    ));
+    assert_eq!(
+        plain,
+        "user: a prompt, 49 chars\ntool_call: Bash\ntool_call: Read\ntool error\n\
+         notice (warn)\nended\nturn ended: 1.5s, $0.012"
+    );
+    let full = probe(&format!(
+        r#"{events}
+           local lines = {{}}
+           for _, e in events do table.insert(lines, prompt.event(e, true)) end
+           return table.concat(lines, "\n")"#
+    ));
+    for part in [
+        "user: why does charge_customer() double-bill ACME Corp?",
+        "tool_call: Bash psql -h db.acme.internal",
+        "tool error: ERROR: relation acme_invoices_q4",
+    ] {
+        assert!(full.contains(part), "{part}: {full}");
+    }
+}
+
 fn fake_claude() -> std::path::PathBuf {
     let exe = std::env::current_exe().expect("test exe path");
     let name = format!("fake-claude{}", std::env::consts::EXE_SUFFIX);

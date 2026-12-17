@@ -23,10 +23,14 @@ ask, and `/dispatch clean` removes finished ones (see "Cleanup" below).
 
 1. Picks the branch to fix (see "The base branch" below) and gathers
    debug details: H7's version and the branch it was built from, the
-   base and how your checkout compares with it, the system, the chat's model, mode and state, and its recent events
-   (tool calls, tool errors, warnings). It scrubs them, and your message,
-   of home paths, user names, emails, tokens and keys, and account and
-   session ids.
+   base and how your checkout compares with it, the system, the chat's model, mode and state, and its recent events.
+   The events are only their kinds, tool names and sizes ("user: a
+   prompt, 120 chars", "tool_call: Bash", "tool error"): none of your
+   prompts, commands, paths, tool output or notice texts, since the issue
+   is public and the chat may be about a private project. Set
+   `events = "full"` to include them. It scrubs all of it, and your
+   message, of home paths, user names, emails, tokens and keys, and
+   account and session ids.
 2. Asks a small model (Haiku, with your Claude account) for a title, a
    kind (fix, feature or chore) and a summary.
 3. Files `[Dispatch] <title>` on `hkfe/h7` with your own `gh`, labelled
@@ -138,6 +142,8 @@ clone = "D:/src/h7"   # a clone of the repo for the worktrees
 model = "haiku"       # writes the summary
 agent_model = "opus"  # the agent's model; default: yours
 agent_mode = "acceptEdits"  # the agent's permission mode; default: bypassPermissions
+events = "full"       # put the chat's recent prompts, commands, paths and
+                      # error output in the issue; default: kinds and tool names only
 ```
 
 ## The dispatch bot (maintainers)
