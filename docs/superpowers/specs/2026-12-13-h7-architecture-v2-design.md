@@ -328,7 +328,8 @@ Event `kind`s, matching `h7-claude`'s events:
 Every client hears of every session, attached or not: right after
 `hello_ok` it gets every session there is (`full: true`, which replaces
 what it knew); then, when a session is added, its record changes (busy,
-waiting, title, attached windows, background, `since_ms`, `action`) or it
+waiting, title, attached windows, background, `since_ms`, `action`: the
+tool call the turn runs now, gone once it has its result) or it
 is removed (closed: by `session.close`, when its last window left it
 unused, or idle before it had a chat), every client gets the new records
 and the removed ids. Changes within 50 ms (`COALESCE` in `hub.rs`) come
@@ -489,7 +490,12 @@ the session's folder (and its CLI's slash commands); otherwise `cwd`.
 
 ```lua
 h7.command(name, description, function(args, ctx) end)
-h7.on(kind, function(event, ctx) end)   -- protocol events, or "*"
+h7.on(kind, function(event, ctx) end)   -- protocol events, or "*"; also
+                               -- opened, attached, detached, dormant,
+                               -- woke, closed (once per change) and
+                               -- agent_event (a subagent's own event,
+                               -- {agent_id, index, event}: only for a
+                               -- handler of that kind, never for "*")
 h7.rename_chat(chat_id, name)  h7.pin_chat(chat_id, pinned)
 h7.theme(name, colors)         -- the palette; the last one set wins
 h7.key(key, description, function(ctx) end, {after_ms = n}?)
@@ -498,7 +504,8 @@ h7.motion(spec)                -- the motion piece: {tokens, easings,
 h7.config(key)                 -- a config.toml value: "thinking.summary"
 h7.about()                     -- {version, ref, os, arch, home}: this H7
 h7.sessions()                  -- every session: {session_id, cwd, busy,
-                               -- waiting, ...} (SessionInfo)
+                               -- waiting, ...} (SessionInfo), as clients
+                               -- last heard it; calling it sends nothing
 h7.require(name)               -- another script's module: what its file
                                -- returns ("motion" for motion.luau)
 h7.agents.start({cwd, prompt, name, model, mode}, fn(result, ctx))

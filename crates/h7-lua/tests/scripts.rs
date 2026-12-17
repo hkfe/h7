@@ -116,6 +116,27 @@ fn a_command_registers_and_runs_with_its_args() {
 }
 
 #[test]
+fn only_a_handler_of_its_own_kind_hears_agent_event() {
+    let world = World::new();
+    world.script(
+        "nested.luau",
+        r#"h7.on("agent_event", function(event, ctx) ctx.notify("nested " .. event.event.type) end)
+           h7.on("*", function(event, ctx) ctx.notify("star " .. event.type) end)"#,
+    );
+    let mut scripts = world.scripts();
+    let nested = serde_json::json!({
+        "type": "agent_event", "agent_id": "a1", "index": 0,
+        "event": {"type": "text", "text": "hi"},
+    });
+    scripts.dispatch(&nested, Some(&world.session));
+    scripts.dispatch(&Event::Text { text: "hi".into() }, Some(&world.session));
+    assert_eq!(
+        pieces(&mut scripts),
+        [notice("nested text"), notice("star text")]
+    );
+}
+
+#[test]
 fn handlers_hear_core_events_and_set_status_segments() {
     let world = World::new();
     world.script(
