@@ -351,6 +351,7 @@ test("plugin pieces: footer status, notice, panel and a pick-list answered with 
   await run("/panel", () => w.app.panels.has("demo"))
   await run("/hello", () => hasText(w.app, "Hello from hello.luau"))
   await run("/pick", () => w.app.picker?.kind === "pick")
+  w.advance(GUARD_MS)
   // It opens on what is set now (Cherry); a number chooses, enter applies.
   expect(w.app.picker?.picker.selected).toBe(2)
   const rows = frameText(screen(w.app, 60, 24))
@@ -363,7 +364,9 @@ test("plugin pieces: footer status, notice, panel and a pick-list answered with 
   press(w.app, "enter")
   await waitFor(() => hasText(w.app, "you picked Banana"), "the pick")
   expect(sent(w, "ui.reply")[0]).toMatchObject({ value: 1 })
+  w.advance(GUARD_MS)
   await run("/pick", () => w.app.picker?.kind === "pick")
+  w.advance(GUARD_MS)
   press(w.app, "escape")
   await waitFor(() => hasText(w.app, "nothing picked"), "the dismissal")
   expect(sent(w, "ui.reply")[1]).toMatchObject({ value: null })
