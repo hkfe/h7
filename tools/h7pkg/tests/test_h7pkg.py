@@ -150,6 +150,44 @@ class LockWriteTest(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in (home / "scripts").iterdir()), ["lock.json"])
 
 
+class PlaceTest(unittest.TestCase):
+    """Swapping a plugin's folder in, while Windows holds a new file."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = core.Home.open(Path(self._tmp.name))
+        core.place(self.home, "sparkle", {"init.luau": b"-- one\n"})
+        self.init = core.plugin_folder(self.home.path, "sparkle") / "init.luau"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def held(self, times):
+        """``os.replace`` refusing the move into the plugin folder ``times`` times."""
+        real, left = core.os.replace, [times]
+
+        def replace(src, dst):
+            if Path(dst) == self.init.parent and Path(src).name == "sparkle" and left[0]:
+                left[0] -= 1
+                raise PermissionError(5, "Access is denied")
+            real(src, dst)
+
+        return mock.patch.object(core.os, "replace", replace)
+
+    def test_a_briefly_held_folder_is_tried_again(self):
+        with self.held(3), mock.patch.object(core.time, "sleep") as sleep:
+            core.place(self.home, "sparkle", {"init.luau": b"-- two\n"})
+        self.assertEqual(self.init.read_bytes(), b"-- two\n")
+        self.assertEqual(sleep.call_count, 3)
+        self.assertFalse((self.home.path / ".installing").exists())
+
+    def test_a_swap_that_keeps_failing_leaves_the_old_plugin(self):
+        with self.held(100), mock.patch.object(core.time, "sleep"):
+            with self.assertRaises(PermissionError):
+                core.place(self.home, "sparkle", {"init.luau": b"-- two\n"})
+        self.assertEqual(self.init.read_bytes(), b"-- one\n")
+
+
 class HashTest(unittest.TestCase):
     def test_the_hash_matches_seed_rs(self):
         # The same vector is in crates/h7-server/src/seed.rs.
@@ -380,11 +418,30 @@ class UpdateTest(Base):
         init = core.plugins_dir(self.w.home) / "sparkle/init.luau"
         init.write_text("-- mine\n")
         self.bump()
-        self.assertIn("you changed its files since it was installed; --force", self.fails("update"))
+        self.assertIn("you changed its files since it was installed; --force", self.fails("update", "sparkle"))
         self.assertEqual(init.read_text(), "-- mine\n")
         self.assertIn("--force", self.fails("install", "sparkle"))
         self.assertEqual(self.ok("update", "--force"), ["updated sparkle 0.1.0 -> 0.2.0"])
         self.assertEqual(init.read_text(), "return { v = 2 }\n")
+
+    def test_an_edited_plugin_does_not_stop_the_others_updating(self):
+        self.w.plugin("celebrate")
+        self.w.build()
+        self.ok("install", "celebrate")
+        init = core.plugins_dir(self.w.home) / "sparkle/init.luau"
+        init.write_text("-- mine\n")
+        self.bump()
+        self.w.plugin("celebrate", code="return { v = 2 }\n", version="0.2.0")
+        self.w.build()
+        lines = self.ok("update")
+        self.assertIn("updated celebrate 0.1.0 -> 0.2.0", lines)
+        self.assertIn(
+            "sparkle: kept as is: you changed its files since it was installed;"
+            " h7 plugin update sparkle --force replaces them",
+            lines,
+        )
+        self.assertEqual(init.read_text(), "-- mine\n")
+        self.assertEqual(self.w.lock()["plugins"]["sparkle"]["version"], "0.1.0")
 
     def test_a_folder_h7_did_not_install_is_not_replaced_without_force(self):
         self.w.plugin("mine")

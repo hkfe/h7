@@ -583,13 +583,43 @@ def place(home: Home, name: str, files: dict[str, bytes]) -> None:
         target = temp / Path(*safe_path(rel).parts)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
-    if final.exists():
-        shutil.rmtree(final)
-    os.replace(temp, final)
+    # The old folder moves aside first and comes back if the new one cannot
+    # go in, so a failed swap never leaves the plugin missing.
+    old = temp.parent / f"{name}.old"
+    if old.exists():
+        shutil.rmtree(old)
+    had_old = final.exists()
+    if had_old:
+        rename(final, old)
+    try:
+        rename(temp, final)
+    except OSError:
+        if had_old:
+            rename(old, final)
+        raise
+    if had_old:
+        shutil.rmtree(old, ignore_errors=True)
     try:
         temp.parent.rmdir()
     except OSError:
         pass
+
+
+def rename(source: Path, target: Path, sleep=None) -> None:
+    """``os.replace``, tried again for about five seconds while Windows
+    refuses it (an antivirus or the search indexer holding a new file a
+    moment)."""
+    sleep = sleep or time.sleep
+    delay = 0.05
+    for attempt in range(10):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            sleep(delay)
+            delay = min(delay * 2, 1.0)
 
 
 def install(
@@ -691,6 +721,13 @@ def update(
             report.append(f"{name} is not in the registry; kept as is")
             continue
         if entry and entry.get("hash") == available[name]["hash"]:
+            continue
+        if not names and not force and home.edited(name):
+            # One edited plugin does not hold back the others.
+            report.append(
+                f"{name}: kept as is: you changed its files since it was installed;"
+                f" h7 plugin update {name} --force replaces them"
+            )
             continue
         todo.append(name)
     if todo:
