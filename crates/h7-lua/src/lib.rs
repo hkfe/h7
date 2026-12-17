@@ -690,6 +690,14 @@ pub(crate) fn to_lua<T: Serialize + ?Sized>(lua: &Lua, value: &T) -> mlua::Resul
 }
 
 static NEXT_UI_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_CALL_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A fresh id for a model call or a run, unique in the process: a call
+/// still under way when its script was reloaded answers under an id the
+/// new scripts never use, so its answer is dropped, not handed to them.
+pub(crate) fn next_call_id() -> u64 {
+    NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 /// A fresh `ui_id`, unique in the process.
 pub fn next_ui_id() -> String {

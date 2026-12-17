@@ -1018,6 +1018,28 @@ fn h7_complete_asks_the_user_once_then_answers() {
     assert_eq!(model.started.lock().unwrap().len(), 3);
 }
 
+// Each load numbered its calls from 1: after a reload, an old call's
+// answer went to the new scripts' call of the same number.
+#[test]
+fn an_answer_to_a_call_from_before_a_reload_is_dropped() {
+    let world = World::new();
+    world.script("asker.luau", ASKER);
+    let model = std::sync::Arc::new(FakeModel::default());
+    model.allowed.lock().unwrap().push("asker".into());
+    let mut old = with_model(&world, &model);
+    assert!(old.run_command("ask", "old", Some(&world.session)));
+    let mut new = with_model(&world, &model);
+    assert!(new.run_command("ask", "new", Some(&world.session)));
+    let started = model.started.lock().unwrap().clone();
+    let prompts: Vec<&str> = started.iter().map(|(_, c)| c.prompt.as_str()).collect();
+    assert_eq!(prompts, ["old", "new"]);
+    let (old_id, new_id) = (started[0].0, started[1].0);
+    assert_ne!(old_id, new_id);
+    assert!(!new.completed(old_id, Ok("for the old call".into())));
+    assert!(new.completed(new_id, Ok("for the new call".into())));
+    assert_eq!(pieces(&mut new), [notice("for the new call")]);
+}
+
 #[test]
 fn an_answer_for_a_call_from_before_a_reload_reaches_no_newer_call() {
     let world = World::new();

@@ -3,6 +3,7 @@
 
 pub mod complete;
 mod event;
+pub mod json;
 mod parse;
 mod process;
 mod wire;

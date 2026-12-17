@@ -153,6 +153,22 @@ fn a_denied_tool_result_is_an_error() {
     )));
 }
 
+// Output cut inside an emoji: JavaScript writes the lone half as
+// `\ud83d`, which serde_json rejects. The tool still gets its result.
+#[test]
+fn a_tool_result_cut_inside_an_emoji_still_arrives() {
+    let line = r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"done \ud83d","is_error":false}]}}"#;
+    let events = Parser::new().line(line);
+    assert_eq!(
+        events,
+        [Event::ToolResult {
+            id: "toolu_1".into(),
+            output: "done \u{fffd}".into(),
+            is_error: false,
+        }]
+    );
+}
+
 #[test]
 fn ask_user_question_becomes_a_question() {
     let events = parse_all(ASK);

@@ -264,6 +264,7 @@ export type AgentResult = {
   agent: Agent,
   events: Array<Event>,
   more: boolean,
+  next: number,
 };
 
 export type UiItem = {

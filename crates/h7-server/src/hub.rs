@@ -1187,9 +1187,12 @@ impl Hub {
             .and_then(|id| state.sessions.get_mut(id).map(|live| (id, live)));
         let Some((session_id, live)) = live else {
             // About no session: to the client that asked, or, for what
-            // comes later (a model call's answer), to every client.
+            // comes later (a model call's answer), to every client. About
+            // a session no longer held (closed, or ended while the plugin
+            // ran): only to the client that asked; nobody else shows it.
             let all: Vec<Conn> = match conn {
                 Some(conn) => vec![conn.clone()],
+                None if shown.session_id.is_some() => return,
                 None => conns,
             };
             for ui in shown.ui {

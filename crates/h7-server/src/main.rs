@@ -56,6 +56,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    private_home(&home);
     log::init(&home);
     // The home is this server's before anything in it changes.
     let endpoint = transport::endpoint(&home);
@@ -195,4 +196,23 @@ fn fail(text: String) -> ExitCode {
     log::write(&text);
     eprintln!("h7-server: {text}");
     ExitCode::FAILURE
+}
+
+/// On Unix, a home other users may enter (made by an older H7, which left
+/// its mode to the umask) is made the owner's only: it holds the socket,
+/// the server key and the log.
+fn private_home(home: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(meta) = std::fs::metadata(home) else {
+            return;
+        };
+        let mode = meta.permissions().mode();
+        if mode & 0o077 != 0 {
+            let _ = std::fs::set_permissions(home, std::fs::Permissions::from_mode(mode & 0o700));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = home;
 }

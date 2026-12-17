@@ -19,11 +19,17 @@
 //! [`reset`] (`h7-server seed --reset`, `h7 plugin reset-defaults`,
 //! `/plugin reset-defaults`) brings removed defaults back and replaces
 //! outdated ones; edited ones only with `force`.
+//!
+//! A lockfile that does not parse is moved aside as `lock.json.bad` and
+//! rebuilt: a folder that is a default as shipped is recorded as that
+//! default again, and a default's folder without `init.luau` (emptied or
+//! half removed) is repaired, not taken for an edit.
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -67,10 +73,13 @@ fn lock_version() -> u32 {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Entry {
+    #[serde(default)]
     pub version: String,
     /// [`hash_dir`] of the files as installed.
+    #[serde(default)]
     pub hash: String,
     /// `default` (seeded from the binary) or `registry`.
+    #[serde(default)]
     pub source: String,
     #[serde(default)]
     pub requires: Vec<String>,
@@ -105,17 +114,55 @@ pub fn read_lock(home: &Path) -> io::Result<Lock> {
     }
 }
 
-/// Writes the lockfile through a temporary file, so a reader never sees
-/// half of it.
+/// The lockfile for seeding: one that does not parse is moved aside as
+/// `lock.json.bad` and seeding starts from an empty one, with a line for
+/// the report saying so.
+fn read_lock_or_recover(home: &Path) -> io::Result<(Lock, Option<String>)> {
+    match read_lock(home) {
+        Ok(lock) => Ok((lock, None)),
+        Err(e) if matches!(e.kind(), io::ErrorKind::Other | io::ErrorKind::InvalidData) => {
+            let bad = plugins_dir(home).join("lock.json.bad");
+            fs::rename(lock_path(home), &bad)?;
+            let lock = Lock {
+                version: lock_version(),
+                ..Lock::default()
+            };
+            let note = format!(
+                "lock.json could not be read ({e}): it is now lock.json.bad, and a new one was made"
+            );
+            Ok((lock, Some(note)))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes the lockfile through a temporary file, flushed to disk, so a
+/// reader (or a crash) never leaves half of it. Each writer has its own
+/// temporary file: another process, or thread, may be saving too.
 pub fn write_lock(home: &Path, lock: &Lock) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = lock_path(home);
     fs::create_dir_all(plugins_dir(home))?;
     let mut text = serde_json::to_string_pretty(lock).map_err(io::Error::other)?;
     text.push('\n');
-    // Each writer its own temp file: another process may be saving too.
-    let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    fs::write(&temp, text)?;
-    fs::rename(temp, path)
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
+    let written = (|| -> io::Result<()> {
+        let mut file = fs::File::create(&temp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    })();
+    if let Err(e) = written.and_then(|()| fs::rename(&temp, &path)) {
+        let _ = fs::remove_file(&temp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// A default's folder that has no `init.luau`: emptied or half removed,
+/// not edited.
+fn damaged(dir: &Path) -> bool {
+    dir.is_dir() && !dir.join("init.luau").is_file()
 }
 
 /// A plugin's content hash: SHA-256 over its files, sorted by their path
@@ -274,8 +321,8 @@ pub type Report = Vec<String>;
 /// Installs the defaults the user has not removed, and updates unedited
 /// ones. Never overwrites an edit.
 pub fn seed(home: &Path) -> io::Result<Report> {
-    let mut lock = read_lock(home)?;
-    let mut report = Vec::new();
+    let (mut lock, note) = read_lock_or_recover(home)?;
+    let mut report: Report = note.into_iter().collect();
     let mut changed = !lock_path(home).exists();
     let mut failed = None;
     for plugin in DEFAULTS {
@@ -287,7 +334,13 @@ pub fn seed(home: &Path) -> io::Result<Report> {
         let shipped = plugin.entry();
         match lock.plugins.get(&name) {
             None if users_own(home, plugin.name) => {
-                // The user's own plugin of that name: theirs to keep.
+                // The user's own plugin of that name, theirs to keep;
+                // unless it is this default as shipped (its record lost).
+                if dir.is_dir() && hash_dir(&dir).is_ok_and(|h| h == shipped.hash) {
+                    lock.plugins.insert(name.clone(), shipped);
+                    report.push(format!("recorded {name} as a default again"));
+                    changed = true;
+                }
             }
             None => {
                 if let Err(e) = plugin.install(home) {
@@ -304,6 +357,15 @@ pub fn seed(home: &Path) -> io::Result<Report> {
                 lock.plugins.remove(&name);
                 lock.removed.push(name.clone());
                 report.push(format!("{name} was removed; it stays removed"));
+                changed = true;
+            }
+            Some(_) if damaged(&dir) => {
+                if let Err(e) = plugin.install(home) {
+                    failed = Some(e);
+                    break;
+                }
+                lock.plugins.insert(name.clone(), shipped);
+                report.push(format!("repaired {name}"));
                 changed = true;
             }
             Some(entry) => {
@@ -344,7 +406,8 @@ pub fn seed(home: &Path) -> io::Result<Report> {
 /// return and outdated ones are replaced. An edited one, or a plugin of
 /// the user's own with that name, is replaced only with `force`; a loose
 /// `<name>.luau` of the user's own (which would load instead of the
-/// default) is then moved aside to `<name>.luau.bak`.
+/// default) is then moved aside to `<name>.luau.bak`. A damaged one (no
+/// `init.luau`) is replaced always.
 pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
     for name in names {
         if !DEFAULTS.iter().any(|d| d.name == name) {
@@ -355,8 +418,8 @@ pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
             )));
         }
     }
-    let mut lock = read_lock(home)?;
-    let mut report = Vec::new();
+    let (mut lock, note) = read_lock_or_recover(home)?;
+    let mut report: Report = note.into_iter().collect();
     for plugin in DEFAULTS {
         let name = plugin.name.to_string();
         if !names.is_empty() && !names.contains(&name) {
@@ -376,7 +439,7 @@ pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
             let aside = aside.file_name().unwrap_or_default().to_string_lossy();
             report.push(format!("moved {name}.luau to {aside}"));
         }
-        if dir.exists() && !force {
+        if dir.exists() && !force && !damaged(&dir) {
             let on_disk = hash_dir(&dir)?;
             let known = lock.plugins.get(&name).map(|e| e.hash.as_str());
             if on_disk == shipped.hash {
@@ -659,6 +722,74 @@ mod tests {
                 .unwrap()
                 .plugins
                 .contains_key("status")
+        );
+    }
+
+    // A lock.json that did not parse stopped every seed and every reset
+    // for good; deleting it made every default the user's own.
+    #[test]
+    fn a_lockfile_that_does_not_parse_is_set_aside_and_rebuilt() {
+        let home = home();
+        seed(home.path()).unwrap();
+        let plugins = plugins_dir(home.path());
+        fs::write(plugins.join("themes/init.luau"), "-- mine\n").unwrap();
+        fs::write(lock_path(home.path()), "{\"plugins\": {").unwrap();
+        let report = seed(home.path()).unwrap();
+        assert!(
+            report[0].starts_with("lock.json could not be read"),
+            "{report:?}"
+        );
+        assert!(plugins.join("lock.json.bad").is_file());
+        let lock = read_lock(home.path()).unwrap();
+        assert_eq!(lock.plugins.len(), DEFAULTS.len() - 1);
+        assert_eq!(lock.plugins["motion"].source, FROM_DEFAULTS);
+        assert!(!lock.plugins.contains_key("themes"));
+        assert_eq!(
+            fs::read_to_string(plugins.join("themes/init.luau")).unwrap(),
+            "-- mine\n"
+        );
+        assert_eq!(seed(home.path()).unwrap(), Report::new());
+
+        // Deleted: the defaults on disk are recorded as defaults again.
+        fs::remove_file(lock_path(home.path())).unwrap();
+        seed(home.path()).unwrap();
+        let lock = read_lock(home.path()).unwrap();
+        assert_eq!(lock.plugins["saver"].source, FROM_DEFAULTS);
+        assert!(!lock.plugins.contains_key("themes"));
+    }
+
+    #[test]
+    fn an_entry_without_hash_or_source_still_reads() {
+        let home = home();
+        fs::create_dir_all(plugins_dir(home.path())).unwrap();
+        fs::write(
+            lock_path(home.path()),
+            r#"{"version":1,"plugins":{"mine":{"version":"1"}}}"#,
+        )
+        .unwrap();
+        let lock = read_lock(home.path()).unwrap();
+        assert_eq!(lock.plugins["mine"].source, "");
+        seed(home.path()).unwrap();
+        assert!(read_lock(home.path()).unwrap().plugins.contains_key("mine"));
+    }
+
+    // An emptied folder (a remove that stopped half way) counted as an
+    // edit and was never updated again.
+    #[test]
+    fn a_default_without_its_init_is_repaired() {
+        let home = home();
+        seed(home.path()).unwrap();
+        let plugins = plugins_dir(home.path());
+        fs::remove_file(plugins.join("motion/init.luau")).unwrap();
+        assert_eq!(seed(home.path()).unwrap(), ["repaired motion"]);
+        assert_eq!(
+            fs::read_to_string(plugins.join("motion/init.luau")).unwrap(),
+            code("motion")
+        );
+        fs::remove_file(plugins.join("motion/init.luau")).unwrap();
+        assert_eq!(
+            reset(home.path(), &["motion".into()], false).unwrap(),
+            ["restored motion"]
         );
     }
 

@@ -21,6 +21,9 @@ import { approvalOptions } from "../ui/cards"
 import { exactAt, grouped } from "../ui/menu"
 import { Questions, type Step } from "./questions"
 
+/** A subagent's own event, as `agent_event` carries it. */
+type AgentEvent = Extract<Event, { kind: "agent_event" }>
+
 const HELP: [string, string][] = [
   ["enter", "send"],
   ["shift+enter, ctrl+j", "new line"],
@@ -265,6 +268,10 @@ export class App {
   private agentTranscripts = new Map<string, Transcript>()
   /** Subagents whose transcript came whole, from their first event. */
   private agentComplete = new Set<string>()
+  /** Each subagent's next event index: one below it is already shown. */
+  private agentNext = new Map<string, number>()
+  /** Live events of subagents being fetched, held until the reply is in. */
+  private agentHeld = new Map<string, { event: AgentEvent; at: number | undefined }[]>()
   /** The subagent shown full-screen, if one is. */
   viewing: string | undefined
   /** Where the subagent view is scrolled, and which of its items are open. */
@@ -672,6 +679,15 @@ export class App {
     const session = this.session
     if (!session) return
     this.agentComplete.add(id)
+    // Live events that come before the reply are held: the reply replaces
+    // the transcript, and may or may not have them already.
+    const held: { event: AgentEvent; at: number | undefined }[] = []
+    this.agentHeld.set(id, held)
+    const release = () => {
+      if (this.agentHeld.get(id) !== held) return
+      this.agentHeld.delete(id)
+      for (const { event, at } of held) this.agentEvent(event, at)
+    }
     this.server
       .request({ type: "session.agent", session_id: session.session_id, agent_id: id })
       .then((result) => {
@@ -680,15 +696,28 @@ export class App {
         const transcript = new Transcript(this.transcript.cwd)
         for (const event of result.events) transcript.apply(event)
         this.agentTranscripts.set(id, transcript)
+        this.agentNext.set(id, result.next)
         this.agents.set(id, result.agent)
         this.agentComplete.add(id)
+        release()
         this.changed()
       })
       .catch((error) => {
         if (this.session?.session_id !== session.session_id) return
         this.agentComplete.delete(id)
+        release()
         this.fail("could not open the agent", error)
       })
+  }
+
+  /** One event of subagent `event.agent_id`'s own stream, unless it is already shown. */
+  private agentEvent(event: AgentEvent, at: number | undefined) {
+    const next = this.agentNext.get(event.agent_id)
+    if (next !== undefined && event.index < next) return
+    const known = this.agentTranscripts.has(event.agent_id)
+    if (!known && event.index === 0) this.agentComplete.add(event.agent_id)
+    this.agentTranscript(event.agent_id).apply(event.event, at)
+    this.agentNext.set(event.agent_id, event.index + 1)
   }
 
   /** Keys inside a subagent: [ and ] step between agents, Esc goes back; it is read-only. */
@@ -893,6 +922,8 @@ export class App {
     this.agents.clear()
     this.agentTranscripts.clear()
     this.agentComplete.clear()
+    this.agentNext.clear()
+    this.agentHeld.clear()
     this.viewing = undefined
     this.transcript = new Transcript(session.cwd || this.cwd)
     this.recent = []
@@ -997,9 +1028,10 @@ export class App {
         this.agents.set(event.agent.id, event.agent)
         break
       case "agent_event": {
-        const known = this.agentTranscripts.has(event.agent_id)
-        if (!known && event.index === 0) this.agentComplete.add(event.agent_id)
-        this.agentTranscript(event.agent_id).apply(event.event, live ? this.now() : undefined)
+        const at = live ? this.now() : undefined
+        const held = this.agentHeld.get(event.agent_id)
+        if (held) held.push({ event, at })
+        else this.agentEvent(event, at)
         break
       }
       case "turn_ended":

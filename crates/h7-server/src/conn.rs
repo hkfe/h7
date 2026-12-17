@@ -398,9 +398,18 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
     }
 }
 
-/// A request, or the `id` (if any) and what is wrong with it.
+/// A request, or the `id` (if any) and what is wrong with it. A lone
+/// UTF-16 surrogate escape (which JavaScript writes) is read as U+FFFD; a
+/// line that is still not JSON is answered under the `id` at its start or
+/// end, so the client's request does not wait for ever.
 fn parse(line: &str) -> Result<ClientMessage, (Option<u64>, String)> {
-    let value: Value = serde_json::from_str(line).map_err(|e| (None, format!("not JSON: {e}")))?;
+    let line = h7_core::lenient_json(line);
+    let value: Value = serde_json::from_str(&line).map_err(|e| {
+        (
+            line_id(line.as_bytes(), line.as_bytes()),
+            format!("not JSON: {e}"),
+        )
+    })?;
     let id = value.get("id").and_then(Value::as_u64);
     serde_json::from_value(value).map_err(|e| (id, format!("not a request: {e}")))
 }
@@ -428,6 +437,9 @@ async fn read_line(
     }
     if bytes.last() == Some(&b'\n') {
         bytes.pop();
+        if bytes.last() == Some(&b'\r') {
+            bytes.pop();
+        }
     } else if bytes.len() > MAX_LINE {
         // The rest of the line is skipped, so the connection stays usable
         // and the request can be answered.
@@ -607,11 +619,17 @@ fn attach_lines(attach: Attach) -> Vec<String> {
 /// The lines of a `session.agent` reply: like [`attach_lines`], the reply
 /// with the subagent's latest events, at most [`PART`] of them, then the
 /// earlier ones in `transcript` messages, oldest first.
-pub fn agent_lines(id: u64, session_id: &str, agent: &Agent, events: &[Event]) -> Vec<String> {
+pub fn agent_lines(
+    id: u64,
+    session_id: &str,
+    agent: &Agent,
+    events: &[Event],
+    next: u64,
+) -> Vec<String> {
     let agent = serde_json::to_string(agent).unwrap_or_else(|_| "{}".into());
     paged_lines(id, session_id, events.iter(), |list, more| {
         format!(
-            "{{\"type\":\"ok\",\"id\":{id},\"result\":{{\"agent\":{agent},\"events\":{list},\"more\":{more}}}}}\n"
+            "{{\"type\":\"ok\",\"id\":{id},\"result\":{{\"agent\":{agent},\"events\":{list},\"more\":{more},\"next\":{next}}}}}\n"
         )
     })
 }
@@ -736,7 +754,7 @@ mod tests {
             todos: Vec::new(),
             result: None,
         };
-        let lines = agent_lines(9, "s1", &agent, &events);
+        let lines = agent_lines(9, "s1", &agent, &events, 40);
         assert!(lines.len() > 2, "{}", lines.len());
         let mut parts: Vec<ServerMessage> = lines
             .iter()
@@ -750,6 +768,7 @@ mod tests {
         };
         let reply: h7_protocol::AgentResult = serde_json::from_value(result).unwrap();
         assert!(reply.more);
+        assert_eq!(reply.next, 40);
         assert_eq!(reply.agent, agent);
         let mut whole = Vec::new();
         for (i, part) in parts.iter().enumerate() {
@@ -769,7 +788,7 @@ mod tests {
         whole.extend(reply.events);
         assert_eq!(whole, events);
 
-        let short = agent_lines(10, "s1", &agent, &events[..1]);
+        let short = agent_lines(10, "s1", &agent, &events[..1], 1);
         assert_eq!(short.len(), 1);
         let ServerMessage::Ok { result, .. } = serde_json::from_str(&short[0]).unwrap() else {
             panic!()
@@ -889,6 +908,48 @@ mod tests {
         let second = read_line(&mut reader).await.unwrap();
         assert!(matches!(second, Some(Line::Text(t)) if t == r#"{"id":43}"#));
         assert!(read_line(&mut reader).await.unwrap().is_none());
+    }
+
+    // The reader's edges: a line of exactly MAX_LINE is served, one byte
+    // more is refused, CRLF counts as LF, a last line without its `\n` is
+    // read, and bytes that are not UTF-8 are an error (the connection
+    // closes).
+    #[tokio::test]
+    async fn the_line_reader_s_edges() {
+        let mut input = vec![b'x'; MAX_LINE];
+        input.push(b'\n');
+        input.extend_from_slice(&[b'y'; MAX_LINE + 1]);
+        input.extend_from_slice(b"\n{\"a\":1}\r\n{}");
+        let mut reader = BufReader::new(&input[..]);
+        let fits = read_line(&mut reader).await.unwrap();
+        assert!(matches!(fits, Some(Line::Text(t)) if t.len() == MAX_LINE));
+        let over = read_line(&mut reader).await.unwrap();
+        assert!(matches!(over, Some(Line::TooLong(None))));
+        let crlf = read_line(&mut reader).await.unwrap();
+        assert!(matches!(crlf, Some(Line::Text(t)) if t == r#"{"a":1}"#));
+        let last = read_line(&mut reader).await.unwrap();
+        assert!(matches!(last, Some(Line::Text(t)) if t == "{}"));
+        assert!(read_line(&mut reader).await.unwrap().is_none());
+
+        let mut reader = BufReader::new(&b"{\"a\":\"\xff\"}\n"[..]);
+        assert!(read_line(&mut reader).await.is_err());
+    }
+
+    // JavaScript writes a lone surrogate (text cut inside an emoji) as an
+    // escape serde_json rejects: the request is read, and a line that is
+    // still not JSON is answered under its id.
+    #[test]
+    fn a_lone_surrogate_is_read_and_bad_json_keeps_its_id() {
+        let message = parse(r#"{"id":5,"type":"chats.list","cwd":"C:\\w\ud83d","scope":"here"}"#);
+        let Ok(ClientMessage::ChatsList { cwd, .. }) = &message else {
+            panic!("{message:?}");
+        };
+        assert_eq!(cwd.as_str(), "C:\\w\u{fffd}");
+        let Err((id, why)) = parse(r#"{"id":6,"type":"chats.list","cwd":}"#) else {
+            panic!("parsed");
+        };
+        assert_eq!(id, Some(6));
+        assert!(why.starts_with("not JSON"), "{why}");
     }
 
     #[test]

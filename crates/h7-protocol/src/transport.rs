@@ -26,11 +26,15 @@ pub fn resolve_home() -> PathBuf {
         .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".h7"))
 }
 
-/// Creates `home` if needed and returns its canonical path: symlinks
-/// resolved, and on Windows without the `\\?\` prefix (`C:\Users\me\.h7`,
-/// `\\server\share\h7`).
+/// Creates `home` if needed (on Unix, for its owner only) and returns its
+/// canonical path: symlinks resolved, and on Windows without the `\\?\`
+/// prefix (`C:\Users\me\.h7`, `\\server\share\h7`).
 pub fn canonical_home(home: &Path) -> io::Result<PathBuf> {
-    fs::create_dir_all(home)?;
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(home)?;
     Ok(strip_verbatim(fs::canonicalize(home)?))
 }
 
@@ -156,6 +160,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = canonical_home(&dir.path().join("h7")).unwrap();
         assert!(home.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&home).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "only the owner may use the home");
+        }
         let endpoint = endpoint(&home);
         if cfg!(windows) {
             assert!(!home.to_string_lossy().starts_with(r"\\?\"));

@@ -73,6 +73,8 @@ async fn subagents_are_followed_and_their_events_kept_apart() {
         .await
         .unwrap();
     assert_eq!(agent["agent"]["state"], "done");
+    // Live events go on after those in the reply.
+    assert!(agent["next"].as_u64().unwrap() >= 5, "{agent}");
     let events: Vec<String> = agent["events"]
         .as_array()
         .unwrap()

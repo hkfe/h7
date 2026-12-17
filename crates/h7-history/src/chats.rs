@@ -178,7 +178,7 @@ impl Titles {
         if !wanted {
             return;
         }
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
+        let Some(value) = crate::transcript::parse_line(line) else {
             return;
         };
         match value["type"].as_str().unwrap_or_default() {

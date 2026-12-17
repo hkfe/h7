@@ -328,6 +328,57 @@ async fn scripts_hear_closed_when_a_window_closes_a_thread() {
     }
 }
 
+// What a plugin shows about a thread that has ended went to every
+// window as if about the thread each one shows.
+#[tokio::test]
+async fn ui_about_a_thread_that_ended_goes_nowhere() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "late.luau",
+        r#"local closed = false
+           h7.on("closed", function(event, ctx)
+             closed = true
+             ctx.status("gone", {})
+           end)
+           h7.command("ping", "Ping", function(_, ctx)
+             ctx.notify(closed and "after" or "before")
+           end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let mut other = server.client().await;
+    let id = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap()["session"]["session_id"]
+        .clone();
+    other
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    client
+        .request(json!({"type":"session.close","session_id":id}))
+        .await
+        .unwrap();
+    // Once the plugin has heard `closed`, its status would have come
+    // before the command's answer.
+    for window in [&mut client, &mut other] {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(run(window, &Value::Null, &dir, "ping").await);
+            let ui = next_ui(window).await;
+            assert_eq!(ui["piece"]["kind"], "notice", "{ui}");
+            if ui["piece"]["text"] == "after" {
+                break;
+            }
+            assert!(Instant::now() < deadline, "closed was never heard");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_pick_list_is_answered_with_ui_reply() {
     let server = Server::start();
