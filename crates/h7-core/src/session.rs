@@ -28,6 +28,9 @@ pub enum Update {
 /// What `--effort` takes.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
+/// The tool Claude calls to ask the user to approve its plan.
+const PLAN_TOOL: &str = "ExitPlanMode";
+
 /// How long a `claude` retired for a new effort gets to finish writing its
 /// chat before it is stopped: the next one resumes that chat.
 const RELAUNCH_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
@@ -488,8 +491,8 @@ impl Session {
     /// from another window, or withdrawn).
     pub fn approve(&self, request_id: &str, approval: Approval) -> io::Result<()> {
         let mut state = self.state();
-        let (_, input) = state.resolve(request_id)?;
-        state.claude_mut()?.approve(request_id, &input, approval)
+        let (tool, input) = state.resolve(request_id)?;
+        state.approve(request_id, &tool, &input, approval)
     }
 
     /// Allows an approval and, for the rest of the session, the calls its
@@ -502,9 +505,7 @@ impl Session {
         {
             state.rules.push(rule);
         }
-        state
-            .claude_mut()?
-            .approve(request_id, &input, Approval::Allow)
+        state.approve(request_id, &tool, &input, Approval::Allow)
     }
 
     /// The labels of the session's "don't ask again" rules.
@@ -736,10 +737,35 @@ impl State {
         if !self.rules.iter().any(|r| r.allows(tool, input)) {
             return false;
         }
-        match self.claude.as_mut() {
-            Some(claude) => claude.approve(request_id, input, Approval::Allow).is_ok(),
-            None => false,
+        self.approve(request_id, tool, input, Approval::Allow)
+            .is_ok()
+    }
+
+    /// Writes the answer to an approval. Allowing Claude's plan
+    /// (ExitPlanMode) while in plan mode also takes the session out of plan
+    /// mode, to `default` (edits still ask), and says so: the answer is how
+    /// the host tells the CLI to switch, and without it H7 would keep
+    /// showing, and relaunching with, plan mode.
+    fn approve(
+        &mut self,
+        request_id: &str,
+        tool: &str,
+        input: &Value,
+        approval: Approval,
+    ) -> io::Result<()> {
+        let leaves_plan = tool == PLAN_TOOL
+            && self.status.mode == "plan"
+            && !matches!(approval, Approval::Deny(_));
+        let claude = self.claude_mut()?;
+        if !leaves_plan {
+            return claude.approve(request_id, input, approval);
         }
+        claude.approve_setting_mode(request_id, input, approval, "default")?;
+        self.status.mode = "default".into();
+        self.broadcast(Event::ModeChanged {
+            mode: "default".into(),
+        });
+        Ok(())
     }
 
     fn fold(&mut self, event: &Event) {

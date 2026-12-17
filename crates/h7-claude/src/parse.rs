@@ -17,6 +17,10 @@ pub const QUESTION_TOOL: &str = "AskUserQuestion";
 #[derive(Debug, Default)]
 pub struct Parser {
     session_id: Option<String>,
+    /// The model and permission mode the CLI last reported, so a later
+    /// `init` of the same session that reports others says they changed.
+    model: String,
+    mode: String,
     context_tokens: u64,
     /// The last message id seen of each subagent, so each of its messages
     /// counts its tokens once. A message that streams (`message_start`)
@@ -58,7 +62,7 @@ impl Parser {
             "control_cancel_request" => vec![Event::ApprovalCancelled {
                 request_id: string(&value["request_id"]),
             }],
-            "control_response" => control_response(&value["response"]),
+            "control_response" => self.control_response(&value["response"]),
             "tool_progress" => nest(&value, tool_progress(&value)),
             "result" => vec![self.result(&value)],
             _ => Vec::new(),
@@ -69,15 +73,21 @@ impl Parser {
         match value["subtype"].as_str().unwrap_or_default() {
             "init" => {
                 let session_id = string(&value["session_id"]);
+                let model = string(&value["model"]);
+                let mode = string(&value["permissionMode"]);
                 if self.session_id.as_deref() == Some(session_id.as_str()) {
-                    return Vec::new();
+                    // The same session again (a later turn, a compaction):
+                    // only what changed on the CLI's side.
+                    return self.changed(model, mode);
                 }
                 self.session_id = Some(session_id.clone());
+                self.model = model.clone();
+                self.mode = mode.clone();
                 vec![Event::Started {
                     session_id,
-                    model: string(&value["model"]),
+                    model,
                     cwd: string(&value["cwd"]),
-                    permission_mode: string(&value["permissionMode"]),
+                    permission_mode: mode,
                     tools: strings(&value["tools"]),
                     mcp_servers: names(&value["mcp_servers"]),
                     slash_commands: strings(&value["slash_commands"]),
@@ -92,6 +102,33 @@ impl Parser {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// `ModelChanged` and `ModeChanged` for a model or mode that differs
+    /// from the last one reported; an empty one is not a change.
+    fn changed(&mut self, model: String, mode: String) -> Vec<Event> {
+        let mut events = Vec::new();
+        if !model.is_empty() && model != self.model {
+            self.model = model.clone();
+            events.push(Event::ModelChanged { model });
+        }
+        if !mode.is_empty() && mode != self.mode {
+            self.mode = mode.clone();
+            events.push(Event::ModeChanged { mode });
+        }
+        events
+    }
+
+    fn control_response(&mut self, response: &Value) -> Vec<Event> {
+        let events = control_response(response);
+        for event in &events {
+            match event {
+                Event::ModelChanged { model } => self.model = model.clone(),
+                Event::ModeChanged { mode } => self.mode = mode.clone(),
+                _ => {}
+            }
+        }
+        events
     }
 
     fn assistant(&mut self, value: &Value) -> Vec<Event> {

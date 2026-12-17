@@ -159,6 +159,24 @@ impl Claude {
         self.write(&wire::approval(request_id, input, &approval))
     }
 
+    /// Answers approval `request_id` and, if it allows, switches the
+    /// session's permission mode to `mode` (see
+    /// [`wire::approval_setting_mode`]).
+    pub fn approve_setting_mode(
+        &mut self,
+        request_id: &str,
+        input: &Value,
+        approval: Approval,
+        mode: &str,
+    ) -> io::Result<()> {
+        self.write(&wire::approval_setting_mode(
+            request_id,
+            input,
+            &approval,
+            Some(mode),
+        ))
+    }
+
     /// Answers question `request_id` with a label per question text.
     pub fn answer(
         &mut self,
