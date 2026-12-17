@@ -759,7 +759,7 @@ async fn clean_removes_finished_worktrees_and_keeps_the_rest() {
         git.iter().any(|c| {
             c["args"][0] == "worktree"
                 && c["args"][1] == "remove"
-                && PathBuf::from(c["args"][2].as_str().unwrap()) == paths[n]
+                && Path::new(c["args"][2].as_str().unwrap()) == paths[n]
         })
     };
     assert!(removed(0), "{git:?}");
