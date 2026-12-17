@@ -6,12 +6,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use h7_protocol::UiPiece;
+
 use crate::PluginId;
 
-/// An open question: its pick, the plugin, and what Allow grants.
+/// An open question: its pick and what it shows, the plugin, and what
+/// Allow grants.
 #[derive(Clone)]
 struct Question {
     ui_id: String,
+    piece: UiPiece,
     id: PluginId,
     grants: Vec<String>,
 }
@@ -72,10 +76,20 @@ impl Consent {
             .map(|q| q.ui_id.clone())
     }
 
-    /// Pick `ui_id` asks whether `id` may have `kind`; Allow grants `grants`.
-    pub fn ask(&self, id: &PluginId, kind: &str, ui_id: &str, grants: Vec<String>) {
+    /// The open question whether `id` may have `kind`: its pick and what
+    /// it shows, to show it again to a window that never answered it.
+    pub fn open(&self, id: &PluginId, kind: &str) -> Option<(String, UiPiece)> {
+        let state = self.state();
+        let question = state.asking.get(&Consent::at(id, kind))?;
+        Some((question.ui_id.clone(), question.piece.clone()))
+    }
+
+    /// Pick `ui_id`, showing `piece`, asks whether `id` may have `kind`;
+    /// Allow grants `grants`.
+    pub fn ask(&self, id: &PluginId, kind: &str, ui_id: &str, piece: UiPiece, grants: Vec<String>) {
         let question = Question {
             ui_id: ui_id.to_string(),
+            piece,
             id: id.clone(),
             grants,
         };

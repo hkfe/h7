@@ -646,6 +646,7 @@ fn set_bypass(
     }
     if let Some(waiting) = r.bypass_asking.get_mut(&plugin) {
         waiting.push(session.clone());
+        ask_again(&mut r, owner, "bypass");
         return Ok(());
     }
     let title = format!(
@@ -716,12 +717,23 @@ fn ask(
     title: String,
     options: Vec<PickOption>,
 ) -> String {
-    if let Some(ui_id) = r.consent.asking(id, kind) {
+    if let Some((ui_id, piece)) = r.consent.open(id, kind) {
+        r.show_again(ui_id.clone(), piece);
         return ui_id;
     }
-    let ui_id = r.show(UiPiece::Pick { title, options });
-    r.consent.ask(id, kind, &ui_id, grants);
+    let piece = UiPiece::Pick { title, options };
+    let ui_id = r.show(piece.clone());
+    r.consent.ask(id, kind, &ui_id, piece, grants);
     ui_id
+}
+
+/// A call that waits on the open question whether `id` may have `kind`
+/// shows it again: a pick no window answered (the window closed, or never
+/// showed it) would otherwise leave every later call waiting.
+fn ask_again(r: &mut Registry, id: &PluginId, kind: &str) {
+    if let Some((ui_id, piece)) = r.consent.open(id, kind) {
+        r.show_again(ui_id, piece);
+    }
 }
 
 /// Files a script reads: `h7.fs.read(path)` (the text, at most 1 MiB, or
@@ -812,6 +824,7 @@ fn complete(
     }
     if let Some(queue) = r.asking.get_mut(&plugin) {
         queue.push((completion, waiting));
+        ask_again(&mut r, id, "model");
         return Ok(());
     }
     // Ask the user, once; the calls wait for the answer.
@@ -990,6 +1003,7 @@ fn presence_request(
     }
     if let Some(latest) = r.presence_asking.get_mut(&plugin) {
         *latest = wanted;
+        ask_again(&mut r, id, "presence");
         return Ok(());
     }
     if wanted.is_none() {
@@ -1144,6 +1158,7 @@ fn run(
     }
     if let Some(queue) = r.run_asking.get_mut(&plugin) {
         queue.push((request, waiting));
+        ask_again(&mut r, id, "run");
         return Ok(());
     }
     // Ask the user, once, about every program the plugin declares.
@@ -1330,6 +1345,7 @@ fn start_agent(
     }
     if let Some(queue) = r.agents_asking.get_mut(&plugin) {
         queue.push((start, waiting));
+        ask_again(&mut r, id, if agents_ok { "bypass" } else { "agents" });
         return Ok(());
     }
     let unattended = if bypass {

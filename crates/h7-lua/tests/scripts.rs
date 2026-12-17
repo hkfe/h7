@@ -993,6 +993,50 @@ fn h7_complete_asks_the_user_once_then_answers() {
 }
 
 #[test]
+fn a_question_no_window_answered_shows_again_on_the_next_call() {
+    let world = World::new();
+    world.script("asker.luau", ASKER);
+    let model = std::sync::Arc::new(FakeModel::default());
+    let mut scripts = with_model(&world, &model);
+    assert!(scripts.run_command("ask", "one", Some(&world.session)));
+    // The window that showed it closed without an answer.
+    let first = scripts.take_output();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(scripts.run_command("ask", "two", Some(&world.session)));
+    let again = scripts.take_output();
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_eq!(again[0].ui_id, first[0].ui_id);
+    assert_eq!(again[0].piece, first[0].piece);
+
+    assert!(scripts.reply(&again[0].ui_id, Some(0)));
+    let started = model.started.lock().unwrap().clone();
+    let prompts: Vec<&str> = started.iter().map(|(_, c)| c.prompt.as_str()).collect();
+    assert_eq!(prompts, ["one", "two"]);
+}
+
+#[test]
+fn a_question_open_across_a_reload_shows_again() {
+    let world = World::new();
+    world.script("asker.luau", ASKER);
+    let model = std::sync::Arc::new(FakeModel::default());
+    let mut scripts = with_model(&world, &model);
+    assert!(scripts.run_command("ask", "one", Some(&world.session)));
+    let first = scripts.take_output();
+    world.script("asker.luau", &format!("{ASKER}\n-- saved again"));
+    assert!(scripts.reload_if_changed());
+    scripts.take_output();
+    assert!(scripts.run_command("ask", "two", Some(&world.session)));
+    let again = scripts.take_output();
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_eq!(again[0].ui_id, first[0].ui_id);
+
+    assert!(scripts.reply(&again[0].ui_id, Some(0)));
+    let started = model.started.lock().unwrap().clone();
+    let prompts: Vec<&str> = started.iter().map(|(_, c)| c.prompt.as_str()).collect();
+    assert_eq!(prompts, ["two"]);
+}
+
+#[test]
 fn a_plugin_the_user_did_not_allow_gets_an_error_without_asking_again() {
     let world = World::new();
     world.script("asker.luau", ASKER);
