@@ -194,12 +194,19 @@ async fn model_and_mode_without_an_argument_open_lists_to_choose_from() {
     assert_eq!(current, ["default"]);
     let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":3});
     client.request(reply).await.unwrap();
-    loop {
-        let status = client.events_until("status").await;
-        if status.last().unwrap()["event"]["model"] == "haiku" {
-            break;
+    // The model changes; then the effort is asked, and esc keeps it.
+    let (mut haiku, mut effort) = (false, None);
+    while !haiku || effort.is_none() {
+        let message = client.next().await.expect("connection closed");
+        if message["type"] == "ui" && message["piece"]["kind"] == "pick" {
+            effort = Some(message.clone());
         }
+        haiku |= message["event"]["kind"] == "status" && message["event"]["model"] == "haiku";
     }
+    let effort = effort.unwrap();
+    assert_eq!(effort["piece"]["title"], "effort");
+    let reply = json!({"type":"ui.reply","ui_id":effort["ui_id"],"value":null});
+    client.request(reply).await.unwrap();
 
     let pick = pick_after(&mut client, &id, &dir, "mode").await;
     let options = pick["piece"]["options"].as_array().unwrap();
@@ -225,6 +232,26 @@ async fn model_and_mode_without_an_argument_open_lists_to_choose_from() {
     let pick = pick_after(&mut client, &id, &dir, "mode").await;
     assert_eq!(pick["piece"]["options"][2]["current"], true);
     assert_eq!(pick["piece"]["options"][0]["current"], false);
+    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":null});
+    client.request(reply).await.unwrap();
+
+    // Item 10: the effort goes in the status event and the session record.
+    assert!(run(&mut client, &id, &dir, "model haiku high").await);
+    loop {
+        let status = client.events_until("status").await;
+        if status.last().unwrap()["event"]["effort"] == "high" {
+            break;
+        }
+    }
+    let listed = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let record = (listed["sessions"].as_array().unwrap().iter())
+        .find(|s| s["session_id"] == id)
+        .unwrap()
+        .clone();
+    assert_eq!(record["effort"], "high");
 }
 
 #[tokio::test]

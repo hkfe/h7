@@ -757,3 +757,55 @@ fn without_the_working_plugin_the_client_keeps_its_own_word() {
     assert!(words.is_empty());
     assert_eq!((every_ms, style), (None, None));
 }
+
+// Item 10: the effort H7 set shows beside the model.
+#[test]
+fn the_status_line_shows_the_effort_beside_the_model() {
+    let world = World::new("");
+    let session = world.session("text.jsonl");
+    let mut scripts = world.scripts();
+    let before = status_text(&mut scripts, &session);
+    assert!(!before.contains("high"), "{before}");
+    session.set_effort("high").unwrap();
+    let after = status_text(&mut scripts, &session);
+    assert!(after.starts_with("fable 5.2 high"), "{after}");
+}
+
+// Item 10: `/model` asks for the effort after the model; `/model opus
+// high` sets both and says when the effort applies.
+#[test]
+fn model_then_effort_and_both_at_once() {
+    let world = World::new("");
+    let session = world.session("text.jsonl");
+    let mut scripts = world.scripts();
+    assert!(scripts.run_command("model", "", Some(&session)));
+    let output = scripts.take_output();
+    let model_pick = output.last().unwrap().ui_id.clone();
+    assert!(scripts.reply(&model_pick, Some(0)));
+    let output = scripts.take_output();
+    let UiPiece::Pick { title, options } = &output.last().unwrap().piece else {
+        panic!("no effort pick: {output:?}");
+    };
+    assert_eq!(title, "effort");
+    let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(labels, ["low", "medium", "high", "xhigh", "max"]);
+    assert!(options.iter().all(|o| o.current != Some(true)));
+    let effort_pick = output.last().unwrap().ui_id.clone();
+    assert!(scripts.reply(&effort_pick, Some(3)));
+    assert_eq!(session.status().effort.as_deref(), Some("xhigh"));
+    let notices: Vec<String> = (scripts.take_output().into_iter())
+        .filter_map(|u| match u.piece {
+            UiPiece::Notice { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices, ["effort xhigh: from your next message"]);
+
+    assert!(scripts.run_command("model", "sonnet low", Some(&session)));
+    assert_eq!(session.status().effort.as_deref(), Some("low"));
+    // The model list dismissed: nothing more is asked.
+    assert!(scripts.run_command("model", "", Some(&session)));
+    let pick = scripts.take_output().last().unwrap().ui_id.clone();
+    assert!(scripts.reply(&pick, None));
+    assert!(scripts.take_output().is_empty());
+}

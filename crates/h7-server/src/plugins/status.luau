@@ -1,6 +1,6 @@
 -- The status line's right side:
---   opus 5.5 · ────── 21% · $1.84 · 2/14 tasks  ctrl+t   │   ⠹ 9 running · 2 waiting  ctrl+b
--- the model, how full the context is, the chat's cost, the todo list's
+--   opus 5.5 high · ────── 21% · $1.84 · 2/14 tasks  ctrl+t   │   ⠹ 9 running · 2 waiting  ctrl+b
+-- the model and the effort H7 set, how full the context is, the chat's cost, the todo list's
 -- progress, and the subagents running or waiting now (then, briefly,
 -- `✓ 15 done` for that batch). Parts with nothing to say are left
 -- out. The agents' spinner turns and the waiting count pulses, as the
@@ -150,7 +150,12 @@ local function show(ctx)
   local parts = {}
   local model = short(status.model)
   if model ~= "" then
-    table.insert(parts, { s(model, "t2") })
+    -- the effort H7 set, beside the model: "opus 5.5 high"
+    local part = { s(model, "t2") }
+    if status.effort then
+      table.insert(part, s(" " .. status.effort, "t3"))
+    end
+    table.insert(parts, part)
   end
   if (status.context_window or 0) > 0 then
     local used = math.min(status.context_tokens or 0, status.context_window)

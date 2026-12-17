@@ -14,7 +14,7 @@ pub use h7_claude::{Approval, Event, Question, QuestionOption};
 pub use h7_history::{ChatSummary, Kind, SlashCommand, Source, one_line, with_cli_commands};
 pub use home::{AllExtras, ChatExtras, Config};
 pub use rules::Rule;
-pub use session::{Session, Status, Update};
+pub use session::{EFFORTS, Session, Status, Update};
 
 use h7_history::Entry;
 
@@ -118,7 +118,8 @@ impl Core {
         let model = self.config.model.clone();
         let mode = self.config.permission_mode.clone();
         match open {
-            Open::New(dir) => Ok(Session::new(program, dir, None, model, mode, Vec::new(), 0)),
+            Open::New(dir) => Ok(Session::new(program, dir, None, model, mode, Vec::new(), 0)
+                .with_effort(self.config.effort.clone())),
             Open::Chat(id) => {
                 let chat = h7_history::find_chat(&self.claude_dir, &id).ok_or_else(|| {
                     io::Error::new(io::ErrorKind::NotFound, format!("no chat {id}"))
@@ -133,15 +134,10 @@ impl Core {
                     .or_else(|| std::env::current_dir().ok())
                     .unwrap_or_default();
                 let context = h7_history::last_context(&chat.path).unwrap_or(0);
-                Ok(Session::new(
-                    program,
-                    cwd,
-                    Some(id),
-                    model,
-                    mode,
-                    history,
-                    context,
-                ))
+                Ok(
+                    Session::new(program, cwd, Some(id), model, mode, history, context)
+                        .with_effort(self.config.effort.clone()),
+                )
             }
         }
     }

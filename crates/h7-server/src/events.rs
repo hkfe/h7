@@ -85,7 +85,9 @@ pub fn convert(event: &Core) -> Option<Event> {
             context_window,
         },
         Core::Ended { reason } => Event::Ended { reason },
-        Core::ModelChanged { .. } | Core::ModeChanged { .. } => return None,
+        Core::ModelChanged { .. } | Core::ModeChanged { .. } | Core::EffortChanged { .. } => {
+            return None;
+        }
         // Subagent events come as `agent_event`s (see [`nested`]).
         Core::Nested { .. } => return None,
     })
@@ -221,6 +223,7 @@ impl Blocks {
 pub struct Status {
     pub model: Option<String>,
     pub mode: String,
+    pub effort: Option<String>,
     pub busy: bool,
 }
 
@@ -239,6 +242,7 @@ impl Status {
             }
             Core::ModelChanged { model } => self.model = Some(model.clone()),
             Core::ModeChanged { mode } => self.mode = mode.clone(),
+            Core::EffortChanged { effort } => self.effort = Some(effort.clone()),
             Core::UserMessage { .. } => self.busy = true,
             Core::TurnEnded { .. } | Core::Ended { .. } => self.busy = false,
             _ => {}
@@ -246,6 +250,7 @@ impl Status {
         (*self != before).then(|| Event::Status {
             model: self.model.clone(),
             mode: self.mode.clone(),
+            effort: self.effort.clone(),
             busy: self.busy,
         })
     }
@@ -297,6 +302,7 @@ mod tests {
         let mut status = Status {
             model: None,
             mode: "default".into(),
+            effort: None,
             busy: false,
         };
         let send = Core::UserMessage { text: "hi".into() };
@@ -305,6 +311,7 @@ mod tests {
             Some(Event::Status {
                 model: None,
                 mode: "default".into(),
+                effort: None,
                 busy: true
             })
         );

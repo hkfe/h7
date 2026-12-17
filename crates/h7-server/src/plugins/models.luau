@@ -1,7 +1,11 @@
 -- /model and /mode. Without an argument each opens a list in the
 -- approval box's style: what each one is, the current one marked; arrows
--- or numbers choose, enter applies. `/model haiku` and `/mode plan` set
--- it at once.
+-- or numbers choose, enter applies. After the model, /model asks how hard
+-- it should think (the effort; enter keeps it). `/model haiku`,
+-- `/model opus high` and `/mode plan` set them at once.
+--
+-- The CLI takes the effort only when it starts, so a new one applies from
+-- the next message: H7 restarts it then, resuming the chat.
 --
 -- H7 installs this file as <h7-home>/scripts/models/init.luau; edit the
 -- lists there.
@@ -19,6 +23,31 @@ local MODES = {
   { name = "plan", description = "Read and plan only; change nothing" },
   { name = "bypassPermissions", description = "Never ask (only where the CLI allows it)" },
 }
+
+local EFFORTS = {
+  { name = "low", description = "Quick answers, little thinking" },
+  { name = "medium", description = "Some thinking, for everyday tasks" },
+  { name = "high", description = "Thinks it through" },
+  { name = "xhigh", description = "Thinks hard, for tricky problems" },
+  { name = "max", description = "Thinks as long as it needs" },
+}
+
+local function is_effort(name: string): boolean
+  for _, e in EFFORTS do
+    if e.name == name then
+      return true
+    end
+  end
+  return false
+end
+
+local function set_effort(session, effort: string, ctx)
+  if effort == session:status().effort then
+    return
+  end
+  session:set_effort(effort)
+  ctx.notify("effort " .. effort .. ": from your next message")
+end
 
 local function need_session(ctx)
   if not ctx.session then
@@ -55,15 +84,32 @@ h7.command("model", "Switch the model", function(args, ctx)
     return
   end
   if args ~= "" then
-    session:set_model(args)
+    local model, effort = string.match(args, "^(%S+)%s+(%S+)$")
+    if model and is_effort(effort) then
+      session:set_model(model)
+      set_effort(session, effort, ctx)
+    else
+      session:set_model(args)
+    end
     return
   end
   local current = model_of(session:status().model)
   ctx.pick("model", choices(MODELS, current), function(index, ctx)
     local chosen = MODELS[index]
-    if chosen and chosen.name ~= current then
+    if not chosen then
+      return
+    end
+    if chosen.name ~= current then
       session:set_model(chosen.name)
     end
+    -- Then how hard it thinks; enter keeps what is set.
+    local effort = session:status().effort or "default"
+    ctx.pick("effort", choices(EFFORTS, effort), function(index, ctx)
+      local picked = EFFORTS[index]
+      if picked then
+        set_effort(session, picked.name, ctx)
+      end
+    end)
   end)
 end)
 

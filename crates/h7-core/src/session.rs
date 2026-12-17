@@ -22,6 +22,9 @@ pub enum Update {
     Agent(Change),
 }
 
+/// What `--effort` takes.
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
 /// What a status line shows about a session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
@@ -29,6 +32,8 @@ pub struct Status {
     pub session_id: Option<String>,
     pub model: Option<String>,
     pub mode: String,
+    /// How hard Claude thinks (`--effort`), if H7 set it.
+    pub effort: Option<String>,
     pub context_tokens: u64,
     pub context_window: u64,
     pub cost_usd: f64,
@@ -65,6 +70,9 @@ struct State {
     agents: Agents,
     /// Counts processes, so events of an old one are ignored.
     generation: u64,
+    /// The effort changed while `claude` ran: the next message restarts it
+    /// with `--resume` and the new `--effort`.
+    relaunch: bool,
 }
 
 impl Session {
@@ -96,6 +104,7 @@ impl Session {
             session_id,
             model,
             mode: mode.unwrap_or_else(|| "default".into()),
+            effort: None,
             context_tokens,
             context_window: 0,
             cost_usd: 0.0,
@@ -113,6 +122,7 @@ impl Session {
             listeners: Vec::new(),
             agents,
             generation: 0,
+            relaunch: false,
         };
         Session {
             inner: Arc::new(Inner {
@@ -120,6 +130,12 @@ impl Session {
                 state: Mutex::new(state),
             }),
         }
+    }
+
+    /// The session with the effort its launch uses.
+    pub(crate) fn with_effort(self, effort: Option<String>) -> Session {
+        self.state().status.effort = effort.filter(|e| EFFORTS.contains(&e.as_str()));
+        self
     }
 
     /// The stored transcript of the chat this session was opened from.
@@ -184,6 +200,14 @@ impl Session {
     /// (with `--resume` once the session has an id).
     pub fn send(&self, text: &str) -> io::Result<()> {
         let mut state = self.state();
+        // A new effort: between turns, the CLI restarts with it (it takes
+        // `--effort` only at launch), resuming the same chat.
+        if state.relaunch && !state.status.busy && state.pending.is_empty() {
+            state.relaunch = false;
+            if state.claude.take().is_some() {
+                state.status.running = false;
+            }
+        }
         if state.claude.is_none() {
             self.start(&mut state)?;
         }
@@ -267,6 +291,28 @@ impl Session {
         }
     }
 
+    /// Sets how hard Claude thinks: `low`, `medium`, `high`, `xhigh` or
+    /// `max`. The CLI takes it only at launch, so it applies from the next
+    /// message: a running `claude` restarts then, never in a turn.
+    pub fn set_effort(&self, effort: &str) -> io::Result<()> {
+        if !EFFORTS.contains(&effort) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("effort is one of {}, not {effort}", EFFORTS.join(", ")),
+            ));
+        }
+        let mut state = self.state();
+        if state.status.effort.as_deref() == Some(effort) {
+            return Ok(());
+        }
+        state.status.effort = Some(effort.into());
+        state.relaunch = state.claude.is_some();
+        state.broadcast(Event::EffortChanged {
+            effort: effort.into(),
+        });
+        Ok(())
+    }
+
     fn start(&self, state: &mut State) -> io::Result<()> {
         let launch = Launch {
             program: self.inner.program.clone(),
@@ -274,6 +320,7 @@ impl Session {
             resume: state.status.session_id.clone(),
             model: state.status.model.clone(),
             permission_mode: Some(state.status.mode.clone()).filter(|m| m != "default"),
+            effort: state.status.effort.clone(),
         };
         let (claude, events) = Claude::spawn(&launch)?;
         state.claude = Some(claude);
