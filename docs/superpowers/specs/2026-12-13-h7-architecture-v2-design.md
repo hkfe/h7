@@ -228,9 +228,10 @@ Event `kind`s, matching `h7-claude`'s events:
 - `panel {key, title, lines: [[{text, style?}]]}`: a block of styled lines
   shown above the composer; empty `lines` removes it.
 - `action {name: "resume"|"help"|"quit"|"clear_screen"|"open_agent"|
-  "open_session", arg?}`: built-in UI actions; `open_agent` switches to
-  the transcript of subagent `arg`, `open_session` to session `arg` (the
-  TUI attaches to it and detaches from the one it showed).
+  "open_session"|"compose", arg?}`: built-in UI actions; `open_agent`
+  switches to the transcript of subagent `arg`, `open_session` to session
+  `arg` (the TUI attaches to it and detaches from the one it showed);
+  `compose` puts `arg` in the input for the user to edit and send.
 - `theme {name, colors: {name: "#rrggbb"}}`: the palette. The TUI paints
   with it (its own built-in palette until one comes) and never paints the
   window's background.
@@ -361,6 +362,7 @@ h7.key(key, description, function(ctx) end, {after_ms = n}?)
 h7.motion(spec)                -- the motion piece: {tokens, easings,
                                -- presets, reduced, fps}; the last one wins
 h7.config(key)                 -- a config.toml value: "thinking.summary"
+h7.about()                     -- {version, ref, os, arch, home}: this H7
 h7.sessions()                  -- every session: {session_id, cwd, busy,
                                -- waiting, ...} (SessionInfo)
 h7.require(name)               -- another script's module: what its file

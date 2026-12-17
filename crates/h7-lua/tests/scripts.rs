@@ -1267,3 +1267,43 @@ fn h7_agents_the_user_did_not_allow_errors_without_asking_again() {
     );
     assert!(agents.started.lock().unwrap().is_empty());
 }
+
+// h7.about(): this H7's version, the branch it was built from, the system
+// and the H7 home; without a server, the crate's version.
+#[test]
+fn h7_about_says_what_h7_this_is() {
+    let world = World::new();
+    world.script(
+        "about.luau",
+        r#"h7.command("about", "About", function(args, ctx)
+             local a = h7.about()
+             ctx.notify(table.concat({ a.version, a.ref, a.os, a.arch, a.home }, "|"))
+           end)"#,
+    );
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![world.scripts_dir.clone()],
+        about: Some(h7_lua::About {
+            version: "9.8.7".into(),
+            git_ref: "preview-iteration02".into(),
+            home: PathBuf::from("/h"),
+        }),
+        ..Setup::default()
+    });
+    assert!(scripts.run_command("about", "", None));
+    let expected = format!(
+        "9.8.7|preview-iteration02|{}|{}|{}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        PathBuf::from("/h").display()
+    );
+    assert_eq!(pieces(&mut scripts), [notice(&expected)]);
+    let mut bare = Scripts::load(vec![world.scripts_dir.clone()]);
+    assert!(bare.run_command("about", "", None));
+    let UiPiece::Notice { text, .. } = &pieces(&mut bare)[0] else {
+        panic!()
+    };
+    assert!(
+        text.starts_with(&format!("{}||", env!("CARGO_PKG_VERSION"))),
+        "{text}"
+    );
+}

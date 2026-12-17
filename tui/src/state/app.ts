@@ -837,6 +837,9 @@ export class App {
       case "open_agent":
         if (arg) this.openAgent(arg)
         return
+      case "compose":
+        this.composer.set(arg ?? "")
+        return this.changed()
       case "open_session":
         if (arg) void this.openSession(arg).catch((error) => this.fail("could not open that session", error))
         return

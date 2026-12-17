@@ -120,3 +120,9 @@ test("open_session (the agents dashboard's enter on a background session) switch
   expect(w.server.received.some((m) => m.type === "session.attach" && m.session_id === id)).toBe(true)
   await waitFor(() => w!.server.received.some((m) => m.type === "session.detach" && m.session_id === first), "the detach")
 })
+
+test("compose puts a plugin's text in the input to edit and send", async () => {
+  w = await world()
+  w.server.ui({ kind: "action", name: "compose", arg: "/dispatch edit\nTitle\n\nBody" })
+  await waitFor(() => w!.app.composer.text() === "/dispatch edit\nTitle\n\nBody", "the text in the input")
+})
