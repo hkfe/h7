@@ -15,9 +15,15 @@ name: Dispatch bot
 # the other checks with the workflow's read-only token and asks for the
 # App's token only after (App tokens last an hour).
 #
-# Safety: no job checks out or runs the pull request's code. The script is
+# Safety: no job checks out the pull request's code, and the script is
 # taken from the base commit; every value from the pull request reaches it
-# through `env`. Without the App's secrets the job fails, saying which.
+# through `env`. This file itself is not protected that way: on
+# `pull_request` GitHub runs the workflow file as the pull request has it,
+# with this repo's secrets, so a dispatch/* branch that edits this file can
+# read the App's private key. The dispatch agent is told never to change
+# anything under .github/, and the key is safer in an environment whose
+# deployment branches exclude dispatch/* (docs/dispatch.md). Without the
+# App's secrets the job fails, saying which.
 #
 # Setup and how to check it: docs/dispatch.md.
 
