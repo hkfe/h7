@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use h7_protocol::framing::{MAX_LINE, encode};
-use h7_protocol::{ClientMessage, ErrorCode, Event, PROTOCOL, ServerMessage, SessionInfo};
+use h7_protocol::{Agent, ClientMessage, ErrorCode, Event, PROTOCOL, ServerMessage, SessionInfo};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -556,14 +556,48 @@ fn attach_lines(attach: Attach) -> Vec<String> {
         transcript,
         seq,
     } = attach;
-    let events: Vec<String> = (transcript.iter())
+    let session = serde_json::to_string(&session).unwrap_or_else(|_| "{}".into());
+    paged_lines(
+        id,
+        &session_id,
+        transcript.iter().map(|e| &**e),
+        |list, more| {
+            format!(
+                "{{\"type\":\"ok\",\"id\":{id},\"result\":{{\"session\":{session},\"transcript\":{list},\"more\":{more},\"seq\":{seq}}}}}\n"
+            )
+        },
+    )
+}
+
+/// The lines of a `session.agent` reply: like [`attach_lines`], the reply
+/// with the subagent's latest events, at most [`PART`] of them, then the
+/// earlier ones in `transcript` messages, oldest first.
+pub fn agent_lines(id: u64, session_id: &str, agent: &Agent, events: &[Event]) -> Vec<String> {
+    let agent = serde_json::to_string(agent).unwrap_or_else(|_| "{}".into());
+    paged_lines(id, session_id, events.iter(), |list, more| {
+        format!(
+            "{{\"type\":\"ok\",\"id\":{id},\"result\":{{\"agent\":{agent},\"events\":{list},\"more\":{more}}}}}\n"
+        )
+    })
+}
+
+/// `events` cut into parts that fit a line: `reply` makes the first line
+/// from the latest part (a JSON list) and whether more follow, then the
+/// earlier parts follow in `transcript` messages for request `id`.
+fn paged_lines<'a>(
+    id: u64,
+    session_id: &str,
+    events: impl Iterator<Item = &'a Event>,
+    reply: impl FnOnce(&str, bool) -> String,
+) -> Vec<String> {
+    let events: Vec<String> = events
         .map(|e| {
-            let line = serde_json::to_string(&**e).unwrap_or_else(|_| "null".into());
+            let line = serde_json::to_string(e).unwrap_or_else(|_| "null".into());
             // The log keeps only events that fit; never a line too long.
             if line.len() <= crate::events::MAX_ASK {
                 return line;
             }
-            let fitted = crate::events::fit((**e).clone());
+            let fitted = crate::events::fit(e.clone());
             serde_json::to_string(&fitted).unwrap_or_else(|_| "null".into())
         })
         .collect();
@@ -581,13 +615,9 @@ fn attach_lines(attach: Attach) -> Vec<String> {
         end = start;
     }
     let list = |part: &[String]| format!("[{}]", part.join(","));
-    let session = serde_json::to_string(&session).unwrap_or_else(|_| "{}".into());
     let more = parts.len() > 1;
-    let mut lines = vec![format!(
-        "{{\"type\":\"ok\",\"id\":{id},\"result\":{{\"session\":{session},\"transcript\":{},\"more\":{more},\"seq\":{seq}}}}}\n",
-        list(parts[0])
-    )];
-    let session_id = serde_json::to_string(&session_id).unwrap_or_default();
+    let mut lines = vec![reply(&list(parts[0]), more)];
+    let session_id = serde_json::to_string(session_id).unwrap_or_default();
     let earlier = &parts[1..];
     for (i, part) in earlier.iter().rev().enumerate() {
         let last = i + 1 == earlier.len();
@@ -650,6 +680,67 @@ mod tests {
         }
         whole.extend(reply.transcript);
         assert_eq!(whole, transcript);
+    }
+
+    // A long subagent's events once went in one reply, and a reply over
+    // MAX_LINE became an error: its transcript could never be opened.
+    #[test]
+    fn a_long_agent_comes_in_parts_that_fit_and_add_up() {
+        let events: Vec<Event> = (0..40).map(|_| text(MAX_LINE / 20)).collect();
+        let agent = Agent {
+            id: "toolu_a".into(),
+            n: 1,
+            name: "refactor".into(),
+            kind: "general-purpose".into(),
+            state: h7_protocol::AgentState::Running,
+            action: None,
+            started_at: 0,
+            ended_at: None,
+            tools: 0,
+            tokens: 0,
+            todos: Vec::new(),
+            result: None,
+        };
+        let lines = agent_lines(9, "s1", &agent, &events);
+        assert!(lines.len() > 2, "{}", lines.len());
+        let mut parts: Vec<ServerMessage> = lines
+            .iter()
+            .map(|l| {
+                assert!(l.len() < MAX_LINE && l.ends_with('\n'));
+                serde_json::from_str(l).unwrap()
+            })
+            .collect();
+        let ServerMessage::Ok { id: 9, result } = parts.remove(0) else {
+            panic!("not the reply")
+        };
+        let reply: h7_protocol::AgentResult = serde_json::from_value(result).unwrap();
+        assert!(reply.more);
+        assert_eq!(reply.agent, agent);
+        let mut whole = Vec::new();
+        for (i, part) in parts.iter().enumerate() {
+            let ServerMessage::Transcript {
+                id: 9,
+                session_id,
+                events,
+                last,
+            } = part
+            else {
+                panic!("not a part")
+            };
+            assert_eq!(session_id, "s1");
+            assert_eq!(*last, i + 1 == parts.len());
+            whole.extend(events.iter().cloned());
+        }
+        whole.extend(reply.events);
+        assert_eq!(whole, events);
+
+        let short = agent_lines(10, "s1", &agent, &events[..1]);
+        assert_eq!(short.len(), 1);
+        let ServerMessage::Ok { result, .. } = serde_json::from_str(&short[0]).unwrap() else {
+            panic!()
+        };
+        assert_eq!(result["more"], false);
+        assert_eq!(result["events"].as_array().unwrap().len(), 1);
     }
 
     #[test]
