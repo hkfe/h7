@@ -38,6 +38,9 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// Overrides [`IDLE_TIMEOUT`], in milliseconds; for tests.
 pub const IDLE_TIMEOUT_ENV: &str = "H7_IDLE_TIMEOUT_MS";
 
+/// The permission mode that turns every approval off.
+const BYPASS: &str = "bypassPermissions";
+
 /// How long changes to sessions gather before every client hears of them
 /// in one `sessions_changed`.
 pub const COALESCE: Duration = Duration::from_millis(50);
@@ -125,6 +128,9 @@ struct Live {
     /// For a background session: where it was started from, told when its
     /// turn ends (see [`Hub::background_ended`]).
     origin: Option<Origin>,
+    /// A plugin started it in `bypassPermissions`: it may wake in that
+    /// mode, while the plugin may still use it (see [`Hub::keeps_bypass`]).
+    plugin_bypass: bool,
     /// What the turn does now, from its latest tool call.
     action: Option<String>,
     /// Open approvals whose input was cut to send: they cannot be edited.
@@ -197,10 +203,14 @@ impl Hub {
         background: Background,
         origin: Origin,
     ) -> String {
+        let bypass = session.status().mode == BYPASS;
         let id = self.add_with(session, Some(background), None);
         if let Some(live) = self.state().sessions.get_mut(&id) {
             live.origin = Some(origin);
+            live.plugin_bypass = bypass;
         }
+        // Kept with it, now that it is known.
+        self.remember();
         id
     }
 
@@ -238,27 +248,27 @@ impl Hub {
         }
     }
 
-    /// Takes in a session; `title` is its first message, for one whose
-    /// transcript is not read yet (dormant).
+    /// Takes in a session; `naming`, for one whose chat is not read (a
+    /// thread held again), is what it is listed as, else it is read.
     fn add_with(
         self: &Arc<Self>,
         session: Session,
         background: Option<Background>,
-        title: Option<String>,
+        naming: Option<Naming>,
     ) -> String {
         let events = session.listen();
         let log = stored_log(&session);
         let reopened = !log.is_empty();
         let snapshot = session.snapshot();
         let unloaded = snapshot.dormant;
-        let naming = self.naming(snapshot.status.session_id.clone());
+        let naming = naming.unwrap_or_else(|| self.naming(snapshot.status.session_id.clone()));
         let status = Status {
             model: snapshot.status.model.clone(),
             mode: snapshot.status.mode.clone(),
             effort: snapshot.status.effort.clone(),
             busy: snapshot.status.busy,
         };
-        let first_user = log.iter().find_map(first_user).or(title);
+        let first_user = log.iter().find_map(first_user);
         let log: Vec<Arc<Event>> = log.into_iter().map(Arc::new).collect();
         let mut state = self.state();
         state.next += 1;
@@ -278,6 +288,7 @@ impl Hub {
             aliases: Vec::new(),
             background,
             origin: None,
+            plugin_bypass: false,
             action: None,
             cut: BTreeSet::new(),
             announce: false,
@@ -312,11 +323,39 @@ impl Hub {
 
     /// Holds again the threads the last server kept: each reopens its
     /// chat, and its `claude` starts (with `--resume`) only once a message
-    /// needs it. Until all are back, nothing is written over them.
+    /// needs it. Until all are back, nothing is written over them. Called
+    /// before clients are served, so a window that reopens its chat finds
+    /// it with its settings. Nothing of a chat is read here, so it takes a
+    /// moment however many there are; a thread whose chat or folder is
+    /// gone is not held again.
     pub fn reopen(self: &Arc<Self>) {
         let pending = std::mem::take(&mut self.memory().pending);
+        let stored = self.core.chat_ids();
+        let extras = self.core.chat_extras();
         for thread in pending {
-            match self.reopen_one(&thread) {
+            if !thread.cwd.is_dir() {
+                log::write(format!(
+                    "chat {}: its folder {} is gone, not held again",
+                    thread.chat_id,
+                    thread.cwd.display()
+                ));
+                continue;
+            }
+            if !stored.contains(&thread.chat_id) {
+                log::write(format!(
+                    "chat {}: Claude no longer has it, not held again",
+                    thread.chat_id
+                ));
+                continue;
+            }
+            let extra = extras.get(&thread.chat_id).cloned().unwrap_or_default();
+            let naming = Naming {
+                chat_id: Some(thread.chat_id.clone()),
+                name: extra.name,
+                pinned: extra.pinned,
+                claude_title: thread.title.clone(),
+            };
+            match self.reopen_one(&thread, naming) {
                 Ok(Some(id)) => {
                     log::write(format!("session {id}: chat {} held again", thread.chat_id))
                 }
@@ -330,7 +369,11 @@ impl Hub {
 
     /// Reopens one kept thread as it was; `None` if a session has its
     /// chat already.
-    fn reopen_one(self: &Arc<Self>, thread: &Kept) -> std::io::Result<Option<String>> {
+    fn reopen_one(
+        self: &Arc<Self>,
+        thread: &Kept,
+        naming: Naming,
+    ) -> std::io::Result<Option<String>> {
         let _opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
         if self.find_chat(&thread.chat_id).is_some() {
             return Ok(None);
@@ -341,17 +384,58 @@ impl Hub {
         if let Some(model) = &thread.model {
             session.set_model(model)?;
         }
-        if let Some(mode) = &thread.mode {
+        // Approvals stay off only for a thread a plugin started so, while
+        // that plugin may still turn them off; any other comes back in the
+        // config's mode.
+        let by = thread.background.as_ref().map(|b| b.by.as_str());
+        let bypass = thread.plugin_bypass && self.may_bypass(&thread.cwd, by);
+        if let Some(mode) = &thread.mode
+            && (mode != BYPASS || bypass)
+        {
             session.set_mode(mode)?;
         }
         if let Some(effort) = &thread.effort {
             session.set_effort(effort)?;
         }
-        Ok(Some(self.add_with(
-            session,
-            thread.background.clone(),
-            thread.title.clone(),
-        )))
+        let id = self.add_with(session, thread.background.clone(), Some(naming));
+        if let Some(live) = self.state().sessions.get_mut(&id) {
+            live.plugin_bypass = bypass;
+        }
+        Ok(Some(id))
+    }
+
+    /// Whether plugin `by` (if any) may still turn approvals off in `cwd`.
+    fn may_bypass(&self, cwd: &Path, by: Option<&str>) -> bool {
+        by.is_some_and(|by| crate::plugins::may_bypass(&self.core, cwd, by))
+    }
+
+    /// A session that went dormant wakes in `bypassPermissions` only if a
+    /// plugin started it so and may still: any other goes back to the
+    /// config's mode.
+    fn keeps_bypass(&self, session_id: &str, session: &Session) {
+        let status = session.status();
+        if status.mode != BYPASS {
+            return;
+        }
+        let found = (self.state().sessions.get(session_id)).map(|live| {
+            (
+                live.plugin_bypass,
+                live.background.as_ref().map(|b| b.by.clone()),
+            )
+        });
+        let Some((plugin_bypass, by)) = found else {
+            return;
+        };
+        if plugin_bypass && self.may_bypass(&status.cwd, by.as_deref()) {
+            return;
+        }
+        let mode = self.core.default_mode();
+        log::write(format!(
+            "session {session_id}: dormant, back to {mode} from {BYPASS}"
+        ));
+        if let Err(e) = session.set_mode(&mode) {
+            log::write(format!("session {session_id}: cannot set mode {mode}: {e}"));
+        }
     }
 
     /// Writes the threads to keep, if they changed since last written.
@@ -990,8 +1074,9 @@ impl Hub {
                 .filter_map(|sleeping| sleeping.join().ok().flatten())
                 .collect()
         });
-        for (id, _) in &slept {
+        for (id, session) in &slept {
             log::write(format!("session {id}: idle, dormant"));
+            self.keeps_bypass(id, session);
             {
                 let mut state = self.state();
                 // A window that came meanwhile keeps the log it was given.
@@ -1210,14 +1295,17 @@ fn stored_log(session: &Session) -> Vec<Event> {
 /// a chat.
 fn kept_of(live: &Live) -> Option<Kept> {
     let status = &live.snapshot.status;
+    // Approvals come back off only for a thread a plugin started so.
+    let mode = Some(status.mode.clone()).filter(|m| m != BYPASS || live.plugin_bypass);
     Some(Kept {
         chat_id: status.session_id.clone()?,
         cwd: status.cwd.clone(),
         model: status.model.clone(),
-        mode: Some(status.mode.clone()),
+        mode,
         effort: status.effort.clone(),
         background: live.background.as_ref().map(kept::background),
-        title: live.first_user.clone(),
+        title: (live.naming.claude_title.clone()).or_else(|| live.first_user.clone()),
+        plugin_bypass: live.plugin_bypass,
         rules: live.snapshot.rules.clone(),
     })
 }

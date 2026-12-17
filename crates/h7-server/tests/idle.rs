@@ -266,3 +266,31 @@ async fn idle_sessions_resting_together_stop_side_by_side() {
         "they stopped one after another: {took:?}"
     );
 }
+
+// A thread a window put in `bypassPermissions` woke in it after any time
+// dormant. Now it goes back to the config's mode as it goes dormant; only
+// a plugin's thread started so keeps it (see kept.rs).
+#[tokio::test]
+async fn a_dormant_thread_wakes_in_the_config_mode_not_bypass() {
+    let server = idle_server();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir);
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    a.request(json!({"type":"session.set_mode","session_id":id,"mode":"bypassPermissions"}))
+        .await
+        .unwrap();
+    a.request(json!({"type":"session.detach","session_id":id}))
+        .await
+        .unwrap();
+    wait_dormant(&mut a, &id).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while record(&mut a, &id).await.unwrap()["mode"] != "default" {
+        assert!(Instant::now() < deadline, "still in bypassPermissions");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}

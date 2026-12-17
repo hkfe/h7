@@ -51,6 +51,15 @@ pub fn find_chat(claude_dir: &Path, id: &str) -> Option<ChatSummary> {
         .and_then(|path| summarize(&path, false))
 }
 
+/// The ids of every chat stored in Claude's folder, in any folder: one
+/// listing per project, nothing read.
+pub fn chat_ids(claude_dir: &Path) -> std::collections::HashSet<String> {
+    subdirs(&claude_dir.join("projects"))
+        .flat_map(|project| jsonl_files(&project).collect::<Vec<_>>())
+        .filter_map(|path| Some(path.file_stem()?.to_string_lossy().into_owned()))
+        .collect()
+}
+
 fn summarize(path: &Path, here: bool) -> Option<ChatSummary> {
     let id = path.file_stem()?.to_string_lossy().into_owned();
     let modified = fs::metadata(path).and_then(|m| m.modified()).ok()?;

@@ -139,6 +139,17 @@ impl Core {
         h7_history::find_chat(&self.claude_dir, id).map(|c| c.title)
     }
 
+    /// The ids of every chat Claude has stored, in any folder. Nothing is
+    /// read but the folders' listings.
+    pub fn chat_ids(&self) -> std::collections::HashSet<String> {
+        h7_history::chat_ids(&self.claude_dir)
+    }
+
+    /// The permission mode a session starts in: config's, else `default`.
+    pub fn default_mode(&self) -> String {
+        (self.config.permission_mode.clone()).unwrap_or_else(|| "default".into())
+    }
+
     /// Opens a session. Nothing runs until its first message.
     pub fn open(&self, open: Open) -> io::Result<Session> {
         let program = self

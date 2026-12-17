@@ -19,17 +19,33 @@ const CHAT: &str = "00000000-0000-0000-0000-000000000000";
 
 /// A chat Claude has stored for `dir`.
 fn stored_chat(server: &Server, dir: &Path) {
+    stored_chat_as(server, dir, CHAT);
+}
+
+/// Chat `id`, as Claude stores it for `dir`.
+fn stored_chat_as(server: &Server, dir: &Path, id: &str) {
     let project = server.claude_dir().join("projects").join(project_key(dir));
     fs::create_dir_all(&project).unwrap();
     let user = json!({"type":"user","message":{"role":"user","content":"earlier question"},
-                      "cwd":dir,"sessionId":CHAT});
+                      "cwd":dir,"sessionId":id});
     let reply = json!({"type":"assistant","message":{"role":"assistant",
                        "content":[{"type":"text","text":"earlier answer"}]}});
     fs::write(
-        project.join(format!("{CHAT}.jsonl")),
+        project.join(format!("{id}.jsonl")),
         format!("{user}\n{reply}\n"),
     )
     .unwrap();
+}
+
+/// Starts the server again with `threads` as the threads it keeps.
+fn restart_with(server: &mut Server, threads: Value) {
+    server.kill();
+    fs::write(
+        server.home.join("threads.json"),
+        json!({ "threads": threads }).to_string(),
+    )
+    .unwrap();
+    server.restart();
 }
 
 /// The chat launches fake-claude logged in `dir` (not one-off calls).
@@ -202,6 +218,8 @@ async fn rules_survive_a_restart() {
         .as_str()
         .unwrap()
         .to_string();
+    // Claude has stored the chat (fake-claude writes none).
+    stored_chat_as(&server, &dir, &chat);
     let deadline = Instant::now() + Duration::from_secs(10);
     while !fs::read_to_string(server.home.join("threads.json"))
         .unwrap_or_default()
@@ -231,4 +249,149 @@ async fn rules_survive_a_restart() {
     );
     let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
     assert_eq!(log.matches("\"behavior\":\"allow\"").count(), 2, "{log}");
+}
+
+// A thread whose chat file or folder was gone came back listed, and every
+// send to it failed; it came back after each restart.
+#[tokio::test]
+async fn a_thread_whose_chat_or_folder_is_gone_is_not_held_again() {
+    let mut server = Server::start();
+    let here = server.folder("here", "resume.jsonl");
+    let moved = server.folder("moved", "resume.jsonl");
+    stored_chat_as(&server, &here, "c-kept");
+    stored_chat_as(&server, &moved, "c-moved");
+    let deleted = server.temp.path().join("deleted");
+    fs::remove_dir_all(&moved).unwrap();
+    restart_with(
+        &mut server,
+        json!([
+            {"chat_id":"c-kept","cwd":here},
+            {"chat_id":"c-no-file","cwd":here},
+            {"chat_id":"c-moved","cwd":moved},
+            {"chat_id":"c-deleted","cwd":deleted},
+        ]),
+    );
+    let mut client = server.client().await;
+    let held: Vec<Value> = sessions(&mut client).await;
+    let chats: Vec<&str> = held
+        .iter()
+        .map(|s| s["chat_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(chats, ["c-kept"]);
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(log.contains("c-no-file: Claude no longer has it"), "{log}");
+    assert!(log.contains("c-moved: its folder"), "{log}");
+}
+
+// Every kept thread's chat was read on start just for its title. Now the
+// title kept is listed as it is, and nothing is read until it is used.
+#[tokio::test]
+async fn a_held_thread_is_listed_with_its_kept_title_without_reading_its_chat() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir);
+    restart_with(
+        &mut server,
+        json!([{"chat_id":CHAT,"cwd":dir,"title":"the kept title"}]),
+    );
+    let mut client = server.client().await;
+    let held = listed(&mut client, CHAT).await;
+    assert_eq!(held["title"], "the kept title");
+    assert_eq!(held["dormant"], true);
+}
+
+// The last server's threads came back on a thread of their own while
+// windows reconnected: a window that opened its chat first got a fresh
+// session with the config's settings, and that was then kept over the
+// thread's own. Now they are back before any window is served.
+#[tokio::test]
+async fn a_window_that_reopens_its_chat_at_once_gets_its_kept_settings() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    let mut threads = Vec::new();
+    // Many threads before it: the last to come back.
+    for n in 0..300 {
+        let id = format!("c-{n:03}");
+        stored_chat_as(&server, &dir, &id);
+        threads.push(json!({"chat_id":id,"cwd":dir,"title":"x"}));
+    }
+    stored_chat(&server, &dir);
+    threads.push(
+        json!({"chat_id":CHAT,"cwd":dir,"model":"haiku","mode":"plan",
+        "effort":"high","rules":[{"tool":"Write"}]}),
+    );
+    restart_with(&mut server, json!(threads));
+    let mut client = server.client().await;
+    let opened = client
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    assert_eq!(opened["session"]["mode"], "plan");
+    assert_eq!(opened["session"]["model"], "haiku");
+    assert_eq!(opened["session"]["effort"], "high");
+    assert_eq!(sessions(&mut client).await.len(), 301);
+}
+
+// A thread in `bypassPermissions` woke in it after a restart, whatever the
+// config said. Now only a thread a plugin started so keeps it, and only
+// while that plugin may still turn approvals off.
+#[tokio::test]
+async fn bypass_survives_a_restart_only_for_a_plugin_that_may_still_use_it() {
+    let mut server = Server::start();
+    let config = server.home.join("config.toml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str("permission_mode = \"acceptEdits\"\n[plugins.allowed]\nfriend = [\"bypass\"]\n");
+    fs::write(&config, text).unwrap();
+    let dir = server.folder("chat", "resume.jsonl");
+    for id in ["c-user", "c-friend", "c-stranger"] {
+        stored_chat_as(&server, &dir, id);
+    }
+    let job = |by: &str| json!({"by":by,"name":"job","started_at":1});
+    restart_with(
+        &mut server,
+        json!([
+            {"chat_id":"c-user","cwd":dir,"mode":"bypassPermissions"},
+            {"chat_id":"c-friend","cwd":dir,"mode":"bypassPermissions",
+             "plugin_bypass":true,"background":job("friend")},
+            {"chat_id":"c-stranger","cwd":dir,"mode":"bypassPermissions",
+             "plugin_bypass":true,"background":job("stranger")},
+        ]),
+    );
+    let mut client = server.client().await;
+    let mode = |held: &[Value], chat: &str| {
+        (held.iter().find(|s| s["chat_id"] == chat))
+            .map(|s| s["mode"].as_str().unwrap().to_string())
+            .unwrap()
+    };
+    let held = sessions(&mut client).await;
+    assert_eq!(mode(&held, "c-user"), "acceptEdits");
+    assert_eq!(mode(&held, "c-friend"), "bypassPermissions");
+    assert_eq!(mode(&held, "c-stranger"), "acceptEdits");
+
+    // And a window's bypass is not written down.
+    let user = (held.iter().find(|s| s["chat_id"] == "c-user")).unwrap()["session_id"].clone();
+    client
+        .request(json!({"type":"session.set_mode","session_id":user,"mode":"bypassPermissions"}))
+        .await
+        .unwrap();
+    client
+        .request(json!({"type":"session.set_model","session_id":user,"model":"opus"}))
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let kept = loop {
+        let kept: Value =
+            serde_json::from_str(&fs::read_to_string(server.home.join("threads.json")).unwrap())
+                .unwrap();
+        let user = (kept["threads"].as_array().unwrap().iter())
+            .find(|t| t["chat_id"] == "c-user")
+            .cloned()
+            .unwrap();
+        if user["model"] == "opus" {
+            break user;
+        }
+        assert!(Instant::now() < deadline, "the thread was not kept");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_ne!(kept["mode"], "bypassPermissions", "{kept}");
 }
