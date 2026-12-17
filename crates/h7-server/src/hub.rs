@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_core::{Change, Core, Session, Snapshot, Update};
+use h7_core::{Change, Core, Phase, Session, Snapshot, Update};
 use h7_lua::{Ui, UiPiece};
 use h7_protocol::{Background, Chat, Event, ServerMessage, SessionInfo, Slot};
 
@@ -114,7 +114,7 @@ struct Live {
     /// The transcript: the stored chat, then every live event except the
     /// deltas of blocks that have finished. Each fits a line (see
     /// [`events::fit`]); shared, so an attach copies pointers, not events.
-    log: Vec<Arc<Event>>,
+    log: Log,
     clients: BTreeMap<u64, Conn>,
     /// When a client last came or went, or the session last had an event.
     active: Instant,
@@ -141,10 +141,33 @@ struct Live {
     cut: BTreeSet<String>,
     /// Its record changed since every client last heard.
     announce: bool,
-    /// The log lacks the stored chat: the session is dormant, or was
-    /// until its chat was read again (see [`Hub::reload`]).
-    unloaded: bool,
     news: News,
+}
+
+/// A session's transcript, as the hub holds it.
+enum Log {
+    /// The stored chat is not read: the session sleeps, or did until its
+    /// chat was read again (see [`Hub::reload`]). What came since.
+    Unread {
+        since: Vec<Arc<Event>>,
+    },
+    Read(Vec<Arc<Event>>),
+}
+
+impl Log {
+    fn events(&self) -> &Vec<Arc<Event>> {
+        match self {
+            Log::Unread { since } => since,
+            Log::Read(events) => events,
+        }
+    }
+
+    fn events_mut(&mut self) -> &mut Vec<Arc<Event>> {
+        match self {
+            Log::Unread { since } => since,
+            Log::Read(events) => events,
+        }
+    }
 }
 
 /// Where a plugin started a background session: the folder whose scripts
@@ -264,7 +287,6 @@ impl Hub {
         let log = stored_log(&session);
         let reopened = !log.is_empty();
         let snapshot = session.snapshot();
-        let unloaded = snapshot.dormant;
         let naming = naming.unwrap_or_else(|| self.naming(snapshot.status.session_id.clone()));
         let status = Status {
             model: snapshot.status.model.clone(),
@@ -274,6 +296,11 @@ impl Hub {
         };
         let first_user = log.iter().find_map(first_user);
         let log: Vec<Arc<Event>> = log.into_iter().map(Arc::new).collect();
+        let seq = log.len() as u64;
+        let log = match snapshot.asleep() {
+            true => Log::Unread { since: log },
+            false => Log::Read(log),
+        };
         let mut state = self.state();
         state.next += 1;
         let id = format!("s{}", state.next);
@@ -282,7 +309,7 @@ impl Hub {
             snapshot,
             first_user,
             deltas: false,
-            seq: log.len() as u64,
+            seq,
             log,
             clients: BTreeMap::new(),
             active: Instant::now(),
@@ -296,7 +323,6 @@ impl Hub {
             action: None,
             cut: BTreeSet::new(),
             announce: false,
-            unloaded,
             news: self.news.clone(),
         };
         state.sessions.insert(id.clone(), live);
@@ -557,38 +583,28 @@ impl Hub {
     /// Attaches `conn` and replies to request `id` with the session's
     /// record and transcript; live events follow the reply. False if there
     /// is no such session.
+    ///
+    /// The session's phase is held throughout (see
+    /// [`Session::transition`]): a sleeping one wakes and its chat is read
+    /// into the log before the window is on it, and the idle sweep cannot
+    /// put it to sleep in between.
     pub fn attach(&self, session_id: &str, conn: &Conn, id: u64) -> bool {
-        let mut tries = 0;
-        let mut state = loop {
-            // Used from now: the idle sweep leaves it while it is read.
-            let unloaded = {
-                let mut state = self.state();
-                let Some(live) = state.sessions.get_mut(session_id) else {
-                    return false;
-                };
-                live.active = Instant::now();
-                (live.unloaded, live.session.clone())
-            };
-            // A dormant session's chat is read again first, outside the
-            // lock: the window gets its whole transcript.
-            if unloaded.0 {
-                if let Err(e) = unloaded.1.wake() {
-                    log::write(format!("session {session_id}: cannot read its chat: {e}"));
-                }
-                self.reload(session_id);
-                self.refresh(session_id);
-            }
-            let state = self.state();
-            // It went dormant again before the window was on it: read again.
-            let again = (state.sessions.get(session_id)).is_some_and(|live| live.unloaded);
-            tries += 1;
-            if !again || tries >= 3 {
-                break state;
-            }
+        let Some(session) = self.session(session_id) else {
+            return false;
         };
+        let transition = session.transition();
+        if let Err(e) = transition.wake() {
+            log::write(format!("session {session_id}: cannot read its chat: {e}"));
+        }
+        self.reload(session_id);
+        let now = session.snapshot();
+        let mut state = self.state();
         let Some(live) = state.sessions.get_mut(session_id) else {
             return false;
         };
+        if now.version >= live.snapshot.version {
+            live.snapshot = now;
+        }
         live.active = Instant::now();
         if live.clients.contains_key(&conn.id) {
             // Already on it (the window opened its own thread again): its
@@ -610,14 +626,14 @@ impl Hub {
             id,
             session_id: session_id.into(),
             session: update(session_id, live, Some(conn.id)),
-            transcript: live.log.clone(),
+            transcript: live.log.events().clone(),
             seq: live.seq,
         });
         for ui in live.ui.values() {
             conn.send(ui_message(session_id, ui));
         }
-        let session = live.session.clone();
         drop(state);
+        drop(transition);
         self.plugins.told(session_id, session, "attached");
         true
     }
@@ -705,14 +721,18 @@ impl Hub {
         }
     }
 
-    /// Gives a session whose log lacks its stored chat (it was dormant)
-    /// the chat again, once the session has read it: before what came
-    /// since. Built outside the hub's lock.
+    /// Gives a session whose log lacks its stored chat (it slept) the
+    /// chat again, once the session has read it: before what came since.
+    /// Built outside the hub's lock; nothing to do for a log that has it.
     fn reload(&self, session_id: &str) {
         let Some(session) = self.session(session_id) else {
             return;
         };
-        if session.snapshot().dormant {
+        let unread = |state: &State| {
+            (state.sessions.get(session_id))
+                .is_some_and(|live| matches!(live.log, Log::Unread { .. }))
+        };
+        if session.snapshot().asleep() || !unread(&self.state()) {
             return;
         }
         let stored: Vec<Arc<Event>> = stored_log(&session).into_iter().map(Arc::new).collect();
@@ -720,17 +740,17 @@ impl Hub {
         let Some(live) = state.sessions.get_mut(session_id) else {
             return;
         };
-        if !live.unloaded {
+        let Log::Unread { since } = &mut live.log else {
             return;
-        }
-        live.unloaded = false;
+        };
+        let since = std::mem::take(since);
         live.seq += stored.len() as u64;
         if live.first_user.is_none() {
             live.first_user = stored.iter().find_map(|e| first_user(e));
         }
-        let since = std::mem::take(&mut live.log);
-        live.log = stored;
-        live.log.extend(since);
+        let mut log = stored;
+        log.extend(since);
+        live.log = Log::Read(log);
     }
 
     /// Reads the session's status (outside the lock) and sends its record
@@ -880,8 +900,9 @@ impl Hub {
         }
         for event in events {
             live.seq += 1;
+            let log = live.log.events_mut();
             if live.deltas && finishes_block(&event) {
-                live.log.retain(|e| !is_delta(e));
+                log.retain(|e| !is_delta(e));
                 live.deltas = false;
             }
             live.deltas |= is_delta(&event);
@@ -894,7 +915,7 @@ impl Hub {
                 // window that attaches later never shows it as open.
                 Event::ApprovalResolved { request_id }
                 | Event::ApprovalCancelled { request_id } => {
-                    live.log.retain(|e| !asks(e, request_id));
+                    log.retain(|e| !asks(e, request_id));
                     live.cut.remove(request_id);
                 }
                 Event::ApprovalNeeded {
@@ -908,18 +929,17 @@ impl Hub {
                     ..
                 } => {
                     live.cut.insert(request_id.clone());
-                    live.log.push(Arc::new(event.clone()));
+                    log.push(Arc::new(event.clone()));
                 }
                 Event::Agent { agent } => {
-                    live.log
-                        .retain(|e| !matches!(&**e, Event::Agent { agent: a } if a.id == agent.id));
-                    live.log.push(Arc::new(event.clone()));
+                    log.retain(|e| !matches!(&**e, Event::Agent { agent: a } if a.id == agent.id));
+                    log.push(Arc::new(event.clone()));
                 }
                 Event::Todos { .. } => {
-                    live.log.retain(|e| !matches!(&**e, Event::Todos { .. }));
-                    live.log.push(Arc::new(event.clone()));
+                    log.retain(|e| !matches!(&**e, Event::Todos { .. }));
+                    log.push(Arc::new(event.clone()));
                 }
-                _ => live.log.push(Arc::new(event.clone())),
+                _ => log.push(Arc::new(event.clone())),
             }
             if live.clients.is_empty() {
                 continue;
@@ -1090,17 +1110,15 @@ impl Hub {
         self.presence.stop(Duration::from_secs(2));
     }
 
-    /// Lets the sessions idle for `timeout` go dormant: their `claude`
-    /// processes stop and their transcripts are let go, outside the lock,
-    /// but they stay, listed, and the next message resumes them. One with
-    /// no chat yet holds nothing worth keeping: it is dropped.
-    fn rest_idle(&self, timeout: Duration) {
+    /// Puts the sessions idle for `timeout` to sleep: their `claude`
+    /// processes stop and their transcripts are let go, but they stay,
+    /// listed, and the next message or window wakes them. One with no chat
+    /// yet holds nothing worth keeping: it is dropped.
+    fn sleep_idle(&self, timeout: Duration) {
         let idle = |live: &Live, snapshot: &Snapshot| {
             live.clients.is_empty()
                 && live.active.elapsed() >= timeout
-                && !snapshot.status.busy
-                && !snapshot.waiting
-                && !snapshot.dormant
+                && snapshot.phase == Phase::Idle
         };
         let candidates: Vec<(String, Session)> = (self.state().sessions.iter())
             .filter(|(_, live)| idle(live, &live.snapshot))
@@ -1117,50 +1135,44 @@ impl Hub {
         let (empty, resting): (Vec<_>, Vec<_>) =
             (now.into_iter()).partition(|(_, _, snapshot)| snapshot.status.session_id.is_none());
         self.drop_empty(empty.into_iter().map(|(id, _, s)| (id, s)).collect(), idle);
-        let resting: Vec<(String, Session)> = (resting.into_iter())
-            .filter(|(id, _, snapshot)| {
-                (self.state().sessions.get(id)).is_some_and(|l| idle(l, snapshot))
-            })
-            .map(|(id, session, _)| (id, session))
-            .collect();
         // Side by side, as each may take a moment to exit.
         let slept: Vec<(String, Session)> = thread::scope(|scope| {
             let sleeping: Vec<_> = (resting.into_iter())
-                .map(|(id, session)| scope.spawn(move || session.sleep().then_some((id, session))))
+                .map(|(id, session, _)| {
+                    scope.spawn(move || {
+                        self.sleep_one(&id, &session, timeout)
+                            .then_some((id, session))
+                    })
+                })
                 .collect();
             (sleeping.into_iter())
                 .filter_map(|sleeping| sleeping.join().ok().flatten())
                 .collect()
         });
-        let mut dormant = Vec::new();
         for (id, session) in slept {
             log::write(format!("session {id}: idle, dormant"));
             self.keeps_bypass(&id, &session);
-            {
-                let mut state = self.state();
-                // A window that came meanwhile keeps the log it was given.
-                if let Some(live) = state.sessions.get_mut(&id)
-                    && live.clients.is_empty()
-                {
-                    live.log = Vec::new();
-                    live.deltas = false;
-                    live.unloaded = true;
-                }
-            }
-            // A message may have woken it meanwhile, before the log was
-            // let go: its chat is read into the log again.
-            if !session.snapshot().dormant {
-                self.reload(&id);
-                self.refresh(&id);
-                continue;
-            }
             self.refresh(&id);
-            dormant.push((id, session));
-        }
-        // Scripts hear they went dormant (they stay listed).
-        for (id, session) in dormant {
+            // Scripts hear it went dormant (it stays listed).
             self.plugins.told(&id, session, "dormant");
         }
+    }
+
+    /// Puts one session to sleep if it is still idle with nobody on it,
+    /// and lets its log go. Its phase is held throughout, so no window
+    /// attaches and no message wakes it in between. True if it slept.
+    fn sleep_one(&self, session_id: &str, session: &Session, timeout: Duration) -> bool {
+        let transition = session.transition();
+        let still = (self.state().sessions.get(session_id))
+            .is_some_and(|live| live.clients.is_empty() && live.active.elapsed() >= timeout);
+        if !still || !transition.sleep() {
+            return false;
+        }
+        if let Some(live) = self.state().sessions.get_mut(session_id) {
+            live.log = Log::Unread { since: Vec::new() };
+            live.deltas = false;
+        }
+        true
     }
 
     /// Drops idle sessions that have no chat yet; their `claude`s (if
@@ -1341,10 +1353,9 @@ fn unused(live: &Live, conn: u64) -> bool {
         && live.snapshot.status.session_id.is_none()
         // A new model, mode or effort leaves a `status` in the log; that
         // alone is no use.
-        && live.log.iter().all(|e| matches!(**e, Event::Status { .. }))
+        && live.log.events().iter().all(|e| matches!(**e, Event::Status { .. }))
         && live.first_user.is_none()
-        && !live.snapshot.status.busy
-        && !live.snapshot.waiting
+        && live.snapshot.phase == Phase::Idle
         && live.background.is_none()
 }
 
@@ -1383,7 +1394,7 @@ fn kept_of(live: &Live) -> Option<Kept> {
         background: live.background.as_ref().map(kept::background),
         title: (live.naming.claude_title.clone()).or_else(|| live.first_user.clone()),
         plugin_bypass: live.plugin_bypass,
-        interrupted: status.busy || live.snapshot.waiting,
+        interrupted: matches!(live.snapshot.phase, Phase::Busy | Phase::Waiting),
         rules: live.snapshot.rules.clone(),
     })
 }
@@ -1394,7 +1405,7 @@ fn sweep(hub: Weak<Hub>, timeout: Duration) {
     loop {
         thread::sleep(every);
         match hub.upgrade() {
-            Some(hub) => hub.rest_idle(timeout),
+            Some(hub) => hub.sleep_idle(timeout),
             None => return,
         }
     }
@@ -1405,7 +1416,7 @@ fn sweep(hub: Weak<Hub>, timeout: Duration) {
 /// `session_updated` if anything changed.
 fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo {
     let status = live.snapshot.status.clone();
-    let waiting = live.snapshot.waiting;
+    let waiting = live.snapshot.waiting();
     let changed =
         live.sent.rev == 0 || live.sent.busy != status.busy || live.sent.waiting != waiting;
     let since_ms = if changed {
@@ -1434,7 +1445,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         action: live.action.clone(),
         attached_clients: live.clients.len() as u32,
         background: live.background.clone(),
-        dormant: live.snapshot.dormant,
+        dormant: live.snapshot.asleep(),
     };
     if now == live.sent {
         return now;

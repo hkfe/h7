@@ -50,19 +50,60 @@ pub struct Status {
     pub running: bool,
 }
 
-/// A session's status and whether it waits for an answer, read together.
+/// Whether a session is awake, asleep or closed: the one field its other
+/// states come from (see [`Phase`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Life {
+    Awake,
+    /// No `claude`, and its transcript not held (see [`Transition::sleep`]).
+    Asleep,
+    /// [`Session::close`] ended it: it takes no more messages.
+    Closed,
+}
+
+/// Where a session is, as seen from outside:
+///
+/// ```text
+/// Asleep --wake--> Idle --send--> Busy --ask--> Waiting
+///                   ^  <--turn ends--'  <--answer--'
+///                   '----sleep (idle, has a chat)----> Asleep
+/// any --close--> Closed
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// No `claude`, its transcript not held: a message or an attach wakes it.
+    Asleep,
+    Idle,
+    /// A turn runs.
+    Busy,
+    /// An approval or question waits for an answer: a subagent can ask
+    /// after its turn ended, so this wins over [`Phase::Busy`].
+    Waiting,
+    Closed,
+}
+
+/// A session's status and phase, read together.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
     pub status: Status,
-    pub waiting: bool,
+    pub phase: Phase,
     /// Goes up with every event the session sends; a later snapshot has a
     /// version at least as high.
     pub version: u64,
-    /// Dormant: no `claude`, and its transcript not held (see
-    /// [`Session::sleep`]).
-    pub dormant: bool,
     /// Its "don't ask again" rules.
     pub rules: Vec<Rule>,
+}
+
+impl Snapshot {
+    /// An approval or question waits for an answer.
+    pub fn waiting(&self) -> bool {
+        self.phase == Phase::Waiting
+    }
+
+    /// No `claude`, and its transcript not held.
+    pub fn asleep(&self) -> bool {
+        self.phase == Phase::Asleep
+    }
 }
 
 /// A handle to a session. Clones share it; the process stops when the
@@ -80,9 +121,12 @@ struct Inner {
     /// Unique in the process: see [`Session::key`].
     key: u64,
     program: PathBuf,
-    /// Held while a message may start `claude`, so a relaunch that waits
-    /// for the old process to exit never races another start: a chat never
-    /// has two `claude`s. Taken before `state`, never while holding it.
+    /// Held across every change of [`Phase`] that starts or stops
+    /// `claude` (a message, a wake, a sleep; see [`Session::transition`]),
+    /// so a relaunch that waits for the old process to exit never races
+    /// another start, a chat never has two `claude`s, and nothing wakes a
+    /// session while it goes to sleep. Taken before `state`, never while
+    /// holding it.
     launch: Mutex<()>,
     state: Mutex<State>,
 }
@@ -111,11 +155,8 @@ struct State {
     relaunch_told: bool,
     /// Counts the events sent: see [`Snapshot::version`].
     version: u64,
-    /// [`Session::close`] ended it: it takes no more messages.
-    closed: bool,
-    /// Dormant: see [`Session::sleep`].
-    dormant: bool,
-    /// Claude's folder, where a dormant session reads its chat again.
+    life: Life,
+    /// Claude's folder, where a sleeping session reads its chat again.
     store: Option<PathBuf>,
 }
 
@@ -169,8 +210,7 @@ impl Session {
             relaunch: false,
             relaunch_told: false,
             version: 0,
-            closed: false,
-            dormant: false,
+            life: Life::Awake,
             store: None,
         };
         Session {
@@ -206,61 +246,34 @@ impl Session {
         self
     }
 
-    /// Marks a session made with no transcript as dormant.
+    /// Marks a session made with no transcript as asleep.
     pub(crate) fn doze(&self) {
-        self.state().dormant = true;
+        self.state().life = Life::Asleep;
     }
 
-    /// Lets an idle session go dormant: its `claude` stops (it waits for
-    /// it, up to a moment) and its transcript is let go, but the session
-    /// stays, with its settings and rules. The next message, or
-    /// [`Session::wake`], reads the chat again and resumes it. False, and
-    /// nothing changes, if a turn runs, an answer is awaited, it has no
-    /// chat yet, or it is closed.
-    pub fn sleep(&self) -> bool {
-        let _launch = self.inner.launch.lock().unwrap_or_else(|p| p.into_inner());
-        let claude = {
-            let mut state = self.state();
-            // A subagent still working (in the background, after the turn)
-            // would be cut off: it is left to finish.
-            if state.closed
-                || state.dormant
-                || state.status.busy
-                || !state.pending.is_empty()
-                || state.agents.active()
-                || state.status.session_id.is_none()
-            {
-                return false;
-            }
-            state.dormant = true;
-            // Events of the process that goes are not passed on.
-            state.generation += 1;
-            state.status.running = false;
-            state.history = Vec::new();
-            state.version += 1;
-            state.claude.take()
-        };
-        if let Some(claude) = claude {
-            claude.stop();
+    /// Where the session is now.
+    pub fn phase(&self) -> Phase {
+        self.state().phase()
+    }
+
+    /// Holds the session's phase: no wake, sleep, message or relaunch runs
+    /// until the guard drops. Taken before any lock of the caller's that a
+    /// message might wait on.
+    pub fn transition(&self) -> Transition<'_> {
+        Transition {
+            session: self,
+            _launch: self.inner.launch.lock().unwrap_or_else(|p| p.into_inner()),
         }
-        true
     }
 
-    /// Wakes a dormant session: reads its chat again (its listeners hear
-    /// [`Update::Woke`]). `claude` starts with the next message. Nothing
-    /// to do for a session that is not dormant.
-    pub fn wake(&self) -> io::Result<()> {
-        let _launch = self.inner.launch.lock().unwrap_or_else(|p| p.into_inner());
-        self.wake_held()
-    }
-
-    /// [`Session::wake`], with the launch lock held. The chat is read
-    /// outside the session's lock.
-    fn wake_held(&self) -> io::Result<()> {
+    /// Reads the chat of a sleeping session again, with the launch lock
+    /// held (outside the session's lock); its listeners hear
+    /// [`Update::Woke`]. True if it was asleep.
+    fn wake_held(&self) -> io::Result<bool> {
         let (store, id) = {
             let state = self.state();
-            if !state.dormant {
-                return Ok(());
+            if state.life != Life::Asleep {
+                return Ok(false);
             }
             (state.store.clone(), state.status.session_id.clone())
         };
@@ -274,10 +287,10 @@ impl Session {
             _ => None,
         };
         let mut state = self.state();
-        if !state.dormant {
-            return Ok(());
+        if state.life != Life::Asleep {
+            return Ok(false);
         }
-        state.dormant = false;
+        state.life = Life::Awake;
         if let Some(stored) = stored {
             let mut agents = Agents::new(&state.status.cwd);
             for event in &stored.history {
@@ -297,7 +310,7 @@ impl Session {
         }
         state.version += 1;
         state.listeners.retain(|s| s.send(Update::Woke).is_ok());
-        Ok(())
+        Ok(true)
     }
 
     /// Its "don't ask again" rules, as they were kept: for a session
@@ -354,14 +367,13 @@ impl Session {
         self.state().status.clone()
     }
 
-    /// The status and whether an answer is awaited, at one moment.
+    /// The status and phase, at one moment.
     pub fn snapshot(&self) -> Snapshot {
         let state = self.state();
         Snapshot {
             status: state.status.clone(),
-            waiting: !state.pending.is_empty(),
+            phase: state.phase(),
             version: state.version,
-            dormant: state.dormant,
             rules: state.rules.clone(),
         }
     }
@@ -372,7 +384,7 @@ impl Session {
     pub fn close(&self) {
         let claude = {
             let mut state = self.state();
-            state.closed = true;
+            state.life = Life::Closed;
             // Events of the process that goes are not passed on.
             state.generation += 1;
             let claude = state.claude.take();
@@ -392,16 +404,6 @@ impl Session {
         }
     }
 
-    /// True once [`Session::close`] ended it.
-    pub fn is_closed(&self) -> bool {
-        self.state().closed
-    }
-
-    /// True while an approval or question waits for an answer.
-    pub fn has_pending(&self) -> bool {
-        !self.state().pending.is_empty()
-    }
-
     /// Slash commands the CLI reported when it started.
     pub fn slash_commands(&self) -> Vec<String> {
         self.state().slash_commands.clone()
@@ -415,16 +417,12 @@ impl Session {
 
     /// Sends a user message with images (see [`Session::send`]).
     pub fn send_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
-        let _launch = self
-            .inner
-            .launch
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _transition = self.transition();
         let closed = || io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
-        // A dormant session reads its chat again first.
+        // A sleeping session reads its chat again first.
         self.wake_held()?;
         let mut state = self.state();
-        if state.closed {
+        if state.life == Life::Closed {
             return Err(closed());
         }
         // A new effort: between turns, the CLI restarts with it (it takes
@@ -455,7 +453,7 @@ impl Session {
                 drop(state);
                 old.stop_within(RELAUNCH_GRACE);
                 state = self.state();
-                if state.closed {
+                if state.life == Life::Closed {
                     return Err(closed());
                 }
             } else {
@@ -645,7 +643,64 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// A session's phase, held: see [`Session::transition`].
+pub struct Transition<'a> {
+    session: &'a Session,
+    _launch: MutexGuard<'a, ()>,
+}
+
+impl Transition<'_> {
+    /// Wakes a sleeping session: reads its chat again (its listeners hear
+    /// [`Update::Woke`]); `claude` starts with the next message. True if it
+    /// was asleep; nothing to do for one that is not.
+    pub fn wake(&self) -> io::Result<bool> {
+        self.session.wake_held()
+    }
+
+    /// Puts an idle session to sleep: its `claude` stops (this waits for
+    /// it, up to a moment) and its transcript is let go, but the session
+    /// stays, with its settings and rules. False, and nothing changes,
+    /// unless it is [`Phase::Idle`] with a chat and no subagent still
+    /// working (it would be cut off).
+    pub fn sleep(&self) -> bool {
+        let claude = {
+            let mut state = self.session.state();
+            if state.phase() != Phase::Idle
+                || state.agents.active()
+                || state.status.session_id.is_none()
+            {
+                return false;
+            }
+            state.life = Life::Asleep;
+            // Events of the process that goes are not passed on.
+            state.generation += 1;
+            state.status.running = false;
+            state.history = Vec::new();
+            state.version += 1;
+            state.claude.take()
+        };
+        if let Some(claude) = claude {
+            claude.stop();
+        }
+        true
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.session.phase()
+    }
+}
+
 impl State {
+    fn phase(&self) -> Phase {
+        match self.life {
+            Life::Closed => Phase::Closed,
+            Life::Asleep => Phase::Asleep,
+            Life::Awake if !self.pending.is_empty() => Phase::Waiting,
+            Life::Awake if self.status.busy => Phase::Busy,
+            Life::Awake => Phase::Idle,
+        }
+    }
+
     /// Answers an approval a "don't ask again" rule covers. True if it did:
     /// nobody is asked.
     fn allowed_by_rule(&mut self, event: &Event) -> bool {
