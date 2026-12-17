@@ -867,8 +867,7 @@ fn complete(
 }
 
 fn start(registry: &mut Registry, model: &ModelAccess, completion: Completion, waiting: Pick) {
-    registry.next_completion += 1;
-    let id = registry.next_completion;
+    let id = crate::next_call_id();
     let session = waiting.session.clone();
     registry.completions.insert(id, waiting);
     (model.start)(id, completion, session.as_ref());
@@ -1224,8 +1223,7 @@ fn and_list(items: &[String]) -> String {
 }
 
 fn start_run(registry: &mut Registry, access: &RunAccess, request: Run, waiting: Pick) {
-    registry.next_run += 1;
-    let id = registry.next_run;
+    let id = crate::next_call_id();
     let session = waiting.session.clone();
     registry.runs.insert(id, waiting);
     (access.start)(id, request, session.as_ref());
