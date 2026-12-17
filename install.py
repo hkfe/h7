@@ -23,6 +23,23 @@ REPO_URL = "https://github.com/hkfe/h7.git"
 BRANCH = "preview-iteration02"
 
 
+def program(name: str) -> str:
+    """On Windows, ``name`` from PATH's absolute folders: CreateProcess
+    would try the current folder first, and run a ``git.exe`` left there.
+    As is elsewhere."""
+    if os.name != "nt":
+        return name
+    exts = [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    for folder in os.environ.get("PATH", "").split(";"):
+        folder = folder.strip().strip('"')
+        if folder and os.path.isabs(folder):
+            for ext in exts:
+                candidate = os.path.join(folder, name + ext)
+                if os.path.isfile(candidate):
+                    return candidate
+    sys.exit(f"error: {name} was not found on the PATH")
+
+
 def clone_standalone(home: Path, branch: str) -> Path:
     clone = home / "src"
     if (clone / ".git").exists():
@@ -30,7 +47,7 @@ def clone_standalone(home: Path, branch: str) -> Path:
     print(f"cloning {REPO_URL} ({branch}) into {clone}")
     clone.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
-    if subprocess.run(["git", "clone", "--branch", branch, REPO_URL, str(clone)], env=env).returncode != 0:
+    if subprocess.run([program("git"), "clone", "--branch", branch, REPO_URL, str(clone)], env=env).returncode != 0:
         sys.exit("error: git clone failed")
     return clone
 

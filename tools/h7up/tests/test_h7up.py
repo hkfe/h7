@@ -415,6 +415,30 @@ class UpdateTest(Case):
 
 
 class PiecesTest(unittest.TestCase):
+    def test_a_bare_program_is_never_taken_from_the_current_folder(self):
+        # CreateProcess tries the current folder first: a git.exe or
+        # cmd.exe left where `h7 update` runs from ran instead.
+        with tempfile.TemporaryDirectory() as tmp:
+            here, tools = Path(tmp) / "here", Path(tmp) / "tools"
+            here.mkdir()
+            tools.mkdir()
+            (here / "git.exe").write_text("")
+            (tools / "git.exe").write_text("")
+            env = {"Path": f".;here;{tools}", "PATHEXT": ".com;.exe"}
+            before = os.getcwd()
+            os.chdir(here)
+            try:
+                found = core.find_program("git", env, windows=True)
+                with self.assertRaises(FileNotFoundError):
+                    core.find_program("nope", env, windows=True)
+            finally:
+                os.chdir(before)
+            self.assertEqual(found, os.path.join(str(tools), "git.exe"))
+            cmd = core.find_program("cmd.exe", {"SYSTEMROOT": str(tools)}, windows=True)
+            self.assertEqual(cmd, os.path.join(str(tools), "System32", "cmd.exe"))
+            self.assertEqual(core.find_program("git", env, windows=False), "git")
+            self.assertEqual(core.find_program(str(here / "git.exe"), env, windows=True), str(here / "git.exe"))
+
     def test_workspace_version(self):
         text = (REPO / "Cargo.toml").read_text(encoding="utf-8")
         self.assertRegex(workspace_version(text) or "", r"^\d+\.\d+\.\d+")
