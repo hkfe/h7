@@ -644,6 +644,24 @@ impl Registry {
         });
         ui_id
     }
+
+    /// Shows pick `ui_id` again, under the same id: a window that never
+    /// answered it (one that closed, or opened since) can. Once per batch.
+    fn show_again(&mut self, ui_id: String, piece: UiPiece) {
+        if self.output.iter().any(|ui| ui.ui_id == ui_id) {
+            return;
+        }
+        let script = if self.running.is_empty() {
+            self.loading.clone()
+        } else {
+            self.running.clone()
+        };
+        self.output.push(Ui {
+            ui_id,
+            piece,
+            script,
+        });
+    }
 }
 
 /// A Rust value as Lua sees it. A missing field (`None`) and a JSON `null`
