@@ -177,6 +177,18 @@ end)
   retries quietly every 30 s when Discord is not running, and clears the
   activity when H7 exits. The app id is `[discord] client_id` in
   `config.toml`, else H7's own.
+- `h7.run({cmd, args, cwd, timeout, input}, fn(result, ctx))` runs a
+  program: `cmd` is a bare name (`gh`, `git`) found on `PATH` (on Windows
+  only an `.exe`), started with `args` as they are, never through a
+  shell; `cwd` defaults to the chat's folder (a relative one is from
+  there); `timeout` is in seconds (60 by default, at most 600); `input`
+  goes to its stdin. `result` is `{code, stdout, stderr}` (each at most
+  1 MiB) or `{error}`. Only a plugin with `--! permissions: run` and the
+  program in a `--! run: gh, git` line may, once the user allows it; the
+  answer is kept as `name = ["run:gh", "run:git"]` under
+  `[plugins.allowed]`. Programs get no terminal and are told not to
+  prompt (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`,
+  `GH_PROMPT_DISABLED=1`).
 - `h7.require(name)` returns another plugin's module (what its file
   returns), loading it first: `local motion = h7.require("motion")`.
   Inside a plugin folder, `h7.require("sparkle/palette")` loads
@@ -203,8 +215,10 @@ Plugins reach the registry by pull request to this repo:
    author = "you"
    requires = ["motion", "sparkle"]   # registry or default plugins
    min_h7 = "0.2.0"            # the oldest H7 it works with
-   permissions = ["model"]     # optional (model, presence); must match init.luau's
+   permissions = ["model"]     # optional (model, presence, run); must match init.luau's
                                # `--! permissions:` line
+   run = ["gh"]                # with the run permission: the programs, as in
+                               # init.luau's `--! run:` line
    ```
 
    H7's own plugins also say `default = true`: `h7-server` embeds them

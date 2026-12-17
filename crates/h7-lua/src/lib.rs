@@ -106,6 +106,8 @@ pub struct Setup {
     pub model: Option<ModelAccess>,
     /// Gives scripts that declare the `presence` permission `h7.presence`.
     pub presence: Option<PresenceAccess>,
+    /// Gives scripts that declare the `run` permission `h7.run`.
+    pub run: Option<RunAccess>,
 }
 
 /// What lets plugins ask a model (`h7.complete`): whether the user let a
@@ -135,8 +137,32 @@ pub struct PresenceAccess {
 
 pub use h7_discord::{Activity, Button};
 
+/// What lets plugins run programs (`h7.run`): whether the user let a
+/// plugin run a program, letting it run its declared ones, and starting a
+/// run, whose result comes back through [`Scripts::ran`] with the same id.
+/// A run's `cwd` is empty when the script gave none: the session's folder,
+/// else the runtime's, and a relative one is from there.
+#[derive(Clone)]
+pub struct RunAccess {
+    pub allowed: RunAllowed,
+    pub allow: AllowRuns,
+    pub start: StartRun,
+}
+
+/// Whether the user let a plugin run a program.
+pub type RunAllowed = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
+/// Lets a plugin run these programs.
+pub type AllowRuns = Arc<dyn Fn(&str, &[String]) + Send + Sync>;
+
+/// Starts run `id` for a script, in the session it runs in.
+pub type StartRun = Arc<dyn Fn(u64, Run, Option<&Session>) + Send + Sync>;
+
+pub use h7_core::run::{Output as RunOutput, Run};
+
 /// What a plugin may declare it needs, in a `--! permissions: model` line.
-pub const PERMISSIONS: [&str; 2] = ["model", "presence"];
+/// `run` also needs the programs, in a `--! run: gh, git` line.
+pub const PERMISSIONS: [&str; 3] = ["model", "presence", "run"];
 
 /// Every session the server has.
 pub type SessionList = Arc<dyn Fn() -> Vec<SessionInfo> + Send + Sync>;
@@ -208,6 +234,15 @@ struct Registry {
     presence_denied: BTreeSet<String>,
     /// A plugin showed an activity: a reload without one clears it.
     presence_used: bool,
+    /// The programs each plugin declared it runs (`--! run: gh, git`).
+    runs_declared: BTreeMap<String, BTreeSet<String>>,
+    /// Runs under way: id to the callback.
+    runs: BTreeMap<u64, Pick>,
+    next_run: u64,
+    /// Plugins the user is being asked about for `run`, and the runs that wait.
+    run_asking: BTreeMap<String, Vec<(Run, Pick)>>,
+    /// Plugins the user did not let run programs, until the next load.
+    run_denied: BTreeSet<String>,
 }
 
 /// The plugin a script file belongs to: `autotitle/init.luau` and
@@ -221,6 +256,18 @@ pub fn declared(code: &str) -> BTreeSet<String> {
     (code.lines())
         .filter_map(|l| l.trim().strip_prefix("--!"))
         .filter_map(|l| l.trim().strip_prefix("permissions:"))
+        .flat_map(|l| l.split([',', ' ']))
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// The programs a script declares it runs: `--! run: gh, git`.
+pub fn declared_runs(code: &str) -> BTreeSet<String> {
+    (code.lines())
+        .filter_map(|l| l.trim().strip_prefix("--!"))
+        .filter_map(|l| l.trim().strip_prefix("run:"))
         .flat_map(|l| l.split([',', ' ']))
         .map(str::trim)
         .filter(|p| !p.is_empty())
@@ -287,6 +334,11 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
         if !wanted.is_empty() {
             let plugin = plugin_of(&file).to_string();
             r.declared.entry(plugin).or_default().extend(wanted);
+        }
+        let runs = declared_runs(&code);
+        if !runs.is_empty() {
+            let plugin = plugin_of(&file).to_string();
+            r.runs_declared.entry(plugin).or_default().extend(runs);
         }
         std::mem::replace(&mut r.loading, file.clone())
     };
@@ -718,6 +770,38 @@ impl Scripts {
             None,
             answer,
         );
+        true
+    }
+
+    /// Hands a run's result (or why there is none) to the script that
+    /// asked, as `{code, stdout, stderr}` or `{error}`. False if no run
+    /// waits under `id` (its script was reloaded).
+    pub fn ran(&mut self, id: u64, result: Result<RunOutput, String>) -> bool {
+        let Some(waiting) = self.registry.borrow_mut().runs.remove(&id) else {
+            return false;
+        };
+        let answer = (|| {
+            let t = self.lua.create_table()?;
+            match result {
+                Ok(out) => {
+                    t.set("code", out.code)?;
+                    t.set("stdout", out.stdout)?;
+                    t.set("stderr", out.stderr)?;
+                }
+                Err(why) => t.set("error", why)?,
+            }
+            Ok::<_, mlua::Error>(t)
+        })();
+        match answer {
+            Ok(answer) => self.call(
+                &waiting.script,
+                &waiting.function,
+                waiting.session.as_ref(),
+                None,
+                answer,
+            ),
+            Err(e) => self.error(&waiting.script, &e),
+        }
         true
     }
 

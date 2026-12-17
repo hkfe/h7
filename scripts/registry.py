@@ -44,12 +44,15 @@ from h7pkg import core  # noqa: E402
 
 KEYS = {"name", "version", "description", "author", "requires", "min_h7"}
 # Keys a manifest may leave out.
-OPTIONAL = {"permissions", "default"}
+OPTIONAL = {"permissions", "run", "default"}
 # What a plugin may ask the user for; H7 reads them from init.luau's
 # `--! permissions: model` line, so the two must agree.
-PERMISSIONS = {"model", "presence"}
+PERMISSIONS = {"model", "presence", "run"}
 EMBED = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]*(?:\.luau|plugin\.toml))"')
 HEADER = re.compile(r"^\s*--!\s*permissions:(.*)$", re.MULTILINE)
+# The programs a plugin with the `run` permission runs: `--! run: gh, git`.
+RUN_HEADER = re.compile(r"^\s*--!\s*run:(.*)$", re.MULTILINE)
+PROGRAM = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
 
 
 def load(root: Path) -> tuple[dict, list[str]]:
@@ -102,6 +105,7 @@ def load(root: Path) -> tuple[dict, list[str]]:
             if not isinstance(manifest.get(key), str) or not manifest.get(key, "").strip():
                 problems.append(f"{where}/plugin.toml: {key} is empty")
         problems += permission_problems(folder, manifest.get("permissions", []), where)
+        problems += run_problems(folder, manifest, where)
         files = core.read_dir(folder)
         for rel in files:
             if any(part.startswith(".") or part == "__pycache__" for part in rel.split("/")):
@@ -134,6 +138,30 @@ def permission_problems(folder: Path, wanted: object, where: str) -> list[str]:
         problems.append(
             f"{where}: plugin.toml's permissions {sorted(wanted)} do not match"
             f" init.luau's --! permissions line {sorted(header)}"
+        )
+    return problems
+
+
+def run_problems(folder: Path, manifest: dict, where: str) -> list[str]:
+    """``run = ["gh", "git"]``: bare program names, given exactly when the
+    ``run`` permission is, matching init.luau's ``--! run:`` line."""
+    wanted = manifest.get("run", [])
+    asks = "run" in (manifest.get("permissions") or [])
+    if not isinstance(wanted, list) or not all(isinstance(p, str) for p in wanted):
+        return [f"{where}/plugin.toml: run is not a list of program names"]
+    problems = [f"{where}/plugin.toml: run: {p!r} is not a bare program name" for p in wanted if not PROGRAM.match(p)]
+    if asks and not wanted:
+        problems.append(f"{where}/plugin.toml: the run permission needs run = [the programs]")
+    if wanted and not asks:
+        problems.append(f"{where}/plugin.toml: run needs the run permission")
+    try:
+        code = (folder / "init.luau").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return problems
+    header = {p for line in RUN_HEADER.findall(code) for p in re.split(r"[,\s]+", line) if p}
+    if header != set(wanted):
+        problems.append(
+            f"{where}: plugin.toml's run {sorted(wanted)} does not match init.luau's --! run line {sorted(header)}"
         )
     return problems
 

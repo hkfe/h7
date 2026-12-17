@@ -1005,3 +1005,147 @@ fn a_plugin_the_user_did_not_allow_gets_an_error_without_asking_again() {
     assert!(model.allowed.lock().unwrap().is_empty());
     assert!(model.started.lock().unwrap().is_empty());
 }
+
+/// A stand-in for the server's run access: what is let, and the runs
+/// started.
+#[derive(Default)]
+struct FakeRun {
+    allowed: std::sync::Mutex<Vec<(String, String)>>,
+    started: std::sync::Mutex<Vec<(u64, h7_lua::Run)>>,
+}
+
+impl FakeRun {
+    fn access(self: &std::sync::Arc<Self>) -> h7_lua::RunAccess {
+        let (a, b, c) = (self.clone(), self.clone(), self.clone());
+        h7_lua::RunAccess {
+            allowed: std::sync::Arc::new(move |p: &str, cmd: &str| {
+                (a.allowed.lock().unwrap().iter()).any(|(x, y)| x == p && y == cmd)
+            }),
+            allow: std::sync::Arc::new(move |p: &str, cmds: &[String]| {
+                let mut allowed = b.allowed.lock().unwrap();
+                allowed.extend(cmds.iter().map(|c| (p.to_string(), c.clone())));
+            }),
+            start: std::sync::Arc::new(move |id, run, _| c.started.lock().unwrap().push((id, run))),
+        }
+    }
+}
+
+const RUNNER: &str = r#"--! permissions: run
+--! run: gh, git
+h7.command("gh", "Run gh", function(args, ctx)
+  h7.run({ cmd = "gh", args = { "issue", args }, cwd = "sub", timeout = 5, input = "body" },
+    function(result, ctx)
+      ctx.notify(result.error or (result.code .. ":" .. result.stdout .. ":" .. result.stderr))
+    end)
+end)
+h7.command("try", "Run anything", function(args, ctx)
+  h7.run({ cmd = args }, function(result, ctx) end)
+end)"#;
+
+fn with_run(world: &World, run: &std::sync::Arc<FakeRun>) -> Scripts {
+    Scripts::load_with(Setup {
+        dirs: vec![world.scripts_dir.clone()],
+        run: Some(run.access()),
+        ..Setup::default()
+    })
+}
+
+fn error_text(scripts: &mut Scripts) -> String {
+    let shown = pieces(scripts);
+    match &shown[..] {
+        [UiPiece::Notice { text, level }] if *level == Level::Error => text.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+// h7.run: only a plugin that declares `run` and the program, once the user
+// lets it run its programs; the result is {code, stdout, stderr}.
+#[test]
+fn h7_run_runs_only_declared_programs_once_the_user_lets_it() {
+    let world = World::new();
+    world.script("runner.luau", RUNNER);
+    world.script(
+        "sneaky.luau",
+        &RUNNER
+            .replace("--! permissions: run\n--! run: gh, git\n", "")
+            .replace("\"gh\", \"Run gh\"", "\"sneak\", \"x\"")
+            .replace("\"try\"", "\"sneaktry\""),
+    );
+    let run = std::sync::Arc::new(FakeRun::default());
+    let mut scripts = with_run(&world, &run);
+
+    assert!(scripts.run_command("sneak", "list", Some(&world.session)));
+    assert!(
+        error_text(&mut scripts).contains(
+            "h7.run is only for plugins that ask for it: add `--! permissions: run` and `--! run: gh` to sneaky.luau"
+        )
+    );
+    assert!(scripts.run_command("try", "curl", None));
+    assert!(
+        error_text(&mut scripts)
+            .contains("runner may run only gh, git (its --! run line), not curl")
+    );
+    assert!(scripts.run_command("try", "../gh", None));
+    assert!(error_text(&mut scripts).contains("cmd is a program's name, like gh"));
+    assert!(run.started.lock().unwrap().is_empty());
+
+    assert!(scripts.run_command("gh", "list", Some(&world.session)));
+    assert!(scripts.run_command("gh", "view", Some(&world.session)));
+    let output = scripts.take_output();
+    assert_eq!(output.len(), 1, "{output:?}");
+    let UiPiece::Pick { title, .. } = &output[0].piece else {
+        panic!("{output:?}");
+    };
+    assert_eq!(
+        title,
+        "Let the runner plugin run gh and git on this computer?"
+    );
+    assert!(scripts.reply(&output[0].ui_id, Some(0)));
+    assert_eq!(
+        *run.allowed.lock().unwrap(),
+        [
+            ("runner".into(), "gh".into()),
+            ("runner".into(), "git".into())
+        ]
+    );
+    let started = run.started.lock().unwrap().clone();
+    assert_eq!(started.len(), 2);
+    let first = &started[0].1;
+    assert_eq!(first.cmd, "gh");
+    assert_eq!(first.args, ["issue", "list"]);
+    assert_eq!(first.cwd, PathBuf::from("sub"));
+    assert_eq!(first.timeout, Duration::from_secs(5));
+    assert_eq!(first.input.as_deref(), Some("body"));
+
+    let out = h7_lua::RunOutput {
+        code: Some(0),
+        stdout: "ok".into(),
+        stderr: "warn".into(),
+    };
+    assert!(scripts.ran(started[0].0, Ok(out)));
+    assert!(scripts.ran(started[1].0, Err("gh is not installed".into())));
+    assert_eq!(
+        pieces(&mut scripts),
+        [notice("0:ok:warn"), notice("gh is not installed")]
+    );
+    assert!(!scripts.ran(started[0].0, Err("twice".into())));
+    // Allowed now: no question.
+    assert!(scripts.run_command("gh", "third", None));
+    assert_eq!(pieces(&mut scripts), []);
+    assert_eq!(run.started.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn h7_run_the_user_did_not_allow_errors_without_asking_again() {
+    let world = World::new();
+    world.script("runner.luau", RUNNER);
+    let run = std::sync::Arc::new(FakeRun::default());
+    let mut scripts = with_run(&world, &run);
+    assert!(scripts.run_command("gh", "one", None));
+    let output = scripts.take_output();
+    assert!(scripts.reply(&output[0].ui_id, Some(1)));
+    assert_eq!(pieces(&mut scripts), [notice("not allowed to run gh")]);
+    assert!(scripts.run_command("gh", "two", None));
+    assert_eq!(pieces(&mut scripts), [notice("not allowed to run gh")]);
+    assert!(run.started.lock().unwrap().is_empty());
+}

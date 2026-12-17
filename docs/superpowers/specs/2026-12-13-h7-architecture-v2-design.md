@@ -357,6 +357,10 @@ h7.sessions()                  -- every session: {session_id, cwd, busy,
                                -- waiting, ...} (SessionInfo)
 h7.require(name)               -- another script's module: what its file
                                -- returns ("motion" for motion.luau)
+h7.run({cmd, args, cwd, timeout, input}, fn(result, ctx))
+                               -- runs a program (permission `run` and a
+                               -- `--! run: gh, git` line; no shell):
+                               -- {code, stdout, stderr} or {error}
 
 ctx.session                    -- nil without one: send, interrupt,
                                -- set_model, set_mode, status, history,
@@ -470,6 +474,7 @@ author = "..."
 requires = ["motion", "sparkle"]   # registry plugins
 min_h7 = "0.2.0"          # the oldest h7-server it works with
 permissions = ["model"]   # optional; matches init.luau's `--! permissions:`
+run = ["gh", "git"]       # with `run`; matches init.luau's `--! run:`
 default = true            # optional; H7 ships and seeds it
 ```
 

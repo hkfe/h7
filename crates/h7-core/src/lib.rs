@@ -4,6 +4,7 @@
 pub mod agents;
 mod home;
 pub mod rules;
+pub mod run;
 mod session;
 
 use std::io;

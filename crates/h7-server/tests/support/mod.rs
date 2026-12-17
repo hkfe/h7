@@ -137,6 +137,24 @@ fn fake_claude() -> PathBuf {
     path
 }
 
+/// A folder holding `fake-cli` as each of `names` (`gh`, `git`), for a
+/// test's `PATH`. See fake-claude's `fake-cli` for what they answer.
+pub fn fake_tools(dir: &Path, names: &[&str]) -> PathBuf {
+    let server = PathBuf::from(env!("CARGO_BIN_EXE_h7-server"));
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let fake = server.parent().unwrap().join(format!("fake-cli{suffix}"));
+    assert!(
+        fake.exists(),
+        "fake-cli is not built: run `cargo test --workspace`"
+    );
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    for name in names {
+        fs::copy(&fake, bin.join(format!("{name}{suffix}"))).unwrap();
+    }
+    bin
+}
+
 trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
 
