@@ -300,19 +300,24 @@ impl Session {
         }
         state.life = Life::Awake;
         if let Some(stored) = stored {
-            let mut agents = Agents::new(&state.status.cwd);
-            for event in &stored.history {
-                agents.fold(event, 0);
+            // Its subagents as they were seen live, with their events,
+            // tools and tokens, which the stored chat does not hold: kept
+            // over sleep. Only a session that never ran rebuilds them.
+            if state.agents.is_empty() {
+                let mut agents = Agents::new(&state.status.cwd);
+                for event in &stored.history {
+                    agents.fold(event, 0);
+                }
+                if !stored.history.is_empty() {
+                    agents.fold(
+                        &Event::Ended {
+                            reason: "reopened".into(),
+                        },
+                        0,
+                    );
+                }
+                state.agents = agents;
             }
-            if !stored.history.is_empty() {
-                agents.fold(
-                    &Event::Ended {
-                        reason: "reopened".into(),
-                    },
-                    0,
-                );
-            }
-            state.agents = agents;
             state.history = stored.history;
             state.status.context_tokens = stored.context;
         }

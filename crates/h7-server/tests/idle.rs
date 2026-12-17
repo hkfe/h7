@@ -492,3 +492,59 @@ async fn a_new_thread_that_slept_wakes_with_its_chat() {
         .unwrap();
     assert_eq!(attached["transcript"][0]["text"], "hi", "{attached}");
 }
+
+// Its subagents were rebuilt from the stored chat on wake, which holds
+// none of their lines: each came back with no events, tools or tokens.
+#[tokio::test]
+async fn a_thread_that_slept_keeps_its_subagents_events() {
+    const AGENTS_CHAT: &str = "00000000-0000-0000-0000-0000000000b2";
+    let server = idle_server();
+    let dir = server.folder("chat", "subagents.jsonl");
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    a.request(json!({"type":"session.send","session_id":id,"text":"audit it"}))
+        .await
+        .unwrap();
+    let events = a.events_until("approval_needed").await;
+    let request_id = events.last().unwrap()["event"]["request_id"].clone();
+    a.request(json!({"type":"session.approve","session_id":id,
+                     "request_id":request_id,"decision":"allow"}))
+        .await
+        .unwrap();
+    finish_turn(&mut a).await;
+    // What Claude stored of the main chat: no subagent lines.
+    let project = server.claude_dir().join("projects").join(project_key(&dir));
+    fs::create_dir_all(&project).unwrap();
+    let lines = [
+        json!({"type":"user","message":{"role":"user","content":"audit it"},
+               "cwd":dir,"sessionId":AGENTS_CHAT}),
+        json!({"type":"assistant","sessionId":AGENTS_CHAT,"message":{"role":"assistant","content":[
+            {"type":"tool_use","id":"toolu_task1","name":"Task",
+             "input":{"description":"audit the auth module","subagent_type":"general-purpose","prompt":"go"}}]}}),
+        json!({"type":"user","sessionId":AGENTS_CHAT,"message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"toolu_task1","content":"fine"}]}}),
+    ];
+    let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+    fs::write(
+        project.join(format!("{AGENTS_CHAT}.jsonl")),
+        text.join("\n"),
+    )
+    .unwrap();
+    a.request(json!({"type":"session.detach","session_id":id}))
+        .await
+        .unwrap();
+    wait_dormant(&mut a, &id).await;
+    a.request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    let agent = a
+        .request(json!({"type":"session.agent","session_id":id,"agent_id":"toolu_task1"}))
+        .await
+        .unwrap();
+    assert_eq!(agent["agent"]["tools"], 2, "{agent}");
+    assert!(!agent["events"].as_array().unwrap().is_empty(), "{agent}");
+}
