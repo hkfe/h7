@@ -170,3 +170,52 @@ test("Ctrl+C closes a script's screen, even with chat text selected, and does no
   expect(w.app.quit).toBe(false)
   expect(copied).toEqual([])
 })
+
+// R2-1: Ctrl+C closed the popup in the window only; the script drew it
+// again on the next change, and it took keys even where it did not show.
+test("Ctrl+C on a popup tells its script, which then forgets it", async () => {
+  w = await world(script)
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  press(w.app, ctrl("t"))
+  await waitFor(() => w!.app.popups.size > 0, "the popup")
+  press(w.app, ctrl("c"))
+  expect(w.app.popups.size).toBe(0)
+  await waitFor(() => keysSent(w!).length === 2, "the close")
+  expect(keysSent(w)).toEqual(["ctrl+t", "tasks:close"])
+})
+
+test("a popup that does not show takes no keys", async () => {
+  w = await world(script)
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  press(w.app, ctrl("t"))
+  await waitFor(() => w!.app.popups.size > 0, "the popup")
+  expect(w.app.pluginOnTop()).toBe("tasks")
+  const popup = w.app.popups.get("tasks")!
+  // While it shows, typing goes to it, not the composer.
+  type(w.app, "hi")
+  expect(w.app.composer.text()).toBe("")
+  // An approval waits: its card takes the keys, and the popup hides until it is answered.
+  w.app.popups.delete("tasks")
+  type(w.app, "create a file")
+  press(w.app, "enter")
+  await waitFor(() => w!.app.cards.length > 0, "the approval")
+  w.app.popups.set("tasks", popup)
+  expect(w.app.pluginOnTop()).toBeUndefined()
+  expect(shown(w).some((r) => r.includes("┌─ tasks"))).toBe(false)
+  press(w.app, { name: "char", char: "y" })
+  expect(w.app.cards).toEqual([])
+  expect(w.app.pluginOnTop()).toBe("tasks")
+  expect(shown(w).some((r) => r.includes("┌─ tasks"))).toBe(true)
+  // Inside a subagent's view it does not show either.
+  w.app.viewing = "a1"
+  expect(w.app.pluginOnTop()).toBeUndefined()
+  w.app.viewing = undefined
+  // Nor under the `/` menu.
+  w.app.popups.delete("tasks")
+  type(w.app, "/")
+  w.app.popups.set("tasks", popup)
+  expect(w.app.menu()).toBeDefined()
+  expect(w.app.pluginOnTop()).toBeUndefined()
+  await Bun.sleep(50)
+  expect(keysSent(w).filter((k) => k.startsWith("tasks:"))).toEqual(["tasks:h", "tasks:i"])
+})

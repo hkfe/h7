@@ -164,6 +164,10 @@ pub const AGENT_MODES: [&str; 4] = ["default", "acceptEdits", "plan", BYPASS_MOD
 /// only a plugin with the `bypass` permission may set it.
 pub const BYPASS_MODE: &str = "bypassPermissions";
 
+/// The key a window sends a screen or popup it closed itself (Ctrl+C), so
+/// its script can forget it.
+pub const CLOSED_KEY: &str = "close";
+
 /// What lets plugins turn Claude's approvals off ([`BYPASS_MODE`], from
 /// `session:set_mode` or `h7.agents.start`): whether the user let a
 /// plugin, and letting it.
@@ -746,7 +750,8 @@ impl Scripts {
     }
 
     /// Passes `key` (or `tick`) to the open screen or popup `view`. False
-    /// if it is not open or takes no keys.
+    /// if it is not open or takes no keys. `close` says the window closed
+    /// it itself (Ctrl+C): the view is gone before its script hears it.
     pub fn view_key(
         &mut self,
         view: &str,
@@ -754,12 +759,22 @@ impl Scripts {
         session: Option<&Session>,
         size: Size,
     ) -> bool {
-        let found = self.registry.borrow().views.get(view).and_then(|v| {
-            let session = v.session.clone().or_else(|| session.cloned());
-            Some((v.script.clone(), v.on_key.clone()?, session))
-        });
+        let found = {
+            let mut registry = self.registry.borrow_mut();
+            let found = registry.views.get(view).map(|v| {
+                let session = v.session.clone().or_else(|| session.cloned());
+                (v.script.clone(), v.on_key.clone(), session)
+            });
+            if key == CLOSED_KEY && found.is_some() {
+                registry.views.remove(view);
+            }
+            found
+        };
         let Some((script, function, session)) = found else {
             return false;
+        };
+        let Some(function) = function else {
+            return key == CLOSED_KEY;
         };
         self.with_ctx(&script, session.as_ref(), Some(size), |ctx| {
             function.call((key, ctx))

@@ -160,7 +160,8 @@ end)
 - `h7.theme(name, colors)` sets the palette; `h7.key(key, description,
   fn(ctx), {after_ms})` binds a key (`idle` fires after a quiet spell);
   `ctx.screen(...)` and `ctx.popup(...)` show a full-window view or a box
-  that takes keys; `ctx.label(id, text)` names a transcript item;
+  that takes keys (`close` when the window closed it with Ctrl+C: forget
+  it, do not draw it again); `ctx.label(id, text)` names a transcript item;
   `h7.config(key)` reads `config.toml`; `h7.sessions()` lists every session H7 holds (`busy`,
   `waiting`, `since_ms` when that last changed, `action` from the latest
   tool call, `attached_clients`, ...);

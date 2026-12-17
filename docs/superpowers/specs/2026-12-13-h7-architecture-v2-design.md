@@ -246,7 +246,11 @@ Event `kind`s, matching `h7-claude`'s events:
 - `popup {key, title, right?, footer?, lines, width?, transition?}`: a box
   over the chat at the right; keys go to it as to a screen. Ctrl+C closes a screen
   or popup in the TUI whatever the script does with keys, so none can
-  trap the user.
+  trap the user; the TUI then sends it the key `close`, the server drops
+  the view first, and the script forgets it (or it would draw it again).
+  A popup takes keys only while it shows: not under a subagent's view,
+  the picker, the `/` or `@` list, or an approval or question waiting
+  (it hides until that is answered).
 - `close {key}`: closes the screen or popup.
 - `label {target, text, style?}`: a few words for a transcript item, e.g.
   the topic of thinking block `target` (its id); empty text removes it.
@@ -391,6 +395,8 @@ ctx.screen(key, lines, {view = {agent_id}, hint = spans, tick_ms = n,
            on_key = function(key, ctx) end}?)
 ctx.popup(key, {title, right, footer, lines, width, transition},
           function(key, ctx) end?)
+                               -- on_key gets "close" once the window
+                               -- closed the view itself (ctrl+c)
 ctx.close(key)                 -- closes a screen or popup
 ctx.label(target, text, style?) -- e.g. ctx.label("t3", "parsing argv")
 ctx.action(name, arg?)         -- "resume"|"help"|"quit"|"clear_screen"|

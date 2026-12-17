@@ -456,6 +456,10 @@ local function draw_dash(ctx)
 end
 
 dash_key = function(key, ctx)
+  -- the window closed it itself (ctrl+c): nothing to draw
+  if key == "close" then
+    return
+  end
   if ctx.size then
     dash.columns, dash.rows = size(ctx)
   end
@@ -645,6 +649,12 @@ local function draw_tasks(ctx)
 end
 
 tasks_key = function(key, ctx)
+  -- "close": the window closed it itself (ctrl+c); it stays closed
+  if key == "close" then
+    tasks.shown = false
+    tasks.chat = nil
+    return
+  end
   if key == "esc" or key == "ctrl+t" then
     tasks.shown = false
     tasks.chat = nil

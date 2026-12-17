@@ -1033,6 +1033,8 @@ export class App {
       if (ctrlC) {
         this.screens.delete(shown)
         this.popups.delete(shown)
+        // The script hears it, so it does not draw it again.
+        this.sendKey("close", shown)
         return
       }
       return this.sendKey(keyName(key), shown)
@@ -1063,8 +1065,19 @@ export class App {
 
   /** The screen or popup keys go to, if one is open: the screen over a popup, the newest of each. */
   pluginOnTop(): string | undefined {
-    const last = <T>(m: Map<string, T>) => [...m.keys()].pop()
-    return last(this.screens) ?? last(this.popups)
+    return [...this.screens.keys()].pop() ?? this.popupOnTop()
+  }
+
+  /**
+   * The newest popup, if it shows: not under a subagent's view, the
+   * picker, the `/` or `@` list, the shortcuts or a card waiting on the
+   * user. One that does not show takes no keys.
+   */
+  popupOnTop(): string | undefined {
+    const key = [...this.popups.keys()].pop()
+    if (key === undefined || this.viewing !== undefined || this.picker || this.cards.length > 0 || this.shortcuts) return undefined
+    if (this.menu() || this.mentions()) return undefined
+    return key
   }
 
   /** The screen on top, if one is open. */

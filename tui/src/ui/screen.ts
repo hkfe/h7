@@ -133,7 +133,8 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   const shown = chatHeight - overlay.length
   const chat = all.chat.slice(0, shown)
   // A script's popup: at the right over the bottom of the chat, the chat still showing to its left.
-  const popup = [...app.popups.values()].pop()
+  const popupKey = app.popupOnTop()
+  const popup = popupKey === undefined ? undefined : app.popups.get(popupKey)
   if (popup && overlay.length === 0) {
     const drawn = popupBox(popup, columns, shown - 1)
     const left = width(plain(drawn[0]!.slice(0, 1)))
