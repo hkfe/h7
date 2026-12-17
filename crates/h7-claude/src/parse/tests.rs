@@ -233,6 +233,32 @@ fn turn_ended_reads_the_context_window() {
     )));
 }
 
+// modelUsage also lists subagent and helper models; the first by name
+// (a haiku sorts before opus) gave the meter its window.
+#[test]
+fn the_context_window_is_the_main_models() {
+    let lines = [
+        json!({"type":"system","subtype":"init","session_id":"s","model":"claude-opus-9","permissionMode":"default"}),
+        json!({"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-sonnet-9","role":"assistant","content":[]}}),
+        json!({"type":"result","modelUsage":{
+            "claude-haiku-9":{"contextWindow":200_000},
+            "claude-opus-9":{"contextWindow":1_000_000},
+            "claude-sonnet-9":{"contextWindow":400_000}}}),
+    ];
+    let mut parser = Parser::new();
+    let events: Vec<Event> = lines
+        .iter()
+        .flat_map(|l| parser.line(&l.to_string()))
+        .collect();
+    let windows: Vec<u64> = (events.iter())
+        .filter_map(|e| match e {
+            Event::TurnEnded { context_window, .. } => Some(*context_window),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(windows, [400_000]);
+}
+
 #[test]
 fn an_expanded_slash_command_replies_like_any_turn() {
     let events = parse_all(SLASH);
