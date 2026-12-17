@@ -2,7 +2,7 @@
 //! menu.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Where a slash command comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,18 +37,61 @@ pub struct SlashCommand {
 }
 
 /// Commands from `commands/**/*.md` and skills from `skills/*/SKILL.md`, in
-/// the Claude folder and in `<repo>/.claude`, sorted by name.
+/// the Claude folder and in the project's `.claude` folders (see
+/// [`project_dirs`]), sorted by name. Of two project commands (or skills)
+/// with one name, the nearer folder's is kept.
 pub fn find_commands(claude_dir: &Path, repo: &Path) -> Vec<SlashCommand> {
-    let mut found = Vec::new();
-    for (dir, source) in [
-        (claude_dir.to_path_buf(), Source::User),
-        (repo.join(".claude"), Source::Project),
-    ] {
-        commands_in(&dir.join("commands"), None, source, &mut found);
-        skills_in(&dir.join("skills"), source, &mut found);
+    let mut found: Vec<SlashCommand> = Vec::new();
+    let project = project_dirs(claude_dir, repo).into_iter();
+    let dirs = std::iter::once((claude_dir.to_path_buf(), Source::User))
+        .chain(project.map(|dir| (dir, Source::Project)));
+    for (dir, source) in dirs {
+        let mut here = Vec::new();
+        commands_in(&dir.join("commands"), None, source, &mut here);
+        skills_in(&dir.join("skills"), source, &mut here);
+        here.retain(|c| {
+            c.source != Source::Project
+                || !found
+                    .iter()
+                    .any(|f| f.source == Source::Project && f.name == c.name && f.kind == c.kind)
+        });
+        found.extend(here);
     }
     found.sort_by(|a, b| a.name.cmp(&b.name));
     found
+}
+
+/// The `.claude` folders Claude Code reads project commands and skills
+/// from: `repo`'s and those of the folders above it, nearest first, up to
+/// the repository's root (the first folder with a `.git`), below the home
+/// folder. The Claude folder is never one of them: opened in the home
+/// folder, `~/.claude` holds the user's commands, not a project's.
+fn project_dirs(claude_dir: &Path, repo: &Path) -> Vec<PathBuf> {
+    let home = std::env::home_dir();
+    let mut dirs = Vec::new();
+    for dir in repo.ancestors() {
+        // Above `repo`, the home folder's `.claude` is the user's.
+        if dir.as_os_str().is_empty() || (dir != repo && home.as_deref() == Some(dir)) {
+            break;
+        }
+        let claude = dir.join(".claude");
+        if !same_dir(&claude, claude_dir) {
+            dirs.push(claude);
+        }
+        if dir.join(".git").exists() {
+            break;
+        }
+    }
+    dirs
+}
+
+/// Whether `a` and `b` are one folder, however they are written.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (fs::canonicalize(a), fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
 }
 
 /// `found` and the commands the CLI reported (by name only) that are not

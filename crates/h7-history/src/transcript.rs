@@ -33,23 +33,9 @@ pub enum Entry {
 /// edited prompt stay in the file but are not part of the chat.
 pub fn load_transcript(path: &Path) -> io::Result<Vec<Entry>> {
     let mut lines = Vec::new();
-    let mut reader = BufReader::new(File::open(path)?);
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        if reader.read_until(b'\n', &mut line)? == 0 {
-            break;
-        }
-        // A line cut mid-character (a crash while Claude wrote it) is
-        // skipped, not the whole chat.
-        let Ok(text) = std::str::from_utf8(&line) else {
-            continue;
-        };
-        let Some(value) = parse_line(text) else {
-            continue;
-        };
-        lines.push(value);
-    }
+    each_line(BufReader::new(File::open(path)?), |text| {
+        lines.extend(parse_line(text));
+    })?;
     let live = live_lines(&lines);
     Ok(lines
         .iter()
@@ -160,12 +146,10 @@ fn replace_lone_surrogates(line: &str) -> String {
 /// `None` if it does not say. `None` if no message says.
 pub fn last_context(path: &Path) -> Option<u64> {
     let mut last = None;
-    for line in BufReader::new(File::open(path).ok()?).lines() {
-        let Ok(line) = line else {
-            continue;
-        };
+    // A read error ends the reading: what was read so far counts.
+    let _ = each_line(BufReader::new(File::open(path).ok()?), |line| {
         if line.contains("\"compact_boundary\"") {
-            if let Some(value) = parse_line(&line)
+            if let Some(value) = parse_line(line)
                 && value["type"] == "system"
                 && value["subtype"] == "compact_boundary"
                 && value["isSidechain"] != true
@@ -175,16 +159,16 @@ pub fn last_context(path: &Path) -> Option<u64> {
                     .as_u64()
                     .or_else(|| meta["post_tokens"].as_u64());
             }
-            continue;
+            return;
         }
         if !line.contains("\"usage\"") {
-            continue;
+            return;
         }
-        let Some(value) = parse_line(&line) else {
-            continue;
+        let Some(value) = parse_line(line) else {
+            return;
         };
         if value["type"] != "assistant" || value["isSidechain"] == true {
-            continue;
+            return;
         }
         let usage = &value["message"]["usage"];
         let tokens: u64 = [
@@ -198,8 +182,25 @@ pub fn last_context(path: &Path) -> Option<u64> {
         if tokens > 0 {
             last = Some(tokens);
         }
-    }
+    });
     last
+}
+
+/// Calls `each` with every line of a chat file (without its line break).
+/// A line that is not UTF-8, cut mid-character by a crash while Claude
+/// wrote it, is skipped, not the rest of the file. A read error stops the
+/// reading, and is returned: it would only come again.
+pub(crate) fn each_line(mut reader: impl BufRead, mut each: impl FnMut(&str)) -> io::Result<()> {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            return Ok(());
+        }
+        if let Ok(text) = std::str::from_utf8(&line) {
+            each(text.trim_end_matches(['\n', '\r']));
+        }
+    }
 }
 
 fn uuid(value: &Value) -> Option<&str> {
@@ -362,4 +363,35 @@ fn blocks(value: &Value) -> impl Iterator<Item = &Value> {
 
 fn string(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reader whose every read fails the same way, as a bad disk does.
+    struct Failing;
+
+    impl io::Read for Failing {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("bad sector"))
+        }
+    }
+
+    // A read error that keeps coming used to be skipped and read again,
+    // forever, holding the session's launch lock.
+    #[test]
+    fn a_read_error_stops_the_reading() {
+        let mut calls = 0;
+        assert!(each_line(BufReader::new(Failing), |_| calls += 1).is_err());
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn a_line_that_is_not_utf8_is_skipped_and_the_rest_read() {
+        let bytes: &[u8] = b"one\r\n\xe2\x82\ntwo";
+        let mut lines = Vec::new();
+        each_line(bytes, |l| lines.push(l.to_string())).unwrap();
+        assert_eq!(lines, ["one", "two"]);
+    }
 }

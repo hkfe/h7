@@ -451,6 +451,7 @@ impl Hub {
         // Dormant: its chat is read, and its `claude` started, once used.
         let session = self.core.dormant(&thread.chat_id, thread.cwd.clone());
         session.set_rules(thread.rules.clone());
+        session.set_cost(thread.cost_usd);
         if let Some(model) = &thread.model {
             session.set_model(model)?;
         }
@@ -475,6 +476,7 @@ impl Hub {
         );
         if let Some(live) = self.state().sessions.get_mut(&id) {
             live.plugin_bypass = bypass;
+            live.aliases = thread.aliases.clone();
         }
         if thread.interrupted {
             // Its transcript, read once it is opened, ends with a turn that
@@ -1081,7 +1083,7 @@ impl Hub {
             live.seq += 1;
             let log = live.log.events_mut();
             if live.deltas && finishes_block(&event) {
-                log.retain(|e| !is_delta(e));
+                settle_deltas(log, &event);
                 live.deltas = false;
             }
             live.deltas |= is_delta(&event);
@@ -1608,6 +1610,8 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
         plugin_bypass: live.plugin_bypass,
         interrupted: matches!(snapshot.phase, Phase::Busy | Phase::Waiting),
         rules: snapshot.rules.clone(),
+        aliases: live.aliases.clone(),
+        cost_usd: status.cost_usd,
     })
 }
 
@@ -1805,6 +1809,35 @@ fn is_delta(event: &Event) -> bool {
     matches!(event, Event::TextDelta { .. } | Event::ThinkingDelta { .. })
 }
 
+/// Drops the streamed deltas from the log once `by` finishes their block.
+/// A turn that ends, or a `claude` that exits, in the middle of a text
+/// block (an interrupt) leaves no `text` event to replace them: that text
+/// stays, joined into one, where it began, so a window that attaches later
+/// sees it too.
+fn settle_deltas(log: &mut Vec<Arc<Event>>, by: &Event) {
+    let cut_short = matches!(by, Event::TurnEnded { .. } | Event::Ended { .. });
+    let mut partial: Option<(usize, String)> = None;
+    if cut_short {
+        let mut kept = 0;
+        for event in log.iter() {
+            match &**event {
+                Event::TextDelta { text } => {
+                    partial
+                        .get_or_insert_with(|| (kept, String::new()))
+                        .1
+                        .push_str(text);
+                }
+                Event::ThinkingDelta { .. } => {}
+                _ => kept += 1,
+            }
+        }
+    }
+    log.retain(|e| !is_delta(e));
+    if let Some((at, text)) = partial.filter(|(_, text)| !text.is_empty()) {
+        log.insert(at, Arc::new(Event::Text { text }));
+    }
+}
+
 /// Events after which the streamed deltas before them are no longer needed.
 fn finishes_block(event: &Event) -> bool {
     matches!(
@@ -1820,6 +1853,47 @@ fn finishes_block(event: &Event) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn texts(log: &[Arc<Event>]) -> Vec<Event> {
+        log.iter().map(|e| (**e).clone()).collect()
+    }
+
+    #[test]
+    fn a_reply_cut_short_stays_in_the_log_as_text() {
+        let delta = |t: &str| Arc::new(Event::TextDelta { text: t.into() });
+        let ended = Event::Ended {
+            reason: "claude exited".into(),
+        };
+        let notice = Arc::new(Event::Notice {
+            text: "n".into(),
+            level: h7_protocol::Level::Info,
+        });
+        let mut log = vec![
+            Arc::clone(&notice),
+            Arc::new(Event::ThinkingDelta { text: "hm".into() }),
+            delta("hal"),
+            delta("f a reply"),
+        ];
+        settle_deltas(&mut log, &ended);
+        assert_eq!(
+            texts(&log),
+            [
+                (*notice).clone(),
+                Event::Text {
+                    text: "half a reply".into()
+                }
+            ]
+        );
+        // A finished block says it all: its deltas just go.
+        let mut log = vec![delta("whole"), Arc::clone(&notice)];
+        settle_deltas(
+            &mut log,
+            &Event::Text {
+                text: "whole".into(),
+            },
+        );
+        assert_eq!(texts(&log), [(*notice).clone()]);
+    }
 
     #[test]
     fn an_idle_timeout_override_is_never_under_the_floor() {

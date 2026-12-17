@@ -237,6 +237,22 @@ fn a_claude_that_stops_reading_never_blocks_the_writer_and_is_stopped() {
     assert!(claude.send("again").is_err());
 }
 
+// A pipe holds only a few KiB: with small lines the queue fills long
+// after `claude` stopped reading. A line left unread too long is enough.
+#[test]
+fn a_claude_that_leaves_a_line_unread_too_long_is_stopped() {
+    let dir = chat_dir("text.jsonl");
+    std::fs::write(dir.path().join("fake-claude.stall"), "").unwrap();
+    let (mut claude, events) = start(dir.path());
+    claude.set_stall_timeout(Duration::from_millis(500));
+    // More than any pipe holds: the writer waits on it from now on.
+    claude.send(&"x".repeat(1024 * 1024)).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    let error = claude.send("hi").expect_err("a stalled claude is an error");
+    assert!(error.to_string().contains("stopped reading"), "{error}");
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+}
+
 // h7.complete's call: the prompt on stdin, one JSON result, an error as
 // an error, a time limit, and an answer cut to about max_tokens.
 #[test]
