@@ -44,7 +44,7 @@ fn fake_claude() -> PathBuf {
         .ancestors()
         .find(|d| {
             d.join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX))
-                .exists()
+                .is_file()
         })
         .expect("fake-claude is not built: run `cargo build -p fake-claude`");
     dir.join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX))
