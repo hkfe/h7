@@ -224,6 +224,28 @@ fn a_line_that_is_not_json_is_a_notice() {
     assert!(parser.line(r#"{"type":"rate_limit_event"}"#).is_empty());
 }
 
+#[test]
+fn a_lone_surrogate_escape_does_not_drop_the_line() {
+    let mut parser = Parser::new();
+    let line = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"cut \ud83d","is_error":false}]}}"#;
+    assert_eq!(
+        parser.line(line),
+        [Event::ToolResult {
+            id: "t1".into(),
+            output: "cut \u{fffd}".into(),
+            is_error: false,
+        }]
+    );
+}
+
+#[test]
+fn replacing_lone_surrogates_keeps_pairs_and_escaped_backslashes() {
+    assert_eq!(
+        replace_lone_surrogates(r#""\ud83d\ude00 \\ud83d \udc00\ud83d""#),
+        r#""\ud83d\ude00 \\ud83d \ufffd\ufffd""#
+    );
+}
+
 const SUBAGENTS: &str = include_str!("../../tests/fixtures/subagents.jsonl");
 
 #[test]

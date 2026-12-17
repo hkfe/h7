@@ -34,7 +34,9 @@ impl Parser {
         if line.is_empty() {
             return Vec::new();
         }
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
+        let value = serde_json::from_str::<Value>(line)
+            .or_else(|_| serde_json::from_str::<Value>(&replace_lone_surrogates(line)));
+        let Ok(value) = value else {
             return vec![Event::Notice {
                 text: format!(
                     "skipped a line from claude that is not JSON: {}",
@@ -345,6 +347,49 @@ fn names(value: &Value) -> Vec<String> {
         .flatten()
         .filter_map(|v| v["name"].as_str().map(str::to_owned))
         .collect()
+}
+
+/// The line with each `\u` escape of an unpaired UTF-16 surrogate
+/// replaced by `\ufffd`. Claude Code cuts long tool output by UTF-16
+/// index, so a string can end in half an emoji, which JavaScript writes
+/// as a lone escape such as `\ud83d` and serde_json rejects.
+fn replace_lone_surrogates(line: &str) -> String {
+    fn escape_at(bytes: &[u8], at: usize) -> Option<u16> {
+        let hex = bytes.get(at..at + 6)?;
+        if hex[0] != b'\\' || hex[1] != b'u' {
+            return None;
+        }
+        u16::from_str_radix(std::str::from_utf8(&hex[2..]).ok()?, 16).ok()
+    }
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        let Some(unit) = escape_at(bytes, i) else {
+            // Some other escape, such as `\\\\`: skip both characters.
+            i += 2;
+            continue;
+        };
+        let paired = (0xD800..0xDC00).contains(&unit)
+            && escape_at(bytes, i + 6).is_some_and(|low| (0xDC00..0xE000).contains(&low));
+        if paired {
+            i += 12;
+        } else if (0xD800..0xE000).contains(&unit) {
+            out.push_str(&line[start..i]);
+            out.push_str("\\ufffd");
+            i += 6;
+            start = i;
+        } else {
+            i += 6;
+        }
+    }
+    out.push_str(&line[start..]);
+    out
 }
 
 fn cut(text: &str, max: usize) -> String {
