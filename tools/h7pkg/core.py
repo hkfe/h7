@@ -103,6 +103,23 @@ def safe_path(rel: str) -> PurePosixPath:
     return path
 
 
+def safe_name(name) -> str:
+    """A plugin name from the index or the user, refused unless it is a
+    plain name: it becomes a folder that install and remove delete."""
+    if not isinstance(name, str) or not NAME.match(name):
+        raise Failure(f"not a valid plugin name: {name!r}")
+    return name
+
+
+def plugin_folder(home: Path, name: str) -> Path:
+    """``<home>/scripts/<name>``, refused if it is not directly inside."""
+    root = plugins_dir(home)
+    path = root / name
+    if name in ("", ".", "..") or path.resolve().parent != root.resolve():
+        raise Failure(f"not a valid plugin name: {name!r}")
+    return path
+
+
 # ------------------------------------------------------------------- home
 
 
@@ -319,6 +336,7 @@ def resolve(names: list[str], registry: Registry, home: Home, h7_version: str | 
     planned: set[str] = set()
 
     def visit(name: str, stack: list[str], wanted: bool) -> None:
+        safe_name(name)
         if name in stack:
             raise Failure("plugins need each other in a cycle: " + " -> ".join(stack + [name]))
         if name in planned:
@@ -391,8 +409,10 @@ def reset_defaults(names: list[str], server: str | None, *, force: bool = False)
 
 def place(home: Home, name: str, files: dict[str, bytes]) -> None:
     """Writes a plugin's files into a fresh folder, then swaps it in."""
+    safe_name(name)
     root = plugins_dir(home.path)
     root.mkdir(parents=True, exist_ok=True)
+    final = plugin_folder(home.path, name)
     # Outside the plugin folder, so the server never loads it half-written.
     temp = home.path / ".installing" / name
     if temp.exists():
@@ -401,7 +421,6 @@ def place(home: Home, name: str, files: dict[str, bytes]) -> None:
         target = temp / Path(*safe_path(rel).parts)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
-    final = home.dir(name)
     if final.exists():
         shutil.rmtree(final)
     os.replace(temp, final)
@@ -557,7 +576,7 @@ def remove(names: list[str], home: Home, *, force: bool = False) -> list[str]:
                 )
     report = []
     for name in names:
-        shutil.rmtree(home.dir(name))
+        shutil.rmtree(plugin_folder(home.path, name))
         entry = home.lock["plugins"].pop(name, None)
         if (entry or {}).get("source") == FROM_DEFAULTS or (entry or {}).get("default"):
             if name not in home.lock["removed"]:

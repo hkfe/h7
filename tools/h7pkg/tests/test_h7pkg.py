@@ -200,6 +200,39 @@ class InstallTest(Base):
         (self.w.root / "plugin-registry/index.json").write_text(json.dumps(index))
         self.assertIn("needy needs ghost, which is not in the registry", self.fails("install", "needy"))
 
+    def test_unsafe_plugin_names_in_the_index_delete_nothing(self):
+        plugins = core.plugins_dir(self.w.home)
+        (plugins / "mine.luau").write_text("-- mine\n")
+        (self.w.home / "config.toml").write_text("# mine\n")
+        outside = Path(self.w.temp.name) / "outside"
+        outside.mkdir()
+        (outside / "keep.txt").write_text("keep\n")
+        index_path = self.w.root / "plugin-registry/index.json"
+        index = json.loads(index_path.read_text())
+        good = index["plugins"]["sparkle"]
+        for bad in [".", "..", "a/b", str(outside), outside.as_posix(), "Sparkle"]:
+            index["plugins"][bad] = dict(good, requires=[])
+            index["plugins"]["cool"] = dict(good, requires=[bad])
+            index_path.write_text(json.dumps(index))
+            self.assertIn("not a valid plugin name", self.fails("install", "cool"), bad)
+            self.assertIn("not a valid plugin name", self.fails("install", bad), bad)
+            del index["plugins"][bad]
+        self.assertTrue((plugins / "mine.luau").is_file())
+        self.assertTrue((plugins / "motion/init.luau").is_file())
+        self.assertTrue((self.w.home / "config.toml").is_file())
+        self.assertTrue((outside / "keep.txt").is_file())
+        self.assertNotIn("cool", self.w.lock()["plugins"])
+
+    def test_place_refuses_folders_outside_the_plugin_folder(self):
+        home = core.Home.open(self.w.home)
+        for bad in [".", "..", "a/b", str(self.w.home)]:
+            with self.assertRaises(core.Failure, msg=bad):
+                core.place(home, bad, {"init.luau": b"return {}\n"})
+        self.assertTrue((core.plugins_dir(self.w.home) / "motion/init.luau").is_file())
+        with self.assertRaises(core.Failure):
+            core.plugin_folder(self.w.home, "..")
+        self.assertEqual(core.plugin_folder(self.w.home, "My_Plugin").name, "My_Plugin")
+
     def test_a_plugin_for_a_newer_h7_is_refused(self):
         self.w.plugin("future", min_h7="9.0.0")
         self.w.build()
