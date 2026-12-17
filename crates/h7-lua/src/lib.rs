@@ -95,10 +95,16 @@ pub struct Setup {
     pub core: Option<Arc<Core>>,
     /// Gives scripts `h7.sessions()`.
     pub sessions: Option<SessionList>,
+    /// Told the chat id after a script renames or pins a chat, so every
+    /// window shows it.
+    pub chat_changed: Option<ChatChanged>,
 }
 
 /// Every session the server has.
 pub type SessionList = Arc<dyn Fn() -> Vec<SessionInfo> + Send + Sync>;
+
+/// Called with a chat's id after its name or pin changed.
+pub type ChatChanged = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// The window size a key came from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

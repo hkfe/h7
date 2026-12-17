@@ -164,31 +164,32 @@ fn chats(hub: &Hub, cwd: String, scope: Scope) -> ChatsListResult {
         Scope::Here => CoreScope::Here(cwd),
         Scope::All => CoreScope::All(cwd),
     };
-    let extras = hub.core.chat_extras();
     let chats = hub
         .core
-        .list_chats(scope)
+        .chats(scope)
         .into_iter()
-        .map(|c| {
-            let extra = extras.get(&c.id).cloned().unwrap_or_default();
-            Chat {
-                updated_at: c
-                    .modified
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0),
-                cwd: c
-                    .cwd
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                id: c.id,
-                title: c.title,
-                pinned: extra.pinned,
-                name: extra.name,
-            }
-        })
+        .map(|(c, e)| chat(c, e))
         .collect();
     ChatsListResult { chats }
+}
+
+/// A chat for the protocol.
+pub(crate) fn chat(c: h7_core::ChatSummary, extra: h7_core::ChatExtras) -> Chat {
+    Chat {
+        updated_at: c
+            .modified
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+        cwd: c
+            .cwd
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        id: c.id,
+        title: c.title,
+        pinned: extra.pinned,
+        name: extra.name,
+    }
 }
 
 /// The session to attach for `session.open`.

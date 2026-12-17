@@ -136,13 +136,15 @@ function recentRows(app: App, w: number, now: number): Line[] {
     const on = i === app.recentSelected
     const when = ago(chat.updated_at, now)
     const head: Line = [span(String(i + 1), ACC), span("   ")]
-    const room = Math.max(4, w - width(plain(head)) - width(when) - 4)
+    const pin = chat.pinned ? " · pinned" : ""
+    const room = Math.max(4, w - width(plain(head)) - width(when) - width(pin) - 4)
     const title = cutTo(chatTitle(chat) || "(untitled)", room)
-    const used = width(plain(head)) + width(title)
+    const used = width(plain(head)) + width(title) + width(pin)
     const leaders = Math.max(0, w - used - width(when) - 3)
     return [
       ...head,
       span(title, on ? { fg: "t0b", bold: true } : i === 0 ? T0 : T1),
+      ...(pin ? [span(pin, T3)] : []),
       span(" "),
       span("·".repeat(leaders), HAIR),
       span("  "),

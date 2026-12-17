@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Agent, Todo};
+use crate::{Agent, SessionInfo, Todo};
 
 /// One event of a session; sent in `event` messages and in transcripts.
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -97,6 +97,12 @@ pub enum Event {
     /// another: every window drops it.
     ApprovalResolved {
         request_id: String,
+    },
+    /// The session's record changed (its title, name, pin, model, mode,
+    /// ...): the whole new one. Not part of the transcript; the attach
+    /// reply has the current one.
+    SessionUpdated {
+        session: SessionInfo,
     },
     TurnEnded {
         /// The CLI's `usage` object of the turn, as it reported it.

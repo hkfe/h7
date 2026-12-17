@@ -281,6 +281,32 @@ fn chats_can_be_named_and_pinned_in_h7() {
     assert_eq!(chats[0].title, "Pinned one");
 }
 
+// A name with a line break or an escape sequence was kept raw and broke
+// the lists; a blank one showed a blank row.
+#[test]
+fn a_name_is_kept_as_one_clean_line_and_a_blank_one_removes_it() {
+    let world = World::new();
+    let here = world.folder("here", "text.jsonl");
+    world.stored_chat(&here, "c");
+    let kept = world
+        .core
+        .rename_chat("c", "  Release\n  prep \u{1b}[2J ")
+        .unwrap();
+    assert_eq!(kept.as_deref(), Some("Release prep [2J"));
+    let (chat, extras) = world.core.chat("c").unwrap();
+    assert_eq!(chat.title, "Release prep [2J");
+    assert_eq!(extras.name.as_deref(), Some("Release prep [2J"));
+    assert_eq!(world.core.rename_chat("c", " \t\n ").unwrap(), None);
+    assert_eq!(world.core.chat("c").unwrap().1.name, None);
+    assert_eq!(
+        h7_core::clean_name(&"é".repeat(100))
+            .unwrap()
+            .chars()
+            .count(),
+        81
+    );
+}
+
 #[test]
 fn opening_an_unknown_chat_is_an_error() {
     let world = World::new();

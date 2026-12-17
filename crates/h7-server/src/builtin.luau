@@ -51,8 +51,8 @@ end)
 h7.command("rename", "Name this chat in H7: /rename <name>", function(args, ctx)
   local id = chat_id(ctx)
   if id then
-    h7.rename_chat(id, args)
-    ctx.notify(args == "" and "name removed" or ("renamed to " .. args))
+    local name = h7.rename_chat(id, args)
+    ctx.notify(if name then "renamed to " .. name else "name removed")
   end
 end)
 

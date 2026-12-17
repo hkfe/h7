@@ -125,17 +125,27 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
         })?,
     )?;
     if let Some(core) = core {
-        let c = Arc::clone(&core);
+        let tell = setup.chat_changed.clone();
+        let changed = move |id: &str| {
+            if let Some(tell) = &tell {
+                tell(id)
+            }
+        };
+        let (c, told) = (Arc::clone(&core), changed.clone());
         h7.set(
             "rename_chat",
             lua.create_function(move |_, (id, name): (String, String)| {
-                c.rename_chat(&id, &name).map_err(mlua::Error::external)
+                let kept = c.rename_chat(&id, &name).map_err(mlua::Error::external)?;
+                told(&id);
+                Ok(kept)
             })?,
         )?;
         h7.set(
             "pin_chat",
             lua.create_function(move |_, (id, pinned): (String, bool)| {
-                core.pin_chat(&id, pinned).map_err(mlua::Error::external)
+                core.pin_chat(&id, pinned).map_err(mlua::Error::external)?;
+                changed(&id);
+                Ok(())
             })?,
         )?;
     }

@@ -109,7 +109,7 @@ async fn built_ins_ask_the_client_for_ui_actions_and_drive_the_session() {
     let id = opened["session"]["session_id"].clone();
     assert!(run(&mut client, &id, &dir, "model  haiku ").await);
     let status = client.events_until("status").await;
-    assert_eq!(status[0]["event"]["model"], "haiku");
+    assert_eq!(status.last().unwrap()["event"]["model"], "haiku");
 
     assert!(run(&mut client, &id, &dir, "pin").await);
     let warn = next_ui(&mut client).await;
@@ -408,4 +408,80 @@ async fn plugin_installs_from_a_registry_and_the_plugin_loads() {
     let texts = notices_until(&mut client, |t| t.contains("celebrate")).await;
     assert_eq!(texts.last().unwrap(), "removed celebrate");
     assert!(!server.home.join("scripts/celebrate").exists());
+}
+
+/// The next `chats_changed` message (others in between are skipped).
+async fn next_chats_changed(client: &mut Client) -> Value {
+    loop {
+        let message = client.next().await.expect("connection closed");
+        if message["type"] == "chats_changed" {
+            return message["chat"].clone();
+        }
+    }
+}
+
+/// `session_updated` records up to the first that `done` accepts.
+async fn record_until(client: &mut Client, done: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        let message = client.events_until("session_updated").await;
+        let session = message.last().unwrap()["event"]["session"].clone();
+        if done(&session) {
+            return session;
+        }
+    }
+}
+
+// The owner: /rename said "renamed to ..." but the title at the top kept
+// the first message, in this window and every other one.
+#[tokio::test]
+async fn a_rename_or_pin_reaches_every_window_and_every_list() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    let mut home = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    assert_eq!(opened["session"]["title"], "");
+    b.request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+    a.request(json!({"type":"session.send","session_id":id,"text":"fix the build\nplease"}))
+        .await
+        .unwrap();
+    // Before any name: the first message's first line.
+    let first = record_until(&mut a, |s| s["title"] != "").await;
+    assert_eq!(first["title"], "fix the build");
+    a.events_until("turn_ended").await;
+
+    assert!(run(&mut a, &id, &dir, "rename  Release\nprep ").await);
+    let renamed = record_until(&mut a, |s| s["name"].is_string()).await;
+    assert_eq!(renamed["title"], "Release prep");
+    assert!(renamed["rev"].as_u64().unwrap() > first["rev"].as_u64().unwrap());
+    let seen = record_until(&mut b, |s| s["name"].is_string()).await;
+    assert_eq!(seen, renamed);
+    let chat = next_chats_changed(&mut home).await;
+    assert_eq!(chat["title"], "Release prep");
+    assert_eq!(chat["id"], renamed["chat_id"]);
+
+    assert!(run(&mut b, &id, &dir, "pin").await);
+    assert_eq!(
+        record_until(&mut a, |s| s["pinned"] == true).await["title"],
+        "Release prep"
+    );
+    assert_eq!(next_chats_changed(&mut home).await["pinned"], true);
+
+    // A window that attaches later gets the record in the reply.
+    let mut late = server.client().await;
+    let attached = late
+        .request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+    assert_eq!(attached["session"]["title"], "Release prep");
+    assert_eq!(attached["session"]["pinned"], true);
+    let listed = late.request(json!({"type":"sessions.list"})).await.unwrap();
+    assert_eq!(listed["sessions"][0]["name"], "Release prep");
 }

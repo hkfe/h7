@@ -287,8 +287,14 @@ impl Host {
                 disabled,
                 core: Some(Arc::clone(core)),
                 bundled: Vec::new(),
-                sessions: Some(Arc::new(move || {
-                    hub.upgrade().map(|hub| hub.infos()).unwrap_or_default()
+                sessions: Some(Arc::new({
+                    let hub = hub.clone();
+                    move || hub.upgrade().map(|hub| hub.infos()).unwrap_or_default()
+                })),
+                chat_changed: Some(Arc::new(move |id: &str| {
+                    if let Some(hub) = hub.upgrade() {
+                        hub.chat_changed(id)
+                    }
                 })),
             })
         })

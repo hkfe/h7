@@ -14,6 +14,7 @@ import type { App } from "../state/app"
 import type { Line } from "../view/text"
 import { type Clipboard, NO_CLIPBOARD } from "../input/clipboard"
 import { FrameClock } from "./clock"
+import { tabTitle } from "./chrome"
 import { screen } from "./screen"
 import { DEFAULT_BG, DEFAULT_FG, type Palette, selectionColors, styledText } from "./theme"
 
@@ -112,7 +113,18 @@ export function Window(props: {
       toastTimer = setTimeout(wake, Math.max(0, app.toast.until - app.now()) + 10)
     }
     wake()
+    // The terminal's tab follows the chat's title.
+    const tab = tabTitle(app)
+    if (tab !== shownTab) {
+      try {
+        renderer.setTerminalTitle(tab)
+        shownTab = tab
+      } catch {
+        // Not while the renderer starts or stops; the next change tries again.
+      }
+    }
   }
+  let shownTab: string | undefined
   app.onChange(changed)
   /** Puts text on the clipboard: through the terminal (OSC 52) and the system's own. */
   const copyOut = (text: string) => {

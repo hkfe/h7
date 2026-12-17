@@ -123,18 +123,32 @@ fn text(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn one_line(text: &str) -> String {
+/// A title for one row: the first line with text, control characters
+/// gone, runs of spaces made one, and cut to 80 characters as a person
+/// sees them (an emoji or an accented letter is never split), with `…`.
+pub fn one_line(text: &str) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
     let line = text
         .lines()
         .find(|l| !l.trim().is_empty())
-        .unwrap_or_default()
-        .trim();
-    let mut title: String = line.chars().take(80).collect();
-    if line.chars().count() > 80 {
-        title.push('…');
+        .unwrap_or_default();
+    let clean: String = line
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let words: Vec<&str> = clean.split_whitespace().collect();
+    let line = words.join(" ");
+    let graphemes: Vec<&str> = line.graphemes(true).collect();
+    if graphemes.len() <= MAX_TITLE {
+        return line;
     }
+    let mut title = graphemes[..MAX_TITLE].concat();
+    title.push('…');
     title
 }
+
+/// The longest title, in graphemes.
+const MAX_TITLE: usize = 80;
 
 fn subdirs(dir: &Path) -> impl Iterator<Item = PathBuf> {
     entries(dir).filter(|p| p.is_dir())

@@ -12,6 +12,8 @@ import type { EventMessage } from "../src/connection/client"
 import { connectOrStart } from "../src/connection/start"
 import { ctrl } from "../src/input/key"
 import { App } from "../src/state/app"
+import { topLine } from "../src/ui/chrome"
+import { plain as plainText } from "../src/view/text"
 import { hasText, press, type, waitFor } from "./helpers"
 
 const SERVER = process.env.H7_SERVER
@@ -58,7 +60,10 @@ test.skipIf(!SERVER)(
       },
     })
     const events: EventMessage[] = []
-    client.onEvent((m) => events.push(m))
+    // The transcript's events; records (`session_updated`) are checked apart.
+    client.onEvent((m) => {
+      if (m.event.kind !== "session_updated") events.push(m)
+    })
     const kinds = (): string[] => events.map((m) => m.event.kind)
     try {
       expect(child).toBeDefined()
@@ -102,6 +107,9 @@ test.skipIf(!SERVER)(
       type(app, "/rename e2e chat")
       press(app, "enter")
       await until(() => hasText(app, "renamed to e2e chat"), "the rename notice")
+      // The owner's bug: the title at the top kept the first message.
+      await until(() => app.session!.title === "e2e chat", "the record with the new title")
+      expect(plainText(topLine(app, 80, Date.now()))).toContain("e2e chat")
       // fake-claude writes no chat files, so the name shows only in H7's own list.
       expect(readFileSync(join(home, "chats.json"), "utf8")).toContain("e2e chat")
 

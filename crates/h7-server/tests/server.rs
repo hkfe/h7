@@ -62,7 +62,9 @@ async fn a_session_streams_numbered_events_from_claude() {
         .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
         .await
         .unwrap();
-    let events = client.events_until("turn_ended").await;
+    let events: Vec<Value> = (client.events_until("turn_ended").await.into_iter())
+        .filter(|e| e["event"]["kind"] != "session_updated")
+        .collect();
     let kinds = kinds(&events);
     assert_eq!(kinds[..2], ["user", "status"]);
     assert!(kinds.contains(&"started".to_string()));
@@ -174,8 +176,17 @@ async fn several_clients_see_one_session_and_a_detached_one_sees_no_more() {
     a.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
         .await
         .unwrap();
-    let seen_a = a.events_until("turn_ended").await;
-    let seen_b = b.events_until("turn_ended").await;
+    // The same events, and the same records once both were attached (a
+    // also heard b and c come and go).
+    let since_send = |seen: Vec<Value>| -> Vec<Value> {
+        let at = seen
+            .iter()
+            .position(|e| e["event"]["kind"] == "user")
+            .unwrap();
+        seen[at..].to_vec()
+    };
+    let seen_a = since_send(a.events_until("turn_ended").await);
+    let seen_b = since_send(b.events_until("turn_ended").await);
     assert_eq!(seen_a, seen_b);
 
     let listed = c.request(json!({"type":"sessions.list"})).await.unwrap();

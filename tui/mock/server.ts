@@ -95,6 +95,17 @@ export class MockServer {
     return new Promise((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()))
   }
 
+  /** Changes a session's record, as a rename or pin on the server does. */
+  record(sessionId: string, change: Partial<SessionInfo>) {
+    const s = this.sessions.get(sessionId)
+    if (s) this.update(s, change)
+  }
+
+  /** Tells every client a chat changed, open or not. */
+  chatsChanged(chat: Chat) {
+    for (const c of this.connections) this.write(c, { type: "chats_changed", chat })
+  }
+
   /** Sends a plugin UI piece to every client. */
   ui(piece: UiPiece, sessionId?: string): string {
     const ui_id = `ui-${this.nextId++}`
@@ -127,6 +138,13 @@ export class MockServer {
 
   private error(c: Connection, id: number, code: Extract<ServerMessage, { type: "error" }>["code"], message: string) {
     this.write(c, { type: "error", id, code, message })
+  }
+
+  /** Changes the session's record and sends it whole, with a higher rev. */
+  update(session: Session, change: Partial<SessionInfo>) {
+    session.info = { ...session.info, ...change, rev: (session.info.rev ?? 0) + 1 }
+    const event: Event = { kind: "session_updated", session: session.info }
+    for (const c of session.clients) this.write(c, { type: "event", session_id: session.info.session_id, seq: session.seq, event })
   }
 
   private emit(session: Session, event: Event) {
@@ -168,6 +186,9 @@ export class MockServer {
         const s: Session = {
           info: {
             session_id: id,
+            rev: 0,
+            title: stored?.name || stored?.title || "",
+            pinned: stored?.pinned ?? false,
             ...(stored ? { chat_id: stored.id } : {}),
             cwd: stored?.cwd ?? m.cwd,
             model: this.script.model,
@@ -354,6 +375,8 @@ export class MockServer {
     const turn = ++s.turn
     s.info.busy = true
     this.emit(s, { kind: "user", text })
+    // As the server does: before a name, the first message is the title.
+    if (!s.info.title) this.update(s, { title: text.split("\n").find((l) => l.trim())?.trim() ?? "" })
     this.status(s)
     if (!s.started) {
       s.started = true

@@ -248,6 +248,20 @@ fn server_messages() {
         },
         json!({"type":"ui","ui_id":"u1","piece":{"kind":"action","name":"clear_screen"}}),
     );
+    check(
+        S::ChatsChanged {
+            chat: Chat {
+                id: "c1".into(),
+                title: "Release prep".into(),
+                cwd: "/w".into(),
+                updated_at: 5,
+                pinned: false,
+                name: Some("Release prep".into()),
+            },
+        },
+        json!({"type":"chats_changed","chat":{"id":"c1","title":"Release prep","cwd":"/w",
+               "updated_at":5,"pinned":false,"name":"Release prep"}}),
+    );
 }
 
 #[test]
@@ -677,21 +691,39 @@ fn shapes_and_results() {
         busy: false,
         waiting: false,
         attached_clients: 1,
+        ..SessionInfo::default()
     };
     check(
         SessionResult {
             session: session.clone(),
             transcript: vec![Event::User { text: "hi".into() }],
         },
-        json!({"session":{"session_id":"s1","cwd":"/w","mode":"default","busy":false,
-               "waiting":false,"attached_clients":1},"transcript":[{"kind":"user","text":"hi"}]}),
+        json!({"session":{"session_id":"s1","rev":0,"title":"","pinned":false,"cwd":"/w",
+               "mode":"default","busy":false,"waiting":false,"attached_clients":1},"transcript":[{"kind":"user","text":"hi"}]}),
+    );
+    check(
+        Event::SessionUpdated {
+            session: SessionInfo {
+                rev: 3,
+                chat_id: Some("c1".into()),
+                title: "Release prep".into(),
+                name: Some("Release prep".into()),
+                pinned: true,
+                effort: Some("high".into()),
+                ..session.clone()
+            },
+        },
+        json!({"kind":"session_updated","session":{"session_id":"s1","rev":3,"chat_id":"c1",
+               "title":"Release prep","name":"Release prep","pinned":true,"cwd":"/w",
+               "mode":"default","effort":"high","busy":false,"waiting":false,
+               "attached_clients":1}}),
     );
     check(
         SessionsListResult {
             sessions: vec![session],
         },
-        json!({"sessions":[{"session_id":"s1","cwd":"/w","mode":"default","busy":false,
-               "waiting":false,"attached_clients":1}]}),
+        json!({"sessions":[{"session_id":"s1","rev":0,"title":"","pinned":false,"cwd":"/w",
+               "mode":"default","busy":false,"waiting":false,"attached_clients":1}]}),
     );
     check(
         CommandsListResult {

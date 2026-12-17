@@ -32,6 +32,7 @@ export type ServerMessage =
   | { "type": "error", id?: number, code: ErrorCode, message: string }
   | { "type": "event", session_id: string, seq: number, event: Event }
   | { "type": "ui", ui_id: string, session_id?: string, piece: UiPiece }
+  | { "type": "chats_changed", chat: Chat }
 
 export type Event =
   | { "kind": "started", session_id: string, model: string, cwd: string, tools: Array<string>, mcp_servers: Array<string>, slash_commands: Array<string> }
@@ -48,6 +49,7 @@ export type Event =
   | { "kind": "question", request_id: string, questions: Array<Question>, agent_id?: string, tool_use_id?: string }
   | { "kind": "approval_cancelled", request_id: string }
   | { "kind": "approval_resolved", request_id: string }
+  | { "kind": "session_updated", session: SessionInfo }
   | { "kind": "turn_ended", usage: unknown, cost_usd: number, duration_ms: number, context_used: number, context_window: number }
   | { "kind": "status", model?: string, mode: string, busy: boolean }
   | { "kind": "ended", reason: string }
@@ -81,10 +83,15 @@ export type Chat = {
 
 export type SessionInfo = {
   session_id: string,
+  rev: number,
   chat_id?: string,
+  title: string,
+  name?: string,
+  pinned: boolean,
   cwd: string,
   model?: string,
   mode: string,
+  effort?: string,
   busy: boolean,
   waiting: boolean,
   attached_clients: number,
