@@ -30,13 +30,23 @@ pub enum Entry {
 /// Loads a chat's entries. Lines it does not know are skipped.
 pub fn load_transcript(path: &Path) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
-    for line in BufReader::new(File::open(path)?).lines() {
-        let Ok(value) = serde_json::from_str::<Value>(&line?) else {
+    let mut reader = BufReader::new(File::open(path)?);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            return Ok(entries);
+        }
+        // A line cut mid-character (a crash while Claude wrote it) is
+        // skipped, not the whole chat.
+        let Ok(text) = std::str::from_utf8(&line) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(text) else {
             continue;
         };
         entries.extend(line_entries(&value));
     }
-    Ok(entries)
 }
 
 /// How full the context was after the chat's last answer: the input

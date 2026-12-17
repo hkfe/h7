@@ -50,15 +50,20 @@ fn folder_brings(core: &Core, cwd: &Path, plugin: &str) -> bool {
             || folder.join(plugin).join("init.luau").is_file())
 }
 
+/// Whether `plugin`, run for folder `cwd`, may turn Claude's approvals off
+/// (`bypassPermissions`): H7's default plugins may; others once the user
+/// said so.
+pub fn may_bypass(core: &Core, cwd: &Path, plugin: &str) -> bool {
+    default_plugin(core, cwd, plugin) || core.plugin_allowed(plugin, "bypass")
+}
+
 /// How plugins in `cwd` turn Claude's approvals off (`bypassPermissions`):
 /// H7's default plugins may; others once the user said so
 /// (`[plugins.allowed]` in config.toml).
 fn bypass_access(core: &Arc<Core>, cwd: &Path) -> BypassAccess {
     let allowed = {
         let (core, cwd) = (Arc::clone(core), cwd.to_path_buf());
-        move |plugin: &str| {
-            default_plugin(&core, &cwd, plugin) || core.plugin_allowed(plugin, "bypass")
-        }
+        move |plugin: &str| may_bypass(&core, &cwd, plugin)
     };
     let allow = {
         let core = Arc::clone(core);

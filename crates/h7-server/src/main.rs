@@ -105,9 +105,11 @@ async fn serve(home: &Path, core: Core) -> ExitCode {
         std::process::id()
     ));
     let hub = Hub::new(core);
-    // The last server's threads come back while clients connect.
+    // The last server's threads are back before any client is served: one
+    // that reopens its chat finds it as it was. Clients that connect
+    // meanwhile wait.
     let reopening = Arc::clone(&hub);
-    std::thread::spawn(move || reopening.reopen());
+    let _ = tokio::task::spawn_blocking(move || reopening.reopen()).await;
     let stop = Arc::new(Notify::new());
     loop {
         tokio::select! {

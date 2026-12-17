@@ -158,8 +158,13 @@ into lines when queued, so what waits is what it costs.
   that never had a chat holds nothing worth keeping: it is dropped instead.
   Every session's `claude` stops when the server stops.
 - Threads outlive the server: each session with a chat is kept in
-  `<home>/threads.json` (its chat id, folder, first message, model, mode,
-  effort, rules, and who started it in the background and as what),
+  `<home>/threads.json` (its chat id, folder, title as listed, model,
+  mode, effort, rules, and who started it in the background, as what,
+  and whether that ended). `bypassPermissions` is kept only for a thread a
+  plugin started in it, and comes back only while that plugin may still
+  turn approvals off (a default plugin, or `bypass` in `[plugins.allowed]`);
+  any other thread comes back, and wakes from dormancy, in the config's
+  mode. The list is
   written when that changes, outside the hub's lock, through a temporary
   file of the server's own that is flushed to disk and renamed over the
   last list (tried again for a moment on Windows if another program has
@@ -167,8 +172,11 @@ into lines when queued, so what waits is what it costs.
   parse is skipped; a file that does not parse at all is moved to
   `threads.json.bad`. The next server
   reads it first and holds each again as a dormant session, the same
-  state as one gone dormant when idle, on a thread of its own while
-  clients connect; nothing overwrites the file until all are back. Only
+  state as one gone dormant when idle, before it serves any client (so a
+  window that reopens its chat at once gets its settings). Nothing of a
+  chat is read for this, only the listing of Claude's project folders: a
+  thread whose chat file or folder is gone is not held again (logged).
+  Nothing overwrites the file until all are back. Only
   `session.close` forgets a thread. Session ids (`s1`, ...) are new on
   each server: a window finds its thread again by chat id (see The TUI).
 - `session.close` ends a session at once. The TUI leaves a session

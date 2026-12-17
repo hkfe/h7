@@ -4,9 +4,10 @@
 //! where it was once used.
 //!
 //! Only what Claude does not keep is written: each chat's id and folder,
-//! its first message (its title until the chat is read), model, mode,
-//! effort, "don't ask again" rules, and whether a plugin started it in the
-//! background. The chat itself is in Claude's files; a dormant thread
+//! its title (so it is listed without reading the chat), model, mode
+//! (`bypassPermissions` only for a thread a plugin started in it), effort,
+//! "don't ask again" rules, and whether a plugin started it in the
+//! background (and if that ended). The chat itself is in Claude's files; a dormant thread
 //! reads it when a window opens it or a message comes, and its `claude`
 //! starts with `--resume`. Only a thread closed with `session.close` is
 //! forgotten (or one dropped before it ever had a chat).
@@ -37,13 +38,18 @@ pub struct Kept {
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// A plugin started it in the background: who and what (what it did
-    /// last is not kept).
+    /// A plugin started it in the background: who, what, and whether it
+    /// ended (what it did last is not kept).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Background>,
-    /// Its first message, the title until its chat is read again.
+    /// Its title as last listed (Claude's, else its first message): the
+    /// next server lists it so without reading the chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// A plugin started it in `bypassPermissions`: only then is that mode
+    /// kept, and only while the plugin may still use it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plugin_bypass: bool,
     /// Its "don't ask again" rules.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<Rule>,
@@ -153,12 +159,14 @@ fn replace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// What of a background thread is kept: who started it and what it is.
+/// What of a background thread is kept: who started it, what it is, and
+/// whether it ended.
 pub fn background(background: &Background) -> Background {
     Background {
         by: background.by.clone(),
         name: background.name.clone(),
         started_at: background.started_at,
+        ended: background.ended,
         ..Default::default()
     }
 }
@@ -182,6 +190,7 @@ mod tests {
                 effort: Some("high".into()),
                 background: None,
                 title: Some("fix the build".into()),
+                plugin_bypass: false,
                 rules: vec![
                     Rule::Tool("Edit".into()),
                     Rule::Command {
@@ -203,6 +212,7 @@ mod tests {
                     ..Default::default()
                 }),
                 title: None,
+                plugin_bypass: true,
                 rules: Vec::new(),
             },
         ];
@@ -248,6 +258,7 @@ mod tests {
             effort: None,
             background: None,
             title: Some("x".repeat(10_000)),
+            plugin_bypass: false,
             rules: Vec::new(),
         };
         std::thread::scope(|scope| {
@@ -272,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn what_a_background_thread_did_last_is_not_kept() {
+    fn what_a_background_thread_did_last_is_not_kept_but_its_end_is() {
         let kept = background(&Background {
             by: "p".into(),
             name: "n".into(),
@@ -283,7 +294,7 @@ mod tests {
         });
         assert_eq!(kept.action, None);
         assert_eq!(kept.tools, 0);
-        assert!(!kept.ended);
+        assert!(kept.ended, "a finished job would come back as running");
         assert_eq!((kept.by.as_str(), kept.name.as_str()), ("p", "n"));
     }
 }

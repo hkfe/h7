@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use h7_history::{
-    Entry, Kind, Source, find_chat, find_commands, list_chats, load_transcript, one_line,
+    Entry, Kind, Source, chat_ids, find_chat, find_commands, list_chats, load_transcript, one_line,
     project_key, with_cli_commands,
 };
 use serde_json::json;
@@ -251,4 +251,34 @@ fn a_title_is_one_clean_line_cut_by_what_a_person_sees_as_a_character() {
     let accent = format!("{}e\u{301}tail", "a".repeat(79));
     assert_eq!(one_line(&accent), format!("{}e\u{301}…", "a".repeat(79)));
     assert_eq!(one_line(&"b".repeat(80)), "b".repeat(80));
+}
+
+// One line cut mid-character used to fail the whole chat: a thread on it
+// could never wake again.
+#[test]
+fn a_line_that_is_not_utf8_skips_only_itself() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("c.jsonl");
+    let user = json!({"type":"user","message":{"role":"user","content":"hello"}});
+    let mut bytes = format!("{user}\n").into_bytes();
+    bytes.extend_from_slice(b"{\"type\":\"assistant\",\"x\":\"\xe2\x82\"}\n");
+    bytes.extend_from_slice(format!("{user}\n").as_bytes());
+    fs::write(&path, bytes).unwrap();
+    let entries = load_transcript(&path).unwrap();
+    assert_eq!(
+        entries,
+        vec![Entry::User("hello".into()), Entry::User("hello".into())]
+    );
+}
+
+#[test]
+fn chat_ids_lists_every_stored_chat_without_reading_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let claude = temp.path().join("claude");
+    add_chat(&claude, Path::new("/a"), "tools.jsonl", "id-a", 0);
+    add_chat(&claude, Path::new("/b"), "tools.jsonl", "id-b", 0);
+    let ids = chat_ids(&claude);
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains("id-a") && ids.contains("id-b"));
+    assert!(chat_ids(&temp.path().join("nothing")).is_empty());
 }
