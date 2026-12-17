@@ -57,3 +57,60 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: node_modules/.bin/bun test
+
+  # The TUI against the real h7-server (tui/test/*.e2e.test.ts), with
+  # fake-claude as `claude`. The tests start the server hidden, each with its
+  # own temp H7_HOME, and stop it at the end; the last step kills any left.
+  e2e:
+    name: e2e (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      # Same as the rust job, so its cache key matches.
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Reuses the rust job's cache (same key); only the rust job saves it.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: false
+      - run: cargo build -p h7-server -p fake-claude
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: tui
+      - name: bun test (e2e)
+        working-directory: tui
+        env:
+          H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
+          # Nothing may touch the runner's ~/.h7, even by mistake.
+          H7_HOME: ${{ runner.temp }}/h7-home
+        run: |
+          set -o pipefail
+          node_modules/.bin/bun test e2e.test 2>&1 | tee "$RUNNER_TEMP/e2e.log"
+          # A skipped e2e test is a failure here: that is what this job is for.
+          if grep -Eq '^ *[1-9][0-9]* skip' "$RUNNER_TEMP/e2e.log"; then
+            echo "::error::e2e tests were skipped"; exit 1
+          fi
+          grep -Eq '^ *[1-9][0-9]* pass' "$RUNNER_TEMP/e2e.log"
+      - name: Kill leftover servers
+        if: always()
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            taskkill //F //IM h7-server.exe //T 2>/dev/null || true
+            taskkill //F //IM fake-claude.exe //T 2>/dev/null || true
+          else
+            pkill -9 -x h7-server || true
+            pkill -9 -x fake-claude || true
+          fi
