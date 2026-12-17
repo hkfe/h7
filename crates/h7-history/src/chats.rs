@@ -73,7 +73,7 @@ fn summarize(path: &Path, here: bool) -> Option<ChatSummary> {
     }
     Some(ChatSummary {
         id,
-        title: titles.best()?,
+        title: titles.best(&id)?,
         cwd,
         modified,
         path: path.to_path_buf(),
@@ -89,6 +89,8 @@ struct Titles {
     ai: Option<String>,
     summary: Option<String>,
     first_message: Option<String>,
+    /// A user line was seen, even one with nothing to show as a title.
+    any_user: bool,
 }
 
 impl Titles {
@@ -111,16 +113,26 @@ impl Titles {
                 if let Some(message) = user_text(&value) {
                     self.first_message = Some(message);
                     *cwd = value["cwd"].as_str().map(PathBuf::from);
+                } else if !self.any_user && value["isMeta"] != true {
+                    *cwd = value["cwd"].as_str().map(PathBuf::from);
                 }
+                self.any_user |= value["isMeta"] != true;
             }
             _ => {}
         }
     }
 
-    /// `None` when the chat has no user message: nothing to show.
-    fn best(self) -> Option<String> {
-        let first = self.first_message?;
-        let title = self.custom.or(self.ai).or(self.summary).unwrap_or(first);
+    /// `None` when the chat has no user line: nothing to show. One whose
+    /// user lines have no text to show (CLI output only) is titled by its
+    /// id.
+    fn best(self, id: &str) -> Option<String> {
+        if self.first_message.is_none() && !self.any_user {
+            return None;
+        }
+        let given = self.custom.or(self.ai).or(self.summary);
+        let title = given
+            .or(self.first_message)
+            .unwrap_or_else(|| id.to_string());
         Some(one_line(&title))
     }
 }
