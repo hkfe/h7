@@ -36,6 +36,9 @@ pub struct SessionInfo {
     /// Claude's session id, once known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<String>,
+    /// Ids the chat had before, if Claude gave it a new one on resume.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     /// The chat's title, one line: its H7 name, else Claude's title, else
     /// its first message; empty before the first message.
     #[serde(default)]

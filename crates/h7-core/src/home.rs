@@ -116,6 +116,22 @@ pub fn update_extras(
     save_extras(home, &extras)
 }
 
+/// Moves chat `from`'s extras to `to`, when Claude gives a resumed chat a
+/// new id: its name and pin follow it. What `to` already has wins.
+pub fn move_extras(home: &Path, from: &str, to: &str) -> io::Result<()> {
+    let mut extras = read_extras(home)?;
+    let Some(old) = extras.remove(from) else {
+        return Ok(());
+    };
+    let new = extras.entry(to.to_string()).or_default();
+    new.name = new.name.take().or(old.name);
+    new.pinned |= old.pinned;
+    for (key, value) in old.other {
+        new.other.entry(key).or_insert(value);
+    }
+    save_extras(home, &extras)
+}
+
 pub fn save_extras(home: &Path, extras: &AllExtras) -> io::Result<()> {
     fs::create_dir_all(home)?;
     let text = serde_json::to_string_pretty(extras).map_err(io::Error::other)?;

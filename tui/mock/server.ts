@@ -187,6 +187,7 @@ export class MockServer {
           info: {
             session_id: id,
             rev: 0,
+            aliases: [],
             title: stored?.name || stored?.title || "",
             pinned: stored?.pinned ?? false,
             ...(stored ? { chat_id: stored.id } : {}),

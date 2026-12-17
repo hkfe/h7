@@ -455,3 +455,12 @@ test("the input box wraps a long message by word in a narrow window", async () =
   const box = rows.filter((r) => r.startsWith("│")).map((r) => r.slice(4, -1).trimEnd())
   expect(box).toEqual(["please implement the evaluations", "from bunsen-cli and do the", "research"])
 })
+
+// The TUI kept the first id it saw, so the exit line named an id the
+// chat no longer had if Claude resumed it under a new one.
+test("the chat's id is the one Claude started with last", async () => {
+  w = await world()
+  serverSays(w, { kind: "started", session_id: "old-id", model: "m", cwd: "/w", tools: [], mcp_servers: [], slash_commands: [] })
+  serverSays(w, { kind: "started", session_id: "new-id", model: "m", cwd: "/w", tools: [], mcp_servers: [], slash_commands: [] })
+  expect(w.app.session!.chat_id).toBe("new-id")
+})
