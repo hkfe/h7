@@ -49,12 +49,14 @@ struct Slot;
 
 impl Slot {
     fn take() -> Option<Slot> {
-        IN_FLIGHT
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                (n < MAX_IN_FLIGHT).then_some(n + 1)
-            })
-            .ok()
-            .map(|_| Slot)
+        let mut n = IN_FLIGHT.load(Ordering::SeqCst);
+        while n < MAX_IN_FLIGHT {
+            match IN_FLIGHT.compare_exchange(n, n + 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return Some(Slot),
+                Err(now) => n = now,
+            }
+        }
+        None
     }
 }
 
