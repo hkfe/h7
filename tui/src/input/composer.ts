@@ -10,6 +10,24 @@ const PASTE_CHARS = 1000
 const normalize = (text: string) => text.replace(/\r\n/g, "\n").replace(/\r/g, "\n")
 const lineCount = (text: string) => (text.length === 0 ? 0 : text.replace(/\n$/, "").split("\n").length)
 
+/** A character of a line, where it is, and whether a row may end after it. */
+type Unit = { at: number; c: string; w: number; breaks: boolean }
+
+/** A row as shown: from `start` to `end` in the text; `soft` when the line goes on in the next row. */
+type Row = { start: number; end: number; text: string; width: number; soft: boolean; columns: number }
+
+/** Units `from` to `to` as a row; a space hanging past the edge is not drawn. */
+function row(units: Unit[], from: number, to: number, end: number, soft: boolean, columns: number): Row {
+  let text = ""
+  let used = 0
+  for (const u of units.slice(from, to)) {
+    if (used + u.w > columns) break
+    text += u.c
+    used += u.w
+  }
+  return { start: units[from]?.at ?? end, end, text, width: used, soft, columns }
+}
+
 export class Composer {
   private _text = ""
   /** Offset of the cursor in `text` (UTF-16 units, on a code point boundary). */
@@ -20,6 +38,8 @@ export class Composer {
   private recall: number | undefined
   /** Large pastes: the placeholder in `text` and what it stands for. */
   private pastes: { label: string; text: string }[] = []
+  /** The width the composer was last laid out at, for Up and Down. */
+  private columns: number | undefined
 
   text(): string {
     return this._text
@@ -125,8 +145,16 @@ export class Composer {
     this.cursor = nl === -1 ? this._text.length : nl
   }
 
-  /** Up: the line above, or the previous sent message on the first line. */
+  /** Up: the row above (wrapped rows count once the composer was laid
+   * out), or the previous sent message on the first row. */
   up() {
+    if (this.columns !== undefined) {
+      const rows = this.rows(this.columns)
+      const [row, column] = this.place(rows)
+      if (row === 0) return this.recallStep(-1)
+      this.cursor = this.atColumn(rows[row - 1]!, column)
+      return
+    }
     const start = this.lineStart()
     if (start === 0) return this.recallStep(-1)
     const column = [...this._text.slice(start, this.cursor)].length
@@ -134,8 +162,15 @@ export class Composer {
     this.cursor = columnOffset(this._text, above, column)
   }
 
-  /** Down: the line below, or the next sent message on the last line. */
+  /** Down: the row below, or the next sent message on the last row. */
   down() {
+    if (this.columns !== undefined) {
+      const rows = this.rows(this.columns)
+      const [row, column] = this.place(rows)
+      if (row === rows.length - 1) return this.recallStep(1)
+      this.cursor = this.atColumn(rows[row + 1]!, column)
+      return
+    }
     const nl = this._text.indexOf("\n", this.cursor)
     if (nl === -1) return this.recallStep(1)
     const column = [...this._text.slice(this.lineStart(), this.cursor)].length
@@ -154,39 +189,97 @@ export class Composer {
     this.cursor = this._text.length
   }
 
-  /** The text wrapped to `columns`, and the cursor's [row, column]. */
+  /** The text wrapped to `columns` by word, and the cursor's [row, column].
+   * A word breaks only when it is longer than a row; a paste's
+   * placeholder never breaks at its spaces. */
   layout(columns: number): { rows: string[]; cursor: [number, number] } {
     columns = Math.max(1, columns)
-    const rows = [""]
-    let used = 0
-    let cursor: [number, number] = [0, 0]
-    let offset = 0
-    const chars = [...this._text]
-    for (let i = 0; i <= chars.length; i++) {
-      if (offset === this.cursor) {
-        if (used >= columns) {
-          rows.push("")
-          used = 0
+    this.columns = columns
+    const rows = this.rows(columns)
+    const cursor = this.place(rows)
+    const shown = rows.map((r) => r.text)
+    // The cursor after a full last row starts the next one.
+    if (cursor[0] >= shown.length) shown.push("")
+    return { rows: shown, cursor }
+  }
+
+  /** The rows `columns` wide: where each starts and ends in `text`, and what shows. */
+  private rows(columns: number): Row[] {
+    const rows: Row[] = []
+    const keep = this.unbreakable()
+    let start = 0
+    for (const line of this._text.split("\n")) {
+      const units: Unit[] = []
+      let offset = start
+      for (const c of line) {
+        units.push({ at: offset, c, w: width(c), breaks: c === " " && !keep(offset) })
+        offset += c.length
+      }
+      const end = offset
+      let from = 0
+      while (true) {
+        let used = 0
+        let i = from
+        let cut = -1
+        for (; i < units.length; i++) {
+          const u = units[i]!
+          if (used + u.w > columns && i > from) {
+            // A space may hang past the edge; the row ends after it.
+            if (u.c === " " && !keep(u.at)) cut = i + 1
+            break
+          }
+          used += u.w
+          if (u.breaks) cut = i + 1
         }
-        cursor = [rows.length - 1, used]
+        if (i >= units.length) {
+          rows.push(row(units, from, units.length, end, false, columns))
+          break
+        }
+        const next = cut > from ? cut : i
+        rows.push(row(units, from, next, units[next]?.at ?? end, true, columns))
+        from = next
       }
-      if (i === chars.length) break
-      const c = chars[i]!
-      offset += c.length
-      if (c === "\n") {
-        rows.push("")
-        used = 0
-        continue
-      }
-      const w = width(c)
-      if (used + w > columns) {
-        rows.push("")
-        used = 0
-      }
-      rows[rows.length - 1] += c
-      used += w
+      start = end + 1
     }
-    return { rows, cursor }
+    return rows
+  }
+
+  /** The cursor's [row, column] in `rows`. */
+  private place(rows: Row[]): [number, number] {
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r]!
+      if (this.cursor < row.start || this.cursor > row.end) continue
+      // At the end of a row that wrapped, or of one that is full: the next row.
+      if (this.cursor === row.end && (row.soft || row.width >= row.columns)) {
+        if (row.soft) continue
+        return [r + 1, 0]
+      }
+      return [r, width(this._text.slice(row.start, this.cursor))]
+    }
+    return [rows.length - 1, rows[rows.length - 1]?.width ?? 0]
+  }
+
+  /** The offset `column` columns into `row`, or its last place. */
+  private atColumn(row: Row, column: number): number {
+    let offset = row.start
+    let used = 0
+    for (const c of this._text.slice(row.start, row.end)) {
+      if (used + width(c) > column) return offset
+      used += width(c)
+      offset += c.length
+    }
+    // The end of a wrapped row is the next row's start: stay on this one.
+    return row.soft ? Math.max(row.start, offset - (this._text.slice(row.start, row.end).at(-1)?.length ?? 0)) : offset
+  }
+
+  /** True for an offset inside a paste's placeholder. */
+  private unbreakable(): (offset: number) => boolean {
+    const spans: [number, number][] = []
+    for (const { label } of this.pastes) {
+      const at = this._text.indexOf(label)
+      if (at !== -1) spans.push([at, at + label.length])
+    }
+    return (offset) => spans.some(([a, b]) => offset >= a && offset < b)
   }
 
   private removeRange(from: number, to: number) {

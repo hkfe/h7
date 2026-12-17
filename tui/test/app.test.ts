@@ -445,3 +445,13 @@ test("only the tool call an approval is about shows as waiting", async () => {
   expect(text.filter((t) => t.includes("waiting for you"))).toHaveLength(1)
   expect(text.find((t) => t.includes("waiting for you"))).toContain("rm -rf build")
 })
+
+// The owner: in a narrow window the input box split words across rows.
+test("the input box wraps a long message by word in a narrow window", async () => {
+  w = await world()
+  type(w.app, "please implement the evaluations from bunsen-cli and do the research")
+  const { frameText, screen } = await import("../src/ui/screen")
+  const rows = frameText(screen(w.app, 40, 24))
+  const box = rows.filter((r) => r.startsWith("│")).map((r) => r.slice(4, -1).trimEnd())
+  expect(box).toEqual(["please implement the evaluations", "from bunsen-cli and do the", "research"])
+})
