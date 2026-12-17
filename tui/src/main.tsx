@@ -8,6 +8,7 @@ import { type Args, parseArgs, USAGE } from "./args"
 import { h7Home, serverAddress } from "./connection/address"
 import { CLIENT_VERSION, Client } from "./connection/client"
 import { connectOrStart } from "./connection/start"
+import { runPlugin } from "./plugin"
 import { fromTerminal } from "./input/terminal"
 import { App } from "./state/app"
 import { Window } from "./ui/window"
@@ -82,6 +83,8 @@ async function main() {
       return console.log(`h7 ${CLIENT_VERSION}`)
     case "stop":
       return stop()
+    case "plugin":
+      return process.exit(runPlugin(args.argv))
     case "run":
       return run(args)
   }

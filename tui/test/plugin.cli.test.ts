@@ -1,0 +1,44 @@
+import { expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { CANDIDATES, candidates, handlerPath, NO_PYTHON } from "../src/plugin"
+
+function touch(path: string) {
+  mkdirSync(join(path, ".."), { recursive: true })
+  writeFileSync(path, "")
+}
+
+test("Python is looked for as h7-server does: py -3, python3, python, without Store stubs", () => {
+  expect(CANDIDATES).toEqual([
+    ["py", ["-3"]],
+    ["python3", []],
+    ["python", []],
+  ])
+  const temp = mkdtempSync(join(tmpdir(), "h7-plugin-"))
+  try {
+    const exe = process.platform === "win32" ? ".exe" : ""
+    const store = join(temp, "Microsoft", "WindowsApps")
+    const a = join(temp, "a")
+    const b = join(temp, "b")
+    touch(join(store, `python3${exe}`))
+    touch(join(a, `python${exe}`))
+    touch(join(b, `py${exe}`))
+    touch(join(b, `python${exe}`))
+    const sep = process.platform === "win32" ? ";" : ":"
+    expect(candidates([store, a, b].join(sep))).toEqual([
+      { program: join(b, `py${exe}`), args: ["-3"] },
+      { program: join(a, `python${exe}`), args: [] },
+    ])
+    expect(candidates(undefined)).toEqual([])
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test("the handler is found in the repo during development, or by H7_PKG", () => {
+  expect(handlerPath({}, "/nowhere/h7")).toMatch(/tools[\\/]h7pkg$/)
+  expect(handlerPath({ H7_PKG: "/nowhere" }, "/nowhere/h7")).toMatch(/tools[\\/]h7pkg$/)
+  expect(NO_PYTHON).toContain("python.org")
+})

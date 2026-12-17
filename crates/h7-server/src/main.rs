@@ -2,6 +2,7 @@
 //! JSON lines over a local pipe (see `h7-protocol`). Sessions keep running
 //! when clients go away; `server.stop` ends it.
 //!
+//! `h7-server --version` prints its version.
 //! `h7-server seed [--reset] [--force] [name...]` installs the default
 //! plugins into the H7 home and exits (see [`seed`]); the server seeds by
 //! itself at every start.
@@ -12,6 +13,7 @@ mod events;
 mod hub;
 mod listener;
 mod log;
+mod pkg;
 mod plugins;
 mod requests;
 mod seed;
@@ -29,8 +31,13 @@ use crate::listener::Listener;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("seed") {
-        return seed_command(&args[1..]);
+    match args.first().map(String::as_str) {
+        Some("seed") => return seed_command(&args[1..]),
+        Some("--version" | "-V") => {
+            println!("h7-server {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
     }
     let home = match transport::canonical_home(&transport::resolve_home()) {
         Ok(home) => home,
