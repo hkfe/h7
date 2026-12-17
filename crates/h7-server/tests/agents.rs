@@ -6,7 +6,9 @@
 mod support;
 
 use serde_json::{Value, json};
-use support::{Server, kinds};
+use std::fs;
+
+use support::{Server, kinds, project_key};
 
 fn of_kind<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
     events
@@ -141,4 +143,69 @@ async fn dont_ask_again_lets_the_subagent_run_on() {
         Some("running"),
         "{states:?}"
     );
+}
+
+// Reopening a chat from history lost its subagents (Ctrl+B was empty and
+// their rows could not be opened), its todos and how full its context was.
+#[tokio::test]
+async fn a_chat_reopened_from_history_has_its_agents_todos_and_context() {
+    let server = Server::start();
+    let dir = server.temp.path().join("old");
+    fs::create_dir_all(&dir).unwrap();
+    let project = server.claude_dir().join("projects").join(project_key(&dir));
+    fs::create_dir_all(&project).unwrap();
+    let assistant = |content: Value, usage: Value| {
+        json!({"type":"assistant","sessionId":"chat-1",
+               "message":{"role":"assistant","content":content,"usage":usage}})
+    };
+    let lines = [
+        json!({"type":"user","message":{"role":"user","content":"audit it"},"cwd":dir,"sessionId":"chat-1"}),
+        assistant(
+            json!([{"type":"tool_use","id":"toolu_todo","name":"TodoWrite","input":{"todos":[
+                {"content":"read","status":"completed","activeForm":"reading"},
+                {"content":"report","status":"pending","activeForm":"reporting"}]}}]),
+            json!({"input_tokens":10,"output_tokens":5}),
+        ),
+        assistant(
+            json!([{"type":"tool_use","id":"toolu_task1","name":"Task",
+                    "input":{"description":"audit the auth module","subagent_type":"general-purpose","prompt":"go"}}]),
+            json!({"input_tokens":100,"output_tokens":5}),
+        ),
+        json!({"type":"user","sessionId":"chat-1","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"toolu_task1","content":"all good"}]}}),
+        assistant(
+            json!([{"type":"text","text":"done"}]),
+            json!({"input_tokens":2000,"cache_read_input_tokens":40000,"cache_creation_input_tokens":3000,"output_tokens":9}),
+        ),
+    ];
+    let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+    fs::write(project.join("chat-1.jsonl"), text.join("\n")).unwrap();
+
+    let mut client = server.client().await;
+    let opened = client
+        .request(json!({"type":"session.open","chat_id":"chat-1","cwd":dir}))
+        .await
+        .unwrap();
+    let transcript = opened["transcript"].as_array().unwrap();
+    let agent = transcript
+        .iter()
+        .find(|e| e["kind"] == "agent")
+        .expect("the subagent");
+    assert_eq!(agent["agent"]["id"], "toolu_task1");
+    assert_eq!(agent["agent"]["name"], "audit the auth module");
+    assert_eq!(agent["agent"]["state"], "done");
+    let todos = transcript
+        .iter()
+        .find(|e| e["kind"] == "todos")
+        .expect("the todos");
+    assert_eq!(todos["todos"].as_array().unwrap().len(), 2);
+    // The status segment shows them, and the context, before any new turn.
+    let segment = loop {
+        let message = client.next().await.expect("connection closed");
+        if message["type"] == "ui" && message["piece"]["kind"] == "status" {
+            break message["piece"]["text"].as_str().unwrap().to_string();
+        }
+    };
+    assert!(segment.contains("45k context"), "{segment}");
+    assert!(segment.contains("1/2 tasks"), "{segment}");
 }

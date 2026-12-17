@@ -39,6 +39,40 @@ pub fn load_transcript(path: &Path) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// How full the context was after the chat's last answer: the input
+/// tokens of the main agent's last message, cached ones included. `None`
+/// if no message says.
+pub fn last_context(path: &Path) -> Option<u64> {
+    let mut last = None;
+    for line in BufReader::new(File::open(path).ok()?).lines() {
+        let Ok(line) = line else {
+            continue;
+        };
+        if !line.contains("\"usage\"") {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if value["type"] != "assistant" || value["isSidechain"] == true {
+            continue;
+        }
+        let usage = &value["message"]["usage"];
+        let tokens: u64 = [
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+        ]
+        .iter()
+        .filter_map(|k| usage[*k].as_u64())
+        .sum();
+        if tokens > 0 {
+            last = Some(tokens);
+        }
+    }
+    last
+}
+
 fn line_entries(value: &Value) -> Vec<Entry> {
     if value["isSidechain"] == true {
         return Vec::new();

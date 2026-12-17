@@ -75,14 +75,28 @@ impl Session {
         model: Option<String>,
         mode: Option<String>,
         history: Vec<Event>,
+        context_tokens: u64,
     ) -> Session {
-        let cwd_for_agents = cwd.clone();
+        // The subagents and todos the stored chat had. Their times are not
+        // stored; one that never finished there is stopped.
+        let mut agents = Agents::new(&cwd);
+        for event in &history {
+            agents.fold(event, 0);
+        }
+        if !history.is_empty() {
+            agents.fold(
+                &Event::Ended {
+                    reason: "reopened".into(),
+                },
+                0,
+            );
+        }
         let status = Status {
             cwd,
             session_id,
             model,
             mode: mode.unwrap_or_else(|| "default".into()),
-            context_tokens: 0,
+            context_tokens,
             context_window: 0,
             cost_usd: 0.0,
             busy: false,
@@ -97,7 +111,7 @@ impl Session {
             rules: Vec::new(),
             subscribers: Vec::new(),
             listeners: Vec::new(),
-            agents: Agents::new(&cwd_for_agents),
+            agents,
             generation: 0,
         };
         Session {
