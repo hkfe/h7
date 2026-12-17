@@ -232,9 +232,18 @@ To use another branch or a local copy, set `plugins.registry_ref` or
 Plugins are published by pull request: see
 [Publishing a plugin](CONTRIBUTING.md#publishing-a-plugin).
 
-**Permissions:** a plugin that asks a model (`model`) or shows your
-activity on Discord (`presence`) says so in its first line, and H7 asks
-you once before it may; your answer is kept under `[plugins.allowed]`.
+**Permissions:** a plugin that asks a model (`model`), shows your
+activity on Discord (`presence`), runs programs (`run`, only those it
+names) or starts Claude sessions in the background (`agents`) says so in
+its first lines, and H7 asks you once before it may; your answer is kept
+under `[plugins.allowed]`.
+
+**Reporting a problem:** `h7 plugin install dispatch`, then
+`/dispatch <what went wrong>`. It writes an issue from your report and
+scrubbed debug details, shows it to you to post, edit or cancel, files it
+on `hkfe/h7` with your own `gh`, and starts a background agent (`ctrl+b`)
+that fixes it in a fresh git worktree and opens a pull request. See
+[docs/dispatch.md](docs/dispatch.md).
 Otherwise a plugin runs with the whole plugin API, so read one before you
 install it, as you would any script.
 
