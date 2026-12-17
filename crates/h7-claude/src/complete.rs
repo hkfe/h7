@@ -1,0 +1,139 @@
+//! A one-off question to a model through the user's own `claude`, for
+//! plugins (`h7.complete`): headless (`-p`), with no tools, no MCP
+//! servers, nothing saved, a cost cap and a time limit.
+
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use crate::process::hide_console;
+
+/// What a plugin asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Completion {
+    /// A model name or alias: `haiku`, `sonnet`, ...
+    pub model: String,
+    pub prompt: String,
+    /// About how long the answer may be; the CLI has no such limit, so a
+    /// longer answer is cut (at about four characters a token).
+    pub max_tokens: u32,
+}
+
+/// The most one call may spend, in US dollars (`--max-budget-usd`).
+pub const BUDGET_USD: &str = "0.05";
+/// How long one call may take.
+pub const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The arguments for `completion`.
+pub fn args(completion: &Completion) -> Vec<String> {
+    [
+        "-p",
+        "--model",
+        &completion.model,
+        "--output-format",
+        "json",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        "--max-budget-usd",
+        BUDGET_USD,
+    ]
+    .map(String::from)
+    .into()
+}
+
+/// Asks `program` (the `claude` executable) in `cwd`; the answer's text,
+/// or why there is none.
+pub fn complete(
+    program: &Path,
+    cwd: &Path,
+    completion: &Completion,
+    timeout: Duration,
+) -> Result<String, String> {
+    let mut command = Command::new(program);
+    command
+        .args(args(completion))
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    hide_console(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("could not start {}: {e}", program.display()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(completion.prompt.as_bytes());
+    }
+    let mut stdout = child.stdout.take().ok_or("no stdout")?;
+    let reader = thread::spawn(move || {
+        let mut out = String::new();
+        let _ = stdout.read_to_string(&mut out);
+        out
+    });
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("no answer in {}s", timeout.as_secs()));
+            }
+        }
+    }
+    let out = reader.join().unwrap_or_default();
+    let line = out
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("");
+    let result: Value =
+        serde_json::from_str(line).map_err(|_| "the model gave no answer".to_string())?;
+    let text = result["result"].as_str().unwrap_or("").trim().to_string();
+    if result["is_error"].as_bool().unwrap_or(false) {
+        let why = if text.is_empty() {
+            result["subtype"].as_str().unwrap_or("error").to_string()
+        } else {
+            text
+        };
+        return Err(why);
+    }
+    let most = (completion.max_tokens as usize).saturating_mul(4).max(1);
+    Ok(text.chars().take(most).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_has_no_tools_no_mcp_saves_nothing_and_has_a_cost_cap() {
+        let args = args(&Completion {
+            model: "haiku".into(),
+            prompt: "p".into(),
+            max_tokens: 10,
+        });
+        assert_eq!(
+            args,
+            [
+                "-p",
+                "--model",
+                "haiku",
+                "--output-format",
+                "json",
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--no-session-persistence",
+                "--max-budget-usd",
+                "0.05"
+            ]
+        );
+    }
+}

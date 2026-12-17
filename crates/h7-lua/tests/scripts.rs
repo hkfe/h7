@@ -877,3 +877,131 @@ fn a_json_null_or_a_missing_field_is_nil_in_lua() {
     scripts.dispatch(&probe, Some(&world.session));
     assert_eq!(pieces(&mut scripts), [notice("nil nil default 1")]);
 }
+
+/// A stand-in for the server's model access: who is let, and the calls
+/// started.
+#[derive(Default)]
+struct FakeModel {
+    allowed: std::sync::Mutex<Vec<String>>,
+    started: std::sync::Mutex<Vec<(u64, h7_core::Completion)>>,
+}
+
+impl FakeModel {
+    fn access(self: &std::sync::Arc<Self>) -> h7_lua::ModelAccess {
+        let (a, b, c) = (self.clone(), self.clone(), self.clone());
+        h7_lua::ModelAccess {
+            allowed: std::sync::Arc::new(move |p: &str| {
+                a.allowed.lock().unwrap().iter().any(|x| x == p)
+            }),
+            allow: std::sync::Arc::new(move |p: &str| b.allowed.lock().unwrap().push(p.into())),
+            start: std::sync::Arc::new(move |id, completion, _| {
+                c.started.lock().unwrap().push((id, completion))
+            }),
+        }
+    }
+}
+
+const ASKER: &str = r#"--! permissions: model
+h7.command("ask", "Ask", function(args, ctx)
+  h7.complete({ model = "haiku", prompt = args, max_tokens = 20 }, function(answer, ctx)
+    ctx.notify(answer.text or ("no: " .. answer.error))
+  end)
+end)"#;
+
+fn with_model(world: &World, model: &std::sync::Arc<FakeModel>) -> Scripts {
+    Scripts::load_with(Setup {
+        dirs: vec![world.scripts_dir.clone()],
+        model: Some(model.access()),
+        ..Setup::default()
+    })
+}
+
+// Groundwork for item 8: h7.complete, for a plugin that declares the
+// model permission, once the user lets it.
+#[test]
+fn h7_complete_needs_the_declared_permission() {
+    let world = World::new();
+    world.script(
+        "sneaky.luau",
+        &ASKER.replace("--! permissions: model\n", ""),
+    );
+    let model = std::sync::Arc::new(FakeModel::default());
+    let mut scripts = with_model(&world, &model);
+    assert!(scripts.run_command("ask", "hi", Some(&world.session)));
+    let shown = pieces(&mut scripts);
+    let UiPiece::Notice { text, level } = &shown[0] else {
+        panic!("{shown:?}");
+    };
+    assert_eq!(*level, Level::Error);
+    assert!(
+        text.contains(
+            "h7.complete is only for plugins that ask for the model: add `--! permissions: model` to sneaky.luau"
+        ),
+        "{text}"
+    );
+    assert!(model.started.lock().unwrap().is_empty());
+}
+
+#[test]
+fn h7_complete_asks_the_user_once_then_answers() {
+    let world = World::new();
+    world.script("asker.luau", ASKER);
+    let model = std::sync::Arc::new(FakeModel::default());
+    let mut scripts = with_model(&world, &model);
+    assert!(scripts.run_command("ask", "name it", Some(&world.session)));
+    assert!(scripts.run_command("ask", "again", Some(&world.session)));
+    let output = scripts.take_output();
+    // One question, for both calls.
+    assert_eq!(output.len(), 1, "{output:?}");
+    let UiPiece::Pick { title, options } = &output[0].piece else {
+        panic!("{output:?}");
+    };
+    assert_eq!(
+        title,
+        "Let the asker plugin ask haiku with your Claude account?"
+    );
+    assert_eq!(options[0].label, "Allow");
+    assert!(model.started.lock().unwrap().is_empty());
+
+    assert!(scripts.reply(&output[0].ui_id, Some(0)));
+    assert_eq!(*model.allowed.lock().unwrap(), ["asker"]);
+    let started = model.started.lock().unwrap().clone();
+    let prompts: Vec<&str> = started.iter().map(|(_, c)| c.prompt.as_str()).collect();
+    assert_eq!(prompts, ["name it", "again"]);
+    assert_eq!(started[0].1.model, "haiku");
+    assert_eq!(started[0].1.max_tokens, 20);
+
+    assert!(scripts.completed(started[0].0, Ok("A title".into())));
+    assert!(scripts.completed(started[1].0, Err("no answer in 60s".into())));
+    assert_eq!(
+        pieces(&mut scripts),
+        [notice("A title"), notice("no: no answer in 60s")]
+    );
+    assert!(!scripts.completed(started[0].0, Ok("twice".into())));
+    // Allowed now: no question.
+    assert!(scripts.run_command("ask", "third", Some(&world.session)));
+    assert_eq!(pieces(&mut scripts), []);
+    assert_eq!(model.started.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn a_plugin_the_user_did_not_allow_gets_an_error_without_asking_again() {
+    let world = World::new();
+    world.script("asker.luau", ASKER);
+    let model = std::sync::Arc::new(FakeModel::default());
+    let mut scripts = with_model(&world, &model);
+    assert!(scripts.run_command("ask", "one", Some(&world.session)));
+    let output = scripts.take_output();
+    assert!(scripts.reply(&output[0].ui_id, Some(1)));
+    assert_eq!(
+        pieces(&mut scripts),
+        [notice("no: not allowed to use the model")]
+    );
+    assert!(scripts.run_command("ask", "two", Some(&world.session)));
+    assert_eq!(
+        pieces(&mut scripts),
+        [notice("no: not allowed to use the model")]
+    );
+    assert!(model.allowed.lock().unwrap().is_empty());
+    assert!(model.started.lock().unwrap().is_empty());
+}

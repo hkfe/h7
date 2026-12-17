@@ -53,7 +53,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
-use h7_core::{Core, Session};
+use h7_core::{Completion, Core, Session};
 pub use h7_protocol::{KeyBinding, Level, SessionInfo, UiPiece};
 use mlua::{Function, Lua, LuaSerdeExt, Value};
 use serde::Serialize;
@@ -102,7 +102,25 @@ pub struct Setup {
     /// Told the chat id after a script renames or pins a chat, so every
     /// window shows it.
     pub chat_changed: Option<ChatChanged>,
+    /// Gives scripts that declare the `model` permission `h7.complete`.
+    pub model: Option<ModelAccess>,
 }
+
+/// What lets plugins ask a model (`h7.complete`): whether the user let a
+/// plugin, letting it, and starting a call, whose answer comes back
+/// through [`Scripts::completed`] with the same id.
+#[derive(Clone)]
+pub struct ModelAccess {
+    pub allowed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub allow: Arc<dyn Fn(&str) + Send + Sync>,
+    pub start: StartCompletion,
+}
+
+/// Starts model call `id` for a script, in the session it runs in.
+pub type StartCompletion = Arc<dyn Fn(u64, Completion, Option<&Session>) + Send + Sync>;
+
+/// What a plugin may declare it needs, in a `--! permissions: model` line.
+pub const PERMISSIONS: [&str; 1] = ["model"];
 
 /// Every session the server has.
 pub type SessionList = Arc<dyn Fn() -> Vec<SessionInfo> + Send + Sync>;
@@ -124,7 +142,8 @@ struct View {
     session: Option<Session>,
 }
 
-/// A pick-list waiting for its answer.
+/// A pick-list waiting for its answer (or a model call, for its result).
+#[derive(Clone)]
 struct Pick {
     script: String,
     function: Function,
@@ -155,6 +174,35 @@ struct Registry {
     failed: BTreeSet<String>,
     /// The scripts being loaded, outermost first: a cycle shows here.
     stack: Vec<String>,
+    /// The session of the callback that runs.
+    session: Option<Session>,
+    /// What each plugin declared it needs (`--! permissions: model`).
+    declared: BTreeMap<String, BTreeSet<String>>,
+    /// Model calls under way: id to the callback.
+    completions: BTreeMap<u64, Pick>,
+    next_completion: u64,
+    /// Plugins the user is being asked about, and the calls that wait.
+    asking: BTreeMap<String, Vec<(Completion, Pick)>>,
+    /// Plugins the user did not let use the model, until the next load.
+    denied: BTreeSet<String>,
+}
+
+/// The plugin a script file belongs to: `autotitle/init.luau` and
+/// `autotitle/words.luau` are `autotitle`; `hello.luau` is `hello`.
+fn plugin_of(file: &str) -> &str {
+    module_name(file.split('/').next().unwrap_or(file))
+}
+
+/// The permissions a script declares: `--! permissions: model, run`.
+fn declared(code: &str) -> BTreeSet<String> {
+    (code.lines())
+        .filter_map(|l| l.trim().strip_prefix("--!"))
+        .filter_map(|l| l.trim().strip_prefix("permissions:"))
+        .flat_map(|l| l.split([',', ' ']))
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 /// Where a script comes from, as `h7.require` finds it.
@@ -212,6 +260,11 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
     let outer = {
         let mut r = registry.borrow_mut();
         r.stack.push(name.to_string());
+        let wanted = declared(&code);
+        if !wanted.is_empty() {
+            let plugin = plugin_of(&file).to_string();
+            r.declared.entry(plugin).or_default().extend(wanted);
+        }
         std::mem::replace(&mut r.loading, file.clone())
     };
     let result = lua.load(code).set_name(format!("@{file}")).eval::<Value>();
@@ -602,6 +655,38 @@ impl Scripts {
         true
     }
 
+    /// Hands a model call's answer (or why there is none) to the script
+    /// that asked, as `{text = ...}` or `{error = ...}`. False if no call
+    /// waits under `id` (its script was reloaded).
+    pub fn completed(&mut self, id: u64, result: Result<String, String>) -> bool {
+        let Some(waiting) = self.registry.borrow_mut().completions.remove(&id) else {
+            return false;
+        };
+        let answer = match self.lua.create_table() {
+            Ok(t) => t,
+            Err(e) => {
+                self.error(&waiting.script, &e);
+                return true;
+            }
+        };
+        let set = match result {
+            Ok(text) => answer.set("text", text),
+            Err(why) => answer.set("error", why),
+        };
+        if let Err(e) = set {
+            self.error(&waiting.script, &e);
+            return true;
+        }
+        self.call(
+            &waiting.script,
+            &waiting.function,
+            waiting.session.as_ref(),
+            None,
+            answer,
+        );
+        true
+    }
+
     /// What scripts showed since the last call, errors as `error` notices.
     pub fn take_output(&mut self) -> Vec<Ui> {
         std::mem::take(&mut self.registry.borrow_mut().output)
@@ -627,9 +712,16 @@ impl Scripts {
         size: Option<Size>,
         f: impl FnOnce(mlua::Table) -> mlua::Result<()>,
     ) {
-        let outer = std::mem::replace(&mut self.registry.borrow_mut().running, script.into());
+        let (outer, outer_session) = {
+            let mut r = self.registry.borrow_mut();
+            let outer = std::mem::replace(&mut r.running, script.into());
+            (outer, std::mem::replace(&mut r.session, session.cloned()))
+        };
         let result = api::context(&self.lua, &self.registry, script, session, size).and_then(f);
-        self.registry.borrow_mut().running = outer;
+        let mut r = self.registry.borrow_mut();
+        r.running = outer;
+        r.session = outer_session;
+        drop(r);
         if let Err(e) = result {
             self.error(script, &e);
         }

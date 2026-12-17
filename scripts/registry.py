@@ -35,6 +35,12 @@ sys.path.insert(0, str(ROOT / "tools"))
 from h7pkg import core  # noqa: E402
 
 KEYS = {"name", "version", "description", "author", "requires", "min_h7"}
+# Keys a manifest may leave out.
+OPTIONAL = {"permissions"}
+# What a plugin may ask the user for; H7 reads them from init.luau's
+# `--! permissions: model` line, so the two must agree.
+PERMISSIONS = {"model"}
+HEADER = re.compile(r"^\s*--!\s*permissions:(.*)$", re.MULTILINE)
 
 
 def defaults_in_seed(root: Path) -> list[str]:
@@ -70,7 +76,7 @@ def load(root: Path) -> tuple[dict, list[str]]:
             continue
         for key in sorted(KEYS - set(manifest)):
             problems.append(f"{where}/plugin.toml: missing {key}")
-        for key in sorted(set(manifest) - KEYS):
+        for key in sorted(set(manifest) - KEYS - OPTIONAL):
             problems.append(f"{where}/plugin.toml: unknown key {key}")
         name = manifest.get("name")
         if name != folder.name:
@@ -92,6 +98,7 @@ def load(root: Path) -> tuple[dict, list[str]]:
         for key in ("description", "author"):
             if not isinstance(manifest.get(key), str) or not manifest.get(key, "").strip():
                 problems.append(f"{where}/plugin.toml: {key} is empty")
+        problems += permission_problems(folder, manifest.get("permissions", []), where)
         files = core.read_dir(folder)
         for rel in files:
             if any(part.startswith(".") or part == "__pycache__" for part in rel.split("/")):
@@ -107,6 +114,23 @@ def load(root: Path) -> tuple[dict, list[str]]:
         }
     problems += dependency_problems(plugins)
     return {"format": core.INDEX_FORMAT, "plugins": plugins}, problems
+
+
+def permission_problems(folder: Path, wanted: object, where: str) -> list[str]:
+    if not isinstance(wanted, list) or not all(isinstance(p, str) for p in wanted):
+        return [f"{where}/plugin.toml: permissions is not a list of names"]
+    problems = [f"{where}/plugin.toml: unknown permission {p}" for p in wanted if p not in PERMISSIONS]
+    try:
+        code = (folder / "init.luau").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return problems
+    header = {p for line in HEADER.findall(code) for p in re.split(r"[,\s]+", line) if p}
+    if header != set(wanted):
+        problems.append(
+            f"{where}: plugin.toml's permissions {sorted(wanted)} do not match"
+            f" init.luau's --! permissions line {sorted(header)}"
+        )
+    return problems
 
 
 def dependency_problems(plugins: dict[str, dict]) -> list[str]:

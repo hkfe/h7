@@ -10,7 +10,12 @@ use h7_core::Session;
 use h7_protocol::{Anim, KeyBinding, Level, ScreenView, Slot, Transition, UiPiece};
 use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods, Value};
 
-use crate::{BUILTIN, Pick, Registry, ScriptCommand, Setup, Size, View, require, to_lua, ui};
+use crate::{
+    BUILTIN, ModelAccess, Pick, Registry, ScriptCommand, Setup, Size, View, plugin_of, require,
+    to_lua, ui,
+};
+use h7_core::Completion;
+use h7_protocol::PickOption;
 
 /// Sets the global `h7` table: `h7.command(name, description, fn)`,
 /// `h7.on(event_kind, fn)`, `h7.theme(name, colors)`, `h7.motion(spec)`,
@@ -132,6 +137,14 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
         })?,
     )?;
     h7.set("fs", fs_table(lua)?)?;
+    let r = Rc::clone(registry);
+    let model = setup.model.clone();
+    h7.set(
+        "complete",
+        lua.create_function(move |lua, (spec, function): (Table, Function)| {
+            complete(lua, &r, model.as_ref(), spec, function)
+        })?,
+    )?;
     let r = Rc::clone(registry);
     h7.set(
         "require",
@@ -465,4 +478,126 @@ fn fs_table(lua: &Lua) -> Result<Table> {
         })?,
     )?;
     Ok(fs)
+}
+
+/// `h7.complete({model, prompt, max_tokens}, fn(answer, ctx))`: asks a
+/// model, for a plugin that declares `--! permissions: model`. The first
+/// time, the user is asked whether the plugin may (H7's default plugins
+/// may); the answer comes later as `{text = ...}` or `{error = ...}`.
+fn complete(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    model: Option<&ModelAccess>,
+    spec: Table,
+    function: Function,
+) -> Result<()> {
+    let completion = Completion {
+        model: spec
+            .get::<Option<String>>("model")?
+            .unwrap_or_else(|| "haiku".into()),
+        prompt: spec.get("prompt")?,
+        max_tokens: spec.get::<Option<u32>>("max_tokens")?.unwrap_or(200),
+    };
+    let (script, session) = {
+        let r = registry.borrow();
+        let script = if r.running.is_empty() {
+            &r.loading
+        } else {
+            &r.running
+        };
+        (script.clone(), r.session.clone())
+    };
+    let plugin = plugin_of(&script).to_string();
+    let declares = (registry.borrow().declared.get(&plugin)).is_some_and(|d| d.contains("model"));
+    if !declares {
+        return Err(mlua::Error::runtime(format!(
+            "h7.complete is only for plugins that ask for the model: add `--! permissions: model` to {script}"
+        )));
+    }
+    let Some(model) = model.cloned() else {
+        return Err(mlua::Error::runtime("h7.complete: no model to ask here"));
+    };
+    let waiting = Pick {
+        script,
+        function,
+        session,
+    };
+    let mut r = registry.borrow_mut();
+    if (model.allowed)(&plugin) {
+        start(&mut r, &model, completion, waiting);
+        return Ok(());
+    }
+    if r.denied.contains(&plugin) {
+        drop(r);
+        let answer = lua.create_table()?;
+        answer.set("error", "not allowed to use the model")?;
+        let ctx = context(
+            lua,
+            registry,
+            &waiting.script,
+            waiting.session.as_ref(),
+            None,
+        )?;
+        return waiting.function.call((answer, ctx));
+    }
+    if let Some(queue) = r.asking.get_mut(&plugin) {
+        queue.push((completion, waiting));
+        return Ok(());
+    }
+    // Ask the user, once; the calls wait for the answer.
+    let title = format!(
+        "Let the {plugin} plugin ask {} with your Claude account?",
+        completion.model
+    );
+    let options = vec![
+        PickOption {
+            label: "Allow".into(),
+            description: Some("it may ask models from now on (saved in config.toml)".into()),
+            current: None,
+        },
+        PickOption {
+            label: "Don't allow".into(),
+            description: Some("until H7 restarts".into()),
+            current: None,
+        },
+    ];
+    r.asking
+        .insert(plugin.clone(), vec![(completion, waiting.clone())]);
+    let ui_id = r.show(UiPiece::Pick { title, options });
+    let reg = Rc::clone(registry);
+    let answered = lua.create_function(move |lua, (index, ctx): (Option<u64>, Table)| {
+        let queue = reg.borrow_mut().asking.remove(&plugin).unwrap_or_default();
+        if index == Some(1) {
+            (model.allow)(&plugin);
+            let mut r = reg.borrow_mut();
+            for (completion, waiting) in queue {
+                start(&mut r, &model, completion, waiting);
+            }
+            return Ok(());
+        }
+        reg.borrow_mut().denied.insert(plugin.clone());
+        for (_, waiting) in queue {
+            let answer = lua.create_table()?;
+            answer.set("error", "not allowed to use the model")?;
+            waiting.function.call::<()>((answer, ctx.clone()))?;
+        }
+        Ok(())
+    })?;
+    r.picks.insert(
+        ui_id,
+        Pick {
+            script: waiting.script,
+            function: answered,
+            session: waiting.session,
+        },
+    );
+    Ok(())
+}
+
+fn start(registry: &mut Registry, model: &ModelAccess, completion: Completion, waiting: Pick) {
+    registry.next_completion += 1;
+    let id = registry.next_completion;
+    let session = waiting.session.clone();
+    registry.completions.insert(id, waiting);
+    (model.start)(id, completion, session.as_ref());
 }

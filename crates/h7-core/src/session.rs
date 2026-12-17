@@ -132,6 +132,11 @@ impl Session {
         }
     }
 
+    /// True for two handles to the same session.
+    pub fn same(&self, other: &Session) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// The session with the effort its launch uses.
     pub(crate) fn with_effort(self, effort: Option<String>) -> Session {
         self.state().status.effort = effort.filter(|e| EFFORTS.contains(&e.as_str()));

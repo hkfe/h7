@@ -10,7 +10,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use agents::{Agent, AgentState, Change, Todo};
-pub use h7_claude::{Approval, Event, Image, Question, QuestionOption};
+pub use h7_claude::complete;
+pub use h7_claude::{Approval, Completion, Event, Image, Question, QuestionOption};
 pub use h7_history::{ChatSummary, Kind, SlashCommand, Source, one_line, with_cli_commands};
 pub use home::{AllExtras, ChatExtras, Config};
 pub use rules::Rule;
@@ -72,6 +73,24 @@ impl Core {
     /// A `config.toml` value by its dotted key, read now.
     pub fn setting(&self, key: &str) -> Option<toml::Value> {
         home::setting(&self.h7_home, key)
+    }
+
+    /// Whether the user let `plugin` have `permission` (`[plugins.allowed]`).
+    pub fn plugin_allowed(&self, plugin: &str, permission: &str) -> bool {
+        home::allowed(&self.h7_home, plugin, permission)
+    }
+
+    /// Records that the user let `plugin` have `permission`, in config.toml.
+    pub fn allow_plugin(&self, plugin: &str, permission: &str) -> io::Result<()> {
+        home::allow(&self.h7_home, plugin, permission)
+    }
+
+    /// The `claude` executable.
+    pub fn claude_program(&self) -> PathBuf {
+        self.config
+            .claude
+            .clone()
+            .unwrap_or_else(|| "claude".into())
     }
 
     /// Chats, pinned first, then this folder's, newest first. A name given

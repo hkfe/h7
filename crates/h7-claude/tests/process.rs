@@ -201,3 +201,47 @@ fn the_process_exiting_ends_the_stream() {
     until(&events, |e| matches!(e, Event::Ended { .. }));
     assert!(claude.send("again").is_err());
 }
+
+// h7.complete's call: the prompt on stdin, one JSON result, an error as
+// an error, a time limit, and an answer cut to about max_tokens.
+#[test]
+fn a_one_off_completion_answers_fails_and_times_out() {
+    use h7_claude::complete::{Completion, complete};
+    let dir = tempfile::tempdir().unwrap();
+    let ask = |max_tokens| Completion {
+        model: "haiku".into(),
+        prompt: "Name this chat.\nIn a few words.".into(),
+        max_tokens,
+    };
+    let long = Duration::from_secs(20);
+    assert_eq!(
+        complete(&fake_claude(), dir.path(), &ask(30), long),
+        Ok("Fake answer".into())
+    );
+    let log = std::fs::read_to_string(dir.path().join("fake-claude.log")).unwrap();
+    assert!(
+        log.contains(r#"{"prompt":"Name this chat.\nIn a few words."}"#),
+        "{log}"
+    );
+    assert!(log.contains(r#""--tools","""#), "{log}");
+    // Cut to about four characters a token.
+    assert_eq!(
+        complete(&fake_claude(), dir.path(), &ask(1), long),
+        Ok("Fake".into())
+    );
+
+    let control = dir.path().join("fake-claude.control.json");
+    std::fs::write(&control, r#"{"complete_error":"budget exceeded"}"#).unwrap();
+    assert_eq!(
+        complete(&fake_claude(), dir.path(), &ask(30), long),
+        Err("budget exceeded".into())
+    );
+    std::fs::write(&control, r#"{"complete_hang":5}"#).unwrap();
+    assert_eq!(
+        complete(&fake_claude(), dir.path(), &ask(30), Duration::from_secs(1)),
+        Err("no answer in 1s".into())
+    );
+    let missing = dir.path().join("no-such-claude");
+    let error = complete(&missing, dir.path(), &ask(30), long).unwrap_err();
+    assert!(error.starts_with("could not start"), "{error}");
+}

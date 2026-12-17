@@ -344,6 +344,25 @@ class RegistryScriptTest(Base):
         self.assertIn("name 'y' is not the folder's name", err)
         self.assertIn("version is not MAJOR.MINOR.PATCH", err)
 
+    def test_check_wants_permissions_known_and_matching_init_luau(self):
+        self.w.plugin("namer")
+        self.w.plugin("odd")
+        (self.w.root / "registry/namer/plugin.toml").write_text(
+            manifest("namer") + 'permissions = ["model"]\n'
+        )
+        (self.w.root / "registry/odd/plugin.toml").write_text(manifest("odd") + 'permissions = ["root"]\n')
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "registry/namer: plugin.toml's permissions ['model'] do not match init.luau's --! permissions line []",
+            err,
+        )
+        self.assertIn("registry/odd/plugin.toml: unknown permission root", err)
+        (self.w.root / "registry/namer/init.luau").write_text("--! permissions: model\nreturn nil\n")
+        (self.w.root / "registry/odd/plugin.toml").write_text(manifest("odd"))
+        self.w.build()
+        self.assertEqual(self.check(), (0, ""))
+
     def test_the_defaults_match_seed_rs(self):
         self.assertEqual(
             sorted(registry_script.defaults_in_seed(REPO)), sorted(core.DEFAULT_NAMES)
