@@ -4,6 +4,7 @@
 --
 --   local sanitize = h7.require("dispatch/sanitize")
 --   sanitize.scrub(text, { "extra-name" })  -- the text, scrubbed
+--   sanitize.names(text)                    -- the user names in its home paths
 
 local sanitize = {}
 
@@ -41,6 +42,12 @@ local function users_in(text: string): { string }
     if #name >= 2 and not NOT_A_USER[lower] and not seen[lower] then
       seen[lower] = true
       table.insert(found, name)
+      -- A domain or renamed machine's profile folder (`alice.CORP`,
+      -- `alice.PC-1`): the bare name goes too.
+      local base = string.match(name, "^(.+)%.[%u%d%-]+$")
+      if base then
+        add(base)
+      end
     end
   end
   -- Windows user names may have spaces (`C:\Users\John Smith\x`): with a
@@ -58,6 +65,12 @@ local function users_in(text: string): { string }
     add(name)
   end
   return found
+end
+
+-- The user names in home paths in `text`, to pass to `scrub` for another
+-- text: a title is scrubbed of the name its body's path gives away.
+function sanitize.names(text: string?): { string }
+  return users_in(text or "")
 end
 
 -- A byte that is part of a word: a letter, a digit, or any byte of a
@@ -145,10 +158,14 @@ function sanitize.scrub(text: string?, extra_names: { string }?): string
   local out = text or ""
   local names = users_in(out)
   for _, name in extra_names or {} do
-    if #name >= 2 then
+    if #name >= 2 and not NOT_A_USER[string.lower(name)] then
       table.insert(names, name)
     end
   end
+  -- Longest first: `John Smith` goes whole before `John` alone.
+  table.sort(names, function(a, b)
+    return #a > #b
+  end)
 
   -- Keys and tokens first, before other rules cut them up.
   out = replace(out, "%-%-%-%-%-BEGIN [%u ]*PRIVATE KEY%-%-%-%-%-.-%-%-%-%-%-END [%u ]*PRIVATE KEY%-%-%-%-%-", "<private key>")

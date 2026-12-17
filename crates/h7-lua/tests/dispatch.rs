@@ -108,6 +108,41 @@ fn non_ascii_user_names_go() {
 }
 
 #[test]
+fn names_with_spaces_or_a_domain_go_whole() {
+    let (_temp, mut s) = scripts();
+    // A name with a space is the whole folder when a separator follows.
+    assert_eq!(
+        scrub(&mut s, r"C:\Users\John Smith\proj: John Smith and John"),
+        r"~\proj: <user> and <user>"
+    );
+    // Without one, only the first word: the rest is ordinary text.
+    assert_eq!(
+        scrub(&mut s, r"see C:\Users\alice is broken, alice"),
+        r"see ~ is broken, <user>"
+    );
+    // A domain profile folder: the bare name goes too.
+    assert_eq!(
+        scrub(&mut s, r"C:\Users\alice.CORP\x by alice and alice.CORP"),
+        r"~\x by <user> and <user>"
+    );
+    // Shared folders with spaces are still not people.
+    assert_eq!(
+        scrub(&mut s, r"C:\Users\Default User\x"),
+        r"C:\Users\Default User\x"
+    );
+}
+
+// A title is scrubbed of the name its body's home path shows.
+#[test]
+fn names_from_one_text_scrub_another() {
+    let out = probe(
+        r#"local names = sanitize.names("C:\\Users\\John Smith\\proj")
+           return sanitize.scrub("John Smith's crash, John", names)"#,
+    );
+    assert_eq!(out, "<user>'s crash, <user>");
+}
+
+#[test]
 fn emails_tokens_and_keys_go() {
     let (_temp, mut s) = scripts();
     let cases = [

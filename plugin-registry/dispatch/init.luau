@@ -97,16 +97,30 @@ local function toast(ctx, text: string)
   end
 end
 
+-- `text` scrubbed of the user's names wherever they are: the one in the
+-- H7 home's path (`C:\Users\alice\.h7`), and those in the home paths of
+-- `others` (a title is scrubbed of the name only its body's path shows).
+local function scrub(text: string?, ...: string): string
+  local names = sanitize.names(h7.about().home)
+  for _, other in { ... } do
+    for _, name in sanitize.names(other) do
+      table.insert(names, name)
+    end
+  end
+  return sanitize.scrub(text, names)
+end
+
 local function why(result): string
   local text = result.error
   if not text then
     text = one_line(if (result.stderr or "") ~= "" then result.stderr else result.stdout, 160)
     text = string.format("exit %s: %s", tostring(result.code), text)
   end
-  return sanitize.scrub(text)
+  return scrub(text)
 end
 
 -- The H7 home in `text` as `<h7-home>`, then scrubbed: what goes public.
+-- `scrub` still knows the user name the home's path had.
 local function redact(text: string): string
   local home = h7.about().home
   if home ~= "" then
@@ -118,7 +132,7 @@ local function redact(text: string): string
       end
     end
   end
-  return sanitize.scrub(text)
+  return scrub(text)
 end
 
 -- ---------------------------------------------------------------- recent events
@@ -252,7 +266,7 @@ local function finish(run, event, ctx)
         local issue = { "issue", "view", tostring(run.number), "--repo", repo, "--json", "body", "--jq", ".body" }
         h7.run({ cmd = "gh", args = issue }, function(filed, ctx)
           local line = if ok(filed) then string.match("\n" .. filed.stdout, "\n%- Base: ([^\n]+)") else nil
-          info.base_check = if line then sanitize.scrub((string.gsub(line, "%s+$", ""))) else nil
+          info.base_check = if line then scrub((string.gsub(line, "%s+$", ""))) else nil
           local body = prompt.with_run(viewed.stdout, prompt.run(info))
           local edit = { "pr", "edit", number, "--repo", repo, "--body-file", "-" }
           h7.run({ cmd = "gh", args = edit, input = body }, stop)
@@ -392,7 +406,7 @@ local function start_agent(record, issue, clone: string, ctx)
         mode = setting("agent_mode", "bypassPermissions"),
       }, function(started, ctx)
         if started.error then
-          return fail(record, ctx, "the agent", sanitize.scrub(started.error))
+          return fail(record, ctx, "the agent", scrub(started.error))
         end
         record.session_id = started.session_id
         record.state = "running"
@@ -659,9 +673,11 @@ h7.on("background_ended", function(event, ctx)
       record.pr = url
       return toast(ctx, "Dispatch #" .. record.number .. " done: " .. url)
     end
-    local reason = if event.reason == "ended" then one_line(event.text, 120) else "no pull request was opened"
+    local reason = if event.reason == "ended" then one_line(event.text, 120)
+      elseif not ok(found) then "could not check its pull request: " .. why(found)
+      else "no pull request was opened"
     record.state = "failed"
-    record.error = sanitize.scrub(reason)
+    record.error = scrub(reason)
     toast(ctx, "Dispatch #" .. record.number .. " failed: " .. record.error)
   end)
 end)
@@ -972,7 +988,7 @@ local function edit(text: string, again: string, ctx)
     return ctx.notify("dispatch edit: the first line is the title, then the body", "warn")
   end
   -- What the user wrote goes out as they wrote it, scrubbed once more.
-  local clean = sanitize.scrub(title)
+  local clean = scrub(title, body)
   local record = begin(ctx, clean)
   if not record then
     return
@@ -983,9 +999,9 @@ local function edit(text: string, again: string, ctx)
       repo = repo,
       title = clean,
       kind = "fix",
-      body = prompt.branded(sanitize.scrub(body)),
+      body = prompt.branded(scrub(body, title)),
       base = base.branch,
-      check = sanitize.scrub(base.line),
+      check = scrub(base.line),
     }, again, ctx)
   end)
 end
@@ -1010,28 +1026,29 @@ h7.command("dispatch", "Report a problem: files an issue and has an agent fix it
   if rest then
     return edit(rest, "/dispatch " .. message, ctx)
   end
-  local clean = sanitize.scrub(message)
+  local raw = details(ctx)
+  local clean = scrub(message, raw)
   local record = begin(ctx, one_line(clean, 70))
   if not record then
     return
   end
   local repo = setting("repo", "hkfe/h7") :: string
   -- The model sees the details without the base; the issue gets both.
-  local info = sanitize.scrub(details(ctx))
+  local info = scrub(raw, message)
   local model = setting("model", "haiku")
   -- If the request is refused, the chat must not stay "being filed".
   local ok, err = pcall(h7.complete, { model = model, prompt = prompt.summary(clean, info), max_tokens = 300 }, function(answer, ctx)
     local title, summary, kind = prompt.parse(answer.text)
-    title = sanitize.scrub(title or one_line(clean, 70))
+    title = scrub(title or one_line(clean, 70), message, raw)
     if summary then
-      summary = sanitize.scrub(summary)
+      summary = scrub(summary, message, raw)
     else
-      summary = "(no summary: " .. sanitize.scrub(answer.error or "the model gave none") .. ")"
+      summary = "(no summary: " .. scrub(answer.error or "the model gave none") .. ")"
     end
     record.title = title
     find_base(repo, ctx, function(base, ctx)
-      local check = sanitize.scrub(base.line)
-      local full = sanitize.scrub(details(ctx, check))
+      local check = scrub(base.line, message, raw)
+      local full = scrub(details(ctx, check), message)
       local issue = { repo = repo, title = title, kind = kind, body = prompt.body(clean, summary, full),
         base = base.branch, check = check }
       confirm(record, issue, "/dispatch " .. message, ctx)
