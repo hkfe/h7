@@ -1,7 +1,7 @@
 //! One chat with Claude: its `claude` process (started on the first
 //! message) and its live state.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -141,6 +141,10 @@ struct State {
     /// Open approvals and questions: request id to the tool and the input
     /// Claude asked about.
     pending: HashMap<String, (String, Value)>,
+    /// Messages sent while a turn ran: each is written when the turn
+    /// before it ends, so one message is one turn and `busy` holds until
+    /// the last one is answered. Never filled while idle.
+    queued: VecDeque<(String, Vec<Image>)>,
     /// What "don't ask again" allowed for the rest of the session.
     rules: Vec<Rule>,
     subscribers: Vec<Sender<Event>>,
@@ -202,6 +206,7 @@ impl Session {
             slash_commands: Vec::new(),
             claude: None,
             pending: HashMap::new(),
+            queued: VecDeque::new(),
             rules: Vec::new(),
             subscribers: Vec::new(),
             listeners: Vec::new(),
@@ -387,6 +392,7 @@ impl Session {
             state.life = Life::Closed;
             // Events of the process that goes are not passed on.
             state.generation += 1;
+            state.queued.clear();
             let claude = state.claude.take();
             if claude.is_some() || state.status.busy || !state.pending.is_empty() {
                 let ended = Event::Ended {
@@ -459,6 +465,16 @@ impl Session {
             } else {
                 state.relaunch = false;
             }
+        }
+        // A turn runs: the message waits for it to end. Written now, the
+        // CLI would queue it and answer it as a turn of its own after this
+        // one's result, which ends `busy` while Claude still works.
+        if state.status.busy && state.claude.is_some() {
+            state.queued.push_back((text.into(), images.to_vec()));
+            state.broadcast(Event::Notice {
+                text: "Queued: this message is sent when the current turn ends.".into(),
+            });
+            return Ok(());
         }
         if state.claude.is_none() {
             self.start(&mut state)?;
@@ -613,8 +629,12 @@ fn pump(inner: Weak<Inner>, generation: u64, events: Receiver<Event>) {
         }
         state.fold(&event);
         let changes = state.agents.fold(&event, now_ms());
+        let turn_ended = matches!(event, Event::TurnEnded { .. });
         state.broadcast(event);
         state.tell(changes);
+        if turn_ended {
+            state.send_queued();
+        }
     }
 }
 
@@ -773,8 +793,37 @@ impl State {
                 status.running = false;
                 self.pending.clear();
                 self.claude = None;
+                if !self.queued.is_empty() {
+                    self.queued.clear();
+                    self.broadcast(Event::Notice {
+                        text: "Claude stopped: the queued messages were not sent.".into(),
+                    });
+                }
             }
             _ => {}
+        }
+    }
+
+    /// After a turn ends, starts the next queued message's turn.
+    fn send_queued(&mut self) {
+        let Some((text, images)) = self.queued.pop_front() else {
+            return;
+        };
+        self.broadcast(Event::UserMessage { text: text.clone() });
+        self.status.busy = true;
+        let sent = match self.claude.as_mut() {
+            Some(claude) => claude.send_with(&text, &images),
+            None => Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "claude is not running",
+            )),
+        };
+        if let Err(error) = sent {
+            self.status.busy = false;
+            self.queued.clear();
+            self.broadcast(Event::Notice {
+                text: format!("The queued message was not sent: {error}"),
+            });
         }
     }
 
