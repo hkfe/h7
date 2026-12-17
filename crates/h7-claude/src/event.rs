@@ -84,6 +84,16 @@ pub enum Event {
     ApprovalResolved {
         request_id: String,
     },
+    /// A background task finished: the CLI's `task_notification`, e.g.
+    /// for a subagent started with `run_in_background`. `tool_use_id` is
+    /// the call that started it, when the CLI says.
+    TaskEnded {
+        task_id: String,
+        tool_use_id: Option<String>,
+        /// `completed`, `failed` or `stopped`.
+        status: String,
+        summary: String,
+    },
     /// The conversation was compacted.
     Compacted {
         pre_tokens: u64,
