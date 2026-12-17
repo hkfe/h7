@@ -20,7 +20,7 @@
 import type { Agent } from "../protocol"
 import type { Card } from "../state/app"
 import type { Questions } from "../state/questions"
-import { type Line, type Style, clip, fill, plain, span, width, wrap } from "../view/text"
+import { type Line, type Style, clip, fill, plain, span, width, wrap, wrapHanging } from "../view/text"
 import { absolute, diffRows, occurrences, relative, startLine, toolVerb } from "../view/tools"
 
 type Approval = Extract<Card, { kind: "approval" }>
@@ -202,7 +202,8 @@ export function approvalBox(
       [span(`  ${path}`, T0B), span("   "), span(`${lines.length} line${lines.length === 1 ? "" : "s"}`, T3)],
       [],
       ...cap(
-        lines.map((row, i) => clip([span(`  ${String(i + 1).padStart(w + 2)}  `, { fg: "lnum" }), span(row, T2)], inner)),
+        // Wrapped: a row cut at the edge would hide part of what is written.
+        lines.flatMap((row, i) => wrapHanging([span(`  ${String(i + 1).padStart(w + 2)}  `, { fg: "lnum" }), span(row, T2)], inner)),
         room - 2,
       ),
     ]

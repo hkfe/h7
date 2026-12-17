@@ -33,6 +33,14 @@ test("NotebookEdit shows the new cell source; ExitPlanMode its plan", () => {
   expect(plan.some((r) => r.includes("2. Fix the bug"))).toBe(true)
 })
 
+// Write rows were cut at the box's edge with no marker.
+test("a Write row longer than the box wraps instead of being cut", () => {
+  const long = `${"a".repeat(60)} SECRET_TAIL_${"b".repeat(20)}`
+  const text = box("Write", { file_path: "x.txt", content: long }).join("\n")
+  expect(text).toContain("SECRET_TAIL_")
+  expect(text).toContain("b".repeat(20))
+})
+
 // Two diff lines that differ past the width looked the same.
 test("a diff line wider than its row ends in …", () => {
   const rows = diffRows("a".repeat(50) + "1", "a".repeat(50) + "2", 1, 30).map((l) => plain(l))
