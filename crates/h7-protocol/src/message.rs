@@ -20,6 +20,12 @@ pub enum ClientMessage {
         protocol: u32,
         client: String,
         version: String,
+        /// Random text the server must answer with its `proof`: a client
+        /// that sends one knows it reached its own server, not a program
+        /// that took the pipe's name (see `transport`).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        #[cfg_attr(test, ts(as = "Option<String>", optional))]
+        nonce: String,
     },
     #[serde(rename = "chats.list")]
     ChatsList { id: u64, cwd: String, scope: Scope },
@@ -189,6 +195,11 @@ pub enum ServerMessage {
         /// This server's epoch: each server of the home has a higher one
         /// than the last. A thread id names one thread across restarts.
         epoch: u64,
+        /// `transport::proof` of the home's server key and the `hello`'s
+        /// nonce; left out when the client sent none.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        #[cfg_attr(test, ts(as = "Option<String>", optional))]
+        proof: String,
     },
     /// A request succeeded; `result` has the request's result shape.
     Ok {

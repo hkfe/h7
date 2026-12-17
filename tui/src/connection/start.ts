@@ -24,6 +24,8 @@ function nothingListens(error: unknown): boolean {
 
 export interface StartOptions {
   address: string
+  /** The home's server key: only a server that proves it knows it is used. */
+  key?: string
   server?: string
   timeoutMs?: number
   /** Starts the server; by default a detached process. */
@@ -39,7 +41,7 @@ function startDetached(path: string) {
 /** Connects, starting the server first when nothing listens. */
 export async function connectOrStart(options: StartOptions): Promise<Client> {
   try {
-    return await Client.connect(options.address)
+    return await Client.connect(options.address, undefined, options.key)
   } catch (error) {
     if (!nothingListens(error)) throw error
   }
@@ -48,7 +50,7 @@ export async function connectOrStart(options: StartOptions): Promise<Client> {
   for (;;) {
     await Bun.sleep(RETRY_MS)
     try {
-      return await Client.connect(options.address)
+      return await Client.connect(options.address, undefined, options.key)
     } catch (error) {
       if (!nothingListens(error) || Date.now() >= deadline) {
         throw new Error(`could not reach h7-server at ${options.address}: ${(error as Error).message}`)
