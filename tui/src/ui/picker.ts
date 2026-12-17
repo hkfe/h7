@@ -1,5 +1,12 @@
 // The chat picker and plugin pick-lists: a rounded box over the input,
 // like the `/` menu. What is typed goes in the input and filters the list.
+// A plugin's list is numbered like an approval's options, what each one is
+// beside it and what is set now marked:
+//
+//   ╭─ model ──────────────────────────────────────── 4 ─╮
+//   │ ❯ 1. opus      The most capable, for complex work ✓ │
+//   │   2. sonnet    Fast and capable, for everyday tasks │
+//   ╰────────────── 1-4 or ↑↓ · enter choose · esc cancel ─╯
 //
 //   ╭─ chats ─────────────────────────────────────── 4 ─╮
 //   │ ❯ fix login button                here    2m ago  │
@@ -58,13 +65,20 @@ export function pickerBox(state: PickerState, cwd: string, columns: number, now 
     return box(lines, columns, options("chats", "↑↓ select · enter open · esc cancel"))
   }
   const visible = state.picker.visible()
+  const numbered = !picker.filter && visible.length <= 9
+  const labels = Math.min(24, Math.max(0, ...visible.map((o) => width(o.label))))
   for (let i = first; i < Math.min(visible.length, first + listRows); i++) {
     const on = i === picker.selected
     const option = visible[i]!
-    const line: Line = [mark(on), span(option.label, on ? { fg: "accent" } : {})]
-    if (option.description) line.push(span(`  ${option.description}`, DIM))
+    const line: Line = [mark(on)]
+    if (numbered) line.push(span(`${i + 1}. `, on ? ACCENT : DIM))
+    const label = cutTo(option.label, 24)
+    line.push(span(label, on ? { fg: "accent", bold: true } : { fg: "t1" }))
+    if (option.description) line.push(span(" ".repeat(labels - width(label) + 2)), span(option.description, { fg: on ? "t1" : "t3" }))
+    if (option.current) line.push(span(" ✓", { fg: "ok" }))
     lines.push(line)
   }
   if (visible.length === 0) empty("nothing matches")
-  return box(lines, columns, options(state.title, "↑↓ select · enter choose · esc cancel"))
+  const keys = numbered && visible.length > 1 ? `1-${visible.length} or ↑↓ · enter choose · esc cancel` : "↑↓ select · enter choose · esc cancel"
+  return box(lines, columns, options(state.title, keys))
 }

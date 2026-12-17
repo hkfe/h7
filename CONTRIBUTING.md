@@ -139,7 +139,8 @@ end)
 - `ctx.notify(text, level?)` shows a line in the chat;
   `ctx.status(text_or_spans, style?)` sets this plugin's segment of the
   status line; `ctx.panel(key, title, lines)` shows a block above the
-  input; `ctx.pick(title, options, fn(index, ctx))` asks the user to pick;
+  input; `ctx.pick(title, options, fn(index, ctx))` asks the user to pick
+  (an option is a string or `{label, description, current}`);
   `ctx.action(name, arg?)` runs `resume`, `help`, `quit`, `clear_screen`
   or `open_agent`.
 - `h7.theme(name, colors)` sets the palette; `h7.key(key, description,

@@ -67,6 +67,18 @@ pub const DEFAULTS: &[Default] = &[
         code: include_str!("plugins/thinking.luau"),
     },
     Default {
+        name: "chats",
+        description: "The chat commands: /clear, /resume, /rename, /pin, /unpin",
+        requires: &[],
+        code: include_str!("plugins/chats.luau"),
+    },
+    Default {
+        name: "models",
+        description: "/model and /mode, with lists to choose from",
+        requires: &[],
+        code: include_str!("plugins/models.luau"),
+    },
+    Default {
         name: "working",
         description: "Playful words on the working line while Claude thinks",
         requires: &["motion"],

@@ -16,12 +16,26 @@ fn script(server: &Server, name: &str, code: &str) {
     fs::write(dir.join(name), code).unwrap();
 }
 
+const DEFAULTS: &[&str] = &[
+    "motion", "themes", "status", "agents", "thinking", "chats", "models", "working", "saver",
+];
+
 /// Turns H7's bundled plugins off, for tests of scripts alone.
 fn without_bundled(server: &Server) {
+    only_bundled(server, &[]);
+}
+
+/// Turns H7's bundled plugins off but `keep`.
+fn only_bundled(server: &Server, keep: &[&str]) {
     let path = server.home.join("config.toml");
     let config = fs::read_to_string(&path).unwrap();
-    let all = r#"["motion", "themes", "status", "agents", "thinking", "working", "saver"]"#;
-    fs::write(&path, format!("{config}[plugins]\ndisabled = {all}\n")).unwrap();
+    let off: Vec<&str> = DEFAULTS
+        .iter()
+        .copied()
+        .filter(|d| !keep.contains(d))
+        .collect();
+    let off = serde_json::to_string(&off).unwrap();
+    fs::write(&path, format!("{config}[plugins]\ndisabled = {off}\n")).unwrap();
 }
 
 async fn run(client: &mut Client, session: &Value, cwd: &std::path::Path, line: &str) -> bool {
@@ -51,7 +65,7 @@ async fn commands_list_has_the_built_ins_first_then_scripts() {
     script(
         &server,
         "mine.luau",
-        r#"h7.command("model", "Mine", function() end)
+        r#"h7.command("help", "Mine", function() end)
            h7.command("hello", "Say hello", function() end)"#,
     );
     let dir = server.folder("chat", "text.jsonl");
@@ -63,18 +77,18 @@ async fn commands_list_has_the_built_ins_first_then_scripts() {
     let commands = listed["commands"].as_array().unwrap();
     let names: Vec<&str> = commands
         .iter()
-        .take(9)
         .map(|c| c["name"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        names,
-        [
-            "clear", "model", "mode", "resume", "rename", "pin", "unpin", "help", "quit"
-        ]
-    );
-    assert!(commands[..9].iter().all(|c| c["source"] == "h7"));
+    // Only /help, /quit and /plugin are H7's own; the rest come from the
+    // default plugins.
+    assert_eq!(names[..3], ["help", "quit", "plugin"]);
+    assert!(commands[..3].iter().all(|c| c["source"] == "h7"));
+    assert!(commands[3..].iter().all(|c| c["source"] != "h7"));
+    for name in ["clear", "model", "mode", "resume", "rename", "pin", "unpin"] {
+        assert!(names.contains(&name), "{name}: {names:?}");
+    }
     assert!(commands.contains(
-        &json!({"name":"model","description":"Mine","source":"script",
+        &json!({"name":"help","description":"Mine","source":"script",
                                       "detail":"mine.luau","runs":false})
     ));
     assert!(
@@ -86,7 +100,7 @@ async fn commands_list_has_the_built_ins_first_then_scripts() {
 #[tokio::test]
 async fn built_ins_ask_the_client_for_ui_actions_and_drive_the_session() {
     let server = Server::start();
-    without_bundled(&server);
+    only_bundled(&server, &["chats", "models"]);
     let dir = server.folder("chat", "text.jsonl");
     let mut client = server.client().await;
 
@@ -131,6 +145,86 @@ async fn built_ins_ask_the_client_for_ui_actions_and_drive_the_session() {
     let extras = fs::read_to_string(server.home.join("chats.json")).unwrap();
     assert!(extras.contains("My chat"), "{extras}");
     assert!(extras.contains("\"pinned\": true"), "{extras}");
+}
+
+/// The `ui` message after `/name` that is a pick-list.
+async fn pick_after(
+    client: &mut Client,
+    session: &Value,
+    cwd: &std::path::Path,
+    line: &str,
+) -> Value {
+    assert!(run(client, session, cwd, line).await);
+    loop {
+        let ui = next_ui(client).await;
+        if ui["piece"]["kind"] == "pick" {
+            return ui;
+        }
+    }
+}
+
+// Item 2: /model and /mode open lists, what each is beside it and the
+// current one marked; the answer sets it.
+#[tokio::test]
+async fn model_and_mode_without_an_argument_open_lists_to_choose_from() {
+    let server = Server::start();
+    only_bundled(&server, &["chats", "models"]);
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+
+    let pick = pick_after(&mut client, &id, &dir, "model").await;
+    assert_eq!(pick["piece"]["title"], "model");
+    let options = pick["piece"]["options"].as_array().unwrap();
+    let labels: Vec<&str> = options
+        .iter()
+        .map(|o| o["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["default", "opus", "sonnet", "haiku"]);
+    assert!(options.iter().all(|o| o["description"].is_string()));
+    // No model set: the default is the current one.
+    let current: Vec<&str> = (options.iter())
+        .filter(|o| o["current"] == true)
+        .map(|o| o["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(current, ["default"]);
+    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":3});
+    client.request(reply).await.unwrap();
+    loop {
+        let status = client.events_until("status").await;
+        if status.last().unwrap()["event"]["model"] == "haiku" {
+            break;
+        }
+    }
+
+    let pick = pick_after(&mut client, &id, &dir, "mode").await;
+    let options = pick["piece"]["options"].as_array().unwrap();
+    let labels: Vec<&str> = options
+        .iter()
+        .map(|o| o["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        labels,
+        ["default", "acceptEdits", "plan", "bypassPermissions"]
+    );
+    assert_eq!(options[0]["current"], true);
+    assert!(options.iter().all(|o| o["description"].is_string()));
+    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":2});
+    client.request(reply).await.unwrap();
+    loop {
+        let status = client.events_until("status").await;
+        if status.last().unwrap()["event"]["mode"] == "plan" {
+            break;
+        }
+    }
+    // Opened again, the list marks what is set now.
+    let pick = pick_after(&mut client, &id, &dir, "mode").await;
+    assert_eq!(pick["piece"]["options"][2]["current"], true);
+    assert_eq!(pick["piece"]["options"][0]["current"], false);
 }
 
 #[tokio::test]
@@ -350,10 +444,10 @@ async fn plugin_installs_from_a_registry_and_the_plugin_loads() {
         .as_array()
         .unwrap()
         .iter()
-        .take(10)
+        .take(3)
         .map(|c| c["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names[9], "plugin");
+    assert_eq!(names, ["help", "quit", "plugin"]);
 
     // Without Python, `reset-defaults` still works.
     fs::remove_dir_all(server.home.join("scripts/saver")).unwrap();

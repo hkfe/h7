@@ -76,10 +76,12 @@ test.skipIf(!SERVER)(
       expect(first.busy).toBe(false)
       await until(() => app.commands.length > 0, "the command list")
 
-      // commands.list: H7's built-ins come from the server.
+      // commands.list: H7's few built-ins, and the default plugins' commands.
       const builtins = app.commands.filter((c) => c.source === "h7").map((c) => c.name)
-      for (const name of ["clear", "model", "mode", "resume", "rename", "pin", "unpin", "help", "quit"]) {
-        expect(builtins).toContain(name)
+      expect(builtins.slice(0, 3)).toEqual(["help", "quit", "plugin"])
+      const names = app.commands.map((c) => c.name)
+      for (const name of ["clear", "model", "mode", "resume", "rename", "pin", "unpin"]) {
+        expect(names).toContain(name)
       }
 
       // A turn that asks to run a tool: the approval card, then allow.

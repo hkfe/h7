@@ -297,11 +297,13 @@ fn ui_pieces_come_out_and_a_pick_hears_its_answer() {
                 options: vec![
                     PickOption {
                         label: "one".into(),
-                        description: None
+                        description: None,
+                        current: None,
                     },
                     PickOption {
                         label: "two".into(),
-                        description: Some("2".into())
+                        description: Some("2".into()),
+                        current: None,
                     }
                 ]
             },

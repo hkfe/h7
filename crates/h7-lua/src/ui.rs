@@ -20,6 +20,7 @@ pub fn pick_options(lua: &Lua, options: Table) -> Result<Vec<PickOption>> {
             Value::String(label) => Ok(PickOption {
                 label: label.to_str()?.to_string(),
                 description: None,
+                current: None,
             }),
             value => lua.from_value(value),
         })

@@ -337,7 +337,7 @@ export class MockServer {
         notice("Hello from hello.luau")
         return true
       case "pick": {
-        const options = [{ label: "Apple", description: "crisp" }, { label: "Banana" }, { label: "Cherry", description: "small" }]
+        const options = [{ label: "Apple", description: "crisp" }, { label: "Banana" }, { label: "Cherry", description: "small", current: true }]
         const id = this.ui({ kind: "pick", title: "Pick a fruit", options })
         this.picks.set(id, (value) => {
           const label = typeof value === "number" ? options[value]?.label : undefined
