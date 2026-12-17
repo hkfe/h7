@@ -28,8 +28,9 @@ scripts\build.cmd
 ```
 
 or from bash, `scripts/build`. Both put `h7.exe` and `h7-server.exe` (`h7`
-and `h7-server` on Linux and macOS) into `dist\`. `h7` finds `h7-server`
-next to itself, or at `H7_SERVER`.
+and `h7-server` on Linux and macOS) into `dist\`, with the plugin install
+handler in `dist\h7pkg\`. `h7` finds `h7-server` next to itself, or at
+`H7_SERVER`.
 
 ## Run
 
@@ -80,7 +81,8 @@ own todos.
 (such as `/compact`). Anything H7 does not know goes to Claude as typed.
 
 H7 keeps its own data in `%USERPROFILE%\.h7` (or `H7_HOME`): `config.toml`,
-`chats.json` (names and pins), `server.log` and `scripts\`. For example:
+`chats.json` (names and pins), `server.log` and `scripts\` (your scripts
+and installed plugins). For example:
 
 ```toml
 # config.toml
@@ -96,9 +98,13 @@ few accents. `H7_THEME=light` (or `dark`) picks them for one run.
 
 ## Scripts
 
-The server loads Luau scripts from `%USERPROFILE%\.h7\scripts\*.luau` and
-from `.h7\scripts\*.luau` in a chat's folder, and reloads them when you
-save. A script error shows in the chat; it never stops H7.
+The server loads Luau scripts from `%USERPROFILE%\.h7\scripts` and from
+`.h7\scripts` in a chat's folder, and reloads them when you save. Each
+holds loose scripts (`hello.luau`) and plugin folders (`sparkle\init.luau`
+plus any other files, which `init.luau` loads with
+`h7.require("sparkle/palette")`). In one folder a loose script replaces a
+plugin folder of the same name, and a chat folder's replaces yours. A
+script error shows in the chat; it never stops H7.
 
 ```lua
 -- %USERPROFILE%\.h7\scripts\hello.luau
@@ -138,10 +144,12 @@ end)
   The spec (`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`)
   has the details.
 
-### Bundled plugins
+### Default plugins
 
-H7's own look is made of plugins in `crates/h7-server/src/plugins`, built
-into the server and on by default:
+H7's own look is made of plugins in `crates/h7-server/src/plugins`. They
+ship inside `h7-server`, which installs them on first run into
+`%USERPROFILE%\.h7\scripts\<name>\` as ordinary plugins you can edit or
+remove:
 
 - `motion.luau`: how H7 moves: timing tokens (`fast`, `normal`, `slow`,
   ...), easings, spinner styles and named animations, for the TUI and for
@@ -157,8 +165,12 @@ into the server and on by default:
 - `saver.luau`: the Game of Life screensaver after one idle minute; the TUI
   dissolves each generation into the next.
 
-To change one, copy it to `%USERPROFILE%\.h7\scripts` and edit it: a
-script with the same file name replaces the bundled one. To turn one off:
+To change one, edit its `init.luau` there. H7 never overwrites your
+edits: when a new H7 ships a default differently, it updates only the
+ones you have not changed. `h7 plugin remove saver` removes one for good;
+H7 does not bring it back. `h7 plugin reset-defaults [name...]` brings
+removed or outdated defaults back, and with `--force` replaces your
+edits too. To turn one off without removing it:
 
 ```toml
 # %USERPROFILE%\.h7\config.toml
@@ -174,6 +186,66 @@ off they say so in the chat and stay off. To keep everything still:
 reduced = true
 ```
 
+### Installing plugins
+
+More plugins are in the registry, `registry\` in this repo. Install them
+from the shell or from inside H7; both run the same Python install
+handler, so they need Python 3.9 or later (`py -3`, `python3` or `python`
+on the `PATH`; H7 says so if there is none):
+
+```
+h7 plugin search [text]           list the registry's plugins
+h7 plugin info celebrate          a plugin's details
+h7 plugin install celebrate       install it and what it needs
+h7 plugin update [name...]        update installed plugins
+h7 plugin remove celebrate        remove it
+h7 plugin list                    what is installed
+h7 plugin reset-defaults [name]   bring the default plugins back (no Python needed)
+```
+
+Inside H7 it is `/plugin install celebrate` and so on; the output shows
+in the chat and the plugins reload. The handler checks each plugin's
+content hash against the registry's index, installs what it needs first,
+and records what it installed in `%USERPROFILE%\.h7\scripts\lock.json`.
+It will not replace or remove a plugin whose files you changed, or one
+it did not install, without `--force`, and it will not remove one
+another plugin needs.
+
+The registry is read from GitHub, `registry/` of `hkfe/h7` at `master`.
+To read another branch or a local copy:
+
+```toml
+[plugins]
+registry_ref = "preview-iteration02"   # or --ref, or H7_REGISTRY_REF
+# registry = 'C:\src\h7\registry'     # or --registry, or H7_REGISTRY
+```
+
+### Publishing a plugin
+
+Plugins are added and changed by pull request to this repo:
+
+1. Add `registry\<name>\` with `init.luau`, any other files, and a
+   `plugin.toml`:
+
+   ```toml
+   name = "celebrate"          # the folder's name: a-z, 0-9 and -
+   version = "0.1.0"           # raise it with every change
+   description = "/celebrate <what>: a small popup that sparkles"
+   author = "you"
+   requires = ["motion", "sparkle"]   # registry or default plugins
+   min_h7 = "0.2.0"            # the oldest H7 it works with
+   ```
+
+2. Run `python scripts\registry.py build` (Python 3.11 or later) to update
+   `registry\index.json`, and commit it with the plugin.
+3. Check it: `python scripts\registry.py check` (the index is up to date,
+   names are unique and are not a default's, dependencies resolve without
+   cycles) and `cargo test -p h7-server --test registry` (every Luau file
+   loads next to the defaults, and its commands run). CI runs both.
+
+`registry\sparkle` (a module for other plugins) and `registry\celebrate`
+(a command that uses it) are small examples.
+
 ## Layout
 
 ```
@@ -181,14 +253,18 @@ crates/
   h7-protocol/   messages between the TUI and the server, framing, the pipe
                  name; generates tui/src/protocol.ts
   h7-server/     the server: listener, connections, sessions, scripts,
-                 builtin.luau (H7's own commands), plugins/ (bundled)
+                 builtin.luau (H7's own commands), plugins/ (the
+                 defaults), seed.rs (installs them), pkg.rs (/plugin)
   h7-core/       sessions and the core API
   h7-claude/     drives the `claude` CLI in stream-json mode
   h7-history/    reads Claude Code's files: chats, transcripts, commands
   h7-lua/        the Luau runtime for scripts
   fake-claude/   a stand-in for `claude` in tests
 tui/             the terminal UI (Bun, OpenTUI, Solid)
+registry/        plugins to install: <name>/ and index.json
+tools/h7pkg/     the plugin install handler (Python, standard library)
 scripts/build    builds both into dist/ (scripts\build.cmd from cmd.exe)
+scripts/registry.py  builds and checks registry/index.json
 docs/            design specs and plans
 ```
 
@@ -202,6 +278,9 @@ cd tui
 npm ci
 node_modules\.bin\tsc --noEmit -p .
 node_modules\.bin\bun test
+cd ..
+python scripts\registry.py check
+python -m unittest discover -s tools
 ```
 
 Tests never run the real `claude`: they use `fake-claude`, which replays
