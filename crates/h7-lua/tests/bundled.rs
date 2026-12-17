@@ -1132,6 +1132,74 @@ fn autotitle_leaves_a_named_chat_alone_and_survives_no_answer() {
     assert!(model.calls().is_empty());
 }
 
+// Text is cut by bytes; a cut never splits a character, so the prompt
+// reaches the model whole and the chat is still named.
+#[test]
+fn autotitle_cuts_long_non_english_text_on_a_character_boundary() {
+    let world = World::new("[autotitle]\nevery = 1\n");
+    let session = world.session("text.jsonl");
+    let chat = session.status().session_id.unwrap();
+    let model = Arc::new(FakeModel::default());
+    let mut scripts = world.scripts_with_model(&model, &session);
+    let user = "中".repeat(600);
+    // Byte 1500 is inside a character.
+    let reply = format!("a{}", "中".repeat(600));
+
+    exchange(&mut scripts, &session, &user, &reply);
+    assert_eq!(notices(&mut scripts), Vec::<String>::new());
+    let calls = model.calls();
+    assert_eq!(calls.len(), 1);
+    let (id, ask) = &calls[0];
+    assert!(!ask.prompt.contains('\u{FFFD}'), "{}", ask.prompt);
+    assert!(ask.prompt.ends_with(" ..."), "{}", ask.prompt);
+    // Four more turns while the model thinks, then the check sees them
+    // all: more than it keeps, so it keeps the end of them.
+    for _ in 0..4 {
+        exchange(&mut scripts, &session, &user, &reply);
+    }
+    assert!(scripts.completed(*id, Ok("Chinese text".into())));
+    exchange(&mut scripts, &session, &user, &reply);
+    assert_eq!(notices(&mut scripts), Vec::<String>::new());
+    let calls = model.calls();
+    assert_eq!(calls.len(), 2);
+    let ask = &calls[1].1;
+    assert!(
+        ask.prompt.contains("is titled \"Chinese text\""),
+        "{}",
+        ask.prompt
+    );
+    assert!(!ask.prompt.contains('\u{FFFD}'), "{}", ask.prompt);
+    assert_eq!(
+        world
+            .core
+            .chat_extras()
+            .get(&chat)
+            .and_then(|e| e.name.clone())
+            .as_deref(),
+        Some("Chinese text")
+    );
+}
+
+// A call that fails before it goes out does not leave the chat unnamed for
+// good: the next turn asks again.
+#[test]
+fn autotitle_asks_again_after_a_call_that_failed_to_start() {
+    let world = World::new("[autotitle]\nmodel = true\n");
+    let session = world.session("text.jsonl");
+    let model = Arc::new(FakeModel::default());
+    let mut scripts = world.scripts_with_model(&model, &session);
+
+    exchange(&mut scripts, &session, "go", "pong");
+    assert_eq!(notices(&mut scripts).len(), 1);
+    assert!(model.calls().is_empty());
+    let config = world._temp.path().join("h7").join("config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, text.replace("model = true", "model = 'haiku'")).unwrap();
+    exchange(&mut scripts, &session, "again", "pong");
+    assert_eq!(notices(&mut scripts), Vec::<String>::new());
+    assert_eq!(model.calls().len(), 1);
+}
+
 #[test]
 fn thinking_summary_model_asks_a_small_model_and_falls_back_to_the_visible_words() {
     let world = World::new("[thinking]\nsummary = 'model'\n");
@@ -1179,6 +1247,30 @@ fn thinking_summary_model_asks_a_small_model_and_falls_back_to_the_visible_words
             ("t2".into(), "a --shout flag on greet".into())
         ]
     );
+}
+
+#[test]
+fn thinking_summary_model_cuts_long_text_on_a_character_boundary() {
+    let world = World::new("[thinking]\nsummary = 'model'\n");
+    let session = world.session("text.jsonl");
+    let model = Arc::new(FakeModel::default());
+    let mut scripts = world.scripts_with_model(&model, &session);
+    // Byte 4000 is inside a character.
+    let thinking = Event::Thinking {
+        id: "t1".into(),
+        text: format!("ab{}", "中".repeat(2000)),
+        duration_ms: Some(7000),
+    };
+    scripts.dispatch(&thinking, Some(&session));
+    assert_eq!(notices(&mut scripts), Vec::<String>::new());
+    let calls = model.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        !calls[0].1.prompt.contains('\u{FFFD}'),
+        "{}",
+        calls[0].1.prompt
+    );
+    assert!(calls[0].1.prompt.ends_with('中'), "{}", calls[0].1.prompt);
 }
 
 // Background sessions plugins started (h7.agents.start) are rows of the
