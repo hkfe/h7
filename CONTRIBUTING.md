@@ -149,8 +149,11 @@ end)
   of the status line (`slot = "top"`: the top line's right end); `ctx.panel(key, title, lines)` shows a block above the
   input; `ctx.pick(title, options, fn(index, ctx))` asks the user to pick
   (an option is a string or `{label, description, current}`);
-  `ctx.action(name, arg?)` runs `resume`, `help`, `quit`, `clear_screen`
-  or `open_agent`.
+  `ctx.action(name, arg?)` runs `resume`, `help`, `quit`, `clear_screen`,
+  `open_agent`, `open_session` (a session id) or `compose` (puts `arg` in
+  the input for the user to edit and send).
+- `h7.about()` is `{version, ref, os, arch, home}`: H7's version, the
+  branch it was built from, the system, and the H7 home.
 - `h7.theme(name, colors)` sets the palette; `h7.key(key, description,
   fn(ctx), {after_ms})` binds a key (`idle` fires after a quiet spell);
   `ctx.screen(...)` and `ctx.popup(...)` show a full-window view or a box

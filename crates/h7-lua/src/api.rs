@@ -138,6 +138,22 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
         })?,
     )?;
     h7.set("fs", fs_table(lua)?)?;
+    let about = setup.about.clone().unwrap_or_else(|| crate::About {
+        version: env!("CARGO_PKG_VERSION").into(),
+        ..crate::About::default()
+    });
+    h7.set(
+        "about",
+        lua.create_function(move |lua, ()| {
+            let table = lua.create_table()?;
+            table.set("version", about.version.clone())?;
+            table.set("ref", about.git_ref.clone())?;
+            table.set("os", std::env::consts::OS)?;
+            table.set("arch", std::env::consts::ARCH)?;
+            table.set("home", about.home.display().to_string())?;
+            Ok(table)
+        })?,
+    )?;
     let r = Rc::clone(registry);
     let model = setup.model.clone();
     h7.set(

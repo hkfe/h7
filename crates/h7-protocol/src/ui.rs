@@ -312,4 +312,6 @@ pub enum Action {
     /// Switch to another session the server holds (`arg` is its
     /// `session_id`), e.g. a background one from the agents dashboard.
     OpenSession,
+    /// Put `arg` in the input for the user to edit and send.
+    Compose,
 }

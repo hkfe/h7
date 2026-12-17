@@ -670,6 +670,11 @@ impl Host {
                 presence: Some(presence),
                 run: Some(run),
                 agents: Some(agents),
+                about: Some(h7_lua::About {
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    git_ref: crate::pkg::REGISTRY_REF.into(),
+                    home: core.h7_home().to_path_buf(),
+                }),
             })
         })
     }

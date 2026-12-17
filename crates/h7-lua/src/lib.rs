@@ -110,6 +110,18 @@ pub struct Setup {
     pub run: Option<RunAccess>,
     /// Gives scripts that declare the `agents` permission `h7.agents`.
     pub agents: Option<AgentsAccess>,
+    /// What `h7.about()` says about this H7.
+    pub about: Option<About>,
+}
+
+/// This H7, for `h7.about()`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct About {
+    pub version: String,
+    /// The branch it was built from.
+    pub git_ref: String,
+    /// The H7 home.
+    pub home: PathBuf,
 }
 
 /// What lets plugins start background sessions (`h7.agents.start`):
