@@ -1,11 +1,12 @@
 // A small Markdown renderer for answers: headings in
 // bold, clean lists with hanging indents, quotes, rules, fenced code
 // indented with light syntax colours (no box, no background), `code` in
-// colour, **bold**, *italic* and links. Anything else is shown as
+// colour, **bold**, *italic* and links, and tables as aligned columns in
+// light box lines. Anything else is shown as
 // written. A half-streamed answer renders the same way: an open fence is
 // a block still being written.
 
-import { type Line, type Span, type Style, span, wrapHanging } from "./text"
+import { type Line, type Span, type Style, clip, plain, span, width, wrap, wrapHanging } from "./text"
 
 const CODE_SPAN: Style = { fg: "code" }
 const PLAIN_CODE: Style = { fg: "t1" }
@@ -36,7 +37,9 @@ export function markdownLines(text: string, columns: number): Line[] {
     blank = false
     out.push(...rows)
   }
-  for (const source of text.replace(/\r/g, "").split("\n")) {
+  const sources = text.replace(/\r/g, "").split("\n")
+  for (let at = 0; at < sources.length; at++) {
+    const source = sources[at]!
     const trimmed = source.trimStart()
     if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
       if (fence === undefined) {
@@ -61,9 +64,84 @@ export function markdownLines(text: string, columns: number): Line[] {
       blank = true
       continue
     }
+    // A table: a row of cells, then its `|---|:--:|` line, then rows.
+    if (trimmed.includes("|") && isDivider(sources[at + 1])) {
+      const rows = [source]
+      let next = at + 2
+      while (next < sources.length && sources[next]!.trim().includes("|") && !isDivider(sources[next])) rows.push(sources[next++]!)
+      push(tableRows(rows, alignments(sources[at + 1]!), columns))
+      at = next - 1
+      continue
+    }
     push(blockRows(source, columns))
   }
   return out
+}
+
+const BOX: Style = { fg: "t4" }
+const HEAD: Style = { fg: "t0b", bold: true }
+
+type Align = "left" | "center" | "right"
+
+/** `|---|:--:|--:|`: a table's line under its header. */
+function isDivider(line: string | undefined): boolean {
+  if (line === undefined || !line.includes("-")) return false
+  const cells = cellsOf(line)
+  return cells.length > 0 && cells.every((c) => /^:?-{1,}:?$/.test(c.trim()))
+}
+
+function alignments(divider: string): Align[] {
+  return cellsOf(divider).map((c) => {
+    const s = c.trim()
+    return s.startsWith(":") && s.endsWith(":") ? "center" : s.endsWith(":") ? "right" : "left"
+  })
+}
+
+/** A table row's cells, without the outer pipes; `\|` stays in a cell. */
+function cellsOf(row: string): string[] {
+  let s = row.trim()
+  if (s.startsWith("|")) s = s.slice(1)
+  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1)
+  return s.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"))
+}
+
+/**
+ * A table in light box lines, its columns as wide as their widest cell.
+ * Too wide for `columns`, the widest columns narrow and their cells wrap;
+ * if even that is too wide, the rows are cut.
+ */
+function tableRows(source: string[], align: Align[], columns: number): Line[] {
+  const rows = source.map(cellsOf)
+  const n = Math.max(align.length, ...rows.map((r) => r.length))
+  const cells = rows.map((r, i) => Array.from({ length: n }, (_, c) => inline(r[c] ?? "", i === 0 ? HEAD : TEXT)))
+  const widths = Array.from({ length: n }, (_, c) => Math.max(1, ...cells.map((r) => width(plain(r[c]!)))))
+  // Borders: `│ a │ b │` is 3 per column and 1.
+  const room = columns - (3 * n + 1)
+  while (widths.reduce((a, b) => a + b, 0) > room) {
+    const widest = widths.indexOf(Math.max(...widths))
+    if (widths[widest]! <= 3) break
+    widths[widest]!--
+  }
+  const rule = (l: string, m: string, r: string): Line => [span(l + widths.map((w) => "─".repeat(w + 2)).join(m) + r, BOX)]
+  const out: Line[] = [rule("┌", "┬", "┐")]
+  cells.forEach((row, i) => {
+    const wrapped = row.map((cell, c) => (cell.length > 0 ? wrap(cell, widths[c]!) : [[]]))
+    const height = Math.max(...wrapped.map((w) => w.length))
+    for (let k = 0; k < height; k++) {
+      const line: Line = [span("│", BOX)]
+      wrapped.forEach((rowsOfCell, c) => {
+        const text = rowsOfCell[k] ?? []
+        const gap = Math.max(0, widths[c]! - width(plain(text)))
+        const a = align[c] ?? "left"
+        const before = a === "right" ? gap : a === "center" ? Math.floor(gap / 2) : 0
+        line.push(span(" ".repeat(before + 1)), ...text, span(" ".repeat(gap - before + 1)), span("│", BOX))
+      })
+      out.push(clip(line, columns))
+    }
+    if (i === 0) out.push(rule("├", "┼", "┤"))
+  })
+  out.push(rule("└", "┴", "┘"))
+  return out.map((line) => clip(line, columns))
 }
 
 function blockRows(raw: string, columns: number): Line[] {
