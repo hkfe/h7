@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds h7-server (release) and the TUI, and puts both executables in
-# dist/: h7 and h7-server (h7.exe and h7-server.exe on Windows).
+# dist/: h7 and h7-server (h7.exe and h7-server.exe on Windows), with the
+# plugin install handler next to them in dist/h7pkg/.
 #
 #   scripts/build
 #
@@ -25,4 +26,7 @@ target="${CARGO_TARGET_DIR:-$root/target}"
 mkdir -p dist
 cp "$target/release/h7-server$exe" "dist/h7-server$exe"
 cp "tui/dist/h7$exe" "dist/h7$exe"
-echo "built dist/h7$exe and dist/h7-server$exe"
+rm -rf dist/h7pkg
+mkdir -p dist/h7pkg
+cp tools/h7pkg/*.py dist/h7pkg/
+echo "built dist/h7$exe, dist/h7-server$exe and dist/h7pkg"

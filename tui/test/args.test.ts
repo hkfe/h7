@@ -11,5 +11,7 @@ test("the command line", () => {
   expect(parseArgs(["--continue"])).toMatchObject({ continueNewest: true })
   expect(parseArgs(["stop"])).toEqual({ kind: "stop" })
   expect(parseArgs(["-V"])).toEqual({ kind: "version" })
+  expect(parseArgs(["plugin", "install", "x", "--force"])).toEqual({ kind: "plugin", argv: ["install", "x", "--force"] })
+  expect(parseArgs(["plugin"])).toEqual({ kind: "plugin", argv: [] })
   expect(() => parseArgs(["--nope"])).toThrow("unknown argument")
 })

@@ -1,6 +1,7 @@
 @echo off
-rem Builds h7-server (release) and the TUI, and puts h7.exe and
-rem h7-server.exe in dist\. The cmd.exe twin of scripts/build.
+rem Builds h7-server (release) and the TUI, and puts h7.exe,
+rem h7-server.exe and the plugin install handler (h7pkg\) in dist\. The
+rem cmd.exe twin of scripts/build.
 rem
 rem   scripts\build.cmd
 rem
@@ -21,7 +22,10 @@ popd
 if not exist dist mkdir dist
 copy /y "%TARGET%\release\h7-server.exe" dist\h7-server.exe >nul || goto fail
 copy /y tui\dist\h7.exe dist\h7.exe >nul || goto fail
-echo built dist\h7.exe and dist\h7-server.exe
+if exist dist\h7pkg rmdir /s /q dist\h7pkg
+mkdir dist\h7pkg || goto fail
+copy /y tools\h7pkg\*.py dist\h7pkg\ >nul || goto fail
+echo built dist\h7.exe, dist\h7-server.exe and dist\h7pkg
 popd
 exit /b 0
 

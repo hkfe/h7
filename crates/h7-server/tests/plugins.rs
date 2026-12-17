@@ -315,3 +315,97 @@ async fn the_bundled_plugins_give_the_ember_theme_and_their_keys() {
     assert_eq!(shown["piece"]["key"], "saver");
     assert_eq!(shown["piece"]["lines"].as_array().unwrap().len(), 10);
 }
+
+/// The notices up to and including the first that `last` accepts.
+async fn notices_until(client: &mut Client, last: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut texts = Vec::new();
+    loop {
+        let ui = tokio::time::timeout(Duration::from_secs(60), next_ui(client))
+            .await
+            .expect("no notice in time");
+        if ui["piece"]["kind"] != "notice" {
+            continue;
+        }
+        let text = ui["piece"]["text"].as_str().unwrap().to_string();
+        let done = last(&text);
+        texts.push(text);
+        if done {
+            return texts;
+        }
+    }
+}
+
+#[tokio::test]
+async fn plugin_installs_from_a_registry_and_the_plugin_loads() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let listed = client
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    let names: Vec<&str> = listed["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .take(10)
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names[9], "plugin");
+
+    // Without Python, `reset-defaults` still works.
+    fs::remove_dir_all(server.home.join("scripts/saver")).unwrap();
+    assert!(
+        run(
+            &mut client,
+            &Value::Null,
+            &dir,
+            "plugin reset-defaults saver"
+        )
+        .await
+    );
+    let texts = notices_until(&mut client, |_| true).await;
+    assert_eq!(texts, ["restored saver"]);
+
+    let registry = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../registry");
+    let line = format!("plugin install celebrate --registry {}", registry.display());
+    assert!(run(&mut client, &Value::Null, &dir, &line).await);
+    let texts = notices_until(&mut client, |t| {
+        t.contains("celebrate") || t.contains("Python") || t.starts_with("error")
+    })
+    .await;
+    if texts[0].starts_with("/plugin needs Python") {
+        eprintln!("skipped: no Python here");
+        return;
+    }
+    assert_eq!(
+        texts,
+        ["installed sparkle 0.1.0", "installed celebrate 0.1.0"]
+    );
+    let lock = fs::read_to_string(server.home.join("scripts/lock.json")).unwrap();
+    assert!(lock.contains("\"celebrate\""), "{lock}");
+
+    // The scripts reload, and /celebrate is there.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = client
+            .request(json!({"type":"commands.list","cwd":dir}))
+            .await
+            .unwrap();
+        if listed["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "celebrate")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "celebrate never loaded");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    assert!(run(&mut client, &Value::Null, &dir, "plugin remove celebrate").await);
+    let texts = notices_until(&mut client, |t| t.contains("celebrate")).await;
+    assert_eq!(texts.last().unwrap(), "removed celebrate");
+    assert!(!server.home.join("scripts/celebrate").exists());
+}

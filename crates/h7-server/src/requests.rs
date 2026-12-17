@@ -3,9 +3,11 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use h7_core::{Approval, Open, Scope as CoreScope, Session};
+use h7_lua::{Level, Ui, UiPiece, next_ui_id};
 use h7_protocol::{
     AgentResult, Chat, ChatsListResult, ClientMessage, Command, CommandRunResult,
     CommandsListResult, Decision, ErrorCode, Scope, SessionsListResult, Source, UiItem,
@@ -18,6 +20,7 @@ use crate::conn::Conn;
 use crate::events;
 use crate::hub::Hub;
 use crate::log;
+use crate::pkg;
 use crate::plugins;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,7 +258,7 @@ fn command_list(
         None => (Vec::new(), PathBuf::from(cwd)),
     };
     let found = hub.core.commands(&cwd);
-    let h7 = hub
+    let mut h7: Vec<Command> = hub
         .plugins
         .commands(cwd)
         .into_iter()
@@ -271,6 +274,19 @@ fn command_list(
             runs: true,
         })
         .collect();
+    // `/plugin` is H7's own, handled here rather than by a script.
+    let at = h7.iter().take_while(|c| c.source == Source::H7).count();
+    h7.insert(
+        at,
+        Command {
+            name: PLUGIN.into(),
+            description: "Plugins: /plugin search|info|install|update|remove|list|reset-defaults"
+                .into(),
+            source: Source::H7,
+            detail: None,
+            runs: true,
+        },
+    );
     let commands = commands::list(h7, &found, &cli);
     Ok(json!(CommandsListResult { commands }))
 }
@@ -278,7 +294,7 @@ fn command_list(
 /// Runs a built-in or script command, in the session's folder if there is
 /// one; what it shows goes to the client before the reply.
 fn run_command(
-    hub: &Hub,
+    hub: &Arc<Hub>,
     conn: &Conn,
     session_id: Option<String>,
     cwd: String,
@@ -297,12 +313,45 @@ fn run_command(
         None => PathBuf::from(cwd),
     };
     let args = args.trim().to_string();
+    if name == PLUGIN {
+        plugin_command(hub, conn, session.map(|(id, _)| id), args);
+        return Ok(json!(CommandRunResult { handled: true }));
+    }
     let shown = hub.plugins.run(cwd, name, args, session);
     let handled = shown.is_some();
     if let Some(shown) = shown {
         hub.deliver(Some(conn), shown);
     }
     Ok(json!(CommandRunResult { handled }))
+}
+
+/// The built-in `/plugin` command.
+const PLUGIN: &str = "plugin";
+
+/// Runs `/plugin <args>` with the install handler, off the connection's
+/// thread (it may fetch from the network); its output comes back as
+/// notices. An install or remove changes `<home>/scripts`, and the scripts
+/// reload as for any change there.
+fn plugin_command(hub: &Arc<Hub>, conn: &Conn, session_id: Option<String>, args: String) {
+    let hub = Arc::clone(hub);
+    let conn = conn.clone();
+    std::thread::spawn(move || {
+        let out = pkg::run(hub.core.h7_home(), &args);
+        let marked = out.lines.iter().any(|l| l.starts_with("error"));
+        let ui = out
+            .lines
+            .into_iter()
+            .map(|text| {
+                let error = text.starts_with("error") || (out.failed && !marked);
+                let level = if error { Level::Error } else { Level::Info };
+                Ui {
+                    ui_id: next_ui_id(),
+                    piece: UiPiece::Notice { text, level },
+                }
+            })
+            .collect();
+        hub.deliver(Some(&conn), plugins::Shown { session_id, ui });
+    });
 }
 
 /// Passes a key to the scripts: one they bound, or one for their open
