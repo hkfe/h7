@@ -2,15 +2,15 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 use serde_json::Value;
 
-use crate::project_key;
 use crate::transcript::user_text;
+use crate::{is_project_folder, project_key};
 
 /// What the chat list shows about one chat.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,7 +35,7 @@ pub fn list_chats(claude_dir: &Path, cwd: &Path) -> Vec<ChatSummary> {
     for project in subdirs(&claude_dir.join("projects")) {
         let here = project
             .file_name()
-            .is_some_and(|n| n.to_string_lossy() == here_key);
+            .is_some_and(|n| is_project_folder(&n.to_string_lossy(), &here_key));
         for file in jsonl_files(&project) {
             chats.extend(summarize(&file, here));
         }
@@ -47,8 +47,12 @@ pub fn list_chats(claude_dir: &Path, cwd: &Path) -> Vec<ChatSummary> {
 /// Only the chats of `cwd`, newest first: the other projects' folders are
 /// not even listed.
 pub fn list_folder_chats(claude_dir: &Path, cwd: &Path) -> Vec<ChatSummary> {
-    let project = claude_dir.join("projects").join(project_key(cwd));
-    let mut chats: Vec<_> = jsonl_files(&project)
+    let key = project_key(cwd);
+    let mut chats: Vec<_> = subdirs(&claude_dir.join("projects"))
+        .filter(|project| {
+            (project.file_name()).is_some_and(|n| is_project_folder(&n.to_string_lossy(), &key))
+        })
+        .flat_map(|project| jsonl_files(&project).collect::<Vec<_>>())
         .filter_map(|file| summarize(&file, true))
         .collect();
     chats.sort_by_key(|c| std::cmp::Reverse(c.modified));
@@ -65,12 +69,27 @@ pub fn find_chat(claude_dir: &Path, id: &str) -> Option<ChatSummary> {
 }
 
 /// The ids of every chat stored in Claude's folder, in any folder: one
-/// listing per project, nothing read.
-pub fn chat_ids(claude_dir: &Path) -> std::collections::HashSet<String> {
-    subdirs(&claude_dir.join("projects"))
-        .flat_map(|project| jsonl_files(&project).collect::<Vec<_>>())
-        .filter_map(|path| Some(path.file_stem()?.to_string_lossy().into_owned()))
-        .collect()
+/// listing per project, nothing read. An error, not an empty set, when
+/// the projects folder is missing or a listing fails: a caller that drops
+/// what is not listed must not drop everything.
+pub fn chat_ids(claude_dir: &Path) -> io::Result<std::collections::HashSet<String>> {
+    let mut ids = std::collections::HashSet::new();
+    for entry in fs::read_dir(claude_dir.join("projects"))? {
+        let project = entry?.path();
+        if !project.is_dir() {
+            continue;
+        }
+        for entry in fs::read_dir(&project)? {
+            let path = entry?.path();
+            if path.is_file()
+                && path.extension().is_some_and(|e| e == "jsonl")
+                && let Some(stem) = path.file_stem()
+            {
+                ids.insert(stem.to_string_lossy().into_owned());
+            }
+        }
+    }
+    Ok(ids)
 }
 
 fn summarize(path: &Path, here: bool) -> Option<ChatSummary> {

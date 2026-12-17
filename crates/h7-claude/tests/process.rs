@@ -284,3 +284,31 @@ fn a_one_off_completion_answers_fails_and_times_out() {
     let error = complete(&missing, dir.path(), &ask(30), long).unwrap_err();
     assert!(error.starts_with("could not start"), "{error}");
 }
+
+// The CLI waits for an answer to every control request; one H7 does not
+// handle gets an error answer, so the turn goes on.
+#[test]
+fn a_control_request_h7_does_not_handle_is_answered_with_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let lines = [
+        json!({"type":"system","subtype":"init","session_id":"s1","model":"m","permissionMode":"default"}),
+        json!({"type":"control_request","request_id":"req-1",
+               "request":{"subtype":"elicitation","mcp_server_name":"x","message":"Name?"}}),
+        json!({"type":"result","subtype":"success","is_error":false,"result":"ok"}),
+    ];
+    let script: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(dir.path().join("fake-claude.jsonl"), script).unwrap();
+    let (mut claude, events) = start(dir.path());
+    claude.send("hi").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(
+        seen.iter()
+            .any(|e| matches!(e, Event::Notice { text } if text.contains("elicitation"))),
+        "{seen:?}"
+    );
+    claude.stop();
+    let reply = &logged(dir.path())[1];
+    assert_eq!(reply["type"], "control_response");
+    assert_eq!(reply["response"]["subtype"], "error");
+    assert_eq!(reply["response"]["request_id"], "req-1");
+}

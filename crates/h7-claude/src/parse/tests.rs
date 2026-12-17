@@ -384,3 +384,91 @@ fn tool_progress_with_output_becomes_tool_output() {
     let timer = r#"{"type":"tool_progress","tool_use_id":"t1","parent_tool_use_id":null,"elapsed_time_seconds":3}"#;
     assert!(parser.line(timer).is_empty());
 }
+
+// A synthetic message (an API error) carries a zeroed usage: it must not
+// set the context meter to 0.
+#[test]
+fn a_synthetic_message_leaves_the_context_size_alone() {
+    let mut parser = Parser::new();
+    parser.line(
+        r#"{"type":"assistant","message":{"model":"claude-x","content":[],"usage":{"input_tokens":5,"cache_creation_input_tokens":100,"cache_read_input_tokens":1000}}}"#,
+    );
+    parser.line(
+        r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: overloaded"}],"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}}"#,
+    );
+    let events = parser.line(r#"{"type":"result","subtype":"success","is_error":false}"#);
+    assert!(
+        matches!(
+            &events[..],
+            [Event::TurnEnded {
+                context_tokens: 1105,
+                ..
+            }]
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_failed_turn_says_why_before_it_ends() {
+    let mut parser = Parser::new();
+    let notice = |line: &str| -> String {
+        match &Parser::new().line(line)[..] {
+            [
+                Event::Notice { text },
+                Event::TurnEnded { is_error: true, .. },
+            ] => text.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        notice(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["stream closed","retry later"]}"#
+        ),
+        "the turn failed: stream closed; retry later"
+    );
+    assert_eq!(
+        notice(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom"}"#
+        ),
+        "the turn failed: boom"
+    );
+    assert_eq!(
+        notice(r#"{"type":"result","subtype":"error_max_turns","is_error":true}"#),
+        "the turn failed: error_max_turns"
+    );
+    // A turn that did not fail has no notice.
+    assert!(matches!(
+        &parser.line(r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#)[..],
+        [Event::TurnEnded {
+            is_error: false,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn a_control_request_h7_does_not_handle_gets_an_error_answer() {
+    let mut parser = Parser::new();
+    let events = parser.line(
+        r#"{"type":"control_request","request_id":"req-9","request":{"subtype":"elicitation","mcp_server_name":"x"}}"#,
+    );
+    assert!(
+        matches!(&events[..], [Event::Notice { text }] if text.contains("elicitation")),
+        "{events:?}"
+    );
+    let replies = parser.take_replies();
+    assert_eq!(replies.len(), 1);
+    let reply: serde_json::Value = serde_json::from_str(&replies[0]).unwrap();
+    assert_eq!(
+        reply,
+        json!({"type":"control_response","response":{"subtype":"error","request_id":"req-9",
+               "error":"H7 does not support the elicitation request"}})
+    );
+    assert!(parser.take_replies().is_empty());
+    // An approval request is not answered by the parser.
+    parser.line(
+        r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{}}}"#,
+    );
+    assert!(parser.take_replies().is_empty());
+}

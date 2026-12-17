@@ -45,7 +45,7 @@ pub fn load_transcript(path: &Path) -> io::Result<Vec<Entry>> {
         let Ok(text) = std::str::from_utf8(&line) else {
             continue;
         };
-        let Ok(value) = serde_json::from_str::<Value>(text) else {
+        let Some(value) = parse_line(text) else {
             continue;
         };
         lines.push(value);
@@ -103,19 +103,84 @@ fn live_lines(lines: &[Value]) -> Vec<bool> {
     live
 }
 
+/// A jsonl line as JSON. A string that holds half of a UTF-16 pair (an
+/// emoji cut where Claude Code cut a long text) is written as a lone
+/// `\u` escape, which serde_json refuses; such an escape is read as
+/// U+FFFD instead of losing the line.
+pub(crate) fn parse_line(text: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(text)
+        .or_else(|_| serde_json::from_str::<Value>(&replace_lone_surrogates(text)))
+        .ok()
+}
+
+/// The line with each `\u` escape of an unpaired UTF-16 surrogate
+/// replaced by `\ufffd`.
+fn replace_lone_surrogates(line: &str) -> String {
+    fn escape_at(bytes: &[u8], at: usize) -> Option<u16> {
+        let hex = bytes.get(at..at + 6)?;
+        if hex[0] != b'\\' || hex[1] != b'u' {
+            return None;
+        }
+        u16::from_str_radix(std::str::from_utf8(&hex[2..]).ok()?, 16).ok()
+    }
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        let Some(unit) = escape_at(bytes, i) else {
+            // Some other escape, such as `\\\\`: skip both characters.
+            i += 2;
+            continue;
+        };
+        let paired = (0xD800..0xDC00).contains(&unit)
+            && escape_at(bytes, i + 6).is_some_and(|low| (0xDC00..0xE000).contains(&low));
+        if paired {
+            i += 12;
+        } else if (0xD800..0xE000).contains(&unit) {
+            out.push_str(&line[start..i]);
+            out.push_str("\\ufffd");
+            i += 6;
+            start = i;
+        } else {
+            i += 6;
+        }
+    }
+    out.push_str(&line[start..]);
+    out
+}
+
 /// How full the context was after the chat's last answer: the input
-/// tokens of the main agent's last message, cached ones included. `None`
-/// if no message says.
+/// tokens of the main agent's last message, cached ones included. After a
+/// compaction with no answer since, the size it left (`postTokens`), or
+/// `None` if it does not say. `None` if no message says.
 pub fn last_context(path: &Path) -> Option<u64> {
     let mut last = None;
     for line in BufReader::new(File::open(path).ok()?).lines() {
         let Ok(line) = line else {
             continue;
         };
+        if line.contains("\"compact_boundary\"") {
+            if let Some(value) = parse_line(&line)
+                && value["type"] == "system"
+                && value["subtype"] == "compact_boundary"
+                && value["isSidechain"] != true
+            {
+                let meta = &value["compactMetadata"];
+                last = meta["postTokens"]
+                    .as_u64()
+                    .or_else(|| meta["post_tokens"].as_u64());
+            }
+            continue;
+        }
         if !line.contains("\"usage\"") {
             continue;
         }
-        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+        let Some(value) = parse_line(&line) else {
             continue;
         };
         if value["type"] != "assistant" || value["isSidechain"] == true {
@@ -197,9 +262,15 @@ pub(crate) fn user_text(value: &Value) -> Option<String> {
         _ => return None,
     };
     let raw = parts.join("\n");
-    if let Some(name) = tag(&raw, "command-name") {
+    if is_command(&raw)
+        && let Some(name) = tag(&raw, "command-name")
+    {
         let args = tag(&raw, "command-args").unwrap_or_default();
         return Some(format!("{name} {args}").trim().to_string());
+    }
+    // Claude Code's mark of an interrupted turn, not something typed.
+    if raw.trim_start().starts_with(INTERRUPTED) {
+        return None;
     }
     let kept: Vec<&str> = parts
         .into_iter()
@@ -211,6 +282,19 @@ pub(crate) fn user_text(value: &Value) -> Option<String> {
         return image.then(|| "[image]".to_string());
     }
     Some(kept.join("\n"))
+}
+
+/// How Claude Code's note of an interrupted turn starts (`[Request
+/// interrupted by user]`, `... for tool use]`).
+const INTERRUPTED: &str = "[Request interrupted by user";
+
+/// Whether `text` is a slash command as Claude Code stores it: it starts
+/// with its `<command-message>` or `<command-name>` tag and has nothing
+/// but such tags. A message that only quotes the tags is the user's.
+fn is_command(text: &str) -> bool {
+    let text = text.trim_start();
+    (text.starts_with("<command-message>") || text.starts_with("<command-name>"))
+        && without_wrappers(text).is_empty()
 }
 
 /// Tags Claude Code wraps its own text in when it stores it as a user

@@ -394,7 +394,18 @@ impl Hub {
     /// however many there are; a thread whose chat or folder is gone is
     /// not held again.
     pub fn reopen(self: &Arc<Self>, threads: Vec<Kept>) {
-        let stored = self.core.chat_ids();
+        // Claude's chats cannot be listed (its folder is missing or not
+        // readable, or this server looks in another one): every thread is
+        // held again, unchecked, rather than all dropped from threads.json.
+        let stored = match self.core.chat_ids() {
+            Ok(ids) => Some(ids),
+            Err(e) => {
+                log::write(format!(
+                    "cannot list Claude's chats ({e}): every kept thread is held again"
+                ));
+                None
+            }
+        };
         let extras = self.core.chat_extras();
         for thread in threads {
             if !thread.cwd.is_dir() {
@@ -405,7 +416,10 @@ impl Hub {
                 ));
                 continue;
             }
-            if !stored.contains(&thread.chat_id) {
+            if stored
+                .as_ref()
+                .is_some_and(|ids| !ids.contains(&thread.chat_id))
+            {
                 log::write(format!(
                     "chat {}: Claude no longer has it, not held again",
                     thread.chat_id
