@@ -5,8 +5,8 @@
 //!
 //! A folder's `.h7/scripts` came with the folder (a cloned repo), not from
 //! the user: they load only once the user trusts the folder. The first
-//! `ui.load` for a folder that has some asks, once per folder; the answer
-//! is kept in `<home>/trusted.json`.
+//! `ui.load` for a folder that has some asks, until the user answers; the
+//! answer is kept in `<home>/trusted.json`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -426,6 +426,7 @@ impl Plugins {
         let (jobs, queue) = mpsc::channel();
         let later = jobs.clone();
         thread::spawn(move || {
+            let disabled = disabled_plugins(&core).unwrap_or_default();
             let mut host = Host {
                 hub,
                 core,
@@ -435,6 +436,8 @@ impl Plugins {
                 picks: HashMap::new(),
                 trust_picks: HashMap::new(),
                 trust_asked: HashSet::new(),
+                disabled,
+                built: HashMap::new(),
                 budgets: budgets(),
                 faults: FaultBook::new(),
                 consent: Consent::new(),
@@ -603,8 +606,13 @@ struct Host {
     picks: HashMap<String, (PathBuf, Option<String>)>,
     /// Open "trust this folder?" questions, by `ui_id`.
     trust_picks: HashMap<String, PathBuf>,
-    /// Folders asked about since the server started.
+    /// Folders whose question the user answered since the server started.
     trust_asked: HashSet<PathBuf>,
+    /// `plugins.disabled` as config.toml last said it (kept while the file
+    /// does not parse).
+    disabled: Vec<String>,
+    /// What each folder's runtime was built with.
+    built: HashMap<PathBuf, Built>,
     budgets: Budgets,
     /// Each plugin's errors and overruns, across reloads and runtimes.
     faults: FaultBook,
@@ -708,6 +716,10 @@ impl Host {
                 reply,
             } if self.trust_picks.contains_key(&ui_id) => {
                 let cwd = self.trust_picks.remove(&ui_id).unwrap_or_default();
+                // Answered: the folder's other copies of the question
+                // (asked again of an unanswered window) are void.
+                self.trust_picks.retain(|_, asked| *asked != cwd);
+                self.trust_asked.insert(cwd.clone());
                 let _ = reply.send(Some(self.trust_answer(&cwd, value == Some(0))));
             }
             Job::Reply {
@@ -771,9 +783,11 @@ impl Host {
     }
 
     /// The question whether to trust `cwd`'s `.h7/scripts`, if it has
-    /// scripts the user has not trusted and was not asked about yet.
+    /// scripts the user has not trusted and has not answered about yet. A
+    /// question that went unanswered (its window closed, or replaced it)
+    /// is asked again.
     fn ask_trust(&mut self, cwd: &Path) -> Option<Ui> {
-        if !needs_trust(&self.core, cwd) || !self.trust_asked.insert(cwd.to_path_buf()) {
+        if !needs_trust(&self.core, cwd) || self.trust_asked.contains(cwd) {
             return None;
         }
         let folder = cwd.join(".h7").join("scripts");
@@ -875,17 +889,11 @@ impl Host {
         let bypass = bypass_access(&grants);
         let (budgets, faults) = (self.budgets, self.faults.clone());
         let consent = self.consent.clone();
+        let (disabled, built) = (&self.disabled, &mut self.built);
         self.runtimes.entry(cwd.to_path_buf()).or_insert_with(|| {
-            let disabled = core
-                .setting("plugins.disabled")
-                .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect();
-            // A trusted folder's own `.h7/scripts` load as that folder's.
-            let folder = (folder_scripts(core, cwd).is_some() && core.folder_trusted(cwd))
-                .then(|| cwd.to_path_buf());
+            let now = built_for(core, cwd, disabled);
+            built.insert(cwd.to_path_buf(), now.clone());
+            let Built { disabled, folder } = now;
             Scripts::load_with(Setup {
                 dirs: vec![core.h7_home().join("scripts")],
                 folder,
@@ -937,12 +945,26 @@ impl Host {
     }
 
     /// Reloads changed runtimes and tells the sessions in their folders.
+    /// A runtime is built again when what it was built with changed:
+    /// `plugins.disabled` in config.toml, or a trusted folder's
+    /// `.h7/scripts` appearing or going.
     fn reload_changed(&mut self) {
         let Some(hub) = self.hub.upgrade() else {
             return;
         };
+        if let Some(disabled) = disabled_plugins(&self.core) {
+            self.disabled = disabled;
+        }
+        let stale: Vec<PathBuf> = (self.runtimes.keys())
+            .filter(|cwd| self.built.get(*cwd) != Some(&built_for(&self.core, cwd, &self.disabled)))
+            .cloned()
+            .collect();
+        for cwd in &stale {
+            self.runtimes.remove(cwd);
+            self.scripts(cwd);
+        }
         for (cwd, scripts) in &mut self.runtimes {
-            if !scripts.reload_if_changed() {
+            if !stale.contains(cwd) && !scripts.reload_if_changed() {
                 continue;
             }
             // An edited default plugin is no longer H7's own.
@@ -972,6 +994,45 @@ impl Host {
             }
         }
     }
+}
+
+/// What a folder's runtime is built with.
+#[derive(Debug, Clone, PartialEq)]
+struct Built {
+    /// `plugins.disabled`.
+    disabled: Vec<String>,
+    /// The folder whose own `.h7/scripts` load: a trusted one that has some.
+    folder: Option<PathBuf>,
+}
+
+/// What `cwd`'s runtime is built with now, given `plugins.disabled`.
+fn built_for(core: &Core, cwd: &Path, disabled: &[String]) -> Built {
+    Built {
+        disabled: disabled.to_vec(),
+        folder: (folder_scripts(core, cwd).is_some() && core.folder_trusted(cwd))
+            .then(|| cwd.to_path_buf()),
+    }
+}
+
+/// `plugins.disabled` in config.toml (empty without the file or the key);
+/// `None` while the file cannot be read or parsed (being saved, a typo).
+fn disabled_plugins(core: &Core) -> Option<Vec<String>> {
+    let text = match std::fs::read_to_string(core.h7_home().join("config.toml")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    let table: toml::Table = toml::from_str(&text).ok()?;
+    let listed = (table.get("plugins"))
+        .and_then(|p| p.get("disabled"))
+        .and_then(|d| d.as_array());
+    Some(
+        listed
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect(),
+    )
 }
 
 /// `cwd`'s `.h7/scripts` when it holds scripts (a `*.luau` file or a
