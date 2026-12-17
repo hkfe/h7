@@ -27,6 +27,7 @@ fn generate() -> String {
         UiPiece::decl(&cfg),
         Chat::decl(&cfg),
         SessionInfo::decl(&cfg),
+        Background::decl(&cfg),
         Command::decl(&cfg),
         Source::decl(&cfg),
         Agent::decl(&cfg),

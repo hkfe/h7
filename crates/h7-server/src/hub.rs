@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use h7_core::{Change, Core, Session, Update};
 use h7_lua::{Ui, UiPiece};
-use h7_protocol::{Chat, Event, ServerMessage, SessionInfo, SessionResult, Slot};
+use h7_protocol::{Background, Chat, Event, ServerMessage, SessionInfo, SessionResult, Slot};
 
 use crate::conn::Conn;
 use crate::events::{self, Blocks, Status};
@@ -63,6 +63,8 @@ struct Live {
     naming: Naming,
     /// Ids the chat had before, if Claude gave it a new one on resume.
     aliases: Vec<String>,
+    /// A plugin started it in the background, and what it does now.
+    background: Option<Background>,
 }
 
 /// What the record's title comes from, besides the transcript.
@@ -93,6 +95,16 @@ impl Hub {
 
     /// Takes in a session and starts passing its events on. Its id.
     pub fn add(self: &Arc<Self>, session: Session) -> String {
+        self.add_with(session, None)
+    }
+
+    /// Takes in a session a plugin started in the background: the agents
+    /// dashboard lists it. Its id.
+    pub fn add_background(self: &Arc<Self>, session: Session, background: Background) -> String {
+        self.add_with(session, Some(background))
+    }
+
+    fn add_with(self: &Arc<Self>, session: Session, background: Option<Background>) -> String {
         let events = session.listen();
         let mut log: Vec<Event> = session
             .history()
@@ -131,6 +143,7 @@ impl Hub {
             sent: SessionInfo::default(),
             naming,
             aliases: Vec::new(),
+            background,
         };
         state.sessions.insert(id.clone(), live);
         drop(state);
@@ -303,6 +316,20 @@ impl Hub {
             return;
         };
         live.active = Instant::now();
+        if let Some(background) = &mut live.background {
+            let cwd = live.session.status().cwd;
+            for event in &events {
+                match event {
+                    Event::ToolCall { name, input, .. } => {
+                        background.action = Some(h7_core::agents::action(name, input, &cwd));
+                        background.tools += 1;
+                    }
+                    Event::User { .. } => background.ended = false,
+                    Event::Ended { .. } => background.ended = true,
+                    _ => {}
+                }
+            }
+        }
         for event in events {
             live.seq += 1;
             if finishes_block(&event) {
@@ -580,6 +607,7 @@ fn update(core: &Core, session_id: &str, live: &mut Live, except: Option<u64>) -
         busy: status.busy,
         waiting: live.session.waiting(),
         attached_clients: live.clients.len() as u32,
+        background: live.background.clone(),
     };
     if now == live.sent {
         return now;

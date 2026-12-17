@@ -1149,3 +1149,121 @@ fn h7_run_the_user_did_not_allow_errors_without_asking_again() {
     assert_eq!(pieces(&mut scripts), [notice("not allowed to run gh")]);
     assert!(run.started.lock().unwrap().is_empty());
 }
+
+/// A stand-in for the server's agents access: who is let, and the
+/// sessions started.
+#[derive(Default)]
+struct FakeAgents {
+    allowed: std::sync::Mutex<Vec<String>>,
+    started: std::sync::Mutex<Vec<(String, h7_lua::AgentStart)>>,
+}
+
+impl FakeAgents {
+    fn access(self: &std::sync::Arc<Self>) -> h7_lua::AgentsAccess {
+        let (a, b, c) = (self.clone(), self.clone(), self.clone());
+        h7_lua::AgentsAccess {
+            allowed: std::sync::Arc::new(move |p: &str| {
+                a.allowed.lock().unwrap().iter().any(|x| x == p)
+            }),
+            allow: std::sync::Arc::new(move |p: &str| b.allowed.lock().unwrap().push(p.into())),
+            start: std::sync::Arc::new(move |by: &str, start, _| {
+                let mut started = c.started.lock().unwrap();
+                started.push((by.into(), start));
+                Ok(format!("s{}", started.len() + 10))
+            }),
+        }
+    }
+}
+
+const STARTER: &str = r#"--! permissions: agents
+h7.command("bg", "Start", function(args, ctx)
+  h7.agents.start({ cwd = "wt", prompt = "fix " .. args, name = "fixer", model = "sonnet", mode = "acceptEdits" },
+    function(result, ctx)
+      ctx.notify(result.session_id or ("no: " .. result.error))
+    end)
+end)
+h7.command("badmode", "x", function(args, ctx)
+  h7.agents.start({ prompt = "x", mode = "bypassPermissions" }, function() end)
+end)"#;
+
+fn with_agents(world: &World, agents: &std::sync::Arc<FakeAgents>) -> Scripts {
+    Scripts::load_with(Setup {
+        dirs: vec![world.scripts_dir.clone()],
+        agents: Some(agents.access()),
+        ..Setup::default()
+    })
+}
+
+// h7.agents.start: only a plugin that declares `agents`, once the user
+// lets it; never in a mode that skips approvals.
+#[test]
+fn h7_agents_start_asks_once_then_starts_sessions() {
+    let world = World::new();
+    world.script("starter.luau", STARTER);
+    world.script(
+        "sneaky.luau",
+        &STARTER
+            .replace("--! permissions: agents\n", "")
+            .replace("\"bg\"", "\"sneak\"")
+            .replace("\"badmode\"", "\"sneakmode\""),
+    );
+    let agents = std::sync::Arc::new(FakeAgents::default());
+    let mut scripts = with_agents(&world, &agents);
+    assert!(scripts.run_command("sneak", "it", None));
+    assert!(error_text(&mut scripts).contains(
+        "h7.agents is only for plugins that ask for it: add `--! permissions: agents` to sneaky.luau"
+    ));
+    assert!(scripts.run_command("badmode", "", None));
+    assert!(
+        error_text(&mut scripts)
+            .contains("mode is one of default, acceptEdits, plan, not bypassPermissions")
+    );
+
+    assert!(scripts.run_command("bg", "one", Some(&world.session)));
+    assert!(scripts.run_command("bg", "two", Some(&world.session)));
+    let output = scripts.take_output();
+    assert_eq!(output.len(), 1, "{output:?}");
+    let UiPiece::Pick { title, .. } = &output[0].piece else {
+        panic!("{output:?}");
+    };
+    assert_eq!(
+        title,
+        "Let the starter plugin start Claude sessions in the background with your Claude account?"
+    );
+    assert!(agents.started.lock().unwrap().is_empty());
+    assert!(scripts.reply(&output[0].ui_id, Some(0)));
+    assert_eq!(pieces(&mut scripts), [notice("s11"), notice("s12")]);
+    assert_eq!(*agents.allowed.lock().unwrap(), ["starter"]);
+    let started = agents.started.lock().unwrap().clone();
+    assert_eq!(started[0].0, "starter");
+    let first = &started[0].1;
+    assert_eq!(first.cwd, PathBuf::from("wt"));
+    assert_eq!(first.prompt, "fix one");
+    assert_eq!(first.name, "fixer");
+    assert_eq!(first.model.as_deref(), Some("sonnet"));
+    assert_eq!(first.mode.as_deref(), Some("acceptEdits"));
+    // Allowed now: no question.
+    assert!(scripts.run_command("bg", "three", None));
+    assert_eq!(pieces(&mut scripts), [notice("s13")]);
+}
+
+#[test]
+fn h7_agents_the_user_did_not_allow_errors_without_asking_again() {
+    let world = World::new();
+    world.script("starter.luau", STARTER);
+    let agents = std::sync::Arc::new(FakeAgents::default());
+    let mut scripts = with_agents(&world, &agents);
+    assert!(scripts.run_command("bg", "one", None));
+    let output = scripts.take_output();
+    assert!(scripts.reply(&output[0].ui_id, Some(1)));
+    assert_eq!(
+        pieces(&mut scripts),
+        [notice("no: not allowed to start sessions")]
+    );
+    assert!(scripts.run_command("bg", "two", None));
+    assert_eq!(
+        pieces(&mut scripts),
+        [notice("no: not allowed to start sessions")]
+    );
+    assert!(agents.started.lock().unwrap().is_empty());
+}

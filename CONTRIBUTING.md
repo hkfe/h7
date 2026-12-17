@@ -189,6 +189,14 @@ end)
   `[plugins.allowed]`. Programs get no terminal and are told not to
   prompt (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`,
   `GH_PROMPT_DISABLED=1`).
+- `h7.agents.start({cwd, prompt, name, model, mode}, fn(result, ctx))`
+  starts a Claude session in the background in `cwd` (from the chat's
+  folder) with `prompt` as its first message; `result` is `{session_id}`
+  or `{error}`. It runs with no window attached and the agents dashboard
+  lists it under `name`. `mode` is `default`, `acceptEdits` or `plan`:
+  never one that skips approvals. Only a plugin with
+  `--! permissions: agents` may, once the user allows it (`agents` under
+  `[plugins.allowed]`).
 - `h7.require(name)` returns another plugin's module (what its file
   returns), loading it first: `local motion = h7.require("motion")`.
   Inside a plugin folder, `h7.require("sparkle/palette")` loads
@@ -215,7 +223,7 @@ Plugins reach the registry by pull request to this repo:
    author = "you"
    requires = ["motion", "sparkle"]   # registry or default plugins
    min_h7 = "0.2.0"            # the oldest H7 it works with
-   permissions = ["model"]     # optional (model, presence, run); must match init.luau's
+   permissions = ["model"]     # optional (model, presence, run, agents); must match init.luau's
                                # `--! permissions:` line
    run = ["gh"]                # with the run permission: the programs, as in
                                # init.luau's `--! run:` line
