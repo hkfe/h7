@@ -79,6 +79,20 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                     );
                 }
                 (Decision::Allow, None) => Approval::Allow,
+                // Its input was cut to send: editing would hand Claude the
+                // cut text. Allowed as it is, Claude gets the whole input.
+                (Decision::Allow, Some(_)) if hub.is_cut(&session_id, &request_id) => {
+                    return reply(
+                        conn,
+                        id,
+                        Err((
+                            ErrorCode::BadRequest,
+                            "this input was too large to show whole, so it cannot be edited: \
+                             allow it as it is or deny it"
+                                .into(),
+                        )),
+                    );
+                }
                 (Decision::Allow, Some(input)) => Approval::AllowEdited(input),
                 (Decision::Deny, _) => {
                     Approval::Deny(reason.unwrap_or_else(|| "The user denied this.".into()))

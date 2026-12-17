@@ -6,7 +6,7 @@
 //! never while taking a session's lock. What the hub knows of a session's
 //! status is a [`Snapshot`] read outside the lock after each of its events.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -79,6 +79,8 @@ struct Live {
     background: Option<Background>,
     /// What the turn does now, from its latest tool call.
     action: Option<String>,
+    /// Open approvals whose input was cut to send: they cannot be edited.
+    cut: BTreeSet<String>,
 }
 
 /// What the record's title comes from, besides the transcript.
@@ -163,6 +165,7 @@ impl Hub {
             aliases: Vec::new(),
             background,
             action: None,
+            cut: BTreeSet::new(),
         };
         state.sessions.insert(id.clone(), live);
         drop(state);
@@ -472,6 +475,15 @@ impl Hub {
                 Event::ApprovalResolved { request_id }
                 | Event::ApprovalCancelled { request_id } => {
                     live.log.retain(|e| !asks(e, request_id));
+                    live.cut.remove(request_id);
+                }
+                Event::ApprovalNeeded {
+                    request_id,
+                    cut: true,
+                    ..
+                } => {
+                    live.cut.insert(request_id.clone());
+                    live.log.push(event.clone());
                 }
                 Event::Agent { agent } => {
                     live.log
@@ -492,6 +504,16 @@ impl Hub {
                 });
             }
         }
+    }
+
+    /// True if approval `request_id` of session `session_id` is open and
+    /// its input was cut to send: it cannot be edited.
+    pub fn is_cut(&self, session_id: &str, request_id: &str) -> bool {
+        let state = self.state();
+        state
+            .sessions
+            .get(session_id)
+            .is_some_and(|live| live.cut.contains(request_id))
     }
 
     /// The sessions running in folder `cwd`.

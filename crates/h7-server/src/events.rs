@@ -42,8 +42,13 @@ pub fn size(event: &impl serde::Serialize) -> usize {
 
 /// `event`, or, if it is larger than [`MAX_EVENT`] ([`MAX_ASK`] for an
 /// approval or question), the same event with each long text cut to its
-/// start and a note of how much was left out. One that is still too large
-/// becomes a notice saying so. Every event then fits a line.
+/// start and a note of how much was left out, cut harder until it fits.
+/// Every event then fits a line.
+///
+/// An ask is never left out: Claude waits for its answer. A cut approval
+/// is marked `cut` (it can be allowed or denied, not edited); one still too
+/// large shows a stub input. Any other event still too large becomes a
+/// notice saying so.
 pub fn fit(event: Event) -> Event {
     let max = match event {
         Event::ApprovalNeeded { .. } | Event::Question { .. } => MAX_ASK,
@@ -52,22 +57,67 @@ pub fn fit(event: Event) -> Event {
     if size(&event) <= max {
         return event;
     }
-    let cut = serde_json::to_value(&event)
-        .ok()
-        .map(|mut value| {
-            cut_texts(&mut value);
-            value
-        })
-        .and_then(|value| serde_json::from_value::<Event>(value).ok())
-        .filter(|cut| size(cut) <= max);
-    cut.unwrap_or_else(|| notice("an event too large to show was left out", Level::Warn))
+    let whole = serde_json::to_value(&event).unwrap_or_default();
+    for keep in [KEEP, KEEP / 16, KEEP / 256] {
+        let mut value = whole.clone();
+        cut_texts(&mut value, keep);
+        if let Ok(mut cut) = serde_json::from_value::<Event>(value) {
+            if let Event::ApprovalNeeded { cut, .. } = &mut cut {
+                *cut = true;
+            }
+            if size(&cut) <= max {
+                return cut;
+            }
+        }
+    }
+    match event {
+        Event::ApprovalNeeded {
+            request_id,
+            tool,
+            input,
+            always,
+            agent_id,
+            tool_use_id,
+            ..
+        } => Event::ApprovalNeeded {
+            input: serde_json::json!({
+                "h7_cut": format!("this input is too large to show ({} bytes)", size(&input)),
+            }),
+            request_id,
+            tool,
+            always,
+            agent_id,
+            tool_use_id,
+            cut: true,
+        },
+        Event::Question {
+            request_id,
+            agent_id,
+            tool_use_id,
+            ..
+        } => Event::Question {
+            request_id,
+            questions: vec![Question {
+                question: "This question is too large to show.".into(),
+                header: "Question".into(),
+                multi_select: false,
+                options: vec![QuestionOption {
+                    label: "Skip it".into(),
+                    description: "Claude hears that it could not be shown.".into(),
+                }],
+            }],
+            agent_id,
+            tool_use_id,
+        },
+        _ => notice("an event too large to show was left out", Level::Warn),
+    }
 }
 
-/// Cuts every string in `value` longer than [`KEEP`] bytes.
-fn cut_texts(value: &mut serde_json::Value) {
+/// Cuts every string in `value` longer than `keep` bytes.
+fn cut_texts(value: &mut serde_json::Value, keep: usize) {
     match value {
-        serde_json::Value::String(text) if text.len() > KEEP => {
-            let mut at = KEEP;
+        serde_json::Value::String(text) if text.len() > keep => {
+            let mut at = keep;
             while !text.is_char_boundary(at) {
                 at -= 1;
             }
@@ -75,8 +125,8 @@ fn cut_texts(value: &mut serde_json::Value) {
             text.truncate(at);
             text.push_str(&format!("\n[{left} more bytes cut]"));
         }
-        serde_json::Value::Array(items) => items.iter_mut().for_each(cut_texts),
-        serde_json::Value::Object(fields) => fields.values_mut().for_each(cut_texts),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| cut_texts(v, keep)),
+        serde_json::Value::Object(fields) => fields.values_mut().for_each(|v| cut_texts(v, keep)),
         _ => {}
     }
 }
@@ -128,6 +178,7 @@ fn convert_whole(event: &Core) -> Option<Event> {
             input,
             agent_id: None,
             tool_use_id,
+            cut: false,
         },
         Core::Question {
             request_id,
@@ -396,5 +447,119 @@ mod tests {
         };
         assert!(status.follow(&mode).is_some());
         assert_eq!(convert(&mode), None);
+    }
+
+    fn ask(input: serde_json::Value) -> Event {
+        Event::ApprovalNeeded {
+            request_id: "r1".into(),
+            tool: "MultiEdit".into(),
+            input,
+            always: None,
+            agent_id: None,
+            tool_use_id: Some("t1".into()),
+            cut: false,
+        }
+    }
+
+    #[test]
+    fn a_small_ask_is_not_cut() {
+        let small = ask(serde_json::json!({"content": "hi"}));
+        assert_eq!(fit(small.clone()), small);
+    }
+
+    #[test]
+    fn a_large_ask_is_cut_and_marked() {
+        let big = ask(serde_json::json!({"content": "x".repeat(MAX_ASK + 1)}));
+        let Event::ApprovalNeeded { input, cut, .. } = fit(big) else {
+            panic!("not an ask");
+        };
+        assert!(cut);
+        let content = input["content"].as_str().unwrap();
+        assert!(
+            content.ends_with("more bytes cut]"),
+            "{}",
+            &content[content.len() - 40..]
+        );
+        assert!(content.len() < KEEP + 64);
+    }
+
+    // Many texts each under the first cut's size: cut harder, still a card.
+    #[test]
+    fn an_ask_of_many_medium_texts_is_cut_harder() {
+        let edits: Vec<_> = (0..200)
+            .map(|_| serde_json::json!({"old_string": "a".repeat(50 * 1024), "new_string": "b"}))
+            .collect();
+        let big = ask(serde_json::json!({ "edits": edits }));
+        assert!(size(&big) > MAX_ASK);
+        let fitted = fit(big);
+        assert!(size(&fitted) <= MAX_ASK);
+        let Event::ApprovalNeeded {
+            input,
+            cut,
+            request_id,
+            ..
+        } = fitted
+        else {
+            panic!("not an ask");
+        };
+        assert!(cut);
+        assert_eq!(request_id, "r1");
+        assert_eq!(input["edits"].as_array().unwrap().len(), 200);
+    }
+
+    // Too many texts even for the hardest cut: a stub input, never a notice.
+    #[test]
+    fn an_ask_too_large_for_any_cut_keeps_its_card() {
+        let edits: Vec<_> = (0..40_000)
+            .map(|_| serde_json::json!({"old_string": "a".repeat(300), "new_string": "b"}))
+            .collect();
+        let big = ask(serde_json::json!({ "edits": edits }));
+        let fitted = fit(big);
+        assert!(size(&fitted) <= MAX_ASK);
+        let Event::ApprovalNeeded {
+            input,
+            cut,
+            request_id,
+            tool,
+            tool_use_id,
+            ..
+        } = fitted
+        else {
+            panic!("not an ask: {fitted:?}");
+        };
+        assert!(cut);
+        assert_eq!((request_id.as_str(), tool.as_str()), ("r1", "MultiEdit"));
+        assert_eq!(tool_use_id.as_deref(), Some("t1"));
+        assert!(
+            input["h7_cut"]
+                .as_str()
+                .unwrap()
+                .contains("too large to show")
+        );
+
+        let questions: Vec<_> = (0..40_000)
+            .map(|_| Question {
+                question: "q".repeat(300),
+                header: "h".into(),
+                multi_select: false,
+                options: vec![],
+            })
+            .collect();
+        let question = Event::Question {
+            request_id: "q1".into(),
+            questions,
+            agent_id: None,
+            tool_use_id: None,
+        };
+        let Event::Question {
+            request_id,
+            questions,
+            ..
+        } = fit(question)
+        else {
+            panic!("not a question");
+        };
+        assert_eq!(request_id, "q1");
+        assert_eq!(questions.len(), 1);
     }
 }

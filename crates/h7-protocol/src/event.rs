@@ -78,6 +78,11 @@ pub enum Event {
         /// The tool call it is about (its `tool_call` id), when the CLI says.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool_use_id: Option<String>,
+        /// The input was too large to send whole and was cut: it can be
+        /// allowed (Claude gets the whole input) or denied, not edited.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(as = "Option<bool>"))]
+        cut: bool,
     },
     /// Claude's AskUserQuestion; answered with `session.answer`.
     Question {
