@@ -109,6 +109,16 @@ impl Drop for Server {
     }
 }
 
+/// A process killed when the test ends, even one that fails.
+pub struct Reaped(pub Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 pub fn wait_exit(child: &mut Child) -> ExitStatus {
     let deadline = Instant::now() + WAIT;
     loop {

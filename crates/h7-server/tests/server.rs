@@ -393,6 +393,40 @@ async fn one_server_per_home_and_server_stop_ends_it() {
     assert!(log.contains("stopping"));
 }
 
+// A server started while the last one still stops (`h7 stop` then `h7`,
+// an upgrade) used to bind at once; the last one then removed its socket
+// as it left (on Unix), and the next window found nothing. Now it waits
+// for the home's lock, and serves once the last one is gone.
+#[tokio::test]
+async fn a_server_started_while_the_last_one_stops_waits_for_it_then_serves() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    // Its `claude` takes a while to exit, so the server takes a while to stop.
+    fs::write(dir.join("fake-claude.linger"), "700").unwrap();
+    let mut client = server.client().await;
+    let opened = open_new(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    let mut next = support::Reaped(server.spawn_again());
+    assert!(server.wait_exit().success());
+    // The new server is up, and its pipe is still there once the old one
+    // has cleaned up.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let mut again = support::Client::connect(&server.endpoint).await;
+    again.hello().await;
+    assert!(
+        next.0.try_wait().unwrap().is_none(),
+        "the new server exited"
+    );
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(!log.contains("another server"), "{log}");
+}
+
 // An approval answered in one window used to stay open in the others, and
 // a window that attached later replayed it as open.
 #[tokio::test]

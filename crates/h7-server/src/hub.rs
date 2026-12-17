@@ -932,6 +932,9 @@ impl Hub {
     /// Ends every session (their `claude` processes stop). They stay kept:
     /// the next server holds them again.
     pub fn shutdown(&self) {
+        // The list as it is now, in case a write failed since (a file held
+        // open by another program): a thread closed meanwhile stays closed.
+        self.remember();
         self.memory().paused = true;
         let sessions = std::mem::take(&mut self.state().sessions);
         // Side by side: each may take a moment to exit.

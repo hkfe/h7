@@ -5,10 +5,10 @@ use std::io;
 use std::path::Path;
 
 #[cfg(windows)]
-pub use windows::{Listener, cleanup};
+pub use windows::Listener;
 
 #[cfg(unix)]
-pub use unix::{Listener, cleanup};
+pub use unix::Listener;
 
 #[cfg(windows)]
 mod windows {
@@ -39,7 +39,19 @@ mod windows {
         }
     }
 
-    pub fn cleanup(_endpoint: &Path) {}
+    impl Listener {
+        /// Stops taking clients.
+        pub fn close(self) -> Bound {
+            Bound
+        }
+    }
+
+    /// A pipe goes with its last handle: nothing to clean up.
+    pub struct Bound;
+
+    impl Bound {
+        pub fn cleanup(self) {}
+    }
 
     #[cfg(test)]
     mod tests {
@@ -89,11 +101,32 @@ mod unix {
     use super::*;
     use tokio::net::{UnixListener, UnixStream};
 
-    pub struct Listener(UnixListener);
+    use std::os::unix::fs::MetadataExt;
+    use std::path::PathBuf;
+
+    pub struct Listener {
+        listener: UnixListener,
+        bound: Bound,
+    }
+
+    /// The socket file this server made, to remove when it stops, but
+    /// only if it is still that one.
+    pub struct Bound {
+        path: PathBuf,
+        /// Its device and inode.
+        id: Option<(u64, u64)>,
+    }
+
+    fn id(path: &Path) -> Option<(u64, u64)> {
+        std::fs::symlink_metadata(path)
+            .ok()
+            .map(|m| (m.dev(), m.ino()))
+    }
 
     impl Listener {
         /// Binds the socket. `None` if a server answers on it; a stale
-        /// socket file is replaced.
+        /// socket file is replaced (the caller holds the home's lock, so
+        /// no other server is binding it).
         pub fn bind(endpoint: &Path) -> io::Result<Option<Listener>> {
             if endpoint.exists() {
                 if std::os::unix::net::UnixStream::connect(endpoint).is_ok() {
@@ -101,15 +134,52 @@ mod unix {
                 }
                 std::fs::remove_file(endpoint)?;
             }
-            Ok(Some(Listener(UnixListener::bind(endpoint)?)))
+            let listener = UnixListener::bind(endpoint)?;
+            let bound = Bound {
+                path: endpoint.to_path_buf(),
+                id: id(endpoint),
+            };
+            Ok(Some(Listener { listener, bound }))
         }
 
         pub async fn accept(&mut self) -> io::Result<UnixStream> {
-            Ok(self.0.accept().await?.0)
+            Ok(self.listener.accept().await?.0)
+        }
+
+        /// Stops taking clients.
+        pub fn close(self) -> Bound {
+            self.bound
         }
     }
 
-    pub fn cleanup(endpoint: &Path) {
-        let _ = std::fs::remove_file(endpoint);
+    impl Bound {
+        /// Removes the socket file, if it is still the one this server
+        /// made.
+        pub fn cleanup(self) {
+            if self.id.is_some() && id(&self.path) == self.id {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #![allow(clippy::unwrap_used)]
+
+        use super::*;
+
+        #[tokio::test]
+        async fn a_socket_another_server_made_is_left_alone() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("s.sock");
+            let ours = Listener::bind(&path).unwrap().unwrap().close();
+            // Another server's, bound since.
+            std::fs::remove_file(&path).unwrap();
+            let theirs = Listener::bind(&path).unwrap().unwrap();
+            ours.cleanup();
+            assert!(path.exists(), "the other server's socket was removed");
+            theirs.close().cleanup();
+            assert!(!path.exists());
+        }
     }
 }
