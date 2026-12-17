@@ -159,6 +159,23 @@ class HashTest(unittest.TestCase):
         )
         self.assertEqual(core.hash_files(files), core.hash_files({**files, "lib/a.luau": b"x\ny\n"}))
 
+    def test_clutter_in_a_plugin_folder_is_not_an_edit(self):
+        # A .DS_Store, Thumbs.db or editor backup froze a default for good.
+        with tempfile.TemporaryDirectory() as temp:
+            d = Path(temp)
+            (d / "lib").mkdir()
+            (d / "init.luau").write_text("return 1\n")
+            (d / "lib/a.luau").write_text("x\n")
+            before = core.hash_dir(d)
+            for rel in [".DS_Store", "Thumbs.db", "desktop.ini", "init.luau~", "lib/.a.luau.swp",
+                        ".git/HEAD", "__pycache__/x.pyc"]:
+                (d / rel).parent.mkdir(parents=True, exist_ok=True)
+                (d / rel).write_text("junk")
+            self.assertEqual(core.hash_dir(d), before)
+            self.assertIn("Thumbs.db", core.read_dir(d, everything=True))
+            (d / "lib/a.luau").write_text("y\n")
+            self.assertNotEqual(core.hash_dir(d), before)
+
     def test_unsafe_paths_are_refused(self):
         for bad in ["../x", "/abs", "a/../b", "C:/x", "a\\b", ""]:
             with self.assertRaises(core.Failure, msg=bad):
@@ -289,6 +306,52 @@ class InstallTest(Base):
         self.assertEqual(lines, ["restored motion", "installed sparkle 0.1.0"])
         self.assertIn("motion", self.w.lock()["plugins"])
         self.assertIn("sparkle", self.w.lock()["plugins"])
+
+
+    def test_a_removed_default_brings_back_the_removed_default_it_needs(self):
+        self.ok("remove", "motion", "status", "agents", "thinking", "working", "saver", "--force")
+        calls = []
+
+        def fake_seed(cmd, **kw):
+            calls.append(cmd)
+            name = cmd[-1]
+            self.w.seed_defaults(name)
+            lock = self.w.lock()
+            lock["removed"].remove(name)
+            core.write_lock(self.w.home, lock)
+            return mock.Mock(returncode=0, stdout=f"restored {name}\n", stderr="")
+
+        server = self.w.home / "h7-server.exe"
+        server.write_text("")
+        with mock.patch.object(core.subprocess, "run", fake_seed):
+            lines = self.ok("install", "saver", server=str(server))
+        self.assertEqual(
+            calls,
+            [[str(server), "seed", "--reset", "motion"], [str(server), "seed", "--reset", "saver"]],
+        )
+        self.assertEqual(lines, ["restored motion", "restored saver"])
+
+
+class LockTest(Base):
+    def test_one_command_at_a_time_changes_a_home(self):
+        # Two that overlapped each wrote back the lockfile they had read.
+        with core.exclusive(self.w.home):
+            with self.assertRaises(core.Failure) as caught:
+                with core.exclusive(self.w.home, wait=0.3):
+                    pass
+            self.assertIn("another plugin command is still running", str(caught.exception))
+            with mock.patch.object(core, "LOCK_WAIT", 0.3):
+                code, lines = self.w.run("remove", "git")
+            self.assertEqual(code, 1, lines)
+            self.assertIn("another plugin command is still running", "\n".join(lines))
+        # Free again once the first is done.
+        with core.exclusive(self.w.home, wait=0.3):
+            pass
+
+    def test_the_lockfile_is_written_through_a_temporary_file_of_its_own(self):
+        core.write_lock(self.w.home, {"version": 1, "plugins": {}, "removed": []})
+        left = [p.name for p in core.plugins_dir(self.w.home).iterdir()]
+        self.assertEqual(sorted(left), ["lock.json"])
 
 
 class UpdateTest(Base):

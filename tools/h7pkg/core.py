@@ -23,6 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -69,16 +70,36 @@ def hash_files(files: dict[str, bytes]) -> str:
     return total.hexdigest()
 
 
-def read_dir(path: Path) -> dict[str, bytes]:
-    """Every file under ``path``, by its relative ``/`` path."""
-    return {
-        p.relative_to(path).as_posix(): p.read_bytes()
-        for p in sorted(path.rglob("*"))
-        if p.is_file()
-    }
+#: Files the system or an editor leaves in a folder, never part of a
+#: plugin: ``seed.rs`` skips the same.
+CLUTTER = {"thumbs.db", "desktop.ini", "__pycache__"}
+
+
+def clutter(rel: str) -> bool:
+    """Whether a file at ``rel`` (``/``-separated) is clutter, not plugin
+    code: under a hidden or generated folder, hidden itself (``.DS_Store``,
+    ``.init.luau.swp``), ``Thumbs.db``, ``desktop.ini`` or a backup
+    (``init.luau~``). The registry refuses such files, so no plugin has
+    one; one that appears later does not count as an edit."""
+    return any(
+        part.startswith(".") or part.lower() in CLUTTER or part.endswith("~")
+        for part in rel.split("/")
+    )
+
+
+def read_dir(path: Path, everything: bool = False) -> dict[str, bytes]:
+    """Every file under ``path``, by its relative ``/`` path; clutter (see
+    :func:`clutter`) only with ``everything``."""
+    found = {}
+    for p in sorted(path.rglob("*")):
+        rel = p.relative_to(path).as_posix()
+        if p.is_file() and (everything or not clutter(rel)):
+            found[rel] = p.read_bytes()
+    return found
 
 
 def hash_dir(path: Path) -> str:
+    """:func:`hash_files` of a plugin folder's files, clutter left out."""
     return hash_files(read_dir(path))
 
 
@@ -172,6 +193,67 @@ def write_lock(home: Path, lock: dict, sleep=time.sleep) -> None:
                 temp.unlink(missing_ok=True)
                 raise
             sleep(0.02 * (attempt + 1))
+
+
+#: How long a command waits for another one on the same home to end.
+LOCK_WAIT = 120.0
+
+
+@contextmanager
+def exclusive(home: Path, wait: float | None = None):
+    """Holds the H7 home's plugins for one command at a time
+    (``<home>/scripts/.lock``): two that overlap (two windows' ``/plugin``,
+    or ``h7 plugin`` beside one) would each write back the lockfile they
+    read, and one install would be lost."""
+    root = plugins_dir(home)
+    root.mkdir(parents=True, exist_ok=True)
+    handle = open(root / ".lock", "a+b")
+    try:
+        deadline = time.monotonic() + (LOCK_WAIT if wait is None else wait)
+        while not _try_lock(handle):
+            if time.monotonic() >= deadline:
+                raise Failure("another plugin command is still running; try again once it ends")
+            time.sleep(0.1)
+        try:
+            yield
+        finally:
+            _unlock(handle)
+    finally:
+        handle.close()
+
+
+def _try_lock(handle) -> bool:
+    if sys.platform == "win32":
+        import msvcrt
+
+        handle.seek(0)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+    import fcntl
+
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _unlock(handle) -> None:
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
 
 
 def read_config(home: Path) -> dict:
@@ -360,6 +442,9 @@ def resolve(names: list[str], registry: Registry, home: Home, h7_version: str | 
             return
         entry = available.get(name)
         if entry and entry.get("default") and name in home.lock["removed"] and name not in installed:
+            # What it needs comes first, as for an install.
+            for dep in entry.get("requires", []):
+                visit(dep, stack + [name], False)
             plan.append(Step(name, "restore"))
             planned.add(name)
             return

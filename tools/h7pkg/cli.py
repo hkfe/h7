@@ -47,6 +47,22 @@ def run(argv: list[str], env: dict[str, str] | None = None) -> tuple[int, list[s
         return 2, [USAGE.rstrip()]
     if args.help or not args.command or args.command == "help":
         return 0, [USAGE.rstrip()]
+    if args.command in WRITES:
+        try:
+            with core.exclusive(core.h7_home(env)):
+                return commands(args, env)
+        except core.Failure as e:
+            return 1, [f"error: {e}"]
+        except OSError as e:
+            return 1, [f"error: {e}"]
+    return commands(args, env)
+
+
+#: Commands that change the plugin folder: one runs at a time per home.
+WRITES = {"install", "update", "remove", "reset-defaults"}
+
+
+def commands(args, env: dict[str, str]) -> tuple[int, list[str]]:
     home = core.Home.open(core.h7_home(env))
     version = env.get("H7_VERSION")
     server = env.get("H7_SERVER")

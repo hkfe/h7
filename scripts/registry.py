@@ -106,10 +106,10 @@ def load(root: Path) -> tuple[dict, list[str]]:
                 problems.append(f"{where}/plugin.toml: {key} is empty")
         problems += permission_problems(folder, manifest.get("permissions", []), where)
         problems += run_problems(folder, manifest, where)
-        files = core.read_dir(folder)
+        files = core.read_dir(folder, everything=True)
         for rel in files:
-            if any(part.startswith(".") or part == "__pycache__" for part in rel.split("/")):
-                problems.append(f"{where}/{rel}: hidden or generated files do not belong here")
+            if core.clutter(rel):
+                problems.append(f"{where}/{rel}: hidden, generated or backup files do not belong here")
         plugins[folder.name] = {
             "version": str(manifest.get("version", "")),
             "description": str(manifest.get("description", "")),
