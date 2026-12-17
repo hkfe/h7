@@ -4,7 +4,7 @@ import { char, ctrl, key } from "../src/input/key"
 import { frameText, screen } from "../src/ui/screen"
 import { App, GUARD_MS } from "../src/state/app"
 import type { ClientMessage } from "../src/protocol"
-import { hasText, press, type, waitFor, type World, world } from "./helpers"
+import { hasReply, hasText, press, type, waitFor, type World, world } from "./helpers"
 
 let w: World
 afterEach(() => w?.close())
@@ -21,7 +21,7 @@ test("Enter sends the message and the reply streams in", async () => {
   type(w.app, "Reply with exactly: pong")
   press(w.app, "enter")
   expect(w.app.composer.isEmpty()).toBe(true)
-  await waitFor(() => hasText(w.app, "pong") && idle(w)(), "the reply")
+  await waitFor(() => hasReply(w.app, "pong") && idle(w)(), "the reply")
   expect(w.app.transcript.items[0]).toEqual({ kind: "user", text: "Reply with exactly: pong" })
   expect(w.app.context).toEqual({ used: 8000, window: 200000 })
 })

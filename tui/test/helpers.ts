@@ -82,3 +82,9 @@ export function press(app: App, k: Key | Parameters<typeof key>[0]) {
 export function hasText(app: App, wanted: string): boolean {
   return JSON.stringify(app.transcript.items).includes(JSON.stringify(wanted).slice(1, -1))
 }
+
+/** True when some reply of the assistant holds `wanted`: unlike
+ * `hasText`, the user's own message never counts. */
+export function hasReply(app: App, wanted: string): boolean {
+  return app.transcript.items.some((item) => item.kind === "assistant" && item.text.includes(wanted))
+}
