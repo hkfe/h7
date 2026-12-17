@@ -115,30 +115,15 @@ class System:
             return ["cmd.exe", "/d", "/c", "scripts\\build.cmd"]
         return ["bash", "scripts/build"]
 
-    def server_state(self, home: Path, server_exe: Optional[Path]) -> str:
-        """``listening``, ``closing`` (gone from the address, not yet
-        exited) or ``gone``."""
+    def server_state(self, home: Path) -> str:
+        """``listening``; ``closing`` (no longer listening, but still holding
+        ``<home>/server.lock``, as a server does until it exits); or
+        ``gone``."""
         if not home.is_dir():
             return "gone"
-        if WINDOWS:
-            try:
-                if pipe_name(home) in os.listdir("\\\\.\\pipe\\"):
-                    return "listening"
-            except OSError:
-                pass
-            return "closing" if server_exe is not None and locked(server_exe) else "gone"
-        sock = Path(os.path.realpath(home)) / "h7.sock"
-        if not sock.exists():
-            return "gone"
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # type: ignore[attr-defined]
-        try:
-            s.settimeout(1)
-            s.connect(str(sock))
+        if listening(home):
             return "listening"
-        except OSError:
-            return "closing"
-        finally:
-            s.close()
+        return "closing" if lock_held(home / "server.lock") else "gone"
 
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
@@ -161,14 +146,56 @@ def pipe_name(home: Path) -> str:
     return "h7-" + hashlib.sha256(canonical.lower().encode("utf-8")).hexdigest()[:12]
 
 
-def locked(path: Path) -> bool:
-    """Whether Windows holds the file open as a running program."""
-    try:
-        with open(path, "r+b"):
+def listening(home: Path) -> bool:
+    """Whether a server listens for this home: its named pipe is listed
+    (not opened, which would take a connection), or its socket answers."""
+    if WINDOWS:
+        try:
+            return pipe_name(home) in os.listdir("\\\\.\\pipe\\")
+        except OSError:
             return False
-    except PermissionError:
+    sock = Path(os.path.realpath(home)) / "h7.sock"
+    if not sock.exists():
+        return False
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # type: ignore[attr-defined]
+    try:
+        s.settimeout(1)
+        s.connect(str(sock))
         return True
     except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def lock_held(path: Path) -> bool:
+    """Whether a process holds the server's lock file (h7-server locks it
+    with ``File::lock``: ``LockFileEx`` on Windows, ``flock`` elsewhere).
+    Takes and drops the lock at once if it is free."""
+    try:
+        f = open(path, "r+b")
+    except FileNotFoundError:
+        return False
+    except PermissionError:
+        return True
+    with f:
+        if WINDOWS:
+            import msvcrt
+
+            try:
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return True
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            return False
+        import fcntl
+
+        try:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
         return False
 
 
@@ -370,10 +397,8 @@ def stop_server(home: Home, system: System, say: Say, timeout: float = STOP_TIME
     has exited."""
     name = home.in_use()
     folder = home.folder(name) if name else None
-    server_exe = folder / ("h7-server" + EXE) if folder else None
-    state = system.server_state(home.path, server_exe)
-    if state == "gone" or (state == "closing" and not WINDOWS):
-        # Outside Windows a socket nothing answers on is left from a crash.
+    state = system.server_state(home.path)
+    if state == "gone":
         return
     if state == "listening":
         if folder is None or not (folder / ("h7" + EXE)).is_file():
@@ -386,15 +411,11 @@ def stop_server(home: Home, system: System, say: Say, timeout: float = STOP_TIME
         if done.returncode != 0:
             raise Failure(f"`h7 stop` failed: {(done.stderr or done.stdout).strip()}")
     deadline = system.now() + timeout
-    while True:
-        state = system.server_state(home.path, server_exe)
-        if state == "gone":
-            return
+    while system.server_state(home.path) != "gone":
         if system.now() >= deadline:
             break
         system.sleep(0.2)
-    if state == "closing" and not WINDOWS:
-        say(f"warning: {home.path / 'h7.sock'} is still there; going on")
+    else:
         return
     raise Failure(
         f"h7-server did not stop within {timeout:g} seconds. Close every H7 window "
@@ -436,7 +457,7 @@ def switch(home: Home, state: State, name: str, system: System, say: Say, timeou
     for line in home.prune({name, *state.previous}):
         say(f"warning: {line}")
     system.sleep(1.0)
-    if system.server_state(home.path, None) == "listening":
+    if system.server_state(home.path) == "listening":
         say(
             "warning: h7-server is running again, started by an open H7 window of the old "
             "version. Close every H7 window and run `h7 stop`."

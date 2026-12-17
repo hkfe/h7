@@ -24,8 +24,8 @@ h7pkg (`tui/src/update.ts`). It is separate from h7pkg because it manages
 H7 itself, not plugins, and must run before any H7 exists.
 
 - `core.py`: the home's `versions/`, `current`, `bin/` and `install.json`;
-  stopping the server and waiting for it to exit (`h7 stop`, then the
-  pipe or socket and, on Windows, the old `h7-server.exe` being free);
+  stopping the server and waiting for it to exit (`h7 stop`, then its
+  pipe or socket closing and `<home>/server.lock` coming free);
   switching; keeping the current and previous versions; the user `PATH`
   (HKCU\Environment, written whole, not with `setx`).
 - `source.py`: source mode. `check` fetches and compares HEAD with its

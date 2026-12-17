@@ -98,7 +98,7 @@ class FakeSystem(core.System):
     def tool(self, folder, name):
         return [sys.executable, str(self.stubs / f"{name}.py"), str(folder)]
 
-    def server_state(self, home, server_exe):
+    def server_state(self, home):
         state = Path(self.env["FAKE_SERVER"]).read_text()
         return "listening" if state in ("listening", "stuck") else "gone"
 
@@ -439,8 +439,26 @@ class PiecesTest(unittest.TestCase):
 
     def test_no_server_on_a_fresh_home(self):
         with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(core.System().server_state(Path(tmp), None), "gone")
-            self.assertEqual(core.System().server_state(Path(tmp) / "missing", None), "gone")
+            self.assertEqual(core.System().server_state(Path(tmp)), "gone")
+            self.assertEqual(core.System().server_state(Path(tmp) / "missing"), "gone")
+
+    def test_a_server_still_holding_its_lock_is_closing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "server.lock"
+            lock.write_bytes(b"")
+            self.assertEqual(core.System().server_state(Path(tmp)), "gone")
+            with open(lock, "r+b") as held:
+                if WINDOWS:
+                    import msvcrt
+
+                    msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertEqual(core.System().server_state(Path(tmp)), "closing")
+                self.assertEqual(core.System().server_state(Path(tmp)), "closing")
+            self.assertEqual(core.System().server_state(Path(tmp)), "gone")
 
     @unittest.skipIf(WINDOWS, "a Unix socket")
     def test_a_listening_socket_is_seen(self):
@@ -448,9 +466,10 @@ class PiecesTest(unittest.TestCase):
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             sock.bind(os.path.join(os.path.realpath(tmp), "h7.sock"))
             sock.listen(1)
-            self.assertEqual(core.System().server_state(Path(tmp), None), "listening")
+            self.assertEqual(core.System().server_state(Path(tmp)), "listening")
             sock.close()
-            self.assertEqual(core.System().server_state(Path(tmp), None), "closing")
+            # A socket nobody answers on, and no lock: left from a crash.
+            self.assertEqual(core.System().server_state(Path(tmp)), "gone")
 
     @unittest.skipUnless(WINDOWS, "a named pipe")
     def test_a_listening_pipe_is_seen(self):
@@ -465,10 +484,10 @@ class PiecesTest(unittest.TestCase):
             handle = kernel32.CreateNamedPipeW(name, 3, 0, 1, 512, 512, 0, None)
             self.assertNotEqual(handle, wintypes.HANDLE(-1).value)
             try:
-                self.assertEqual(core.System().server_state(Path(tmp), None), "listening")
+                self.assertEqual(core.System().server_state(Path(tmp)), "listening")
             finally:
                 kernel32.CloseHandle(handle)
-            self.assertEqual(core.System().server_state(Path(tmp), None), "gone")
+            self.assertEqual(core.System().server_state(Path(tmp)), "gone")
 
     @unittest.skipUnless(WINDOWS, "a cmd.exe launcher")
     def test_the_windows_launcher_runs_the_current_version(self):
@@ -487,8 +506,6 @@ class PiecesTest(unittest.TestCase):
             )
             done = run("/c", "echo %CD% & exit 7")
             self.assertEqual(done.returncode, 7, done.stderr)
-            locked_old = core.locked(home.folder("0.1.0-aaaaaaa") / "h7.exe")
-            self.assertFalse(locked_old)
             home.link("0.1.0-aaaaaaa")
             self.assertEqual(home.in_use(), "0.1.0-aaaaaaa")
             self.assertEqual(run("/c", "exit 3").returncode, 3)
