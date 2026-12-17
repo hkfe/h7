@@ -43,8 +43,22 @@ pub struct Status {
     pub running: bool,
 }
 
+/// A session's status and whether it waits for an answer, read together.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snapshot {
+    pub status: Status,
+    pub waiting: bool,
+    /// Goes up with every event the session sends; a later snapshot has a
+    /// version at least as high.
+    pub version: u64,
+}
+
 /// A handle to a session. Clones share it; the process stops when the
-/// last handle is dropped.
+/// last handle is dropped, or at once with [`Session::close`].
+///
+/// The session's lock is never held while waiting for `claude`: its stdin
+/// is written by a thread of its own, and a process that goes is stopped
+/// on a thread of its own.
 #[derive(Clone)]
 pub struct Session {
     inner: Arc<Inner>,
@@ -77,6 +91,10 @@ struct State {
     /// The effort changed while `claude` ran: the next message restarts it
     /// with `--resume` and the new `--effort`.
     relaunch: bool,
+    /// Counts the events sent: see [`Snapshot::version`].
+    version: u64,
+    /// [`Session::close`] ended it: it takes no more messages.
+    closed: bool,
 }
 
 impl Session {
@@ -127,6 +145,8 @@ impl Session {
             agents,
             generation: 0,
             relaunch: false,
+            version: 0,
+            closed: false,
         };
         Session {
             inner: Arc::new(Inner {
@@ -202,6 +222,47 @@ impl Session {
         self.state().status.clone()
     }
 
+    /// The status and whether an answer is awaited, at one moment.
+    pub fn snapshot(&self) -> Snapshot {
+        let state = self.state();
+        Snapshot {
+            status: state.status.clone(),
+            waiting: !state.pending.is_empty(),
+            version: state.version,
+        }
+    }
+
+    /// Ends the session for good: `claude` stops (this waits for it, up to
+    /// a moment before it is killed), listeners hear `Ended`, and later
+    /// messages are refused. Handles kept elsewhere cannot start it again.
+    pub fn close(&self) {
+        let claude = {
+            let mut state = self.state();
+            state.closed = true;
+            // Events of the process that goes are not passed on.
+            state.generation += 1;
+            let claude = state.claude.take();
+            if claude.is_some() || state.status.busy || !state.pending.is_empty() {
+                let ended = Event::Ended {
+                    reason: "closed".into(),
+                };
+                state.fold(&ended);
+                let changes = state.agents.fold(&ended, now_ms());
+                state.broadcast(ended);
+                state.tell(changes);
+            }
+            claude
+        };
+        if let Some(claude) = claude {
+            claude.stop();
+        }
+    }
+
+    /// True once [`Session::close`] ended it.
+    pub fn is_closed(&self) -> bool {
+        self.state().closed
+    }
+
     /// True while an approval or question waits for an answer.
     pub fn has_pending(&self) -> bool {
         !self.state().pending.is_empty()
@@ -221,20 +282,34 @@ impl Session {
     /// Sends a user message with images (see [`Session::send`]).
     pub fn send_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
         let mut state = self.state();
+        if state.closed {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "the session is closed",
+            ));
+        }
         // A new effort: between turns, the CLI restarts with it (it takes
-        // `--effort` only at launch), resuming the same chat.
+        // `--effort` only at launch), resuming the same chat. The old one
+        // stops once the lock is released.
+        let mut old = None;
         if state.relaunch && !state.status.busy && state.pending.is_empty() {
             state.relaunch = false;
-            if state.claude.take().is_some() {
+            old = state.claude.take();
+            if old.is_some() {
                 state.status.running = false;
             }
         }
-        if state.claude.is_none() {
-            self.start(&mut state)?;
-        }
-        state.broadcast(Event::UserMessage { text: text.into() });
-        state.status.busy = true;
-        state.claude_mut()?.send_with(text, images)
+        let sent = (|| {
+            if state.claude.is_none() {
+                self.start(&mut state)?;
+            }
+            state.broadcast(Event::UserMessage { text: text.into() });
+            state.status.busy = true;
+            state.claude_mut()?.send_with(text, images)
+        })();
+        drop(state);
+        drop(old);
+        sent
     }
 
     /// Answers an approval. An error if it is not open (answered already,
@@ -465,6 +540,7 @@ impl State {
     }
 
     fn broadcast(&mut self, event: Event) {
+        self.version += 1;
         self.subscribers.retain(|s| s.send(event.clone()).is_ok());
         let update = Update::Event(event);
         self.listeners.retain(|s| s.send(update.clone()).is_ok());

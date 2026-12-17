@@ -202,7 +202,7 @@ fn questions_are_answered_with_answers() {
     };
     let answers = BTreeMap::from([("What should the project be?".into(), "A game".into())]);
     session.answer(request_id, answers).unwrap();
-    drop(session);
+    session.close();
     let reply = &log_lines(&dir)[1]["response"]["response"];
     assert_eq!(
         reply["updatedInput"]["answers"]["What should the project be?"],
