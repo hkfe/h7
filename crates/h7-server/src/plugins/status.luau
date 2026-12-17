@@ -1,7 +1,8 @@
 -- The status line's right side:
---   opus 5.5 · ────── 21% · $1.84 · 2/14 tasks  ctrl+t   │   ⠹ 15 agents · 9 running · 2 waiting · 4 done  ctrl+b
+--   opus 5.5 · ────── 21% · $1.84 · 2/14 tasks  ctrl+t   │   ⠹ 9 running · 2 waiting  ctrl+b
 -- the model, how full the context is, the chat's cost, the todo list's
--- progress, and the subagents by state. Parts with nothing to say are left
+-- progress, and the subagents running or waiting now (then, briefly,
+-- `✓ 15 done` for that batch). Parts with nothing to say are left
 -- out. The agents' spinner turns and the waiting count pulses, as the
 -- motion plugin says.
 
@@ -54,38 +55,89 @@ local function append(into, list)
   end
 end
 
-local function agents_part(agents)
-  local count = { running = 0, waiting = 0, done = 0, failed = 0 }
-  for _, agent in agents do
-    count[agent.state] = (count[agent.state] or 0) + 1
+-- How long "✓ 15 done" stays after a batch of subagents finishes, in
+-- seconds (`status.done_seconds` in config.toml); it fades out before.
+local function done_seconds(): number
+  local n = tonumber(h7.config("status.done_seconds"))
+  return if n then n else 4
+end
+
+-- The subagents of the current batch, by chat: those seen running or
+-- waiting since the last time none were. Everything before lives in the
+-- ctrl+b dashboard only.
+local batches = {}
+
+-- `● 3 running · 1 waiting  ctrl+b` while any runs or waits; then, for a
+-- few seconds, `✓ 15 done` for that batch, fading out; then nothing.
+local function agents_part(agents, chat: string)
+  local batch = batches[chat]
+  if not batch then
+    batch = { ids = {} }
+    batches[chat] = batch
   end
-  local busy = count.running > 0
-  local spans = {
-    if busy then motion.span("⠋", "agent", "spinner") else s("●", "agent"),
-    s(" " .. #agents .. (if #agents == 1 then " agent" else " agents"), "t1"),
-  }
-  local looks = {
-    { "running", "agent", "t2", false },
-    { "waiting", "accent", "accent", true },
-    { "done", "ok", "t2", false },
-    { "failed", "err", "t2", false },
-  }
-  for _, look in looks do
-    local n = count[look[1]]
-    if n > 0 then
-      -- Agents waiting for you pulse, so they are seen.
-      local count = s(tostring(n), look[2], { bold = look[4] })
-      if look[1] == "waiting" then
-        count.anim = motion.anim("pulse")
-      end
-      append(spans, {
-        s(" · ", "t4"),
-        count,
-        s(" " .. look[1], look[3]),
-      })
+  local running, waiting = 0, 0
+  for _, agent in agents do
+    if agent.state == "running" then
+      running += 1
+    elseif agent.state == "waiting" then
+      waiting += 1
     end
   end
-  append(spans, { s("  ", "t1"), s("ctrl+b", "t3") })
+  if running + waiting > 0 then
+    if batch.finished then
+      batch.ids, batch.finished = {}, nil
+    end
+    for _, agent in agents do
+      if agent.state == "running" or agent.state == "waiting" then
+        batch.ids[agent.id] = true
+      end
+    end
+    local spans = {
+      if running > 0 then motion.span("⠋", "agent", "spinner") else s("●", "accent"),
+    }
+    local parts = {}
+    if running > 0 then
+      table.insert(parts, { s(tostring(running), "agent"), s(" running", "t2") })
+    end
+    if waiting > 0 then
+      -- Agents waiting for you pulse, so they are seen.
+      local count = s(tostring(waiting), "accent", { bold = true })
+      count.anim = motion.anim("pulse")
+      table.insert(parts, { count, s(" waiting", "accent") })
+    end
+    for i, part in parts do
+      table.insert(spans, s(if i == 1 then " " else " · ", if i == 1 then "t1" else "t4"))
+      append(spans, part)
+    end
+    append(spans, { s("  ", "t1"), s("ctrl+b", "t3") })
+    return spans
+  end
+  if next(batch.ids) == nil then
+    return nil
+  end
+  local now = os.time()
+  local first = batch.finished == nil
+  batch.finished = batch.finished or now
+  if not first and now - batch.finished >= done_seconds() then
+    return nil
+  end
+  local done, failed = 0, 0
+  for _, agent in agents do
+    if batch.ids[agent.id] then
+      if agent.state == "failed" then
+        failed += 1
+      else
+        done += 1
+      end
+    end
+  end
+  -- Shown, then faded out to the background before it goes.
+  local fade = motion.anim("fade_out")
+  fade.delay_ms = math.max(0, done_seconds() * 1000 - (fade.ms or 240))
+  local spans = { s("✓", "ok", { anim = fade }), s(" " .. done .. " done", "t2", { anim = fade }) }
+  if failed > 0 then
+    append(spans, { s(" · ", "t4", { anim = fade }), s(failed .. " failed", "err", { anim = fade }) })
+  end
   return spans
 end
 
@@ -108,7 +160,9 @@ local function show(ctx)
     table.insert(parts, part)
   elseif (status.context_tokens or 0) > 0 then
     -- a reopened chat: its files say how much, not of how much
-    table.insert(parts, { s(string.format("%dk context", math.floor(status.context_tokens / 1000 + 0.5)), "t2") })
+    local n = status.context_tokens
+    local amount = if n >= 1000 then string.format("%dk", math.floor(n / 1000 + 0.5)) else tostring(n)
+    table.insert(parts, { s(amount .. " context", "t2") })
   end
   if (status.cost_usd or 0) > 0 then
     table.insert(parts, { s(string.format("$%.2f", status.cost_usd), "t2") })
@@ -135,12 +189,12 @@ local function show(ctx)
     end
     append(spans, part)
   end
-  local agents = session:agents()
-  if #agents > 0 then
+  local agent_spans = agents_part(session:agents(), status.session_id or "")
+  if agent_spans then
     if #spans > 0 then
       table.insert(spans, s("   │   ", "t4"))
     end
-    append(spans, agents_part(agents))
+    append(spans, agent_spans)
   end
   if #spans > 0 then
     ctx.status(spans)

@@ -362,7 +362,9 @@ fn the_status_line_counts_tasks_and_agents_and_the_keys_open_their_views() {
     assert_eq!(key, "status.luau");
     assert!(text.contains("haiku 5.5"), "{text}");
     assert!(text.contains("0/2 tasks  ctrl+t"), "{text}");
-    assert!(text.ends_with("│   ● 1 agent · 1 done  ctrl+b"), "{text}");
+    // Its one subagent finished before the status line saw it run: no
+    // batch to report; the dashboard keeps the history.
+    assert!(!text.contains("│"), "{text}");
     assert!(spans.is_some());
 
     assert!(scripts.key("ctrl+b", Some(&session), size()));
@@ -642,4 +644,56 @@ fn the_open_tasks_popup_redraws_when_todos_or_agents_change() {
     scripts.take_output();
     scripts.dispatch(&todos, Some(&session));
     assert_eq!(popups(&mut scripts), 0);
+}
+
+/// The status segment's text after the session's latest event.
+fn status_text(scripts: &mut Scripts, session: &Session) -> String {
+    scripts.dispatch(&Event::Todos { todos: vec![] }, Some(session));
+    let output = scripts.take_output();
+    assert!(errors(&output).is_empty(), "{:?}", errors(&output));
+    match output.iter().rev().find_map(|u| match &u.piece {
+        UiPiece::Status { text, .. } => Some(text.clone()),
+        _ => None,
+    }) {
+        Some(text) => text,
+        None => panic!("no status: {output:?}"),
+    }
+}
+
+// The owner, with 15 subagents: the segment kept "15 agents · 15 done"
+// for the rest of the chat. It shows the agents at work, then the batch's
+// result briefly, fading out.
+#[test]
+fn the_status_line_shows_agents_at_work_then_the_batch_briefly() {
+    let world = World::new("[status]\ndone_seconds = 0\n");
+    let mut scripts = world.scripts();
+    let running = world.session_of(&agents_turn(3, false));
+    let text = status_text(&mut scripts, &running);
+    assert!(text.ends_with("│   ⠋ 3 running  ctrl+b"), "{text}");
+    assert!(!text.contains("agents"), "{text}");
+
+    let finished = world.session_of(&agents_turn(3, true));
+    scripts.dispatch(&Event::Todos { todos: vec![] }, Some(&finished));
+    let output = scripts.take_output();
+    let Some(UiPiece::Status { text, spans, .. }) = output.iter().map(|u| &u.piece).next_back()
+    else {
+        panic!("no status: {output:?}");
+    };
+    assert!(text.ends_with("│   ✓ 3 done"), "{text}");
+    let done = spans
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|s| s.text == " 3 done")
+        .unwrap();
+    let anim = done
+        .style
+        .as_ref()
+        .and_then(|s| s.anim.as_ref())
+        .expect("a fade");
+    assert_eq!(anim.kind, Some(AnimKind::Fade));
+    assert_eq!(anim.to.as_deref(), Some("bg"));
+    // Its time is up (0 s here): the next event leaves it out.
+    let text = status_text(&mut scripts, &finished);
+    assert!(!text.contains("done"), "{text}");
 }
