@@ -154,7 +154,7 @@ pub struct AgentStart {
 }
 
 /// The permission modes a plugin may start a session in.
-pub const AGENT_MODES: [&str; 3] = ["default", "acceptEdits", "plan"];
+pub const AGENT_MODES: [&str; 4] = ["default", "acceptEdits", "plan", "bypassPermissions"];
 
 /// What lets plugins ask a model (`h7.complete`): whether the user let a
 /// plugin, letting it, and starting a call, whose answer comes back

@@ -1085,8 +1085,13 @@ fn start_agent(
         queue.push((start, waiting));
         return Ok(());
     }
+    let unattended = if start.mode.as_deref() == Some("bypassPermissions") {
+        " They may run any tool without asking you."
+    } else {
+        ""
+    };
     let title = format!(
-        "Let the {plugin} plugin start Claude sessions in the background with your Claude account?"
+        "Let the {plugin} plugin start Claude sessions in the background with your Claude account?{unattended}"
     );
     let options = vec![
         PickOption {

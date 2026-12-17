@@ -81,6 +81,13 @@ fn args_ask_for_stream_json_and_add_options() {
             .join(" ")
             .ends_with("--resume abc --model haiku --permission-mode plan")
     );
+    launch.permission_mode = Some("bypassPermissions".into());
+    assert!(
+        launch
+            .args()
+            .join(" ")
+            .ends_with("--permission-mode bypassPermissions --dangerously-skip-permissions")
+    );
 }
 
 #[test]

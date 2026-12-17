@@ -1183,7 +1183,7 @@ h7.command("bg", "Start", function(args, ctx)
     end)
 end)
 h7.command("badmode", "x", function(args, ctx)
-  h7.agents.start({ prompt = "x", mode = "bypassPermissions" }, function() end)
+  h7.agents.start({ prompt = "x", mode = "yolo" }, function() end)
 end)"#;
 
 fn with_agents(world: &World, agents: &std::sync::Arc<FakeAgents>) -> Scripts {
@@ -1216,7 +1216,7 @@ fn h7_agents_start_asks_once_then_starts_sessions() {
     assert!(scripts.run_command("badmode", "", None));
     assert!(
         error_text(&mut scripts)
-            .contains("mode is one of default, acceptEdits, plan, not bypassPermissions")
+            .contains("mode is one of default, acceptEdits, plan, bypassPermissions, not yolo")
     );
 
     assert!(scripts.run_command("bg", "one", Some(&world.session)));
