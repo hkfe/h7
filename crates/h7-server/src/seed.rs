@@ -198,7 +198,23 @@ fn lf(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// [`hash_files`] of every file under `dir`.
+/// Whether a file at `rel` (`/`-separated) is clutter, not plugin code:
+/// under a hidden or generated folder, hidden itself (`.DS_Store`,
+/// `.init.luau.swp`), `Thumbs.db`, `desktop.ini` or a backup
+/// (`init.luau~`). The registry refuses such files, so no plugin has one;
+/// one that appears later is not an edit. The Python handler skips the
+/// same.
+pub fn clutter(rel: &str) -> bool {
+    rel.split('/').any(|part| {
+        let lower = part.to_ascii_lowercase();
+        part.starts_with('.')
+            || part.ends_with('~')
+            || matches!(lower.as_str(), "thumbs.db" | "desktop.ini" | "__pycache__")
+    })
+}
+
+/// [`hash_files`] of every file under `dir`, clutter left out (see
+/// [`clutter`]).
 pub fn hash_dir(dir: &Path) -> io::Result<String> {
     let mut files = Vec::new();
     collect(dir, "", &mut files)?;
@@ -211,6 +227,9 @@ fn collect(dir: &Path, prefix: &str, files: &mut Vec<(String, Vec<u8>)>) -> io::
         let name = entry.file_name().to_string_lossy().into_owned();
         let rel = format!("{prefix}{name}");
         let kind = entry.file_type()?;
+        if clutter(&rel) {
+            continue;
+        }
         if kind.is_dir() {
             collect(&entry.path(), &format!("{rel}/"), files)?;
         } else if kind.is_file() {
@@ -332,6 +351,9 @@ pub fn seed(home: &Path) -> io::Result<Report> {
         }
         let dir = plugins_dir(home).join(plugin.name);
         let shipped = plugin.entry();
+        // A default it needs that the user removed stays removed: it is
+        // not installed or updated without it.
+        let missing = (plugin.requires.iter()).find(|r| lock.removed.iter().any(|n| n == *r));
         match lock.plugins.get(&name) {
             None if users_own(home, plugin.name) => {
                 // The user's own plugin of that name, theirs to keep;
@@ -341,6 +363,13 @@ pub fn seed(home: &Path) -> io::Result<Report> {
                     report.push(format!("recorded {name} as a default again"));
                     changed = true;
                 }
+            }
+            None if missing.is_some() => {
+                let need = missing.copied().unwrap_or_default();
+                report.push(format!(
+                    "not installing {name}: it needs {need}, which was removed \
+                     (/plugin reset-defaults {name} brings both)"
+                ));
             }
             None => {
                 if let Err(e) = plugin.install(home) {
@@ -379,7 +408,14 @@ pub fn seed(home: &Path) -> io::Result<Report> {
                 if on_disk != entry.hash {
                     continue;
                 }
-                if on_disk != shipped.hash {
+                if on_disk != shipped.hash
+                    && let Some(need) = missing
+                {
+                    report.push(format!(
+                        "not updating {name}: it now needs {need}, which was removed \
+                         (/plugin reset-defaults {name} brings both)"
+                    ));
+                } else if on_disk != shipped.hash {
                     if let Err(e) = plugin.install(home) {
                         failed = Some(e);
                         break;
@@ -417,6 +453,20 @@ pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
                 all.join(", ")
             )));
         }
+    }
+    // What the named ones need comes back with them.
+    let mut names = names.to_vec();
+    let mut i = 0;
+    while i < names.len() {
+        let needs = (DEFAULTS.iter().find(|d| d.name == names[i])).map_or(&[][..], |d| d.requires);
+        for need in needs {
+            if DEFAULTS.iter().any(|d| d.name == *need)
+                && !names.iter().any(|n| n.as_str() == *need)
+            {
+                names.push(need.to_string());
+            }
+        }
+        i += 1;
     }
     let (mut lock, note) = read_lock_or_recover(home)?;
     let mut report: Report = note.into_iter().collect();
@@ -790,6 +840,82 @@ mod tests {
         assert_eq!(
             reset(home.path(), &["motion".into()], false).unwrap(),
             ["restored motion"]
+        );
+    }
+
+    #[test]
+    fn clutter_in_a_defaults_folder_does_not_stop_its_updates() {
+        // A .DS_Store or Thumbs.db counted as an edit, so the default was
+        // never updated again.
+        let home = home();
+        seed(home.path()).unwrap();
+        let plugins = plugins_dir(home.path());
+        let motion = plugins.join("motion");
+        let mut lock = read_lock(home.path()).unwrap();
+        fs::write(motion.join("init.luau"), "-- old\n").unwrap();
+        lock.plugins.get_mut("motion").unwrap().hash = hash_dir(&motion).unwrap();
+        write_lock(home.path(), &lock).unwrap();
+        for junk in [
+            ".DS_Store",
+            "Thumbs.db",
+            "desktop.ini",
+            "init.luau~",
+            ".git/HEAD",
+        ] {
+            let path = motion.join(junk);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "junk").unwrap();
+        }
+        assert_eq!(seed(home.path()).unwrap(), ["updated motion"]);
+        assert_eq!(
+            fs::read_to_string(motion.join("init.luau")).unwrap(),
+            code("motion")
+        );
+        assert!(clutter("lib/.a.luau.swp") && clutter("__pycache__/x.pyc"));
+        assert!(!clutter("lib/a.luau") && !clutter("plugin.toml"));
+    }
+
+    #[test]
+    fn a_default_comes_back_with_the_defaults_it_needs() {
+        let home = home();
+        seed(home.path()).unwrap();
+        let plugins = plugins_dir(home.path());
+        for name in ["motion", "saver"] {
+            fs::remove_dir_all(plugins.join(name)).unwrap();
+        }
+        seed(home.path()).unwrap();
+        let report = reset(home.path(), &["saver".into()], false).unwrap();
+        assert_eq!(report, ["restored motion", "restored saver"]);
+        let lock = read_lock(home.path()).unwrap();
+        assert!(!lock.removed.iter().any(|r| r == "motion" || r == "saver"));
+        assert!(plugins.join("motion/init.luau").is_file());
+    }
+
+    #[test]
+    fn a_default_that_needs_a_removed_one_is_not_installed() {
+        let home = home();
+        seed(home.path()).unwrap();
+        let plugins = plugins_dir(home.path());
+        for name in ["motion", "saver"] {
+            fs::remove_dir_all(plugins.join(name)).unwrap();
+        }
+        seed(home.path()).unwrap();
+        // As if this H7 brought saver for the first time.
+        let mut lock = read_lock(home.path()).unwrap();
+        lock.removed.retain(|r| r != "saver");
+        write_lock(home.path(), &lock).unwrap();
+        let report = seed(home.path()).unwrap();
+        assert_eq!(
+            report,
+            ["not installing saver: it needs motion, which was removed \
+              (/plugin reset-defaults saver brings both)"]
+        );
+        assert!(!plugins.join("saver").exists());
+        assert!(
+            !read_lock(home.path())
+                .unwrap()
+                .plugins
+                .contains_key("saver")
         );
     }
 

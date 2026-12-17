@@ -313,4 +313,22 @@ mod tests {
         assert!(out.failed);
         assert!(out.lines[0].starts_with("error: nope is not a default plugin"));
     }
+
+    // Each `/plugin` ran on its own thread with no lock: two that overlapped
+    // each wrote back the lockfile they had read.
+    #[test]
+    fn one_plugin_command_runs_at_a_time() {
+        let home = tempfile::tempdir().unwrap();
+        seed::seed(home.path()).unwrap();
+        fs::remove_dir_all(home.path().join("scripts/saver")).unwrap();
+        seed::seed(home.path()).unwrap();
+        let running = RUNNING.lock().unwrap();
+        let path = home.path().to_path_buf();
+        let second = std::thread::spawn(move || run(&path, "reset-defaults saver"));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!second.is_finished());
+        assert!(!home.path().join("scripts/saver").exists());
+        drop(running);
+        assert_eq!(second.join().unwrap().lines, ["restored saver"]);
+    }
 }
