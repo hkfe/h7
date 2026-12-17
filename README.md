@@ -102,10 +102,14 @@ h7 stop            stop the server
 ```
 
 The first `h7` starts `h7-server`; it keeps running after windows close
-until `h7 stop`.
+until `h7 stop`. Open windows ride out a restart: they reconnect (starting
+the server again if needed) and reopen their chats, and the new server
+lists every thread that had a chat again, starting each one's `claude`
+only when it is used.
 
 H7 keeps its data in `~/.h7` (`%USERPROFILE%\.h7` on Windows), or in
-`H7_HOME`: `config.toml`, `chats.json` (names and pins), `server.log` and
+`H7_HOME`: `config.toml`, `chats.json` (names and pins), `threads.json`
+(the threads to hold again after a restart), `server.log` and
 `scripts/` (your scripts and plugins). Each H7 home has its own server, so
 a second home is a second, separate H7:
 

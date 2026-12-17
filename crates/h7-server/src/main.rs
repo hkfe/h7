@@ -14,6 +14,7 @@ mod conn;
 mod events;
 mod hub;
 mod job;
+mod kept;
 mod listener;
 mod log;
 mod pkg;
@@ -90,6 +91,9 @@ async fn serve(home: &Path, core: Core) -> ExitCode {
         std::process::id()
     ));
     let hub = Hub::new(core);
+    // The last server's threads come back while clients connect.
+    let reopening = Arc::clone(&hub);
+    std::thread::spawn(move || reopening.reopen());
     let stop = Arc::new(Notify::new());
     loop {
         tokio::select! {

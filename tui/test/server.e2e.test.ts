@@ -8,7 +8,8 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
 import { canonicalHome, serverAddress } from "../src/connection/address"
-import type { EventMessage } from "../src/connection/client"
+import { Client, type EventMessage } from "../src/connection/client"
+import { Link } from "../src/connection/link"
 import { connectOrStart } from "../src/connection/start"
 import { ctrl } from "../src/input/key"
 import { App, GUARD_MS } from "../src/state/app"
@@ -165,6 +166,86 @@ test.skipIf(!SERVER)(
       client.close()
       if (child && child.exitCode === null) child.kill()
       await child?.exited
+      rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  },
+  30_000,
+)
+
+test.skipIf(!SERVER)(
+  "a window outlives h7 stop: it starts the server again and its chat resumes",
+  async () => {
+    const server = SERVER!
+    const fake = join(dirname(server), `fake-claude${exe}`)
+    const temp = mkdtempSync(join(tmpdir(), "h7-e2e-"))
+    const home = canonicalHome(join(temp, "h7"))
+    const claudeDir = join(temp, "claude")
+    writeFileSync(join(home, "config.toml"), `claude = '${fake}'\n`)
+    const cwd = join(temp, "chat")
+    mkdirSync(cwd)
+    copyFileSync(join(FIXTURES, "resume.jsonl"), join(cwd, "fake-claude.jsonl"))
+    // A chat Claude stored for the folder, with the id resume.jsonl reports.
+    const chat = "00000000-0000-0000-0000-000000000000"
+    const project = join(claudeDir, "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"))
+    mkdirSync(project, { recursive: true })
+    const user = { type: "user", message: { role: "user", content: "earlier question" }, cwd, sessionId: chat }
+    const reply = { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "earlier answer" }] } }
+    writeFileSync(join(project, `${chat}.jsonl`), `${JSON.stringify(user)}\n${JSON.stringify(reply)}\n`)
+
+    const children: ReturnType<typeof Bun.spawn>[] = []
+    const address = serverAddress(home)
+    const connect = () =>
+      connectOrStart({
+        address,
+        server,
+        timeoutMs: 10_000,
+        start: (path) => {
+          children.push(
+            Bun.spawn([path], {
+              env: { ...process.env, H7_HOME: home, CLAUDE_CONFIG_DIR: claudeDir },
+              stdio: ["ignore", "ignore", "ignore"],
+            }),
+          )
+        },
+      })
+    const link = new Link(await connect(), { connect })
+    const app = new App(link, { cwd, version: "0.1.0" })
+    let lost = 0
+    link.onLost(() => {
+      lost++
+      app.lost()
+    })
+    link.onBack(() => void app.reconnected())
+    try {
+      await app.open(chat)
+      expect(hasText(app, "earlier answer")).toBe(true)
+
+      // `h7 stop` from another window.
+      const other = await Client.connect(address)
+      await other.request({ type: "server.stop" })
+      other.close()
+      expect(await children[0]!.exited).toBe(0)
+      await until(() => lost === 1, "the window to see the drop")
+      await until(() => children.length === 2 && !app.reconnecting, "the reconnect")
+      expect(app.session!.chat_id).toBe(chat)
+      expect(hasText(app, "earlier answer")).toBe(true)
+      expect(app.transcript.items.filter((item) => item.kind === "user")).toHaveLength(1)
+
+      // The chat goes on: its claude starts with --resume.
+      type(app, "more")
+      press(app, "enter")
+      await until(() => !!readFileSync(join(cwd, "fake-claude.log"), { encoding: "utf8", flag: "a+" }).includes("--resume"), "the resume")
+      expect(readFileSync(join(cwd, "fake-claude.log"), "utf8")).toContain(chat)
+      await until(() => app.session!.busy === false && hasText(app, "more"), "the turn")
+    } finally {
+      link.close()
+      const stopper = await Client.connect(address).catch(() => undefined)
+      await stopper?.request({ type: "server.stop" }).catch(() => {})
+      stopper?.close()
+      for (const child of children) {
+        if (child.exitCode === null) child.kill()
+        await child.exited
+      }
       rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     }
   },
