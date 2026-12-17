@@ -108,6 +108,10 @@ jobs:
           cache-dependency-path: tui/package-lock.json
 
       - name: Build
+        env:
+          # A release bakes in its tag as the registry ref. Called from
+          # release.yml, GITHUB_REF_NAME is the caller's ref, not the tag.
+          H7_BUILD_REF: ${{ inputs.tag }}
         run: scripts/build
 
       - name: Smoke test
@@ -154,6 +158,7 @@ jobs:
 
           Keep these together, and put this folder on your PATH.
           h7 needs Claude Code (claude) on the PATH, or set in config.toml.
+          On x86-64, h7 runs on CPUs without AVX2 too (Bun's baseline build).
 
           https://github.com/${GITHUB_REPOSITORY}
           EOF
