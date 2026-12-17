@@ -220,7 +220,7 @@ async fn plugins_hear_windows_come_and_go_and_the_card_follows() {
     assert_eq!(activities(&log)[1], Value::Null);
 
     client
-        .request(json!({"type":"session.attach","session_id":id}))
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     until("the card again", || activities(&log).len() == 3).await;

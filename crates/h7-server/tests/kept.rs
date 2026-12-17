@@ -127,7 +127,7 @@ async fn a_thread_is_held_again_after_a_restart_and_resumes() {
     assert!(launches(&dir).is_empty(), "{:?}", launches(&dir));
 
     let attached = b
-        .request(json!({"type":"session.attach","session_id":again["session_id"]}))
+        .request(json!({"type":"session.open","session_id":again["session_id"],"cwd":""}))
         .await
         .unwrap();
     assert_eq!(attached["transcript"][0]["text"], "earlier question");
@@ -175,11 +175,9 @@ async fn a_closed_thread_is_forgotten() {
         assert!(Instant::now() < deadline, "the thread was not kept");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let closed = a
-        .request(json!({"type":"session.close","session_id":id}))
+    a.request(json!({"type":"session.close","session_id":id}))
         .await
         .unwrap();
-    assert_eq!(closed["closed"], true);
     // Forgotten within moments, not only at stop: a crash keeps it closed.
     let deadline = Instant::now() + Duration::from_secs(10);
     while fs::read_to_string(server.home.join("threads.json"))
@@ -237,7 +235,7 @@ async fn rules_survive_a_restart() {
     let mut b = server.client().await;
     let again = listed(&mut b, &chat).await;
     let id = again["session_id"].clone();
-    b.request(json!({"type":"session.attach","session_id":id}))
+    b.request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     b.request(json!({"type":"session.send","session_id":id,"text":"write it again"}))
@@ -426,7 +424,7 @@ async fn a_turn_cut_short_by_a_restart_says_so() {
     let mut b = server.client().await;
     let again = listed(&mut b, &chat).await;
     let attached = b
-        .request(json!({"type":"session.attach","session_id":again["session_id"]}))
+        .request(json!({"type":"session.open","session_id":again["session_id"],"cwd":""}))
         .await
         .unwrap();
     let last = attached["transcript"]

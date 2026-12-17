@@ -173,14 +173,15 @@ impl Log {
     }
 }
 
-/// What a window attaches to (see [`Hub::attach`]).
-pub enum Target {
+/// What a window attaches to (see [`Hub::attach`]): the first of these
+/// that there is.
+pub struct Target {
     /// A thread the server holds, by id.
-    Thread(String),
+    pub session_id: Option<String>,
     /// The thread that has a chat, or the chat reopened from Claude's files.
-    Chat(String),
+    pub chat_id: Option<String>,
     /// A new thread in a folder.
-    New(PathBuf),
+    pub cwd: PathBuf,
 }
 
 /// A request that failed: its error code and message.
@@ -204,6 +205,11 @@ struct Naming {
 }
 
 impl Hub {
+    /// This server's epoch: higher than any earlier server's of the home.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     /// A hub for epoch `held.epoch`, whose file holds `held.threads`
     /// (see [`kept::start`]); they are held again by [`Hub::reopen`].
     pub fn new(core: Core, held: &kept::Held) -> Arc<Hub> {
@@ -625,24 +631,27 @@ impl Hub {
         true
     }
 
-    /// The thread `target` names: found, reopened or new.
+    /// The thread `target` names: held, reopened or new. An error only
+    /// for a chat id that names no chat, or a folder that is not one.
     fn resolve(self: &Arc<Self>, target: Target) -> Result<String, Failure> {
-        match target {
-            Target::Thread(id) => Ok(id),
-            Target::Chat(chat_id) => self.open_chat(&chat_id).map_err(|e| match e.kind() {
+        if let Some(id) = target.session_id
+            && self.state().sessions.contains_key(&id)
+        {
+            return Ok(id);
+        }
+        if let Some(chat_id) = target.chat_id {
+            return self.open_chat(&chat_id).map_err(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => (ErrorCode::NotFound, e.to_string()),
                 _ => (ErrorCode::Internal, e.to_string()),
-            }),
-            Target::New(cwd) => {
-                if !cwd.is_dir() {
-                    let why = format!("{} is not a folder", cwd.display());
-                    return Err((ErrorCode::BadRequest, why));
-                }
-                let session = (self.core.open(h7_core::Open::New(cwd)))
-                    .map_err(|e| (ErrorCode::Internal, e.to_string()))?;
-                Ok(self.add(session))
-            }
+            });
         }
+        if !target.cwd.is_dir() {
+            let why = format!("{} is not a folder", target.cwd.display());
+            return Err((ErrorCode::BadRequest, why));
+        }
+        let session = (self.core.open(h7_core::Open::New(target.cwd)))
+            .map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+        Ok(self.add(session))
     }
 
     /// Puts window `conn` on the thread `target` names, and replies to

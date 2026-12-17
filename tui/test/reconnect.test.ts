@@ -81,7 +81,9 @@ test("a dropped window reconnects and keeps its session, and what it missed show
     w.server().play(id, { kind: "notice", text: "and now", level: "info" })
     await waitFor(() => hasText(w.app, "and now"), "a live event")
     expect(JSON.stringify(w.app.transcript.items).split("and now").length).toBe(2)
-    expect(w.server().received.filter((m) => m.type === "session.attach")).toHaveLength(1)
+    // One request to come back: the thread by id.
+    expect(w.server().received.filter((m) => m.type === "session.open" && m.session_id === id)).toHaveLength(1)
+    expect(w.server().received.filter((m) => m.type === "sessions.list")).toHaveLength(0)
   } finally {
     await w.close()
   }

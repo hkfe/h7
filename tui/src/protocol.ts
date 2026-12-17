@@ -3,15 +3,14 @@
 // Generated from the h7-protocol crate; do not edit. To regenerate:
 // H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts
 
-export const PROTOCOL = 4
+export const PROTOCOL = 5
 
 export type ClientMessage =
   | { "type": "hello", id: number, protocol: number, client: string, version: string }
   | { "type": "chats.list", id: number, cwd: string, scope: Scope }
-  | { "type": "session.open", id: number, chat_id?: string, cwd: string }
-  | { "type": "session.attach", id: number, session_id: string }
+  | { "type": "session.open", id: number, session_id?: string, chat_id?: string, cwd: string }
   | { "type": "session.detach", id: number, session_id: string }
-  | { "type": "session.close", id: number, session_id: string, if_unused?: boolean }
+  | { "type": "session.close", id: number, session_id: string }
   | { "type": "session.send", id: number, session_id: string, text: string, attachments?: Array<Attachment> }
   | { "type": "session.approve", id: number, session_id: string, request_id: string, decision: Decision, input?: unknown, reason?: string }
   | { "type": "session.answer", id: number, session_id: string, request_id: string, answers: Record<string, string> }
@@ -28,7 +27,7 @@ export type ClientMessage =
   | { "type": "server.stop", id: number }
 
 export type ServerMessage =
-  | { "type": "hello_ok", id: number, protocol: number, server_version: string, instance?: string }
+  | { "type": "hello_ok", id: number, protocol: number, server_version: string, epoch: number }
   | { "type": "ok", id: number, result: unknown }
   | { "type": "error", id?: number, code: ErrorCode, message: string }
   | { "type": "event", session_id: string, seq: number, event: Event }
@@ -247,10 +246,6 @@ export type SessionResult = {
   transcript: Array<Event>,
   more: boolean,
   seq: number,
-};
-
-export type SessionCloseResult = {
-  closed: boolean,
 };
 
 export type SessionsListResult = {

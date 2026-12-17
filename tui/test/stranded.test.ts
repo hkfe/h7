@@ -13,8 +13,7 @@ test("a thread closed in another window leaves this one on a new chat, with a no
   try {
     await w.app.open("chat-1")
     const closed = w.app.session!.session_id
-    const { closed: done } = await other.request({ type: "session.close", session_id: closed })
-    expect(done).toBe(true)
+    await other.request({ type: "session.close", session_id: closed })
     await waitFor(() => w.app.session!.session_id !== closed, "a new chat")
     await waitFor(() => hasText(w.app, "was closed"), "the notice")
     expect(w.app.session!.chat_id).toBeUndefined()

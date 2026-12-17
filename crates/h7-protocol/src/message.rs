@@ -23,34 +23,29 @@ pub enum ClientMessage {
     },
     #[serde(rename = "chats.list")]
     ChatsList { id: u64, cwd: String, scope: Scope },
-    /// Opens a chat, or a new one when `chat_id` is left out.
+    /// Puts this window on a thread, and leaves the one it was on (which
+    /// ends if nobody used it): thread `session_id` if the server holds
+    /// it; else the thread that has chat `chat_id`, reopened from
+    /// Claude's files if need be; else a new thread in `cwd`. Only a
+    /// `chat_id` that names no chat is an error (`not_found`). The reply
+    /// ([`SessionResult`]) carries the thread's transcript; its live
+    /// events follow, in order.
     #[serde(rename = "session.open")]
     SessionOpen {
         id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         chat_id: Option<String>,
         cwd: String,
     },
-    #[serde(rename = "session.attach")]
-    SessionAttach { id: u64, session_id: String },
     #[serde(rename = "session.detach")]
     SessionDetach { id: u64, session_id: String },
     /// Ends a session for good: its `claude` stops, every window on it
     /// gets `ended`, and it is no longer listed. Its chat, if Claude
     /// stored one, opens again with `session.open`.
-    ///
-    /// With `if_unused`, only a session nobody used is closed: no chat
-    /// yet, nothing in its transcript, not busy, waiting or background,
-    /// and no other window on it. Otherwise this window is detached from
-    /// it. The reply says which (`closed`).
     #[serde(rename = "session.close")]
-    SessionClose {
-        id: u64,
-        session_id: String,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        #[cfg_attr(test, ts(as = "Option<bool>", optional))]
-        if_unused: bool,
-    },
+    SessionClose { id: u64, session_id: String },
     #[serde(rename = "session.send")]
     SessionSend {
         id: u64,
@@ -161,7 +156,6 @@ impl ClientMessage {
             ClientMessage::Hello { id, .. }
             | ClientMessage::ChatsList { id, .. }
             | ClientMessage::SessionOpen { id, .. }
-            | ClientMessage::SessionAttach { id, .. }
             | ClientMessage::SessionDetach { id, .. }
             | ClientMessage::SessionClose { id, .. }
             | ClientMessage::SessionSend { id, .. }
@@ -192,12 +186,9 @@ pub enum ServerMessage {
         id: u64,
         protocol: u32,
         server_version: String,
-        /// This server process, unique to it: a client that connects again
-        /// tells a restarted server (whose session ids start over) from
-        /// the same one.
-        #[serde(default)]
-        #[cfg_attr(test, ts(as = "Option<String>", optional))]
-        instance: String,
+        /// This server's epoch: each server of the home has a higher one
+        /// than the last. A thread id names one thread across restarts.
+        epoch: u64,
     },
     /// A request succeeded; `result` has the request's result shape.
     Ok {
@@ -325,19 +316,10 @@ pub struct SessionResult {
     /// Earlier events follow in `transcript` messages.
     #[serde(default)]
     pub more: bool,
-    /// The `seq` of the newest event the transcript has seen: live events
-    /// that follow have a higher one, so a client drops any it already has.
+    /// The `seq` of the newest event the transcript has seen: the live
+    /// events that follow the reply go on from it, one after another.
     #[serde(default)]
     pub seq: u64,
-}
-
-/// `result` of `session.close`.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SessionCloseResult {
-    /// False with `if_unused` when the session was in use: it was only
-    /// detached.
-    pub closed: bool,
 }
 
 /// `result` of `sessions.list`.

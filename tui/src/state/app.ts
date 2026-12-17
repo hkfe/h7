@@ -748,7 +748,7 @@ export class App {
 
   /** Switches to a session the server already holds (another window's, a background one). */
   async openSession(sessionId: string) {
-    await this.attach({ type: "session.attach", session_id: sessionId })
+    await this.attach({ type: "session.open", session_id: sessionId, cwd: this.session?.cwd || this.cwd })
   }
 
   /**
@@ -760,7 +760,7 @@ export class App {
    * dropping twice. Only the latest attach shows its thread: one a later
    * attach overtook is not shown, and neither are its events.
    */
-  private async attach(request: Extract<Request, { type: "session.open" | "session.attach" }>) {
+  private async attach(request: Extract<Request, { type: "session.open" }>) {
     const n = ++this.attaches
     await this.server.request(request, (reply) => {
       const id = reply.session.session_id
@@ -784,10 +784,10 @@ export class App {
 
   /**
    * The connection is back (the same server, or a new one after a
-   * restart): the window attaches to its thread again. The thread it was
-   * on, if the server holds it (an id names one thread across restarts);
-   * else its chat, by id (the server reopens it, with `--resume` once it
-   * runs); else, for a chat nobody wrote in yet, a new one in its folder.
+   * restart): the window opens its thread again, in one request. The
+   * server finds the thread it was on, if it holds it (an id names one
+   * thread across restarts); else its chat (reopened, with `--resume` once
+   * it runs); else, for a chat nobody wrote in yet, a new one in its folder.
    * What the window missed meanwhile comes with the transcript. A chat
    * that cannot be opened again leaves a new one, with a notice.
    */
@@ -797,16 +797,14 @@ export class App {
     const cwd = before?.cwd || this.cwd
     try {
       await this.loadUi()
-      const { sessions } = await this.server.request({ type: "sessions.list" })
       const chat = before?.chat_id
-      const hasChat = (s: SessionInfo) => chat !== undefined && (s.chat_id === chat || (s.aliases ?? []).includes(chat))
-      const held = sessions.find((s) => s.session_id === before?.session_id) ?? sessions.find(hasChat)
       try {
-        await this.attach(
-          held
-            ? { type: "session.attach", session_id: held.session_id }
-            : { type: "session.open", cwd, ...(chat ? { chat_id: chat } : {}) },
-        )
+        await this.attach({
+          type: "session.open",
+          cwd,
+          ...(before ? { session_id: before.session_id } : {}),
+          ...(chat ? { chat_id: chat } : {}),
+        })
       } catch (error) {
         if (drop !== this.drops) return
         await this.attach({ type: "session.open", cwd })

@@ -13,7 +13,7 @@ const client: ClientMessage[] = [
   { type: "chats.list", id: 2, cwd: "/w", scope: "here" },
   { type: "session.open", id: 3, cwd: "/w" },
   { type: "session.open", id: 4, chat_id: "c1", cwd: "/w" },
-  { type: "session.attach", id: 5, session_id: "s1" },
+  { type: "session.open", id: 5, session_id: "s1", chat_id: "c1", cwd: "/w" },
   { type: "session.detach", id: 6, session_id: "s1" },
   { type: "session.send", id: 7, session_id: "s1", text: "hi\nthere" },
   { type: "session.approve", id: 8, session_id: "s1", request_id: "r", decision: "allow", input: { a: 1 } },
@@ -31,7 +31,7 @@ const client: ClientMessage[] = [
 ]
 
 const server: ServerMessage[] = [
-  { type: "hello_ok", id: 1, protocol: 2, server_version: "0.1.0" },
+  { type: "hello_ok", id: 1, protocol: 2, server_version: "0.1.0", epoch: 3 },
   { type: "error", id: 1, code: "protocol_mismatch", message: "no" },
   { type: "ok", id: 7, result: { handled: false } },
   { type: "event", session_id: "s1", seq: 1, event: { kind: "text_delta", text: "…" } },

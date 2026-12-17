@@ -121,7 +121,7 @@ async fn an_idle_session_goes_dormant_and_a_message_resumes_it() {
 
     // A window opens it: the same session, its chat read again.
     let attached = a
-        .request(json!({"type":"session.attach","session_id":id}))
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     assert_eq!(attached["transcript"][0]["text"], "earlier question");
@@ -172,7 +172,7 @@ async fn a_message_wakes_a_dormant_session_no_window_shows() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let attached = a
-        .request(json!({"type":"session.attach","session_id":id}))
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     let texts: Vec<&str> = (attached["transcript"].as_array().unwrap().iter())
@@ -204,7 +204,7 @@ async fn a_session_waiting_for_an_approval_is_kept_without_clients() {
     assert!(session_ids(&mut b).await.contains(&id));
 
     // Once answered and finished, it goes like any other.
-    b.request(json!({"type":"session.attach","session_id":id}))
+    b.request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     b.request(json!({"type":"session.approve","session_id":id,
@@ -335,7 +335,7 @@ async fn scripts_hear_dormant_and_woke_and_not_dropped_for_a_thread_still_listed
         .await
         .unwrap();
     wait_dormant(&mut a, &id).await;
-    a.request(json!({"type":"session.attach","session_id":id}))
+    a.request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -371,7 +371,7 @@ async fn an_attach_racing_the_idle_sweep_always_gets_the_whole_transcript() {
         // Around the moment it goes dormant.
         tokio::time::sleep(Duration::from_millis(IDLE_MS + (n % 4) * 20)).await;
         let attached = a
-            .request(json!({"type":"session.attach","session_id":id}))
+            .request(json!({"type":"session.open","session_id":id,"cwd":""}))
             .await
             .unwrap();
         assert_eq!(
@@ -410,7 +410,7 @@ async fn a_send_during_sleep_never_clears_a_running_turns_log() {
             .await
             .unwrap();
         let attached = a
-            .request(json!({"type":"session.attach","session_id":id}))
+            .request(json!({"type":"session.open","session_id":id,"cwd":""}))
             .await
             .unwrap();
         let transcript = attached["transcript"].as_array().unwrap().clone();
@@ -463,7 +463,7 @@ async fn a_new_thread_that_slept_wakes_with_its_chat() {
         .unwrap();
     wait_dormant(&mut a, &id).await;
     let attached = a
-        .request(json!({"type":"session.attach","session_id":id}))
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     assert_eq!(attached["transcript"][0]["text"], "hi", "{attached}");

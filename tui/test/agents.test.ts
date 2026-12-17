@@ -123,7 +123,7 @@ test("open_session (the agents dashboard's enter on a background session) switch
     w.server.ui({ kind: "action", name: "open_session", arg: id })
     await waitFor(() => w!.app.session?.session_id === id, "the switch")
     expect(w.app.session!.cwd).toBe("/work/elsewhere")
-    expect(w.server.received.some((m) => m.type === "session.attach" && m.session_id === id)).toBe(true)
+    expect(w.server.received.some((m) => m.type === "session.open" && m.session_id === id)).toBe(true)
     // The new chat it leaves was never written in: the server ends it.
     await waitFor(() => !w!.app.threads.has(first), "the fresh chat to end")
   } finally {

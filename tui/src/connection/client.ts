@@ -11,7 +11,6 @@ import {
   type CommandsListResult,
   PROTOCOL,
   type ServerMessage,
-  type SessionCloseResult,
   type SessionResult,
   type SessionsListResult,
   type UiKeyResult,
@@ -39,9 +38,8 @@ export type Opened = SessionResult
 export interface Results {
   "chats.list": ChatsListResult
   "session.open": SessionResult
-  "session.attach": SessionResult
   "session.detach": Record<string, never>
-  "session.close": SessionCloseResult
+  "session.close": Record<string, never>
   "session.send": Record<string, never>
   "session.approve": Record<string, never>
   "session.answer": Record<string, never>
@@ -69,7 +67,7 @@ export class ServerError extends Error {
 }
 
 /**
- * Called with a `session.open` or `session.attach` reply as soon as it is
+ * Called with a `session.open` reply as soon as it is
  * read (its last transcript part, for a long one), before the next message
  * is: so what follows the reply on the wire is taken in after it.
  */
@@ -93,7 +91,8 @@ export class Client {
   private closed = false
   serverVersion = ""
   /** The server process: a new one (a restart) has another. Empty from an older server. */
-  serverInstance = ""
+  /** The server's epoch, as `hello_ok` says: each new server has a higher one. */
+  serverEpoch = 0
   /** The server said it stops on purpose (`h7 stop`), not because it failed. */
   stopping = false
 
@@ -152,9 +151,9 @@ export class Client {
       protocol,
       client: "h7-tui",
       version: CLIENT_VERSION,
-    })) as { server_version: string; instance?: string }
+    })) as { server_version: string; epoch: number }
     this.serverVersion = reply.server_version
-    this.serverInstance = reply.instance ?? ""
+    this.serverEpoch = reply.epoch
   }
 
   /** Sends a request; `attached` takes a session reply in wire order (see `Attached`). */

@@ -23,8 +23,10 @@ async fn the_handshake_checks_the_protocol_and_bad_lines_get_errors() {
     let early = client.request(json!({"type":"sessions.list"})).await;
     assert_eq!(early.unwrap_err()["code"], "bad_request");
     let hello = client.hello().await;
-    assert_eq!(hello["protocol"], 4);
+    assert_eq!(hello["protocol"], 5);
     assert!(hello["server_version"].is_string());
+    // The home's first server.
+    assert_eq!(hello["epoch"], 1);
 
     client.send_line("not json\n").await;
     let error = client.next().await.unwrap();
@@ -92,7 +94,7 @@ async fn a_session_streams_numbered_events_from_claude() {
     // A client that attaches now gets the transcript without the deltas.
     let mut late = server.client().await;
     let attached = late
-        .request(json!({"type":"session.attach","session_id":id}))
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     let transcript: Vec<Value> = attached["transcript"].as_array().unwrap().clone();
@@ -247,10 +249,10 @@ async fn several_clients_see_one_session_and_a_detached_one_sees_no_more() {
     let id = open_new(&mut a, &dir).await["session"]["session_id"].clone();
     let listed = b.request(json!({"type":"sessions.list"})).await.unwrap();
     assert_eq!(listed["sessions"][0]["session_id"], id);
-    b.request(json!({"type":"session.attach","session_id":id}))
+    b.request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
-    c.request(json!({"type":"session.attach","session_id":id}))
+    c.request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     c.request(json!({"type":"session.detach","session_id":id}))
@@ -291,7 +293,7 @@ async fn a_session_keeps_running_when_its_client_goes() {
 
     let mut b = server.client().await;
     let attached = b
-        .request(json!({"type":"session.attach","session_id":id}))
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     let mut seen: Vec<String> = attached["transcript"]
@@ -352,11 +354,13 @@ async fn stored_chats_are_listed_and_opened_once() {
         .await
         .unwrap_err();
     assert_eq!(missing["code"], "not_found");
-    let missing = client
-        .request(json!({"type":"session.attach","session_id":"s99"}))
+    // A thread it does not hold, with no chat: a new thread in the folder.
+    let new = client
+        .request(json!({"type":"session.open","session_id":"s99","cwd":dir}))
         .await
-        .unwrap_err();
-    assert_eq!(missing["code"], "not_found");
+        .unwrap();
+    assert_ne!(new["session"]["session_id"], "s99");
+    assert_eq!(new["transcript"], json!([]));
 }
 
 #[tokio::test]
@@ -436,7 +440,7 @@ async fn an_answered_approval_leaves_every_window_and_the_transcript() {
     let mut a = server.client().await;
     let mut b = server.client().await;
     let id = open_new(&mut a, &dir).await["session"]["session_id"].clone();
-    b.request(json!({"type":"session.attach","session_id":id}))
+    b.request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     a.request(json!({"type":"session.send","session_id":id,"text":"write it"}))
@@ -465,7 +469,7 @@ async fn an_answered_approval_leaves_every_window_and_the_transcript() {
     // A window that attaches now does not see it as open.
     let mut c = server.client().await;
     let attached = c
-        .request(json!({"type":"session.attach","session_id":id}))
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     let transcript: Vec<Value> = attached["transcript"]
@@ -628,7 +632,7 @@ async fn attaching_the_thread_a_window_is_on_sends_no_transcript_again() {
         .unwrap();
     client.events_until("turn_ended").await;
     let again = client
-        .request(json!({"type":"session.attach","session_id":id}))
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     assert_eq!(again["transcript"], json!([]));
@@ -637,7 +641,7 @@ async fn attaching_the_thread_a_window_is_on_sends_no_transcript_again() {
     // Another window still gets all of it.
     let mut other = server.client().await;
     let theirs = other
-        .request(json!({"type":"session.attach","session_id":id}))
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     assert!(!theirs["transcript"].as_array().unwrap().is_empty());
