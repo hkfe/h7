@@ -14,7 +14,7 @@ pub use agents::{Agent, AgentState, Change, Todo};
 pub use h7_claude::complete;
 pub use h7_claude::{Approval, Completion, Event, Image, Question, QuestionOption};
 pub use h7_history::{ChatSummary, Kind, SlashCommand, Source, one_line, with_cli_commands};
-pub use home::{AllExtras, ChatExtras, Config};
+pub use home::{AllExtras, ChatExtras, Config, folder_key};
 pub use rules::Rule;
 pub use session::{EFFORTS, Session, Status, Update};
 
@@ -84,6 +84,17 @@ impl Core {
     /// Records that the user let `plugin` have `permission`, in config.toml.
     pub fn allow_plugin(&self, plugin: &str, permission: &str) -> io::Result<()> {
         home::allow(&self.h7_home, plugin, permission)
+    }
+
+    /// Whether the user trusted folder `dir`'s `.h7/scripts` (asked once
+    /// per folder before they load).
+    pub fn folder_trusted(&self, dir: &Path) -> bool {
+        home::trusted(&self.h7_home, dir)
+    }
+
+    /// Records that the user trusts folder `dir`'s `.h7/scripts`.
+    pub fn trust_folder(&self, dir: &Path) -> io::Result<()> {
+        home::trust(&self.h7_home, dir)
     }
 
     /// The `claude` executable.
