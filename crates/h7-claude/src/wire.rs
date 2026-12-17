@@ -42,11 +42,29 @@ pub fn user_message_with(text: &str, images: &[Image]) -> String {
 }
 
 pub fn approval(request_id: &str, input: &Value, approval: &Approval) -> String {
-    let decision = match approval {
+    approval_setting_mode(request_id, input, approval, None)
+}
+
+/// An approval that, when it allows, also switches the session's
+/// permission mode to `mode` (how the host takes Claude out of plan mode
+/// when the user approves its plan). A deny never switches.
+pub fn approval_setting_mode(
+    request_id: &str,
+    input: &Value,
+    approval: &Approval,
+    mode: Option<&str>,
+) -> String {
+    let mut decision = match approval {
         Approval::Allow => json!({"behavior": "allow", "updatedInput": input}),
         Approval::AllowEdited(edited) => json!({"behavior": "allow", "updatedInput": edited}),
         Approval::Deny(reason) => json!({"behavior": "deny", "message": reason}),
     };
+    if let Some(mode) = mode
+        && decision["behavior"] == "allow"
+    {
+        decision["updatedPermissions"] =
+            json!([{"type": "setMode", "mode": mode, "destination": "session"}]);
+    }
     control_response(request_id, decision)
 }
 
@@ -130,6 +148,38 @@ mod tests {
         assert_eq!(
             deny["response"]["response"],
             json!({"behavior": "deny", "message": "no"})
+        );
+    }
+
+    #[test]
+    fn an_allow_can_switch_the_mode_and_a_deny_never_does() {
+        let input = json!({"plan": "do it"});
+        let allow = parsed(approval_setting_mode(
+            "r1",
+            &input,
+            &Approval::Allow,
+            Some("default"),
+        ));
+        assert_eq!(
+            allow["response"]["response"]["updatedPermissions"],
+            json!([{"type": "setMode", "mode": "default", "destination": "session"}])
+        );
+        assert_eq!(allow["response"]["response"]["updatedInput"], input);
+        let deny = parsed(approval_setting_mode(
+            "r1",
+            &input,
+            &Approval::Deny("no".into()),
+            Some("default"),
+        ));
+        assert_eq!(
+            deny["response"]["response"],
+            json!({"behavior": "deny", "message": "no"})
+        );
+        let plain = parsed(approval("r1", &input, &Approval::Allow));
+        assert!(
+            plain["response"]["response"]
+                .get("updatedPermissions")
+                .is_none()
         );
     }
 

@@ -196,6 +196,41 @@ fn approvals_are_answered_with_the_input_claude_asked_about() {
 }
 
 #[test]
+fn approving_the_plan_takes_the_session_out_of_plan_mode() {
+    let world = World::new();
+    let dir = world.folder("plan", "text.jsonl");
+    let lines = [
+        json!({"type": "system", "subtype": "init", "session_id": "plan-1", "cwd": "/w",
+               "model": "m", "permissionMode": "plan", "tools": [], "mcp_servers": [],
+               "slash_commands": []}),
+        json!({"type": "control_request", "request_id": "p1",
+               "request": {"subtype": "can_use_tool", "tool_name": "ExitPlanMode",
+                           "input": {"plan": "edit a.txt"}, "permission_suggestions": []}}),
+        json!({"type": "result", "subtype": "success", "is_error": false,
+               "total_cost_usd": 0.0, "duration_ms": 1, "usage": {}}),
+    ];
+    let script: Vec<String> = lines.iter().map(Value::to_string).collect();
+    fs::write(dir.join("fake-claude.jsonl"), script.join("\n")).unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("plan it").unwrap();
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    assert_eq!(session.status().mode, "plan");
+    session.approve("p1", Approval::Allow).unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(seen.contains(&Event::ModeChanged {
+        mode: "default".into()
+    }));
+    assert_eq!(session.status().mode, "default");
+    let reply = &log_lines(&dir)[1]["response"]["response"];
+    assert_eq!(reply["behavior"], "allow");
+    assert_eq!(
+        reply["updatedPermissions"],
+        json!([{"type": "setMode", "mode": "default", "destination": "session"}])
+    );
+}
+
+#[test]
 fn questions_are_answered_with_answers() {
     let world = World::new();
     let dir = world.folder("ask", "ask_user_question.jsonl");
