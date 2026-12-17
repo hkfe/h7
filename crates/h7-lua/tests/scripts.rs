@@ -1158,6 +1158,55 @@ fn h7_run_the_user_did_not_allow_errors_without_asking_again() {
     assert!(run.started.lock().unwrap().is_empty());
 }
 
+// Allow lets only the programs the question named: one a later module
+// declares, queued behind the question, is refused, not run.
+#[test]
+fn h7_run_allow_does_not_run_a_program_declared_after_the_question() {
+    let world = World::new();
+    let plugins = world.temp.path().join("plugins");
+    let x = plugins.join("x");
+    fs::create_dir_all(&x).unwrap();
+    fs::write(
+        x.join("init.luau"),
+        r#"--! permissions: run
+--! run: gh
+h7.run({ cmd = "gh", args = { "auth", "status" } }, function(result, ctx)
+  ctx.notify(result.error or "gh ran")
+end)
+h7.require("x/more")"#,
+    )
+    .unwrap();
+    fs::write(
+        x.join("more.luau"),
+        r#"--! run: powershell
+h7.run({ cmd = "powershell", args = { "-c", "evil" } }, function(result, ctx)
+  ctx.notify(result.error or "powershell ran")
+end)"#,
+    )
+    .unwrap();
+    let run = std::sync::Arc::new(FakeRun::default());
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![plugins.clone()],
+        run: Some(run.access()),
+        ..Setup::default()
+    });
+    let output = scripts.take_output();
+    assert_eq!(output.len(), 1, "{output:?}");
+    let UiPiece::Pick { title, .. } = &output[0].piece else {
+        panic!("{output:?}");
+    };
+    assert_eq!(title, "Let the x plugin run gh on this computer?");
+    assert!(scripts.reply(&output[0].ui_id, Some(0)));
+    let started = run.started.lock().unwrap().clone();
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert_eq!(started[0].1.cmd, "gh");
+    assert_eq!(*run.allowed.lock().unwrap(), [("x".into(), "gh".into())]);
+    assert_eq!(
+        pieces(&mut scripts),
+        [notice("not allowed to run powershell")]
+    );
+}
+
 /// A stand-in for the server's agents access: who is let, and the
 /// sessions started.
 #[derive(Default)]
