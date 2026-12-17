@@ -5,6 +5,8 @@ user's PATH and ~/.h7 are never touched."""
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -224,15 +226,28 @@ class InstallTest(Case):
         self.assertEqual((state["current"], state["previous"]), (name, []))
         self.assertIn(f"h7-server seed {name}", w.log_lines())
         self.assertIn("default plugins: installed motion", w.out)
+        # The home is not ~/.h7: the launchers carry it.
         if WINDOWS:
             shim = (w.home / "bin" / "h7.cmd").read_text()
             self.assertIn("..\\current", shim)
+            self.assertIn(f'if not defined H7_HOME set "H7_HOME={w.home}"', shim)
             self.assertTrue((w.home / "bin" / "h7-server.cmd").is_file())
+            # Git Bash runs neither .cmd: sh launchers next to them.
+            for exe in ("h7", "h7-server"):
+                sh = (w.home / "bin" / exe).read_text()
+                self.assertTrue(sh.startswith("#!/bin/sh\n"), sh)
+                self.assertIn(f'/{exe}.exe" "$@"', sh)
+                self.assertIn(f"H7_HOME='{w.home}'", sh)
             self.assertEqual(w.registry.value, f"C:\\Tools;%USERPROFILE%\\bin;{w.home / 'bin'}")
             self.assertEqual(w.registry.kind, 2)
         else:
-            for link in ("h7", "h7-server", "h7pkg", "h7up"):
+            for link in ("h7pkg", "h7up"):
                 self.assertEqual((w.home / "bin" / link).resolve(), (folder / link).resolve())
+            for exe in ("h7", "h7-server"):
+                sh = w.home / "bin" / exe
+                self.assertFalse(sh.is_symlink())
+                self.assertIn(f"H7_HOME='{w.home}'", sh.read_text())
+                self.assertTrue(os.access(sh, os.X_OK))
             self.assertIn(f'export PATH="{w.home / "bin"}:$PATH"', w.text())
         self.assertFalse([p for p in (w.home / "versions").iterdir() if p.name.startswith(".")])
 
@@ -252,7 +267,29 @@ class InstallTest(Case):
         w.install("--no-path")
         w.install("--no-path")
         self.assertEqual([line for line in w.log_lines() if line.startswith("build")], ["build one"])
-        self.assertIn("is built already", w.text())
+        self.assertIn("is installed already", w.text())
+
+    def test_install_again_leaves_a_running_server_alone(self):
+        # Run again only to put bin on the PATH: nothing to build or switch,
+        # so the server and its turns keep running.
+        w = self.w
+        w.install("--no-path")
+        name = w.in_use()
+        w.server.write_text("listening")
+        (w.home / "bin" / ("h7.cmd" if WINDOWS else "h7")).unlink()
+        self.assertEqual(w.install("--yes"), 0, w.text())
+        self.assertNotIn(f"h7 stop {name}", w.log_lines())
+        self.assertEqual(w.server.read_text(), "listening")
+        self.assertNotIn("stopping h7-server", w.text())
+        self.assertTrue((w.home / "bin" / ("h7.cmd" if WINDOWS else "h7")).exists())
+        self.assertEqual((w.in_use(), w.state()["current"]), (name, name))
+        if WINDOWS:
+            self.assertEqual(w.registry.writes, 1)
+        # A new commit is a new version: that one stops the server.
+        w.push("two")
+        git("pull", "-q", cwd=w.clone, env=w.env)
+        self.assertEqual(w.install("--no-path"), 0, w.text())
+        self.assertIn(f"h7 stop {name}", w.log_lines())
 
     def test_a_failed_build_leaves_nothing_behind(self):
         w = self.w
@@ -562,6 +599,57 @@ class PiecesTest(unittest.TestCase):
             self.assertEqual(home.in_use(), "0.1.0-aaaaaaa")
             self.assertEqual(run("/c", "exit 3").returncode, 3)
 
+    @unittest.skipUnless(WINDOWS, "a cmd.exe launcher")
+    def test_the_windows_launcher_sets_a_home_that_is_not_the_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = core.Home(Path(tmp) / "100% home")
+            folder = home.folder("0.2.0-bbbbbbb")
+            folder.mkdir(parents=True)
+            shutil.copy(Path(os.environ["SYSTEMROOT"]) / "System32" / "cmd.exe", folder / "h7.exe")
+            (folder / "h7-server.exe").write_text("")
+            home.link("0.2.0-bbbbbbb")
+            env = {k: v for k, v in os.environ.items() if k.upper() != "H7_HOME"}
+            run = lambda env: subprocess.run(  # noqa: E731
+                [str(home.bin / "h7.cmd"), "/c", "echo [%H7_HOME%]"], capture_output=True, text=True,
+                creationflags=NO_WINDOW, stdin=subprocess.DEVNULL, env=env,
+            )
+            self.assertEqual(run(env).stdout.strip(), f"[{home.path}]")
+            self.assertEqual(run({**env, "H7_HOME": "C:\\elsewhere"}).stdout.strip(), "[C:\\elsewhere]")
+
+    @unittest.skipIf(WINDOWS, "an sh launcher")
+    def test_the_sh_launcher_runs_the_current_version_with_its_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = core.Home(Path(tmp) / "it's home")
+            for name in ("0.1.0-aaaaaaa", "0.2.0-bbbbbbb"):
+                folder = home.folder(name)
+                folder.mkdir(parents=True)
+                (folder / "h7").write_text(f'#!/bin/sh\necho "{name} $H7_HOME $*"\n')
+                (folder / "h7").chmod(0o755)
+                (folder / "h7-server").write_text("")
+            home.link("0.2.0-bbbbbbb")
+            env = {k: v for k, v in os.environ.items() if k != "H7_HOME"}
+            run = lambda env: subprocess.run(  # noqa: E731
+                [str(home.bin / "h7"), "a b", "c"], capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env,
+            )
+            self.assertEqual(run(env).stdout.strip(), f"0.2.0-bbbbbbb {home.path} a b c")
+            home.link("0.1.0-aaaaaaa")
+            self.assertEqual(run({**env, "H7_HOME": "/elsewhere"}).stdout.strip(), "0.1.0-aaaaaaa /elsewhere a b c")
+
+    def test_the_default_home_keeps_plain_launchers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = core.Home(Path(tmp) / "h")
+            folder = home.folder("0.2.0-bbbbbbb")
+            folder.mkdir(parents=True)
+            for exe in ("h7", "h7-server"):
+                (folder / (exe + EXE)).write_text("")
+            with unittest.mock.patch.object(core, "default_home", lambda: home.path):
+                home.link("0.2.0-bbbbbbb")
+            if WINDOWS:
+                self.assertNotIn("H7_HOME", (home.bin / "h7.cmd").read_text())
+                self.assertNotIn("H7_HOME", (home.bin / "h7").read_text())
+            else:
+                self.assertTrue((home.bin / "h7").is_symlink())
+
 
 class InstallScriptTest(unittest.TestCase):
     """``python install.py`` as the user runs it, with the real System and
@@ -581,6 +669,36 @@ class InstallScriptTest(unittest.TestCase):
             self.assertIn("left your PATH alone", done.stdout)
             state = json.loads((w.home / "install.json").read_text())
             self.assertEqual(state["commit"], w.head())
+
+    def test_standalone_install_py_updates_its_clone(self):
+        # Run again, install.py on its own builds what its branch has now,
+        # not the checkout of the first run.
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("h7_install_script", REPO / "install.py")
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        with tempfile.TemporaryDirectory() as tmp:
+            w = World(Path(tmp))
+            src = w.home / "src"
+            git("clone", "-q", str(w.remote), str(src), cwd=w.root, env=w.env)
+            with unittest.mock.patch.dict(os.environ, w.env, clear=True):
+                new = w.push("two")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(script.clone_standalone(w.home, "main"), src)
+                self.assertEqual(git("rev-parse", "HEAD", cwd=src, env=w.env), new)
+                # --branch must be the clone's branch.
+                with self.assertRaises(SystemExit) as refused:
+                    script.clone_standalone(w.home, "other", True)
+                self.assertIn("not other", str(refused.exception))
+                # Local changes are refused, as h7 update refuses them.
+                w.push("three")
+                (src / "marker.txt").write_text("mine\n")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaises(SystemExit) as dirty:
+                        script.clone_standalone(w.home, "main", True)
+                self.assertIn("uncommitted changes", str(dirty.exception))
+                self.assertEqual(git("rev-parse", "HEAD", cwd=src, env=w.env), new)
 
     def test_install_py_help(self):
         done = subprocess.run(
