@@ -548,3 +548,143 @@ fn a_long_message_in_japanese_still_reaches_the_model() {
     let kept = format!("user: {}…", "あ".repeat(33));
     assert!(prompts[0].contains(&kept), "{}", prompts[0]);
 }
+
+/// The dispatch plugin in a home with `config` (after the `claude` line),
+/// with programs that run only when the test answers them.
+struct Home {
+    temp: tempfile::TempDir,
+    core: std::sync::Arc<h7_core::Core>,
+    scripts: Scripts,
+    runs: std::sync::Arc<std::sync::Mutex<Vec<(u64, h7_lua::Run)>>>,
+}
+
+fn home(config: &str) -> Home {
+    use std::sync::{Arc, Mutex};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("h7");
+    let plugin = home.join("scripts").join("dispatch");
+    fs::create_dir_all(&plugin).unwrap();
+    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/dispatch");
+    for entry in fs::read_dir(&registry).unwrap() {
+        let path = entry.unwrap().path();
+        fs::copy(&path, plugin.join(path.file_name().unwrap())).unwrap();
+    }
+    let fake = fake_claude().to_string_lossy().replace('\\', "\\\\");
+    fs::write(
+        home.join("config.toml"),
+        format!("claude = \"{fake}\"\n\n{config}"),
+    )
+    .unwrap();
+    let core = Arc::new(h7_core::Core::new(home.clone(), temp.path().join("claude")).unwrap());
+    let runs = Arc::new(Mutex::new(Vec::new()));
+    let started = Arc::clone(&runs);
+    let scripts = Scripts::load_with(h7_lua::Setup {
+        dirs: vec![home.join("scripts")],
+        core: Some(Arc::clone(&core)),
+        run: Some(h7_lua::RunAccess {
+            allowed: Arc::new(|_: &h7_lua::PluginId, _: &str| true),
+            allow: Arc::new(|_: &h7_lua::PluginId, _: &[String]| {}),
+            start: Arc::new(move |id, run, _| started.lock().unwrap().push((id, run))),
+        }),
+        about: Some(h7_lua::About {
+            version: "0.0.0".into(),
+            git_ref: "test".into(),
+            home: home.clone(),
+        }),
+        ..h7_lua::Setup::default()
+    });
+    Home {
+        temp,
+        core,
+        scripts,
+        runs,
+    }
+}
+
+/// The popups in what the scripts showed, by key.
+fn popups(scripts: &mut Scripts) -> Vec<String> {
+    scripts
+        .take_output()
+        .into_iter()
+        .map(|ui| serde_json::to_value(&ui.piece).unwrap())
+        .filter(|piece| piece["kind"] == "popup")
+        .map(|piece| piece["key"].as_str().unwrap().to_string())
+        .collect()
+}
+
+// A confirm line no window answered (the window closed) kept the chat
+// "being filed" for good: a new /dispatch takes over from it.
+#[test]
+fn a_new_dispatch_takes_over_from_a_confirm_line_nobody_answered() {
+    let mut h = home("[dispatch]\nbase = \"main\"\n");
+    let chat = h.temp.path().join("chat");
+    fs::create_dir_all(&chat).unwrap();
+    let session = h.core.open(h7_core::Open::New(chat)).unwrap();
+    let _ = h.scripts.take_output();
+
+    let edit = "edit\nA title\nA body";
+    assert!(h.scripts.run_command("dispatch", edit, Some(&session)));
+    let first = popups(&mut h.scripts);
+    assert_eq!(first.len(), 1, "{first:?}");
+    // The window that showed it is gone; the user asks again.
+    assert!(h.scripts.run_command("dispatch", edit, Some(&session)));
+    let output = h.scripts.take_output();
+    let shown: Vec<serde_json::Value> = (output.iter())
+        .map(|ui| serde_json::to_value(&ui.piece).unwrap())
+        .collect();
+    assert!(
+        !shown.iter().any(|p| p["kind"] == "action"
+            && p["arg"] == "A dispatch from this chat is still being filed"),
+        "{shown:?}"
+    );
+    assert!(shown.iter().any(|p| p["kind"] == "popup"), "{shown:?}");
+}
+
+// The Debug section was filled only at the first turn's end, even with no
+// pull request yet: a later turn's end tries again.
+#[test]
+fn the_debug_section_is_tried_again_at_the_next_turns_end() {
+    let mut h = home("");
+    let worktree = h
+        .core
+        .h7_home()
+        .join("dispatch")
+        .join("worktrees")
+        .join("7");
+    fs::create_dir_all(&worktree).unwrap();
+    let session = h.core.open(h7_core::Open::New(worktree)).unwrap();
+    let _ = h.scripts.take_output();
+    let turn = serde_json::json!({"kind": "turn_ended", "duration_ms": 1000, "cost_usd": 0.1});
+    let heads = |h: &Home| -> Vec<u64> {
+        (h.runs.lock().unwrap().iter())
+            .filter(|(_, r)| r.args == ["rev-parse", "--short", "HEAD"])
+            .map(|(id, _)| *id)
+            .collect()
+    };
+    let answer = |h: &mut Home, id: u64, stdout: &str| {
+        let out = h7_lua::RunOutput {
+            code: Some(0),
+            stdout: stdout.into(),
+            stderr: String::new(),
+        };
+        assert!(h.scripts.ran(id, Ok(out)));
+    };
+
+    h.scripts.dispatch(&turn, Some(&session));
+    assert_eq!(heads(&h).len(), 1);
+    // One fill at a time.
+    h.scripts.dispatch(&turn, Some(&session));
+    assert_eq!(heads(&h).len(), 1);
+    let head = heads(&h)[0];
+    answer(&mut h, head, "abc1234\n");
+    let list = (h.runs.lock().unwrap().iter())
+        .find(|(_, r)| r.cmd == "gh" && r.args.first().is_some_and(|a| a == "pr"))
+        .map(|(id, _)| *id)
+        .unwrap();
+    // No pull request yet.
+    answer(&mut h, list, "");
+
+    h.scripts.dispatch(&turn, Some(&session));
+    assert_eq!(heads(&h).len(), 2, "{:?}", h.scripts.take_output());
+}

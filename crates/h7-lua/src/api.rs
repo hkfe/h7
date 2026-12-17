@@ -12,8 +12,8 @@ use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods,
 
 use crate::{
     AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, BYPASS_MODE, Button, ModelAccess,
-    Pick, PluginId, PresenceAccess, Registry, Run, RunAccess, SESSION_MODES, ScriptCommand, Setup,
-    Size, Source, View, plugin_of, require, to_lua, ui,
+    Origin, Pick, PluginId, PresenceAccess, Registry, Run, RunAccess, SESSION_MODES, ScriptCommand,
+    Setup, Size, Source, View, plugin_of, require, to_lua, ui,
 };
 use h7_core::Completion;
 use h7_protocol::PickOption;
@@ -42,7 +42,8 @@ pub fn plugin_h7(
                     return Ok(());
                 }
                 let script = script_of(&registry, &owner);
-                let builtin = script == BUILTIN;
+                // Only H7's embedded script is built in, whatever a file is called.
+                let builtin = script == BUILTIN && owner.origin == Origin::Builtin;
                 registry
                     .commands
                     .retain(|(c, ..)| c.name != name || c.builtin != builtin);
@@ -705,12 +706,9 @@ fn set_bypass(
         }
         (access.allow)(&id);
         drop(r);
-        for session in waiting {
-            session
-                .set_mode(BYPASS_MODE)
-                .map_err(mlua::Error::external)?;
-        }
-        Ok(())
+        each(waiting, |session| {
+            session.set_mode(BYPASS_MODE).map_err(mlua::Error::external)
+        })
     })?;
     let session = Some(session.clone());
     r.picks.insert(
@@ -723,6 +721,18 @@ fn set_bypass(
         },
     );
     Ok(())
+}
+
+/// Runs `f` on every item, even after one fails: one plugin callback's
+/// error must not drop the calls queued behind it. The first error.
+fn each<T>(items: impl IntoIterator<Item = T>, mut f: impl FnMut(T) -> Result<()>) -> Result<()> {
+    let mut first = None;
+    for item in items {
+        if let Err(e) = f(item) {
+            first.get_or_insert(e);
+        }
+    }
+    first.map_or(Ok(()), Err)
 }
 
 /// Asks the user whether `id` may have `kind` (Allow grants `grants`),
@@ -869,7 +879,7 @@ fn complete(
         .insert(plugin.clone(), vec![(completion, waiting.clone())]);
     let ui_id = ask(&mut r, id, "model", vec!["model".into()], title, options);
     let (reg, owner, asked) = (Rc::clone(registry), Rc::clone(id), ui_id.clone());
-    let answered = lua.create_function(move |lua, (index, ctx): (Option<u64>, Table)| {
+    let answered = lua.create_function(move |lua, (index, _ctx): (Option<u64>, Table)| {
         reg.borrow().consent.settle(&asked);
         let queue = reg.borrow_mut().asking.remove(&plugin).unwrap_or_default();
         if index == Some(1) {
@@ -881,12 +891,12 @@ fn complete(
             return Ok(());
         }
         reg.borrow().consent.deny(&owner, "model");
-        for (_, waiting) in queue {
+        // Each call back with its own ctx, about its own session.
+        each(queue, |(_, waiting)| {
             let answer = lua.create_table()?;
             answer.set("error", "not allowed to use the model")?;
-            waiting.function.call::<()>((answer, ctx.clone()))?;
-        }
-        Ok(())
+            call_back(lua, &reg, waiting, answer)
+        })
     })?;
     r.picks.insert(
         ui_id,
@@ -1115,6 +1125,8 @@ fn run(
     let timeout = spec
         .get::<Option<f64>>("timeout")?
         .filter(|t| t.is_finite() && *t > 0.0)
+        // Cut before converting: a huge one would not fit a Duration.
+        .map(|t| t.min(h7_core::run::MAX_TIMEOUT.as_secs_f64()))
         .map(std::time::Duration::from_secs_f64)
         .unwrap_or(h7_core::run::DEFAULT_TIMEOUT)
         .min(h7_core::run::MAX_TIMEOUT);
@@ -1226,16 +1238,14 @@ fn run(
                     start_run(&mut r, &access, request, waiting);
                 }
             }
-            for (request, waiting) in unasked {
-                refuse_run(lua, &reg, waiting, &request.cmd)?;
-            }
-            return Ok(());
+            return each(unasked, |(request, waiting)| {
+                refuse_run(lua, &reg, waiting, &request.cmd)
+            });
         }
         reg.borrow().consent.deny(&owner, "run");
-        for (request, waiting) in queue {
-            refuse_run(lua, &reg, waiting, &request.cmd)?;
-        }
-        Ok(())
+        each(queue, |(request, waiting)| {
+            refuse_run(lua, &reg, waiting, &request.cmd)
+        })
     })?;
     r.picks.insert(
         ui_id,
@@ -1425,27 +1435,24 @@ fn start_agent(
                     allow(&owner);
                 }
             }
-            for (start, waiting) in queue {
-                started(lua, &reg, &access, &owner, start, waiting)?;
-            }
-            return Ok(());
+            return each(queue, |(start, waiting)| {
+                started(lua, &reg, &access, &owner, start, waiting)
+            });
         }
         // The question was about approvals only: the plugin may still
         // start sessions that keep them.
         reg.borrow().consent.deny(&owner, kind);
-        for (start, waiting) in queue {
+        each(queue, |(start, waiting)| {
             if agents_ok && start.mode.as_deref() != Some(BYPASS_MODE) {
-                started(lua, &reg, &access, &owner, start, waiting)?;
-                continue;
+                return started(lua, &reg, &access, &owner, start, waiting);
             }
             let why = if agents_ok {
                 format!("not allowed to turn approvals off ({BYPASS_MODE})")
             } else {
                 "not allowed to start sessions".into()
             };
-            answer(lua, &reg, waiting, Err(why))?;
-        }
-        Ok(())
+            answer(lua, &reg, waiting, Err(why))
+        })
     })?;
     r.picks.insert(
         ui_id,

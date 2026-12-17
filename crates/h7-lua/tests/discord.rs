@@ -87,6 +87,7 @@ impl World {
             session_id: id.into(),
             rev: 1,
             title: "Fix the payroll leak".into(),
+            name: Some("Fix the payroll leak".into()),
             cwd: self.cwd.clone(),
             model: Some("claude-opus-4-5".into()),
             mode: "default".into(),
@@ -187,6 +188,24 @@ fn the_privacy_settings_choose_what_shows() {
     let a = world.card();
     assert_eq!(a.small_image.as_deref(), Some("opus"));
     assert_eq!(a.small_text.as_deref(), Some("Opus"));
+}
+
+// An unnamed chat's title is its first message (an agent's whole task):
+// show_title shows names only.
+#[test]
+fn show_title_never_shows_a_chats_first_message() {
+    let world = World::new("show_title = true");
+    let mut scripts = world.scripts();
+    let info = SessionInfo {
+        title: "my salary is 90k, fix the payroll leak".into(),
+        name: None,
+        ..world.info("s1", 1)
+    };
+    world.set_sessions(vec![info]);
+    world.event(&mut scripts, "attached");
+    let a = world.card();
+    assert_eq!(a.details.as_deref(), Some("Coding with Claude"));
+    assert!(!format!("{a:?}").contains("salary"));
 }
 
 #[test]

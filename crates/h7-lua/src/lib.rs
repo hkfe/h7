@@ -833,6 +833,20 @@ impl Scripts {
             }
         }
         for f in &found {
+            // The name is H7's own: a user's `builtin` would replace /help
+            // and /quit and pass for H7's.
+            if f.name.split('/').next() == Some(module_name(BUILTIN)) {
+                if f.entry {
+                    self.registry.borrow_mut().show(UiPiece::Notice {
+                        text: format!(
+                            "script {}: not loaded: the name builtin is H7's own",
+                            f.file
+                        ),
+                        level: Level::Warn,
+                    });
+                }
+                continue;
+            }
             let source = if f.entry && off(&f.name) {
                 Source::Disabled
             } else {
