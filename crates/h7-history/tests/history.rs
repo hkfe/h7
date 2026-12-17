@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use h7_history::{
-    Entry, Kind, Source, chat_ids, find_chat, find_commands, list_chats, load_transcript, one_line,
-    project_key, with_cli_commands,
+    Entry, Kind, Source, chat_ids, find_chat, find_commands, list_chats, list_folder_chats,
+    load_transcript, one_line, project_key, with_cli_commands,
 };
 use serde_json::json;
 
@@ -106,6 +106,60 @@ fn a_chat_knows_its_folder_from_its_first_message() {
     assert_eq!(chat.cwd, Some(PathBuf::from("/work/demo")));
     assert!(chat.path.ends_with("chat-command.jsonl"));
     assert!(find_chat(&s.claude, "missing").is_none());
+}
+
+#[test]
+fn a_folder_list_has_only_that_folders_chats_newest_first() {
+    let s = setup();
+    let ids: Vec<_> = list_folder_chats(&s.claude, &s.here)
+        .into_iter()
+        .map(|c| (c.id, c.here))
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            ("chat-tools".to_owned(), true),
+            ("chat-summary".to_owned(), true)
+        ]
+    );
+}
+
+// Every chat list read every byte of every chat ever stored. A file whose
+// time and length are unchanged is now not read again; one that grew is.
+#[test]
+fn an_unchanged_chat_file_is_not_read_again_and_a_changed_one_is() {
+    let s = setup();
+    let title = || {
+        list_chats(&s.claude, &s.here)
+            .into_iter()
+            .find(|c| c.id == "chat-renamed")
+            .unwrap()
+            .title
+    };
+    assert_eq!(title(), "Release 0.2");
+    let path = s
+        .claude
+        .join("projects")
+        .join(project_key(&s.other))
+        .join("chat-renamed.jsonl");
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("Release 0.2"));
+    // Same length, same time: only a read of the file would see this.
+    fs::write(&path, text.replace("Release 0.2", "Release 9.9")).unwrap();
+    let set_time = |time| {
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    };
+    set_time(modified);
+    assert_eq!(title(), "Release 0.2");
+    // A later change, as Claude appends to the chat, is read.
+    set_time(modified + Duration::from_secs(1));
+    assert_eq!(title(), "Release 9.9");
 }
 
 #[test]
