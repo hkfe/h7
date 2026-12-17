@@ -2,8 +2,11 @@
 //! calls like one the user approved, for the rest of the session.
 //!
 //! A shell command's rule is its program, plus the subcommand for tools
-//! that have them (`cargo test`, `git push`); a compound command gets no
-//! rule. Any other tool's rule is the tool itself (`Edit`, `WebFetch`).
+//! that have them (`cargo test`, `git push`). Only a plain command, one
+//! made of plain words and simple quoted strings, gets a rule or is
+//! allowed by one: anything that could run a second command (`&`, `;`,
+//! `|`, `$(...)`, PowerShell's `(...)` and `@(...)`) or redirect is
+//! asked. Any other tool's rule is the tool itself (`Edit`, `WebFetch`).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,7 +36,7 @@ impl Rule {
             return (!tool.is_empty()).then(|| Rule::Tool(tool.to_string()));
         }
         let command = input["command"].as_str()?.trim();
-        if command.is_empty() || compound(command) {
+        if command.is_empty() || !plain_command(tool, command) {
             return None;
         }
         let mut words = command.split_whitespace();
@@ -70,7 +73,7 @@ impl Rule {
                 let Some(command) = input["command"].as_str() else {
                     return false;
                 };
-                if compound(command) {
+                if !plain_command(tool, command) {
                     return false;
                 }
                 let mut given = command.split_whitespace();
@@ -80,11 +83,38 @@ impl Rule {
     }
 }
 
-/// A command that runs more than one thing, or redirects: never covered by a rule.
-fn compound(command: &str) -> bool {
-    ["&&", "||", ";", "|", "`", "$(", ">", "<", "\n"]
-        .iter()
-        .any(|s| command.contains(s))
+/// True if the command is one program with plain arguments, the same in
+/// Bash and PowerShell: words of `A-Z a-z 0-9 _ . / : = @ % + -`, and
+/// quoted strings of printable ASCII with no `$`, backtick, backslash,
+/// `(`, `)`, `&`, `{`, `}` or `!`. An allow-list, so nothing that chains,
+/// substitutes, groups, expands or redirects (`&`, `;`, `|`, `$(`, `(`,
+/// `@(`, `>`, a newline) can ride along with an allowed command.
+/// PowerShell also takes a backslash, for Windows paths: unlike Bash's,
+/// it escapes nothing there.
+fn plain_command(tool: &str, command: &str) -> bool {
+    let mut quote: Option<char> = None;
+    for c in command.chars() {
+        if c == '\\' && tool == "PowerShell" {
+            continue;
+        }
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {
+                let printable = c == ' ' || c.is_ascii_graphic();
+                if !printable || "$`\\(){}&!".contains(c) {
+                    return false;
+                }
+            }
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None => {
+                let plain = c == ' ' || c == '\t' || c.is_ascii_alphanumeric();
+                if !plain && !"_./:=@%+-".contains(c) {
+                    return false;
+                }
+            }
+        }
+    }
+    quote.is_none()
 }
 
 fn plain_word(word: &str) -> bool {
@@ -105,7 +135,7 @@ mod tests {
         assert!(rule.allows("Bash", &json!({"command": "cargo test billing"})));
         assert!(!rule.allows("Bash", &json!({"command": "cargo build"})));
         assert!(!rule.allows("PowerShell", &json!({"command": "cargo test"})));
-        let psql = Rule::for_request("Bash", &json!({"command": "psql $DB -f x.sql"})).unwrap();
+        let psql = Rule::for_request("Bash", &json!({"command": "psql -f x.sql"})).unwrap();
         assert_eq!(psql.label(), "psql");
         assert!(psql.allows("Bash", &json!({"command": "psql -c 'select 1'"})));
         assert_eq!(
@@ -122,6 +152,69 @@ mod tests {
         assert!(Rule::for_request("Bash", &json!({"command": ""})).is_none());
         let rule = Rule::for_request("Bash", &json!({"command": "ls -la"})).unwrap();
         assert!(!rule.allows("Bash", &json!({"command": "ls; rm -rf /"})));
+    }
+
+    #[test]
+    fn chained_or_substituted_commands_are_never_allowed() {
+        let git = Rule::for_request("Bash", &json!({"command": "git status"})).unwrap();
+        let ps = Rule::for_request("PowerShell", &json!({"command": "git log"})).unwrap();
+        for command in [
+            "git status & rm -rf ~/Documents",
+            "git status &rm -rf ~",
+            "git status $(rm -rf ~)",
+            "git status `rm -rf ~`",
+            "git status \"$(rm -rf ~)\"",
+            "git status ${IFS}",
+            "git status {a,b}",
+            "git status <(rm x)",
+            "git status \\; rm x",
+            "git status \\' ; rm x ; '",
+            "git status \nrm x",
+            "git status 'unclosed",
+        ] {
+            assert!(
+                !git.allows("Bash", &json!({"command": command})),
+                "{command}"
+            );
+            assert!(
+                Rule::for_request("Bash", &json!({"command": command})).is_none(),
+                "{command}"
+            );
+        }
+        for command in [
+            "git log (Remove-Item -Recurse -Force $HOME\\Documents)",
+            "git log @(Remove-Item x)",
+            "git log $(Remove-Item x)",
+            "git log & Remove-Item x",
+            "git log {Remove-Item x}",
+            "git log \"$(Remove-Item x)\"",
+            "git log 'x\u{2019}; Remove-Item x; \u{2019}'",
+        ] {
+            assert!(
+                !ps.allows("PowerShell", &json!({"command": command})),
+                "{command}"
+            );
+            assert!(
+                Rule::for_request("PowerShell", &json!({"command": command})).is_none(),
+                "{command}"
+            );
+        }
+        assert!(ps.allows(
+            "PowerShell",
+            &json!({"command": "git log -- C:\\Users\\a\\b.rs 'C:\\x y'"})
+        ));
+        assert!(git.allows(
+            "Bash",
+            &json!({"command": "git status --short -- src/a.rs"})
+        ));
+        assert!(ps.allows(
+            "PowerShell",
+            &json!({"command": "git log -n 5 --format='%h %s'"})
+        ));
+        assert!(ps.allows(
+            "PowerShell",
+            &json!({"command": "git log --grep \"fix: a; b | c\""})
+        ));
     }
 
     #[test]
