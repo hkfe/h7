@@ -230,7 +230,7 @@ pub fn plugin_h7(
 /// The file of plugin `id` that runs or loads now (`dispatch/sanitize.luau`
 /// while that module loads), else its entry file: what errors and status
 /// segments name.
-fn script_of(registry: &Registry, id: &PluginId) -> String {
+pub(crate) fn script_of(registry: &Registry, id: &PluginId) -> String {
     for script in [&registry.running, &registry.loading] {
         if !script.is_empty() && plugin_of(script) == id.name {
             return script.clone();

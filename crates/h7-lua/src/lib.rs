@@ -45,8 +45,11 @@
 //! handlers, commands, keys and callbacks (see [`PluginId`]).
 
 mod api;
+mod budget;
 mod env;
 mod ui;
+
+pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,8 +58,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
+use budget::{Gate, Stamps, Trip, Verdict};
 use h7_core::{Completion, Core, Session};
 pub use h7_protocol::{KeyBinding, Level, SessionInfo, UiPiece};
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value};
@@ -95,6 +99,16 @@ impl PluginId {
                 folder.join(".h7").join("scripts").display()
             ),
             _ => self.name.clone(),
+        }
+    }
+
+    /// Who it is, in one string: `builtin:status`, `home:dispatch`,
+    /// `folder:<folder>:dispatch`.
+    pub fn key(&self) -> String {
+        match &self.origin {
+            Origin::Builtin => format!("builtin:{}", self.name),
+            Origin::Home => format!("home:{}", self.name),
+            Origin::Folder(folder) => format!("folder:{}:{}", folder.display(), self.name),
         }
     }
 }
@@ -165,7 +179,17 @@ pub struct Setup {
     pub bypass: Option<BypassAccess>,
     /// What `h7.about()` says about this H7.
     pub about: Option<About>,
+    /// How long each entry point may run.
+    pub budgets: Budgets,
+    /// Each plugin's faults, kept across reloads (and shared by every
+    /// runtime H7 has). Without one, the runtime keeps its own.
+    pub faults: Option<FaultBook>,
+    /// Where overruns are logged, with the plugin, so budgets can be tuned.
+    pub log: Option<Log>,
 }
+
+/// Writes a line to H7's log.
+pub type Log = Arc<dyn Fn(String) + Send + Sync>;
 
 /// This H7, for `h7.about()`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -384,6 +408,10 @@ struct Registry {
     bypass_asking: BTreeMap<String, Vec<Session>>,
     /// Plugins the user did not let turn approvals off, until the next load.
     bypass_denied: BTreeSet<String>,
+    /// Plugins turned off after repeated faults.
+    off: BTreeSet<PluginId>,
+    /// Plugins turned off since [`Scripts::take_dropped`] last ran.
+    dropped: Vec<PluginId>,
 }
 
 /// The plugin a script file belongs to: `autotitle/init.luau` and
@@ -423,6 +451,8 @@ enum Source {
     Code(String, String, Origin),
     /// A plugin `plugins.disabled` turns off.
     Disabled,
+    /// A plugin turned off after repeated errors or overruns.
+    Off,
     /// A file that could not be read: the error.
     Unreadable(String),
 }
@@ -456,6 +486,12 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
             return Err(needs(
                 name,
                 "is turned off (plugins.disabled in config.toml)",
+            ));
+        }
+        Some(Source::Off) => {
+            return Err(needs(
+                name,
+                "was turned off after repeated errors (it loads again when its files change)",
             ));
         }
         Some(Source::Unreadable(error)) => {
@@ -631,6 +667,19 @@ pub struct Scripts {
     lua: Lua,
     registry: Rc<RefCell<Registry>>,
     stamps: Vec<(PathBuf, Option<SystemTime>)>,
+    /// Each plugin's files and their change times, by plugin name.
+    plugin_stamps: BTreeMap<String, Stamps>,
+    /// The deadline of the entry point that runs.
+    gate: Rc<Gate>,
+    faults: FaultBook,
+}
+
+/// Which kind of entry point runs, for its budget.
+#[derive(Clone, Copy)]
+enum Entry {
+    Event,
+    Key,
+    Call,
 }
 
 impl Scripts {
@@ -643,11 +692,15 @@ impl Scripts {
     }
 
     pub fn load_with(setup: Setup) -> Scripts {
+        let faults = setup.faults.clone().unwrap_or_default();
         let mut scripts = Scripts {
             setup: Rc::new(setup),
             lua: Lua::new(),
             registry: Rc::default(),
             stamps: Vec::new(),
+            plugin_stamps: BTreeMap::new(),
+            gate: Rc::default(),
+            faults,
         };
         scripts.reload();
         scripts
@@ -688,6 +741,7 @@ impl Scripts {
         }));
         let found = scan(&self.dirs());
         self.stamps = stamps(&found);
+        self.plugin_stamps = plugin_stamps(&found);
         match env::sandbox(&self.lua) {
             Ok(globals) => self.registry.borrow_mut().globals = Some(globals),
             Err(e) => {
@@ -695,6 +749,7 @@ impl Scripts {
                 return;
             }
         }
+        Gate::install(&self.gate, &self.lua);
         // Every script by name, in load order: the built-in, the bundled
         // ones, then the user's; a user's replaces a bundled one, and a
         // later folder's an earlier one's.
@@ -745,7 +800,37 @@ impl Scripts {
                 order.push(f.name.clone());
             }
         }
-        self.registry.borrow_mut().sources = sources;
+        // A plugin turned off after faults stays off until its files change.
+        let mut off = BTreeSet::new();
+        for name in &order {
+            let Some(Source::Code(_, _, origin)) = sources.get(name) else {
+                continue;
+            };
+            let id = PluginId {
+                name: name.clone(),
+                origin: origin.clone(),
+            };
+            match self.faults.off_stamps(&id) {
+                Some(was) if was == self.stamps_of(name) => {
+                    off.insert(id);
+                }
+                Some(_) => self.faults.forget(&id),
+                None => {}
+            }
+        }
+        for id in &off {
+            for (name, source) in sources.iter_mut() {
+                if name.split('/').next() == Some(id.name.as_str()) {
+                    *source = Source::Off;
+                }
+            }
+        }
+        order.retain(|name| !off.iter().any(|id| id.name == *name));
+        {
+            let mut r = self.registry.borrow_mut();
+            r.sources = sources;
+            r.off = off;
+        }
         // A script that needs another loads it first, from `h7.require`;
         // each loads once, and one that failed is not tried again.
         for name in order {
@@ -756,11 +841,19 @@ impl Scripts {
             if done {
                 continue;
             }
-            if let Err(e) = load_module(&self.lua, &self.registry, &name) {
+            let armed = self.gate.arm(self.setup.budgets.load);
+            let loaded = load_module(&self.lua, &self.registry, &name);
+            let trip = armed.and_then(|a| a.end());
+            if let Err(e) = loaded {
                 // A file that could not be read; script errors are reported as they happen.
                 if self.registry.borrow_mut().failed.insert(name.clone()) {
                     self.error(&format!("{name}.luau"), &e);
                 }
+            }
+            if let Some(trip) = trip {
+                // Its notice came as it failed to load.
+                let owner = self.plugin_id(&name);
+                self.tripped(&owner, trip, None);
             }
         }
         // What a removed or turned-off plugin showed on Discord goes with it.
@@ -799,7 +892,7 @@ impl Scripts {
         let Some((script, owner, function)) = found else {
             return false;
         };
-        self.call(&owner, &script, &function, session, None, args);
+        self.call(&owner, &script, &function, session, Entry::Call, args);
         true
     }
 
@@ -862,7 +955,7 @@ impl Scripts {
         let Some((script, owner, function)) = found else {
             return false;
         };
-        self.with_ctx(&owner, &script, session, Some(size), |ctx| {
+        self.with_ctx(&owner, &script, session, Some(size), Entry::Key, |ctx| {
             function.call(ctx)
         });
         true
@@ -900,9 +993,15 @@ impl Scripts {
         let Some(function) = function else {
             return key == CLOSED_KEY;
         };
-        self.with_ctx(&owner, &script, session.as_ref(), Some(size), |ctx| {
-            function.call((key, ctx))
-        });
+        let entry = Entry::Key;
+        self.with_ctx(
+            &owner,
+            &script,
+            session.as_ref(),
+            Some(size),
+            entry,
+            |ctx| function.call((key, ctx)),
+        );
         true
     }
 
@@ -967,7 +1066,7 @@ impl Scripts {
             } else {
                 value.clone()
             };
-            self.call(&owner, &script, &function, session, None, event);
+            self.call(&owner, &script, &function, session, Entry::Event, event);
         }
     }
 
@@ -983,7 +1082,7 @@ impl Scripts {
             &pick.script,
             &pick.function,
             pick.session.as_ref(),
-            None,
+            Entry::Call,
             index,
         );
         true
@@ -1016,7 +1115,7 @@ impl Scripts {
             &waiting.script,
             &waiting.function,
             waiting.session.as_ref(),
-            None,
+            Entry::Call,
             answer,
         );
         true
@@ -1047,7 +1146,7 @@ impl Scripts {
                 &waiting.script,
                 &waiting.function,
                 waiting.session.as_ref(),
-                None,
+                Entry::Call,
                 answer,
             ),
             Err(e) => self.error(&waiting.script, &e),
@@ -1067,22 +1166,28 @@ impl Scripts {
         script: &str,
         function: &Function,
         session: Option<&Session>,
-        size: Option<Size>,
+        entry: Entry,
         arg: impl mlua::IntoLua,
     ) {
-        self.with_ctx(owner, script, session, size, |ctx| {
+        // A plugin turned off meanwhile (by an earlier handler) is not called.
+        if self.registry.borrow().off.contains(&**owner) {
+            return;
+        }
+        self.with_ctx(owner, script, session, None, entry, |ctx| {
             function.call((arg, ctx))
         });
     }
 
-    /// Runs `f`, an entry point of plugin `owner`, with a fresh `ctx`,
-    /// reporting an error. `owner` is the acting plugin meanwhile.
+    /// Runs `f`, an entry point of plugin `owner`, with a fresh `ctx` and
+    /// its budget, reporting an error. `owner` is the acting plugin
+    /// meanwhile.
     fn with_ctx(
         &self,
         owner: &Rc<PluginId>,
         script: &str,
         session: Option<&Session>,
         size: Option<Size>,
+        entry: Entry,
         f: impl FnOnce(mlua::Table) -> mlua::Result<()>,
     ) {
         let (outer, outer_session, outer_acting) = {
@@ -1093,16 +1198,168 @@ impl Scripts {
                 r.acting.replace(Rc::clone(owner)),
             )
         };
+        let budgets = &self.setup.budgets;
+        let budget = match entry {
+            Entry::Event => budgets.event,
+            Entry::Key => budgets.key,
+            Entry::Call => budgets.call,
+        };
+        let armed = self.gate.arm(budget);
         let result =
             api::context(&self.lua, &self.registry, owner, script, session, size).and_then(f);
+        let trip = armed.and_then(|a| a.end());
         let mut r = self.registry.borrow_mut();
         r.running = outer;
         r.session = outer_session;
         r.acting = outer_acting;
         drop(r);
-        if let Err(e) = result {
-            self.error(script, &e);
+        // Errors from handlers are told at most every `quiet`; one the
+        // user caused (a command, a key) always is.
+        let quiet = match entry {
+            Entry::Event => budgets.quiet,
+            Entry::Key | Entry::Call => Duration::ZERO,
+        };
+        match (trip, result) {
+            (Some(trip), _) => self.tripped(owner, trip, Some(quiet)),
+            (None, Err(e)) => self.faulted(owner, script, &clean(&e), quiet),
+            (None, Ok(())) => {}
         }
+    }
+
+    /// The plugin named `name` (a module name or file), as loaded; else
+    /// one from the home folder.
+    fn plugin_id(&self, name: &str) -> Rc<PluginId> {
+        let name = plugin_of(name);
+        let r = self.registry.borrow();
+        match r.plugins.get(name) {
+            Some(plugin) => Rc::clone(&plugin.id),
+            None => Rc::new(PluginId {
+                name: name.to_string(),
+                origin: Origin::Home,
+            }),
+        }
+    }
+
+    /// The files of plugin `name` and their change times now.
+    fn stamps_of(&self, name: &str) -> Stamps {
+        self.plugin_stamps.get(name).cloned().unwrap_or_default()
+    }
+
+    /// Code ran past its budget: the plugin whose file ran is blamed (a
+    /// library that hangs, not its caller), else `acting`. Its notice comes
+    /// at most every `quiet`; `None`: none (a file that failed to load
+    /// already gave one).
+    fn tripped(&self, acting: &Rc<PluginId>, trip: Trip, quiet: Option<Duration>) {
+        let id = match &trip.file {
+            Some(file) => self.plugin_id(file),
+            None => Rc::clone(acting),
+        };
+        let script = trip.file.clone().unwrap_or_else(|| {
+            let r = self.registry.borrow();
+            api::script_of(&r, &id)
+        });
+        let why = format!("took longer than {} ms", trip.budget.as_millis());
+        if let Some(log) = &self.setup.log {
+            log(format!("plugins: the {} plugin {why}", id.label()));
+        }
+        let every = quiet.unwrap_or_default();
+        match self.faults.timeout(&id, self.stamps_of(&id.name), every) {
+            Verdict::Off(_) => self.turn_off(&id, "it ran too long 3 times", &why),
+            Verdict::Notice(more) if quiet.is_some() => self.notice(&script, &why, more),
+            _ => {}
+        }
+    }
+
+    /// An entry point of `id` raised an error.
+    fn faulted(&self, id: &Rc<PluginId>, script: &str, error: &str, quiet: Duration) {
+        match self.faults.error(id, self.stamps_of(&id.name), quiet) {
+            Verdict::Off(more) => {
+                self.notice(script, error, more);
+                self.turn_off(id, "5 errors within a minute", error);
+            }
+            Verdict::Notice(more) => self.notice(script, error, more),
+            Verdict::Quiet => {}
+        }
+    }
+
+    /// An error notice for `script`, saying how many were left out before.
+    fn notice(&self, script: &str, text: &str, more: u32) {
+        let more = match more {
+            0 => String::new(),
+            n => format!(" (and {n} more)"),
+        };
+        self.registry.borrow_mut().show(UiPiece::Notice {
+            text: format!("script {script}: {text}{more}"),
+            level: Level::Error,
+        });
+    }
+
+    /// Turns plugin `id` off: everything it registered goes, its open
+    /// views close, and the user is told once.
+    fn turn_off(&self, id: &PluginId, reason: &str, last: &str) {
+        let mut r = self.registry.borrow_mut();
+        let entry = match r.sources.get(&id.name) {
+            Some(Source::Code(file, ..)) => file.clone(),
+            _ => format!("{}.luau", id.name),
+        };
+        let mine = |owner: &Rc<PluginId>| **owner == *id;
+        r.commands.retain(|(_, owner, _)| !mine(owner));
+        r.handlers.retain(|(_, _, owner, _)| !mine(owner));
+        r.keys.retain(|(_, _, owner, _)| !mine(owner));
+        r.picks.retain(|_, pick| !mine(&pick.owner));
+        r.completions.retain(|_, pick| !mine(&pick.owner));
+        r.runs.retain(|_, pick| !mine(&pick.owner));
+        let views: Vec<String> = (r.views.iter())
+            .filter(|(_, view)| mine(&view.owner))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in views {
+            if let Some(view) = r.views.remove(&key) {
+                r.output.push(Ui {
+                    ui_id: next_ui_id(),
+                    piece: UiPiece::Close { key },
+                    script: view.script,
+                });
+            }
+        }
+        let name = id.name.clone();
+        r.asking.remove(&name);
+        r.presence_asking.remove(&name);
+        r.run_asking.remove(&name);
+        r.agents_asking.remove(&name);
+        r.bypass_asking.remove(&name);
+        let gone: Vec<String> = (r.sources.keys())
+            .filter(|n| n.split('/').next() == Some(name.as_str()))
+            .cloned()
+            .collect();
+        for module in gone {
+            r.modules.remove(&module);
+            r.sources.insert(module, Source::Off);
+        }
+        r.off.insert(id.clone());
+        r.dropped.push(id.clone());
+        r.output.push(Ui {
+            ui_id: next_ui_id(),
+            piece: UiPiece::Notice {
+                text: format!(
+                    "the {} plugin was turned off: {reason} ({last}). It loads again when its files change, or when H7 restarts.",
+                    id.label()
+                ),
+                level: Level::Error,
+            },
+            script: entry,
+        });
+    }
+
+    /// The plugins turned off after repeated faults, in this runtime.
+    pub fn turned_off(&self) -> Vec<PluginId> {
+        self.registry.borrow().off.iter().cloned().collect()
+    }
+
+    /// The plugins turned off since the last call: what they showed
+    /// should go (see [`Scripts::loaded`]).
+    pub fn take_dropped(&mut self) -> Vec<PluginId> {
+        std::mem::take(&mut self.registry.borrow_mut().dropped)
     }
 
     /// The folders scripts load from, earliest first, and where they come
@@ -1215,4 +1472,23 @@ fn scan(dirs: &[(PathBuf, Origin)]) -> Vec<Found> {
 /// The script files and their change times.
 fn stamps(found: &[Found]) -> Vec<(PathBuf, Option<SystemTime>)> {
     found.iter().map(|f| (f.path.clone(), f.time)).collect()
+}
+
+/// Each plugin's files and their change times, by plugin name: a later
+/// folder's plugin replaces an earlier one's.
+fn plugin_stamps(found: &[Found]) -> BTreeMap<String, Stamps> {
+    let mut by_plugin: BTreeMap<String, (Origin, Stamps)> = BTreeMap::new();
+    for f in found {
+        let name = f.name.split('/').next().unwrap_or(&f.name).to_string();
+        let entry = by_plugin
+            .entry(name)
+            .or_insert_with(|| (f.origin.clone(), Vec::new()));
+        if entry.0 != f.origin {
+            *entry = (f.origin.clone(), Vec::new());
+        }
+        entry.1.push((f.path.clone(), f.time));
+    }
+    (by_plugin.into_iter())
+        .map(|(name, (_, stamps))| (name, stamps))
+        .collect()
 }

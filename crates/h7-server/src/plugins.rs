@@ -11,15 +11,15 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use h7_core::{Completion, Core, Session};
 use h7_discord::Presence;
 use h7_lua::{
-    AgentStart, AgentsAccess, BypassAccess, ModelAccess, PluginId, Run, RunAccess, RunOutput,
-    ScriptCommand, Scripts, Setup, Size, Ui, UiPiece, next_ui_id,
+    AgentStart, AgentsAccess, Budgets, BypassAccess, FaultBook, ModelAccess, PluginId, Run,
+    RunAccess, RunOutput, ScriptCommand, Scripts, Setup, Size, Ui, UiPiece, next_ui_id,
 };
 use h7_protocol::{Event, Level};
 
@@ -30,6 +30,35 @@ const BUILTIN: &str = include_str!("builtin.luau");
 
 /// How often script files are checked for changes.
 const RELOAD_CHECK: Duration = Duration::from_millis(500);
+
+/// How long a caller waits for the plugin thread: a plugin that hangs is
+/// stopped well before (see [`Budgets`]), so this only bounds the rest.
+const CALL_WAIT: Duration = Duration::from_secs(5);
+
+/// The answer to `job`, or `None` after [`CALL_WAIT`], logged.
+fn wait<T>(answer: &mpsc::Receiver<T>, job: &str) -> Option<T> {
+    match answer.recv_timeout(CALL_WAIT) {
+        Ok(answer) => Some(answer),
+        Err(RecvTimeoutError::Timeout) => {
+            log::write(format!(
+                "plugins: {job} got no answer in {} s",
+                CALL_WAIT.as_secs()
+            ));
+            None
+        }
+        Err(RecvTimeoutError::Disconnected) => None,
+    }
+}
+
+/// The budgets plugins run with: [`Budgets::default`], or every handler,
+/// key and call `H7_PLUGIN_BUDGET_MS` (for tests).
+fn budgets() -> Budgets {
+    std::env::var("H7_PLUGIN_BUDGET_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map(Budgets::scaled)
+        .unwrap_or_default()
+}
 
 /// Whether `plugin` is one of H7's default plugins, which may use their
 /// permissions without asking. Only H7's own copy in `<home>/scripts` is:
@@ -350,6 +379,8 @@ pub struct Key {
 
 pub struct Plugins {
     jobs: Sender<Job>,
+    /// Each folder's last theme and keys, for a `load` that gets no answer.
+    loaded: Mutex<HashMap<PathBuf, Vec<Ui>>>,
 }
 
 impl Plugins {
@@ -366,11 +397,16 @@ impl Plugins {
                 picks: HashMap::new(),
                 trust_picks: HashMap::new(),
                 trust_asked: HashSet::new(),
+                budgets: budgets(),
+                faults: FaultBook::new(),
             };
             let mut checked = Instant::now();
             loop {
                 match queue.recv_timeout(RELOAD_CHECK) {
-                    Ok(job) => host.run(job),
+                    Ok(job) => {
+                        host.run(job);
+                        host.forget_dropped();
+                    }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
@@ -380,14 +416,17 @@ impl Plugins {
                 }
             }
         });
-        Plugins { jobs }
+        Plugins {
+            jobs,
+            loaded: Mutex::default(),
+        }
     }
 
     /// The built-ins and script commands for a folder.
     pub fn commands(&self, cwd: PathBuf) -> Vec<ScriptCommand> {
         let (reply, answer) = mpsc::channel();
         let _ = self.jobs.send(Job::Commands { cwd, reply });
-        answer.recv().unwrap_or_default()
+        wait(&answer, "commands").unwrap_or_default()
     }
 
     /// Runs a command. `None` if no script has it.
@@ -407,7 +446,7 @@ impl Plugins {
             reply,
         };
         let _ = self.jobs.send(job);
-        answer.recv().ok().flatten()
+        wait(&answer, "command").flatten()
     }
 
     /// Passes a session's event to the scripts; what they show goes to the
@@ -468,8 +507,23 @@ impl Plugins {
     /// The folder's theme and keys.
     pub fn load(&self, cwd: PathBuf) -> Vec<Ui> {
         let (reply, answer) = mpsc::channel();
-        let _ = self.jobs.send(Job::Load { cwd, reply });
-        answer.recv().unwrap_or_default()
+        let _ = self.jobs.send(Job::Load {
+            cwd: cwd.clone(),
+            reply,
+        });
+        let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
+        match wait(&answer, "load") {
+            Some(pieces) => {
+                // Only what lasts is kept: a question is asked once.
+                let lasting = (pieces.iter())
+                    .filter(|ui| !matches!(ui.piece, UiPiece::Pick { .. }))
+                    .cloned()
+                    .collect();
+                loaded.insert(cwd, lasting);
+                pieces
+            }
+            None => loaded.get(&cwd).cloned().unwrap_or_default(),
+        }
     }
 
     /// Passes a key to the scripts. `None` if none took it.
@@ -483,7 +537,7 @@ impl Plugins {
             session: key.session,
             reply,
         });
-        answer.recv().ok().flatten()
+        wait(&answer, "key").flatten()
     }
 
     /// Answers a pick-list. `None` if none waits under `ui_id`.
@@ -494,7 +548,7 @@ impl Plugins {
             value,
             reply,
         });
-        answer.recv().ok().flatten()
+        wait(&answer, "pick answer").flatten()
     }
 }
 
@@ -511,6 +565,9 @@ struct Host {
     trust_picks: HashMap<String, PathBuf>,
     /// Folders asked about since the server started.
     trust_asked: HashSet<PathBuf>,
+    budgets: Budgets,
+    /// Each plugin's errors and overruns, across reloads and runtimes.
+    faults: FaultBook,
 }
 
 impl Host {
@@ -752,6 +809,7 @@ impl Host {
         let agents = agents_access(core, &hub, cwd);
         let presence = crate::presence::access(core, &self.presence, cwd);
         let bypass = bypass_access(core, cwd);
+        let (budgets, faults) = (self.budgets, self.faults.clone());
         self.runtimes.entry(cwd.to_path_buf()).or_insert_with(|| {
             let disabled = core
                 .setting("plugins.disabled")
@@ -789,8 +847,27 @@ impl Host {
                     git_ref: crate::pkg::REGISTRY_REF.into(),
                     home: core.h7_home().to_path_buf(),
                 }),
+                budgets,
+                faults: Some(faults),
+                log: Some(Arc::new(|line: String| log::write(line))),
             })
         })
+    }
+
+    /// What plugins turned off after faults showed leaves every window.
+    fn forget_dropped(&mut self) {
+        let Some(hub) = self.hub.upgrade() else {
+            return;
+        };
+        for (cwd, scripts) in &mut self.runtimes {
+            if scripts.take_dropped().is_empty() {
+                continue;
+            }
+            let loaded = scripts.loaded();
+            for session_id in hub.sessions_in(cwd) {
+                hub.forget_scripts(&session_id, &loaded);
+            }
+        }
     }
 
     /// Reloads changed runtimes and tells the sessions in their folders.
