@@ -12,12 +12,15 @@
 //! forgotten (or one dropped before it ever had a chat).
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use h7_core::Rule;
 use h7_protocol::Background;
 use serde::{Deserialize, Serialize};
+
+use crate::log;
 
 /// The file, in the H7 home.
 pub const FILE: &str = "threads.json";
@@ -46,33 +49,108 @@ pub struct Kept {
     pub rules: Vec<Rule>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct File {
-    #[serde(default)]
-    threads: Vec<Kept>,
+#[derive(Debug, Default, Serialize)]
+struct File<'a> {
+    threads: &'a [Kept],
 }
 
-/// The threads kept in `home`; none if the file is missing or unreadable.
+/// The file as read: each thread on its own, so one that does not parse
+/// (a newer server's, a bad edit) is skipped, not every thread with it.
+#[derive(Debug, Default, Deserialize)]
+struct Stored {
+    #[serde(default)]
+    threads: Vec<serde_json::Value>,
+}
+
+/// Tells temporary files of one server apart.
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+/// The threads kept in `home`; none if the file is missing. A thread that
+/// does not parse is skipped; a file that does not parse at all is moved
+/// to `threads.json.bad` (both logged), so it is not written over.
 pub fn read(home: &Path) -> Vec<Kept> {
-    let Ok(text) = fs::read_to_string(home.join(FILE)) else {
+    let path = home.join(FILE);
+    let Ok(text) = fs::read_to_string(&path) else {
         return Vec::new();
     };
-    serde_json::from_str::<File>(&text)
-        .map(|file| file.threads)
-        .unwrap_or_default()
+    let stored = match serde_json::from_str::<Stored>(&text) {
+        Ok(stored) => stored,
+        Err(e) => {
+            let bad = home.join(format!("{FILE}.bad"));
+            let moved = fs::rename(&path, &bad).map_or_else(
+                |e| format!("it stays (cannot move it: {e})"),
+                |()| format!("it is now {}", bad.display()),
+            );
+            log::write(format!(
+                "{FILE} does not parse ({e}): no thread is held again; {moved}"
+            ));
+            return Vec::new();
+        }
+    };
+    (stored.threads.into_iter())
+        .filter_map(|thread| match serde_json::from_value::<Kept>(thread) {
+            Ok(kept) => Some(kept),
+            Err(e) => {
+                log::write(format!("{FILE}: a thread is skipped: {e}"));
+                None
+            }
+        })
+        .collect()
 }
 
-/// Writes `threads` as the ones to hold again: whole, through a temporary
-/// file, so a crash midway leaves the last list.
+/// Writes `threads` as the ones to hold again: whole, to a temporary file
+/// of this server's own, flushed to disk, then renamed over the last list,
+/// so a crash or a power loss midway leaves one list or the other.
 pub fn write(home: &Path, threads: &[Kept]) -> io::Result<()> {
-    let file = File {
-        threads: threads.to_vec(),
-    };
-    let text = serde_json::to_string_pretty(&file).map_err(io::Error::other)?;
+    let text = serde_json::to_string_pretty(&File { threads }).map_err(io::Error::other)?;
     let path = home.join(FILE);
-    let temp = home.join(format!("{FILE}.tmp"));
-    fs::write(&temp, text)?;
-    fs::rename(&temp, &path)
+    let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+    let temp = home.join(format!("{FILE}.{}-{n}.tmp", std::process::id()));
+    let written = (|| {
+        let mut file = private(&temp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        replace(&temp, &path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written?;
+    // The rename itself, on disk.
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(home) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+/// A new file only its owner reads (first messages and rules are in it).
+fn private(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
+/// Renames `from` over `to`. On Windows a program that has `to` open (an
+/// indexer, an antivirus, an editor) makes that fail for a moment: it is
+/// tried again a few times.
+fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if cfg!(windows) && tries < 10 && e.kind() == io::ErrorKind::PermissionDenied =>
+            {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20 * tries));
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// What of a background thread is kept: who started it and what it is.
@@ -135,10 +213,62 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_file_holds_nothing() {
+    fn a_broken_file_holds_nothing_and_is_kept_aside() {
         let home = tempfile::tempdir().unwrap();
         fs::write(home.path().join(FILE), "{not json").unwrap();
         assert!(read(home.path()).is_empty());
+        // Not written over by the next list: it is moved aside.
+        let bad = fs::read_to_string(home.path().join(format!("{FILE}.bad"))).unwrap();
+        assert_eq!(bad, "{not json");
+        assert!(!home.path().join(FILE).exists());
+    }
+
+    #[test]
+    fn a_thread_that_does_not_parse_skips_only_itself() {
+        let home = tempfile::tempdir().unwrap();
+        let text = r#"{"threads":[
+            {"chat_id":"c1","cwd":"/a"},
+            {"chat_id":"c2","cwd":"/b","rules":[{"tool_from_the_future":1}]},
+            {"chat_id":"c3","cwd":"/c","title":"three"}
+        ]}"#;
+        fs::write(home.path().join(FILE), text).unwrap();
+        let read = read(home.path());
+        let ids: Vec<&str> = read.iter().map(|k| k.chat_id.as_str()).collect();
+        assert_eq!(ids, ["c1", "c3"]);
+    }
+
+    #[test]
+    fn writes_leave_no_temporary_file_and_two_writers_never_share_one() {
+        let home = tempfile::tempdir().unwrap();
+        let thread = |n: usize| Kept {
+            chat_id: format!("c{n}"),
+            cwd: PathBuf::from("/w"),
+            model: None,
+            mode: None,
+            effort: None,
+            background: None,
+            title: Some("x".repeat(10_000)),
+            rules: Vec::new(),
+        };
+        std::thread::scope(|scope| {
+            for n in 0..8 {
+                let home = home.path();
+                scope.spawn(move || {
+                    for _ in 0..20 {
+                        // A writer whose rename lost a race tries later.
+                        let _ = write(home, &[thread(n)]);
+                    }
+                });
+            }
+        });
+        // Whatever won, the file is one whole list.
+        assert_eq!(read(home.path()).len(), 1);
+        let left: Vec<_> = fs::read_dir(home.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]

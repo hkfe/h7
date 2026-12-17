@@ -111,7 +111,8 @@ when used; only closing it forgets it.
 
 H7 keeps its data in `~/.h7` (`%USERPROFILE%\.h7` on Windows), or in
 `H7_HOME`: `config.toml`, `chats.json` (names and pins), `threads.json`
-(the threads to hold again after a restart), `server.log` and
+(the threads to hold again after a restart), `server.lock` (held by the
+running server), `server.log` and
 `scripts/` (your scripts and plugins). Each H7 home has its own server, so
 a second home is a second, separate H7:
 

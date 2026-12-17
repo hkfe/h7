@@ -160,7 +160,12 @@ into lines when queued, so what waits is what it costs.
 - Threads outlive the server: each session with a chat is kept in
   `<home>/threads.json` (its chat id, folder, first message, model, mode,
   effort, rules, and who started it in the background and as what),
-  written when that changes, outside the hub's lock. The next server
+  written when that changes, outside the hub's lock, through a temporary
+  file of the server's own that is flushed to disk and renamed over the
+  last list (tried again for a moment on Windows if another program has
+  it open), and once more as the server stops. A thread that does not
+  parse is skipped; a file that does not parse at all is moved to
+  `threads.json.bad`. The next server
   reads it first and holds each again as a dormant session, the same
   state as one gone dormant when idle, on a thread of its own while
   clients connect; nothing overwrites the file until all are back. Only
@@ -189,7 +194,12 @@ into lines when queued, so what waits is what it costs.
   is never held across file I/O or a session's lock: the hub keeps each
   session's status as read after its last event.
 - `h7-server` reads `H7_HOME` and `CLAUDE_CONFIG_DIR` like the core does.
-  It exits with a failure code if another server has the pipe.
+  One server per home: before it touches the home it takes an OS lock on
+  `<home>/server.lock`, held until it exits. If a server answers on the
+  pipe it exits with a failure code at once; if the lock is held but
+  nobody answers (the last server is still stopping) it waits for it, up
+  to 15 s. It removes its Unix socket as it stops only if the file is
+  still the one it made.
 
 ### Events (server to client, no `id`)
 

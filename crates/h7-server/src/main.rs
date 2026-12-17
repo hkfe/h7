@@ -16,6 +16,7 @@ mod hub;
 mod job;
 mod kept;
 mod listener;
+mod lock;
 mod log;
 mod pkg;
 mod plugins;
@@ -56,6 +57,18 @@ fn main() -> ExitCode {
         }
     };
     log::init(&home);
+    // The home is this server's before anything in it changes.
+    let endpoint = transport::endpoint(&home);
+    let _lock = match lock::take(&home, &endpoint, lock::WAIT) {
+        Ok(Ok(lock)) => lock,
+        Ok(Err(lock::Refused::Served)) => {
+            return fail(format!("another server listens on {}", endpoint.display()));
+        }
+        Ok(Err(lock::Refused::Held)) => {
+            return fail(format!("another server holds {}", home.display()));
+        }
+        Err(e) => return fail(format!("cannot lock {}: {e}", home.display())),
+    };
     job::contain_children();
     match seed::seed(&home) {
         Ok(report) => report
@@ -79,6 +92,7 @@ fn main() -> ExitCode {
 
 async fn serve(home: &Path, core: Core) -> ExitCode {
     let endpoint = transport::endpoint(home);
+    // The home's lock is held: nobody else binds or cleans up the pipe.
     let mut listener = match Listener::bind(&endpoint) {
         Ok(Some(listener)) => listener,
         Ok(None) => return fail(format!("another server listens on {}", endpoint.display())),
@@ -107,9 +121,9 @@ async fn serve(home: &Path, core: Core) -> ExitCode {
         }
     }
     log::write("stopping");
-    drop(listener);
+    let bound = listener.close();
     let _ = tokio::task::spawn_blocking(move || hub.shutdown()).await;
-    listener::cleanup(&endpoint);
+    bound.cleanup();
     ExitCode::SUCCESS
 }
 
