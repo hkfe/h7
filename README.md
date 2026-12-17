@@ -227,8 +227,20 @@ To use another branch or a local copy, set `plugins.registry_ref` or
 Plugins are published by pull request: see
 [Publishing a plugin](CONTRIBUTING.md#publishing-a-plugin).
 
-**Permissions:** there are none yet. A plugin runs with the whole plugin
-API, so read one before you install it, as you would any script.
+**Permissions:** a plugin that asks a model (`model`) or shows your
+activity on Discord (`presence`) says so in its first line, and H7 asks
+you once before it may; your answer is kept under `[plugins.allowed]`.
+Otherwise a plugin runs with the whole plugin API, so read one before you
+install it, as you would any script.
+
+### Discord
+
+`h7 plugin install discord` shows what you do in H7 on your Discord
+profile: the chat (or Idle), Working, Waiting for approval or Idle, the
+time since the turn started, and the h7 logo. Titles and folders stay
+hidden unless you turn them on under `[discord]` in `config.toml`.
+[docs/discord.md](docs/discord.md) has the settings, and how to use your
+own Discord app.
 
 ## Status
 
