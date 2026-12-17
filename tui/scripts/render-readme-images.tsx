@@ -475,14 +475,18 @@ try {
   press(key("enter"))
   await until(() => app.cards.length > 0, "the agent's approval")
   await shot("approval")
-  press(char("1"))
-  await until(() => turns === 2 && !app.session?.busy, "the second turn")
 
+  // The dashboard while the agents work: one done, one waiting on the
+  // approval, one running, a few seconds in, so their times are real.
+  await Bun.sleep(4_500)
   press(ctrl("b"))
   await until(() => app.screens.has("agents"), "the agents dashboard")
   await shot("agents")
   press(key("escape"))
   await until(() => !app.screens.has("agents"), "the dashboard to close")
+
+  press(char("1"))
+  await until(() => turns === 2 && !app.session?.busy, "the second turn")
 
   const idle = app.bindings.find((b) => b.key === "idle")?.after_ms ?? 300_000
   app.timers(clock + idle + 1000)

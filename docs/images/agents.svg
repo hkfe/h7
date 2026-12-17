@@ -138,42 +138,42 @@
 <path d="M1143 28.5H1147.5M1147.5 28.5H1152" stroke="#262626" stroke-width="1" fill="none"/>
 <text x="18 27 36 45 54 63" y="52.5" fill="#5f5f5f">agents</text>
 <text x="81" y="52.5" fill="#363636">[</text>
-<rect x="90" y="38" width="9" height="19" fill="#a3cf8a"/>
-<rect x="99" y="38" width="9" height="19" fill="#a3cf8a"/>
-<rect x="108" y="38" width="9" height="19" fill="#a3cf8a"/>
-<rect x="117" y="38" width="9" height="19" fill="#a3cf8a"/>
-<rect x="126" y="38" width="9" height="19" fill="#a3cf8a"/>
-<rect x="135" y="38" width="9" height="19" fill="#a3cf8a"/>
+<rect x="90" y="38" width="9" height="19" fill="#e7a87c"/>
+<rect x="99" y="38" width="9" height="19" fill="#e7a87c"/>
+<rect x="108" y="38" width="9" height="19" fill="#e7a87c"/>
+<rect x="117" y="38" width="9" height="19" fill="#ff8f40"/>
+<rect x="126" y="38" width="9" height="19" fill="#ff8f40"/>
+<rect x="135" y="38" width="9" height="19" fill="#ff8f40"/>
 <rect x="144" y="38" width="9" height="19" fill="#a3cf8a"/>
 <rect x="153" y="38" width="9" height="19" fill="#a3cf8a"/>
 <rect x="162" y="38" width="9" height="19" fill="#a3cf8a"/>
 <text x="171" y="52.5" fill="#363636">]</text>
-<text x="207" y="52.5" fill="#e7a87c" font-weight="bold">0</text>
+<text x="207" y="52.5" fill="#e7a87c" font-weight="bold">1</text>
 <text x="225 234 243 252 261 270 279" y="52.5" fill="#8c8c8c">running</text>
-<text x="315" y="52.5" fill="#ff8f40" font-weight="bold">0</text>
+<text x="315" y="52.5" fill="#ff8f40" font-weight="bold">1</text>
 <text x="333 342 351 360 369 378 387" y="52.5" fill="#8c8c8c">waiting</text>
-<text x="423" y="52.5" fill="#a3cf8a" font-weight="bold">3</text>
+<text x="423" y="52.5" fill="#a3cf8a" font-weight="bold">1</text>
 <text x="441 450 459 468" y="52.5" fill="#8c8c8c">done</text>
 <text x="504" y="52.5" fill="#ef7a68" font-weight="bold">0</text>
 <text x="522 531 540 549 558 567" y="52.5" fill="#8c8c8c">failed</text>
 <text x="18 27 36 45 54 63" y="71.5" fill="#5f5f5f">tokens</text>
-<text x="81 90 99 108" y="71.5" fill="#cccccc">1.5k</text>
+<text x="81 90 99 108" y="71.5" fill="#cccccc">1.2k</text>
 <text x="153 162 171 180" y="71.5" fill="#5f5f5f">cost</text>
-<text x="198 207 216 225 234" y="71.5" fill="#cccccc">$0.61</text>
+<text x="198 207 216 225 234" y="71.5" fill="#cccccc">$0.38</text>
 <text x="279 288 297 306" y="71.5" fill="#5f5f5f">wall</text>
-<text x="324 333 342 351" y="71.5" fill="#cccccc">0:00</text>
+<text x="324 333 342 351" y="71.5" fill="#cccccc">0:04</text>
 <text x="396 405 414 423" y="71.5" fill="#5f5f5f">main</text>
 <text x="441 450 459 468" y="71.5" fill="#5f5f5f">chat</text>
-<text x="486 495 504 513" y="71.5" fill="#8c8c8c">idle</text>
+<text x="486 495 504 513 522 531 540" y="71.5" fill="#8c8c8c">working</text>
 <text x="9 18 27 36 45 54" y="90.5" fill="#5f5f5f">filter</text>
 <text x="81 90 99" y="90.5" fill="#ff8f40" font-weight="bold">all</text>
 <text x="117" y="90.5" fill="#ff8f40" font-weight="bold">3</text>
 <text x="144 153 162 171 180 189 198" y="90.5" fill="#8c8c8c">running</text>
-<text x="216" y="90.5" fill="#5f5f5f">0</text>
+<text x="216" y="90.5" fill="#5f5f5f">1</text>
 <text x="243 252 261 270 279 288 297" y="90.5" fill="#8c8c8c">waiting</text>
-<text x="315" y="90.5" fill="#5f5f5f">0</text>
+<text x="315" y="90.5" fill="#ff8f40">1</text>
 <text x="342 351 360 369" y="90.5" fill="#8c8c8c">done</text>
-<text x="387" y="90.5" fill="#5f5f5f">3</text>
+<text x="387" y="90.5" fill="#5f5f5f">1</text>
 <text x="414 423 432 441 450 459" y="90.5" fill="#8c8c8c">failed</text>
 <text x="477" y="90.5" fill="#5f5f5f">0</text>
 <rect x="0" y="95" width="1152" height="19" fill="#3a2214"/>
@@ -203,40 +203,30 @@
 <text x="990 999 1008" y="128.5" fill="#8c8c8c">310</text>
 <text x="1062 1071 1080 1089" y="128.5" fill="#5f5f5f">0:00</text>
 <text x="18" y="147.5" fill="#5f5f5f">2</text>
-<text x="45 54 63 72 81" y="147.5" fill="#8c8c8c">audit</text>
-<text x="99 108 117 126 135 144 153" y="147.5" fill="#8c8c8c">session</text>
-<text x="171 180 189 198 207 216" y="147.5" fill="#8c8c8c">expiry</text>
-<text x="306" y="147.5" fill="#a3cf8a">✓</text>
-<text x="324 333 342 351" y="147.5" fill="#a3cf8a">done</text>
-<text x="414 423 432 441 450" y="147.5" fill="#8c8c8c">Fixed</text>
-<text x="468 477" y="147.5" fill="#8c8c8c">an</text>
-<text x="495 504 513 522 531 540 549 558 567 576" y="147.5" fill="#8c8c8c">off-by-one</text>
-<text x="594 603" y="147.5" fill="#8c8c8c">in</text>
-<text x="621 630 639 648 657 666 675 684" y="147.5" fill="#8c8c8c">alive():</text>
-<text x="702 711 720" y="147.5" fill="#8c8c8c">now</text>
-<text x="738" y="147.5" fill="#8c8c8c">&lt;</text>
-<text x="756 765 774 783 792 801 810 819 828" y="147.5" fill="#8c8c8c">createdAt</text>
-<text x="846" y="147.5" fill="#8c8c8c">+</text>
-<text x="864" y="147.5" fill="#8c8c8c">…</text>
+<text x="45 54 63 72 81" y="147.5" fill="#cccccc">audit</text>
+<text x="99 108 117 126 135 144 153" y="147.5" fill="#cccccc">session</text>
+<text x="171 180 189 198 207 216" y="147.5" fill="#cccccc">expiry</text>
+<text x="306" y="147.5" fill="#ff8f40" font-weight="bold">◆</text>
+<text x="324 333 342 351 360 369 378" y="147.5" fill="#ff8f40">waiting</text>
+<text x="414 423 432 441 450" y="147.5" fill="#ff8f40">asks:</text>
+<text x="468 477 486 495" y="147.5" fill="#8c8c8c">Bash</text>
+<text x="513 522 531" y="147.5" fill="#5f5f5f">bun</text>
+<text x="549 558 567 576" y="147.5" fill="#5f5f5f">test</text>
+<text x="594 603 612 621 630 639 648 657 666 675 684 693 702" y="147.5" fill="#5f5f5f">test/sessions</text>
 <text x="927" y="147.5" fill="#8c8c8c">3</text>
-<text x="990 999 1008" y="147.5" fill="#8c8c8c">600</text>
-<text x="1062 1071 1080 1089" y="147.5" fill="#5f5f5f">0:00</text>
+<text x="990 999 1008" y="147.5" fill="#8c8c8c">460</text>
+<text x="1062 1071 1080 1089" y="147.5" fill="#cccccc">0:04</text>
 <text x="18" y="166.5" fill="#5f5f5f">3</text>
-<text x="45 54 63 72 81" y="166.5" fill="#8c8c8c">audit</text>
-<text x="99 108 117 126 135 144 153" y="166.5" fill="#8c8c8c">webhook</text>
-<text x="171 180 189 198 207 216 225 234 243 252" y="166.5" fill="#8c8c8c">signatures</text>
-<text x="306" y="166.5" fill="#a3cf8a">✓</text>
-<text x="324 333 342 351" y="166.5" fill="#a3cf8a">done</text>
-<text x="414 423 432 441 450 459 468" y="166.5" fill="#8c8c8c">Webhook</text>
-<text x="486 495 504 513 522 531 540 549 558 567 576" y="166.5" fill="#8c8c8c">timestamps:</text>
-<text x="594 603 612 621 630 639 648 657 666" y="166.5" fill="#8c8c8c">tolerance</text>
-<text x="684 693 702 711 720" y="166.5" fill="#8c8c8c">check</text>
-<text x="738 747" y="166.5" fill="#8c8c8c">is</text>
-<text x="765 774 783 792 801 810 819 828" y="166.5" fill="#8c8c8c">correct;</text>
-<text x="846 855 864" y="166.5" fill="#8c8c8c">no…</text>
+<text x="45 54 63 72 81" y="166.5" fill="#cccccc">audit</text>
+<text x="99 108 117 126 135 144 153" y="166.5" fill="#cccccc">webhook</text>
+<text x="171 180 189 198 207 216 225 234 243 252" y="166.5" fill="#cccccc">signatures</text>
+<circle cx="308.7" cy="155.04" r="1.25" fill="#e7a87c"/><circle cx="308.7" cy="159.22" r="1.25" fill="#e7a87c"/><circle cx="312.3" cy="155.04" r="1.25" fill="#e7a87c"/>
+<text x="324 333 342 351 360 369 378" y="166.5" fill="#e7a87c">running</text>
+<text x="414 423 432 441" y="166.5" fill="#8c8c8c">Read</text>
+<text x="459 468 477 486 495 504 513 522 531 540 549 558 567 576 585 594 603 612 621 630 639 648" y="166.5" fill="#5f5f5f">src\webhooks\verify.ts</text>
 <text x="927" y="166.5" fill="#8c8c8c">2</text>
-<text x="990 999 1008" y="166.5" fill="#8c8c8c">570</text>
-<text x="1062 1071 1080 1089" y="166.5" fill="#5f5f5f">0:00</text>
+<text x="990 999 1008" y="166.5" fill="#8c8c8c">450</text>
+<text x="1062 1071 1080 1089" y="166.5" fill="#cccccc">0:04</text>
 <path d="M0 199.5H4.5M4.5 199.5H9" stroke="#262626" stroke-width="1" fill="none"/>
 <path d="M9 199.5H13.5M13.5 199.5H18" stroke="#262626" stroke-width="1" fill="none"/>
 <text x="27 36 45 54 63" y="204.5" fill="#e7a87c" font-weight="bold">agent</text>
@@ -336,10 +326,10 @@
 <text x="567 576 585" y="242.5" fill="#d2ccc6">any</text>
 <text x="603 612 621 630 639 648 657 666 675 684 693" y="242.5" fill="#d2ccc6">off-by-one.</text>
 <text x="9" y="280.5" fill="#e2bf8a">●</text>
-<text x="27 36 45 54 63 72" y="280.5" fill="#f2f2f2" font-weight="bold">Search</text>
-<text x="90 99 108 117 126 135 144 153 162 171 180 189 198 207 216" y="280.5" fill="#cccccc">'expires|exp\b'</text>
-<text x="234 243" y="280.5" fill="#cccccc">in</text>
-<text x="261 270 279 288 297 306 315 324 333 342 351" y="280.5" fill="#cccccc">src\billing</text>
+<text x="27 36 45 54 63 72" y="280.5" fill="#a8a29c" font-weight="bold">Search</text>
+<text x="90 99 108 117 126 135 144 153 162 171 180 189 198 207 216" y="280.5" fill="#a8a29c">'expires|exp\b'</text>
+<text x="234 243" y="280.5" fill="#a8a29c">in</text>
+<text x="261 270 279 288 297 306 315 324 333 342 351" y="280.5" fill="#a8a29c">src\billing</text>
 <text x="369 378 387 396 405 414 423 432 441 450 459 468 477 486 495 504 513 522 531 540 549 558 567 576 585 594 603 612 621 630 639 648 657 666 675 684 693 702 711 720 729 738 747 756 765 774 783 792 801 810 819 828 837 846 855 864 873 882 891 900 909 918 927 936 945 954 963 972 981 990 999 1008 1017 1026 1035 1044" y="280.5" fill="#363636">…………………………………………………………………………………………………………………………………………………………………………………………………………</text>
 <text x="1062" y="280.5" fill="#8c8c8c">1</text>
 <text x="1080 1089 1098 1107" y="280.5" fill="#8c8c8c">file</text>
