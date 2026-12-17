@@ -17,7 +17,7 @@
 import { readFileSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 
-import { type Line, type Style, clip, cut, cutTo, fill, plain, span, width, wrapHanging } from "./text"
+import { type Line, type Style, clip, cut, cutTo, fill, plain, span, width, wrap } from "./text"
 
 /** The most lines an open tool shows. */
 const OPEN_LINES = 200
@@ -188,6 +188,7 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
         diff.push(...diffRows(edit.old_string, edit.new_string, start, columns))
       }
       const right: Line = [span(`+${added}`, { fg: "add_fg" }), span(" ", T1), span(`−${removed}`, { fg: "del_fg" })]
+      if (name === "Edit" && input.replace_all === true) right.push(span(" · ", T4), span("replace all", T2))
       return diff.length <= INLINE_DIFF ? { right, shown: diff, open: [] } : { right, shown: [], open: diff.slice(0, OPEN_LINES) }
     }
     case "Write": {
@@ -287,7 +288,8 @@ export function toolRows(tool: Tool, cwd: string, columns: number, open = false,
 function railed(row: Line, columns: number): Line[] {
   const bg = row.find((s) => s.style?.bg)?.style?.bg
   if (bg) return [[span("  "), span(RAIL, T4), ...fill(clip(row, columns - 4), columns - 4, { bg })]]
-  return wrapHanging([span("  "), span(RAIL, T4), ...row], columns)
+  // Every wrapped row keeps the rail.
+  return wrap(row, columns - 4).map((r) => [span("  "), span(RAIL, T4), ...r])
 }
 
 /**
@@ -301,16 +303,15 @@ export function diffRows(oldText: unknown, newText: unknown, start: number, colu
   const removed = lines(oldText)
   const added = lines(newText)
   const row = (n: number, sign: string, line: string, bg: "add_bg" | "del_bg"): Line => {
-    const body = clip(
-      [
-        span(String(n).padStart(3), { bg, fg: "lnum" }),
-        span(" ", { bg }),
-        span(sign, { bg, fg: bg === "add_bg" ? "add_fg" : "del_fg" }),
-        span("  ", { bg }),
-        span(line.replace(/\t/g, "    "), { bg, fg: "diff_txt" }),
-      ],
-      columns,
-    )
+    const full: Line = [
+      span(String(n).padStart(3), { bg, fg: "lnum" }),
+      span(" ", { bg }),
+      span(sign, { bg, fg: bg === "add_bg" ? "add_fg" : "del_fg" }),
+      span("  ", { bg }),
+      span(line.replace(/\t/g, "    "), { bg, fg: "diff_txt" }),
+    ]
+    // A line wider than the row ends in `…`, so two cut lines never look the same.
+    const body = width(plain(full)) > columns ? [...clip(full, Math.max(0, columns - 1)), span("…", { bg, fg: "t3" })] : full
     return fill(body, columns, { bg })
   }
   // Line for line, each old line over its new one; else the old lines, then the new.
@@ -321,6 +322,26 @@ export function diffRows(oldText: unknown, newText: unknown, start: number, colu
 }
 
 const starts = new Map<string, number>()
+const counts = new Map<string, number>()
+
+/** How many times `text` is in the file at `path`, or undefined when it cannot be read. */
+export function occurrences(path: string, text: string): number | undefined {
+  if (!path || !text) return undefined
+  const key = `${path}\0${text}`
+  const known = counts.get(key)
+  if (known !== undefined) return known
+  let content: string
+  try {
+    content = readFileSync(path, "utf8")
+  } catch {
+    return undefined
+  }
+  let n = 0
+  for (let at = content.indexOf(text); at >= 0; at = content.indexOf(text, at + text.length)) n++
+  if (counts.size > 200) counts.clear()
+  counts.set(key, n)
+  return n
+}
 
 /**
  * The line an edit starts on: from the `cat -n` snippet Claude returns

@@ -12,6 +12,8 @@ export class Scroll {
   private height = 1
   /** Rows were added below while the user looked further up. */
   newBelow = false
+  /** The content's change count when last shown (see `window`). */
+  private changes: number | undefined
   /** Rows the wheel asked for that have not been scrolled yet. */
   private pending = 0
   /** `hold` stopped the following, not the user. */
@@ -26,10 +28,16 @@ export class Scroll {
     return this.top !== undefined && this.top < this.total - this.height
   }
 
-  /** The first row to show of `total` in `height` rows; remembers both. */
-  window(total: number, height: number): number {
+  /**
+   * The first row to show of `total` in `height` rows; remembers both.
+   * `changes` counts what came: more rows with no change to it (a tool
+   * unfolded, a narrower window) are not new messages.
+   */
+  window(total: number, height: number, changes?: number): number {
     height = Math.max(1, height)
-    if (this.top !== undefined && total > this.total) this.newBelow = true
+    const came = changes === undefined || changes !== this.changes
+    if (this.top !== undefined && total > this.total && came) this.newBelow = true
+    this.changes = changes
     this.total = total
     this.height = height
     const bottom = Math.max(0, total - height)

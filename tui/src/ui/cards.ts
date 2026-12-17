@@ -21,7 +21,7 @@ import type { Agent } from "../protocol"
 import type { Card } from "../state/app"
 import type { Questions } from "../state/questions"
 import { type Line, type Style, clip, fill, plain, span, width, wrap } from "../view/text"
-import { absolute, diffRows, relative, startLine, toolVerb } from "../view/tools"
+import { absolute, diffRows, occurrences, relative, startLine, toolVerb } from "../view/tools"
 
 type Approval = Extract<Card, { kind: "approval" }>
 type Input = Record<string, unknown>
@@ -142,6 +142,10 @@ export function approvalBox(
     const name = path.split(/[\\/]/).pop() || path
     question = `Do you want to make this edit to ${name}?`
     const edits = tool === "Edit" ? [input as Input] : Array.isArray((input as Input)?.edits) ? ((input as Input).edits as Input[]) : []
+    // replace_all changes every occurrence: say how many, and count them all.
+    const all = tool === "Edit" && (input as Input | null)?.replace_all === true
+    const times = all ? occurrences(absolute(str(input, "file_path"), cwd), str(input, "old_string")) : undefined
+    if (all) question = times ? `Do you want to replace all ${times} occurrences in ${name}?` : `Do you want to replace every occurrence in ${name}?`
     let added = 0
     let removed = 0
     const diff: Line[] = []
@@ -152,8 +156,13 @@ export function approvalBox(
       removed += old ? old.replace(/\n$/, "").split("\n").length : 0
       diff.push(...diffRows(old, fresh, startLine(absolute(str(input, "file_path"), cwd), old), Math.max(8, columns - 7)))
     }
+    if (times) {
+      added *= times
+      removed *= times
+    }
+    const scope = all ? [span("   "), span(times ? `replace all (${times} occurrences)` : "replace all", ACC)] : []
     body = [
-      [span(`  ${path}`, T0B), span("   "), span(`+${added}`, { fg: "add_fg" }), span(" ", T1), span(`−${removed}`, { fg: "del_fg" })],
+      [span(`  ${path}`, T0B), span("   "), span(`+${added}`, { fg: "add_fg" }), span(" ", T1), span(`−${removed}`, { fg: "del_fg" }), ...scope],
       [],
       ...cap(
         diff.map((row) => [span("  "), ...row]),
@@ -175,9 +184,24 @@ export function approvalBox(
         room - 2,
       ),
     ]
+  } else if (tool === "NotebookEdit") {
+    // The cell's new source, not only the notebook's path.
+    const source = str(input, "new_source").replace(/\r/g, "").replace(/\n$/, "")
+    const mode = str(input, "edit_mode")
+    body = [
+      [span(`  ${relative(str(input, "notebook_path"), cwd)}`, T0B), ...(mode ? [span("   "), span(mode, T3)] : [])],
+      ...(source ? [[], ...cap(source.split("\n").flatMap((row) => wrap([span(`  ${row}`, T2)], inner)), room - 2)] : []),
+    ]
+  } else if (tool === "ExitPlanMode") {
+    const plan = str(input, "plan").replace(/\r/g, "").replace(/\n$/, "")
+    body = cap((plan || tool).split("\n").flatMap((row) => wrap([span(`  ${row}`, T1)], inner)), room)
   } else {
     const t = toolVerb(tool, input, cwd)
-    body = cap(wrap([span(`  ${t.target || tool}`, T0B)], inner), room)
+    if (t.kind === "mcp" && input !== null && typeof input === "object" && Object.keys(input).length > 0) {
+      // An MCP or unknown tool: all of its input, not a cut first line.
+      const json = JSON.stringify(input, null, 2)
+      body = cap(json.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner)), room)
+    } else body = cap(wrap([span(`  ${t.target || tool}`, T0B)], inner), room)
   }
   const options = approvalOptions(card)
   const content: Line[] = [
@@ -269,7 +293,8 @@ export function questionBox(
   }
   const title = several ? "h7 has questions" : q.current()?.header || "Question"
   const lines = emberBox([span(title, ACCB)], fromAgent(agent), hint, content, columns, rows, queue)
-  // The cursor sits one row down for the top edge, less the rows cut from the top.
-  const cut = Math.max(0, content.length - Math.max(1, rows - 2))
+  // The cursor sits one row down for the top edge, less the rows cut from
+  // the top (counted as emberBox counts them: with the next ask under).
+  const cut = Math.max(0, content.length + (queue?.next ? 2 : 0) - Math.max(1, rows - 2))
   return { lines, cursor: cursor ? [cursor[0], cursor[1] - cut] : undefined }
 }

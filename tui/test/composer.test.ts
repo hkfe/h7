@@ -23,6 +23,28 @@ describe("composer", () => {
     expect(c.text()).toBe("él\nworldo!")
   })
 
+  // Backspace left half an emoji, and each part of one counted as its own width.
+  test("keys and rows go by whole characters: emoji with modifiers, flags, accents", () => {
+    const c = new Composer()
+    c.insert("a👍🏽")
+    c.backspace()
+    expect(c.text()).toBe("a")
+    c.insert("👨‍👩‍👧b")
+    c.left()
+    c.left()
+    expect(c.text().slice(0, 1)).toBe("a")
+    c.delete()
+    expect(c.text()).toBe("ab")
+    c.end()
+    c.insert("🇮🇪e\u0301")
+    c.backspace()
+    c.backspace()
+    expect(c.text()).toBe("ab")
+    const d = new Composer()
+    d.insert("👍🏽👍🏽")
+    expect(d.layout(5).rows).toEqual(["👍🏽👍🏽"])
+  })
+
   test("up on an empty composer recalls sent messages", () => {
     const c = new Composer()
     c.insert("first")

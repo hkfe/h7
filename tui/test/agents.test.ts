@@ -111,6 +111,23 @@ test("an agent opened after its events went by is fetched with session.agent", a
   await waitFor(() => shown(w!).some((r) => r.startsWith("│● Run psql")), "agent 2's transcript")
 })
 
+// A slow fetch that came back after a switch added the old chat's agent to the new one.
+test("an agent's transcript that comes after a switch is dropped", async () => {
+  w = await agents()
+  press(w.app, { name: "char", char: "1" })
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "assistant"), "the turn's end")
+  await w.app.open(w.app.session!.chat_id!, w.app.cwd)
+  w.server.slow.set("session.agent", 200)
+  w.app.openAgent("a2")
+  await w.app.open()
+  w.app.toast = undefined
+  const fresh = w.app.session!.session_id
+  await Bun.sleep(400)
+  expect(w.app.session!.session_id).toBe(fresh)
+  expect(w.app.agents.has("a2")).toBe(false)
+  expect(w.app.toastText() ?? "").not.toContain("could not open the agent")
+})
+
 test("open_session (the agents dashboard's enter on a background session) switches to that session and lets the old one go", async () => {
   w = await world()
   const first = w.app.session!.session_id

@@ -104,7 +104,26 @@ describe("transcript", () => {
     const rows = texts([{ kind: "user", text }])
     expect(rows.length).toBe(9)
     expect(rows[7]).toBe(you("row 8"))
-    expect(rows[8]).toBe(you("[+4 lines]"))
+    expect(rows[8]).toBe(you("[+4 rows · click to open]"))
+  })
+
+  // Wrapped rows under an open thought or a tool started at the rail's column, without it.
+  test("every wrapped row under an open thought or a tool keeps its rail", () => {
+    const long = "one two three four five six seven eight nine ten eleven twelve thirteen"
+    const thought = texts([{ kind: "thinking", id: "t", text: long, duration_ms: 2000 }], "", 30, true)
+    expect(thought.length).toBeGreaterThan(3)
+    for (const row of thought.slice(1)) expect(row).toStartWith("   │ ")
+    const run = texts([bash("1", "ls"), result("1", long)], "", 30, true)
+    expect(run.length).toBeGreaterThan(3)
+    for (const row of run.slice(1)) expect(row).toStartWith("   │ ")
+  })
+
+  // It folded with no way to open it.
+  test("a long message opens like a tool, and shows every row", () => {
+    const text = Array.from({ length: 12 }, (_, i) => `row ${i + 1}`).join("\n")
+    const rows = texts([{ kind: "user", text }], "", 80, true)
+    expect(rows.length).toBe(12)
+    expect(rows[11]).toBe(you("row 12"))
   })
 
   test("a running tool: a spinner in its kind's colour, how long it has run, and the last three lines it printed", () => {
