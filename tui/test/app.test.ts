@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 
 import { char, ctrl, key } from "../src/input/key"
 import { frameText, screen } from "../src/ui/screen"
@@ -472,4 +472,88 @@ test("the chat's id is the one Claude started with last", async () => {
   serverSays(w, { kind: "started", session_id: "old-id", model: "m", cwd: "/w", tools: [], mcp_servers: [], slash_commands: [] })
   serverSays(w, { kind: "started", session_id: "new-id", model: "m", cwd: "/w", tools: [], mcp_servers: [], slash_commands: [] })
   expect(w.app.session!.chat_id).toBe("new-id")
+})
+
+// Staging's guard: a key meant for the input, or a reflex Enter as the
+// card shows, never answers it.
+describe("the approval guard", () => {
+  /** A world on a clock the test moves. */
+  async function guarded() {
+    const clock = { t: 1_000_000 }
+    w = await world(undefined, undefined, { now: () => clock.t })
+    type(w.app, "create a file")
+    press(w.app, "enter")
+    await waitFor(() => w.app.cards.length > 0, "the approval")
+    w.app.changed()
+    return clock
+  }
+
+  test("answer keys do nothing for a second after the card shows", async () => {
+    const clock = await guarded()
+    clock.t += 500
+    for (const k of ["enter", "escape"] as const) press(w.app, k)
+    for (const c of "yne1") press(w.app, char(c))
+    expect(w.app.cards).toHaveLength(1)
+    expect(w.app.editing).toBeUndefined()
+    expect(sent(w, "session.approve")).toEqual([])
+    // The typed y, n, e and 1 restarted it: a second after them, y allows.
+    clock.t += 999
+    press(w.app, char("y"))
+    expect(w.app.cards).toHaveLength(1)
+    clock.t += 1000
+    press(w.app, char("y"))
+    expect(w.app.cards).toEqual([])
+    await waitFor(() => sent(w, "session.approve").length > 0, "the answer")
+    expect(sent(w, "session.approve")[0]).toMatchObject({ decision: "allow" })
+  })
+
+  test("each typed character holds the answer keys for another second", async () => {
+    const clock = await guarded()
+    clock.t += 1500
+    // Typing "only" as the card shows: the y does not allow.
+    for (const c of "only") {
+      press(w.app, char(c))
+      clock.t += 300
+    }
+    expect(w.app.cards).toHaveLength(1)
+    press(w.app, "enter")
+    expect(w.app.cards).toHaveLength(1)
+    clock.t += 1000
+    // The arrows still move; Enter then answers.
+    press(w.app, "down")
+    expect(w.app.cardChoice).toBe(1)
+    press(w.app, "enter")
+    await waitFor(() => sent(w, "session.approve").length > 0, "the answer")
+    expect(sent(w, "session.approve")[0]).toMatchObject({ decision: "deny" })
+  })
+
+  test("the options dim while the guard holds", async () => {
+    const clock = await guarded()
+    const options = (now: number) =>
+      screen(w.app, 80, 30, now)
+        .bottom.flat()
+        .filter((s) => s.text.includes("Yes") || s.text.includes("No, and"))
+    expect(w.app.guardLeft()).toBe(1000)
+    expect(options(clock.t).every((s) => s.style?.fg === "t4")).toBe(true)
+    clock.t += 1000
+    expect(w.app.guardLeft()).toBe(0)
+    expect(options(clock.t).some((s) => s.style?.fg === "t4")).toBe(false)
+  })
+
+  test("a question card waits out the guard too", async () => {
+    const clock = { t: 1_000_000 }
+    w = await world(undefined, undefined, { now: () => clock.t })
+    type(w.app, "ask me")
+    press(w.app, "enter")
+    await waitFor(() => w.app.cards.length > 0, "the question")
+    w.app.changed()
+    press(w.app, char("1"))
+    press(w.app, "enter")
+    expect(w.app.cards).toHaveLength(1)
+    clock.t += 1000
+    press(w.app, char("2"))
+    expect(w.app.cards).toEqual([])
+    await waitFor(() => sent(w, "session.answer").length > 0, "the answer")
+    expect(sent(w, "session.answer")[0]).toMatchObject({ answers: { "Which colour?": "Blue" } })
+  })
 })
