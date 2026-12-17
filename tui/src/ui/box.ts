@@ -7,7 +7,7 @@
 //   │ content                       │
 //   ╰───────── ↑↓ select · tab fill ─╯
 
-import { type Line, type Span, type Style, clip, fill, plain, span, width } from "../view/text"
+import { type Line, type Span, type Style, clip, cutTo, fill, plain, span, width } from "../view/text"
 
 export interface BoxOptions {
   /** A title on the left of the top border. */
@@ -22,14 +22,18 @@ export interface BoxOptions {
 /** The dim border most boxes have. */
 export const DIM_BORDER: Style = { fg: "dim" }
 
-/** A border row: `left`, the title, a rule, the note, `right`; what does not fit goes. */
+/** A border row: `left`, the title, a rule, the note, `right`; a title too wide is cut, a note that does not fit goes. */
 function edge(left: string, right: string, columns: number, border: Style, title: Span[] = [], note: Span[] = []): Line {
   const room = columns - 2
+  const titleRoom = room - 4
+  if (width(plain(title)) > titleRoom) {
+    const style = title[0]?.style
+    title = titleRoom > 1 ? [span(cutTo(plain(title), titleRoom), style)] : []
+  }
   const t = title.length > 0 ? [span("─ ", border), ...title, span(" ", border)] : []
   const n = note.length > 0 ? [span(" ", border), ...note, span(" ─", border)] : []
   let parts: [Line, Line] = [t, n]
   if (width(plain([...t, ...n])) + 1 > room) parts = [t, []]
-  if (width(plain(parts[0])) + 1 > room) parts = [[], []]
   const used = width(plain([...parts[0], ...parts[1]]))
   return [span(left, border), ...parts[0], span("─".repeat(Math.max(0, room - used)), border), ...parts[1], span(right, border)]
 }
