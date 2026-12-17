@@ -91,7 +91,8 @@ The agent's worktree starts from `origin/<base>`, where `<base>` is, in
 order:
 
 1. `dispatch.base`, if set.
-2. When the chat's folder is a clone of the repo (its `origin` is it), the
+2. When the chat's folder is a clone of the repo (its `origin` URL ends in
+   exactly `<owner>/<name>`, with or without `.git`), the
    current branch's upstream on `origin`
    (`git rev-parse --abbrev-ref --symbolic-full-name @{u}`, e.g.
    `origin/preview-iteration02`), if GitHub has that branch
@@ -124,13 +125,16 @@ folder):
 - `gh pr list --repo <repo> --head dispatch/<n> --state all --json state`
   finds its pull request. If one is open, or there is none, it stays.
 - A worktree whose agent session is still running stays.
-- If the pull request is merged or closed and
-  `git status --porcelain` in it is empty, H7 finds its clone from the
-  worktree itself (`git rev-parse --git-common-dir`) and there runs
+- If the pull request is merged or closed, `git status --porcelain` in
+  it is empty, and neither the worktree's HEAD nor the branch
+  `dispatch/<n>` has a commit that no pull request of the branch has
+  (`git rev-list --count HEAD dispatch/<n> --not <head of each pull
+  request>`), H7 finds its clone from the worktree itself
+  (`git rev-parse --git-common-dir`) and there runs
   `git worktree remove <path>`, `git branch -D dispatch/<n>` and
   `git worktree prune`.
-- With uncommitted changes it stays, and `/dispatch status` and
-  `/dispatch clean` say so.
+- With uncommitted changes, or commits its pull request does not have,
+  it stays, and `/dispatch status` and `/dispatch clean` say so.
 
 ## Settings
 

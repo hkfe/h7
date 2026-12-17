@@ -147,6 +147,24 @@ function prompt.branch(number: number): string
   return "dispatch/" .. tostring(number)
 end
 
+-- Whether the remote `url` (https, ssh or `git@host:` form) is the repo
+-- `repo` ("owner/name"): its last two path parts, without `.git`, are
+-- exactly the owner and the name, case ignored. `hkfe/h7-site` is not
+-- `hkfe/h7`.
+function prompt.same_repo(url: string?, repo: string): boolean
+  local u = string.lower(url or "")
+  u = string.gsub(u, "^%s+", "")
+  u = string.gsub(u, "%s+$", "")
+  u = string.gsub(u, "\\", "/")
+  u = string.gsub(u, "/+$", "")
+  u = string.gsub(u, "%.git$", "")
+  local owner, name = string.match(u, "([^/:]+)[/:]([^/:]+)$")
+  if not owner or not name then
+    return false
+  end
+  return owner .. "/" .. name == string.lower(repo)
+end
+
 -- The issue's body: the marker, the banner, the report, the summary and
 -- the debug details.
 function prompt.body(message: string, summary: string, details: string): string
