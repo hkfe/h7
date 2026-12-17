@@ -19,7 +19,9 @@ pub struct Parser {
     session_id: Option<String>,
     context_tokens: u64,
     /// The last message id seen of each subagent, so each of its messages
-    /// counts its tokens once.
+    /// counts its tokens once. A message that streams (`message_start`)
+    /// is recorded here first, so its assistant lines, which carry only the
+    /// early usage snapshot, count nothing; its `message_delta` counts.
     nested_messages: HashMap<String, String>,
 }
 
@@ -44,7 +46,10 @@ impl Parser {
         };
         match value["type"].as_str().unwrap_or_default() {
             "system" => self.system(&value),
-            "stream_event" => nest(&value, stream_event(&value)),
+            "stream_event" => match value["parent_tool_use_id"].as_str() {
+                Some(parent) => self.nested_stream_event(parent, &value),
+                None => stream_event(&value),
+            },
             "assistant" => self.assistant(&value),
             "user" => nest(&value, tool_results(&value)),
             "control_request" => control_request(&value),
@@ -105,7 +110,26 @@ impl Parser {
         assistant_blocks(value)
     }
 
-    /// A subagent's message: its blocks, and its tokens once per message.
+    /// A subagent's streaming event. Its text and thinking deltas are
+    /// skipped (its finished messages say the same); only `message_delta`
+    /// has the message's final output token count.
+    fn nested_stream_event(&mut self, parent: &str, value: &Value) -> Vec<Event> {
+        let event = &value["event"];
+        match event["type"].as_str().unwrap_or_default() {
+            "message_start" => {
+                if let Some(id) = event["message"]["id"].as_str() {
+                    self.nested_messages
+                        .insert(parent.to_string(), id.to_string());
+                }
+                Vec::new()
+            }
+            "message_delta" => nest(value, message_usage(event)),
+            _ => Vec::new(),
+        }
+    }
+
+    /// A subagent's message: its blocks, and its tokens once per message
+    /// when it does not stream (see `nested_messages`).
     fn nested_assistant(&mut self, parent: &str, value: &Value) -> Vec<Event> {
         let mut events = assistant_blocks(value);
         let id = string(&value["message"]["id"]);
@@ -158,13 +182,9 @@ fn assistant_blocks(value: &Value) -> Vec<Event> {
         .collect()
 }
 
-/// A streaming event. A subagent's are skipped: its finished messages
-/// say the same.
+/// A streaming event of the main chat.
 fn stream_event(value: &Value) -> Vec<Event> {
     let event = &value["event"];
-    if !value["parent_tool_use_id"].is_null() {
-        return Vec::new();
-    }
     match event["type"].as_str().unwrap_or_default() {
         "content_block_delta" => {}
         "content_block_start" => {
@@ -175,13 +195,7 @@ fn stream_event(value: &Value) -> Vec<Event> {
                 Vec::new()
             };
         }
-        "message_delta" => {
-            return event["usage"]["output_tokens"]
-                .as_u64()
-                .map(|output_tokens| Event::Usage { output_tokens })
-                .into_iter()
-                .collect();
-        }
+        "message_delta" => return message_usage(event),
         _ => return Vec::new(),
     }
     let delta = &event["delta"];
@@ -194,6 +208,15 @@ fn stream_event(value: &Value) -> Vec<Event> {
         }],
         _ => Vec::new(),
     }
+}
+
+/// A `message_delta` event's final output token count.
+fn message_usage(event: &Value) -> Vec<Event> {
+    event["usage"]["output_tokens"]
+        .as_u64()
+        .map(|output_tokens| Event::Usage { output_tokens })
+        .into_iter()
+        .collect()
 }
 
 /// A `tool_progress` line. The CLI sends them for long tools; when one
