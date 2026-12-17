@@ -828,7 +828,10 @@ impl State {
             } => {
                 status.busy = false;
                 status.context_tokens = *context_tokens;
-                status.context_window = (*context_window).max(status.context_window);
+                // The model's, which a model change can make smaller.
+                if *context_window > 0 {
+                    status.context_window = *context_window;
+                }
                 status.cost_usd = *cost_usd;
             }
             Event::Ended { .. } => {

@@ -22,6 +22,9 @@ pub struct Parser {
     model: String,
     mode: String,
     context_tokens: u64,
+    /// The model of the main agent's last message, whose context window
+    /// `result` reports (subagents and helper calls use others).
+    main_model: String,
     /// The last message id seen of each subagent, so each of its messages
     /// counts its tokens once. A message that streams (`message_start`)
     /// is recorded here first, so its assistant lines, which carry only the
@@ -151,6 +154,11 @@ impl Parser {
         if let Some(parent) = value["parent_tool_use_id"].as_str() {
             return self.nested_assistant(parent, value);
         }
+        if let Some(model) = value["message"]["model"].as_str()
+            && model != "<synthetic>"
+        {
+            self.main_model = model.to_string();
+        }
         let usage = &value["message"]["usage"];
         // A message the CLI makes itself (an API error, "Prompt is too
         // long") has model `<synthetic>` and a zeroed usage: it says
@@ -205,6 +213,21 @@ impl Parser {
         nest(value, events)
     }
 
+    /// The context window of the main agent's model among the models a
+    /// turn used: that of its last message, else the one `init` named,
+    /// else the largest.
+    fn context_window(&self, models: &serde_json::Map<String, Value>) -> Option<u64> {
+        let window = |model: &str| models.get(model)?["contextWindow"].as_u64();
+        (window(&self.main_model))
+            .or_else(|| window(&self.model))
+            .or_else(|| {
+                models
+                    .values()
+                    .filter_map(|m| m["contextWindow"].as_u64())
+                    .max()
+            })
+    }
+
     /// A `result` line: `TurnEnded`, after a notice with the reason when
     /// the turn failed.
     fn result(&mut self, value: &Value) -> Vec<Event> {
@@ -217,7 +240,7 @@ impl Parser {
         }
         let context_window = value["modelUsage"]
             .as_object()
-            .and_then(|models| models.values().find_map(|m| m["contextWindow"].as_u64()))
+            .and_then(|models| self.context_window(models))
             .unwrap_or(0);
         events.push(Event::TurnEnded {
             usage: value["usage"].clone(),
