@@ -60,7 +60,7 @@ mod windows {
     /// anonymous ones, open it for reading.
     fn owner_only() -> io::Result<Vec<u16>> {
         let sid = current_user_sid()?;
-        Ok(format!("D:P(A;;GA;;;{sid})(A;;GA;;;SY)")
+        Ok(format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)")
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect())
