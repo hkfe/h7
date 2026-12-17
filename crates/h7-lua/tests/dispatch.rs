@@ -509,7 +509,12 @@ fn a_long_message_in_japanese_still_reaches_the_model() {
         fs::copy(&path, plugin.join(path.file_name().unwrap())).unwrap();
     }
     let fake = fake_claude().to_string_lossy().replace('\\', "\\\\");
-    fs::write(home.join("config.toml"), format!("claude = \"{fake}\"\n")).unwrap();
+    // The chat's prompts reach the issue only with `events = "full"`.
+    fs::write(
+        home.join("config.toml"),
+        format!("claude = \"{fake}\"\n\n[dispatch]\nevents = \"full\"\n"),
+    )
+    .unwrap();
     let chat = temp.path().join("chat");
     fs::create_dir_all(&chat).unwrap();
     let core = Arc::new(h7_core::Core::new(home.clone(), temp.path().join("claude")).unwrap());
