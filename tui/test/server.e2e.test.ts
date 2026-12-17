@@ -292,6 +292,7 @@ test.skipIf(!SERVER)(
           child = Bun.spawn([path], {
             env: { ...process.env, H7_HOME: home, CLAUDE_CONFIG_DIR: claudeDir },
             stdio: ["ignore", "ignore", "ignore"],
+            windowsHide: true,
           })
         },
       })
