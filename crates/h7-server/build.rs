@@ -2,12 +2,21 @@
 //! `plugin.toml` says `default = true`, with all its files. `src/seed.rs`
 //! seeds them from `$OUT_DIR/defaults.rs`, so the manifests are the one
 //! list of defaults.
+//!
+//! Also sets `H7_REGISTRY_REF`: the branch this binary is built from,
+//! where the plugin installer looks for the registry by default
+//! (`H7_BUILD_REF` overrides it; `master` when there is no branch).
 
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Where the registry is when nothing says otherwise.
+const FALLBACK_REF: &str = "master";
 
 fn main() {
+    println!("cargo:rustc-env=H7_REGISTRY_REF={}", build_ref());
     let registry = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
@@ -74,6 +83,47 @@ fn sorted(dir: &Path) -> Vec<PathBuf> {
         .collect();
     paths.sort();
     paths
+}
+
+/// The branch being built: `H7_BUILD_REF`, else git's current branch,
+/// else the branch CI builds (`GITHUB_HEAD_REF`, `GITHUB_REF_NAME`), else
+/// [`FALLBACK_REF`].
+fn build_ref() -> String {
+    for var in ["H7_BUILD_REF", "GITHUB_HEAD_REF", "GITHUB_REF_NAME"] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
+    let dir = env!("CARGO_MANIFEST_DIR");
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    // A checkout or commit changes HEAD: build again.
+    if let Some(head) = git(&["rev-parse", "--path-format=absolute", "--git-path", "HEAD"]) {
+        println!("cargo:rerun-if-changed={head}");
+    }
+    let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"]).filter(|b| b != "HEAD");
+    let chosen = var("H7_BUILD_REF")
+        .or(branch)
+        .or_else(|| var("GITHUB_HEAD_REF"))
+        .or_else(|| var("GITHUB_REF_NAME"))
+        .unwrap_or_else(|| FALLBACK_REF.to_string());
+    let chosen = chosen.trim();
+    // A ref is one plain token; anything odd falls back.
+    let plain = chosen
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c));
+    if plain && !chosen.is_empty() {
+        chosen.to_string()
+    } else {
+        FALLBACK_REF.to_string()
+    }
 }
 
 /// Every file under `dir`, by its `/`-separated path relative to it.

@@ -24,9 +24,12 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-#: Where the registry is: ``plugin-registry/`` of this repo, at a branch or tag.
+#: Where the registry is: ``plugin-registry/`` of this repo, at a branch or
+#: tag. The ref defaults to the branch h7-server was built from
+#: (``H7_DEFAULT_REF``, else ``$H7_SERVER --registry-ref``), else this.
 DEFAULT_REPO = "hkfe/h7"
 DEFAULT_REF = "master"
+REF = re.compile(r"^[A-Za-z0-9._/-]+$")
 RAW_URL = "https://raw.githubusercontent.com/{repo}/{ref}/plugin-registry"
 
 INDEX_FORMAT = 1
@@ -186,7 +189,7 @@ class Registry:
         base = registry or env.get("H7_REGISTRY") or config.get("registry")
         if base:
             return Registry(base)
-        ref = ref or env.get("H7_REGISTRY_REF") or config.get("registry_ref") or DEFAULT_REF
+        ref = ref or env.get("H7_REGISTRY_REF") or config.get("registry_ref") or built_ref(env)
         repo = config.get("registry_repo") or DEFAULT_REPO
         return Registry(RAW_URL.format(repo=repo, ref=urllib.parse.quote(ref, safe="")))
 
@@ -343,6 +346,25 @@ def resolve(names: list[str], registry: Registry, home: Home, h7_version: str | 
     for name in names:
         visit(name, [], True)
     return plan
+
+
+def built_ref(env) -> str:
+    """The branch h7-server was built from: ``H7_DEFAULT_REF`` (the server
+    passes it), else what ``$H7_SERVER --registry-ref`` says (``h7 plugin``),
+    else ``master``."""
+    ref = (env.get("H7_DEFAULT_REF") or "").strip()
+    server = env.get("H7_SERVER")
+    if not ref and server and Path(server).exists():
+        flags = CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        try:
+            done = subprocess.run(
+                [server, "--registry-ref"], capture_output=True, text=True, creationflags=flags, timeout=10
+            )
+            if done.returncode == 0:
+                ref = done.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            ref = ""
+    return ref if REF.match(ref) else DEFAULT_REF
 
 
 def reset_defaults(names: list[str], server: str | None, *, force: bool = False) -> list[str]:
