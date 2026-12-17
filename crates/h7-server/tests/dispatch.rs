@@ -28,6 +28,11 @@ struct World {
 }
 
 fn world(gh: Value) -> World {
+    world_with(gh, true)
+}
+
+/// A world whose config sets `dispatch.base` when `base` is true.
+fn world_with(gh: Value, base: bool) -> World {
     let tools = tempfile::tempdir().unwrap();
     let bin = fake_tools(tools.path(), &["gh", "git"]);
     let path = bin.to_string_lossy().into_owned();
@@ -37,10 +42,15 @@ fn world(gh: Value) -> World {
     let config = server.home.join("config.toml");
     let text = fs::read_to_string(&config).unwrap();
     let clone_str = clone.to_string_lossy().replace('\\', "\\\\");
+    let base = if base {
+        "base = \"preview-iteration02\"\n"
+    } else {
+        ""
+    };
     fs::write(
         &config,
         format!(
-            "{text}[dispatch]\nclone = \"{clone_str}\"\nbase = \"preview-iteration02\"\n\n\
+            "{text}[dispatch]\nclone = \"{clone_str}\"\n{base}\n\
              [plugins.allowed]\ndispatch = [\"model\", \"run:gh\", \"run:git\", \"agents\", \"bypass\"]\n"
         ),
     )
@@ -89,6 +99,7 @@ fn world(gh: Value) -> World {
             "gh pr list": { "stdout": "40 preview-iteration02\n" },
             "gh pr view": { "stdout": PR_BODY },
             "git rev-parse": { "stdout": "abc1234\n" },
+            "gh issue view": { "stdout": "## Debug details\n\n- H7: 0.2.0\n- Base: `preview-iteration02`, from dispatch.base\n- System: x\n" },
         })
         .to_string(),
     )
@@ -163,7 +174,10 @@ async fn answer(
         .map(|span| span["text"].as_str().unwrap())
         .collect();
     assert_eq!(text, format!(" {line}  Enter file · Esc cancel "));
-    assert_eq!(log(cwd).len(), filed, "filed before the answer");
+    let issues = (log(cwd).iter())
+        .filter(|c| c["args"][0] == "issue" && c["args"][1] == "create")
+        .count();
+    assert_eq!(issues, filed, "filed before the answer");
     let mut request =
         json!({"type":"ui.key","cwd":cwd,"key":key,"view":view,"columns":120,"rows":30});
     if let Some(id) = session_id {
@@ -190,6 +204,14 @@ fn log(dir: &Path) -> Vec<Value> {
         .unwrap_or_default()
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// The clone's `git` calls but the `git worktree list` of the cleanup
+/// that runs when the plugin loads.
+fn clone_log(dir: &Path) -> Vec<Value> {
+    (log(dir).into_iter())
+        .filter(|c| !(c["args"][0] == "worktree" && c["args"][1] == "list"))
         .collect()
 }
 
@@ -278,7 +300,7 @@ async fn dispatch_files_a_branded_issue_starts_an_agent_and_toasts_twice() {
     assert!(!body.contains("alice") && !body.contains("ghp_"), "{body}");
 
     // dispatch/<n>, without a slug, in <h7-home>/dispatch/worktrees/<n>.
-    let git = log(&w.clone);
+    let git = clone_log(&w.clone);
     assert_eq!(
         git[0]["args"],
         json!(["fetch", "origin", "preview-iteration02"])
@@ -328,6 +350,7 @@ async fn dispatch_files_a_branded_issue_starts_an_agent_and_toasts_twice() {
         "<!-- h7-dispatch v2 -->\nAutomated Internal Dispatch",
         "## Debug\n\n<!-- h7-dispatch-run -->\n- H7: ",
         "- Folder: HEAD `abc1234` on `dispatch/12`, base `preview-iteration02`",
+        "- Base: `preview-iteration02`, from dispatch.base\n",
         "- Agent: model ",
         "- Thread: s",
         "- Time: ",
@@ -507,7 +530,7 @@ async fn esc_cancels_without_filing_and_keeps_the_text() {
     assert_eq!(composed, "/dispatch it broke");
     assert!(pieces.iter().any(|p| p["kind"] == "close"), "{pieces:?}");
     assert!(log(&w.here).is_empty(), "{:?}", log(&w.here));
-    assert!(log(&w.clone).is_empty());
+    assert!(clone_log(&w.clone).is_empty());
 
     // Not kept as a dispatch, and the chat is free to send it again.
     let status = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"status"});
@@ -521,4 +544,254 @@ async fn esc_cancels_without_filing_and_keeps_the_text() {
         "Dispatched #12"
     );
     assert_eq!(log(&w.here).len(), 1);
+}
+
+// ---------------------------------------------------------------- the base
+
+/// Dispatches "it broke" with no `dispatch.base`, `here` answering as
+/// `here`; the issue's body, the git calls in the clone and the agent's
+/// instructions, and the calls made in `here`.
+async fn dispatch_without_base(mut here: Value) -> (String, Vec<Value>, String, Vec<Value>) {
+    here["gh issue create"] = json!({ "stdout": "https://github.com/hkfe/h7/issues/12\n" });
+    let w = world_with(here, false);
+    let mut client = w.server.client().await;
+    let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"it broke"});
+    client.request(run).await.unwrap();
+    answer(&mut client, &w.here, None, FILE_12, "enter", 0).await;
+    let mut seen = Vec::new();
+    assert_eq!(
+        toast(&mut client, "Dispatched", &mut seen).await,
+        "Dispatched #12"
+    );
+    let calls = log(&w.here);
+    let body = (calls.iter()).find(|c| c["args"][0] == "issue").unwrap()["input"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let prompt = eventually("prompt", || {
+        fs::read_to_string(w.worktree.join("fake-claude.log"))
+            .ok()
+            .filter(|log| log.contains("Never merge"))
+    })
+    .await;
+    (body, clone_log(&w.clone), prompt, calls)
+}
+
+fn based_on(git: &[Value], base: &str) {
+    assert_eq!(git[0]["args"], json!(["fetch", "origin", base]));
+    assert_eq!(git[1]["args"][5], format!("origin/{base}"));
+}
+
+fn called(calls: &[Value], args: Value) -> bool {
+    calls.iter().any(|c| c["args"] == args)
+}
+
+// (b): this folder tracks origin/feature-x, which GitHub has; its HEAD is
+// ahead and dirty, which the issue and the agent hear, but the work
+// starts from origin/feature-x.
+#[tokio::test]
+async fn the_base_is_the_checkouts_upstream_cross_checked() {
+    let (body, git, prompt, calls) = dispatch_without_base(json!({
+        "git remote get-url origin": { "stdout": "https://github.com/hkfe/h7.git\n" },
+        "git rev-parse --abbrev-ref": { "stdout": "origin/feature-x\n" },
+        "gh api repos/hkfe/h7/branches/feature-x": { "stdout": "feature-x\n" },
+        "git rev-parse --short": { "stdout": "abc1234\n" },
+        "git rev-list": { "stdout": "0\t2\n" },
+        "git status": { "stdout": " M src/lib.rs\n" }
+    }))
+    .await;
+    based_on(&git, "feature-x");
+    let line = "`feature-x` from your checkout; HEAD `abc1234` is 2 commits ahead of \
+                origin/feature-x (unpushed), with uncommitted changes; the fix starts from \
+                origin/feature-x";
+    assert!(body.contains(&format!("- Base: {line}\n")), "{body}");
+    assert!(
+        prompt.contains(&format!("Base check of the reporter's checkout: {line}.")),
+        "{prompt}"
+    );
+    assert!(called(
+        &calls,
+        json!(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+    ));
+    assert!(called(
+        &calls,
+        json!([
+            "rev-list",
+            "--left-right",
+            "--count",
+            "origin/feature-x...HEAD"
+        ])
+    ));
+    assert!(!called(
+        &calls,
+        json!(["api", "repos/hkfe/h7", "--jq", ".default_branch"])
+    ));
+}
+
+// (b) falls through to (c): a branch without an upstream gets the repo's
+// default branch.
+#[tokio::test]
+async fn a_branch_without_upstream_gets_the_default_branch() {
+    let (body, git, _, calls) = dispatch_without_base(json!({
+        "git remote get-url origin": { "stdout": "git@github.com:hkfe/h7.git\n" },
+        "git rev-parse --abbrev-ref": {
+            "stderr": "fatal: no upstream configured for branch 'local'\n", "code": 128
+        },
+        "gh api repos/hkfe/h7": { "stdout": "staging\n" }
+    }))
+    .await;
+    based_on(&git, "staging");
+    assert!(
+        body.contains("- Base: `staging`, the repo's default branch\n"),
+        "{body}"
+    );
+    assert!(!calls.iter().any(|c| c["args"][0] == "api"
+        && c["args"][1].as_str().unwrap().contains("/branches/")));
+}
+
+// (b) falls through to (c), which fails: a branch GitHub does not have,
+// and no default branch to read, gives master.
+#[tokio::test]
+async fn a_branch_missing_on_the_remote_falls_back_to_master() {
+    let (body, git, _, calls) = dispatch_without_base(json!({
+        "git remote get-url origin": { "stdout": "https://github.com/hkfe/h7\n" },
+        "git rev-parse --abbrev-ref": { "stdout": "origin/gone\n" },
+        "gh api repos/hkfe/h7/branches/gone": { "stderr": "HTTP 404: Branch not found", "code": 1 },
+        "gh api repos/hkfe/h7": { "stderr": "HTTP 503", "code": 1 }
+    }))
+    .await;
+    based_on(&git, "master");
+    assert!(
+        body.contains("- Base: `master` (the repo's default branch could not be read)\n"),
+        "{body}"
+    );
+    assert!(called(
+        &calls,
+        json!(["api", "repos/hkfe/h7", "--jq", ".default_branch"])
+    ));
+    assert!(!called(
+        &calls,
+        json!(["rev-list", "--left-right", "--count", "origin/gone...HEAD"])
+    ));
+}
+
+// ---------------------------------------------------------------- cleanup
+
+/// Worktrees 21 (merged), 22 (open) and 23 (merged, with uncommitted
+/// changes) of the clone, each answering for itself.
+fn finished_worktrees(w: &World) -> Vec<PathBuf> {
+    let root = w.server.home.join("dispatch").join("worktrees");
+    let mut list = format!(
+        "worktree {}\nHEAD 0000000\nbranch refs/heads/master\n",
+        w.clone.display()
+    );
+    let mut paths = Vec::new();
+    for (n, state, status) in [
+        (21, "MERGED", ""),
+        (22, "OPEN", ""),
+        (23, "MERGED", " M src/lib.rs\n"),
+    ] {
+        let path = root.join(n.to_string());
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join("fake-cli.json"),
+            json!({
+                "gh pr list": { "stdout": format!("[{{\"state\":\"{state}\"}}]\n") },
+                "git status": { "stdout": status },
+                "git rev-parse --git-common-dir": {
+                    "stdout": format!("{}\n", w.clone.join(".git").display())
+                },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        list.push_str(&format!(
+            "\nworktree {}\nHEAD 1111111\nbranch refs/heads/dispatch/{n}\n",
+            path.display()
+        ));
+        paths.push(path);
+    }
+    fs::write(
+        w.clone.join("fake-cli.json"),
+        json!({
+            "git worktree add": { "mkdir_arg": 4 },
+            "git worktree list": { "stdout": list },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    paths
+}
+
+#[tokio::test]
+async fn clean_removes_finished_worktrees_and_keeps_the_rest() {
+    let w = world(json!({}));
+    let paths = finished_worktrees(&w);
+    let mut client = w.server.client().await;
+    let clean = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"clean"});
+    client.request(clean).await.unwrap();
+    let mut seen = Vec::new();
+    let (text, _) = next_toast(&mut client, &mut seen).await;
+    assert_eq!(
+        text,
+        "Dispatch cleanup: removed #21; kept #22 (pull request open), #23 (uncommitted changes)"
+    );
+
+    // Each pull request is looked up by its branch.
+    assert!(called(
+        &log(&paths[0]),
+        json!([
+            "pr",
+            "list",
+            "--repo",
+            "hkfe/h7",
+            "--head",
+            "dispatch/21",
+            "--state",
+            "all",
+            "--json",
+            "state"
+        ])
+    ));
+    // 21 goes, from the clone that owns it, with its branch.
+    let git = log(&w.clone);
+    let removed = |n: usize| {
+        git.iter().any(|c| {
+            c["args"][0] == "worktree"
+                && c["args"][1] == "remove"
+                && PathBuf::from(c["args"][2].as_str().unwrap()) == paths[n]
+        })
+    };
+    assert!(removed(0), "{git:?}");
+    assert!(
+        called(&git, json!(["branch", "-D", "dispatch/21"])),
+        "{git:?}"
+    );
+    assert!(called(&git, json!(["worktree", "prune"])), "{git:?}");
+    // The open one and the dirty one stay, branches too.
+    assert!(!removed(1) && !removed(2), "{git:?}");
+    for n in [22, 23] {
+        assert!(
+            !called(&git, json!(["branch", "-D", format!("dispatch/{n}")])),
+            "{git:?}"
+        );
+    }
+    // The open one is never even checked for changes.
+    assert!(!called(&log(&paths[1]), json!(["status", "--porcelain"])));
+}
+
+#[tokio::test]
+async fn status_cleans_up_and_reports_a_dirty_worktree() {
+    let w = world(json!({}));
+    finished_worktrees(&w);
+    let mut client = w.server.client().await;
+    let status = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"status"});
+    client.request(status).await.unwrap();
+    let text = notice(&mut client).await;
+    assert!(text.starts_with("No dispatches"), "{text}");
+    assert!(
+        text.contains("\nCleanup: removed #21; kept #23 (uncommitted changes)"),
+        "{text}"
+    );
+    assert!(!text.contains("#22"), "{text}");
 }

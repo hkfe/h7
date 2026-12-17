@@ -20,14 +20,20 @@
 --    agent is done, one more: the pull request's link, or what failed.
 --    H7 fills the pull request's Debug section with the agent's run.
 --
--- `/dispatch status` lists this folder's recent dispatches.
+-- `/dispatch status` lists this folder's recent dispatches, after cleaning
+-- up finished ones: the worktree and branch of each dispatch whose pull
+-- request is merged or closed go, unless it has uncommitted changes (kept
+-- and reported). `/dispatch clean` does that alone and says what it did.
+-- It also runs at load, in the background, once gh and git are allowed.
 -- `/dispatch edit` + newline + title + blank line + body files that text
 -- as it is (scrubbed), without the model, after the same one-line ask.
 --
 -- config.toml:
 --   [dispatch]
 --   repo = "hkfe/h7"     -- where issues and pull requests go
---   base = "..."         -- the branch to fix; default: the one H7 was built from
+--   base = "..."         -- the branch to fix; default: this folder's branch's
+--                        -- upstream on origin when this is a clone of the
+--                        -- repo and GitHub has it, else the repo's default
 --   clone = "..."        -- a clone of the repo to make worktrees in; default:
 --                        -- this folder if it is one, else <h7-home>/dispatch/<repo>
 --   model = "haiku"      -- the model that writes the summary
@@ -130,11 +136,12 @@ local function describe(event): string?
   return nil
 end
 
-local function details(ctx): string
+local function details(ctx, base: string): string
   local about = h7.about()
   local lines = {
     "- H7: " .. about.version .. (if about.ref ~= "" then " (built from `" .. about.ref .. "`)" else ""),
     "- System: " .. about.os .. " " .. about.arch,
+    "- Base: " .. base,
   }
   local session = ctx.session
   if session then
@@ -240,9 +247,15 @@ local function finish(run, event, ctx)
         if not ok(viewed) then
           return
         end
-        local body = prompt.with_run(viewed.stdout, prompt.run(info))
-        local edit = { "pr", "edit", number, "--repo", repo, "--body-file", "-" }
-        h7.run({ cmd = "gh", args = edit, input = body }, function() end)
+        -- The base cross-check of the reporter's checkout, from the issue.
+        local issue = { "issue", "view", tostring(run.number), "--repo", repo, "--json", "body", "--jq", ".body" }
+        h7.run({ cmd = "gh", args = issue }, function(filed, ctx)
+          local line = if ok(filed) then string.match("\n" .. filed.stdout, "\n%- Base: ([^\n]+)") else nil
+          info.base_check = if line then sanitize.scrub((string.gsub(line, "%s+$", ""))) else nil
+          local body = prompt.with_run(viewed.stdout, prompt.run(info))
+          local edit = { "pr", "edit", number, "--repo", repo, "--body-file", "-" }
+          h7.run({ cmd = "gh", args = edit, input = body }, function() end)
+        end)
       end)
     end)
   end)
@@ -365,6 +378,7 @@ local function start_agent(record, issue, clone: string, ctx)
           number = n,
           branch = branch,
           base = base,
+          check = issue.check,
           title = prompt.pr_title(n, issue.kind, issue.title),
           rounds = REVIEW_ROUNDS,
           ci_rounds = CI_ROUNDS,
@@ -418,25 +432,99 @@ local function with_clone(record, issue, ctx, next)
   end)
 end
 
--- The branch to fix: dispatch.base, else the one H7 was built from if the
--- repo has it, else master.
-local function with_base(issue, ctx, next)
+-- The trimmed stdout of a run that went well, else nil.
+local function out(result): string?
+  if not ok(result) then
+    return nil
+  end
+  local text = string.gsub(string.gsub(result.stdout or "", "^%s+", ""), "%s+$", "")
+  return if text ~= "" then text else nil
+end
+
+-- The branch to fix, as {branch, line}: `line` says where it came from,
+-- for the issue's Debug details and the agent. In order: dispatch.base;
+-- else, when this folder is a clone of the repo, its branch's upstream on
+-- origin, if GitHub has it (cross-checked against the local HEAD: the
+-- work starts from origin/<b>, never from unpushed commits); else the
+-- repo's default branch; else master.
+local function find_base(repo: string, ctx, next)
   local configured = setting("base")
   if configured then
-    return next(configured, ctx)
+    return next({ branch = configured, line = "`" .. configured .. "`, from dispatch.base" }, ctx)
   end
-  local built = h7.about().ref
-  if built == "" then
-    return next("master", ctx)
+  local function default(ctx)
+    local args = { "api", "repos/" .. repo, "--jq", ".default_branch" }
+    h7.run({ cmd = "gh", args = args }, function(found, ctx)
+      local branch = out(found)
+      if branch and not string.find(branch, "%s") then
+        return next({ branch = branch, line = "`" .. branch .. "`, the repo's default branch" }, ctx)
+      end
+      next({ branch = "master", line = "`master` (the repo's default branch could not be read)" }, ctx)
+    end)
   end
-  local args = { "api", "repos/" .. issue.repo .. "/branches/" .. built, "--jq", ".name" }
-  h7.run({ cmd = "gh", args = args }, function(found, ctx)
-    next(if ok(found) then built else "master", ctx)
+  h7.run({ cmd = "git", args = { "remote", "get-url", "origin" } }, function(remote, ctx)
+    local url = string.lower(out(remote) or "")
+    if not string.find(url, string.lower(repo), 1, true) then
+      return default(ctx)
+    end
+    local upstream = { "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}" }
+    h7.run({ cmd = "git", args = upstream }, function(tracked, ctx)
+      -- Detached, or no upstream, or one on another remote.
+      local branch = string.match(out(tracked) or "", "^origin/(%S+)$")
+      if not branch then
+        return default(ctx)
+      end
+      local args = { "api", "repos/" .. repo .. "/branches/" .. branch, "--jq", ".name" }
+      h7.run({ cmd = "gh", args = args }, function(found, ctx)
+        if not ok(found) then
+          return default(ctx)
+        end
+        local origin = "origin/" .. branch
+        h7.run({ cmd = "git", args = { "rev-parse", "--short", "HEAD" } }, function(head, ctx)
+          local count = { "rev-list", "--left-right", "--count", origin .. "...HEAD" }
+          h7.run({ cmd = "git", args = count }, function(counted, ctx)
+            h7.run({ cmd = "git", args = { "status", "--porcelain" } }, function(status, ctx)
+              local behind, ahead = string.match(out(counted) or "", "^(%d+)%s+(%d+)$")
+              behind, ahead = tonumber(behind), tonumber(ahead)
+              local function commits(n: number): string
+                return tostring(n) .. (if n == 1 then " commit" else " commits")
+              end
+              local parts = {}
+              if ahead and ahead > 0 then
+                table.insert(parts, commits(ahead) .. " ahead")
+              end
+              if behind and behind > 0 then
+                table.insert(parts, commits(behind) .. " behind")
+              end
+              local dirty = out(status) ~= nil
+              local state
+              if not behind then
+                state = "could not be compared with " .. origin
+              elseif #parts == 0 then
+                state = "matches " .. origin
+              else
+                state = "is " .. table.concat(parts, " and ") .. " of " .. origin
+                  .. (if (ahead or 0) > 0 then " (unpushed)" else "")
+              end
+              if dirty then
+                state ..= ", with uncommitted changes"
+              end
+              local line = string.format("`%s` from your checkout; HEAD `%s` %s", branch,
+                out(head) or "?", state)
+              if dirty or (ahead or 0) > 0 or not behind then
+                line ..= "; the fix starts from " .. origin
+              end
+              next({ branch = branch, line = line }, ctx)
+            end)
+          end)
+        end)
+      end)
+    end)
   end)
 end
 
 -- Files the issue, then starts its agent. `issue` is {repo, title (bare),
--- kind, body}.
+-- kind, body, base, check}.
 local function post(record, issue, ctx)
   local args = { "issue", "create", "--repo", issue.repo, "--title", prompt.issue_title(issue.title),
     "--body-file", "-" }
@@ -463,11 +551,8 @@ local function post(record, issue, ctx)
     end
     record.number = n
     record.url = url
-    with_base(issue, ctx, function(base, ctx)
-      issue.base = base
-      with_clone(record, issue, ctx, function(clone, ctx)
-        start_agent(record, issue, clone, ctx)
-      end)
+    with_clone(record, issue, ctx, function(clone, ctx)
+      start_agent(record, issue, clone, ctx)
     end)
   end
   local labelled = table.clone(args)
@@ -580,11 +665,242 @@ h7.on("closed", function(_, ctx)
   filing[chat_key(ctx)] = nil
 end)
 
+-- ---------------------------------------------------------------- cleanup
+
+-- A path to compare: forward slashes, lower case, no trailing slash.
+local function same_path(path: string): string
+  local p = string.lower((string.gsub(path, "\\", "/")))
+  return (string.gsub(p, "/+$", ""))
+end
+
+local function worktrees_dir(): string
+  return h7.fs.join(h7.fs.join(h7.about().home, "dispatch"), "worktrees")
+end
+
+-- Runs `step(item, done)` for each item in turn, then `finished(ctx)`.
+local function each(items, step, finished, ctx)
+  local i = 0
+  local function go(ctx)
+    i += 1
+    if i > #items then
+      return finished(ctx)
+    end
+    step(items[i], ctx, go)
+  end
+  go(ctx)
+end
+
+-- The clones dispatch worktrees may come from: dispatch.clone, else this
+-- folder when it is a clone of the repo; and the one under the H7 home.
+local function with_clones(repo: string, ctx, next)
+  local clones = {}
+  local home = h7.fs.join(h7.fs.join(h7.about().home, "dispatch"), (string.gsub(repo, "/", "-")))
+  local function add_home(ctx)
+    if h7.fs.read(h7.fs.join(home, ".git")) or h7.fs.read(h7.fs.join(h7.fs.join(home, ".git"), "HEAD")) then
+      table.insert(clones, home)
+    end
+    next(clones, ctx)
+  end
+  local configured = setting("clone")
+  if configured then
+    table.insert(clones, configured)
+    return add_home(ctx)
+  end
+  h7.run({ cmd = "git", args = { "remote", "get-url", "origin" } }, function(remote, ctx)
+    local url = string.lower(remote.stdout or "")
+    if not (ok(remote) and string.find(url, string.lower(repo), 1, true)) then
+      return add_home(ctx)
+    end
+    h7.run({ cmd = "git", args = { "rev-parse", "--show-toplevel" } }, function(top, ctx)
+      if ok(top) then
+        table.insert(clones, (string.gsub(top.stdout, "%s+$", "")))
+      end
+      add_home(ctx)
+    end)
+  end)
+end
+
+-- The dispatch worktrees (<h7-home>/dispatch/worktrees/<n>) the clones
+-- know, as issue numbers, lowest first. (Plugins cannot list a folder,
+-- so `git worktree list` of each clone finds them.)
+local function with_worktrees(repo: string, ctx, next)
+  with_clones(repo, ctx, function(clones, ctx)
+    local seen: { [number]: boolean } = {}
+    local found = {}
+    local under = same_path(worktrees_dir()) .. "/"
+    each(clones, function(clone, ctx, done)
+      h7.run({ cmd = "git", args = { "worktree", "list", "--porcelain" }, cwd = clone }, function(listed, ctx)
+        for line in string.gmatch(if ok(listed) then listed.stdout else "", "[^\r\n]+") do
+          local path = string.match(line, "^worktree (.+)$")
+          if path then
+            path = same_path(path)
+            local n = string.sub(path, 1, #under) == under and tonumber(string.sub(path, #under + 1))
+            if n and not seen[n] then
+              seen[n] = true
+              table.insert(found, n)
+            end
+          end
+        end
+        done(ctx)
+      end)
+    end, function(ctx)
+      table.sort(found)
+      next(found, ctx)
+    end, ctx)
+  end)
+end
+
+-- Folders with a background session still running in them.
+local function live_folders(): { [string]: boolean }
+  local live = {}
+  for _, s in h7.sessions() do
+    if s.background and not s.background.ended and s.cwd then
+      live[same_path(s.cwd)] = true
+    end
+  end
+  return live
+end
+
+-- Checks one worktree and removes it when its pull request is merged or
+-- closed, it has no uncommitted changes and no agent runs in it. Calls
+-- `done(ctx)` after adding to `result` {removed = {n}, kept = {{n, why}}}.
+local function clean_one(repo: string, n: number, result, ctx, done)
+  local path = h7.fs.join(worktrees_dir(), tostring(n))
+  local branch = prompt.branch(n)
+  local function keep(reason: string, ctx)
+    table.insert(result.kept, { n = n, why = reason })
+    done(ctx)
+  end
+  if live_folders()[same_path(path)] then
+    return keep("agent still running", ctx)
+  end
+  local list = { "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "state" }
+  h7.run({ cmd = "gh", args = list, cwd = path }, function(found, ctx)
+    if not ok(found) then
+      return keep("could not read its pull request: " .. why(found), ctx)
+    end
+    local states = {}
+    for state in string.gmatch(found.stdout, "\"state\"%s*:%s*\"(%u+)\"") do
+      states[state] = true
+    end
+    if states.OPEN then
+      return keep("pull request open", ctx)
+    elseif not (states.MERGED or states.CLOSED) then
+      return keep("no pull request yet", ctx)
+    end
+    h7.run({ cmd = "git", args = { "status", "--porcelain" }, cwd = path }, function(status, ctx)
+      if not ok(status) then
+        return keep("git status failed: " .. why(status), ctx)
+      elseif string.find(status.stdout, "%S") then
+        return keep("uncommitted changes", ctx)
+      end
+      -- The clone that owns it, from the worktree itself.
+      h7.run({ cmd = "git", args = { "rev-parse", "--git-common-dir" }, cwd = path }, function(common, ctx)
+        local dir = if ok(common) then string.gsub(common.stdout, "%s+$", "") else ""
+        if dir == "" then
+          return keep("not a git worktree: " .. why(common), ctx)
+        end
+        if not (string.match(dir, "^%a:") or string.match(dir, "^[/\\]")) then
+          dir = h7.fs.join(path, dir)
+        end
+        local clone = if string.match(dir, "[/\\]%.git[/\\]?$") then h7.fs.parent(dir) or dir else dir
+        local remove = { "worktree", "remove", path }
+        h7.run({ cmd = "git", args = remove, cwd = clone }, function(removed, ctx)
+          if not ok(removed) then
+            return keep("git worktree remove failed: " .. why(removed), ctx)
+          end
+          table.insert(result.removed, n)
+          h7.run({ cmd = "git", args = { "branch", "-D", branch }, cwd = clone }, function(_, ctx)
+            h7.run({ cmd = "git", args = { "worktree", "prune" }, cwd = clone }, function(_, ctx)
+              done(ctx)
+            end)
+          end)
+        end)
+      end)
+    end)
+  end)
+end
+
+-- One cleanup at a time: callers that come while it runs get its result
+-- (unless it has been stuck for 15 minutes).
+local cleaning: { any }? = nil
+local cleaning_since = 0
+
+-- Removes the worktrees (and branches) of finished dispatches; calls
+-- `next(result, ctx)` with {removed = {n}, kept = {{n, why}}}.
+local function cleanup(ctx, next)
+  if cleaning and os.time() - cleaning_since < 900 then
+    table.insert(cleaning, next)
+    return
+  end
+  local waiting = { next }
+  cleaning = waiting
+  cleaning_since = os.time()
+  local repo = setting("repo", "hkfe/h7") :: string
+  local result = { removed = {}, kept = {} }
+  with_worktrees(repo, ctx, function(numbers, ctx)
+    each(numbers, function(n, ctx, done)
+      clean_one(repo, n, result, ctx, done)
+    end, function(ctx)
+      cleaning = nil
+      for _, call in waiting do
+        call(result, ctx)
+      end
+    end, ctx)
+  end)
+end
+
+-- `removed #12; kept #13 (pull request open)`; only the kept ones that
+-- need a look when `all` is false.
+local function cleaned(result, all: boolean): string?
+  local parts = {}
+  if #result.removed > 0 then
+    local list = {}
+    for _, n in result.removed do
+      table.insert(list, "#" .. n)
+    end
+    table.insert(parts, "removed " .. table.concat(list, ", "))
+  end
+  local kept = {}
+  for _, k in result.kept do
+    local plain = k.why == "pull request open" or k.why == "no pull request yet" or k.why == "agent still running"
+    if all or not plain then
+      table.insert(kept, string.format("#%d (%s)", k.n, k.why))
+    end
+  end
+  if #kept > 0 then
+    table.insert(parts, "kept " .. table.concat(kept, ", "))
+  end
+  return if #parts > 0 then table.concat(parts, "; ") else nil
+end
+
+-- At load, once the user already let the plugin run gh and git (it never
+-- asks from here): clean up in the background, quietly.
+do
+  local allowed = h7.config("plugins.allowed.dispatch")
+  local may = { git = false, gh = false }
+  if type(allowed) == "table" then
+    for _, p in allowed do
+      if p == "run:git" then
+        may.git = true
+      elseif p == "run:gh" then
+        may.gh = true
+      end
+    end
+  end
+  if may.git and may.gh then
+    if not pcall(cleanup, {}, function() end) then
+      cleaning = nil
+    end
+  end
+end
+
 -- ---------------------------------------------------------------- the command
 
-local function status(ctx)
+local function status(ctx, cleanup_line: string?)
+  local after = if cleanup_line then "\nCleanup: " .. cleanup_line else ""
   if #dispatches == 0 then
-    return ctx.notify("No dispatches from this folder since H7 started.")
+    return ctx.notify("No dispatches from this folder since H7 started." .. after)
   end
   local live = {}
   for _, s in h7.sessions() do
@@ -609,7 +925,7 @@ local function status(ctx)
     local number = if r.number then "#" .. r.number else "#?"
     table.insert(lines, string.format("  %s %s: %s", number, one_line(r.title, 50), what))
   end
-  ctx.notify(table.concat(lines, "\n"))
+  ctx.notify(table.concat(lines, "\n") .. after)
 end
 
 local function edit(text: string, again: string, ctx)
@@ -625,22 +941,34 @@ local function edit(text: string, again: string, ctx)
   if not record then
     return
   end
-  confirm(record, {
-    repo = setting("repo", "hkfe/h7") :: string,
-    title = clean,
-    kind = "fix",
-    body = prompt.branded(sanitize.scrub(body)),
-  }, again, ctx)
+  local repo = setting("repo", "hkfe/h7") :: string
+  find_base(repo, ctx, function(base, ctx)
+    confirm(record, {
+      repo = repo,
+      title = clean,
+      kind = "fix",
+      body = prompt.branded(sanitize.scrub(body)),
+      base = base.branch,
+      check = sanitize.scrub(base.line),
+    }, again, ctx)
+  end)
 end
 
 h7.command("dispatch", "Report a problem: files an issue and has an agent fix it", function(args, ctx)
   local message = string.gsub(args or "", "^%s+", "")
   message = string.gsub(message, "%s+$", "")
   if message == "" then
-    return ctx.notify("usage: /dispatch <what went wrong> · /dispatch status", "warn")
+    return ctx.notify("usage: /dispatch <what went wrong> · /dispatch status · /dispatch clean", "warn")
   end
   if message == "status" then
-    return status(ctx)
+    return cleanup(ctx, function(result, ctx)
+      status(ctx, cleaned(result, false))
+    end)
+  end
+  if message == "clean" then
+    return cleanup(ctx, function(result, ctx)
+      toast(ctx, "Dispatch cleanup: " .. (cleaned(result, true) or "no worktrees to clean"))
+    end)
   end
   local rest = string.match(message, "^edit%s*\n(.*)$")
   if rest then
@@ -652,18 +980,22 @@ h7.command("dispatch", "Report a problem: files an issue and has an agent fix it
     return
   end
   local repo = setting("repo", "hkfe/h7") :: string
-  local info = sanitize.scrub(details(ctx))
-  local model = setting("model", "haiku")
-  h7.complete({ model = model, prompt = prompt.summary(clean, info), max_tokens = 300 }, function(answer, ctx)
-    local title, summary, kind = prompt.parse(answer.text)
-    title = sanitize.scrub(title or one_line(clean, 70))
-    if summary then
-      summary = sanitize.scrub(summary)
-    else
-      summary = "(no summary: " .. sanitize.scrub(answer.error or "the model gave none") .. ")"
-    end
-    record.title = title
-    local issue = { repo = repo, title = title, kind = kind, body = prompt.body(clean, summary, info) }
-    confirm(record, issue, "/dispatch " .. message, ctx)
+  find_base(repo, ctx, function(base, ctx)
+    local check = sanitize.scrub(base.line)
+    local info = sanitize.scrub(details(ctx, check))
+    local model = setting("model", "haiku")
+    h7.complete({ model = model, prompt = prompt.summary(clean, info), max_tokens = 300 }, function(answer, ctx)
+      local title, summary, kind = prompt.parse(answer.text)
+      title = sanitize.scrub(title or one_line(clean, 70))
+      if summary then
+        summary = sanitize.scrub(summary)
+      else
+        summary = "(no summary: " .. sanitize.scrub(answer.error or "the model gave none") .. ")"
+      end
+      record.title = title
+      local issue = { repo = repo, title = title, kind = kind, body = prompt.body(clean, summary, info),
+        base = base.branch, check = check }
+      confirm(record, issue, "/dispatch " .. message, ctx)
+    end)
   end)
 end)
