@@ -226,7 +226,7 @@ export class App {
   popups = new Map<string, PluginPopup>()
   /** The window's size, for scripts that draw to it. */
   size = { columns: 80, rows: 24 }
-  /** When the last key came; which `after_ms` keys went since. */
+  /** When the last key or wheel turn came; which `after_ms` keys went since. */
   private lastInput = 0
   private idleSent = new Set<string>()
   /** When each screen last had its `tick`. */
@@ -412,6 +412,9 @@ export class App {
 
   /** The mouse wheel over the chat: it eases over a few frames. */
   wheel(direction: "up" | "down") {
+    // Reading with the wheel is not idle.
+    this.lastInput = this.now()
+    this.idleSent.clear()
     ;(this.viewing !== undefined ? this.agentScroll : this.scroll).ease(direction === "up" ? -3 : 3)
     this.changed()
   }
@@ -936,6 +939,7 @@ export class App {
     const session = this.session
     switch (event.kind) {
       case "approval_needed":
+        if (live) this.closeIdleScreen()
         this.cards.push({
           kind: "approval",
           at: this.now(),
@@ -949,6 +953,7 @@ export class App {
         })
         break
       case "question":
+        if (live) this.closeIdleScreen()
         this.cards.push({
           kind: "questions",
           at: this.now(),
@@ -1418,6 +1423,21 @@ export class App {
     return key === undefined ? undefined : this.screens.get(key)
   }
 
+  /**
+   * A box for the user came while an idle key's screen (the screensaver)
+   * covers the window, with no input since: it closes, so the box shows.
+   */
+  private closeIdleScreen() {
+    if (this.idleSent.size === 0) return
+    const key = [...this.screens.keys()].pop()
+    if (key === undefined) return
+    this.dropView(key)
+    this.sendKey("close", key)
+    // The idle wait starts again, from when the box is answered.
+    this.idleSent.clear()
+    this.lastInput = this.now()
+  }
+
   /** Forgets screen or popup `key` and what the window kept for it: its tick and its blend. */
   private dropView(key: string) {
     this.screens.delete(key)
@@ -1465,6 +1485,8 @@ export class App {
       } else due(top.tickMs - (now - last))
     }
     if (this.lastInput === 0) this.lastInput = now
+    // A running turn or a box waiting on the user is not idle either.
+    if (this.session?.busy || this.cards.length > 0) this.lastInput = now
     for (const binding of this.bindings) {
       if (binding.after_ms === undefined || this.idleSent.has(binding.key)) continue
       const left = binding.after_ms - (now - this.lastInput)
