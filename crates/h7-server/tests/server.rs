@@ -147,7 +147,8 @@ async fn images_go_to_claude_as_content_blocks_within_limits() {
     };
     let image = |media_type: &str, data: String| json!({"kind":"image","media_type":media_type,"data":data});
 
-    let too_big = "A".repeat(5 * 1024 * 1024 / 3 * 4 + 8);
+    // The API's 5 MiB limit is on the base64, so a 4.3 MB image is too big.
+    let too_big = "A".repeat(6_000_000);
     let error = client
         .request(send(json!([image("image/png", too_big)])))
         .await
@@ -155,7 +156,7 @@ async fn images_go_to_claude_as_content_blocks_within_limits() {
     assert_eq!(error["code"], "bad_request");
     assert_eq!(
         error["message"],
-        "image #1 is 5.0 MB: images can be at most 5 MB"
+        "image #1 is 4.3 MB: images can be at most 3.75 MB"
     );
     let error = client
         .request(send(json!([
@@ -173,6 +174,14 @@ async fn images_go_to_claude_as_content_blocks_within_limits() {
         .await
         .unwrap_err();
     assert_eq!(error["message"], "image #1 is not base64");
+    // More than two `=` of padding is not base64 either.
+    for data in ["====", "A===", "AAAAA==="] {
+        let error = client
+            .request(send(json!([image("image/png", data.into())])))
+            .await
+            .unwrap_err();
+        assert_eq!(error["message"], "image #1 is not base64", "{data}");
+    }
     let eleven: Vec<Value> = (0..11)
         .map(|_| image("image/png", "iVBORw0K".into()))
         .collect();

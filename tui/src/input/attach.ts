@@ -12,7 +12,10 @@ export interface Image {
   data: string
 }
 
-/** The largest image a message takes (the server checks it too). */
+/**
+ * The largest image a message takes, as base64 (the server checks it too):
+ * the API's 5 MiB limit is on the base64, so the image can be 3.75 MiB.
+ */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 const IMAGE_TYPES: Record<string, string> = {
@@ -54,7 +57,9 @@ export function messageTooBig(text: string, images: Image[]): string | undefined
 export function imageOf(bytes: Uint8Array): Image | string {
   const media_type = sniff(bytes)
   if (!media_type) return "that is not a PNG, JPEG, GIF or WebP image"
-  if (bytes.length > MAX_IMAGE_BYTES) return `that image is ${(bytes.length / 1024 / 1024).toFixed(1)} MB: images can be at most 5 MB`
+  if (Math.ceil(bytes.length / 3) * 4 > MAX_IMAGE_BYTES) {
+    return `that image is ${(bytes.length / 1024 / 1024).toFixed(1)} MB: images can be at most ${(MAX_IMAGE_BYTES / 4) * 3 / 1024 / 1024} MB`
+  }
   return { media_type, data: Buffer.from(bytes).toString("base64") }
 }
 
