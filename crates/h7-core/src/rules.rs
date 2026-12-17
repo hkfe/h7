@@ -81,8 +81,10 @@ impl Rule {
 }
 
 /// A command that runs more than one thing, or redirects: never covered by a rule.
+/// A single `&` backgrounds the left side and runs the right one, so it
+/// counts too (and covers `&&`).
 fn compound(command: &str) -> bool {
-    ["&&", "||", ";", "|", "`", "$(", ">", "<", "\n"]
+    ["&", "||", ";", "|", "`", "$(", ">", "<", "\n", "\r"]
         .iter()
         .any(|s| command.contains(s))
 }
@@ -122,6 +124,24 @@ mod tests {
         assert!(Rule::for_request("Bash", &json!({"command": ""})).is_none());
         let rule = Rule::for_request("Bash", &json!({"command": "ls -la"})).unwrap();
         assert!(!rule.allows("Bash", &json!({"command": "ls; rm -rf /"})));
+    }
+
+    #[test]
+    fn a_background_ampersand_or_carriage_return_is_never_allowed() {
+        let rule = Rule::for_request("Bash", &json!({"command": "git status"})).unwrap();
+        assert!(rule.allows("Bash", &json!({"command": "git status --short"})));
+        for command in [
+            "git status & rm -rf ~/Documents",
+            "git status &rm -rf ~/Documents",
+            "git status&rm -rf ~/Documents",
+            "git status\rrm -rf ~/Documents",
+        ] {
+            assert!(
+                !rule.allows("Bash", &json!({"command": command})),
+                "{command:?}"
+            );
+        }
+        assert!(Rule::for_request("Bash", &json!({"command": "sleep 5 & ls"})).is_none());
     }
 
     #[test]
