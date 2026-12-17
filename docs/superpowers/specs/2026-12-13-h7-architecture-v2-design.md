@@ -106,6 +106,7 @@ Error codes: `protocol_mismatch`, `bad_request`, `not_found`, `busy`,
 | `session.open` | `chat_id?` (omit for new), `cwd` | `{session: SessionInfo, transcript: [Event], more: bool}` |
 | `session.attach` | `session_id` | `{session: SessionInfo, transcript: [Event], more: bool}` |
 | `session.detach` | `session_id` | `{}` |
+| `session.close` | `session_id` | `{}` (ends it for good: its `claude` stops, its windows get `ended`) |
 | `session.send` | `session_id`, `text` | `{}` |
 | `session.approve` | `session_id`, `request_id`, `decision: "allow" \| "always" \| "deny"`, `input?`, `reason?` | `{}` |
 | `session.answer` | `session_id`, `request_id`, `answers: {question: label}` | `{}` |
@@ -140,6 +141,13 @@ disconnected: when more than 1024 messages have waited for it for 5 s, or
   server drops it: its `claude` process stops. The chat stays in Claude's
   files, and `session.open` with its `chat_id` starts a new session that
   continues it with `--resume`. All sessions end when the server stops.
+- `session.close` ends a session at once. The TUI closes the session it
+  leaves (switching or quitting) when nobody wrote in it and no other
+  window shows it; any other it only detaches.
+- A dropped or closed session's `claude` stops even if a plugin still
+  holds a handle to it, and that handle cannot start it again. A new
+  session for the same chat starts only once the old `claude` has
+  stopped, so a chat never has two.
 - Besides `h7-claude`'s events, the server sends `status` whenever model,
   mode or busy change, a `notice` (`warn`) when a turn ends early, and a
   `notice` when the conversation was compacted.

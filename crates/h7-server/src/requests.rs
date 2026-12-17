@@ -49,6 +49,10 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             .detach(&session_id, conn.id)
             .then(|| json!({}))
             .ok_or_else(|| no_session(&session_id)),
+        ClientMessage::SessionClose { session_id, .. } => hub
+            .close(&session_id)
+            .then(|| json!({}))
+            .ok_or_else(|| no_session(&session_id)),
         ClientMessage::SessionSend {
             session_id,
             text,

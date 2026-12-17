@@ -66,6 +66,13 @@ fn client_messages() {
         json!({"type":"session.detach","id":5,"session_id":"s1"}),
     );
     check(
+        C::SessionClose {
+            id: 5,
+            session_id: "s1".into(),
+        },
+        json!({"type":"session.close","id":5,"session_id":"s1"}),
+    );
+    check(
         C::SessionSend {
             id: 6,
             session_id: "s1".into(),

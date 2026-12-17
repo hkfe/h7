@@ -35,6 +35,11 @@ pub enum ClientMessage {
     SessionAttach { id: u64, session_id: String },
     #[serde(rename = "session.detach")]
     SessionDetach { id: u64, session_id: String },
+    /// Ends a session for good: its `claude` stops, every window on it
+    /// gets `ended`, and it is no longer listed. Its chat, if Claude
+    /// stored one, opens again with `session.open`.
+    #[serde(rename = "session.close")]
+    SessionClose { id: u64, session_id: String },
     #[serde(rename = "session.send")]
     SessionSend {
         id: u64,
@@ -147,6 +152,7 @@ impl ClientMessage {
             | ClientMessage::SessionOpen { id, .. }
             | ClientMessage::SessionAttach { id, .. }
             | ClientMessage::SessionDetach { id, .. }
+            | ClientMessage::SessionClose { id, .. }
             | ClientMessage::SessionSend { id, .. }
             | ClientMessage::SessionApprove { id, .. }
             | ClientMessage::SessionAnswer { id, .. }

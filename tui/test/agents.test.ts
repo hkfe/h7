@@ -118,7 +118,8 @@ test("open_session (the agents dashboard's enter on a background session) switch
   await waitFor(() => w!.app.session?.session_id === id, "the switch")
   expect(w.app.session!.cwd).toBe("/work/elsewhere")
   expect(w.server.received.some((m) => m.type === "session.attach" && m.session_id === id)).toBe(true)
-  await waitFor(() => w!.server.received.some((m) => m.type === "session.detach" && m.session_id === first), "the detach")
+  // The new chat it leaves was never written in: it is closed.
+  await waitFor(() => w!.server.received.some((m) => m.type === "session.close" && m.session_id === first), "the close")
 })
 
 test("compose puts a plugin's text in the input to edit and send", async () => {

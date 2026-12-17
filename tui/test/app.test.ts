@@ -299,7 +299,18 @@ test("Ctrl+R opens the chat picker and Enter opens a chat", async () => {
   expect(w.app.picker).toBeUndefined()
   await waitFor(() => w.app.session?.chat_id === "chat-1", "the chat")
   expect(w.app.transcript.items[0]).toEqual({ kind: "user", text: "What is in this folder?" })
-  expect(sent(w, "session.detach").length).toBe(1)
+  // The new chat it leaves was never written in: it is closed, not kept.
+  expect(sent(w, "session.close").length).toBe(1)
+  expect(sent(w, "session.detach").length).toBe(0)
+  // A chat with a message is only detached: it keeps running.
+  const first = w.app.session!.session_id
+  press(w.app, ctrl("r"))
+  await waitFor(() => w.app.picker !== undefined, "the picker")
+  press(w.app, "down")
+  press(w.app, "enter")
+  await waitFor(() => w.app.session?.session_id !== first, "the other chat")
+  expect(sent(w, "session.detach")).toMatchObject([{ session_id: first }])
+  expect(sent(w, "session.close").length).toBe(1)
 })
 
 test("help, resume, quit and clear are actions the server asks for", async () => {

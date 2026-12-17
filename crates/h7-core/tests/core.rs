@@ -393,3 +393,24 @@ fn a_new_effort_before_the_first_message_is_its_launch_and_config_sets_one() {
     until(&events, |e| matches!(e, Event::TurnEnded { .. }));
     assert_eq!(flag(&log_args(&dir)[0], "--effort"), Some("max"));
 }
+
+#[test]
+fn close_stops_claude_for_every_handle_and_refuses_more_messages() {
+    let world = World::new();
+    let dir = world.folder("close", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    // A handle kept elsewhere, as a plugin's view keeps one.
+    let kept = session.clone();
+    let events = session.subscribe();
+    session.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(kept.status().running);
+    session.close();
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(!kept.status().running);
+    assert!(kept.is_closed());
+    let refused = kept.send("again").unwrap_err();
+    assert!(refused.to_string().contains("closed"), "{refused}");
+    // One launch only: nothing started it again.
+    assert_eq!(log_args(&dir).len(), 1);
+}
