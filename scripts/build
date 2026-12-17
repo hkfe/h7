@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Builds h7-server (release) and the TUI, and puts both executables in
 # dist/: h7 and h7-server (h7.exe and h7-server.exe on Windows), with the
-# plugin install handler next to them in dist/h7pkg/.
+# plugin install handler next to them in dist/h7pkg/ and the updater
+# (h7 update) in dist/h7up/.
 #
 #   scripts/build
 #
 # Needs cargo, and node with npm (the TUI's Bun comes from npm). Honours
-# CARGO_TARGET_DIR. From cmd.exe, use scripts\build.cmd.
+# CARGO_TARGET_DIR, and H7_DIST: another folder to put the build in
+# (install.py and h7 update use it). From cmd.exe, use scripts\build.cmd.
 
 set -euo pipefail
 
@@ -23,10 +25,13 @@ target="${CARGO_TARGET_DIR:-$root/target}"
 
 (cd tui && npm ci && node_modules/.bin/bun run build)
 
-mkdir -p dist
-cp "$target/release/h7-server$exe" "dist/h7-server$exe"
-cp "tui/dist/h7$exe" "dist/h7$exe"
-rm -rf dist/h7pkg
-mkdir -p dist/h7pkg
-cp tools/h7pkg/*.py dist/h7pkg/
-echo "built dist/h7$exe, dist/h7-server$exe and dist/h7pkg"
+dist="${H7_DIST:-dist}"
+mkdir -p "$dist"
+cp "$target/release/h7-server$exe" "$dist/h7-server$exe"
+cp "tui/dist/h7$exe" "$dist/h7$exe"
+for tool in h7pkg h7up; do
+    rm -rf "${dist:?}/$tool"
+    mkdir -p "$dist/$tool"
+    cp tools/$tool/*.py "$dist/$tool/"
+done
+echo "built $dist/h7$exe, $dist/h7-server$exe, $dist/h7pkg and $dist/h7up"

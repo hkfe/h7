@@ -5,12 +5,42 @@
 - Rust 1.95 or newer.
 - Node.js with npm. The TUI's Bun and TypeScript come from npm:
   `cd tui` then `npm ci`.
-- Python: 3.9 or newer runs the plugin install handler (`tools/h7pkg`);
-  3.11 or newer runs `scripts/registry.py`. Both use the standard library
-  only.
+- Python: 3.9 or newer runs the plugin install handler (`tools/h7pkg`)
+  and the installer (`install.py`, `tools/h7up`); 3.11 or newer runs
+  `scripts/registry.py`. All use the standard library only.
 
-`scripts/build` (or `scripts\build.cmd`) builds everything into `dist/`;
-see the [README](README.md#install).
+`scripts/build` (or `scripts\build.cmd`) builds everything into `dist/`
+(or `H7_DIST`); see the [README](README.md#install). To run your
+branch as your everyday H7, `python install.py` from your clone installs
+it into `~/.h7/versions/`; set `H7_HOME` to try it in another home first.
+`h7 update` follows the branch you installed from and refuses while the
+clone has uncommitted or unpushed work.
+
+### How install and update work
+
+`tools/h7up` does the work; `install.py` only finds (or clones) the
+clone and calls it, and `h7 update` runs it the way `h7 plugin` runs
+h7pkg (`tui/src/update.ts`). It is separate from h7pkg because it manages
+H7 itself, not plugins, and must run before any H7 exists.
+
+- `core.py`: the home's `versions/`, `current`, `bin/` and `install.json`;
+  stopping the server and waiting for it to exit (`h7 stop`, then the
+  pipe or socket and, on Windows, the old `h7-server.exe` being free);
+  switching; keeping the current and previous versions; the user `PATH`
+  (HKCU\Environment, written whole, not with `setx`).
+- `source.py`: source mode. `check` fetches and compares HEAD with its
+  upstream, `take` fast-forwards (or refuses), `stage` runs scripts/build
+  with `H7_DIST` set to a folder under `versions/`.
+
+On Windows, `bin\h7.cmd` reads `current` and runs
+`versions\<name>\h7.exe`, so `h7` still finds `h7-server` and `h7pkg`
+next to itself and no file in `bin` is locked while H7 runs. Elsewhere
+`bin/` holds symlinks into the version folder.
+
+A release mode (prebuilt archives from GitHub Releases, checked against
+their SHA-256) would be a second origin next to `source.py` with the same
+`check`, `take` and `stage`, and `mode = "release"` in `install.json`;
+everything after `stage` is shared.
 
 ## Keep builds light
 
@@ -43,6 +73,8 @@ crates/
 tui/             the terminal UI (Bun, OpenTUI, Solid)
 plugin-registry/ every plugin, the defaults too: <name>/ and index.json
 tools/h7pkg/     the plugin install handler (Python)
+tools/h7up/      install.py and h7 update (Python)
+install.py       builds and installs H7 from a clone (tools/h7up)
 scripts/         build, registry.py, pr-label.sh
 docs/            design specs, plans and the README's images
 ```
@@ -81,8 +113,12 @@ cd tui
 node_modules\.bin\bun test
 ```
 
-CI runs the registry checks (`.github/workflows/registry.yml`); run the
-rest yourself before you open a pull request.
+CI runs the registry checks (`.github/workflows/registry.yml`) and the
+Python tests on Windows and Linux (`.github/workflows/ci.yml`); run the
+rest yourself before you open a pull request. The installer's tests
+(`tools/h7up/tests`) use local git repos, a stub `scripts/build` and
+stand-ins for `h7` and `h7-server`; they never build, touch your `PATH`
+or use `~/.h7`.
 
 ### The README's images
 
