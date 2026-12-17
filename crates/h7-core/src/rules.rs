@@ -81,10 +81,18 @@ impl Rule {
 }
 
 /// A command that runs more than one thing, or redirects: never covered by a rule.
+///
+/// Any shell metacharacter counts, not just the usual separators: a single
+/// `&` backgrounds one command and runs the next in Bash, PowerShell runs
+/// `( )`, `@( )`, `{ }` and `&` inside arguments, and it treats a lone CR as
+/// a line break. Tabs are plain spaces; every other control character counts.
 fn compound(command: &str) -> bool {
-    ["&&", "||", ";", "|", "`", "$(", ">", "<", "\n"]
-        .iter()
-        .any(|s| command.contains(s))
+    command.chars().any(|c| {
+        matches!(
+            c,
+            '&' | '|' | ';' | '<' | '>' | '(' | ')' | '{' | '}' | '`' | '\u{2028}' | '\u{2029}'
+        ) || (c.is_control() && c != '\t')
+    })
 }
 
 fn plain_word(word: &str) -> bool {
@@ -122,6 +130,36 @@ mod tests {
         assert!(Rule::for_request("Bash", &json!({"command": ""})).is_none());
         let rule = Rule::for_request("Bash", &json!({"command": "ls -la"})).unwrap();
         assert!(!rule.allows("Bash", &json!({"command": "ls; rm -rf /"})));
+    }
+
+    #[test]
+    fn every_way_to_run_a_second_command_is_compound() {
+        let bash = Rule::for_request("Bash", &json!({"command": "git status"})).unwrap();
+        let ps = Rule::for_request("PowerShell", &json!({"command": "git status"})).unwrap();
+        for command in [
+            "git status & rm -rf ~/projects",
+            "git status\rRemove-Item x",
+            "git status\nrm x",
+            "git status (Remove-Item x)",
+            "git status @(Remove-Item x)",
+            "git status $(rm x)",
+            "git status { rm x }",
+            "git status & Remove-Item x",
+            "git status\u{2028}rm x",
+            "git status\u{85}rm x",
+        ] {
+            assert!(
+                !bash.allows("Bash", &json!({ "command": command })),
+                "{command:?}"
+            );
+            assert!(
+                !ps.allows("PowerShell", &json!({ "command": command })),
+                "{command:?}"
+            );
+            assert!(Rule::for_request("Bash", &json!({ "command": command })).is_none());
+        }
+        assert!(bash.allows("Bash", &json!({"command": "git status\t--short"})));
+        assert!(bash.allows("Bash", &json!({"command": "git status $HOME"})));
     }
 
     #[test]
