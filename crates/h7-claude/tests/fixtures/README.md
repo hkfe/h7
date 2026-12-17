@@ -32,4 +32,4 @@ Hand-built in the recorded line format (no recording), for H7's own tests:
 | File | What it shows |
 |---|---|
 | `approval_always.jsonl` | two `can_use_tool` requests for `cargo test a` and `cargo test b` |
-| `subagents.jsonl` | a `TodoWrite`, then a `Task` subagent: its own `TodoWrite`, a `Bash` call behind a `can_use_tool` request, its text, and the Task's result (subagent lines carry `parent_tool_use_id`) |
+| `subagents.jsonl` | a `TodoWrite`, then a `Task` subagent: its own `TodoWrite`, a `Bash` call behind a `can_use_tool` request, its text, and the Task's result (subagent lines carry `parent_tool_use_id`). Like a recorded `--include-partial-messages` stream, each subagent message has a `message_start` and its assistant line carries only that early usage snapshot (`output_tokens` 1); the final count is in its `message_delta` |

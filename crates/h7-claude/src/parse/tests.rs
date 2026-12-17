@@ -240,7 +240,16 @@ fn subagent_lines_are_nested_under_their_task() {
     assert!(nested.contains(&&Event::Text {
         text: "The auth module is fine.".into()
     }));
-    assert!(nested.contains(&&Event::Usage { output_tokens: 40 }));
+    // Counted from each message's `message_delta`, not the early snapshot
+    // its assistant lines carry.
+    let usage: Vec<u64> = nested
+        .iter()
+        .filter_map(|e| match e {
+            Event::Usage { output_tokens } => Some(*output_tokens),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(usage, [12, 40, 8]);
     assert!(
         nested
             .iter()
@@ -268,6 +277,31 @@ fn a_subagent_message_counts_its_tokens_once() {
     assert_eq!(parser.line(line).len(), 1);
     let streamed = r#"{"type":"stream_event","parent_tool_use_id":"p","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"a"}}}"#;
     assert!(parser.line(streamed).is_empty());
+}
+
+#[test]
+fn a_streamed_subagent_message_counts_its_final_tokens_not_the_snapshot() {
+    let mut parser = Parser::new();
+    let lines = [
+        r#"{"type":"stream_event","parent_tool_use_id":"p","event":{"type":"message_start","message":{"id":"m1","usage":{"output_tokens":7}}}}"#,
+        r#"{"type":"assistant","parent_tool_use_id":"p","message":{"id":"m1","usage":{"output_tokens":7},"content":[{"type":"thinking","thinking":"x"}]}}"#,
+        r#"{"type":"assistant","parent_tool_use_id":"p","message":{"id":"m1","usage":{"output_tokens":7},"content":[{"type":"text","text":"a"}]}}"#,
+        r#"{"type":"stream_event","parent_tool_use_id":"p","event":{"type":"message_delta","usage":{"output_tokens":337}}}"#,
+    ];
+    let usage: Vec<Event> = lines
+        .iter()
+        .flat_map(|l| parser.line(l))
+        .filter(
+            |e| matches!(e, Event::Nested { event, .. } if matches!(**event, Event::Usage { .. })),
+        )
+        .collect();
+    assert_eq!(
+        usage,
+        [Event::Nested {
+            parent: "p".into(),
+            event: Box::new(Event::Usage { output_tokens: 337 }),
+        }]
+    );
 }
 
 #[test]
