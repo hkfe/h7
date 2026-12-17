@@ -65,7 +65,7 @@ export interface RowOptions {
 
 /** The column the chat starts at. */
 export const TEXT_COLUMN = 1
-/** Your message's rows past this many fold into `[+N lines]`. */
+/** Your message's rows past this many fold into `[+N rows · click to open]`. */
 export const USER_ROWS = 8
 /** A batch of this many tools folds once the model moves on. */
 export const FOLD_AT = 3
@@ -85,8 +85,8 @@ function finished(item: Item): boolean {
   }
 }
 
-/** Items that open: tools and thoughts. */
-export const folds = (item: Item | undefined) => item?.kind === "tool" || item?.kind === "thinking"
+/** Items that open: tools, thoughts, and your long messages. */
+export const folds = (item: Item | undefined) => item?.kind === "tool" || item?.kind === "thinking" || item?.kind === "user"
 
 const T1: Style = { fg: "t1" }
 const T2: Style = { fg: "t2" }
@@ -107,12 +107,15 @@ export class Transcript {
   /** Short labels scripts gave thoughts, by the thought's id, with their style (a fade in, say). */
   labels = new Map<string, Label>()
   private cache = new Map<Item, { key: string; lines: Line[] }>()
+  /** Counts what came: events, notices, records. Unfolding or a resize does not count. */
+  changes = 0
 
   /** `cwd`: the folder paths are shown relative to. */
   constructor(public cwd = "") {}
 
   /** Applies a server event; `now` when it comes live, to time tools and thoughts. */
   apply(event: Event, now?: number) {
+    this.changes++
     const last = this.items[this.items.length - 1]
     switch (event.kind) {
       case "user":
@@ -197,15 +200,18 @@ export class Transcript {
   }
 
   notice(text: string, level: "info" | "warn" | "error" = "info") {
+    this.changes++
     this.items.push({ kind: "notice", text, level })
   }
 
   info(lines: Line[]) {
+    this.changes++
     this.items.push({ kind: "info", lines })
   }
 
   /** A record of what the user answered subagent `n`. */
   record(item: Omit<Extract<Item, { kind: "record" }>, "kind">) {
+    this.changes++
     this.items.push({ kind: "record", ...item })
   }
 
@@ -365,7 +371,7 @@ export function itemLines(
 ): Line[] {
   switch (item.kind) {
     case "user":
-      return userLines(item.text, columns + 1)
+      return userLines(item.text, columns + 1, open)
     case "assistant": {
       const rows = markdownLines(item.text, Math.max(4, columns - 2))
       return rows.map((row, i) => (i === 0 ? [span("•", { fg: "accent" }), span(" "), ...row] : row.length > 0 ? [span("  "), ...row] : row))
@@ -397,8 +403,8 @@ export function itemLines(
   }
 }
 
-/** Your message: a warm band the width of the chat, `▌` down its left; long ones fold. */
-export function userLines(text: string, columns: number): Line[] {
+/** Your message: a warm band the width of the chat, `▌` down its left; long ones fold unless `open`. */
+export function userLines(text: string, columns: number, open = false): Line[] {
   const band = (row: Line): Line =>
     fill(clip([span(" ", { bg: "user_bg" }), span("▌", { fg: "user_mark", bg: "user_bg" }), span(" ", { bg: "user_bg" }), ...row], columns), columns, {
       bg: "user_bg",
@@ -408,9 +414,9 @@ export function userLines(text: string, columns: number): Line[] {
     .replace(/\n$/, "")
     .split("\n")
     .flatMap((row) => wrap([span(row, style)], Math.max(4, columns - 4)))
-  if (rows.length <= USER_ROWS) return rows.map(band)
+  if (open || rows.length <= USER_ROWS) return rows.map(band)
   const more = rows.length - USER_ROWS
-  return [...rows.slice(0, USER_ROWS).map(band), band([span(`[+${more} lines]`, { fg: "accent", bg: "user_bg" })])]
+  return [...rows.slice(0, USER_ROWS).map(band), band([span(`[+${more} rows · click to open]`, { fg: "accent", bg: "user_bg" })])]
 }
 
 /**
@@ -434,6 +440,10 @@ function thinkingLines(
   if (!text) return [[span("·", T4), span(" "), span(`thought${secs}`, T3)]]
   const head: Line = [span(open ? "−" : "▸", { fg: "think" }), span(" "), span(`thought${secs}`, T3), ...about]
   if (!open) return [head]
-  const rows = text.split("\n").flatMap((row) => wrapHanging([span("  "), span("│ ", T4), span(row, { fg: "think_txt", italic: true })], columns))
+  // Every wrapped row keeps the rail.
+  const rows = text
+    .split("\n")
+    .flatMap((row) => wrap([span(row, { fg: "think_txt", italic: true })], columns - 4))
+    .map((r): Line => [span("  "), span("│ ", T4), ...r])
   return [head, ...rows]
 }

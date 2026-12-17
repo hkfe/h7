@@ -73,9 +73,10 @@ export interface Server {
   onSessions?(handler: (message: SessionsChangedMessage) => void): void
 }
 
+/** `at` is when the card came. */
 export type Card =
-  | { kind: "approval"; requestId: string; tool: string; input: unknown; always?: string; agentId?: string; toolUseId?: string; cut?: boolean }
-  | { kind: "questions"; questions: Questions; agentId?: string; toolUseId?: string }
+  | { kind: "approval"; requestId: string; tool: string; input: unknown; always?: string; agentId?: string; toolUseId?: string; cut?: boolean; at?: number }
+  | { kind: "questions"; questions: Questions; agentId?: string; toolUseId?: string; at?: number }
 
 /** Pinned chats first, then the newest. */
 const byPin = (chats: Chat[]) => [...chats].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated_at - a.updated_at)
@@ -232,8 +233,6 @@ export class App {
   private ticked = new Map<string, number>()
   private uiLoaded = false
   quit = false
-  /** When the first box still waiting on the user came. */
-  private askedAt: number | undefined
   /** What takes the keys (see `front`), and the card on top, as last seen. */
   private frontKey = ""
   private topCard: string | undefined
@@ -244,6 +243,9 @@ export class App {
   private inputFrom = Number.NEGATIVE_INFINITY
   /** The key being handled came while the guard held. */
   private held = false
+  /** A clipboard image is being read; messages taken from the input so far. */
+  private readingClipboard = false
+  private sends = 0
   /** The session's subagents, by id. */
   agents = new Map<string, Agent>()
   /** Each subagent's own transcript, by its id. */
@@ -477,9 +479,10 @@ export class App {
     return words[(this.wordAt + step) % words.length]!
   }
 
-  /** How long the box over the composer has waited on the user. */
+  /** How long the box over the composer has waited on the user: since it came, not the first before it. */
   waitingFor(now = this.now()): number {
-    return this.askedAt === undefined ? 0 : Math.max(0, now - this.askedAt)
+    const at = this.cards[0]?.at
+    return at === undefined ? 0 : Math.max(0, now - at)
   }
 
   /** The chat's title, as the server has it (its name, Claude's title or
@@ -653,6 +656,8 @@ export class App {
     this.server
       .request({ type: "session.agent", session_id: session.session_id, agent_id: id })
       .then((result) => {
+        // A reply after a switch belongs to the chat left.
+        if (this.session?.session_id !== session.session_id) return
         const transcript = new Transcript(this.transcript.cwd)
         for (const event of result.events) transcript.apply(event)
         this.agentTranscripts.set(id, transcript)
@@ -661,6 +666,7 @@ export class App {
         this.changed()
       })
       .catch((error) => {
+        if (this.session?.session_id !== session.session_id) return
         this.agentComplete.delete(id)
         this.fail("could not open the agent", error)
       })
@@ -901,12 +907,15 @@ export class App {
   }
 
   async refreshCommands() {
+    const sessionId = this.session?.session_id
     try {
       const { commands } = await this.server.request({
         type: "commands.list",
         cwd: this.cwd,
-        ...(this.session ? { session_id: this.session.session_id } : {}),
+        ...(sessionId ? { session_id: sessionId } : {}),
       })
+      // A reply after a switch lists the chat left's commands.
+      if (this.session?.session_id !== sessionId) return
       this.commands = commands
       this.changed()
     } catch (error) {
@@ -927,9 +936,9 @@ export class App {
     const session = this.session
     switch (event.kind) {
       case "approval_needed":
-        if (this.cards.length === 0) this.askedAt = this.now()
         this.cards.push({
           kind: "approval",
+          at: this.now(),
           requestId: event.request_id,
           tool: event.tool,
           input: event.input,
@@ -940,9 +949,9 @@ export class App {
         })
         break
       case "question":
-        if (this.cards.length === 0) this.askedAt = this.now()
         this.cards.push({
           kind: "questions",
+          at: this.now(),
           questions: new Questions(event.request_id, event.questions, event.cut === true),
           agentId: event.agent_id,
           toolUseId: event.tool_use_id,
@@ -969,7 +978,8 @@ export class App {
       case "turn_ended":
         // A subagent may still ask after the main turn ends.
         this.cards = this.cards.filter((card) => card.agentId !== undefined)
-        this.endEdit()
+        // An edit of a subagent's card that still waits goes on.
+        if (this.editing !== undefined && !this.cards.some((c) => cardId(c) === this.editing)) this.endEdit()
         this.context = { used: event.context_used, window: event.context_window }
         this.cost = event.cost_usd
         break
@@ -1260,7 +1270,7 @@ export class App {
     this.typed()
     this.menuSelected = 0
     // A pasted or dropped file: an image becomes a chip, another file `@path`.
-    const file = pastedPath(text, this.session?.cwd || this.cwd)
+    const file = pastedPath(text)
     if (file?.kind === "image") {
       const image = readImage(file.path)
       if (typeof image === "string") this.showToast(image)
@@ -1273,15 +1283,30 @@ export class App {
 
   /** Ctrl+V or Alt+V: the clipboard's image, as a chip. */
   private pasteImage() {
+    // One read at a time: each would attach its own copy.
+    if (this.readingClipboard) return
+    this.readingClipboard = true
+    // The image goes into the input it was asked for, not one sent or switched since.
+    const sessionId = this.session?.session_id
+    const editing = this.editing
+    const sends = this.sends
     void this.clipboard()
       .then((bytes) => {
+        this.readingClipboard = false
+        if (this.session?.session_id !== sessionId || this.editing !== editing || this.sends !== sends) {
+          this.showToast("The input changed before the clipboard's image came: paste it again")
+          return this.changed()
+        }
         if (!bytes || bytes.length === 0) return this.showToast("No image on the clipboard")
         const image = imageOf(bytes)
         if (typeof image === "string") this.showToast(image)
         else this.composer.attach(image)
         this.changed()
       })
-      .catch((error) => this.fail("could not read the clipboard", error))
+      .catch((error) => {
+        this.readingClipboard = false
+        this.fail("could not read the clipboard", error)
+      })
   }
 
   /** The files `@` completes to, while the cursor ends an `@query`. */
@@ -1359,6 +1384,9 @@ export class App {
       if (guarded && !typing && (key.name === "enter" || key.name === "escape" || key.name === "char")) return
       return card.kind === "approval" ? this.approvalKey(key, card) : this.questionKey(key, card.questions)
     }
+    // Just back after a card or a popup: Enter waits here too, so the `/`
+    // or `@` list or a recent chat does not take a second press.
+    if (this.held && key.name === "enter" && !key.shift && !key.alt) return
     const entries = this.menu()
     if (entries && this.menuKey(key, entries)) return
     const files = entries ? undefined : this.mentions()
@@ -1749,6 +1777,7 @@ export class App {
     }
     const draft = this.composer.save()
     const taken = this.composer.takeMessage()
+    this.sends++
     const text = taken.text.trimEnd()
     const images = taken.images
     this.menuSelected = 0

@@ -93,20 +93,30 @@ describe("chips in the composer", () => {
 })
 
 describe("what a paste is", () => {
-  test("one path to a file: an image or another file; quoted, file://, relative", () => {
-    expect(pastedPath(join(dir, "shot.png"), "/")).toEqual({ kind: "image", path: join(dir, "shot.png") })
-    expect(pastedPath(`"${join(dir, "my shots", "screen 1.png")}"`, "/")).toEqual({ kind: "image", path: join(dir, "my shots", "screen 1.png") })
-    expect(pastedPath("notes.txt", dir)).toEqual({ kind: "file", path: join(dir, "notes.txt") })
-    expect(pastedPath(`  ${join(dir, "notes.txt")}  `, "/")?.kind).toBe("file")
+  test("one absolute path to a file: an image or another file; quoted or file://", () => {
+    expect(pastedPath(join(dir, "shot.png"))).toEqual({ kind: "image", path: join(dir, "shot.png") })
+    expect(pastedPath(`"${join(dir, "my shots", "screen 1.png")}"`)).toEqual({ kind: "image", path: join(dir, "my shots", "screen 1.png") })
+    expect(pastedPath(`  ${join(dir, "notes.txt")}  `)?.kind).toBe("file")
     const url = `file://${process.platform === "win32" ? "/" : ""}${join(dir, "shot.png").replaceAll("\\", "/")}`
-    expect(pastedPath(url, "/")?.kind).toBe("image")
+    expect(pastedPath(url)?.kind).toBe("image")
   })
 
   test("text, a folder, several lines or a missing path stay text", () => {
-    expect(pastedPath("hello world", dir)).toBeUndefined()
-    expect(pastedPath(join(dir, "src"), "/")).toBeUndefined()
-    expect(pastedPath(`${join(dir, "notes.txt")}\n${join(dir, "shot.png")}`, "/")).toBeUndefined()
-    expect(pastedPath(join(dir, "nope.png"), "/")).toBeUndefined()
+    expect(pastedPath("hello world")).toBeUndefined()
+    expect(pastedPath(join(dir, "src"))).toBeUndefined()
+    expect(pastedPath(`${join(dir, "notes.txt")}\n${join(dir, "shot.png")}`)).toBeUndefined()
+    expect(pastedPath(join(dir, "nope.png"))).toBeUndefined()
+  })
+
+  // A pasted word that names a file stays a word; a network path is never looked up.
+  test("a bare name, a relative path and a network path stay text", () => {
+    expect(pastedPath("notes.txt")).toBeUndefined()
+    expect(pastedPath("./notes.txt")).toBeUndefined()
+    expect(pastedPath("\\\\host\\share\\x.png")).toBeUndefined()
+    expect(pastedPath("\\\\host@80\\x")).toBeUndefined()
+    expect(pastedPath("//host/share/x.png")).toBeUndefined()
+    expect(pastedPath("file://host/share/x.png")).toBeUndefined()
+    expect(pastedPath("file:////host/share/x.png")).toBeUndefined()
   })
 
   test("an image is known by its bytes, and a large one is refused", () => {
@@ -169,6 +179,30 @@ describe("the app", () => {
     await waitFor(() => w!.app.toastText() === "No image on the clipboard", "the toast")
     expect(asked).toBe(3)
     expect(w.app.composer.text()).toBe("see [Image #1][Image #2]")
+  })
+
+  // A slow clipboard attached its image into whatever the input held by then, once per press.
+  test("a clipboard image that comes after the message went is dropped; a second press waits for the first", async () => {
+    let release: (bytes: Uint8Array) => void = () => {}
+    let asked = 0
+    w = await world(undefined, dir, {
+      clipboard: () => {
+        asked++
+        return new Promise<Uint8Array>((resolve) => (release = resolve))
+      },
+    })
+    type(w.app, "see")
+    press(w.app, ctrl("v"))
+    press(w.app, ctrl("v"))
+    expect(asked).toBe(1)
+    press(w.app, "enter")
+    await waitFor(() => sent(w!, "session.send").length === 1, "the send")
+    release(PNG)
+    await waitFor(() => w!.app.toastText()?.includes("paste it again") === true, "the toast")
+    expect(w.app.composer.text()).toBe("")
+    // The next press reads again.
+    press(w.app, ctrl("v"))
+    expect(asked).toBe(2)
   })
 
   test("a message with images goes as session.send attachments; recalled, it sends them again", async () => {

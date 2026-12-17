@@ -4,7 +4,7 @@
 // as `@path`, which Claude reads itself. `@` completes paths in the folder.
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
-import { isAbsolute, join, relative, resolve, sep } from "node:path"
+import { isAbsolute, join, relative, sep } from "node:path"
 
 /** An image for a message: its media type and its bytes, base64. */
 export interface Image {
@@ -64,26 +64,39 @@ export function imageOf(bytes: Uint8Array): Image | string {
 }
 
 /**
- * What a paste is when it is one path to a file (a dropped file arrives as
- * its path, quoted when it has spaces): an image or another file. Plain
- * text is undefined.
+ * What a paste is when it is one absolute path to a file (a dropped file
+ * arrives as its path, quoted when it has spaces, or as a file:// URL): an
+ * image or another file. Plain text, a bare name and a network path are
+ * undefined: a pasted word is not a file, and looking up `\\host\share`
+ * would make Windows connect to that host with the user's credentials.
  */
-export function pastedPath(text: string, cwd: string): { kind: "image" | "file"; path: string } | undefined {
+export function pastedPath(text: string): { kind: "image" | "file"; path: string } | undefined {
   let t = text.trim()
   if (!t || t.includes("\n")) return undefined
   if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) t = t.slice(1, -1)
-  if (t.startsWith("file://")) t = decodeURIComponent(t.slice(7)).replace(/^\/([A-Za-z]:)/, "$1")
+  if (t.startsWith("file://")) {
+    try {
+      t = decodeURIComponent(t.slice(7)).replace(/^\/([A-Za-z]:)/, "$1")
+    } catch {
+      return undefined
+    }
+  }
+  if (networkPath(t) || !isAbsolute(t)) return undefined
   // A shell-escaped space, as some terminals drop it.
   if (!existsSync(t)) t = t.replace(/\\ /g, " ")
-  const path = isAbsolute(t) ? t : resolve(cwd, t)
   try {
-    if (!statSync(path).isFile()) return undefined
+    if (!statSync(t).isFile()) return undefined
   } catch {
     return undefined
   }
-  const dot = path.lastIndexOf(".")
-  const ext = dot === -1 ? "" : path.slice(dot).toLowerCase()
-  return { kind: IMAGE_TYPES[ext] ? "image" : "file", path }
+  const dot = t.lastIndexOf(".")
+  const ext = dot === -1 ? "" : t.slice(dot).toLowerCase()
+  return { kind: IMAGE_TYPES[ext] ? "image" : "file", path: t }
+}
+
+/** A UNC, `\\?\` or `\\.\` path, or a file:// URL's host: one that may reach another machine. */
+function networkPath(path: string): boolean {
+  return /^[\\/]{2}/.test(path)
 }
 
 /** The image file at `path`, or why it cannot go. */

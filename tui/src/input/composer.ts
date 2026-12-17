@@ -21,6 +21,9 @@ const PASTE_LINES = 10
 /** A paste of more characters than this shows as one placeholder too. */
 const PASTE_CHARS = 1000
 
+/** Splits text into what the user sees as one character: an emoji with its modifiers, a letter with its accents. */
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+
 const normalize = (text: string) => text.replace(/\r\n/g, "\n").replace(/\r/g, "\n")
 const lineCount = (text: string) => (text.length === 0 ? 0 : text.replace(/\n$/, "").split("\n").length)
 
@@ -288,7 +291,7 @@ export class Composer {
     for (const line of this._text.split("\n")) {
       const units: Unit[] = []
       let offset = start
-      for (const c of line) {
+      for (const { segment: c } of graphemes.segment(line)) {
         units.push({ at: offset, c, w: width(c), breaks: c === " " && !keep(offset) })
         offset += c.length
       }
@@ -340,13 +343,15 @@ export class Composer {
   private atColumn(row: Row, column: number): number {
     let offset = row.start
     let used = 0
-    for (const c of this._text.slice(row.start, row.end)) {
+    let last = 0
+    for (const { segment: c } of graphemes.segment(this._text.slice(row.start, row.end))) {
       if (used + width(c) > column) return offset
       used += width(c)
       offset += c.length
+      last = c.length
     }
     // The end of a wrapped row is the next row's start: stay on this one.
-    return row.soft ? Math.max(row.start, offset - (this._text.slice(row.start, row.end).at(-1)?.length ?? 0)) : offset
+    return row.soft ? Math.max(row.start, offset - last) : offset
   }
 
   /** True for an offset inside a paste's placeholder. */
@@ -367,17 +372,24 @@ export class Composer {
     return this.cursor === 0 ? 0 : this._text.lastIndexOf("\n", this.cursor - 1) + 1
   }
 
+  /** Where the character before the cursor starts: a whole grapheme, never half an emoji. */
   private prevBoundary(): number | undefined {
     if (this.cursor === 0) return undefined
-    const code = this._text.charCodeAt(this.cursor - 1)
-    const low = code >= 0xdc00 && code <= 0xdfff
-    return this.cursor - (low && this.cursor >= 2 ? 2 : 1)
+    const start = this.lineStart()
+    if (start === this.cursor) return this.cursor - 1
+    let prev = start
+    for (const { index } of graphemes.segment(this._text.slice(start, this.cursor))) prev = start + index
+    return prev
   }
 
+  /** Where the character after the cursor ends. */
   private nextBoundary(): number | undefined {
     if (this.cursor >= this._text.length) return undefined
-    const cp = this._text.codePointAt(this.cursor)!
-    return this.cursor + (cp > 0xffff ? 2 : 1)
+    if (this._text[this.cursor] === "\n") return this.cursor + 1
+    const nl = this._text.indexOf("\n", this.cursor)
+    const line = this._text.slice(this.cursor, nl === -1 ? this._text.length : nl)
+    const first = graphemes.segment(line)[Symbol.iterator]().next().value
+    return this.cursor + (first?.segment.length ?? 1)
   }
 }
 

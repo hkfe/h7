@@ -4,6 +4,7 @@ import type { Chat, PickOption } from "../src/protocol"
 import { Picker, ago, chatPicker } from "../src/state/picker"
 import { Questions } from "../src/state/questions"
 import { box } from "../src/ui/box"
+import { questionBox } from "../src/ui/cards"
 import { pickerBox } from "../src/ui/picker"
 import { plain, span, width } from "../src/view/text"
 
@@ -112,4 +113,56 @@ test("a box title wider than the border is cut, not dropped", () => {
   expect(width(top)).toBe(30)
   expect(top).toContain("Let the evil")
   expect(top).toContain("…")
+})
+
+test("ticks survive Tab, count as the answer, and the review needs every answer", () => {
+  const options = ["A", "B", "C"].map((label) => ({ label, description: "" }))
+  const q = new Questions("r", [
+    { question: "Many?", header: "H", multi_select: true, options },
+    { question: "One?", header: "H", multi_select: false, options },
+  ])
+  q.moveBy(1)
+  q.toggle()
+  // Shift+Tab on the first step does not move, so it keeps the ticks.
+  q.go(-1)
+  expect([...q.ticked]).toEqual([1])
+  // Tab away keeps the ticks as the answer; back again shows them.
+  q.go(1)
+  expect(q.answers).toEqual({ "Many?": "B" })
+  q.go(-1)
+  expect([...q.ticked]).toEqual([1])
+  // Skip the second question to the review: Submit goes to it instead.
+  q.go(1)
+  q.go(1)
+  expect(q.reviewing()).toBe(true)
+  expect(q.choose()).toBe("stay")
+  expect(q.index).toBe(1)
+  q.moveBy(2)
+  expect(q.choose()).toBe("stay")
+  expect(q.choose()).toBe("submit")
+  expect(q.answers).toEqual({ "Many?": "B", "One?": "C" })
+})
+
+test("a single multi-select question keeps its ticks on Tab", () => {
+  const options = ["A", "B"].map((label) => ({ label, description: "" }))
+  const q = new Questions("r", [{ question: "Many?", header: "H", multi_select: true, options }])
+  q.moveBy(1)
+  q.toggle()
+  q.moveBy(-1)
+  q.go(1)
+  expect(q.choose()).toBe("submit")
+  expect(q.answers).toEqual({ "Many?": "B" })
+})
+
+// With another ask queued under it, a cut box put the cursor two rows low.
+test("the Other cursor is on the typed row when the box is cut and another ask waits", () => {
+  const options = ["A", "B", "C", "D"].map((label) => ({ label, description: "what it means" }))
+  const q = new Questions("r", [{ question: "Which?", header: "H", multi_select: false, options }])
+  q.moveBy(4)
+  q.choose()
+  for (const c of "mine") q.type(c)
+  for (const queue of [undefined, { next: [span("next: agent 1 asks")] }]) {
+    const drawn = questionBox(q, 60, 10, undefined, queue)!
+    expect(plain(drawn.lines[drawn.cursor![1]]!)).toContain("5. mine")
+  }
 })

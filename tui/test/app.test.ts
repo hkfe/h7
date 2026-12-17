@@ -622,6 +622,22 @@ describe("the approval guard", () => {
     expect(w.app.cards).toEqual([])
   })
 
+  test("the / menu's Enter waits out the guard after a card closes", async () => {
+    w = await world()
+    await waitFor(() => w.app.commands.length > 0, "the commands")
+    serverSays(w, { kind: "approval_needed", request_id: "p1", tool: "Bash", input: { command: "ls" } })
+    w.app.composer.set("/mod")
+    w.advance(5 * GUARD_MS)
+    press(w.app, char("y"))
+    expect(w.app.cards).toEqual([])
+    expect(w.app.menu()?.map((c) => c.name)).toEqual(["model", "mode"])
+    press(w.app, "enter")
+    expect(w.app.composer.text()).toBe("/mod")
+    w.advance(GUARD_MS)
+    press(w.app, "enter")
+    expect(w.app.composer.text()).not.toBe("/mod")
+  })
+
   // G2: Esc out of editing brought the card back with no guard.
   test("leaving e-editing shows the card under a fresh guard", async () => {
     w = await world()
@@ -719,6 +735,32 @@ describe("editing an approval's input keeps the draft", () => {
     expect(w.app.editing).toBeUndefined()
     expect(w.app.composer.text()).toBe("my half-written next message")
   })
+})
+
+// The next queued card took the first card's start time.
+test("the waiting clock counts from when the card on top came", async () => {
+  w = await world()
+  serverSays(w, { kind: "approval_needed", request_id: "a", tool: "Bash", input: { command: "ls" } })
+  w.advance(5000)
+  serverSays(w, { kind: "approval_needed", request_id: "b", tool: "Bash", input: { command: "pwd" } })
+  w.advance(3000)
+  expect(w.app.waitingFor()).toBe(8000)
+  serverSays(w, { kind: "approval_resolved", request_id: "a" })
+  expect(w.app.waitingFor()).toBe(3000)
+})
+
+// The main turn ending ended an edit of a subagent's card that still waits.
+test("the main turn ending keeps an edit of a subagent's approval", async () => {
+  w = await world()
+  serverSays(w, { kind: "approval_needed", request_id: "s1", tool: "Write", input: { file_path: "x", content: "abc" }, agent_id: "a1" })
+  w.advance(5 * GUARD_MS)
+  w.app.composer.set("draft")
+  press(w.app, char("e"))
+  expect(w.app.editing).toBe("s1")
+  serverSays(w, { kind: "turn_ended", usage: {}, cost_usd: 0, duration_ms: 1, context_used: 1, context_window: 2 })
+  expect(w.app.cards).toHaveLength(1)
+  expect(w.app.editing).toBe("s1")
+  expect(w.app.composer.text()).toContain('"content": "abc"')
 })
 
 // A cut input (too large to send whole) edited and allowed gave Claude the cut text.

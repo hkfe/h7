@@ -15,8 +15,8 @@ export class Questions {
   index = 0
   /** The highlighted option; the one after the options is `Other`. */
   cursor = 0
-  /** Ticked options of the shown multi-select question. */
-  ticked = new Set<number>()
+  /** Ticked options of each multi-select question, kept while moving between them. */
+  private ticks = new Map<number, Set<number>>()
   answers: Record<string, string> = {}
   /** The answer being typed into `Other`, while it is. */
   typing: string | undefined
@@ -36,6 +36,13 @@ export class Questions {
   /** The shown question's options, and `Other` unless the questions were cut. */
   choices(): number {
     return (this.current()?.options.length ?? 0) + (this.cut ? 0 : 1)
+  }
+
+  /** Ticked options of the shown multi-select question. */
+  get ticked(): Set<number> {
+    let set = this.ticks.get(this.index)
+    if (!set) this.ticks.set(this.index, (set = new Set()))
+    return set
   }
 
   current(): Question | undefined {
@@ -78,19 +85,38 @@ export class Questions {
   /** Tab and Shift+Tab: to the next or the previous step. */
   go(step: number) {
     const last = this.questions.length > 1 ? this.questions.length : this.questions.length - 1
-    this.show(Math.min(last, Math.max(0, this.index + step)))
+    const index = Math.min(last, Math.max(0, this.index + step))
+    if (index === this.index) return
+    // Ticks left on a multi-select are its answer.
+    const question = this.current()
+    if (question?.multi_select && this.ticked.size > 0) this.answer(this.tickedLabels(question))
+    this.show(index)
   }
 
   private show(index: number) {
     this.index = index
     this.cursor = 0
-    this.ticked.clear()
     this.typing = undefined
+  }
+
+  private tickedLabels(question: Question): string {
+    return [...this.ticked]
+      .sort((a, b) => a - b)
+      .map((i) => question.options[i]?.label)
+      .filter((l) => l !== undefined)
+      .join(", ")
   }
 
   /** Enter. */
   choose(): Step {
-    if (this.reviewing()) return this.cursor === 0 ? "submit" : "cancel"
+    if (this.reviewing()) {
+      if (this.cursor !== 0) return "cancel"
+      // Every question needs an answer: go to the first one without.
+      const missing = this.questions.findIndex((_, i) => !this.answered(i))
+      if (missing < 0) return "submit"
+      this.show(missing)
+      return "stay"
+    }
     const question = this.current()
     if (!question) return "submit"
     if (this.cursor === question.options.length && !this.cut) {
@@ -98,13 +124,8 @@ export class Questions {
       return "stay"
     }
     if (this.cursor >= question.options.length) return "stay"
-    const picked = question.multi_select && this.ticked.size > 0 ? [...this.ticked].sort((a, b) => a - b) : [this.cursor]
-    this.answer(
-      picked
-        .map((i) => question.options[i]?.label)
-        .filter((l) => l !== undefined)
-        .join(", "),
-    )
+    if (question.multi_select && this.ticked.size > 0) this.answer(this.tickedLabels(question))
+    else this.answer(question.options[this.cursor]?.label ?? "")
     return this.next()
   }
 
