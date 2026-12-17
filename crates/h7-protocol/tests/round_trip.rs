@@ -482,14 +482,16 @@ fn ui_pieces() {
                 PickOption {
                     label: "a".into(),
                     description: None,
+                    current: None,
                 },
                 PickOption {
                     label: "b".into(),
                     description: Some("d".into()),
+                    current: Some(true),
                 },
             ],
         },
-        json!({"kind":"pick","title":"T","options":[{"label":"a"},{"label":"b","description":"d"}]}),
+        json!({"kind":"pick","title":"T","options":[{"label":"a"},{"label":"b","description":"d","current":true}]}),
     );
     check(
         UiPiece::Panel {

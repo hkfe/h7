@@ -242,6 +242,9 @@ pub struct PickOption {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// What is set now: marked, and chosen when the list opens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<bool>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]

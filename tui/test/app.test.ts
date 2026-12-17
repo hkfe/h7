@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 
-import { ctrl, key } from "../src/input/key"
+import { char, ctrl, key } from "../src/input/key"
+import { frameText, screen } from "../src/ui/screen"
 import { App } from "../src/state/app"
 import type { ClientMessage } from "../src/protocol"
 import { hasText, press, type, waitFor, type World, world } from "./helpers"
@@ -331,7 +332,15 @@ test("plugin pieces: footer status, notice, panel and a pick-list answered with 
   await run("/panel", () => w.app.panels.has("demo"))
   await run("/hello", () => hasText(w.app, "Hello from hello.luau"))
   await run("/pick", () => w.app.picker?.kind === "pick")
-  press(w.app, "down")
+  // It opens on what is set now (Cherry); a number chooses, enter applies.
+  expect(w.app.picker?.picker.selected).toBe(2)
+  const rows = frameText(screen(w.app, 60, 24))
+  const options = rows.filter((r) => /^ │ [❯ ] \d\. /.test(r)).map((r) => r.replace(/\s*│$/, ""))
+  expect(options).toEqual([" │   1. Apple   crisp", " │   2. Banana", " │ ❯ 3. Cherry  small ✓"])
+  expect(rows.join("\n")).toContain("1-3 or ↑↓ · enter choose · esc cancel")
+  press(w.app, char("2"))
+  expect(w.app.picker?.picker.selected).toBe(1)
+  expect(sent(w, "ui.reply")).toEqual([])
   press(w.app, "enter")
   await waitFor(() => hasText(w.app, "you picked Banana"), "the pick")
   expect(sent(w, "ui.reply")[0]).toMatchObject({ value: 1 })

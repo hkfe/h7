@@ -751,14 +751,13 @@ export class App {
       case "notice":
         this.transcript.notice(piece.text, piece.level)
         break
-      case "pick":
-        this.picker = {
-          kind: "pick",
-          uiId: message.ui_id,
-          title: piece.title,
-          picker: new Picker(piece.options, (o, f) => o.label.toLowerCase().includes(f)),
-        }
+      case "pick": {
+        const picker = new Picker(piece.options, (o, f) => o.label.toLowerCase().includes(f))
+        // What is set now is chosen when the list opens.
+        picker.selected = Math.max(0, piece.options.findIndex((o) => o.current))
+        this.picker = { kind: "pick", uiId: message.ui_id, title: piece.title, picker }
         break
+      }
       case "panel":
         if (piece.lines.length > 0) {
           const lines = piece.lines.map((row) => row.map((s) => ({ text: s.text, style: pluginStyle(s.style) })))
@@ -1214,9 +1213,13 @@ export class App {
         return picker.moveBy(10)
       case "backspace":
         return picker.backspace()
-      case "char":
-        if (key.char && !key.ctrl) picker.typeChar(key.char)
+      case "char": {
+        // A pick-list's number chooses its option; enter applies it.
+        const n = key.char && /^[1-9]$/.test(key.char) && !picker.filter ? Number(key.char) : 0
+        if (state.kind === "pick" && n > 0 && n <= picker.visible().length) picker.selected = n - 1
+        else if (key.char && !key.ctrl) picker.typeChar(key.char)
         return
+      }
       case "enter": {
         this.picker = undefined
         if (state.kind === "pick") return this.reply(state.uiId, state.picker.chosenIndex() ?? null)

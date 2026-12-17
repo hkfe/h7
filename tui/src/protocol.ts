@@ -149,6 +149,7 @@ export type Level = "info" | "warn" | "error";
 export type PickOption = {
   label: string,
   description?: string,
+  current?: boolean,
 };
 
 export type Span = {

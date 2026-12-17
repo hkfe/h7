@@ -17,6 +17,8 @@ const NAMES: &[&str] = &[
     "status.luau",
     "agents.luau",
     "thinking.luau",
+    "chats.luau",
+    "models.luau",
     "working.luau",
     "saver.luau",
 ];
