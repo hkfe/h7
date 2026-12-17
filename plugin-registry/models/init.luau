@@ -60,18 +60,14 @@ local function need_session(ctx)
   return ctx.session
 end
 
--- Which of MODELS a full model id is: `claude-opus-5-5` is opus.
+-- The row of MODELS the session's model is: only the very name. A full
+-- id (`claude-opus-5-5`, `sonnet[1m]`) is none of them, so picking the
+-- alias still switches to it.
 local function model_of(id: string?): string
   if not id or id == "" then
     return "default"
   end
-  local lower = string.lower(id)
-  for _, m in MODELS do
-    if m.name ~= "default" and string.find(lower, m.name, 1, true) then
-      return m.name
-    end
-  end
-  return lower
+  return id
 end
 
 local function choices(list, current: string)
@@ -106,11 +102,19 @@ h7.command("model", "Switch the model", function(args, ctx)
     if chosen.name ~= current then
       session:set_model(chosen.name)
     end
-    -- Then how hard it thinks; enter keeps what is set.
-    local effort = session:status().effort or "default"
-    ctx.pick("effort", choices(EFFORTS, effort), function(index, ctx)
-      local picked = EFFORTS[index]
-      if picked then
+    -- Then how hard it thinks; enter keeps what is set. With none set,
+    -- the first row keeps the CLI's default.
+    local effort = session:status().effort
+    local list = EFFORTS
+    if not effort then
+      list = { { name = "default", description = "Keep the CLI's default" } }
+      for _, e in EFFORTS do
+        table.insert(list, e)
+      end
+    end
+    ctx.pick("effort", choices(list, effort or "default"), function(index, ctx)
+      local picked = list[index]
+      if picked and picked.name ~= "default" then
         set_effort(session, picked.name, ctx)
       end
     end)
