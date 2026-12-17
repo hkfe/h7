@@ -207,6 +207,35 @@ fn credentials_in_commands_go_but_paths_stay() {
     for (input, want) in cases {
         assert_eq!(scrub(&mut s, input), want, "{input}");
     }
+    // Short passwords in the usual command-line forms.
+    let short = [
+        (
+            "curl -u admin:hunter2 https://api.internal/x",
+            "curl -u admin:<redacted> https://api.internal/x",
+        ),
+        (
+            "curl --user 'admin:hunter2' x",
+            "curl --user 'admin:<redacted>' x",
+        ),
+        (
+            "curl --proxy-user a:b x",
+            "curl --proxy-user a:<redacted> x",
+        ),
+        (
+            "mysql -uroot -pS3cret shop",
+            "mysql -uroot -p<redacted> shop",
+        ),
+        (
+            "sshpass -p S3cret ssh deploy@host",
+            "sshpass -p <redacted> ssh deploy@host",
+        ),
+        ("cli --token abc123", "cli --token <redacted>"),
+    ];
+    for (input, want) in short {
+        assert_eq!(scrub(&mut s, input), want, "{input}");
+    }
+    let plain = "docker run -u 1000:1000 img; git push -u origin main; mysql -p shop";
+    assert_eq!(scrub(&mut s, plain), plain);
     let plain = "cargo test --manifest-path crates/h7-server/src/thread/state.rs -p h7-server; \
                  see D:/work/Project2/MyComponentFile2.tsx; claude --max-tokens 1200; \
                  GITHUB_TOKEN is set; max_tokens 1200";
