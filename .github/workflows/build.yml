@@ -5,9 +5,13 @@ name: Build
 # SHA-256. On a v* tag it also drafts a GitHub Release with the archives;
 # the owner reviews and publishes it.
 #
-# Archives are named h7-<version>-<target>.(zip|tar.gz). The version is the
-# workspace version in Cargo.toml; untagged builds add the short commit sha
-# (0.2.0-1a2b3c4).
+# Archives are named h7-<version>-<target>.(zip|tar.gz), each in an
+# artifact named h7-<target>. The version is the workspace version in
+# Cargo.toml; untagged builds add the short commit sha (0.2.0-1a2b3c4).
+#
+# A release workflow can reuse the build: call this one (workflow_call) with
+# the tag, download the h7-* artifacts and publish them itself. A called
+# build drafts no release.
 
 on:
   push:
@@ -22,12 +26,24 @@ on:
       - scripts/build.cmd
       - tui/scripts/build.ts
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Tag to build, e.g. v0.2.0; it must match the Cargo.toml version"
+        type: string
+        required: true
+    outputs:
+      version:
+        description: "The version in the archive names, e.g. 0.2.0"
+        value: ${{ jobs.build.outputs.version }}
 
 permissions:
   contents: read
 
+# Not keyed on github.workflow: in a called workflow that is the caller's
+# name, and would share (and deadlock on) the caller's group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: build-${{ inputs.tag || github.ref }}
   # Never cancel a tag build half way through its release.
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
@@ -59,9 +75,13 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
 
       - name: Version
         id: version
+        env:
+          TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
         run: |
           set -euo pipefail
           # The first version = "..." is [workspace.package]'s.
@@ -70,14 +90,14 @@ jobs:
             echo "::error::No workspace version in Cargo.toml."
             exit 1
           fi
-          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            if [ "$GITHUB_REF_NAME" != "v$base" ]; then
-              echo "::error::Tag $GITHUB_REF_NAME does not match the Cargo.toml version $base (expected v$base)."
+          if [ -n "$TAG" ]; then
+            if [ "$TAG" != "v$base" ]; then
+              echo "::error::Tag $TAG does not match the Cargo.toml version $base (expected v$base)."
               exit 1
             fi
             version="$base"
           else
-            version="$base-${GITHUB_SHA::7}"
+            version="$base-$(git rev-parse --short=7 HEAD)"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "base=$base" >> "$GITHUB_OUTPUT"
@@ -113,10 +133,10 @@ jobs:
           fi
           client="$("dist/h7$exe" --version | tr -d '\r')"
           echo "$client"
-          case "$client" in
-            "h7 "*) ;;
-            *) echo "::error::h7 --version printed '$client'."; exit 1 ;;
-          esac
+          if [ "$client" != "h7 $BASE" ]; then
+            echo "::error::h7 --version printed '$client', expected 'h7 $BASE'."
+            exit 1
+          fi
 
       - name: Package
         env:
@@ -163,14 +183,15 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: h7-${{ steps.version.outputs.version }}-${{ matrix.target }}
+          name: h7-${{ matrix.target }}
           path: package/*
           if-no-files-found: error
           # Already compressed.
           compression-level: 0
 
   release:
-    if: github.ref_type == 'tag'
+    # Only for a pushed tag; a caller publishes its own release.
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
