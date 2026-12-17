@@ -51,12 +51,14 @@ const field = (input: unknown, key: string): string => {
 /** True while the tool runs. */
 export const running = (tool: Tool) => !tool.result && !tool.ended
 
-const T0B: Style = { fg: "t0b", bold: true }
 const T1: Style = { fg: "t1" }
 const T2: Style = { fg: "t2" }
 const T3: Style = { fg: "t3" }
 const T4: Style = { fg: "t4" }
 const ERR: Style = { fg: "err" }
+/** A tool's verb and target: a step dimmer than the answer's text, so the answer stands out. */
+const TOOL_VERB: Style = { fg: "tool_text", bold: true }
+const TOOL_TARGET: Style = { fg: "tool_text" }
 const RAIL = "│ "
 
 /** What a tool does, for its colour. */
@@ -249,11 +251,11 @@ export function toolRows(tool: Tool, cwd: string, columns: number, open = false,
   const failed = tool.result?.isError === true
   if (busy && waits) {
     // Waiting on the user's approval: an accent ◆, and what it waits for.
-    return [toolLine([span("◆", { fg: "accent", bold: true })], [span(verb, T0B)], [span(target, T1)], [span("waiting for you", T3), span("  ")], columns, false)]
+    return [toolLine([span("◆", { fg: "accent", bold: true })], [span(verb, TOOL_VERB)], [span(target, TOOL_TARGET)], [span("waiting for you", T3), span("  ")], columns, false)]
   }
   if (busy) {
     const elapsed = tool.started !== undefined && now !== undefined ? dur(now - tool.started) : ""
-    const line = toolLine([span(spinner, { fg: kind })], [span(verb, T0B)], [span(target, T1)], [span(elapsed, T2), span("  ")], columns, false)
+    const line = toolLine([span(spinner, { fg: kind })], [span(verb, TOOL_VERB)], [span(target, TOOL_TARGET)], [span(elapsed, T2), span("  ")], columns, false)
     const live = (tool.live ?? []).slice(-LIVE_LINES).map((l) => clip([span("  "), span(RAIL, T4), span(stripAnsi(l), T3)], columns))
     return [line, ...live]
   }
@@ -264,7 +266,7 @@ export function toolRows(tool: Tool, cwd: string, columns: number, open = false,
   const right: Line = said.length > 0 ? [...said, span("  "), sign] : [sign]
   const line = failed
     ? toolLine([span("×", ERR)], [span(verb, { fg: "err", bold: true })], [span(target, ERR)], right, columns, true)
-    : toolLine([span("●", { fg: kind })], [span(verb, T0B)], [span(target, T1)], right, columns, true)
+    : toolLine([span("●", { fg: kind })], [span(verb, TOOL_VERB)], [span(target, TOOL_TARGET)], right, columns, true)
   const under = [...result.shown, ...(open ? result.open : [])]
   return [line, ...under.flatMap((row) => railed(row, columns))]
 }

@@ -41,6 +41,7 @@ export const FALLBACK: Palette = {
   code_kw: "#ff8f40",
   code_str: "#c9c48a",
   lnum: "#4a4440",
+  tool_text: "#a8a29c",
   look: "#e2bf8a",
   edit: "#ff8f40",
   create: "#ffc48a",

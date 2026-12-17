@@ -48,3 +48,17 @@ test("no colour is named outside the theme module", () => {
     expect({ file, rgba: /RGBA\.(fromHex|fromInts|fromValues|default)/.test(text) }).toEqual({ file, rgba: false })
   }
 })
+
+test("tool lines are a step dimmer than the answer's text", async () => {
+  const { toolRows } = await import("../src/view/tools")
+  const tool = { id: "t1", name: "Bash", input: { command: "curl -s example.com" }, result: { output: "ok", isError: false }, ended: false }
+  const [line] = toolRows(tool, "/tmp", 80)
+  const run = line!.find((s) => s.text === "Run")
+  const target = line!.find((s) => s.text.startsWith("curl"))
+  expect(run?.style?.fg).toBe("tool_text")
+  expect(target?.style?.fg).toBe("tool_text")
+  // Dimmer than the answer, brighter than the hints.
+  const lum = (h: string) => parseInt(h.slice(1, 3), 16) + parseInt(h.slice(3, 5), 16) + parseInt(h.slice(5, 7), 16)
+  expect(lum(FALLBACK.tool_text!)).toBeLessThan(lum(FALLBACK.assistant!))
+  expect(lum(FALLBACK.tool_text!)).toBeGreaterThan(lum(FALLBACK.t2!))
+})
