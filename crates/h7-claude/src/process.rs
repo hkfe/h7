@@ -1,11 +1,15 @@
-//! Runs one `claude` process: its arguments, its stdin, and a thread that
-//! turns its stdout into events.
+//! Runs one `claude` process: its arguments, a thread that writes its
+//! stdin, and a thread that turns its stdout into events.
+//!
+//! Nothing here blocks its caller on the process: lines for stdin go
+//! through a bounded queue to the writer thread, and dropping a [`Claude`]
+//! lets it exit (or stops it) on a thread of its own.
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -78,10 +82,20 @@ impl Launch {
     }
 }
 
-/// A running `claude`. Dropping it closes stdin and stops the process.
+/// How many lines may wait for `claude` to read them. More means it has
+/// stopped reading: it is stopped.
+pub const STDIN_QUEUE: usize = 64;
+
+/// How long a `claude` whose stdin closed gets to exit before it is killed.
+const GRACE: Duration = Duration::from_secs(1);
+
+/// A running `claude`. Dropping it closes stdin and stops the process, on
+/// a thread of its own; [`Claude::stop`] waits for that.
 pub struct Claude {
-    child: Child,
-    stdin: Option<ChildStdin>,
+    /// Taken when it stops.
+    child: Option<Child>,
+    /// Lines for the writer thread; `None` once stdin is closed.
+    stdin: Option<SyncSender<String>>,
     next_request: u64,
 }
 
@@ -103,7 +117,7 @@ impl Claude {
                 format!("could not start {}: {e}", launch.program.display()),
             )
         })?;
-        let stdin = child.stdin.take();
+        let stdin = child.stdin.take().map(writer);
         let stdout = child
             .stdout
             .take()
@@ -118,7 +132,7 @@ impl Claude {
         thread::spawn(move || read_stdout(stdout, events, stderr_thread, errors));
         Ok((
             Claude {
-                child,
+                child: Some(child),
                 stdin,
                 next_request: 0,
             },
@@ -178,32 +192,76 @@ impl Claude {
         self.write(&wire::control_request(&id, request))
     }
 
+    /// Queues a line for stdin; it never waits for `claude` to read. An
+    /// error if it has exited, or if it stopped reading (then it is
+    /// killed: its events end with [`Event::Ended`]).
     fn write(&mut self, line: &str) -> io::Result<()> {
-        let stdin = self
-            .stdin
-            .as_mut()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "claude has exited"))?;
-        stdin.write_all(line.as_bytes())?;
-        stdin.write_all(b"\n")?;
-        stdin.flush()
+        let exited = || io::Error::new(io::ErrorKind::BrokenPipe, "claude has exited");
+        let child = self.child.as_mut().ok_or_else(exited)?;
+        if !matches!(child.try_wait(), Ok(None)) {
+            return Err(exited());
+        }
+        let stdin = self.stdin.as_ref().ok_or_else(exited)?;
+        match stdin.try_send(format!("{line}\n")) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Disconnected(_)) => Err(exited()),
+            Err(TrySendError::Full(_)) => {
+                let _ = child.kill();
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "claude stopped reading its input and was stopped",
+                ))
+            }
+        }
+    }
+
+    /// Closes stdin and waits for the process to exit, stopping it after a
+    /// moment if it does not.
+    pub fn stop(mut self) {
+        self.stdin = None;
+        if let Some(child) = self.child.take() {
+            reap(child);
+        }
     }
 }
 
 impl Drop for Claude {
-    /// Closes stdin, gives the process a moment to exit on its own, then
-    /// stops it.
+    /// Closes stdin; the process gets a moment to exit on its own, then is
+    /// stopped, on a thread of its own so that nobody waits for it.
     fn drop(&mut self) {
         self.stdin = None;
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while let Ok(None) = self.child.try_wait() {
-            if Instant::now() > deadline {
-                let _ = self.child.kill();
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
+        if let Some(child) = self.child.take() {
+            thread::spawn(move || reap(child));
         }
-        let _ = self.child.wait();
     }
+}
+
+/// Waits up to [`GRACE`] for `child` to exit, then kills it.
+fn reap(mut child: Child) {
+    let deadline = Instant::now() + GRACE;
+    while let Ok(None) = child.try_wait() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let _ = child.wait();
+}
+
+/// Starts the thread that writes queued lines to `stdin`. Stdin closes
+/// when the queue's sender is dropped and the lines before are written,
+/// or when a write fails.
+fn writer(mut stdin: ChildStdin) -> SyncSender<String> {
+    let (lines, queue) = mpsc::sync_channel::<String>(STDIN_QUEUE);
+    thread::spawn(move || {
+        for line in queue {
+            if stdin.write_all(line.as_bytes()).is_err() || stdin.flush().is_err() {
+                return;
+            }
+        }
+    });
+    lines
 }
 
 fn read_stdout(

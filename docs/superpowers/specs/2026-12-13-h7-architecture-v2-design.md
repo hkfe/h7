@@ -142,6 +142,12 @@ attached, until it detaches or disconnects.
   Windows the server puts itself in a Job Object that kills its processes
   when its handle closes (`job.rs`); a `claude` that is dropped, or a
   headless call that times out, is stopped and reaped at once.
+- No `claude` can hold up another session or window. Its stdin is
+  written by a thread of its own through a queue of 64 lines (a `claude`
+  that lets the queue fill has stopped reading and is killed); a `claude`
+  that goes gets a second to exit on a thread of its own. The hub's lock
+  is never held across file I/O or a session's lock: the hub keeps each
+  session's status as read after its last event.
 - `h7-server` reads `H7_HOME` and `CLAUDE_CONFIG_DIR` like the core does.
   It exits with a failure code if another server has the pipe.
 

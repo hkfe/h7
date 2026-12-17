@@ -16,7 +16,7 @@ pub use h7_claude::{Approval, Completion, Event, Image, Question, QuestionOption
 pub use h7_history::{ChatSummary, Kind, SlashCommand, Source, one_line, with_cli_commands};
 pub use home::{AllExtras, ChatExtras, Config, folder_key};
 pub use rules::Rule;
-pub use session::{EFFORTS, Session, Status, Update};
+pub use session::{EFFORTS, Session, Snapshot, Status, Update};
 
 use h7_history::Entry;
 

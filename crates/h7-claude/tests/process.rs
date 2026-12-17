@@ -100,7 +100,7 @@ fn a_text_turn_streams_events_and_writes_the_user_message() {
     assert!(seen.contains(&Event::Text {
         text: "pong".into()
     }));
-    drop(claude);
+    claude.stop();
     let lines = logged(dir.path());
     assert_eq!(lines[0]["message"]["content"], "Reply with exactly: pong");
     assert_eq!(logged_args(dir.path())[0], "-p");
@@ -120,7 +120,7 @@ fn an_approval_is_answered_with_the_input_it_asked_about() {
     };
     claude.approve(request_id, input, Approval::Allow).unwrap();
     until(&events, |e| matches!(e, Event::TurnEnded { .. }));
-    drop(claude);
+    claude.stop();
     let reply = &logged(dir.path())[1]["response"];
     assert_eq!(reply["request_id"], request_id.as_str());
     assert_eq!(reply["response"]["behavior"], "allow");
@@ -147,7 +147,7 @@ fn a_denial_carries_its_reason() {
         seen.iter()
             .any(|e| matches!(e, Event::ToolResult { is_error: true, .. }))
     );
-    drop(claude);
+    claude.stop();
     assert_eq!(
         logged(dir.path())[1]["response"]["response"]["message"],
         "denied by user"
@@ -171,7 +171,7 @@ fn a_question_is_answered_with_answers_in_the_input() {
         "A game".to_string(),
     )]);
     claude.answer(request_id, input, &answers).unwrap();
-    drop(claude);
+    claude.stop();
     let updated = &logged(dir.path())[1]["response"]["response"]["updatedInput"];
     assert_eq!(updated["answers"]["What should the project be?"], "A game");
 }
@@ -187,7 +187,7 @@ fn control_requests_get_ids_and_answers() {
     assert!(seen.contains(&Event::ModelChanged {
         model: "haiku".into()
     }));
-    drop(claude);
+    claude.stop();
     let lines = logged(dir.path());
     assert_eq!(
         lines[0]["request"],
@@ -205,6 +205,28 @@ fn the_process_exiting_ends_the_stream() {
     claude.send("hi").unwrap();
     until(&events, |e| matches!(e, Event::TurnEnded { .. }));
     claude.close();
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(claude.send("again").is_err());
+}
+
+#[test]
+fn a_claude_that_stops_reading_never_blocks_the_writer_and_is_stopped() {
+    let dir = chat_dir("text.jsonl");
+    std::fs::write(dir.path().join("fake-claude.stall"), "").unwrap();
+    let (mut claude, events) = start(dir.path());
+    // Far more than a pipe holds: each write only queues its line.
+    let big = "x".repeat(1024 * 1024);
+    let started = std::time::Instant::now();
+    let mut failed = None;
+    for _ in 0..=h7_claude::STDIN_QUEUE + 1 {
+        if let Err(e) = claude.send(&big) {
+            failed = Some(e);
+            break;
+        }
+    }
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let error = failed.expect("a full queue is an error");
+    assert!(error.to_string().contains("stopped reading"), "{error}");
     until(&events, |e| matches!(e, Event::Ended { .. }));
     assert!(claude.send("again").is_err());
 }

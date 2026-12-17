@@ -1,6 +1,10 @@
 //! The sessions the server holds, the clients attached to each, and the
 //! per-session event log that new clients get as a transcript. Sessions
 //! nobody uses are dropped after [`IDLE_TIMEOUT`].
+//!
+//! The hub's lock is held only for quick work: never across file I/O, and
+//! never while taking a session's lock. What the hub knows of a session's
+//! status is a [`Snapshot`] read outside the lock after each of its events.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -9,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_core::{Change, Core, Session, Update};
+use h7_core::{Change, Core, Session, Snapshot, Update};
 use h7_lua::{Ui, UiPiece};
 use h7_protocol::{Background, Chat, Event, ServerMessage, SessionInfo, SessionResult, Slot};
 
@@ -46,6 +50,12 @@ struct State {
 
 struct Live {
     session: Session,
+    /// The session's status, as last read (outside the hub's lock).
+    snapshot: Snapshot,
+    /// The text of the transcript's first user message, for the title.
+    first_user: Option<String>,
+    /// The log holds deltas of a block that has not finished.
+    deltas: bool,
     /// The seq of the newest event.
     seq: u64,
     /// The transcript: the stored chat, then every live event except the
@@ -124,19 +134,23 @@ impl Hub {
             });
         }
         let reopened = !log.is_empty();
-        let status = session.status();
-        let naming = self.naming(status.session_id.clone());
+        let snapshot = session.snapshot();
+        let naming = self.naming(snapshot.status.session_id.clone());
         let status = Status {
-            model: status.model,
-            mode: status.mode,
-            effort: status.effort,
-            busy: status.busy,
+            model: snapshot.status.model.clone(),
+            mode: snapshot.status.mode.clone(),
+            effort: snapshot.status.effort.clone(),
+            busy: snapshot.status.busy,
         };
+        let first_user = log.iter().find_map(first_user);
         let mut state = self.state();
         state.next += 1;
         let id = format!("s{}", state.next);
         let live = Live {
             session,
+            snapshot,
+            first_user,
+            deltas: false,
             seq: log.len() as u64,
             log,
             clients: BTreeMap::new(),
@@ -185,14 +199,21 @@ impl Hub {
     }
 
     fn find_chat(&self, chat_id: &str) -> Option<String> {
-        self.state()
-            .sessions
-            .iter()
-            .find(|(_, live)| {
-                live.session.status().session_id.as_deref() == Some(chat_id)
-                    || live.aliases.iter().any(|a| a == chat_id)
+        let known: Vec<(String, Session, bool)> = (self.state().sessions.iter())
+            .map(|(id, live)| {
+                // The id the hub knows it by, which Claude may have changed
+                // already, and the ones it had before.
+                let had = live.naming.chat_id.as_deref() == Some(chat_id)
+                    || live.aliases.iter().any(|a| a == chat_id);
+                (id.clone(), live.session.clone(), had)
             })
-            .map(|(id, _)| id.clone())
+            .collect();
+        // The session's own id, read outside the hub's lock.
+        (known.into_iter())
+            .find(|(_, session, had)| {
+                *had || session.status().session_id.as_deref() == Some(chat_id)
+            })
+            .map(|(id, _, _)| id)
     }
 
     /// Attaches `conn` and replies to request `id` with the session's
@@ -206,7 +227,7 @@ impl Hub {
         live.clients.insert(conn.id, conn.clone());
         live.active = Instant::now();
         let result = SessionResult {
-            session: update(&self.core, session_id, live, Some(conn.id)),
+            session: update(session_id, live, Some(conn.id)),
             transcript: live.log.clone(),
         };
         conn.ok(id, result);
@@ -227,7 +248,7 @@ impl Hub {
         };
         let was = live.clients.remove(&conn_id).is_some();
         live.active = Instant::now();
-        update(&self.core, session_id, live, None);
+        update(session_id, live, None);
         let session = live.session.clone();
         drop(state);
         if was {
@@ -249,7 +270,7 @@ impl Hub {
         for (id, live) in state.sessions.iter_mut() {
             if live.clients.remove(&conn_id).is_some() {
                 live.active = Instant::now();
-                update(&self.core, id, live, None);
+                update(id, live, None);
                 left.push((id.clone(), live.session.clone()));
             }
         }
@@ -259,11 +280,48 @@ impl Hub {
         }
     }
 
-    /// Sends the session's record to its clients if it changed.
+    /// Reads the session's status (outside the lock) and sends its record
+    /// to its clients if it changed. When Claude gave the chat an id, or a
+    /// new one on resume, its name and title are read, and the old id's
+    /// name and pin move to the new one, outside the lock too.
     pub fn refresh(&self, session_id: &str) {
+        let Some(session) = self.session(session_id) else {
+            return;
+        };
+        let snapshot = session.snapshot();
+        let new_id = {
+            let mut state = self.state();
+            let Some(live) = state.sessions.get_mut(session_id) else {
+                return;
+            };
+            if snapshot.version >= live.snapshot.version {
+                live.snapshot = snapshot;
+            }
+            let new = live.snapshot.status.session_id.clone();
+            if new == live.naming.chat_id {
+                update(session_id, live, None);
+                return;
+            }
+            let old = std::mem::replace(&mut live.naming.chat_id, new.clone());
+            if let (Some(old), Some(_)) = (&old, &new) {
+                // Claude resumed the chat under a new id: the old one still
+                // finds this session.
+                live.aliases.push(old.clone());
+            }
+            (old, new)
+        };
+        if let (Some(old), Some(new)) = &new_id
+            && let Err(e) = self.core.move_chat(old, new)
+        {
+            log::write(format!("session {session_id}: {old} -> {new}: {e}"));
+        }
+        let naming = self.naming(new_id.1.clone());
         let mut state = self.state();
         if let Some(live) = state.sessions.get_mut(session_id) {
-            update(&self.core, session_id, live, None);
+            if live.naming.chat_id == naming.chat_id {
+                live.naming = naming;
+            }
+            update(session_id, live, None);
         }
     }
 
@@ -277,7 +335,7 @@ impl Hub {
             if live.naming.chat_id.as_deref() == Some(chat_id) {
                 live.naming.name = extra.name.clone();
                 live.naming.pinned = extra.pinned;
-                let info = update(&self.core, id, live, None);
+                let info = update(id, live, None);
                 // A chat Claude has not written yet is listed as the session has it.
                 chat.get_or_insert_with(|| Chat {
                     id: chat_id.into(),
@@ -320,7 +378,7 @@ impl Hub {
         state
             .sessions
             .iter_mut()
-            .map(|(id, live)| update(&self.core, id, live, None))
+            .map(|(id, live)| update(id, live, None))
             .collect()
     }
 
@@ -336,8 +394,8 @@ impl Hub {
         for event in &events {
             match event {
                 Event::ToolCall { name, input, .. } => {
-                    let cwd = live.session.status().cwd;
-                    live.action = Some(h7_core::agents::action(name, input, &cwd));
+                    let cwd = &live.snapshot.status.cwd;
+                    live.action = Some(h7_core::agents::action(name, input, cwd));
                 }
                 Event::User { .. } | Event::TurnEnded { .. } | Event::Ended { .. } => {
                     live.action = None
@@ -346,7 +404,7 @@ impl Hub {
             }
         }
         if let Some(background) = &mut live.background {
-            let cwd = live.session.status().cwd;
+            let cwd = live.snapshot.status.cwd.clone();
             for event in &events {
                 match event {
                     Event::ToolCall { name, input, .. } => {
@@ -361,8 +419,13 @@ impl Hub {
         }
         for event in events {
             live.seq += 1;
-            if finishes_block(&event) {
+            if live.deltas && finishes_block(&event) {
                 live.log.retain(|e| !is_delta(e));
+                live.deltas = false;
+            }
+            live.deltas |= is_delta(&event);
+            if live.first_user.is_none() {
+                live.first_user = first_user(&event);
             }
             match &event {
                 Event::AgentEvent { .. } => {}
@@ -399,7 +462,7 @@ impl Hub {
         state
             .sessions
             .iter()
-            .filter(|(_, live)| live.session.status().cwd == cwd)
+            .filter(|(_, live)| live.snapshot.status.cwd == cwd)
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -494,7 +557,13 @@ impl Hub {
     /// Ends every session (their `claude` processes stop).
     pub fn shutdown(&self) {
         let sessions = std::mem::take(&mut self.state().sessions);
-        drop(sessions);
+        // Side by side: each may take a moment to exit.
+        let closing: Vec<_> = (sessions.into_values())
+            .map(|live| thread::spawn(move || live.session.close()))
+            .collect();
+        for closed in closing {
+            let _ = closed.join();
+        }
         // What shows on Discord goes with H7.
         self.presence.stop(Duration::from_secs(2));
     }
@@ -502,22 +571,30 @@ impl Hub {
     /// Drops the sessions idle for `timeout`; their `claude` processes stop
     /// outside the lock.
     fn drop_idle(&self, timeout: Duration) {
+        let idle = |live: &Live, snapshot: &Snapshot| {
+            live.clients.is_empty()
+                && live.active.elapsed() >= timeout
+                && !snapshot.status.busy
+                && !snapshot.waiting
+        };
+        let candidates: Vec<(String, Session)> = (self.state().sessions.iter())
+            .filter(|(_, live)| idle(live, &live.snapshot))
+            .map(|(id, live)| (id.clone(), live.session.clone()))
+            .collect();
+        // Their status now, read outside the hub's lock: a turn may have
+        // just started.
+        let now: Vec<(String, Snapshot)> = (candidates.into_iter())
+            .map(|(id, session)| (id, session.snapshot()))
+            .collect();
         let mut state = self.state();
-        let idle: Vec<String> = state
-            .sessions
-            .iter()
-            .filter(|(_, live)| {
-                live.clients.is_empty()
-                    && live.active.elapsed() >= timeout
-                    && !live.session.status().busy
-                    && !live.session.has_pending()
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        let dropped: Vec<(String, Live)> = idle
-            .into_iter()
-            .filter_map(|id| state.sessions.remove(&id).map(|live| (id, live)))
-            .collect();
+        let mut dropped: Vec<(String, Live)> = Vec::new();
+        for (id, snapshot) in now {
+            if state.sessions.get(&id).is_some_and(|l| idle(l, &snapshot))
+                && let Some(live) = state.sessions.remove(&id)
+            {
+                dropped.push((id, live));
+            }
+        }
         drop(state);
         for (id, live) in dropped {
             log::write(format!("session {id}: idle, dropped"));
@@ -578,7 +655,10 @@ impl Hub {
                 }
             }
             self.publish(session_id, out.clone());
-            self.refresh(session_id);
+            // Text as it streams changes nothing in the session's record.
+            if out.iter().any(|e| !streams(e)) {
+                self.refresh(session_id);
+            }
             if let Some(session) = session {
                 for event in out {
                     self.plugins.event(session_id, session.clone(), event);
@@ -613,29 +693,12 @@ fn sweep(hub: Weak<Hub>, timeout: Duration) {
     }
 }
 
-/// The session's record now, its `rev` raised and sent to its clients
-/// (all but `except`) as `session_updated` if anything changed.
-fn update(core: &Core, session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo {
-    let status = live.session.status();
-    if status.session_id != live.naming.chat_id {
-        if let (Some(old), Some(new)) = (&live.naming.chat_id, &status.session_id) {
-            // Claude resumed the chat under a new id: the old one still
-            // finds this session, and the name and pin follow.
-            if let Err(e) = core.move_chat(old, new) {
-                log::write(format!("session {session_id}: {old} -> {new}: {e}"));
-            }
-            live.aliases.push(old.clone());
-        }
-        // A new chat's id, once Claude starts: its name and title.
-        live.naming = naming(core, status.session_id.clone());
-    }
-    let first = || {
-        live.log.iter().find_map(|e| match e {
-            Event::User { text } => Some(h7_core::one_line(text)),
-            _ => None,
-        })
-    };
-    let waiting = live.session.waiting();
+/// The session's record now, from what the hub knows (it reads nothing):
+/// its `rev` raised and sent to its clients (all but `except`) as
+/// `session_updated` if anything changed.
+fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo {
+    let status = live.snapshot.status.clone();
+    let waiting = live.snapshot.waiting;
     let changed =
         live.sent.rev == 0 || live.sent.busy != status.busy || live.sent.waiting != waiting;
     let since_ms = if changed {
@@ -650,7 +713,7 @@ fn update(core: &Core, session_id: &str, live: &mut Live, except: Option<u64>) -
         aliases: live.aliases.clone(),
         title: (live.naming.name.clone())
             .or_else(|| live.naming.claude_title.clone())
-            .or_else(first)
+            .or_else(|| live.first_user.clone())
             .unwrap_or_default(),
         name: live.naming.name.clone(),
         pinned: live.naming.pinned,
@@ -775,6 +838,28 @@ fn emptied(piece: UiPiece) -> Option<UiPiece> {
 /// An approval or question with this request id.
 fn asks(event: &Event, id: &str) -> bool {
     matches!(event, Event::ApprovalNeeded { request_id, .. } | Event::Question { request_id, .. } if request_id == id)
+}
+
+/// The first user message's text, for a title.
+fn first_user(event: &Event) -> Option<String> {
+    match event {
+        Event::User { text } => Some(h7_core::one_line(text)),
+        _ => None,
+    }
+}
+
+/// Events that change nothing in a session's record.
+fn streams(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::TextDelta { .. }
+            | Event::ThinkingDelta { .. }
+            | Event::ToolOutput { .. }
+            | Event::Text { .. }
+            | Event::Thinking { .. }
+            | Event::Usage { .. }
+            | Event::ToolResult { .. }
+    )
 }
 
 fn is_delta(event: &Event) -> bool {

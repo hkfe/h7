@@ -6,6 +6,9 @@
 //! With `fake-claude.exit` present it exits as soon as the script is done
 //! (like a crash); otherwise it waits for stdin to close.
 //!
+//! With `fake-claude.stall` present it never reads stdin (like a hung
+//! `claude`), and exits after 30 seconds.
+//!
 //! It waits for input where the real CLI does: before the first line and
 //! after each `result` line it reads one user message, and after each
 //! `control_request` it reads until a `control_response`. Control requests
@@ -135,6 +138,10 @@ fn main() {
         .any(|w| w[0] == "--output-format" && w[1] == "json")
     {
         return headless(&mut fake);
+    }
+    if std::path::Path::new("fake-claude.stall").exists() {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        std::process::exit(0);
     }
     let code = std::fs::read_to_string("fake-claude.exit")
         .ok()
