@@ -1,0 +1,475 @@
+//! Discord Rich Presence for H7: what a plugin with the `presence`
+//! permission shows on the user's Discord profile.
+//!
+//! [`Presence`] owns one connection to the local Discord, on its own
+//! thread. It connects only once a plugin sets an activity, to whichever
+//! Discord runs (Stable, PTB or Canary: the first of `discord-ipc-0` to
+//! `-9` that answers), shakes hands with the app id from `[discord]
+//! client_id` in config.toml, and sends `SET_ACTIVITY` with H7's pid.
+//!
+//! - Without Discord it tries again quietly every 30 s ([`RETRY`]); a
+//!   Discord that restarts is found again, and gets the latest activity.
+//! - It sends at most one update every 15 s ([`MIN_INTERVAL`], Discord's
+//!   rate limit), always the latest: the ones in between are dropped.
+//! - [`Presence::stop`] clears the activity before H7 exits.
+
+mod ipc;
+
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub use ipc::{CLOSE, FRAME, Failure, HANDSHAKE, PING, PONG, endpoints, read_frame, write_frame};
+
+/// H7's own Discord app (`h7.dev`), used when config.toml sets no
+/// `[discord] client_id`. The one place to change it.
+pub const DEFAULT_CLIENT_ID: &str = "1582945260609474593";
+
+/// How often to look for Discord again when it is not running.
+pub const RETRY: Duration = Duration::from_secs(30);
+
+/// The least time between two updates: Discord allows one every 15 s.
+pub const MIN_INTERVAL: Duration = Duration::from_secs(15);
+
+/// What to do when no app id is set (only if [`DEFAULT_CLIENT_ID`] is
+/// emptied), for `/plugin info` and the one-time notice.
+pub const SETUP_HELP: &str = "Discord shows nothing yet: H7 has no Discord app id. Create an app \
+     at https://discord.com/developers/applications, then add its Application ID to \
+     config.toml as client_id under [discord] (docs/discord.md has the steps).";
+
+/// The app id to use: config.toml's `[discord] client_id`, else
+/// [`DEFAULT_CLIENT_ID`].
+pub fn client_id(configured: Option<&str>) -> String {
+    configured
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .unwrap_or(DEFAULT_CLIENT_ID)
+        .to_string()
+}
+
+/// What shows on the profile. Texts are cut to Discord's 128 characters,
+/// and one shorter than Discord's 2 is left out.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Activity {
+    /// The first line, e.g. the chat's title.
+    pub details: Option<String>,
+    /// The second line, e.g. `Working · 3 agents`.
+    pub state: Option<String>,
+    /// Unix time in seconds the elapsed time counts from.
+    pub start: Option<u64>,
+    /// An asset key of the Discord app, e.g. `h7`.
+    pub large_image: Option<String>,
+    pub large_text: Option<String>,
+    pub small_image: Option<String>,
+    pub small_text: Option<String>,
+    /// At most two links.
+    pub buttons: Vec<Button>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Button {
+    pub label: String,
+    pub url: String,
+}
+
+/// `text` without surrounding space, at most `max` characters, or `None`
+/// when shorter than 2.
+fn text(value: &Option<String>, max: usize) -> Option<String> {
+    let value = value.as_deref()?.trim();
+    let cut: String = value.chars().take(max).collect();
+    (cut.chars().count() >= 2).then_some(cut)
+}
+
+impl Activity {
+    /// The activity as `SET_ACTIVITY` wants it.
+    pub fn to_discord(&self) -> Value {
+        let mut out = json!({});
+        if let Some(details) = text(&self.details, 128) {
+            out["details"] = json!(details);
+        }
+        if let Some(state) = text(&self.state, 128) {
+            out["state"] = json!(state);
+        }
+        if let Some(start) = self.start {
+            out["timestamps"] = json!({ "start": start.saturating_mul(1000) });
+        }
+        let mut assets = json!({});
+        for (key, value) in [
+            ("large_image", &self.large_image),
+            ("large_text", &self.large_text),
+            ("small_image", &self.small_image),
+            ("small_text", &self.small_text),
+        ] {
+            if let Some(value) = text(value, 128) {
+                assets[key] = json!(value);
+            }
+        }
+        if assets.as_object().is_some_and(|a| !a.is_empty()) {
+            out["assets"] = assets;
+        }
+        let buttons: Vec<Value> = (self.buttons.iter())
+            .filter(|b| b.url.starts_with("https://") || b.url.starts_with("http://"))
+            .filter_map(|b| {
+                let label: String = b.label.trim().chars().take(32).collect();
+                (!label.is_empty() && b.url.len() <= 512)
+                    .then(|| json!({ "label": label, "url": b.url }))
+            })
+            .take(2)
+            .collect();
+        if !buttons.is_empty() {
+            out["buttons"] = json!(buttons);
+        }
+        out
+    }
+}
+
+/// Where the connection is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Status {
+    /// No plugin has set an activity yet: nothing connects.
+    Unused,
+    /// No app id: neither config.toml nor [`DEFAULT_CLIENT_ID`] has one.
+    NoClientId,
+    /// Discord is not running; it is tried again every [`RETRY`].
+    Waiting,
+    Connected,
+    /// Discord refused the app id; it is tried again every [`RETRY`].
+    Refused(String),
+    /// The activity was cleared and the connection closed.
+    Stopped,
+}
+
+impl Status {
+    /// The short word plugins see: `unused`, `no_client_id`, `waiting`,
+    /// `connected`, `refused` or `stopped`.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Status::Unused => "unused",
+            Status::NoClientId => "no_client_id",
+            Status::Waiting => "waiting",
+            Status::Connected => "connected",
+            Status::Refused(_) => "refused",
+            Status::Stopped => "stopped",
+        }
+    }
+}
+
+/// How [`Presence`] connects; [`Options::new`] is Discord's.
+#[derive(Clone)]
+pub struct Options {
+    /// The app id, asked again before each connection, so a change to
+    /// config.toml applies without a restart. Empty: none.
+    pub client_id: Arc<dyn Fn() -> String + Send + Sync>,
+    /// Tried in order; the first that answers is used.
+    pub endpoints: Vec<PathBuf>,
+    pub retry: Duration,
+    pub min_interval: Duration,
+    /// The process the activity belongs to.
+    pub pid: u32,
+}
+
+impl Options {
+    pub fn new(client_id: Arc<dyn Fn() -> String + Send + Sync>) -> Options {
+        Options {
+            client_id,
+            endpoints: endpoints(),
+            retry: RETRY,
+            min_interval: MIN_INTERVAL,
+            pid: std::process::id(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    /// The latest activity asked for; `None` clears.
+    wanted: Option<Activity>,
+    /// `wanted` is not on Discord yet.
+    dirty: bool,
+    /// An activity was set once: connect from now on.
+    used: bool,
+    stop: bool,
+    /// Goes up with every change, so the thread never sleeps through one.
+    changes: u64,
+    status: Option<Status>,
+    /// What Discord said to the last update, if it refused it.
+    error: Option<String>,
+}
+
+/// The Rich Presence connection; see the crate's documentation.
+pub struct Presence {
+    shared: Arc<(Mutex<Shared>, Condvar)>,
+    client_id: Arc<dyn Fn() -> String + Send + Sync>,
+    retry: Duration,
+    done: Mutex<Option<Receiver<()>>>,
+}
+
+impl Presence {
+    /// Starts the thread. It does nothing until the first [`set`](Self::set).
+    pub fn start(options: Options) -> Presence {
+        let shared: Arc<(Mutex<Shared>, Condvar)> = Arc::default();
+        let (done, finished) = mpsc::channel();
+        let worker = Arc::clone(&shared);
+        let retry = options.retry;
+        let client_id = Arc::clone(&options.client_id);
+        thread::spawn(move || {
+            run(&options, &worker);
+            drop(done);
+        });
+        Presence {
+            shared,
+            client_id,
+            retry,
+            done: Mutex::new(Some(finished)),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        self.shared.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn changed(&self, mut shared: MutexGuard<'_, Shared>) {
+        shared.changes += 1;
+        drop(shared);
+        self.shared.1.notify_all();
+    }
+
+    /// Shows `activity`, now or as soon as Discord and the rate limit let.
+    pub fn set(&self, activity: Activity) {
+        let mut shared = self.lock();
+        if shared.stop {
+            return;
+        }
+        shared.used = true;
+        if shared.wanted.as_ref() != Some(&activity) {
+            shared.wanted = Some(activity);
+            shared.dirty = true;
+        }
+        self.changed(shared);
+    }
+
+    /// Clears what shows.
+    pub fn clear(&self) {
+        let mut shared = self.lock();
+        if shared.wanted.take().is_some() {
+            shared.dirty = true;
+            self.changed(shared);
+        }
+    }
+
+    pub fn status(&self) -> Status {
+        let shared = self.lock();
+        match &shared.status {
+            Some(status) => status.clone(),
+            None if shared.stop => Status::Stopped,
+            None => Status::Unused,
+        }
+    }
+
+    /// Whether an app id is set (config.toml or [`DEFAULT_CLIENT_ID`]).
+    pub fn has_client_id(&self) -> bool {
+        !(self.client_id)().is_empty()
+    }
+
+    /// One line for `/plugin info`: how to set the app id when none is.
+    pub fn describe(&self) -> String {
+        if !self.has_client_id() {
+            return format!("no Discord app id. {SETUP_HELP}");
+        }
+        let every = if self.retry >= Duration::from_secs(1) {
+            format!("{} s", self.retry.as_secs())
+        } else {
+            format!("{} ms", self.retry.as_millis())
+        };
+        let error = self.lock().error.clone();
+        let line = match self.status() {
+            Status::Unused => "not in use yet: nothing has been shown".to_string(),
+            Status::NoClientId => format!("no Discord app id. {SETUP_HELP}"),
+            Status::Waiting => format!("Discord is not running; trying every {every}"),
+            Status::Connected => "connected to Discord".to_string(),
+            Status::Refused(why) => {
+                format!("Discord refused the app id ({why}); trying every {every}")
+            }
+            Status::Stopped => "stopped".to_string(),
+        };
+        match error {
+            Some(error) => format!("{line}; Discord refused the last update: {error}"),
+            None => line,
+        }
+    }
+
+    /// Clears the activity and closes the connection, waiting at most
+    /// `wait` for Discord to take it.
+    pub fn stop(&self, wait: Duration) {
+        let mut shared = self.lock();
+        shared.stop = true;
+        self.changed(shared);
+        let finished = self.done.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(finished) = finished {
+            let _ = finished.recv_timeout(wait);
+        }
+    }
+}
+
+impl Drop for Presence {
+    fn drop(&mut self) {
+        self.stop(Duration::from_secs(1));
+    }
+}
+
+/// The thread: connects, sends the latest activity no more often than the
+/// rate limit lets, and clears it at the end.
+fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
+    let (lock, wake) = shared;
+    let locked = || lock.lock().unwrap_or_else(|p| p.into_inner());
+    let mut conn: Option<(ipc::Conn, String)> = None;
+    let mut next_try = Instant::now();
+    let mut last_sent: Option<Instant> = None;
+    let mut shown = false;
+    loop {
+        let (used, seen) = {
+            let s = locked();
+            if s.stop {
+                break;
+            }
+            (s.used, s.changes)
+        };
+        let now = Instant::now();
+        // How long to sleep, unless something changes.
+        let mut sleep = options.retry;
+        if used {
+            let id = (options.client_id)();
+            if id.is_empty() {
+                if let Some((c, _)) = conn.take() {
+                    c.close();
+                }
+                locked().status = Some(Status::NoClientId);
+            } else {
+                if conn.as_ref().is_some_and(|(_, old)| *old != id) {
+                    if let Some((c, _)) = conn.take() {
+                        c.close();
+                    }
+                    next_try = now;
+                }
+                if conn.is_none() && now >= next_try {
+                    let status = match ipc::Conn::connect(&options.endpoints, &id) {
+                        Ok(c) => {
+                            conn = Some((c, id));
+                            last_sent = None;
+                            shown = false;
+                            locked().dirty = true;
+                            Status::Connected
+                        }
+                        Err(Failure::NotRunning) => Status::Waiting,
+                        Err(Failure::Refused(why)) => Status::Refused(why),
+                    };
+                    if conn.is_none() {
+                        next_try = now + options.retry;
+                    }
+                    locked().status = Some(status);
+                }
+                match &mut conn {
+                    None => sleep = next_try.saturating_duration_since(Instant::now()),
+                    Some((c, _)) => {
+                        let mut s = locked();
+                        if s.dirty {
+                            let ready = last_sent.map(|t| t + options.min_interval);
+                            let now = Instant::now();
+                            match ready.filter(|&t| t > now) {
+                                Some(t) => sleep = t - now,
+                                None => {
+                                    let wanted = s.wanted.clone();
+                                    s.dirty = false;
+                                    drop(s);
+                                    match c.set_activity(options.pid, wanted.as_ref()) {
+                                        Ok(error) => {
+                                            last_sent = Some(Instant::now());
+                                            shown = wanted.is_some();
+                                            locked().error = error;
+                                        }
+                                        Err(_) => {
+                                            // Discord went away: look for it
+                                            // again now, and send the latest.
+                                            conn = None;
+                                            next_try = Instant::now();
+                                            let mut s = locked();
+                                            s.dirty = true;
+                                            s.status = Some(Status::Waiting);
+                                        }
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let s = locked();
+        if s.changes == seen && !s.stop {
+            let _ = wake.wait_timeout(s, sleep.max(Duration::from_millis(1)));
+        }
+    }
+    if let Some((mut c, _)) = conn {
+        if shown {
+            let _ = c.set_activity(options.pid, None);
+        }
+        c.close();
+    }
+    let mut s = locked();
+    s.status = Some(Status::Stopped);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_app_id_comes_from_config_else_the_default() {
+        assert_eq!(client_id(Some(" 1234 ")), "1234");
+        assert_eq!(client_id(Some("")), DEFAULT_CLIENT_ID);
+        assert_eq!(client_id(None), "1582945260609474593");
+    }
+
+    #[test]
+    fn an_activity_becomes_discords_shape_within_its_limits() {
+        let activity = Activity {
+            details: Some("x".repeat(200)),
+            state: Some("Working · 3 agents".into()),
+            start: Some(1_700_000_000),
+            large_image: Some("h7".into()),
+            large_text: Some("h7.dev".into()),
+            small_image: Some("o".into()),
+            small_text: None,
+            buttons: vec![
+                Button {
+                    label: "Site".into(),
+                    url: "https://h7.dev".into(),
+                },
+                Button {
+                    label: "Bad".into(),
+                    url: "javascript:alert(1)".into(),
+                },
+            ],
+        };
+        let out = activity.to_discord();
+        assert_eq!(out["details"].as_str().unwrap().chars().count(), 128);
+        assert_eq!(out["state"], "Working · 3 agents");
+        assert_eq!(out["timestamps"]["start"], 1_700_000_000_000u64);
+        assert_eq!(
+            out["assets"],
+            json!({"large_image": "h7", "large_text": "h7.dev"})
+        );
+        assert_eq!(
+            out["buttons"],
+            json!([{"label": "Site", "url": "https://h7.dev"}])
+        );
+        assert_eq!(Activity::default().to_discord(), json!({}));
+    }
+}

@@ -1,0 +1,380 @@
+//! The presence client against a fake Discord: a pipe (Windows) or socket
+//! (Unix) server of the tests' own, under a name of their own. Nothing here
+//! connects to a real Discord.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use h7_discord::{Activity, CLOSE, FRAME, HANDSHAKE, Options, Presence, Status};
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+/// What the fake received: the connection's number, the opcode and JSON.
+type Log = Arc<Mutex<Vec<(usize, u32, Value)>>>;
+
+/// How the fake answers a handshake.
+#[derive(Clone)]
+enum Answer {
+    Ready,
+    Refuse(&'static str),
+}
+
+struct FakeDiscord {
+    runtime: Option<tokio::runtime::Runtime>,
+    log: Log,
+}
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+/// A fresh endpoint name, never Discord's.
+fn endpoint() -> PathBuf {
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let name = format!("h7-test-discord-{}-{n}", std::process::id());
+    if cfg!(windows) {
+        PathBuf::from(format!(r"\\.\pipe\{name}"))
+    } else {
+        std::env::temp_dir().join(name)
+    }
+}
+
+async fn read_frame<S: AsyncRead + Unpin>(s: &mut S) -> Option<(u32, Value)> {
+    let mut header = [0u8; 8];
+    s.read_exact(&mut header).await.ok()?;
+    let op = u32::from_le_bytes(header[..4].try_into().unwrap());
+    let len = u32::from_le_bytes(header[4..].try_into().unwrap());
+    let mut body = vec![0u8; len as usize];
+    s.read_exact(&mut body).await.ok()?;
+    Some((op, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+}
+
+async fn write_frame<S: AsyncWrite + Unpin>(s: &mut S, op: u32, body: Value) -> Option<()> {
+    let mut bytes = Vec::new();
+    h7_discord::write_frame(&mut bytes, op, &body).ok()?;
+    s.write_all(&bytes).await.ok()
+}
+
+async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, conn: usize, log: Log, answer: Answer) {
+    while let Some((op, body)) = read_frame(&mut s).await {
+        log.lock().unwrap().push((conn, op, body.clone()));
+        match (op, &answer) {
+            (HANDSHAKE, Answer::Ready) => {
+                let ready = json!({"cmd": "DISPATCH", "evt": "READY", "data": {"v": 1}});
+                write_frame(&mut s, FRAME, ready).await;
+            }
+            (HANDSHAKE, Answer::Refuse(why)) => {
+                write_frame(&mut s, CLOSE, json!({"code": 4000, "message": why})).await;
+                return;
+            }
+            (FRAME, _) => {
+                let reply =
+                    json!({"cmd": body["cmd"], "nonce": body["nonce"], "evt": null, "data": {}});
+                write_frame(&mut s, FRAME, reply).await;
+            }
+            (CLOSE, _) => return,
+            _ => {}
+        }
+    }
+}
+
+impl FakeDiscord {
+    fn start(at: &Path, answer: Answer) -> FakeDiscord {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let log: Log = Arc::default();
+        let (at, l) = (at.to_path_buf(), Arc::clone(&log));
+        let (ready, listening) = std::sync::mpsc::channel();
+        runtime.spawn(async move {
+            let mut conn = 0;
+            #[cfg(windows)]
+            {
+                use tokio::net::windows::named_pipe::ServerOptions;
+                let mut server = ServerOptions::new()
+                    .first_pipe_instance(true)
+                    .create(&at)
+                    .unwrap();
+                ready.send(()).unwrap();
+                loop {
+                    if server.connect().await.is_err() {
+                        return;
+                    }
+                    let connected = server;
+                    server = ServerOptions::new().create(&at).unwrap();
+                    conn += 1;
+                    tokio::spawn(serve(connected, conn, Arc::clone(&l), answer.clone()));
+                }
+            }
+            #[cfg(unix)]
+            {
+                let _ = std::fs::remove_file(&at);
+                let listener = tokio::net::UnixListener::bind(&at).unwrap();
+                ready.send(()).unwrap();
+                while let Ok((stream, _)) = listener.accept().await {
+                    conn += 1;
+                    tokio::spawn(serve(stream, conn, Arc::clone(&l), answer.clone()));
+                }
+            }
+        });
+        listening.recv().unwrap();
+        FakeDiscord {
+            runtime: Some(runtime),
+            log,
+        }
+    }
+
+    /// Discord quits: its pipe and every connection close.
+    fn quit(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_timeout(Duration::from_secs(2));
+        }
+    }
+
+    fn frames(&self) -> Vec<(usize, u32, Value)> {
+        self.log.lock().unwrap().clone()
+    }
+
+    /// The activities set, in order (`Null` for a clear).
+    fn activities(&self) -> Vec<Value> {
+        (self.frames().into_iter())
+            .filter(|(_, op, body)| *op == FRAME && body["cmd"] == "SET_ACTIVITY")
+            .map(|(_, _, body)| body["args"]["activity"].clone())
+            .collect()
+    }
+}
+
+impl Drop for FakeDiscord {
+    fn drop(&mut self) {
+        self.quit();
+    }
+}
+
+fn options(endpoints: Vec<PathBuf>, client_id: &str) -> Options {
+    let id = client_id.to_string();
+    Options {
+        client_id: Arc::new(move || id.clone()),
+        endpoints,
+        retry: Duration::from_millis(100),
+        min_interval: Duration::from_millis(10),
+        pid: 4242,
+    }
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out: {what}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn working(details: &str) -> Activity {
+    Activity {
+        details: Some(details.into()),
+        state: Some("Working".into()),
+        large_image: Some("h7".into()),
+        large_text: Some("h7.dev".into()),
+        ..Activity::default()
+    }
+}
+
+#[test]
+fn it_shakes_hands_then_sets_the_activity_with_the_pid_and_a_nonce() {
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::Ready);
+    let presence = Presence::start(options(vec![at], "1234"));
+    assert_eq!(presence.status(), Status::Unused);
+    presence.set(working("Fixing the build"));
+    wait_until("the activity", || discord.activities().len() == 1);
+    let frames = discord.frames();
+    assert_eq!(frames[0].1, HANDSHAKE);
+    assert_eq!(frames[0].2, json!({"v": 1, "client_id": "1234"}));
+    let set = &frames[1].2;
+    assert_eq!(set["cmd"], "SET_ACTIVITY");
+    assert_eq!(set["args"]["pid"], 4242);
+    assert!(
+        set["nonce"].as_str().is_some_and(|n| !n.is_empty()),
+        "{set}"
+    );
+    assert_eq!(
+        set["args"]["activity"],
+        json!({
+            "details": "Fixing the build",
+            "state": "Working",
+            "assets": {"large_image": "h7", "large_text": "h7.dev"},
+        })
+    );
+    assert_eq!(presence.status(), Status::Connected);
+    assert_eq!(presence.describe(), "connected to Discord");
+}
+
+#[test]
+fn nothing_connects_until_an_activity_is_set() {
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::Ready);
+    let presence = Presence::start(options(vec![at], "1234"));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(presence.status(), Status::Unused);
+    assert!(discord.frames().is_empty());
+}
+
+#[test]
+fn without_discord_it_waits_quietly_and_finds_it_once_it_starts() {
+    let at = endpoint();
+    let presence = Presence::start(options(vec![at.clone()], "1234"));
+    presence.set(working("one"));
+    wait_until("waiting", || presence.status() == Status::Waiting);
+    assert_eq!(
+        presence.describe(),
+        "Discord is not running; trying every 100 ms"
+    );
+    presence.set(working("two"));
+    let discord = FakeDiscord::start(&at, Answer::Ready);
+    wait_until("the activity", || !discord.activities().is_empty());
+    // Only the latest one.
+    assert_eq!(discord.activities().len(), 1);
+    assert_eq!(discord.activities()[0]["details"], "two");
+    assert_eq!(presence.status(), Status::Connected);
+}
+
+#[test]
+fn it_uses_the_first_endpoint_that_answers() {
+    let (missing, at) = (endpoint(), endpoint());
+    let discord = FakeDiscord::start(&at, Answer::Ready);
+    let presence = Presence::start(options(vec![missing, at], "1234"));
+    presence.set(working("one"));
+    wait_until("the activity", || discord.activities().len() == 1);
+}
+
+#[test]
+fn without_an_app_id_it_never_connects_and_says_how_to_set_one() {
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::Ready);
+    let id = Arc::new(Mutex::new(String::new()));
+    let ask = Arc::clone(&id);
+    let presence = Presence::start(Options {
+        client_id: Arc::new(move || ask.lock().unwrap().clone()),
+        ..options(vec![at], "")
+    });
+    presence.set(working("one"));
+    wait_until("no app id", || presence.status() == Status::NoClientId);
+    assert!(
+        presence.describe().contains("client_id under [discord]"),
+        "{}",
+        presence.describe()
+    );
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(discord.frames().is_empty());
+
+    // Set in config.toml later: it connects without a restart.
+    *id.lock().unwrap() = "5678".into();
+    wait_until("the activity", || discord.activities().len() == 1);
+    assert_eq!(discord.frames()[0].2["client_id"], "5678");
+}
+
+#[test]
+fn a_refused_app_id_is_reported_and_tried_again_later() {
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::Refuse("Invalid Client ID"));
+    let presence = Presence::start(options(vec![at], "nope"));
+    presence.set(working("one"));
+    wait_until("refused", || {
+        presence.status() == Status::Refused("Invalid Client ID".into())
+    });
+    assert_eq!(
+        presence.describe(),
+        "Discord refused the app id (Invalid Client ID); trying every 100 ms"
+    );
+    wait_until("a second try", || {
+        discord.frames().iter().filter(|f| f.1 == HANDSHAKE).count() >= 2
+    });
+    assert!(discord.activities().is_empty());
+}
+
+#[test]
+fn it_reconnects_when_discord_restarts_and_shows_the_latest_activity() {
+    let at = endpoint();
+    let mut first = FakeDiscord::start(&at, Answer::Ready);
+    let presence = Presence::start(options(vec![at.clone()], "1234"));
+    presence.set(working("one"));
+    wait_until("the first activity", || first.activities().len() == 1);
+    first.quit();
+
+    presence.set(working("two"));
+    wait_until("waiting", || presence.status() == Status::Waiting);
+    let second = FakeDiscord::start(&at, Answer::Ready);
+    presence.set(working("three"));
+    wait_until("the activity again", || {
+        second
+            .activities()
+            .last()
+            .is_some_and(|a| a["details"] == "three")
+    });
+    let frames = second.frames();
+    assert_eq!(frames[0].1, HANDSHAKE, "{frames:?}");
+    assert_eq!(presence.status(), Status::Connected);
+}
+
+#[test]
+fn it_sends_at_most_one_update_per_interval_keeping_the_latest() {
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::Ready);
+    let presence = Presence::start(Options {
+        min_interval: Duration::from_millis(400),
+        ..options(vec![at], "1234")
+    });
+    presence.set(working("first"));
+    wait_until("the first", || discord.activities().len() == 1);
+    let first = Instant::now();
+    for details in ["second", "third", "fourth"] {
+        presence.set(working(details));
+    }
+    wait_until("the latest", || discord.activities().len() == 2);
+    assert!(first.elapsed() >= Duration::from_millis(350));
+    std::thread::sleep(Duration::from_millis(500));
+    let details: Vec<Value> = (discord.activities().iter())
+        .map(|a| a["details"].clone())
+        .collect();
+    assert_eq!(details, [json!("first"), json!("fourth")]);
+
+    // The same activity again is not an update.
+    presence.set(working("fourth"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(discord.activities().len(), 2);
+}
+
+#[test]
+fn stopping_clears_the_activity_and_closes() {
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::Ready);
+    let presence = Presence::start(options(vec![at], "1234"));
+    presence.set(working("one"));
+    wait_until("the activity", || discord.activities().len() == 1);
+    presence.stop(Duration::from_secs(5));
+    let activities = discord.activities();
+    assert_eq!(activities.len(), 2, "{activities:?}");
+    assert_eq!(activities[1], Value::Null);
+    wait_until("the close", || {
+        discord.frames().iter().any(|f| f.1 == CLOSE)
+    });
+    assert_eq!(presence.status(), Status::Stopped);
+
+    // A clear needs no update when nothing shows.
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::Ready);
+    let presence = Presence::start(options(vec![at], "1234"));
+    presence.set(working("one"));
+    wait_until("the activity", || discord.activities().len() == 1);
+    presence.clear();
+    wait_until("the clear", || discord.activities().len() == 2);
+    presence.stop(Duration::from_secs(5));
+    assert_eq!(discord.activities().len(), 2);
+}

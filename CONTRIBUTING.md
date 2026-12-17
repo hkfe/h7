@@ -37,6 +37,7 @@ crates/
   h7-claude/     drives the `claude` CLI in stream-json mode
   h7-history/    reads Claude Code's files: chats, transcripts, commands
   h7-lua/        the Luau runtime for plugins
+  h7-discord/    Discord Rich Presence over its local pipe (the presence permission)
   fake-claude/   a stand-in for `claude` in tests
 tui/             the terminal UI (Bun, OpenTUI, Solid)
 registry/        plugins to install: <name>/ and index.json
@@ -164,6 +165,17 @@ end)
   whether it can; the answer is kept under `[plugins.allowed]` in
   `config.toml` (`name = ["model"]`). H7's default plugins may without
   asking.
+- `h7.presence.set{details, state, start, large_image, large_text,
+  small_image, small_text, buttons}` shows an activity on the user's
+  Discord profile (`start` is Unix time in seconds; `buttons` is at most
+  two `{label, url}`), `h7.presence.clear()` takes it away, and
+  `h7.presence.status()` is `{state, text}` (`connected`, `waiting`,
+  ...). Only a plugin with a `--! permissions: presence` line may, once
+  the user allows it, as for `model`. H7 keeps one connection to the
+  local Discord: it sends at most one update every 15 s (the latest),
+  retries quietly every 30 s when Discord is not running, and clears the
+  activity when H7 exits. The app id is `[discord] client_id` in
+  `config.toml`, else H7's own.
 - `h7.require(name)` returns another plugin's module (what its file
   returns), loading it first: `local motion = h7.require("motion")`.
   Inside a plugin folder, `h7.require("sparkle/palette")` loads
@@ -190,7 +202,7 @@ Plugins reach the registry by pull request to this repo:
    author = "you"
    requires = ["motion", "sparkle"]   # registry or default plugins
    min_h7 = "0.2.0"            # the oldest H7 it works with
-   permissions = ["model"]     # optional; must match init.luau's
+   permissions = ["model"]     # optional (model, presence); must match init.luau's
                                # `--! permissions:` line
    ```
 

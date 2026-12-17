@@ -105,6 +105,9 @@ fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
     Command::new(env!("CARGO_BIN_EXE_h7-server"))
         .env("H7_HOME", home)
         .env("CLAUDE_CONFIG_DIR", claude_dir)
+        // Never a real Discord: a pipe or socket nobody listens on, unless
+        // a test gives its fake one.
+        .env("H7_DISCORD_IPC", claude_dir.join("no-discord-ipc"))
         .envs(env.iter().map(|(k, v)| (k, v)))
         .spawn()
         .unwrap()

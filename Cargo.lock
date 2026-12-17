@@ -181,6 +181,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-discord"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "h7-history"
 version = "0.2.0"
 dependencies = [
@@ -194,6 +203,7 @@ name = "h7-lua"
 version = "0.2.0"
 dependencies = [
  "h7-core",
+ "h7-discord",
  "h7-protocol",
  "mlua",
  "serde",
@@ -217,6 +227,7 @@ name = "h7-server"
 version = "0.2.0"
 dependencies = [
  "h7-core",
+ "h7-discord",
  "h7-lua",
  "h7-protocol",
  "serde",

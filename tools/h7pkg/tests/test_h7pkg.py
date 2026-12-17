@@ -359,7 +359,10 @@ class RegistryScriptTest(Base):
         )
         self.assertIn("registry/odd/plugin.toml: unknown permission root", err)
         (self.w.root / "registry/namer/init.luau").write_text("--! permissions: model\nreturn nil\n")
-        (self.w.root / "registry/odd/plugin.toml").write_text(manifest("odd"))
+        (self.w.root / "registry/odd/init.luau").write_text("--! permissions: presence\nreturn nil\n")
+        (self.w.root / "registry/odd/plugin.toml").write_text(
+            manifest("odd") + 'permissions = ["presence"]\n'
+        )
         self.w.build()
         self.assertEqual(self.check(), (0, ""))
 

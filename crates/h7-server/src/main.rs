@@ -15,6 +15,7 @@ mod listener;
 mod log;
 mod pkg;
 mod plugins;
+mod presence;
 mod requests;
 mod seed;
 

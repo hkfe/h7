@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 h7-core = { path = "../h7-core" }
+h7-discord = { path = "../h7-discord" }
 h7-protocol = { path = "../h7-protocol" }
 mlua.workspace = true
 serde.workspace = true
