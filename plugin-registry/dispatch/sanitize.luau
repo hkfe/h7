@@ -49,6 +49,44 @@ local function users_in(text: string): { string }
   return found
 end
 
+-- A byte that is part of a word: a letter, a digit, or any byte of a
+-- non-ASCII (UTF-8) character. Lua's %w is ASCII only, so %f[%w] never
+-- sees a word start before `José` or `田中`, nor a word end after `Zoë`.
+local function word_byte(text: string, i: number): boolean
+  if i < 1 then
+    return false
+  end
+  local b = string.byte(text, i)
+  return b ~= nil and (b >= 128 or string.match(string.char(b), "%w") ~= nil)
+end
+
+-- Replaces `name`, in any case, with `<user>` where it stands as a whole word.
+local function replace_name(text: string, name: string): string
+  if name == "" then
+    return text
+  end
+  local pattern = caseless(name)
+  local parts = {}
+  local done = 1
+  local from = 1
+  while true do
+    local s, e = string.find(text, pattern, from)
+    if not s then
+      break
+    end
+    if not word_byte(text, s - 1) and not word_byte(text, e + 1) then
+      table.insert(parts, string.sub(text, done, s - 1))
+      table.insert(parts, "<user>")
+      done = e + 1
+      from = e + 1
+    else
+      from = s + 1
+    end
+  end
+  table.insert(parts, string.sub(text, done))
+  return table.concat(parts)
+end
+
 -- Replaces each match of `pattern` for which `keep(match)` is false.
 local function replace(text: string, pattern: string, with: string, keep: ((string) -> boolean)?): string
   return (string.gsub(text, pattern, function(found)
@@ -209,7 +247,7 @@ function sanitize.scrub(text: string?, extra_names: { string }?): string
   end))
   out = (string.gsub(out, "/home/[^/%s\"'`:;,]+", "~"))
   for _, name in names do
-    out = (string.gsub(out, "%f[%w]" .. caseless(name) .. "%f[%W]", "<user>"))
+    out = replace_name(out, name)
   end
   return out
 end
