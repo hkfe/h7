@@ -10,7 +10,13 @@ use h7_core::run::{Run, find, run};
 
 fn fake_gh(dir: &std::path::Path) -> PathBuf {
     let exe = std::env::current_exe().unwrap();
-    let target = exe.parent().and_then(|d| d.parent()).unwrap();
+    let target = exe
+        .ancestors()
+        .find(|d| {
+            d.join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX))
+                .exists()
+        })
+        .expect("fake-claude is not built: run `cargo build -p fake-claude`");
     let suffix = std::env::consts::EXE_SUFFIX;
     let fake = target.join(format!("fake-cli{suffix}"));
     assert!(
