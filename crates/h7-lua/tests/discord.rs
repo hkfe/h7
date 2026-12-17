@@ -107,8 +107,8 @@ impl World {
             core: Some(Arc::clone(&self.core)),
             sessions: Some(Arc::new(move || sessions.lock().unwrap().clone())),
             presence: Some(PresenceAccess {
-                allowed: Arc::new(|p: &str| p == "discord"),
-                allow: Arc::new(|_: &str| {}),
+                allowed: Arc::new(|p: &h7_lua::PluginId| p.name == "discord"),
+                allow: Arc::new(|_: &h7_lua::PluginId| {}),
                 set: Arc::new(move |a| shown.lock().unwrap().push(a)),
                 status: Arc::new(|| ("connected".into(), "connected to Discord".into())),
             }),

@@ -38,10 +38,14 @@
 //! whatever their file names; a missing, turned-off or broken dependency
 //! is an `error` notice for the script that needs it, and a cycle too.
 //!
-//! Scripts are the user's own code and are trusted. An error in one is
-//! reported and never stops H7.
+//! Scripts are the user's own code. An error in one is reported and never
+//! stops H7. Each plugin still runs on its own: it has its own globals and
+//! its own `h7`, the standard libraries, other plugins' modules and event
+//! tables are read-only, and its permissions work only from its own
+//! handlers, commands, keys and callbacks (see [`PluginId`]).
 
 mod api;
+mod env;
 mod ui;
 
 use std::cell::RefCell;
@@ -55,8 +59,51 @@ use std::time::SystemTime;
 
 use h7_core::{Completion, Core, Session};
 pub use h7_protocol::{KeyBinding, Level, SessionInfo, UiPiece};
-use mlua::{Function, Lua, LuaSerdeExt, Value};
+use mlua::{Function, Lua, LuaSerdeExt, Table, Value};
 use serde::Serialize;
+
+/// Where a plugin comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Origin {
+    /// H7's own: the built-in script and the bundled ones.
+    Builtin,
+    /// The user's: `<home>/scripts` (and any other [`Setup::dirs`]).
+    Home,
+    /// A trusted project folder's `.h7/scripts`; the folder, as
+    /// `h7_core::folder_key` writes it.
+    Folder(PathBuf),
+}
+
+/// Which plugin a call comes from. Each plugin's `h7`, `ctx` and session
+/// handles carry the plugin they were made for, so another plugin that
+/// gets hold of them cannot act as it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PluginId {
+    /// `dispatch` for `dispatch/init.luau` and `dispatch.luau`.
+    pub name: String,
+    pub origin: Origin,
+}
+
+impl PluginId {
+    /// How the user is told about it: `dispatch`, or `dispatch (from
+    /// C:\repo\.h7\scripts)`.
+    pub fn label(&self) -> String {
+        match &self.origin {
+            Origin::Folder(folder) => format!(
+                "{} (from {})",
+                self.name,
+                folder.join(".h7").join("scripts").display()
+            ),
+            _ => self.name.clone(),
+        }
+    }
+}
+
+/// A loaded plugin: who it is, and its globals.
+struct Plugin {
+    id: Rc<PluginId>,
+    env: Table,
+}
 
 /// A UI piece a script wants shown. `ui_id`s are unique in the process.
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +133,9 @@ pub struct Setup {
     /// earliest first: a later one's plugin replaces an earlier one's of
     /// the same name. Missing folders are fine.
     pub dirs: Vec<PathBuf>,
+    /// A trusted project folder: its `.h7/scripts` load after `dirs`, as
+    /// plugins from that folder ([`Origin::Folder`]).
+    pub folder: Option<PathBuf>,
     /// An embedded script loaded first, as `builtin.luau`; its commands are
     /// H7's own and go before the user's.
     pub builtin: Option<&'static str>,
@@ -132,15 +182,15 @@ pub struct About {
 /// gives the new session's id or why there is none.
 #[derive(Clone)]
 pub struct AgentsAccess {
-    pub allowed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
-    pub allow: Arc<dyn Fn(&str) + Send + Sync>,
+    pub allowed: Arc<dyn Fn(&PluginId) -> bool + Send + Sync>,
+    pub allow: Arc<dyn Fn(&PluginId) + Send + Sync>,
     pub start: StartAgent,
 }
 
 /// Starts a background session for plugin `by`, from the session the
 /// script runs in (its folder is the base of a relative `cwd`).
 pub type StartAgent =
-    Arc<dyn Fn(&str, AgentStart, Option<&Session>) -> Result<String, String> + Send + Sync>;
+    Arc<dyn Fn(&PluginId, AgentStart, Option<&Session>) -> Result<String, String> + Send + Sync>;
 
 /// A background session a plugin asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,8 +223,8 @@ pub const CLOSED_KEY: &str = "close";
 /// plugin, and letting it.
 #[derive(Clone)]
 pub struct BypassAccess {
-    pub allowed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
-    pub allow: Arc<dyn Fn(&str) + Send + Sync>,
+    pub allowed: Arc<dyn Fn(&PluginId) -> bool + Send + Sync>,
+    pub allow: Arc<dyn Fn(&PluginId) + Send + Sync>,
 }
 
 /// What lets plugins ask a model (`h7.complete`): whether the user let a
@@ -182,8 +232,8 @@ pub struct BypassAccess {
 /// through [`Scripts::completed`] with the same id.
 #[derive(Clone)]
 pub struct ModelAccess {
-    pub allowed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
-    pub allow: Arc<dyn Fn(&str) + Send + Sync>,
+    pub allowed: Arc<dyn Fn(&PluginId) -> bool + Send + Sync>,
+    pub allow: Arc<dyn Fn(&PluginId) + Send + Sync>,
     pub start: StartCompletion,
 }
 
@@ -195,8 +245,8 @@ pub type StartCompletion = Arc<dyn Fn(u64, Completion, Option<&Session>) + Send 
 /// clears it), and the connection's state.
 #[derive(Clone)]
 pub struct PresenceAccess {
-    pub allowed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
-    pub allow: Arc<dyn Fn(&str) + Send + Sync>,
+    pub allowed: Arc<dyn Fn(&PluginId) -> bool + Send + Sync>,
+    pub allow: Arc<dyn Fn(&PluginId) + Send + Sync>,
     pub set: Arc<dyn Fn(Option<Activity>) + Send + Sync>,
     /// A word (`connected`, `waiting`, `no_client_id`, ...) and a line.
     pub status: Arc<dyn Fn() -> (String, String) + Send + Sync>,
@@ -217,10 +267,10 @@ pub struct RunAccess {
 }
 
 /// Whether the user let a plugin run a program.
-pub type RunAllowed = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+pub type RunAllowed = Arc<dyn Fn(&PluginId, &str) -> bool + Send + Sync>;
 
 /// Lets a plugin run these programs.
-pub type AllowRuns = Arc<dyn Fn(&str, &[String]) + Send + Sync>;
+pub type AllowRuns = Arc<dyn Fn(&PluginId, &[String]) + Send + Sync>;
 
 /// Starts run `id` for a script, in the session it runs in.
 pub type StartRun = Arc<dyn Fn(u64, Run, Option<&Session>) + Send + Sync>;
@@ -247,6 +297,7 @@ pub struct Size {
 /// An open screen or popup that takes keys.
 struct View {
     script: String,
+    owner: Rc<PluginId>,
     on_key: Option<Function>,
     session: Option<Session>,
 }
@@ -255,6 +306,7 @@ struct View {
 #[derive(Clone)]
 struct Pick {
     script: String,
+    owner: Rc<PluginId>,
     function: Function,
     session: Option<Session>,
 }
@@ -266,14 +318,24 @@ struct Registry {
     loading: String,
     /// The script whose callback runs.
     running: String,
-    commands: Vec<(ScriptCommand, Function)>,
-    handlers: Vec<(String, String, Function)>,
+    /// The plugin whose entry point H7 called (a handler, command, key,
+    /// callback, or its file loading): only its own `h7` may use its
+    /// permissions.
+    acting: Option<Rc<PluginId>>,
+    /// Every plugin loaded or loading, by name.
+    plugins: BTreeMap<String, Plugin>,
+    /// The read-only globals every plugin reads through.
+    globals: Option<Table>,
+    /// What the scripts were given, for each plugin's `h7`.
+    setup: Rc<Setup>,
+    commands: Vec<(ScriptCommand, Rc<PluginId>, Function)>,
+    handlers: Vec<(String, String, Rc<PluginId>, Function)>,
     picks: BTreeMap<String, Pick>,
     output: Vec<Ui>,
     theme: Option<UiPiece>,
     motion: Option<UiPiece>,
     words: Option<UiPiece>,
-    keys: Vec<(KeyBinding, String, Function)>,
+    keys: Vec<(KeyBinding, String, Rc<PluginId>, Function)>,
     views: BTreeMap<String, View>,
     /// Every script that may load, by name without `.luau`.
     sources: BTreeMap<String, Source>,
@@ -357,8 +419,8 @@ pub fn declared_runs(code: &str) -> BTreeSet<String> {
 /// Where a script comes from, as `h7.require` finds it.
 #[derive(Clone)]
 enum Source {
-    /// Its file name and code.
-    Code(String, String),
+    /// Its file name, code and origin.
+    Code(String, String, Origin),
     /// A plugin `plugins.disabled` turns off.
     Disabled,
     /// A file that could not be read: the error.
@@ -388,8 +450,8 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
         }
         r.sources.get(name).cloned()
     };
-    let (file, code) = match source {
-        Some(Source::Code(file, code)) => (file, code),
+    let (file, code, origin) = match source {
+        Some(Source::Code(file, code, origin)) => (file, code, origin),
         Some(Source::Disabled) => {
             return Err(needs(
                 name,
@@ -406,7 +468,9 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
             ));
         }
     };
-    let outer = {
+    let plugin = plugin_of(&file).to_string();
+    let (id, env) = plugin_for(lua, registry, &plugin, origin)?;
+    let (outer, outer_acting) = {
         let mut r = registry.borrow_mut();
         r.stack.push(name.to_string());
         let wanted = declared(&code);
@@ -419,11 +483,17 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
             let plugin = plugin_of(&file).to_string();
             r.runs_declared.entry(plugin).or_default().extend(runs);
         }
-        std::mem::replace(&mut r.loading, file.clone())
+        (
+            std::mem::replace(&mut r.loading, file.clone()),
+            r.acting.replace(id),
+        )
     };
-    let result = lua.load(code).set_name(format!("@{file}")).eval::<Value>();
+    let result = (lua.load(code).set_name(format!("@{file}")))
+        .set_environment(env)
+        .eval::<Value>();
     let mut r = registry.borrow_mut();
     r.loading = outer;
+    r.acting = outer_acting;
     r.stack.pop();
     match result {
         Ok(module) => {
@@ -432,6 +502,8 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
             } else {
                 module
             };
+            // Whoever requires it gets it as it is now, for good.
+            env::freeze_deep(&module);
             r.modules.insert(name.to_string(), module.clone());
             Ok(module)
         }
@@ -446,6 +518,44 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
             Err(needs(name, "failed to load"))
         }
     }
+}
+
+/// Plugin `name`'s identity and globals, made the first time one of its
+/// files loads (its sub-modules share them). Its origin is its entry
+/// file's, else that of the file loading now.
+fn plugin_for(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    name: &str,
+    origin: Origin,
+) -> mlua::Result<(Rc<PluginId>, Table)> {
+    let (setup, globals, origin) = {
+        let r = registry.borrow();
+        if let Some(plugin) = r.plugins.get(name) {
+            return Ok((Rc::clone(&plugin.id), plugin.env.clone()));
+        }
+        let origin = match r.sources.get(name) {
+            Some(Source::Code(_, _, origin)) => origin.clone(),
+            _ => origin,
+        };
+        (Rc::clone(&r.setup), r.globals.clone(), origin)
+    };
+    let globals = globals.unwrap_or_else(|| lua.globals());
+    let id = Rc::new(PluginId {
+        name: name.to_string(),
+        origin,
+    });
+    let h7 = api::plugin_h7(lua, registry, &setup, Rc::clone(&id))?;
+    let env = env::plugin_env(lua, &globals, h7)?;
+    let plugin = Plugin {
+        id: Rc::clone(&id),
+        env: env.clone(),
+    };
+    registry
+        .borrow_mut()
+        .plugins
+        .insert(name.to_string(), plugin);
+    Ok((id, env))
 }
 
 /// `h7.require(name)`: the module of script `name`, loading it first if
@@ -517,7 +627,7 @@ pub fn next_ui_id() -> String {
 }
 
 pub struct Scripts {
-    setup: Setup,
+    setup: Rc<Setup>,
     lua: Lua,
     registry: Rc<RefCell<Registry>>,
     stamps: Vec<(PathBuf, Option<SystemTime>)>,
@@ -534,7 +644,7 @@ impl Scripts {
 
     pub fn load_with(setup: Setup) -> Scripts {
         let mut scripts = Scripts {
-            setup,
+            setup: Rc::new(setup),
             lua: Lua::new(),
             registry: Rc::default(),
             stamps: Vec::new(),
@@ -545,7 +655,7 @@ impl Scripts {
 
     /// Reloads all scripts when a file was added, changed or removed.
     pub fn reload_if_changed(&mut self) -> bool {
-        if stamps(&scan(&self.setup.dirs)) == self.stamps {
+        if stamps(&scan(&self.dirs())) == self.stamps {
             return false;
         }
         self.reload();
@@ -572,13 +682,18 @@ impl Scripts {
         self.lua = Lua::new();
         self.registry = Rc::new(RefCell::new(Registry {
             output,
+            setup: Rc::clone(&self.setup),
+            bypass: self.setup.bypass.clone(),
             ..Registry::default()
         }));
-        let found = scan(&self.setup.dirs);
+        let found = scan(&self.dirs());
         self.stamps = stamps(&found);
-        if let Err(e) = api::install(&self.lua, &self.registry, &self.setup) {
-            self.error("h7", &e);
-            return;
+        match env::sandbox(&self.lua) {
+            Ok(globals) => self.registry.borrow_mut().globals = Some(globals),
+            Err(e) => {
+                self.error("h7", &e);
+                return;
+            }
         }
         // Every script by name, in load order: the built-in, the bundled
         // ones, then the user's; a user's replaces a bundled one, and a
@@ -593,7 +708,8 @@ impl Scripts {
         let mut sources = BTreeMap::new();
         if let Some(code) = self.setup.builtin {
             let name = module_name(BUILTIN).to_string();
-            sources.insert(name.clone(), Source::Code(BUILTIN.into(), code.into()));
+            let source = Source::Code(BUILTIN.into(), code.into(), Origin::Builtin);
+            sources.insert(name.clone(), source);
             order.push(name);
         }
         let users: BTreeSet<&str> = found
@@ -609,7 +725,8 @@ impl Scripts {
             if off(&name) {
                 sources.insert(name, Source::Disabled);
             } else {
-                sources.insert(name.clone(), Source::Code(file.into(), code.into()));
+                let source = Source::Code(file.into(), code.into(), Origin::Builtin);
+                sources.insert(name.clone(), source);
                 order.push(name);
             }
         }
@@ -618,7 +735,7 @@ impl Scripts {
                 Source::Disabled
             } else {
                 match fs::read_to_string(&f.path) {
-                    Ok(code) => Source::Code(f.file.clone(), code),
+                    Ok(code) => Source::Code(f.file.clone(), code, f.origin.clone()),
                     Err(e) => Source::Unreadable(e.to_string()),
                 }
             };
@@ -661,7 +778,7 @@ impl Scripts {
     /// Commands in the order a name is resolved in: built-ins first.
     pub fn commands(&self) -> Vec<ScriptCommand> {
         let registry = self.registry.borrow();
-        let mut commands: Vec<_> = registry.commands.iter().map(|(c, _)| c.clone()).collect();
+        let mut commands: Vec<_> = registry.commands.iter().map(|(c, ..)| c.clone()).collect();
         commands.sort_by_key(|c| !c.builtin);
         commands
     }
@@ -674,15 +791,15 @@ impl Scripts {
             let mut matching: Vec<_> = registry
                 .commands
                 .iter()
-                .filter(|(c, _)| c.name == name)
+                .filter(|(c, ..)| c.name == name)
                 .collect();
-            matching.sort_by_key(|(c, _)| !c.builtin);
-            matching.first().map(|(c, f)| (c.script.clone(), f.clone()))
+            matching.sort_by_key(|(c, ..)| !c.builtin);
+            (matching.first()).map(|(c, owner, f)| (c.script.clone(), Rc::clone(owner), f.clone()))
         };
-        let Some((script, function)) = found else {
+        let Some((script, owner, function)) = found else {
             return false;
         };
-        self.call(&script, &function, session, None, args);
+        self.call(&owner, &script, &function, session, None, args);
         true
     }
 
@@ -726,7 +843,7 @@ impl Scripts {
             .modules
             .keys()
             .filter_map(|name| match registry.sources.get(name) {
-                Some(Source::Code(file, _)) => Some(file.clone()),
+                Some(Source::Code(file, ..)) => Some(file.clone()),
                 _ => None,
             })
             .collect()
@@ -741,11 +858,13 @@ impl Scripts {
             .iter()
             .rev()
             .find(|(b, ..)| b.key == key)
-            .map(|(_, script, f)| (script.clone(), f.clone()));
-        let Some((script, function)) = found else {
+            .map(|(_, script, owner, f)| (script.clone(), Rc::clone(owner), f.clone()));
+        let Some((script, owner, function)) = found else {
             return false;
         };
-        self.with_ctx(&script, session, Some(size), |ctx| function.call(ctx));
+        self.with_ctx(&owner, &script, session, Some(size), |ctx| {
+            function.call(ctx)
+        });
         true
     }
 
@@ -763,27 +882,35 @@ impl Scripts {
             let mut registry = self.registry.borrow_mut();
             let found = registry.views.get(view).map(|v| {
                 let session = v.session.clone().or_else(|| session.cloned());
-                (v.script.clone(), v.on_key.clone(), session)
+                (
+                    v.script.clone(),
+                    Rc::clone(&v.owner),
+                    v.on_key.clone(),
+                    session,
+                )
             });
             if key == CLOSED_KEY && found.is_some() {
                 registry.views.remove(view);
             }
             found
         };
-        let Some((script, function, session)) = found else {
+        let Some((script, owner, function, session)) = found else {
             return false;
         };
         let Some(function) = function else {
             return key == CLOSED_KEY;
         };
-        self.with_ctx(&script, session.as_ref(), Some(size), |ctx| {
+        self.with_ctx(&owner, &script, session.as_ref(), Some(size), |ctx| {
             function.call((key, ctx))
         });
         true
     }
 
     /// Passes an event to the scripts listening for its kind (or `*`). The
-    /// kind is the event's `kind` field, or `type` for core events.
+    /// kind is the event's `kind` field, or `type` for core events. Every
+    /// handler gets the same read-only table, so none can change what the
+    /// next one sees. A renamed kind ([`LEGACY_KINDS`]) also reaches the
+    /// handlers of its other name, under that name.
     pub fn dispatch(&mut self, event: &impl Serialize, session: Option<&Session>) {
         if self.registry.borrow().handlers.is_empty() {
             return;
@@ -792,25 +919,55 @@ impl Scripts {
             Ok(value) => value,
             Err(e) => return self.error("h7", &e),
         };
-        let kind: String = value
-            .as_table()
-            .and_then(|t| {
-                t.get::<Option<String>>("kind")
-                    .ok()
-                    .flatten()
-                    .or_else(|| t.get("type").ok())
+        let field = |t: &Table, name: &str| t.get::<Option<String>>(name).ok().flatten();
+        let (field_name, kind) = match value.as_table() {
+            Some(t) => match field(t, "kind") {
+                Some(kind) => ("kind", kind),
+                None => ("type", field(t, "type").unwrap_or_default()),
+            },
+            None => ("kind", String::new()),
+        };
+        let alias = (LEGACY_KINDS.iter()).find_map(|&(new, old)| match kind.as_str() {
+            k if k == new => Some(old),
+            k if k == old => Some(new),
+            _ => None,
+        });
+        let handlers: Vec<_> = (self.registry.borrow().handlers.iter())
+            .filter(|(wanted, ..)| {
+                wanted == "*" || *wanted == kind || Some(wanted.as_str()) == alias
             })
-            .unwrap_or_default();
-        let handlers: Vec<(String, Function)> = self
-            .registry
-            .borrow()
-            .handlers
-            .iter()
-            .filter(|(wanted, ..)| wanted == "*" || *wanted == kind)
-            .map(|(_, script, f)| (script.clone(), f.clone()))
+            .map(|(wanted, script, owner, f)| {
+                let aliased = *wanted != kind && wanted != "*";
+                (aliased, script.clone(), Rc::clone(owner), f.clone())
+            })
             .collect();
-        for (script, function) in handlers {
-            self.call(&script, &function, session, None, value.clone());
+        env::freeze_deep(&value);
+        let mut renamed = None;
+        for (aliased, script, owner, function) in handlers {
+            let event = if aliased {
+                if renamed.is_none() {
+                    let copy = (to_lua(&self.lua, event)).and_then(|v| {
+                        if let (Some(t), Some(alias)) = (v.as_table(), alias) {
+                            t.set(field_name, alias)?;
+                        }
+                        Ok(v)
+                    });
+                    match copy {
+                        Ok(copy) => {
+                            env::freeze_deep(&copy);
+                            renamed = Some(copy);
+                        }
+                        Err(e) => {
+                            self.error("h7", &e);
+                            continue;
+                        }
+                    }
+                }
+                renamed.clone().unwrap_or(Value::Nil)
+            } else {
+                value.clone()
+            };
+            self.call(&owner, &script, &function, session, None, event);
         }
     }
 
@@ -822,6 +979,7 @@ impl Scripts {
         };
         let index = value.map(|i| i + 1);
         self.call(
+            &pick.owner,
             &pick.script,
             &pick.function,
             pick.session.as_ref(),
@@ -854,6 +1012,7 @@ impl Scripts {
             return true;
         }
         self.call(
+            &waiting.owner,
             &waiting.script,
             &waiting.function,
             waiting.session.as_ref(),
@@ -884,6 +1043,7 @@ impl Scripts {
         })();
         match answer {
             Ok(answer) => self.call(
+                &waiting.owner,
                 &waiting.script,
                 &waiting.function,
                 waiting.session.as_ref(),
@@ -903,36 +1063,59 @@ impl Scripts {
     /// Calls a script's function with `(arg, ctx)`, reporting an error.
     fn call(
         &self,
+        owner: &Rc<PluginId>,
         script: &str,
         function: &Function,
         session: Option<&Session>,
         size: Option<Size>,
         arg: impl mlua::IntoLua,
     ) {
-        self.with_ctx(script, session, size, |ctx| function.call((arg, ctx)));
+        self.with_ctx(owner, script, session, size, |ctx| {
+            function.call((arg, ctx))
+        });
     }
 
-    /// Runs `f` with a fresh `ctx`, reporting an error.
+    /// Runs `f`, an entry point of plugin `owner`, with a fresh `ctx`,
+    /// reporting an error. `owner` is the acting plugin meanwhile.
     fn with_ctx(
         &self,
+        owner: &Rc<PluginId>,
         script: &str,
         session: Option<&Session>,
         size: Option<Size>,
         f: impl FnOnce(mlua::Table) -> mlua::Result<()>,
     ) {
-        let (outer, outer_session) = {
+        let (outer, outer_session, outer_acting) = {
             let mut r = self.registry.borrow_mut();
-            let outer = std::mem::replace(&mut r.running, script.into());
-            (outer, std::mem::replace(&mut r.session, session.cloned()))
+            (
+                std::mem::replace(&mut r.running, script.into()),
+                std::mem::replace(&mut r.session, session.cloned()),
+                r.acting.replace(Rc::clone(owner)),
+            )
         };
-        let result = api::context(&self.lua, &self.registry, script, session, size).and_then(f);
+        let result =
+            api::context(&self.lua, &self.registry, owner, script, session, size).and_then(f);
         let mut r = self.registry.borrow_mut();
         r.running = outer;
         r.session = outer_session;
+        r.acting = outer_acting;
         drop(r);
         if let Err(e) = result {
             self.error(script, &e);
         }
+    }
+
+    /// The folders scripts load from, earliest first, and where they come
+    /// from.
+    fn dirs(&self) -> Vec<(PathBuf, Origin)> {
+        let mut dirs: Vec<_> = (self.setup.dirs.iter())
+            .map(|d| (d.clone(), Origin::Home))
+            .collect();
+        if let Some(folder) = &self.setup.folder {
+            let key = PathBuf::from(h7_core::folder_key(folder));
+            dirs.push((folder.join(".h7").join("scripts"), Origin::Folder(key)));
+        }
+        dirs
     }
 
     fn error(&self, script: &str, error: &mlua::Error) {
@@ -945,6 +1128,11 @@ impl Scripts {
 }
 
 const BUILTIN: &str = "builtin.luau";
+
+/// Event kinds that were renamed: the new name, then the old one. A
+/// handler for either hears both, for one release.
+pub const LEGACY_KINDS: [(&str, &str); 2] =
+    [("session_opened", "opened"), ("session_closed", "closed")];
 
 fn file_name(path: &Path) -> String {
     path.file_name()
@@ -962,6 +1150,7 @@ struct Found {
     /// A loose script or a plugin's `init.luau`: it loads by itself. A
     /// plugin's other files load only when required.
     entry: bool,
+    origin: Origin,
     time: Option<SystemTime>,
 }
 
@@ -980,19 +1169,20 @@ fn luau_files(dir: &Path) -> Vec<PathBuf> {
 /// Every script in `dirs`, folder by folder in order: each plugin
 /// folder's files, then the loose scripts, which replace a plugin folder
 /// of the same name.
-fn scan(dirs: &[PathBuf]) -> Vec<Found> {
-    let found = |path: PathBuf, name: String, file: String, entry: bool| {
-        let time = fs::metadata(&path).and_then(|m| m.modified()).ok();
-        Found {
-            path,
-            name,
-            file,
-            entry,
-            time,
-        }
-    };
+fn scan(dirs: &[(PathBuf, Origin)]) -> Vec<Found> {
     let mut all = Vec::new();
-    for dir in dirs {
+    for (dir, origin) in dirs {
+        let found = |path: PathBuf, name: String, file: String, entry: bool| {
+            let time = fs::metadata(&path).and_then(|m| m.modified()).ok();
+            Found {
+                path,
+                name,
+                file,
+                entry,
+                origin: origin.clone(),
+                time,
+            }
+        };
         let mut plugins: Vec<PathBuf> = fs::read_dir(dir)
             .into_iter()
             .flatten()

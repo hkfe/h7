@@ -20,8 +20,12 @@ impl FakePresence {
     fn access(self: &Arc<Self>) -> PresenceAccess {
         let (a, b, c) = (self.clone(), self.clone(), self.clone());
         PresenceAccess {
-            allowed: Arc::new(move |p: &str| a.allowed.lock().unwrap().iter().any(|x| x == p)),
-            allow: Arc::new(move |p: &str| b.allowed.lock().unwrap().push(p.into())),
+            allowed: Arc::new(move |p: &h7_lua::PluginId| {
+                a.allowed.lock().unwrap().contains(&p.name)
+            }),
+            allow: Arc::new(move |p: &h7_lua::PluginId| {
+                b.allowed.lock().unwrap().push(p.name.clone())
+            }),
             set: Arc::new(move |activity| c.shown.lock().unwrap().push(activity)),
             status: Arc::new(|| ("waiting".into(), "Discord is not running".into())),
         }

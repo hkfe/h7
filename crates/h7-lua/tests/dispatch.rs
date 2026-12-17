@@ -333,8 +333,8 @@ fn a_dormant_chat_keeps_its_dispatch_and_a_closed_one_lets_it_go() {
         dirs: vec![home.join("scripts")],
         core: Some(Arc::clone(&core)),
         model: Some(h7_lua::ModelAccess {
-            allowed: Arc::new(|_: &str| true),
-            allow: Arc::new(|_: &str| {}),
+            allowed: Arc::new(|_: &h7_lua::PluginId| true),
+            allow: Arc::new(|_: &h7_lua::PluginId| {}),
             start: Arc::new(move |_, _, _| *counter.lock().unwrap() += 1),
         }),
         ..h7_lua::Setup::default()

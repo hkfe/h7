@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use h7_core::Core;
 use h7_discord::{Options, Presence};
-use h7_lua::PresenceAccess;
+use h7_lua::{PluginId, PresenceAccess};
 
 use crate::log;
 
@@ -46,14 +46,16 @@ pub fn start(core: &Arc<Core>) -> Arc<Presence> {
 pub fn access(core: &Arc<Core>, presence: &Arc<Presence>, cwd: &Path) -> PresenceAccess {
     let allowed = {
         let (core, cwd) = (Arc::clone(core), cwd.to_path_buf());
-        move |plugin: &str| {
+        move |id: &PluginId| {
+            let plugin = id.name.as_str();
             crate::plugins::default_plugin(&core, &cwd, plugin)
                 || core.plugin_allowed(plugin, "presence")
         }
     };
     let allow = {
         let core = Arc::clone(core);
-        move |plugin: &str| {
+        move |id: &PluginId| {
+            let plugin = id.name.as_str();
             if let Err(e) = core.allow_plugin(plugin, "presence") {
                 log::write(format!(
                     "could not record that {plugin} may show a Discord activity: {e}"
