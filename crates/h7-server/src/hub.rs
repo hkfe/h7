@@ -237,7 +237,7 @@ impl Hub {
             live.plugin_bypass = bypass;
         }
         // Kept with it, now that it is known.
-        self.remember();
+        self.news.wake();
         id
     }
 
@@ -394,7 +394,7 @@ impl Hub {
             }
         }
         self.memory().paused = false;
-        self.remember();
+        self.news.wake();
     }
 
     /// Reopens one kept thread as it was; `None` if a session has its
@@ -481,14 +481,29 @@ impl Hub {
         }
     }
 
-    /// Writes the threads to keep, if they changed since last written.
-    fn remember(&self) {
+    /// Writes the threads to keep, if they changed since last written:
+    /// each as its session is now (its status read outside the hub's
+    /// lock), so a change its events have not brought to the hub yet is
+    /// kept too. Only the news thread calls it, after each change (see
+    /// [`tell`]), and [`Hub::shutdown`] once more.
+    fn save(&self) {
         let mut memory = self.memory();
         if memory.paused {
             return;
         }
-        let threads: Vec<Kept> = (self.state().sessions.values())
-            .filter_map(kept_of)
+        let sessions: Vec<(String, Session)> = (self.state().sessions.iter())
+            .map(|(id, live)| (id.clone(), live.session.clone()))
+            .collect();
+        let now: BTreeMap<String, Snapshot> = (sessions.into_iter())
+            .map(|(id, session)| (id, session.snapshot()))
+            .collect();
+        let threads: Vec<Kept> = (self.state().sessions.iter())
+            .filter_map(|(id, live)| {
+                let snapshot = (now.get(id))
+                    .filter(|now| now.version >= live.snapshot.version)
+                    .unwrap_or(&live.snapshot);
+                kept_of(live, snapshot)
+            })
             .collect();
         if threads == memory.written {
             return;
@@ -571,8 +586,6 @@ impl Hub {
         log::write(format!("session {session_id}: closed"));
         let session = live.session.clone();
         drop(live);
-        // Forgotten: the next server does not hold it again.
-        self.remember();
         // Stopped even if scripts keep a handle to it; they cannot start
         // it again.
         session.close();
@@ -759,8 +772,9 @@ impl Hub {
     /// name and pin move to the new one, outside the lock too.
     pub fn refresh(&self, session_id: &str) {
         self.read_status(session_id);
-        // A new chat id, model, mode or effort is kept for the next server.
-        self.remember();
+        // A new chat id, model, mode, effort or rule is kept for the next
+        // server, by the news thread.
+        self.news.wake();
     }
 
     fn read_status(&self, session_id: &str) {
@@ -1094,9 +1108,10 @@ impl Hub {
     /// Ends every session (their `claude` processes stop). They stay kept:
     /// the next server holds them again.
     pub fn shutdown(&self) {
-        // The list as it is now, in case a write failed since (a file held
-        // open by another program): a thread closed meanwhile stays closed.
-        self.remember();
+        // The list as it is now: a change the news thread has not kept
+        // yet, or a write that failed (a file held open by another
+        // program), is kept now.
+        self.save();
         self.memory().paused = true;
         let sessions = std::mem::take(&mut self.state().sessions);
         // Side by side: each may take a moment to exit.
@@ -1331,16 +1346,19 @@ fn idle_timeout_from(ms: Option<String>) -> Duration {
         .unwrap_or(IDLE_TIMEOUT)
 }
 
-/// Tells every client what changed in the sessions, at most once each
-/// [`COALESCE`], until the hub is gone.
+/// Tells every client what changed in the sessions, and keeps the
+/// threads for the next server, at most once each [`COALESCE`], until the
+/// hub is gone: the one place threads.json is written while serving.
 fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
     // The hub holds the sender: once it is gone, this ends.
     while woken.recv().is_ok() {
         thread::sleep(COALESCE);
-        match hub.upgrade() {
-            Some(hub) => hub.tell(),
-            None => return,
-        }
+        let Some(hub) = hub.upgrade() else {
+            return;
+        };
+        // Kept first: what a window has heard of survives a crash.
+        hub.save();
+        hub.tell();
     }
 }
 
@@ -1379,10 +1397,10 @@ fn stored_log(session: &Session) -> Vec<Event> {
     log
 }
 
-/// What is kept of a session for the next server: nothing before it has
-/// a chat.
-fn kept_of(live: &Live) -> Option<Kept> {
-    let status = &live.snapshot.status;
+/// What is kept of a session for the next server, with its status as
+/// `snapshot` says: nothing before it has a chat.
+fn kept_of(live: &Live, snapshot: &Snapshot) -> Option<Kept> {
+    let status = &snapshot.status;
     // Approvals come back off only for a thread a plugin started so.
     let mode = Some(status.mode.clone()).filter(|m| m != BYPASS || live.plugin_bypass);
     Some(Kept {
@@ -1394,8 +1412,8 @@ fn kept_of(live: &Live) -> Option<Kept> {
         background: live.background.as_ref().map(kept::background),
         title: (live.naming.claude_title.clone()).or_else(|| live.first_user.clone()),
         plugin_bypass: live.plugin_bypass,
-        interrupted: matches!(live.snapshot.phase, Phase::Busy | Phase::Waiting),
-        rules: live.snapshot.rules.clone(),
+        interrupted: matches!(snapshot.phase, Phase::Busy | Phase::Waiting),
+        rules: snapshot.rules.clone(),
     })
 }
 
