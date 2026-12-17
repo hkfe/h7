@@ -289,6 +289,45 @@ async fn scripts_hear_opened_when_a_chat_opens() {
     );
 }
 
+// A thread a window closed and one H7 dropped as idle were both
+// `dropped`: plugins could not tell them apart.
+#[tokio::test]
+async fn scripts_hear_closed_when_a_window_closes_a_thread() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "gone.luau",
+        r#"local heard = {}
+           h7.on("closed", function(event) table.insert(heard, event.kind) end)
+           h7.on("dropped", function(event) table.insert(heard, event.kind) end)
+           h7.command("heard", "What was heard", function(_, ctx)
+             ctx.notify(table.concat(heard, ","))
+           end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let id = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap()["session"]["session_id"]
+        .clone();
+    client
+        .request(json!({"type":"session.close","session_id":id}))
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(run(&mut client, &Value::Null, &dir, "heard").await);
+        let heard = next_ui(&mut client).await["piece"]["text"].clone();
+        if heard == "closed" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "heard {heard}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 async fn a_pick_list_is_answered_with_ui_reply() {
     let server = Server::start();

@@ -254,7 +254,7 @@ impl Hub {
         // Stopped even if scripts keep a handle to it; they cannot start
         // it again.
         session.close();
-        self.plugins.told(session_id, session, "dropped");
+        self.plugins.told(session_id, session, "closed");
         true
     }
 
