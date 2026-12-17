@@ -108,6 +108,12 @@ impl Agents {
         self.todos.clone()
     }
 
+    /// True while a subagent runs or waits for an answer.
+    pub fn active(&self) -> bool {
+        (self.entries.iter())
+            .any(|e| matches!(e.agent.state, AgentState::Running | AgentState::Waiting))
+    }
+
     /// An agent and its own events so far.
     pub fn get(&self, id: &str) -> Option<(Agent, Vec<Event>)> {
         self.entry(id).map(|e| (e.agent.clone(), e.events.clone()))

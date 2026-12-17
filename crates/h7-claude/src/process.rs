@@ -217,10 +217,18 @@ impl Claude {
 
     /// Closes stdin and waits for the process to exit, stopping it after a
     /// moment if it does not.
-    pub fn stop(mut self) {
+    pub fn stop(self) {
+        self.stop_within(GRACE);
+    }
+
+    /// Closes stdin and waits up to `grace` for the process to exit (to
+    /// finish writing its chat), then stops it. True if it had to be
+    /// killed.
+    pub fn stop_within(mut self, grace: Duration) -> bool {
         self.stdin = None;
-        if let Some(child) = self.child.take() {
-            reap(child);
+        match self.child.take() {
+            Some(child) => reap(child, grace),
+            None => false,
         }
     }
 }
@@ -231,22 +239,25 @@ impl Drop for Claude {
     fn drop(&mut self) {
         self.stdin = None;
         if let Some(child) = self.child.take() {
-            thread::spawn(move || reap(child));
+            thread::spawn(move || reap(child, GRACE));
         }
     }
 }
 
-/// Waits up to [`GRACE`] for `child` to exit, then kills it.
-fn reap(mut child: Child) {
-    let deadline = Instant::now() + GRACE;
+/// Waits up to `grace` for `child` to exit, then kills it. True if it
+/// was killed.
+fn reap(mut child: Child, grace: Duration) -> bool {
+    let deadline = Instant::now() + grace;
+    let mut killed = false;
     while let Ok(None) = child.try_wait() {
         if Instant::now() > deadline {
-            let _ = child.kill();
+            killed = child.kill().is_ok();
             break;
         }
         thread::sleep(Duration::from_millis(10));
     }
     let _ = child.wait();
+    killed
 }
 
 /// Starts the thread that writes queued lines to `stdin`. Stdin closes

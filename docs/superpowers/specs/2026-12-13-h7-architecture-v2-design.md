@@ -151,8 +151,9 @@ into lines when queued, so what waits is what it costs.
   opened, except the `text_delta`/`thinking_delta` events of blocks that
   have finished (a `text`, `thinking`, `tool_call`, `turn_ended` or `ended`
   drops them).
-- A session stays awake while a client is attached, a turn runs, or an
-  approval or question waits for an answer. Once none of these has held
+- A session stays awake while a client is attached, a turn runs, a
+  subagent still works (it may run on after the turn), or an approval or
+  question waits for an answer. Once none of these has held
   for 30 minutes (`IDLE_TIMEOUT` in `hub.rs`; tests set
   `H7_IDLE_TIMEOUT_MS`), it goes dormant: its `claude` process stops and
   its transcript is let go (the hub's log and the core's history), but
@@ -194,6 +195,12 @@ into lines when queued, so what waits is what it costs.
   holds a handle to it, and that handle cannot start it again. A new
   session for the same chat starts only once the old `claude` has
   stopped, so a chat never has two.
+- A new effort applies from the next message: `claude` restarts with
+  `--resume` and `--effort` between turns (a `notice` says so), and the
+  old one gets 5 s to finish writing the chat before it is stopped. While
+  a subagent still works it is not restarted (that would kill the agent):
+  a `notice` says the effort waits, and the first message after the
+  agents finish restarts it.
 - Besides `h7-claude`'s events, the server sends `status` whenever model,
   mode or busy change, a `notice` (`warn`) when a turn ends early, and a
   `notice` when the conversation was compacted.
