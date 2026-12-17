@@ -106,3 +106,40 @@ export function menuRows(app: App, entries: Command[], columns: number, rows = M
   out.push(rightAt(below > 0 ? [span("     "), span(`↓ ${below} more`, T3)] : [], keys, columns - 2))
   return out
 }
+
+/**
+ * The `@` list, in the menu's style: what is typed on the hairline, the
+ * matching files (the folder dim, the name bright), the keys on the last row.
+ *
+ *  ── @app ───────────────────────────────────────────────── 3 files ──
+ *  ▌   src/state/app.ts
+ *      test/app.test.ts
+ *                                      tab complete   enter complete   esc close
+ */
+export function mentionRows(app: App, files: string[], columns: number, rows = MENU_ROWS): Line[] {
+  const typed = /@([^\s"]*)$/.exec(app.composer.beforeCursor())?.[1] ?? ""
+  const selected = Math.min(app.menuSelected, files.length - 1)
+  const k = Math.max(1, Math.min(rows, files.length))
+  const top = Math.max(0, Math.min(selected - k + 1, files.length - k))
+  const count = ` ${files.length}${files.length >= 50 ? "+" : ""} file${files.length === 1 ? "" : "s"} `
+  const head: Line = [span(" "), span("──", HAIR), span(" "), span(`@${typed}`, { fg: "accent" }), span(" ")]
+  head.push(span("─".repeat(Math.max(0, columns - 3 - width(count) - width(plain(head)))), HAIR), span(count, T3), span("──", HAIR))
+  const out: Line[] = [clip(head, columns)]
+  for (let i = top; i < top + k; i++) {
+    const file = files[i]!
+    const on = i === selected
+    const slash = file.lastIndexOf("/")
+    const dir = file.slice(0, slash + 1)
+    const name = file.slice(slash + 1)
+    out.push(
+      clip(
+        [span(" "), span(on ? "▌" : " ", { fg: "accent" }), span("   "), span(dir, on ? T2 : T3), span(name, on ? { fg: "accent", bold: true } : T1)],
+        columns,
+      ),
+    )
+  }
+  const below = files.length - top - k
+  const keys: Line = [span("tab", T2), span(" complete   ", T3), span("esc", T2), span(" close", T3)]
+  out.push(rightAt(below > 0 ? [span("     "), span(`↓ ${below} more`, T3)] : [], keys, columns - 2))
+  return out
+}

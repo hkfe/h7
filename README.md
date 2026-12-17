@@ -139,6 +139,11 @@ open a recent chat. PageUp/PageDown, Ctrl+Up/Down and the wheel scroll
 selects and copies chat text (Shift+drag uses the terminal's own
 selection). `?` on an empty input lists the keys.
 
+Ctrl+V (Alt+V on Windows) pastes the clipboard's image as an `[Image #1]`
+chip; pasting or dropping an image file does the same, and any other file
+goes in as `@path`. `@` completes paths in the folder. Backspace removes a
+chip whole, and a message recalled with Up keeps its images.
+
 When Claude asks to run a tool, a box takes the input's place: `1` (or
 `y`) allows, `2` allows and stops asking for the rest of the session when
 Claude offers it, the last option (or `n`, or Esc) says no; `e` edits the

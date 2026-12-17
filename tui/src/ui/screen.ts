@@ -29,7 +29,7 @@ import { type Queue, approvalBox, questionBox } from "./cards"
 import { statusLine, topLine, workingLine } from "./chrome"
 import { inputBox, MAX_INPUT_ROWS } from "./composer"
 import { homeScreen } from "./home"
-import { MENU_ROWS, menuRows } from "./menu"
+import { MENU_ROWS, mentionRows, menuRows } from "./menu"
 import { pickerBox } from "./picker"
 import { toolVerb } from "../view/tools"
 
@@ -83,6 +83,7 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   const top = rows >= 8 ? [topLine(app, columns, now)] : []
   const card = app.editing === undefined ? app.cards[0] : undefined
   const entries = app.menu()
+  const files = entries ? undefined : app.mentions()
   const waiting = card !== undefined && !app.picker
 
   const status = statusLine(app, columns)
@@ -121,6 +122,7 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   const room = Math.max(0, chatHeight - 1)
   if (app.picker) overlay = indent(pickerBox(app.picker, app.cwd, bw, now, room - 2))
   else if (entries) overlay = menuRows(app, entries, columns, Math.min(MENU_ROWS + 2, room - 2))
+  else if (files) overlay = mentionRows(app, files, columns, Math.min(MENU_ROWS, room - 2))
   else if (app.shortcuts && !waiting) overlay = indent(shortcuts(bw))
   if (overlay.length > room) overlay = overlay.slice(overlay.length - room)
 
@@ -195,6 +197,8 @@ const SHORTCUTS: [string, string][] = [
   ["ctrl+r", "recent chats"],
   ["↑ ↓", "history"],
   ["ctrl+o", "expand tools"],
+  ["@", "a file"],
+  [process.platform === "win32" ? "alt+v" : "ctrl+v", "paste an image"],
   ["esc", "stop the turn"],
   ["pgup pgdn", "scroll"],
   ["ctrl+c", "copy, stop or quit"],

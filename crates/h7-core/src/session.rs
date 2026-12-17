@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 
-use h7_claude::{Approval, Claude, Event, Launch};
+use h7_claude::{Approval, Claude, Event, Image, Launch};
 use serde_json::Value;
 
 use crate::agents::{Agent, Agents, Change, Todo};
@@ -199,6 +199,11 @@ impl Session {
     /// Sends a user message, starting `claude` first if it is not running
     /// (with `--resume` once the session has an id).
     pub fn send(&self, text: &str) -> io::Result<()> {
+        self.send_with(text, &[])
+    }
+
+    /// Sends a user message with images (see [`Session::send`]).
+    pub fn send_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
         let mut state = self.state();
         // A new effort: between turns, the CLI restarts with it (it takes
         // `--effort` only at launch), resuming the same chat.
@@ -213,7 +218,7 @@ impl Session {
         }
         state.broadcast(Event::UserMessage { text: text.into() });
         state.status.busy = true;
-        state.claude_mut()?.send(text)
+        state.claude_mut()?.send_with(text, images)
     }
 
     /// Answers an approval. An error if it is not open (answered already,

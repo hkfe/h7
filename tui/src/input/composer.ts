@@ -1,6 +1,13 @@
-// The multi-line input at the bottom.
+// The multi-line input at the bottom. A large paste and an image are
+// chips: one placeholder (`[Pasted 12 lines]`, `[Image #1]`) that the
+// cursor goes past and Backspace removes whole, kept when a sent message
+// is recalled with Up.
 
 import { width } from "../view/text"
+import type { Image } from "./attach"
+
+/** A placeholder in the text and what it stands for: pasted text or an image. */
+type Chip = { label: string; text?: string; image?: Image }
 
 /** A paste of more lines than this shows as one `[Pasted N lines]`. */
 const PASTE_LINES = 10
@@ -32,12 +39,12 @@ export class Composer {
   private _text = ""
   /** Offset of the cursor in `text` (UTF-16 units, on a code point boundary). */
   private cursor = 0
-  /** Messages sent, oldest first, for Up/Down recall. */
-  private sent: string[] = []
+  /** Messages sent, oldest first, for Up/Down recall, with their chips. */
+  private sent: { text: string; chips: Chip[] }[] = []
   /** Position in `sent` while recalling. */
   private recall: number | undefined
-  /** Large pastes: the placeholder in `text` and what it stands for. */
-  private pastes: { label: string; text: string }[] = []
+  /** Large pastes and images: the placeholder in `text` and what it stands for. */
+  private pastes: Chip[] = []
   /** The width the composer was last laid out at, for Up and Down. */
   private columns: number | undefined
 
@@ -67,14 +74,55 @@ export class Composer {
 
   /** Takes the text out (to send it), with pastes put back, and remembers it for recall. */
   take(): string {
+    return this.takeMessage().text
+  }
+
+  /**
+   * Takes the message out: its text with pastes put back (an image's
+   * `[Image #N]` stays, for Claude to refer to), and its images in the
+   * order they appear. It is remembered, chips and all, for recall.
+   */
+  takeMessage(): { text: string; images: Image[] } {
     let text = this._text
-    for (const { label, text: pasted } of this.pastes) text = text.replace(label, () => pasted)
+    const present = this.pastes.filter((p) => this._text.includes(p.label))
+    for (const { label, text: pasted } of present) if (pasted !== undefined) text = text.replace(label, () => pasted)
+    const images = present
+      .filter((p) => p.image)
+      .sort((a, b) => this._text.indexOf(a.label) - this._text.indexOf(b.label))
+      .map((p) => p.image!)
+    if (text.trim().length > 0) this.sent.push({ text: this._text, chips: present })
     this._text = ""
     this.cursor = 0
     this.recall = undefined
     this.pastes = []
-    if (text.trim().length > 0) this.sent.push(text)
-    return text
+    return { text, images }
+  }
+
+  /** Inserts an image as `[Image #N]`, numbered after the message's others. */
+  attach(image: Image) {
+    let n = 1
+    while (this._text.includes(`[Image #${n}]`) || this.pastes.some((p) => p.label === `[Image #${n}]`)) n++
+    const label = `[Image #${n}]`
+    this.insert(label)
+    this.pastes.push({ label, image })
+  }
+
+  /** The images in the text now. */
+  images(): Image[] {
+    return this.pastes.filter((p) => p.image && this._text.includes(p.label)).map((p) => p.image!)
+  }
+
+  /** The text before the cursor. */
+  beforeCursor(): string {
+    return this._text.slice(0, this.cursor)
+  }
+
+  /** Replaces the `count` characters before the cursor with `text`. */
+  replaceBefore(count: number, text: string) {
+    const from = Math.max(0, this.cursor - count)
+    this._text = this._text.slice(0, from) + text + this._text.slice(this.cursor)
+    this.cursor = from + text.length
+    this.recall = undefined
   }
 
   /** Inserts pasted text; a large paste goes in as one placeholder, sent as the text it stands for. */
@@ -185,7 +233,9 @@ export class Composer {
     else if (step < 0) next = Math.max(0, this.recall - 1)
     else next = this.recall < last ? this.recall + 1 : undefined
     this.recall = next
-    this._text = next === undefined ? "" : this.sent[next]!
+    const entry = next === undefined ? undefined : this.sent[next]!
+    this._text = entry?.text ?? ""
+    this.pastes = entry ? [...entry.chips] : []
     this.cursor = this._text.length
   }
 

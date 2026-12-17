@@ -126,6 +126,11 @@ impl Claude {
         self.write(&wire::user_message(text))
     }
 
+    /// Sends a user message with images, as content blocks.
+    pub fn send_with(&mut self, text: &str, images: &[wire::Image]) -> io::Result<()> {
+        self.write(&wire::user_message_with(text, images))
+    }
+
     /// Answers approval `request_id`; `input` is the input Claude asked about.
     pub fn approve(
         &mut self,

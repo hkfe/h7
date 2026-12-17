@@ -70,8 +70,22 @@ fn client_messages() {
             id: 6,
             session_id: "s1".into(),
             text: "hi".into(),
+            attachments: None,
         },
         json!({"type":"session.send","id":6,"session_id":"s1","text":"hi"}),
+    );
+    check(
+        C::SessionSend {
+            id: 7,
+            session_id: "s1".into(),
+            text: "what is in [Image #1]?".into(),
+            attachments: Some(vec![Attachment::Image {
+                media_type: "image/png".into(),
+                data: "iVBORw0K".into(),
+            }]),
+        },
+        json!({"type":"session.send","id":7,"session_id":"s1","text":"what is in [Image #1]?",
+               "attachments":[{"kind":"image","media_type":"image/png","data":"iVBORw0K"}]}),
     );
     check(
         C::SessionApprove {

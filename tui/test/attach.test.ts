@@ -1,0 +1,231 @@
+// Item 5: images as `[Image #N]` chips (clipboard, pasted or dropped
+// paths), other files as `@path`, `@` completion, and what goes to the
+// server. The real clipboard is never read: tests give a fake.
+
+import { afterAll, afterEach, describe, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { fuzzy, imageOf, mention, mentionAt, pastedPath, sniff } from "../src/input/attach"
+import { Composer } from "../src/input/composer"
+import { char, ctrl, key } from "../src/input/key"
+import type { ClientMessage } from "../src/protocol"
+import { frameText, screen } from "../src/ui/screen"
+import { press, type, waitFor, type World, world } from "./helpers"
+
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])
+const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 9, 9])
+const png = { media_type: "image/png", data: Buffer.from(PNG).toString("base64") }
+const jpeg = { media_type: "image/jpeg", data: Buffer.from(JPEG).toString("base64") }
+
+const dir = mkdtempSync(join(tmpdir(), "h7-attach-"))
+mkdirSync(join(dir, "src", "state"), { recursive: true })
+mkdirSync(join(dir, "node_modules", "x"), { recursive: true })
+mkdirSync(join(dir, "my shots"), { recursive: true })
+writeFileSync(join(dir, "src", "state", "app.ts"), "app")
+writeFileSync(join(dir, "src", "main.ts"), "main")
+writeFileSync(join(dir, "node_modules", "x", "app.js"), "skip")
+writeFileSync(join(dir, "notes.txt"), "notes")
+writeFileSync(join(dir, "shot.png"), PNG)
+writeFileSync(join(dir, "my shots", "screen 1.png"), PNG)
+writeFileSync(join(dir, "fake.png"), "not an image")
+afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+let w: World | undefined
+afterEach(async () => {
+  await w?.close()
+  w = undefined
+})
+
+const sent = (w: World, type: ClientMessage["type"]) => w.server.received.filter((m) => m.type === type)
+
+describe("chips in the composer", () => {
+  test("an image is one [Image #N] chip; Backspace removes it whole; the message keeps its label", () => {
+    const c = new Composer()
+    c.insert("compare ")
+    c.attach(png)
+    c.insert(" and ")
+    c.attach(jpeg)
+    expect(c.text()).toBe("compare [Image #1] and [Image #2]")
+    c.backspace()
+    expect(c.text()).toBe("compare [Image #1] and ")
+    c.attach(jpeg)
+    expect(c.text()).toBe("compare [Image #1] and [Image #2]")
+    const message = c.takeMessage()
+    expect(message).toEqual({ text: "compare [Image #1] and [Image #2]", images: [png, jpeg] })
+    expect(c.text()).toBe("")
+  })
+
+  test("chips survive arrow-up history: a recalled message sends its images again", () => {
+    const c = new Composer()
+    c.attach(png)
+    c.insert(" what is this?")
+    c.takeMessage()
+    c.insert("next")
+    c.take()
+    c.up()
+    c.up()
+    expect(c.text()).toBe("[Image #1] what is this?")
+    expect(c.images()).toEqual([png])
+    // Still one chip: the cursor at the end, Backspace takes the text, then the chip whole.
+    c.home()
+    c.right()
+    expect(c.beforeCursor()).toBe("[")
+    c.end()
+    for (let i = 0; i < " what is this?".length; i++) c.backspace()
+    c.backspace()
+    expect(c.text()).toBe("")
+    expect(c.images()).toEqual([])
+    c.up()
+    c.up()
+    expect(c.text()).toBe("[Image #1] what is this?")
+    expect(c.takeMessage().images).toEqual([png])
+  })
+
+  test("a chip never splits across rows", () => {
+    const c = new Composer()
+    c.insert("look at this one ")
+    c.attach(png)
+    const rows = c.layout(22).rows
+    expect(rows).toContain("[Image #1]")
+  })
+})
+
+describe("what a paste is", () => {
+  test("one path to a file: an image or another file; quoted, file://, relative", () => {
+    expect(pastedPath(join(dir, "shot.png"), "/")).toEqual({ kind: "image", path: join(dir, "shot.png") })
+    expect(pastedPath(`"${join(dir, "my shots", "screen 1.png")}"`, "/")).toEqual({ kind: "image", path: join(dir, "my shots", "screen 1.png") })
+    expect(pastedPath("notes.txt", dir)).toEqual({ kind: "file", path: join(dir, "notes.txt") })
+    expect(pastedPath(`  ${join(dir, "notes.txt")}  `, "/")?.kind).toBe("file")
+    const url = `file://${process.platform === "win32" ? "/" : ""}${join(dir, "shot.png").replaceAll("\\", "/")}`
+    expect(pastedPath(url, "/")?.kind).toBe("image")
+  })
+
+  test("text, a folder, several lines or a missing path stay text", () => {
+    expect(pastedPath("hello world", dir)).toBeUndefined()
+    expect(pastedPath(join(dir, "src"), "/")).toBeUndefined()
+    expect(pastedPath(`${join(dir, "notes.txt")}\n${join(dir, "shot.png")}`, "/")).toBeUndefined()
+    expect(pastedPath(join(dir, "nope.png"), "/")).toBeUndefined()
+  })
+
+  test("an image is known by its bytes, and a large one is refused", () => {
+    expect(sniff(PNG)).toBe("image/png")
+    expect(sniff(JPEG)).toBe("image/jpeg")
+    expect(sniff(new TextEncoder().encode("GIF89a"))).toBe("image/gif")
+    expect(imageOf(new TextEncoder().encode("hello"))).toBe("that is not a PNG, JPEG, GIF or WebP image")
+    const big = new Uint8Array(6 * 1024 * 1024)
+    big.set(PNG)
+    expect(imageOf(big)).toBe("that image is 6.0 MB: images can be at most 5 MB")
+    expect(imageOf(PNG)).toEqual(png)
+  })
+
+  test("@path is relative inside the folder, with / and quotes for spaces", () => {
+    expect(mention(join(dir, "src", "main.ts"), dir)).toBe("@src/main.ts")
+    expect(mention(join(dir, "my shots", "screen 1.png"), dir)).toBe('@"my shots/screen 1.png"')
+    expect(mention(join(dir, "notes.txt"), join(dir, "src"))).toBe(`@${join(dir, "notes.txt").replaceAll("\\", "/")}`)
+  })
+})
+
+describe("the app", () => {
+  test("a pasted or dropped image path becomes a chip; another file @path; an unreadable image says why", async () => {
+    w = await world(undefined, dir)
+    w.app.paste(join(dir, "shot.png"))
+    expect(w.app.composer.text()).toBe("[Image #1]")
+    w.app.paste(` ${join(dir, "notes.txt")}`)
+    expect(w.app.composer.text()).toBe("[Image #1]@notes.txt ")
+    w.app.paste(join(dir, "fake.png"))
+    expect(w.app.composer.text()).toBe("[Image #1]@notes.txt ")
+    expect(w.app.toastText()).toBe("that is not a PNG, JPEG, GIF or WebP image")
+    // Text stays text.
+    w.app.paste("just words")
+    expect(w.app.composer.text()).toBe("[Image #1]@notes.txt just words")
+  })
+
+  test("Ctrl+V and Alt+V take the clipboard's image; without one, a toast", async () => {
+    let clip: Uint8Array | undefined = PNG
+    let asked = 0
+    w = await world(undefined, dir, {
+      clipboard: async () => {
+        asked++
+        return clip
+      },
+    })
+    type(w.app, "see ")
+    press(w.app, ctrl("v"))
+    await waitFor(() => w!.app.composer.text() === "see [Image #1]", "the chip")
+    press(w.app, { name: "char", char: "v", alt: true })
+    await waitFor(() => w!.app.composer.text() === "see [Image #1][Image #2]", "the second chip")
+    clip = undefined
+    press(w.app, ctrl("v"))
+    await waitFor(() => w!.app.toastText() === "No image on the clipboard", "the toast")
+    expect(asked).toBe(3)
+    expect(w.app.composer.text()).toBe("see [Image #1][Image #2]")
+  })
+
+  test("a message with images goes as session.send attachments; recalled, it sends them again", async () => {
+    w = await world(undefined, dir, { clipboard: async () => PNG })
+    type(w.app, "what is ")
+    press(w.app, ctrl("v"))
+    await waitFor(() => w!.app.composer.text().includes("[Image #1]"), "the chip")
+    type(w.app, "?")
+    press(w.app, "enter")
+    await waitFor(() => sent(w!, "session.send").length === 1, "the send")
+    expect(sent(w, "session.send")[0]).toMatchObject({
+      text: "what is [Image #1]?",
+      attachments: [{ kind: "image", media_type: "image/png", data: png.data }],
+    })
+    await waitFor(() => w!.turns() === 1, "the turn")
+    press(w.app, "up")
+    expect(w.app.composer.text()).toBe("what is [Image #1]?")
+    press(w.app, "enter")
+    await waitFor(() => sent(w!, "session.send").length === 2, "the second send")
+    expect(sent(w, "session.send")[1]).toMatchObject({ attachments: [{ kind: "image", data: png.data }] })
+    // Without images, no attachments at all.
+    await waitFor(() => w!.turns() === 2, "the second turn")
+    type(w.app, "plain")
+    press(w.app, "enter")
+    await waitFor(() => sent(w!, "session.send").length === 3, "the third send")
+    expect(sent(w, "session.send")[2]).not.toHaveProperty("attachments")
+  })
+
+  test("@ completes paths in the folder, in the menu's style; tab puts it in; esc closes it", async () => {
+    w = await world(undefined, dir)
+    type(w.app, "fix @app")
+    expect(w.app.mentions()?.[0]).toBe("src/state/app.ts")
+    // node_modules is not looked in.
+    expect(w.app.mentions()).not.toContain("node_modules/x/app.js")
+    const rows = frameText(screen(w.app, 70, 24))
+    expect(rows.some((r) => /── @app ─+ 1 file ──/.test(r))).toBe(true)
+    expect(rows.some((r) => r.startsWith(" ▌   src/state/app.ts"))).toBe(true)
+    press(w.app, "tab")
+    expect(w.app.composer.text()).toBe("fix @src/state/app.ts ")
+    expect(w.app.mentions()).toBeUndefined()
+    // Enter completes too, and does not send.
+    type(w.app, "and @mai")
+    press(w.app, "enter")
+    expect(w.app.composer.text()).toBe("fix @src/state/app.ts and @src/main.ts ")
+    expect(sent(w, "session.send")).toEqual([])
+    // Esc closes the list until the text changes.
+    type(w.app, "@no")
+    press(w.app, "escape")
+    type(w.app, "t")
+    expect(w.app.mentions()?.[0]).toBe("notes.txt")
+    press(w.app, "escape")
+    expect(w.app.mentions()).toBeUndefined()
+    press(w.app, "enter")
+    await waitFor(() => sent(w!, "session.send").length === 1, "the send")
+    expect(sent(w, "session.send")[0]).toMatchObject({ text: "fix @src/state/app.ts and @src/main.ts @not" })
+  })
+
+  test("fuzzy matching ranks a name match first", () => {
+    const files = ["docs/application.md", "src/state/app.ts", "tui/a/p/p.ts"]
+    expect(fuzzy("app", files)).toEqual(["src/state/app.ts", "docs/application.md", "tui/a/p/p.ts"])
+    expect(fuzzy("zzz", files)).toEqual([])
+    expect(mentionAt("see @sr")).toBe("sr")
+    expect(mentionAt("mail@host")).toBeUndefined()
+    expect(mentionAt("@")).toBe("")
+    expect(char("x").name).toBe("char")
+    expect(key("tab").name).toBe("tab")
+  })
+})

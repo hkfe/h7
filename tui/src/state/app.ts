@@ -3,6 +3,7 @@
 
 import type { ChatsChangedMessage, EventMessage, Request, Results, UiMessage } from "../connection/client"
 import { Burst, type Input } from "../input/burst"
+import { clipboardImage, filesIn, fuzzy, imageOf, mention, mentionAt, pastedPath, readImage } from "../input/attach"
 import { Composer } from "../input/composer"
 import type { Key } from "../input/key"
 import type { Agent, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
@@ -94,6 +95,8 @@ export interface AppOptions {
   /** The user's home folder, shown as `~`. */
   home?: string
   now?: () => number
+  /** The image on the clipboard, as bytes (tests give a fake). */
+  clipboard?: () => Promise<Uint8Array | undefined>
 }
 
 /** A script's full-window screen. */
@@ -120,7 +123,7 @@ export interface PluginPopup {
 }
 
 /** Keys H7 itself uses, which scripts cannot take. */
-const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+j", "ctrl+o", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end"])
+const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+j", "ctrl+o", "ctrl+v", "alt+v", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end"])
 
 /** A script's line of spans, in H7's styles. */
 const pluginLine = (row: { text: string; style?: Parameters<typeof pluginStyle>[0] }[]): Line =>
@@ -151,6 +154,9 @@ export class App {
   picker: PickerState | undefined
   /** The highlighted `/` menu entry. */
   menuSelected = 0
+  /** The text before the cursor when Esc closed the `@` list: it stays closed until that changes. */
+  private mentionClosed: string | undefined
+  private readonly clipboard: () => Promise<Uint8Array | undefined>
   /** The first row the menu shows. */
   menuTop = 0
   commands: Command[] = []
@@ -244,6 +250,7 @@ export class App {
     this.version = options.version
     this.home = options.home ?? ""
     this.now = options.now ?? Date.now
+    this.clipboard = options.clipboard ?? clipboardImage
     this.transcript = new Transcript(this.cwd)
     server.onEvent((message) => this.event(message))
     server.onUi((message) => this.ui(message))
@@ -914,10 +921,57 @@ export class App {
   paste(text: string) {
     if (this.picker) {
       for (const c of text) if (!/\p{Cc}/u.test(c)) this.picker.picker.typeChar(c)
-    } else {
-      this.composer.paste(text)
-      this.menuSelected = 0
+      return
     }
+    this.menuSelected = 0
+    // A pasted or dropped file: an image becomes a chip, another file `@path`.
+    const file = pastedPath(text, this.session?.cwd || this.cwd)
+    if (file?.kind === "image") {
+      const image = readImage(file.path)
+      if (typeof image === "string") this.showToast(image)
+      else this.composer.attach(image)
+      return
+    }
+    if (file) return this.composer.insert(`${mention(file.path, this.session?.cwd || this.cwd)} `)
+    this.composer.paste(text)
+  }
+
+  /** Ctrl+V or Alt+V: the clipboard's image, as a chip. */
+  private pasteImage() {
+    void this.clipboard()
+      .then((bytes) => {
+        if (!bytes || bytes.length === 0) return this.showToast("No image on the clipboard")
+        const image = imageOf(bytes)
+        if (typeof image === "string") this.showToast(image)
+        else this.composer.attach(image)
+        this.changed()
+      })
+      .catch((error) => this.fail("could not read the clipboard", error))
+  }
+
+  /** The files `@` completes to, while the cursor ends an `@query`. */
+  mentions(): string[] | undefined {
+    if (this.picker || this.editing !== undefined || this.cards.length > 0 || this.composer.recalling()) return undefined
+    const before = this.composer.beforeCursor()
+    const q = mentionAt(before)
+    if (q === undefined || this.mentionClosed === before) return undefined
+    const found = fuzzy(q, filesIn(this.session?.cwd || this.cwd), 50)
+    return found.length > 0 ? found : undefined
+  }
+
+  /** Keys of the open `@` list. False when the key is not the list's. */
+  private mentionKey(key: Key, files: string[]): boolean {
+    const selected = Math.min(this.menuSelected, files.length - 1)
+    if (key.name === "up") this.menuSelected = Math.max(0, selected - 1)
+    else if (key.name === "down") this.menuSelected = Math.min(files.length - 1, selected + 1)
+    else if (key.name === "tab" || (key.name === "enter" && !key.shift && !key.alt)) {
+      const q = mentionAt(this.composer.beforeCursor()) ?? ""
+      const file = files[selected]!
+      this.composer.replaceBefore(q.length + 1, `${file.includes(" ") ? `@"${file}"` : `@${file}`} `)
+      this.menuSelected = 0
+    } else if (key.name === "escape") this.mentionClosed = this.composer.beforeCursor()
+    else return false
+    return true
   }
 
   key(key: Key) {
@@ -950,6 +1004,9 @@ export class App {
     }
     const entries = this.menu()
     if (entries && this.menuKey(key, entries)) return
+    const files = entries ? undefined : this.mentions()
+    if (files && this.mentionKey(key, files)) return
+    if ((key.ctrl || key.alt) && key.name === "char" && key.char === "v") return this.pasteImage()
     this.inputKey(key)
   }
 
@@ -1285,7 +1342,9 @@ export class App {
 
   private submit() {
     if (this.composer.text().trim().length === 0) return
-    const text = this.composer.take().trimEnd()
+    const taken = this.composer.takeMessage()
+    const text = taken.text.trimEnd()
+    const images = taken.images
     this.menuSelected = 0
     this.scroll.toBottom()
     const session = this.session
@@ -1319,7 +1378,13 @@ export class App {
           if (!session.busy) this.sentAt ??= this.now()
           this.changed()
         }
-        await this.server.request({ type: "session.send", session_id: session.session_id, text })
+        const attachments = images.map((image) => ({ kind: "image" as const, ...image }))
+        await this.server.request({
+          type: "session.send",
+          session_id: session.session_id,
+          text,
+          ...(attachments.length > 0 ? { attachments } : {}),
+        })
       } catch (error) {
         this.fail("could not send", error)
       }
