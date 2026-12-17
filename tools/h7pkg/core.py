@@ -34,6 +34,10 @@ DEFAULT_REPO = "hkfe/h7"
 DEFAULT_REF = "master"
 REF = re.compile(r"^[A-Za-z0-9._/-]+$")
 RAW_URL = "https://raw.githubusercontent.com/{repo}/{ref}/plugin-registry"
+RAW_BASE = re.compile(r"^https://raw\.githubusercontent\.com/([^/]+/[^/]+)/([^/]+)/plugin-registry$")
+#: Answers a ref's commit SHA (``Accept: application/vnd.github.sha``).
+COMMIT_URL = "https://api.github.com/repos/{repo}/commits/{ref}"
+SHA = re.compile(r"^[0-9a-f]{40}$")
 
 INDEX_FORMAT = 1
 LOCK_VERSION = 1
@@ -257,30 +261,62 @@ def _unlock(handle) -> None:
 
 
 def read_config(home: Path) -> dict:
-    """``config.toml``'s ``[plugins]`` table (only what the handler needs)."""
+    """``config.toml``'s ``[plugins]`` table (only what the handler needs).
+    A config.toml that cannot be read is warned about on stderr, and the
+    defaults are used."""
     path = home / "config.toml"
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        _warn(f"cannot read {path} ({e}); its [plugins] settings are not used")
         return {}
     try:
         import tomllib  # Python 3.11+
-
-        return tomllib.loads(text).get("plugins", {}) or {}
     except ImportError:
-        pass
-    except ValueError:
+        return simple_plugins_table(text)
+    try:
+        plugins = tomllib.loads(text).get("plugins", {})
+    except ValueError as e:
+        _warn(f"{path} is not valid TOML ({e}); its [plugins] settings are not used")
         return {}
-    # Older Pythons: simple `key = "value"` lines under [plugins].
-    found, inside = {}, False
+    return plugins if isinstance(plugins, dict) else {}
+
+
+def _warn(message: str) -> None:
+    print(f"warning: {message}", file=sys.stderr)
+
+
+_TABLE = re.compile(r"^\[\s*([A-Za-z0-9_.-]+)\s*\]\s*(?:#.*)?$")
+_STRING_KEY = re.compile(
+    r"""^(plugins\s*\.\s*)?([A-Za-z0-9_-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:#.*)?$"""
+)
+
+
+def simple_plugins_table(text: str) -> dict:
+    """The string keys of ``[plugins]`` (or ``plugins.<key>`` at the top),
+    for Pythons without tomllib: basic and literal strings, comments."""
+    found, table = {}, ""
     for line in text.splitlines():
         line = line.strip()
+        header = _TABLE.match(line)
+        if header:
+            table = header.group(1)
+            continue
         if line.startswith("["):
-            inside = line == "[plugins]"
-        elif inside:
-            m = re.match(r'^([A-Za-z_]+)\s*=\s*"([^"]*)"', line)
-            if m:
-                found[m.group(1)] = m.group(2)
+            table = "?"
+            continue
+        m = _STRING_KEY.match(line)
+        if not m:
+            continue
+        dotted = m.group(1) is not None
+        if (table == "plugins" and not dotted) or (table == "" and dotted):
+            if m.group(3) is not None:
+                value = re.sub(r'\\(["\\])', r"\1", m.group(3))
+            else:
+                value = m.group(4)
+            found[m.group(2)] = value
     return found
 
 
@@ -294,6 +330,31 @@ class Registry:
         self.base = base.rstrip("/")
         self.remote = self.base.startswith(("http://", "https://"))
         self._index: dict | None = None
+        self._pinned = False
+
+    def _pin(self) -> None:
+        """A GitHub registry at a branch is read at one commit: the raw
+        files of a branch are cached one by one for minutes, so right after
+        a push the index and the files could come from different commits.
+        Without an answer from the API the branch is read as it is."""
+        if self._pinned:
+            return
+        self._pinned = True
+        m = RAW_BASE.match(self.base)
+        if not m or SHA.match(m.group(2)):
+            return
+        repo, ref = m.groups()
+        request = urllib.request.Request(
+            COMMIT_URL.format(repo=repo, ref=urllib.parse.quote(urllib.parse.unquote(ref), safe="/")),
+            headers={"User-Agent": "h7-plugin", "Accept": "application/vnd.github.sha"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                sha = response.read().decode("ascii", "replace").strip()
+        except (urllib.error.URLError, OSError, ValueError):
+            return
+        if SHA.match(sha):
+            self.base = RAW_URL.format(repo=repo, ref=sha)
 
     @staticmethod
     def locate(home: Path, registry: str | None, ref: str | None, env=None) -> "Registry":
@@ -313,6 +374,7 @@ class Registry:
                 return path.read_bytes()
             except OSError as e:
                 raise Failure(f"cannot read {path}: {e.strerror or e}") from e
+        self._pin()
         url = self.base + "/" + urllib.parse.quote(rel)
         request = urllib.request.Request(url, headers={"User-Agent": "h7-plugin"})
         try:
