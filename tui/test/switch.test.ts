@@ -152,13 +152,13 @@ function held() {
     onUi: (h) => void (toUi = h),
   }
   const app = new App(server, { cwd: "/w", version: "0.1.0", now: () => 1_000_000, clipboard: async () => undefined })
-  const info = (id: string): SessionInfo => ({ session_id: id, rev: 1, aliases: [], title: "", pinned: false, cwd: "/w", mode: "default", busy: true, waiting: false, attached_clients: 1, chat_id: `c-${id}` })
+  const info = (id: string, change: Partial<SessionInfo> = {}): SessionInfo => ({ session_id: id, rev: 1, aliases: [], title: "", pinned: false, cwd: "/w", mode: "default", busy: true, waiting: false, attached_clients: 1, chat_id: `c-${id}`, ...change })
   const event = (session_id: string, seq: number, event: Event) => toEvent({ type: "event", session_id, seq, event })
   const piece = (session_id: string, key: string) => toUi({ type: "ui", ui_id: key, session_id, piece: { kind: "status", key, text: key } })
   /** Answers the oldest open or attach still waiting. */
-  const reply = async (id: string, transcript: Event[], seq: number) => {
+  const reply = async (id: string, transcript: Event[], seq: number, change: Partial<SessionInfo> = {}) => {
     while (replies.length === 0) await Bun.sleep(1)
-    replies.shift()!({ session: info(id), transcript, more: false, seq })
+    replies.shift()!({ session: info(id, change), transcript, more: false, seq })
   }
   return { app, event, piece, reply, requests }
 }
@@ -222,4 +222,25 @@ test("a switch replaced while its reply came lets the session it opened go", asy
   expect(texts(h.app)).toEqual(["three"])
   expect(h.requests.filter((r) => r.type === "session.close")).toEqual([{ type: "session.close", session_id: "s2", if_unused: true }])
   expect(h.requests.filter((r) => r.type === "session.detach").map((d) => d.session_id)).toEqual(["s1"])
+})
+
+// F5-1: a thread whose main turn had ended, with a subagent still asking,
+// opened with no card: the subagent waited for ever.
+test("opening a thread keeps the approvals and questions its subagents still wait on", async () => {
+  const h = held()
+  const opening = h.app.openSession("s1")
+  const transcript: Event[] = [
+    user("split the work"),
+    { kind: "turn_ended", usage: {}, cost_usd: 0, duration_ms: 1, context_used: 1, context_window: 2 },
+    { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "ls" }, agent_id: "a1" },
+    { kind: "question", request_id: "r2", questions: [{ question: "Which?", header: "Pick", multi_select: false, options: [{ label: "A", description: "" }] }], agent_id: "a2" },
+  ]
+  await h.reply("s1", transcript, 4, { busy: false, waiting: true })
+  await opening
+  expect(h.app.cards.map((c) => (c.kind === "approval" ? c.requestId : c.questions.requestId))).toEqual(["r1", "r2"])
+  // An idle thread that waits on nothing shows no stale main-turn card.
+  const other = h.app.openSession("s2")
+  await h.reply("s2", [user("hi"), { kind: "approval_needed", request_id: "r3", tool: "Bash", input: {} }], 2, { busy: false, waiting: false })
+  await other
+  expect(h.app.cards).toEqual([])
 })

@@ -769,6 +769,9 @@ terminal says). Every glyph is one Cascadia Mono has.
   nothing shown. Live events at or under the newest `seq` the window took
   in are dropped; events of other sessions are kept only while a switch
   is on its way, for the session it opens.
+- Opening a session whose turn has ended keeps the cards its subagents
+  still wait on (and every card while its record says `waiting`), as
+  `turn_ended` does live.
 - While a chat is empty, the folder's six latest chats list under the
   welcome box (Up/Down from an empty input picks one, Enter opens it).
 - Chat, one blank row between items: user messages as `> text` in dim
