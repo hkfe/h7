@@ -24,7 +24,7 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "e44eddde10187fd036eef4551b51bfb4c5106e6eaf43bc1f87cd38af7c7accc9",
+      "hash": "b8cd0b7c891a1134d31bdb5ce80bc4a1c25ea0a3bf96979eac7412bcd52ce432",
       "min_h7": "0.2.0",
       "requires": [],
       "version": "0.2.0"
@@ -78,7 +78,7 @@
         "prompt.luau",
         "sanitize.luau"
       ],
-      "hash": "9f0549e2e3aa3a27e62236e149205d4a76559e29f2db74d9cc94f334f5690f40",
+      "hash": "aedbb1c22c094186fdf074202194cd947c4133d955f590a06432b8c32e3022b4",
       "min_h7": "0.2.0",
       "requires": [],
       "version": "0.4.5"
@@ -91,7 +91,7 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "b01c971824cce716c8992f9c746403032a6632c8461736b51316c7d583fa4d7c",
+      "hash": "141a1044ced444bb4c48a3f759232ea8b925b8c86cbfab6609baf2d3e426ca5c",
       "min_h7": "0.2.0",
       "requires": [],
       "version": "0.2.0"
@@ -104,7 +104,7 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "7e3504f66e4d900b06082aeaab54244f45f1d2601221cd2d531a08196049c74c",
+      "hash": "bb8e26efa50789c6fd4ea674e7d78fd6d37e06163c31825ae1625118adb1a02b",
       "min_h7": "0.2.0",
       "requires": [],
       "version": "0.2.0"

@@ -386,7 +386,9 @@ impl Status {
             }
             Core::ModelChanged { model } => self.model = Some(model.clone()),
             Core::ModeChanged { mode } => self.mode = mode.clone(),
-            Core::EffortChanged { effort } => self.effort = Some(effort.clone()),
+            Core::EffortChanged { effort } => {
+                self.effort = (effort != "default").then(|| effort.clone());
+            }
             Core::UserMessage { .. } => self.busy = true,
             Core::TurnEnded { .. } | Core::Ended { .. } => self.busy = false,
             _ => {}

@@ -433,8 +433,9 @@ struct Registry {
     /// Plugins the user is being asked about for `presence`, and the
     /// latest activity they asked for (`None`: a clear).
     presence_asking: BTreeMap<String, Option<Activity>>,
-    /// A plugin showed an activity: a reload without one clears it.
-    presence_used: bool,
+    /// The plugin that last showed an activity: a reload in which it does
+    /// not load (removed, turned off, or failing) clears it.
+    presence_owner: Option<String>,
     /// The programs each plugin declared it runs (`--! run: gh, git`).
     runs_declared: BTreeMap<String, BTreeSet<String>>,
     /// Runs under way: id to the callback.
@@ -572,6 +573,7 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
             std::mem::replace(&mut r.acting, acting),
         )
     };
+    let before = Registered::of(&registry.borrow());
     let result = (lua.load(code).set_name(format!("@{file}")))
         .set_environment(env)
         .eval::<Value>();
@@ -593,6 +595,8 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
         }
         Err(e) => {
             r.failed.insert(name.to_string());
+            // What it registered before the error goes: it did not load.
+            before.restore(&mut r, &file);
             drop(r);
             // Its own error goes under its own name, once.
             registry.borrow_mut().show(UiPiece::Notice {
@@ -601,6 +605,50 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
             });
             Err(needs(name, "failed to load"))
         }
+    }
+}
+
+/// What scripts had registered before one loads, to take back what that
+/// one registered if it fails part-way.
+struct Registered {
+    commands: Vec<(ScriptCommand, Rc<PluginId>, Function)>,
+    keys: Vec<(KeyBinding, String, Rc<PluginId>, Function)>,
+    theme: Option<UiPiece>,
+    motion: Option<UiPiece>,
+    words: Option<UiPiece>,
+}
+
+impl Registered {
+    fn of(r: &Registry) -> Registered {
+        Registered {
+            commands: r.commands.clone(),
+            keys: r.keys.clone(),
+            theme: r.theme.clone(),
+            motion: r.motion.clone(),
+            words: r.words.clone(),
+        }
+    }
+
+    /// Drops the commands, handlers and keys of `file`, puts back what
+    /// they replaced, and the theme, motion and words as they were.
+    fn restore(self, r: &mut Registry, file: &str) {
+        r.commands.retain(|(c, ..)| c.script != file);
+        r.handlers.retain(|(_, script, ..)| script != file);
+        r.keys.retain(|(_, script, ..)| script != file);
+        for entry in self.commands {
+            let (c, ..) = &entry;
+            if !(r.commands.iter()).any(|(n, ..)| n.name == c.name && n.builtin == c.builtin) {
+                r.commands.push(entry);
+            }
+        }
+        for entry in self.keys {
+            if !(r.keys.iter()).any(|(b, ..)| b.key == entry.0.key) {
+                r.keys.push(entry);
+            }
+        }
+        r.theme = self.theme;
+        r.motion = self.motion;
+        r.words = self.words;
     }
 }
 
@@ -821,12 +869,12 @@ impl Scripts {
     }
 
     fn reload(&mut self) {
-        let (mut output, views, presence_used) = {
+        let (mut output, views, presence_owner) = {
             let mut old = self.registry.borrow_mut();
             (
                 std::mem::take(&mut old.output),
                 std::mem::take(&mut old.views),
-                old.presence_used,
+                old.presence_owner.clone(),
             )
         };
         // Open screens and popups belonged to the old scripts: they close.
@@ -985,15 +1033,34 @@ impl Scripts {
                 self.tripped(&owner, trip, None);
             }
         }
-        // What a removed or turned-off plugin showed on Discord goes with it.
+        self.adopt_presence(presence_owner);
+    }
+
+    /// The plugin whose activity shows on Discord, if one of these
+    /// scripts showed one.
+    pub fn presence_owner(&self) -> Option<String> {
+        self.registry.borrow().presence_owner.clone()
+    }
+
+    /// Takes over the activity `owner` showed from scripts loaded before
+    /// these (a reload, or the runtime a trusted folder replaced): it
+    /// stays while `owner` loaded here, and is cleared when it did not
+    /// (removed, turned off, failing to load, or no longer asking for
+    /// `presence`). An activity these scripts showed as they loaded wins.
+    pub fn adopt_presence(&mut self, owner: Option<String>) {
+        let Some(owner) = owner else {
+            return;
+        };
         let mut r = self.registry.borrow_mut();
-        r.presence_used = presence_used;
-        let kept = r.declared.values().any(|d| d.contains("presence"));
-        if presence_used && !kept {
-            r.presence_used = false;
-            if let Some(presence) = &self.setup.presence {
-                (presence.set)(None);
-            }
+        if r.presence_owner.is_some() {
+            return;
+        }
+        let kept = r.modules.contains_key(&owner)
+            && (r.declared.get(&owner)).is_some_and(|d| d.contains("presence"));
+        if kept {
+            r.presence_owner = Some(owner);
+        } else if let Some(presence) = &self.setup.presence {
+            (presence.set)(None);
         }
     }
 

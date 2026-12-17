@@ -1144,6 +1144,14 @@ fn fs_table(lua: &Lua) -> Result<Table> {
     Ok(fs)
 }
 
+/// Whether `model` is a plain model name or alias (`haiku`,
+/// `claude-sonnet-4-5`, `sonnet[1m]`), not other text.
+fn model_name(model: &str) -> bool {
+    (1..=64).contains(&model.len())
+        && !model.starts_with('-')
+        && (model.chars()).all(|c| c.is_ascii_alphanumeric() || "._-[]".contains(c))
+}
+
 /// `h7.complete({model, prompt, max_tokens}, fn(answer, ctx))`: asks a
 /// model, for a plugin that declares `--! permissions: model`. The first
 /// time, the user is asked whether the plugin may (H7's default plugins
@@ -1164,6 +1172,11 @@ fn complete(
         prompt: spec.get::<mlua::LuaString>("prompt")?.to_string_lossy(),
         max_tokens: spec.get::<Option<u32>>("max_tokens")?.unwrap_or(200),
     };
+    if !model_name(&completion.model) {
+        return Err(mlua::Error::runtime(
+            "h7.complete: model is a model name or alias, such as haiku (letters, digits, . _ - [ ], at most 64)",
+        ));
+    }
     let (script, session) = {
         let r = registry.borrow();
         (script_of(&r, id), r.session.clone())
@@ -1201,11 +1214,11 @@ fn complete(
         ask_again(&mut r, id, "model");
         return Ok(());
     }
-    // Ask the user, once; the calls wait for the answer.
+    // Ask the user, once; the calls wait for the answer. The answer is for
+    // every model, so the question names none (nor any text of the plugin's).
     let title = format!(
-        "Let the {} plugin ask {} with your Claude account?",
-        id.label(),
-        completion.model
+        "Let the {} plugin ask Claude models with your Claude account?",
+        id.label()
     );
     let options = vec![
         PickOption {
@@ -1368,7 +1381,7 @@ fn presence_request(
     let plugin = id.name.clone();
     let mut r = registry.borrow_mut();
     if (access.allowed)(id) {
-        show_presence(&mut r, access, wanted);
+        show_presence(&mut r, &plugin, access, wanted);
         return Ok(());
     }
     if r.consent.denied(id, "presence") {
@@ -1422,7 +1435,7 @@ fn presence_request(
         if index == Some(1) {
             (access.allow)(&owner);
             if latest.is_some() {
-                show_presence(&mut r, &access, latest);
+                show_presence(&mut r, &plugin, &access, latest);
             }
         } else {
             r.consent.deny(&owner, "presence");
@@ -1441,9 +1454,14 @@ fn presence_request(
     Ok(())
 }
 
-fn show_presence(registry: &mut Registry, access: &PresenceAccess, wanted: Option<Activity>) {
+fn show_presence(
+    registry: &mut Registry,
+    plugin: &str,
+    access: &PresenceAccess,
+    wanted: Option<Activity>,
+) {
     if wanted.is_some() {
-        registry.presence_used = true;
+        registry.presence_owner = Some(plugin.to_string());
     }
     (access.set)(wanted);
 }

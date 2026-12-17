@@ -172,3 +172,73 @@ fn removing_the_plugin_clears_what_it_showed() {
     assert!(scripts.reload_if_changed());
     assert_eq!(presence.shown(), [Some(activity("first")), None]);
 }
+
+/// Writes `code` to `path` with a later change time, so a reload sees it
+/// even on coarse file systems.
+fn rewrite(path: &Path, code: &str) {
+    fs::write(path, code).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    (fs::File::options().write(true).open(path).unwrap())
+        .set_modified(later)
+        .unwrap();
+}
+
+#[test]
+fn a_plugin_that_fails_to_load_again_clears_what_it_showed() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("discord.luau"), SHOWER).unwrap();
+    let presence = Arc::new(FakePresence::default());
+    presence.allowed.lock().unwrap().push("discord".into());
+    let mut scripts = load(dir.path(), &presence);
+    assert!(scripts.run_command("show", "first", None));
+    // Still asks for `presence`, but no longer loads.
+    let broken = format!("{SHOWER}\nerror('broken')");
+    rewrite(&dir.path().join("discord.luau"), &broken);
+    assert!(scripts.reload_if_changed());
+    assert_eq!(presence.shown(), [Some(activity("first")), None]);
+}
+
+#[test]
+fn another_plugin_asking_for_presence_does_not_keep_a_removed_ones_card() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("discord.luau"), SHOWER).unwrap();
+    fs::write(
+        dir.path().join("other.luau"),
+        "--! permissions: presence\nreturn {}",
+    )
+    .unwrap();
+    let presence = Arc::new(FakePresence::default());
+    presence.allowed.lock().unwrap().push("discord".into());
+    let mut scripts = load(dir.path(), &presence);
+    assert!(scripts.run_command("show", "first", None));
+    fs::remove_file(dir.path().join("discord.luau")).unwrap();
+    assert!(scripts.reload_if_changed());
+    assert_eq!(presence.shown(), [Some(activity("first")), None]);
+}
+
+#[test]
+fn a_reload_that_keeps_the_plugin_keeps_its_card_and_a_new_runtime_takes_it_over() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("discord.luau"), SHOWER).unwrap();
+    fs::write(dir.path().join("other.luau"), "return {}").unwrap();
+    let presence = Arc::new(FakePresence::default());
+    presence.allowed.lock().unwrap().push("discord".into());
+    let mut scripts = load(dir.path(), &presence);
+    assert!(scripts.run_command("show", "first", None));
+    rewrite(&dir.path().join("other.luau"), "return { changed = true }");
+    assert!(scripts.reload_if_changed());
+    assert_eq!(presence.shown(), [Some(activity("first"))]);
+    assert_eq!(scripts.presence_owner(), Some("discord".to_string()));
+
+    // A runtime that replaces this one (a folder just trusted) keeps the
+    // card while the plugin loads there, and clears it when it does not.
+    let owner = scripts.presence_owner();
+    drop(scripts);
+    let mut again = load(dir.path(), &presence);
+    again.adopt_presence(owner.clone());
+    assert_eq!(presence.shown(), [Some(activity("first"))]);
+    fs::remove_file(dir.path().join("discord.luau")).unwrap();
+    let mut without = load(dir.path(), &presence);
+    without.adopt_presence(owner);
+    assert_eq!(presence.shown(), [Some(activity("first")), None]);
+}

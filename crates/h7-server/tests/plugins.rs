@@ -876,7 +876,7 @@ async fn a_plugin_asks_the_model_once_the_user_lets_it() {
     let pick = next_ui(&mut client).await;
     assert_eq!(
         pick["piece"]["title"],
-        "Let the asker plugin ask haiku with your Claude account?"
+        "Let the asker plugin ask Claude models with your Claude account?"
     );
     let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
     client.request(reply).await.unwrap();

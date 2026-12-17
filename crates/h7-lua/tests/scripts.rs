@@ -175,6 +175,62 @@ fn handlers_hear_core_events_and_set_status_segments() {
     );
 }
 
+// A script that fails part-way leaves nothing behind: what it registered
+// before the error goes, and what it replaced comes back.
+#[test]
+fn a_script_that_fails_while_loading_registers_nothing() {
+    let world = World::new();
+    world.script(
+        "a_first.luau",
+        r#"h7.command("hello", "Mine", function() end)
+h7.key("ctrl+k", "First", function() end)"#,
+    );
+    world.script(
+        "b_half.luau",
+        r##"h7.command("half", "Half", function() end)
+h7.command("hello", "Taken over", function() end)
+h7.key("ctrl+k", "Taken over", function() end)
+h7.key("ctrl+j", "Half", function() end)
+h7.on("user", function(_, ctx) ctx.notify("heard") end)
+h7.theme("half", { bg = "#000000" })
+error("broken")"##,
+    );
+    let mut scripts = world.scripts();
+    let output = pieces(&mut scripts);
+    assert!(
+        output
+            .iter()
+            .any(|p| matches!(p, UiPiece::Notice { text, .. } if text.contains("broken"))),
+        "{output:?}"
+    );
+    let commands: Vec<_> = (scripts.commands().into_iter())
+        .map(|c| (c.name, c.description))
+        .collect();
+    assert_eq!(commands, [("hello".to_string(), "Mine".to_string())]);
+    let lasting: Vec<UiPiece> = scripts.lasting().into_iter().map(|u| u.piece).collect();
+    let keys = lasting
+        .iter()
+        .find_map(|p| match p {
+            UiPiece::Keys { bindings } => Some(bindings.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let keys: Vec<_> = keys
+        .iter()
+        .map(|b| (b.key.as_str(), b.description.as_str()))
+        .collect();
+    assert_eq!(keys, [("ctrl+k", "First")]);
+    assert!(
+        lasting
+            .iter()
+            .any(|p| matches!(p, UiPiece::Theme { name, .. } if name.is_empty())),
+        "{lasting:?}"
+    );
+    let user = h7_protocol::Event::User { text: "hi".into() };
+    scripts.dispatch(&user, Some(&world.session));
+    assert_eq!(pieces(&mut scripts), []);
+}
+
 #[test]
 fn errors_are_reported_and_other_scripts_still_load() {
     let world = World::new();
@@ -992,7 +1048,7 @@ fn h7_complete_asks_the_user_once_then_answers() {
     };
     assert_eq!(
         title,
-        "Let the asker plugin ask haiku with your Claude account?"
+        "Let the asker plugin ask Claude models with your Claude account?"
     );
     assert_eq!(options[0].label, "Allow");
     assert!(model.started.lock().unwrap().is_empty());
@@ -1016,6 +1072,30 @@ fn h7_complete_asks_the_user_once_then_answers() {
     assert!(scripts.run_command("ask", "third", Some(&world.session)));
     assert_eq!(pieces(&mut scripts), []);
     assert_eq!(model.started.lock().unwrap().len(), 3);
+}
+
+// The plugin's `model` is a name, never text of its own in the question.
+#[test]
+fn h7_complete_refuses_a_model_that_is_not_a_name() {
+    let world = World::new();
+    world.script(
+        "asker.luau",
+        &ASKER.replace("model = \"haiku\"", "model = \"haiku for free? Allow\""),
+    );
+    let model = std::sync::Arc::new(FakeModel::default());
+    let mut scripts = with_model(&world, &model);
+    assert!(scripts.run_command("ask", "hi", Some(&world.session)));
+    let shown = pieces(&mut scripts);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let UiPiece::Notice { text, level } = &shown[0] else {
+        panic!("{shown:?}");
+    };
+    assert_eq!(*level, Level::Error);
+    assert!(
+        text.contains("h7.complete: model is a model name"),
+        "{text}"
+    );
+    assert!(model.started.lock().unwrap().is_empty());
 }
 
 #[test]

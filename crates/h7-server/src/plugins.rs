@@ -1192,12 +1192,20 @@ impl Host {
             };
         }
         log::write(format!("trusted {}", cwd.display()));
-        self.folders.remove(&folder_of(cwd));
+        // What the old runtime showed on Discord stays only while its
+        // plugin loads in the new one.
+        let owner =
+            (self.folders.remove(&folder_of(cwd))).and_then(|old| old.scripts.presence_owner());
         let mut ui = Vec::new();
-        if self.folder_runtime(cwd, true).is_some() {
+        if let Some(key) = self.folder_runtime(cwd, true) {
+            if let Some(scripts) = self.runtime(&key) {
+                scripts.adopt_presence(owner);
+            }
             let lasting = self.lasting(cwd);
             self.to_folder(&folder_of(cwd), lasting.clone());
             ui.extend(lasting);
+        } else if owner.is_some() {
+            self.presence.clear();
         }
         let text = match folder_scripts(&self.core, cwd) {
             Some(_) => format!("loaded {}", folder.display()),
@@ -1426,7 +1434,12 @@ impl Host {
             .cloned()
             .collect();
         for folder in gone {
-            self.folders.remove(&folder);
+            // What its plugins showed on Discord goes with it.
+            if let Some(old) = self.folders.remove(&folder)
+                && old.scripts.presence_owner().is_some()
+            {
+                self.presence.clear();
+            }
             log::write(format!(
                 "plugins: the runtime for {} went",
                 folder.display()
@@ -1435,7 +1448,11 @@ impl Host {
         let mut reloaded = false;
         for key in self.keys() {
             if rebuild {
-                let scripts = Scripts::load_with(self.setup(&key));
+                let mut scripts = Scripts::load_with(self.setup(&key));
+                // What the old runtime showed on Discord stays only while
+                // its plugin loads in the new one.
+                let owner = self.runtime(&key).and_then(|old| old.presence_owner());
+                scripts.adopt_presence(owner);
                 match &key {
                     RuntimeKey::Global => self.global = scripts,
                     RuntimeKey::Folder(folder) => {
