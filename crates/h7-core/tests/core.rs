@@ -360,6 +360,19 @@ fn move_chat_keeps_named_by() {
 }
 
 #[test]
+fn an_old_chat_whose_folder_is_gone_does_not_open_elsewhere() {
+    let world = World::new();
+    let dir = world.folder("renamed", "resume.jsonl");
+    world.stored_chat(&dir, "chat-1");
+    fs::remove_dir_all(&dir).unwrap();
+    let Err(e) = world.core.open(Open::Chat("chat-1".into())) else {
+        panic!("a chat whose folder is gone opened in another folder");
+    };
+    assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+    assert!(e.to_string().contains("is gone"), "{e}");
+}
+
+#[test]
 fn opening_an_unknown_chat_is_an_error() {
     let world = World::new();
     assert!(world.core.open(Open::Chat("nope".into())).is_err());

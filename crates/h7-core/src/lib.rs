@@ -185,9 +185,19 @@ impl Core {
                 .with_store(self.claude_dir.clone())),
             Open::Chat(id) => {
                 let stored = load_chat(&self.claude_dir, &id)?;
-                let cwd = (stored.cwd)
-                    .or_else(|| std::env::current_dir().ok())
-                    .unwrap_or_default();
+                // Never another folder: `claude` would resume there, with
+                // that folder's files, permissions and settings.
+                let cwd = match stored.cwd {
+                    Some(dir) if dir.is_dir() => dir,
+                    Some(dir) => {
+                        let why = format!("the folder of chat {id}, {}, is gone", dir.display());
+                        return Err(io::Error::new(io::ErrorKind::NotFound, why));
+                    }
+                    None => {
+                        let why = format!("chat {id} does not say which folder it ran in");
+                        return Err(io::Error::new(io::ErrorKind::NotFound, why));
+                    }
+                };
                 Ok(Session::new(
                     program,
                     cwd,
@@ -303,7 +313,7 @@ fn env_dir(var: &str, default: &str) -> PathBuf {
 /// What a stored chat holds for a session.
 pub(crate) struct Stored {
     pub history: Vec<Event>,
-    /// Its folder, if it still exists.
+    /// Its folder, if the chat says (it may be gone since).
     pub cwd: Option<PathBuf>,
     pub context: u64,
 }
@@ -318,7 +328,7 @@ pub(crate) fn load_chat(claude_dir: &Path, id: &str) -> io::Result<Stored> {
         .collect();
     Ok(Stored {
         history,
-        cwd: chat.cwd.filter(|dir| dir.is_dir()),
+        cwd: chat.cwd,
         context: h7_history::last_context(&chat.path).unwrap_or(0),
     })
 }
