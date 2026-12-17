@@ -1012,8 +1012,9 @@ impl Scripts {
         true
     }
 
-    /// Passes an event to the scripts listening for its kind (or `*`). The
-    /// kind is the event's `kind` field, or `type` for core events. Every
+    /// Passes an event to the scripts listening for its kind (or `*`, but
+    /// not for an [`OPT_IN_KINDS`] kind). The kind is the event's `kind`
+    /// field, or `type` for core events. Every
     /// handler gets the same read-only table, so none can change what the
     /// next one sees. A renamed kind ([`LEGACY_KINDS`]) also reaches the
     /// handlers of its other name, under that name.
@@ -1038,9 +1039,10 @@ impl Scripts {
             k if k == old => Some(new),
             _ => None,
         });
+        let star = !OPT_IN_KINDS.contains(&kind.as_str());
         let handlers: Vec<_> = (self.registry.borrow().handlers.iter())
             .filter(|(wanted, ..)| {
-                wanted == "*" || *wanted == kind || Some(wanted.as_str()) == alias
+                (star && wanted == "*") || *wanted == kind || Some(wanted.as_str()) == alias
             })
             .map(|(wanted, script, owner, f)| {
                 let aliased = *wanted != kind && wanted != "*";
@@ -1392,6 +1394,11 @@ impl Scripts {
 }
 
 const BUILTIN: &str = "builtin.luau";
+
+/// Event kinds a `*` handler does not hear: only a handler for the kind
+/// itself does. A subagent's own events (`agent_event`) come many to a
+/// turn, and most plugins want the main agent's.
+pub const OPT_IN_KINDS: [&str; 1] = ["agent_event"];
 
 /// Event kinds that were renamed: the new name, then the old one. A
 /// handler for either hears both, for one release.

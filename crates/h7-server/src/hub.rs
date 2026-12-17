@@ -138,8 +138,11 @@ struct Live {
     /// A plugin started it in `bypassPermissions`: it may wake in that
     /// mode, while the plugin may still use it (see [`Hub::keeps_bypass`]).
     plugin_bypass: bool,
-    /// What the turn does now, from its latest tool call.
+    /// What the turn does now, from its latest tool call; gone once that
+    /// call has its result.
     action: Option<String>,
+    /// The id of the tool call `action` is from.
+    action_id: Option<String>,
     /// Open approvals whose input was cut to send: they cannot be edited.
     cut: BTreeSet<String>,
     /// Its record changed since every client last heard.
@@ -351,6 +354,7 @@ impl Hub {
             origin: None,
             plugin_bypass: false,
             action: None,
+            action_id: None,
             cut: BTreeSet::new(),
             announce: false,
             news: self.news.clone(),
@@ -967,12 +971,18 @@ impl Hub {
             .map(|(id, _)| id.clone())
     }
 
+    /// Every session's record, as its clients last heard it: reading them
+    /// sends nothing (each change is sent when it happens, see
+    /// [`update`]), so a plugin may call `h7.sessions()` as often as it
+    /// likes.
     pub fn infos(&self) -> Vec<SessionInfo> {
         let mut state = self.state();
-        state
-            .sessions
-            .iter_mut()
-            .map(|(id, live)| update(id, live, None))
+        (state.sessions.iter_mut())
+            .map(|(id, live)| match live.sent.rev {
+                // Not sent yet: it is just being added.
+                0 => update(id, live, None),
+                _ => live.sent.clone(),
+            })
             .collect()
     }
 
@@ -989,12 +999,19 @@ impl Hub {
         live.active = Instant::now();
         for event in &events {
             match event {
-                Event::ToolCall { name, input, .. } => {
+                Event::ToolCall { id, name, input } => {
                     let cwd = &live.snapshot.status.cwd;
                     live.action = Some(h7_core::agents::action(name, input, cwd));
+                    live.action_id = Some(id.clone());
+                }
+                // Its tool finished: the turn no longer does that.
+                Event::ToolResult { id, .. } if live.action_id.as_ref() == Some(id) => {
+                    live.action = None;
+                    live.action_id = None;
                 }
                 Event::User { .. } | Event::TurnEnded { .. } | Event::Ended { .. } => {
-                    live.action = None
+                    live.action = None;
+                    live.action_id = None;
                 }
                 _ => {}
             }
@@ -1356,13 +1373,20 @@ impl Hub {
                 Update::Agent(Change::Todos(todos)) => vec![Event::Todos {
                     todos: events::todos(&todos),
                 }],
+                // A subagent's own event: its clients get it, and scripts
+                // that listen for `agent_event` (not `*`).
                 Update::Agent(Change::Event {
                     agent_id,
                     index,
                     event,
                 }) => {
-                    let nested = events::nested(&agent_id, index, &event);
-                    self.publish(session_id, nested.into_iter().collect());
+                    let Some(nested) = events::nested(&agent_id, index, &event) else {
+                        continue;
+                    };
+                    self.publish(session_id, vec![nested.clone()]);
+                    if let Some(session) = session {
+                        self.plugins.event(session_id, session, nested);
+                    }
                     continue;
                 }
                 // Its chat was read again: the log gets it, before what
