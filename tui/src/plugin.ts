@@ -82,9 +82,19 @@ export function findPython(path = process.env.PATH ?? process.env.Path): Python 
   return candidates(path).find(works)
 }
 
-/** `H7_PKG`, else `h7pkg` next to this executable, else the repo's `tools/h7pkg`. */
+/**
+ * The repo's `tools/<name>`, when running from the sources. Not in the
+ * compiled `h7`: its own folder is Bun's embedded one (`/$bunfs/root`,
+ * `B:\~BUN\root`), and the path would point at the user's disk.
+ */
+export function repoTool(name: string, dir = import.meta.dir): string | undefined {
+  if (dir.startsWith("/$bunfs") || /^[A-Za-z]:[\\/]~BUN[\\/]/.test(dir)) return undefined
+  return join(dir, "..", "..", "tools", name)
+}
+
+/** `H7_PKG`, else `h7pkg` next to this executable, else (from the sources) the repo's `tools/h7pkg`. */
 export function handlerPath(env: NodeJS.ProcessEnv = process.env, exe = process.execPath): string | undefined {
-  const options = [env.H7_PKG, join(dirname(exe), "h7pkg"), join(import.meta.dir, "..", "..", "tools", "h7pkg")]
+  const options = [env.H7_PKG, join(dirname(exe), "h7pkg"), repoTool("h7pkg")]
   return options.find((dir) => dir && existsSync(join(dir, "__main__.py")))
 }
 

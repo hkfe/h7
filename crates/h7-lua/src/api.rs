@@ -1564,8 +1564,12 @@ fn run(
     let options = vec![
         PickOption {
             label: "Allow".into(),
+            // Only the program is checked, never its arguments: git, gh or
+            // a shell can run any command (`git -c alias.x='!...' x`).
             description: Some(
-                "it may run these programs from now on (saved in config.toml)".into(),
+                "it may run these programs, with any arguments, as you, from now on; \
+                 git, gh or a shell can then run any command (saved in config.toml)"
+                    .into(),
             ),
             current: None,
         },

@@ -15,8 +15,8 @@
 (or `H7_DIST`); see the [README](README.md#install). To run your
 branch as your everyday H7, `python install.py` from your clone installs
 it into `~/.h7/versions/`; set `H7_HOME` to try it in another home first.
-`h7 update` follows the branch you installed from and refuses while the
-clone has uncommitted or unpushed work.
+`h7 update` follows the branch you installed from (not one checked out
+since) and refuses while the clone has uncommitted or unpushed work.
 
 ### How install and update work
 
@@ -145,8 +145,8 @@ node_modules\.bin\bun scripts\render-readme-images.tsx
   `area:core`, `area:ci`, ...), and `ui-preview` when it changes what the
   TUI shows, with an image of it in the description.
   `scripts/pr-label.sh <number>` adds them from the title and the changed
-  paths; the `PR hygiene` workflow runs it on pull requests into `staging`
-  and `master`.
+  paths; the `PR hygiene` workflow runs it on pull requests into
+  `preview-iteration02`, `staging` and `master`.
 - Merge with a rebase (`gh pr merge --rebase`), not a merge commit or a
   squash.
 - Releases, the branches and the version: see [RELEASING.md](RELEASING.md).

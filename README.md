@@ -118,15 +118,19 @@ h7 update --check    only say whether there is an update
 h7 update --rollback go back to the previous version
 ```
 
-`h7 update` follows the branch the clone was on at install, and stops
-if the clone is on another branch now. It refuses,
-and changes nothing, when the clone has uncommitted changes or commits
-the remote does not have: it never resets, stashes or forces, and only
-fast-forwards. It builds the new version next to the running one, then
-stops the server (`h7 stop`; close open H7 windows first, or they start
-the old server again) and switches `bin` over. The new server installs
-or refreshes the default plugins. The current and the previous version
-are kept; older ones are deleted.
+`h7 update` follows the branch the clone was on at install, and refuses
+when the clone has been switched to another (run `install.py` again to
+follow that one). It refuses, and changes nothing, when the clone has
+uncommitted changes (new files in the folders the build reads count) or
+commits the remote does not have: it never resets, stashes or forces,
+and only fast-forwards. It says so when that branch is gone from the
+remote, or was rewritten there. `install.py` builds uncommitted changes
+too, under a version name of their own (`...-dirty-<tag>`), so
+`h7 update` never takes that build for the commit's. It builds the new
+version next to the running one, then stops the server (`h7 stop`; close
+open H7 windows first, or they start the old server again) and switches
+`bin` over. The new server installs or refreshes the default plugins.
+The current and the previous version are kept; older ones are deleted.
 
 ### Building by hand
 
@@ -288,8 +292,9 @@ replace or remove a plugin whose files you changed, or one it did not
 install, without `--force`.
 
 The registry is read from GitHub: `plugin-registry/` of `hkfe/h7` at the
-branch your H7 was built from (`h7-server --registry-ref` prints it), or
-`master`.
+branch your H7 was built from (`h7-server --registry-ref` prints it); when
+GitHub has no registry at that branch (a local or deleted one), at
+`master`, and the command says so.
 To use another branch or a local copy, set `plugins.registry_ref` or
 `plugins.registry` in `config.toml` (or pass `--ref` / `--registry`).
 
@@ -300,7 +305,9 @@ Plugins are published by pull request: see
 activity on Discord (`presence`), runs programs (`run`, only those it
 names) or starts Claude sessions in the background (`agents`) says so in
 its first lines, and H7 asks you once before it may; your answer is kept
-under `[plugins.allowed]`.
+under `[plugins.allowed]`. `run` checks the program, not its arguments:
+a plugin allowed to run `git`, `gh` or a shell can run any command as
+you (`git -c alias.x='!...' x`, `gh api`).
 
 **Reporting a problem:** `h7 plugin install dispatch`, then
 `/dispatch <what went wrong>`. It writes an issue from your report and

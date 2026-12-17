@@ -9,15 +9,15 @@ import { existsSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 import { h7Home } from "./connection/address"
-import { findPython } from "./plugin"
+import { findPython, repoTool } from "./plugin"
 
 export const NO_PYTHON_UPDATE =
   "h7 update needs Python 3.9 or later, and none was found (tried py -3, python3 and python). " +
   "Install it from https://www.python.org/downloads/ and try again."
 
-/** `H7_UP`, else `h7up` next to this executable, else the repo's `tools/h7up`. */
+/** `H7_UP`, else `h7up` next to this executable, else (from the sources) the repo's `tools/h7up`. */
 export function updaterPath(env: NodeJS.ProcessEnv = process.env, exe = process.execPath): string | undefined {
-  const options = [env.H7_UP, join(dirname(exe), "h7up"), join(import.meta.dir, "..", "..", "tools", "h7up")]
+  const options = [env.H7_UP, join(dirname(exe), "h7up"), repoTool("h7up")]
   return options.find((dir) => dir && existsSync(join(dir, "__main__.py")))
 }
 

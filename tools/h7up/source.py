@@ -23,11 +23,16 @@ changes or unpushed commits is refused, and it only fast-forwards.
 from __future__ import annotations
 
 import re
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
 from .core import Build, Failure, Say, System
+
+#: The folders scripts/build reads: a new file in one goes into the build.
+BUILT_FROM = ("Cargo.toml", "Cargo.lock", "crates", "plugin-registry", "tools", "tui", "scripts")
+
 
 def short(commit: Optional[str]) -> str:
     return (commit or "?")[:7]
@@ -63,10 +68,12 @@ class Check:
     #: The commits ahead were all on a remote branch before the fetch: the
     #: upstream was rewritten (force-pushed), and none of them is the user's.
     rewritten: bool = False
+    #: H7 runs a build of uncommitted changes, not ``installed`` itself.
+    installed_dirty: bool = False
 
     @property
     def up_to_date(self) -> bool:
-        return self.head == self.upstream and self.installed == self.upstream
+        return self.head == self.upstream and self.installed == self.upstream and not self.installed_dirty
 
     def blocker(self, clone: Path) -> Optional[str]:
         """Why the update may not go ahead, if it may not."""
@@ -132,8 +139,20 @@ class Source:
         return version
 
     def describe(self) -> Build:
-        """The build the clone's HEAD makes."""
-        return Build(self.version(), self.head(), self.branch())
+        """The build the clone makes: HEAD, and whether changes not in it
+        (``dirty``) go into it too."""
+        dirty = uuid.uuid4().hex[:6] if self.dirty() else None
+        return Build(self.version(), self.head(), self.branch(), dirty)
+
+    def dirty(self) -> list[str]:
+        """What the build would take that is in no commit: changed tracked
+        files, and new files under the folders the build reads."""
+        status = self.git("status", "--porcelain", "--untracked-files=no", strip=False)
+        changed = [line[3:] for line in status.splitlines() if line.strip()]
+        new = self.git(
+            "ls-files", "--others", "--exclude-standard", "--", *BUILT_FROM, strip=False
+        )
+        return changed + [line for line in new.splitlines() if line.strip()]
 
     def check(self, installed: Optional[str]) -> Check:
         self.ensure()
@@ -143,8 +162,9 @@ class Source:
                 f"the clone at {self.clone} is not on a branch (detached HEAD). "
                 "Check out the branch to follow, then run `h7 update` again."
             )
-        upstream_name = self.git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", check=False)
-        if not upstream_name:
+        remote = self.git("config", "--get", f"branch.{branch}.remote", check=False)
+        merge = self.git("config", "--get", f"branch.{branch}.merge", check=False)
+        if not remote or not merge:
             raise Failure(
                 f"{branch} in {self.clone} tracks no remote branch, so there is nothing to update from. "
                 f"Set one with `git -C {self.clone} branch --set-upstream-to=origin/{branch}`."
@@ -153,15 +173,30 @@ class Source:
         # means every commit came from a remote, so any the fetch leaves
         # "ahead" were dropped upstream, not made here.
         local = int(self.git("rev-list", "--count", "HEAD", "--not", "--remotes") or 0)
-        self.git("fetch", "--quiet")
+        # --prune: a branch deleted on the remote must not stay behind here
+        # as a stale origin/<branch> that is always "up to date".
+        self.git("fetch", "--prune", "--quiet")
+        upstream_name = self.git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", check=False)
+        if not upstream_name:
+            gone = merge.removeprefix("refs/heads/")
+            raise Failure(
+                f"{branch} in {self.clone} follows {gone} on {remote}, and {remote} no longer has it "
+                f"(it was merged or deleted). Switch the clone to the branch to follow now"
+                f"{self._default_hint(remote)}, then run `h7 update` again."
+            )
         head = self.head()
         upstream = self.git("rev-parse", "@{u}")
         behind = int(self.git("rev-list", "--count", "HEAD..@{u}") or 0)
         ahead = int(self.git("rev-list", "--count", "@{u}..HEAD") or 0)
-        status = self.git("status", "--porcelain", "--untracked-files=no", strip=False)
-        dirty = [line[3:] for line in status.splitlines() if line.strip()]
         rewritten = ahead > 0 and local == 0
-        return Check(branch, upstream_name, head, upstream, behind, ahead, dirty, installed, rewritten)
+        return Check(branch, upstream_name, head, upstream, behind, ahead, self.dirty(), installed, rewritten)
+
+    def _default_hint(self, remote: str) -> str:
+        """`` (git -C <clone> switch <default>)`` for the remote's default
+        branch, if it says which."""
+        listed = self.git("ls-remote", "--symref", remote, "HEAD", check=False)
+        m = re.search(r"^ref: refs/heads/(\S+)\s+HEAD", listed, re.M)
+        return f" (`git -C \"{self.clone}\" switch {m.group(1)}` for {remote}'s default branch)" if m else ""
 
     def take(self, check: Check) -> None:
         """Fast-forwards to the upstream; refuses anything else."""

@@ -124,10 +124,7 @@ impl Core {
 
     /// The `claude` executable.
     pub fn claude_program(&self) -> PathBuf {
-        self.config
-            .claude
-            .clone()
-            .unwrap_or_else(|| "claude".into())
+        self.config.claude.clone().unwrap_or_else(default_claude)
     }
 
     /// Chats, pinned first, then this folder's, newest first. A name given
@@ -174,11 +171,7 @@ impl Core {
 
     /// Opens a session. Nothing runs until its first message.
     pub fn open(&self, open: Open) -> io::Result<Session> {
-        let program = self
-            .config
-            .claude
-            .clone()
-            .unwrap_or_else(|| "claude".into());
+        let program = self.config.claude.clone().unwrap_or_else(default_claude);
         let model = self.config.model.clone();
         let mode = self.config.permission_mode.clone();
         match open {
@@ -223,7 +216,7 @@ impl Core {
     /// transcript is read, and its `claude` started with `--resume`, only
     /// once something needs them (see [`Session::transition`]).
     pub fn dormant(&self, chat_id: &str, cwd: PathBuf) -> Session {
-        let program = (self.config.claude.clone()).unwrap_or_else(|| "claude".into());
+        let program = self.config.claude.clone().unwrap_or_else(default_claude);
         let session = Session::new(
             program,
             cwd,
@@ -309,6 +302,31 @@ fn named(mut chat: ChatSummary, extras: &home::AllExtras) -> (ChatSummary, ChatE
     (chat, extra)
 }
 
+/// The `claude` to run when config.toml names none: `claude` on the PATH.
+fn default_claude() -> PathBuf {
+    claude_on_path(cfg!(windows), std::env::var_os("PATH"))
+}
+
+/// `claude`, or on Windows without a `claude.exe` on `path`, the first
+/// `claude.cmd` there: Windows finds a bare program only as an `.exe`, and
+/// npm installs Claude Code as `claude.cmd`. Only absolute folders count.
+fn claude_on_path(windows: bool, path: Option<std::ffi::OsString>) -> PathBuf {
+    let bare = PathBuf::from("claude");
+    let Some(path) = path.filter(|_| windows) else {
+        return bare;
+    };
+    let folders: Vec<PathBuf> = std::env::split_paths(&path)
+        .filter(|d| d.is_absolute())
+        .collect();
+    if folders.iter().any(|d| d.join("claude.exe").is_file()) {
+        return bare;
+    }
+    (folders.into_iter())
+        .map(|d| d.join("claude.cmd"))
+        .find(|c| c.is_file())
+        .unwrap_or(bare)
+}
+
 /// `$var` if set and not empty, otherwise `~/<default>`.
 fn env_dir(var: &str, default: &str) -> PathBuf {
     std::env::var_os(var)
@@ -359,5 +377,28 @@ fn entry_event(entry: Entry) -> Event {
             pre_tokens: 0,
             post_tokens: 0,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_npm_install_of_claude_is_found_as_claude_cmd_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let (npm, other) = (dir.path().join("npm"), dir.path().join("other"));
+        std::fs::create_dir_all(&npm).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(npm.join("claude.cmd"), "").unwrap();
+        let path = std::env::join_paths([&other, &npm]).ok();
+        assert_eq!(claude_on_path(true, path.clone()), npm.join("claude.cmd"));
+        // Elsewhere, `claude` as it is.
+        assert_eq!(claude_on_path(false, path), PathBuf::from("claude"));
+        // A claude.exe anywhere on the PATH is what Windows would run.
+        std::fs::write(other.join("claude.exe"), "").unwrap();
+        let path = std::env::join_paths([&npm, &other]).ok();
+        assert_eq!(claude_on_path(true, path), PathBuf::from("claude"));
+        assert_eq!(claude_on_path(true, None), PathBuf::from("claude"));
     }
 }

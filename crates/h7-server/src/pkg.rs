@@ -197,7 +197,9 @@ fn windows_apps(path: &Path) -> bool {
 }
 
 /// The handler's folder: `$H7_PKG`, else `h7pkg` next to this executable,
-/// else the repo's `tools/h7pkg` (a development build).
+/// else, in a development build only, the repo's `tools/h7pkg`. A release
+/// build never looks there: that is a folder of the machine it was built
+/// on (`D:\a\h7\h7\tools\h7pkg` on CI).
 fn find_handler() -> Option<PathBuf> {
     let set = env::var_os("H7_PKG")
         .filter(|v| !v.is_empty())
@@ -205,8 +207,9 @@ fn find_handler() -> Option<PathBuf> {
     let beside = env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|d| d.join("h7pkg")));
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/h7pkg");
-    [set, beside, Some(repo)]
+    let repo = cfg!(debug_assertions)
+        .then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/h7pkg"));
+    [set, beside, repo]
         .into_iter()
         .flatten()
         .find(|dir| dir.join("__main__.py").is_file())

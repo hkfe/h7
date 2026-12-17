@@ -265,11 +265,13 @@ class State:
     version: Optional[str] = None
     current: Optional[str] = None
     previous: list[str] = field(default_factory=list)
+    #: The version in use was built with changes that are in no commit.
+    dirty: bool = False
     extra: dict = field(default_factory=dict)
 
     @classmethod
     def from_json(cls, data: dict) -> "State":
-        known = {"mode", "clone", "branch", "commit", "version", "current", "previous", "state_version"}
+        known = {"mode", "clone", "branch", "commit", "version", "current", "previous", "dirty", "state_version"}
         return cls(
             mode=data.get("mode", "source"),
             clone=data.get("clone"),
@@ -278,6 +280,7 @@ class State:
             version=data.get("version"),
             current=data.get("current"),
             previous=list(data.get("previous") or []),
+            dirty=bool(data.get("dirty")),
             extra={k: v for k, v in data.items() if k not in known},
         )
 
@@ -292,6 +295,7 @@ class State:
             "version": self.version,
             "current": self.current,
             "previous": self.previous,
+            "dirty": self.dirty,
         }
 
 
@@ -302,19 +306,27 @@ class Build:
     version: str
     commit: str
     branch: Optional[str] = None
+    #: Built with changes that are in no commit: a tag of its own, so the
+    #: build is never mistaken for, or reused as, the commit's.
+    dirty: Optional[str] = None
 
     @property
     def name(self) -> str:
-        return version_name(self.version, self.commit)
+        name = version_name(self.version, self.commit)
+        return f"{name}-dirty-{self.dirty}" if self.dirty else name
 
 
+#: The launcher, ``bin/<exe minus .exe>.cmd``: runs ``{exe}`` of the version
+#: named in ``..\\current``. The exe runs on the last line, which then exits
+#: with its code (``call`` reads ``%errorlevel%`` after the exe ran):
+#: cmd.exe reads a batch file line by line from where it was, so a launcher
+#: rewritten (by ``h7 update``, which runs through it) while its exe runs
+#: would otherwise go on with whatever the new file holds at that place.
 SHIM = """@echo off
 rem H7's launcher (written by install.py): runs {exe} of the version
 rem named in ..\\current. Use h7 update to change it.
 setlocal
-{home}set /p H7_IN_USE=<"%~dp0..\\current"
-"%~dp0..\\versions\\%H7_IN_USE%\\{exe}" %*
-exit /b %ERRORLEVEL%
+{home}for /f "usebackq delims=" %%v in ("%~dp0..\\current") do "%~dp0..\\versions\\%%v\\{exe}" %* & call exit /b %%errorlevel%%
 """
 
 #: The same for sh (Git Bash on Windows; elsewhere, a home other than
@@ -412,7 +424,7 @@ class Home:
     def build_of(self, name: str) -> Optional[Build]:
         try:
             data = json.loads((self.folder(name) / "build.json").read_text(encoding="utf-8"))
-            return Build(data["version"], data["commit"], data.get("branch"))
+            return Build(data["version"], data["commit"], data.get("branch"), data.get("dirty"))
         except (OSError, ValueError, KeyError):
             return None
 
@@ -429,7 +441,11 @@ class Home:
         if missing:
             raise Failure(f"the build did not make {', '.join(missing)} in {staged}")
         (staged / "build.json").write_text(
-            json.dumps({"version": build.version, "commit": build.commit, "branch": build.branch}, indent=2) + "\n",
+            json.dumps(
+                {"version": build.version, "commit": build.commit, "branch": build.branch, "dirty": build.dirty},
+                indent=2,
+            )
+            + "\n",
             encoding="utf-8",
         )
         target = self.folder(build.name)
@@ -548,9 +564,9 @@ def switch(home: Home, state: State, name: str, system: System, say: Say, timeou
     old = home.in_use() or state.current
     home.link(name)
     build = home.build_of(name)
+    # The branch stays the one install.py recorded: h7 update follows it.
     if build:
-        state.version, state.commit = build.version, build.commit
-        state.branch = build.branch or state.branch
+        state.version, state.commit, state.dirty = build.version, build.commit, bool(build.dirty)
     if old and old != name and home.complete(old):
         state.previous = [old]
     else:
@@ -579,6 +595,10 @@ class UserEnvironment:
     def set_path(self, value: str, kind: int) -> None:
         raise NotImplementedError
 
+    def get_system_path(self) -> Optional[str]:
+        """The machine's Path, which Windows puts before the user's."""
+        return None
+
 
 class WindowsUserEnvironment(UserEnvironment):
     REG_EXPAND_SZ = 2
@@ -592,6 +612,16 @@ class WindowsUserEnvironment(UserEnvironment):
             except FileNotFoundError:
                 return None, winreg.REG_EXPAND_SZ
         return str(value), kind
+
+    def get_system_path(self) -> Optional[str]:
+        import winreg
+
+        key_name = "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_name) as key:
+                return str(winreg.QueryValueEx(key, "Path")[0])
+        except OSError:
+            return None
 
     def set_path(self, value: str, kind: int) -> None:
         import ctypes
@@ -627,6 +657,22 @@ def add_to_user_path(bin_dir: Path, registry: UserEnvironment) -> bool:
     parts = [p for p in (value or "").split(";") if p]
     registry.set_path(";".join(parts + [str(bin_dir)]), kind)
     return True
+
+
+def first_on_path(name: str, path: Optional[str], windows: bool = WINDOWS, pathext: str = "") -> Optional[Path]:
+    """The program a shell runs for ``name`` with this PATH: the first
+    folder that has it (on Windows with each of PATHEXT's extensions)."""
+    sep = ";" if windows else ":"
+    exts = [e for e in (pathext or ".COM;.EXE;.BAT;.CMD").split(";") if e] if windows else [""]
+    for folder in (path or "").split(sep):
+        folder = os.path.expandvars(folder.strip().strip('"'))
+        if not folder:
+            continue
+        for ext in exts:
+            candidate = Path(folder) / (name + ext)
+            if candidate.is_file():
+                return candidate
+    return None
 
 
 def shell_line(bin_dir: Path) -> str:

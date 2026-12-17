@@ -615,6 +615,31 @@ class ListingTest(Base):
         self.assertEqual(core.built_ref({"H7_DEFAULT_REF": "bad ref; rm"}), "master")
         self.assertEqual(core.built_ref({}), "master")
 
+    def test_a_built_branch_github_does_not_have_falls_back_to_master(self):
+        import urllib.error
+
+        asked = []
+
+        def urlopen(request, timeout=None):
+            asked.append(request.full_url)
+            if "/master/" not in request.full_url:
+                raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
+            return io.BytesIO(json.dumps({"format": core.INDEX_FORMAT, "plugins": {}}).encode())
+
+        built = {"H7_DEFAULT_REF": "feature/gone"}
+        with mock.patch.object(core.urllib.request, "urlopen", urlopen):
+            r = core.Registry.locate(self.w.home, None, None, built)
+            self.assertEqual(r.index()["plugins"], {})
+            self.assertEqual(r.base, "https://raw.githubusercontent.com/hkfe/h7/master/plugin-registry")
+            self.assertEqual(r.notes, ["no plugin registry on GitHub at feature/gone; using master's"])
+            self.assertTrue(any("/feature%2Fgone/plugin-registry/index.json" in u for u in asked), asked)
+            # A ref the user chose is never swapped for another.
+            asked.clear()
+            r = core.Registry.locate(self.w.home, None, "feature/gone", {})
+            with self.assertRaises(core.Failure):
+                r.index()
+            self.assertEqual(len([u for u in asked if u.endswith("index.json")]), 1)
+
     def test_without_h7_default_ref_the_server_is_asked(self):
         server = self.w.home / "h7-server.exe"
         server.write_text("")

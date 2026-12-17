@@ -127,6 +127,16 @@ jobs:
             echo "::error::h7-server --version printed '$server', expected 'h7-server $BASE'."
             exit 1
           fi
+          # The C runtime is linked in (.cargo/config.toml): a Windows
+          # without the Visual C++ redistributable runs h7-server too.
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            dlls="$(python scripts/pe-imports.py dist/h7-server.exe | tr -d '\r')"
+            echo "h7-server.exe imports: $(echo "$dlls" | tr '\n' ' ')"
+            if echo "$dlls" | grep -qiE '^(vcruntime|msvcp)[0-9]'; then
+              echo "::error::h7-server.exe imports the Visual C++ runtime DLLs; it must link the C runtime statically."
+              exit 1
+            fi
+          fi
           client="$("dist/h7$exe" --version | tr -d '\r')"
           echo "$client"
           if [ "$client" != "h7 $BASE" ]; then
