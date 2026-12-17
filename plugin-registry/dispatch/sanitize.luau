@@ -193,6 +193,23 @@ function sanitize.scrub(text: string?, extra_names: { string }?): string
     end
     return nil
   end))
+  -- `curl -u admin:hunter2`, `--user admin:hunter2`, `--proxy-user u:p`:
+  -- the password after the user name (not `docker -u 1000:1000`).
+  local function user_pass(head, value)
+    if string.find(value, "^[</]") or string.find(value, "^%d+$") then
+      return nil
+    end
+    return head .. "<redacted>"
+  end
+  out = (string.gsub(out, "(%f[%-%w]%-u%s*[\"']?[^%s\"':]+:)([^%s\"']+)", user_pass))
+  out = (string.gsub(out, "(%f[%-%w]%-%-[%w%-]*user[=%s]+[\"']?[^%s\"':]+:)([^%s\"']+)", user_pass))
+  -- `sshpass -p S3cret`: the password of `-p`, in the command that has it.
+  out = (string.gsub(out, "[^\n;&|]+", function(command)
+    if string.find(command, "%f[%w]sshpass%f[%W]") then
+      return (string.gsub(command, "(%f[%-%w]%-p%s*[\"']?)([^%s\"']+)", "%1<redacted>"))
+    end
+    return nil
+  end))
   -- `aws configure set aws_secret_access_key v`: a secret-named identifier
   -- and a value that is not a plain word or a number.
   out = (string.gsub(out, "(%f[%w][%w]+_[%w_]*)(%s+[\"']?)([^%s\"',;&|)]+)", function(name, sep, value)
