@@ -958,8 +958,8 @@ impl FakeModel {
     fn access(self: &Arc<Self>) -> h7_lua::ModelAccess {
         let started = Arc::clone(self);
         h7_lua::ModelAccess {
-            allowed: Arc::new(|_: &str| true),
-            allow: Arc::new(|_: &str| {}),
+            allowed: Arc::new(|_: &h7_lua::PluginId| true),
+            allow: Arc::new(|_: &h7_lua::PluginId| {}),
             start: Arc::new(move |id, completion, _| {
                 started.started.lock().unwrap().push((id, completion))
             }),

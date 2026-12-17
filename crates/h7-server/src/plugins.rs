@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use h7_core::{Completion, Core, Session};
 use h7_discord::Presence;
 use h7_lua::{
-    AgentStart, AgentsAccess, BypassAccess, ModelAccess, Run, RunAccess, RunOutput, ScriptCommand,
-    Scripts, Setup, Size, Ui, UiPiece, next_ui_id,
+    AgentStart, AgentsAccess, BypassAccess, ModelAccess, PluginId, Run, RunAccess, RunOutput,
+    ScriptCommand, Scripts, Setup, Size, Ui, UiPiece, next_ui_id,
 };
 use h7_protocol::{Event, Level};
 
@@ -63,11 +63,12 @@ pub fn may_bypass(core: &Core, cwd: &Path, plugin: &str) -> bool {
 fn bypass_access(core: &Arc<Core>, cwd: &Path) -> BypassAccess {
     let allowed = {
         let (core, cwd) = (Arc::clone(core), cwd.to_path_buf());
-        move |plugin: &str| may_bypass(&core, &cwd, plugin)
+        move |id: &PluginId| may_bypass(&core, &cwd, &id.name)
     };
     let allow = {
         let core = Arc::clone(core);
-        move |plugin: &str| {
+        move |id: &PluginId| {
+            let plugin = id.name.as_str();
             if let Err(e) = core.allow_plugin(plugin, "bypass") {
                 log::write(format!(
                     "could not record that {plugin} may turn approvals off: {e}"
@@ -88,13 +89,15 @@ fn bypass_access(core: &Arc<Core>, cwd: &Path) -> BypassAccess {
 fn model_access(core: &Arc<Core>, hub: &Weak<Hub>, jobs: &Sender<Job>, cwd: &Path) -> ModelAccess {
     let allowed = {
         let (core, cwd) = (Arc::clone(core), cwd.to_path_buf());
-        move |plugin: &str| {
+        move |id: &PluginId| {
+            let plugin = id.name.as_str();
             default_plugin(&core, &cwd, plugin) || core.plugin_allowed(plugin, "model")
         }
     };
     let allow = {
         let core = Arc::clone(core);
-        move |plugin: &str| {
+        move |id: &PluginId| {
+            let plugin = id.name.as_str();
             if let Err(e) = core.allow_plugin(plugin, "model") {
                 log::write(format!(
                     "could not record that {plugin} may use the model: {e}"
@@ -144,14 +147,16 @@ fn model_access(core: &Arc<Core>, hub: &Weak<Hub>, jobs: &Sender<Job>, cwd: &Pat
 fn run_access(core: &Arc<Core>, hub: &Weak<Hub>, jobs: &Sender<Job>, cwd: &Path) -> RunAccess {
     let allowed = {
         let (core, cwd) = (Arc::clone(core), cwd.to_path_buf());
-        move |plugin: &str, cmd: &str| {
+        move |id: &PluginId, cmd: &str| {
+            let plugin = id.name.as_str();
             default_plugin(&core, &cwd, plugin)
                 || core.plugin_allowed(plugin, &format!("run:{cmd}"))
         }
     };
     let allow = {
         let core = Arc::clone(core);
-        move |plugin: &str, cmds: &[String]| {
+        move |id: &PluginId, cmds: &[String]| {
+            let plugin = id.name.as_str();
             for cmd in cmds {
                 if let Err(e) = core.allow_plugin(plugin, &format!("run:{cmd}")) {
                     log::write(format!("could not record that {plugin} may run {cmd}: {e}"));
@@ -200,13 +205,15 @@ fn run_access(core: &Arc<Core>, hub: &Weak<Hub>, jobs: &Sender<Job>, cwd: &Path)
 fn agents_access(core: &Arc<Core>, hub: &Weak<Hub>, cwd: &Path) -> AgentsAccess {
     let allowed = {
         let (core, cwd) = (Arc::clone(core), cwd.to_path_buf());
-        move |plugin: &str| {
+        move |id: &PluginId| {
+            let plugin = id.name.as_str();
             default_plugin(&core, &cwd, plugin) || core.plugin_allowed(plugin, "agents")
         }
     };
     let allow = {
         let core = Arc::clone(core);
-        move |plugin: &str| {
+        move |id: &PluginId| {
+            let plugin = id.name.as_str();
             if let Err(e) = core.allow_plugin(plugin, "agents") {
                 log::write(format!(
                     "could not record that {plugin} may start sessions: {e}"
@@ -216,7 +223,8 @@ fn agents_access(core: &Arc<Core>, hub: &Weak<Hub>, cwd: &Path) -> AgentsAccess 
     };
     let start = {
         let (hub, cwd) = (hub.clone(), cwd.to_path_buf());
-        move |plugin: &str, start: AgentStart, origin: Option<&Session>| {
+        move |id: &PluginId, start: AgentStart, origin: Option<&Session>| {
+            let plugin = id.name.as_str();
             let hub = hub.upgrade().ok_or("H7 is stopping")?;
             let base = origin
                 .map(|s| s.status().cwd)
@@ -752,12 +760,12 @@ impl Host {
                 .iter()
                 .filter_map(|v| v.as_str().map(str::to_owned))
                 .collect();
-            let mut dirs = vec![core.h7_home().join("scripts")];
-            if folder_scripts(core, cwd).is_some() && core.folder_trusted(cwd) {
-                dirs.push(cwd.join(".h7").join("scripts"));
-            }
+            // A trusted folder's own `.h7/scripts` load as that folder's.
+            let folder = (folder_scripts(core, cwd).is_some() && core.folder_trusted(cwd))
+                .then(|| cwd.to_path_buf());
             Scripts::load_with(Setup {
-                dirs,
+                dirs: vec![core.h7_home().join("scripts")],
+                folder,
                 builtin: Some(BUILTIN),
                 disabled,
                 core: Some(Arc::clone(core)),

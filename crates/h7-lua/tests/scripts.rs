@@ -896,10 +896,12 @@ impl FakeModel {
     fn access(self: &std::sync::Arc<Self>) -> h7_lua::ModelAccess {
         let (a, b, c) = (self.clone(), self.clone(), self.clone());
         h7_lua::ModelAccess {
-            allowed: std::sync::Arc::new(move |p: &str| {
-                a.allowed.lock().unwrap().iter().any(|x| x == p)
+            allowed: std::sync::Arc::new(move |p: &h7_lua::PluginId| {
+                a.allowed.lock().unwrap().contains(&p.name)
             }),
-            allow: std::sync::Arc::new(move |p: &str| b.allowed.lock().unwrap().push(p.into())),
+            allow: std::sync::Arc::new(move |p: &h7_lua::PluginId| {
+                b.allowed.lock().unwrap().push(p.name.clone())
+            }),
             start: std::sync::Arc::new(move |id, completion, _| {
                 c.started.lock().unwrap().push((id, completion))
             }),
@@ -1024,12 +1026,12 @@ impl FakeRun {
     fn access(self: &std::sync::Arc<Self>) -> h7_lua::RunAccess {
         let (a, b, c) = (self.clone(), self.clone(), self.clone());
         h7_lua::RunAccess {
-            allowed: std::sync::Arc::new(move |p: &str, cmd: &str| {
-                (a.allowed.lock().unwrap().iter()).any(|(x, y)| x == p && y == cmd)
+            allowed: std::sync::Arc::new(move |p: &h7_lua::PluginId, cmd: &str| {
+                (a.allowed.lock().unwrap().iter()).any(|(x, y)| *x == p.name && y == cmd)
             }),
-            allow: std::sync::Arc::new(move |p: &str, cmds: &[String]| {
+            allow: std::sync::Arc::new(move |p: &h7_lua::PluginId, cmds: &[String]| {
                 let mut allowed = b.allowed.lock().unwrap();
-                allowed.extend(cmds.iter().map(|c| (p.to_string(), c.clone())));
+                allowed.extend(cmds.iter().map(|c| (p.name.clone(), c.clone())));
             }),
             start: std::sync::Arc::new(move |id, run, _| c.started.lock().unwrap().push((id, run))),
         }
@@ -1168,13 +1170,15 @@ impl FakeAgents {
     fn access(self: &std::sync::Arc<Self>) -> h7_lua::AgentsAccess {
         let (a, b, c) = (self.clone(), self.clone(), self.clone());
         h7_lua::AgentsAccess {
-            allowed: std::sync::Arc::new(move |p: &str| {
-                a.allowed.lock().unwrap().iter().any(|x| x == p)
+            allowed: std::sync::Arc::new(move |p: &h7_lua::PluginId| {
+                a.allowed.lock().unwrap().contains(&p.name)
             }),
-            allow: std::sync::Arc::new(move |p: &str| b.allowed.lock().unwrap().push(p.into())),
-            start: std::sync::Arc::new(move |by: &str, start, _| {
+            allow: std::sync::Arc::new(move |p: &h7_lua::PluginId| {
+                b.allowed.lock().unwrap().push(p.name.clone())
+            }),
+            start: std::sync::Arc::new(move |by: &h7_lua::PluginId, start, _| {
                 let mut started = c.started.lock().unwrap();
-                started.push((by.into(), start));
+                started.push((by.name.clone(), start));
                 Ok(format!("s{}", started.len() + 10))
             }),
         }
@@ -1284,10 +1288,12 @@ impl FakeBypass {
     fn access(self: &std::sync::Arc<Self>) -> h7_lua::BypassAccess {
         let (a, b) = (self.clone(), self.clone());
         h7_lua::BypassAccess {
-            allowed: std::sync::Arc::new(move |p: &str| {
-                a.allowed.lock().unwrap().iter().any(|x| x == p)
+            allowed: std::sync::Arc::new(move |p: &h7_lua::PluginId| {
+                a.allowed.lock().unwrap().contains(&p.name)
             }),
-            allow: std::sync::Arc::new(move |p: &str| b.allowed.lock().unwrap().push(p.into())),
+            allow: std::sync::Arc::new(move |p: &h7_lua::PluginId| {
+                b.allowed.lock().unwrap().push(p.name.clone())
+            }),
         }
     }
 }

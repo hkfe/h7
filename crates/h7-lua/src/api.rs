@@ -12,50 +12,57 @@ use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods,
 
 use crate::{
     AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, BYPASS_MODE, Button, ModelAccess,
-    Pick, PresenceAccess, Registry, Run, RunAccess, ScriptCommand, Setup, Size, View, plugin_of,
-    require, to_lua, ui,
+    Pick, PluginId, PresenceAccess, Registry, Run, RunAccess, ScriptCommand, Setup, Size, Source,
+    View, plugin_of, require, to_lua, ui,
 };
 use h7_core::Completion;
 use h7_protocol::PickOption;
 
-/// Sets the global `h7` table: `h7.command(name, description, fn)`,
+/// Plugin `id`'s own `h7` table: `h7.command(name, description, fn)`,
 /// `h7.on(event_kind, fn)`, `h7.theme(name, colors)`, `h7.motion(spec)`,
 /// `h7.key(key, description, fn(ctx), opts?)`, `h7.config(key)`,
 /// `h7.sessions()`, `h7.require(name)` (another script's module), and with a core `h7.rename_chat(id, name)` and
-/// `h7.pin_chat(id, pinned)`.
-pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Result<()> {
-    registry.borrow_mut().bypass = setup.bypass.clone();
+/// `h7.pin_chat(id, pinned)`. Every function in it acts as `id`, whoever
+/// calls it.
+pub fn plugin_h7(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    setup: &Setup,
+    id: Rc<PluginId>,
+) -> Result<Table> {
     let core = setup.core.clone();
     let h7 = lua.create_table()?;
-    let r = Rc::clone(registry);
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
     h7.set(
         "command",
         lua.create_function(
             move |_, (name, description, f): (String, String, Function)| {
                 let mut registry = r.borrow_mut();
-                let script = registry.loading.clone();
+                let script = script_of(&registry, &owner);
                 let builtin = script == BUILTIN;
                 registry
                     .commands
-                    .retain(|(c, _)| c.name != name || c.builtin != builtin);
+                    .retain(|(c, ..)| c.name != name || c.builtin != builtin);
                 let command = ScriptCommand {
                     name,
                     description,
                     script,
                     builtin,
                 };
-                registry.commands.push((command, f));
+                registry.commands.push((command, Rc::clone(&owner), f));
                 Ok(())
             },
         )?,
     )?;
-    let r = Rc::clone(registry);
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
     h7.set(
         "on",
         lua.create_function(move |_, (event, f): (String, Function)| {
             let mut registry = r.borrow_mut();
-            let script = registry.loading.clone();
-            registry.handlers.push((event, script, f));
+            let script = script_of(&registry, &owner);
+            registry
+                .handlers
+                .push((event, script, Rc::clone(&owner), f));
             Ok(())
         })?,
     )?;
@@ -106,7 +113,7 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
             Ok(())
         })?,
     )?;
-    let r = Rc::clone(registry);
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
     h7.set(
         "key",
         lua.create_function(
@@ -116,14 +123,14 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
                     None => None,
                 };
                 let mut registry = r.borrow_mut();
-                let script = registry.loading.clone();
+                let script = script_of(&registry, &owner);
                 registry.keys.retain(|(b, ..)| b.key != key);
                 let binding = KeyBinding {
                     key,
                     description,
                     after_ms,
                 };
-                registry.keys.push((binding, script, f));
+                registry.keys.push((binding, script, Rc::clone(&owner), f));
                 Ok(())
             },
         )?,
@@ -155,25 +162,28 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
             Ok(table)
         })?,
     )?;
-    let r = Rc::clone(registry);
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
     let model = setup.model.clone();
     h7.set(
         "complete",
         lua.create_function(move |lua, (spec, function): (Table, Function)| {
-            complete(lua, &r, model.as_ref(), spec, function)
+            complete(lua, &r, &owner, model.as_ref(), spec, function)
         })?,
     )?;
     h7.set(
         "presence",
-        presence_table(lua, registry, setup.presence.clone())?,
+        presence_table(lua, registry, &id, setup.presence.clone())?,
     )?;
-    h7.set("agents", agents_table(lua, registry, setup.agents.clone())?)?;
-    let r = Rc::clone(registry);
+    h7.set(
+        "agents",
+        agents_table(lua, registry, &id, setup.agents.clone())?,
+    )?;
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
     let runner = setup.run.clone();
     h7.set(
         "run",
         lua.create_function(move |lua, (spec, function): (Table, Function)| {
-            run(lua, &r, runner.as_ref(), spec, function)
+            run(lua, &r, &owner, runner.as_ref(), spec, function)
         })?,
     )?;
     let r = Rc::clone(registry);
@@ -214,7 +224,78 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
             })?,
         )?;
     }
-    lua.globals().set("h7", h7)
+    Ok(h7)
+}
+
+/// The file of plugin `id` that runs or loads now (`dispatch/sanitize.luau`
+/// while that module loads), else its entry file: what errors and status
+/// segments name.
+fn script_of(registry: &Registry, id: &PluginId) -> String {
+    for script in [&registry.running, &registry.loading] {
+        if !script.is_empty() && plugin_of(script) == id.name {
+            return script.clone();
+        }
+    }
+    match registry.sources.get(&id.name) {
+        Some(Source::Code(file, ..)) => file.clone(),
+        _ => format!("{}.luau", id.name),
+    }
+}
+
+/// The plugin whose entry point runs now must be `owner`: a plugin's
+/// permissions work only from its own code, never from a function another
+/// plugin calls or a handle another plugin holds.
+fn acting_owner(registry: &Registry, owner: &PluginId, api: &str) -> Result<()> {
+    match &registry.acting {
+        Some(acting) if **acting == *owner => Ok(()),
+        Some(acting) => Err(mlua::Error::runtime(format!(
+            "{api}: {} called the {} plugin's {api}; a plugin's permissions work only from its own handlers, commands, keys, timers and callbacks",
+            acting.label(),
+            owner.label()
+        ))),
+        None => Err(mlua::Error::runtime(format!(
+            "{api}: no plugin is running; a plugin's permissions work only from its own handlers, commands, keys, timers and callbacks"
+        ))),
+    }
+}
+
+/// The plugin a callback a `ctx` registers belongs to: the one acting
+/// now, so a `ctx` handed to another plugin registers that plugin's
+/// callbacks, not its maker's. Its file, for errors.
+fn registrant(registry: &Registry, owner: &Rc<PluginId>, script: &str) -> (Rc<PluginId>, String) {
+    match &registry.acting {
+        Some(acting) if acting != owner => (Rc::clone(acting), script_of(registry, acting)),
+        _ => (Rc::clone(owner), script.to_string()),
+    }
+}
+
+/// Calls `waiting` back with `(arg, ctx)` as its plugin.
+fn call_back(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    waiting: Pick,
+    arg: impl mlua::IntoLua,
+) -> Result<()> {
+    let ctx = context(
+        lua,
+        registry,
+        &waiting.owner,
+        &waiting.script,
+        waiting.session.as_ref(),
+        None,
+    )?;
+    let (outer, outer_acting) = {
+        let mut r = registry.borrow_mut();
+        (
+            std::mem::replace(&mut r.running, waiting.script.clone()),
+            r.acting.replace(Rc::clone(&waiting.owner)),
+        )
+    };
+    let called = waiting.function.call::<()>((arg, ctx));
+    let mut r = registry.borrow_mut();
+    r.running = outer;
+    r.acting = outer_acting;
+    called
 }
 
 /// The `ctx` a callback gets: `ctx.session` (nil without one), `ctx.size`
@@ -227,6 +308,7 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
 pub fn context(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
+    plugin: &Rc<PluginId>,
     script: &str,
     session: Option<&Session>,
     size: Option<Size>,
@@ -237,6 +319,7 @@ pub fn context(
             "session",
             LuaSession {
                 session: session.clone(),
+                owner: Rc::clone(plugin),
                 registry: Rc::clone(registry),
             },
         )?;
@@ -290,7 +373,7 @@ pub fn context(
             },
         )?,
     )?;
-    let r = Rc::clone(registry);
+    let (r, plugin_id) = (Rc::clone(registry), Rc::clone(plugin));
     let (owner, owner_session) = (script.to_string(), session.cloned());
     ctx.set(
         "pick",
@@ -298,9 +381,11 @@ pub fn context(
             move |lua, (title, options, function): (String, Table, Function)| {
                 let options = ui::pick_options(lua, options)?;
                 let mut registry = r.borrow_mut();
+                let (by, script) = registrant(&registry, &plugin_id, &owner);
                 let ui_id = registry.show(UiPiece::Pick { title, options });
                 let pick = Pick {
-                    script: owner.clone(),
+                    script,
+                    owner: by,
                     function,
                     session: owner_session.clone(),
                 };
@@ -332,7 +417,7 @@ pub fn context(
             Ok(())
         })?,
     )?;
-    let r = Rc::clone(registry);
+    let (r, plugin_id) = (Rc::clone(registry), Rc::clone(plugin));
     let (owner, owner_session) = (script.to_string(), session.cloned());
     ctx.set(
         "screen",
@@ -361,19 +446,22 @@ pub fn context(
                     tick_ms: opts.get("tick_ms")?,
                     transition: transition(lua, opts.get("transition")?)?,
                 };
+                let on_key = opts.get("on_key")?;
+                let mut registry = r.borrow_mut();
+                let (by, script) = registrant(&registry, &plugin_id, &owner);
                 let view = View {
-                    script: owner.clone(),
-                    on_key: opts.get("on_key")?,
+                    script,
+                    owner: by,
+                    on_key,
                     session: owner_session.clone(),
                 };
-                let mut registry = r.borrow_mut();
                 registry.views.insert(key, view);
                 registry.show(piece);
                 Ok(())
             },
         )?,
     )?;
-    let r = Rc::clone(registry);
+    let (r, plugin_id) = (Rc::clone(registry), Rc::clone(plugin));
     let (owner, owner_session) = (script.to_string(), session.cloned());
     ctx.set(
         "popup",
@@ -392,12 +480,14 @@ pub fn context(
                     width: popup.get("width")?,
                     transition: transition(lua, popup.get("transition")?)?,
                 };
+                let mut registry = r.borrow_mut();
+                let (by, script) = registrant(&registry, &plugin_id, &owner);
                 let view = View {
-                    script: owner.clone(),
+                    script,
+                    owner: by,
                     on_key,
                     session: owner_session.clone(),
                 };
-                let mut registry = r.borrow_mut();
                 registry.views.insert(key, view);
                 registry.show(piece);
                 Ok(())
@@ -442,10 +532,11 @@ fn transition(lua: &Lua, value: Value) -> Result<Option<Transition>> {
     }
 }
 
-/// The core session as Lua sees it, and the scripts that hold it (who
-/// asks matters for [`BYPASS_MODE`]).
+/// The core session as Lua sees it, the plugin whose `ctx` gave it, and
+/// the scripts (who asks matters for [`BYPASS_MODE`]).
 struct LuaSession {
     session: Session,
+    owner: Rc<PluginId>,
     registry: Rc<RefCell<Registry>>,
 }
 
@@ -464,7 +555,7 @@ impl UserData for LuaSession {
         });
         methods.add_method("set_mode", |lua, this, mode: String| {
             if mode == BYPASS_MODE {
-                return set_bypass(lua, &this.registry, &this.session);
+                return set_bypass(lua, &this.registry, &this.owner, &this.session);
             }
             this.session.set_mode(&mode).map_err(mlua::Error::external)
         });
@@ -498,20 +589,9 @@ impl UserData for LuaSession {
     }
 }
 
-/// The script whose code runs (or loads) now, and its plugin.
-fn current(registry: &Registry) -> (String, String) {
-    let script = if registry.running.is_empty() {
-        registry.loading.clone()
-    } else {
-        registry.running.clone()
-    };
-    let plugin = plugin_of(&script).to_string();
-    (script, plugin)
-}
-
 /// Whether the user let `plugin` turn approvals off (H7's own defaults
 /// may).
-fn bypass_allowed(registry: &Registry, plugin: &str) -> bool {
+fn bypass_allowed(registry: &Registry, plugin: &PluginId) -> bool {
     (registry.bypass.as_ref()).is_some_and(|access| (access.allowed)(plugin))
 }
 
@@ -525,9 +605,21 @@ fn bypass_undeclared(what: &str, script: &str) -> mlua::Error {
 /// `session:set_mode("bypassPermissions")`: only for a plugin that
 /// declares `bypass`, and the user lets it (once; H7's defaults may). The
 /// first time, the user is asked and the mode changes once they allow it.
-fn set_bypass(lua: &Lua, registry: &Rc<RefCell<Registry>>, session: &Session) -> Result<()> {
+fn set_bypass(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    owner: &Rc<PluginId>,
+    session: &Session,
+) -> Result<()> {
     let mut r = registry.borrow_mut();
-    let (script, plugin) = current(&r);
+    if r.acting.as_ref() != Some(owner) {
+        return Err(mlua::Error::runtime(format!(
+            "session:set_mode: this session handle belongs to the {} plugin",
+            owner.label()
+        )));
+    }
+    let script = script_of(&r, owner);
+    let plugin = owner.name.clone();
     if !(r.declared.get(&plugin)).is_some_and(|d| d.contains("bypass")) {
         return Err(bypass_undeclared("session:set_mode", &script));
     }
@@ -536,7 +628,7 @@ fn set_bypass(lua: &Lua, registry: &Rc<RefCell<Registry>>, session: &Session) ->
             "session:set_mode: {BYPASS_MODE} is not available here"
         )));
     };
-    if (access.allowed)(&plugin) {
+    if (access.allowed)(owner) {
         drop(r);
         return session.set_mode(BYPASS_MODE).map_err(mlua::Error::external);
     }
@@ -550,7 +642,8 @@ fn set_bypass(lua: &Lua, registry: &Rc<RefCell<Registry>>, session: &Session) ->
         return Ok(());
     }
     let title = format!(
-        "Let the {plugin} plugin turn approvals off? Claude would run any tool without asking you."
+        "Let the {} plugin turn approvals off? Claude would run any tool without asking you.",
+        owner.name
     );
     let options = vec![
         PickOption {
@@ -567,7 +660,7 @@ fn set_bypass(lua: &Lua, registry: &Rc<RefCell<Registry>>, session: &Session) ->
     r.bypass_asking
         .insert(plugin.clone(), vec![session.clone()]);
     let ui_id = r.show(UiPiece::Pick { title, options });
-    let reg = Rc::clone(registry);
+    let (reg, id) = (Rc::clone(registry), Rc::clone(owner));
     let answered = lua.create_function(move |_, (index, _ctx): (Option<u64>, Table)| {
         let mut r = reg.borrow_mut();
         let waiting = r.bypass_asking.remove(&plugin).unwrap_or_default();
@@ -575,7 +668,7 @@ fn set_bypass(lua: &Lua, registry: &Rc<RefCell<Registry>>, session: &Session) ->
             r.bypass_denied.insert(plugin.clone());
             return Ok(());
         }
-        (access.allow)(&plugin);
+        (access.allow)(&id);
         drop(r);
         for session in waiting {
             session
@@ -589,6 +682,7 @@ fn set_bypass(lua: &Lua, registry: &Rc<RefCell<Registry>>, session: &Session) ->
         ui_id,
         Pick {
             script,
+            owner: Rc::clone(owner),
             function: answered,
             session,
         },
@@ -638,6 +732,7 @@ fn fs_table(lua: &Lua) -> Result<Table> {
 fn complete(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
+    id: &Rc<PluginId>,
     model: Option<&ModelAccess>,
     spec: Table,
     function: Function,
@@ -651,30 +746,27 @@ fn complete(
     };
     let (script, session) = {
         let r = registry.borrow();
-        let script = if r.running.is_empty() {
-            &r.loading
-        } else {
-            &r.running
-        };
-        (script.clone(), r.session.clone())
+        (script_of(&r, id), r.session.clone())
     };
-    let plugin = plugin_of(&script).to_string();
+    let plugin = id.name.clone();
     let declares = (registry.borrow().declared.get(&plugin)).is_some_and(|d| d.contains("model"));
     if !declares {
         return Err(mlua::Error::runtime(format!(
             "h7.complete is only for plugins that ask for the model: add `--! permissions: model` to {script}"
         )));
     }
+    acting_owner(&registry.borrow(), id, "h7.complete")?;
     let Some(model) = model.cloned() else {
         return Err(mlua::Error::runtime("h7.complete: no model to ask here"));
     };
     let waiting = Pick {
         script,
+        owner: Rc::clone(id),
         function,
         session,
     };
     let mut r = registry.borrow_mut();
-    if (model.allowed)(&plugin) {
+    if (model.allowed)(id) {
         start(&mut r, &model, completion, waiting);
         return Ok(());
     }
@@ -682,14 +774,7 @@ fn complete(
         drop(r);
         let answer = lua.create_table()?;
         answer.set("error", "not allowed to use the model")?;
-        let ctx = context(
-            lua,
-            registry,
-            &waiting.script,
-            waiting.session.as_ref(),
-            None,
-        )?;
-        return waiting.function.call((answer, ctx));
+        return call_back(lua, registry, waiting, answer);
     }
     if let Some(queue) = r.asking.get_mut(&plugin) {
         queue.push((completion, waiting));
@@ -697,8 +782,8 @@ fn complete(
     }
     // Ask the user, once; the calls wait for the answer.
     let title = format!(
-        "Let the {plugin} plugin ask {} with your Claude account?",
-        completion.model
+        "Let the {} plugin ask {} with your Claude account?",
+        id.name, completion.model
     );
     let options = vec![
         PickOption {
@@ -715,11 +800,11 @@ fn complete(
     r.asking
         .insert(plugin.clone(), vec![(completion, waiting.clone())]);
     let ui_id = r.show(UiPiece::Pick { title, options });
-    let reg = Rc::clone(registry);
+    let (reg, owner) = (Rc::clone(registry), Rc::clone(id));
     let answered = lua.create_function(move |lua, (index, ctx): (Option<u64>, Table)| {
         let queue = reg.borrow_mut().asking.remove(&plugin).unwrap_or_default();
         if index == Some(1) {
-            (model.allow)(&plugin);
+            (model.allow)(&owner);
             let mut r = reg.borrow_mut();
             for (completion, waiting) in queue {
                 start(&mut r, &model, completion, waiting);
@@ -737,9 +822,8 @@ fn complete(
     r.picks.insert(
         ui_id,
         Pick {
-            script: waiting.script,
             function: answered,
-            session: waiting.session,
+            ..waiting
         },
     );
     Ok(())
@@ -762,27 +846,30 @@ fn start(registry: &mut Registry, model: &ModelAccess, completion: Completion, w
 fn presence_table(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
+    id: &Rc<PluginId>,
     access: Option<PresenceAccess>,
 ) -> Result<Table> {
     let presence = lua.create_table()?;
-    let (r, a) = (Rc::clone(registry), access.clone());
+    let (r, a, owner) = (Rc::clone(registry), access.clone(), Rc::clone(id));
     presence.set(
         "set",
         lua.create_function(move |lua, spec: Table| {
             let activity = activity(&spec)?;
-            presence_request(lua, &r, a.as_ref(), "set", Some(activity))
+            presence_request(lua, &r, &owner, a.as_ref(), "set", Some(activity))
         })?,
     )?;
-    let (r, a) = (Rc::clone(registry), access.clone());
+    let (r, a, owner) = (Rc::clone(registry), access.clone(), Rc::clone(id));
     presence.set(
         "clear",
-        lua.create_function(move |lua, ()| presence_request(lua, &r, a.as_ref(), "clear", None))?,
+        lua.create_function(move |lua, ()| {
+            presence_request(lua, &r, &owner, a.as_ref(), "clear", None)
+        })?,
     )?;
-    let r = Rc::clone(registry);
+    let (r, owner) = (Rc::clone(registry), Rc::clone(id));
     presence.set(
         "status",
         lua.create_function(move |lua, ()| {
-            let (access, _) = presence_access(&r, access.as_ref(), "status")?;
+            let access = presence_access(&r, &owner, access.as_ref(), "status")?;
             let (state, text) = (access.status)();
             let table = lua.create_table()?;
             table.set("state", state)?;
@@ -825,31 +912,24 @@ fn activity(spec: &Table) -> Result<Activity> {
 /// The access, for a script that declared the permission.
 fn presence_access<'a>(
     registry: &Rc<RefCell<Registry>>,
+    id: &PluginId,
     access: Option<&'a PresenceAccess>,
     what: &str,
-) -> Result<(&'a PresenceAccess, String)> {
-    let script = {
-        let r = registry.borrow();
-        if r.running.is_empty() {
-            r.loading.clone()
-        } else {
-            r.running.clone()
-        }
-    };
-    let plugin = plugin_of(&script).to_string();
-    let declares =
-        (registry.borrow().declared.get(&plugin)).is_some_and(|d| d.contains("presence"));
-    if !declares {
+) -> Result<&'a PresenceAccess> {
+    let r = registry.borrow();
+    if !(r.declared.get(&id.name)).is_some_and(|d| d.contains("presence")) {
         return Err(mlua::Error::runtime(format!(
-            "h7.presence is only for plugins that ask for it: add `--! permissions: presence` to {script}"
+            "h7.presence is only for plugins that ask for it: add `--! permissions: presence` to {}",
+            script_of(&r, id)
         )));
     }
+    acting_owner(&r, id, &format!("h7.presence.{what}"))?;
     let Some(access) = access else {
         return Err(mlua::Error::runtime(format!(
             "h7.presence.{what}: no presence here"
         )));
     };
-    Ok((access, plugin))
+    Ok(access)
 }
 
 /// Shows (or with `None` clears) an activity once the user lets the
@@ -857,13 +937,15 @@ fn presence_access<'a>(
 fn presence_request(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
+    id: &Rc<PluginId>,
     access: Option<&PresenceAccess>,
     what: &str,
     wanted: Option<Activity>,
 ) -> Result<()> {
-    let (access, plugin) = presence_access(registry, access, what)?;
+    let access = presence_access(registry, id, access, what)?;
+    let plugin = id.name.clone();
     let mut r = registry.borrow_mut();
-    if (access.allowed)(&plugin) {
+    if (access.allowed)(id) {
         show_presence(&mut r, access, wanted);
         return Ok(());
     }
@@ -879,7 +961,10 @@ fn presence_request(
         return Ok(());
     }
     // Ask the user, once; the latest activity waits for the answer.
-    let title = format!("Let the {plugin} plugin show what you do in H7 on your Discord profile?");
+    let title = format!(
+        "Let the {} plugin show what you do in H7 on your Discord profile?",
+        id.name
+    );
     let options = vec![
         PickOption {
             label: "Allow".into(),
@@ -897,18 +982,14 @@ fn presence_request(
     r.presence_asking.insert(plugin.clone(), wanted);
     let ui_id = r.show(UiPiece::Pick { title, options });
     let session = r.session.clone();
-    let script = if r.running.is_empty() {
-        r.loading.clone()
-    } else {
-        r.running.clone()
-    };
-    let reg = Rc::clone(registry);
+    let script = script_of(&r, id);
+    let (reg, owner) = (Rc::clone(registry), Rc::clone(id));
     let access = access.clone();
     let answered = lua.create_function(move |_, (index, _ctx): (Option<u64>, Table)| {
         let mut r = reg.borrow_mut();
         let latest = r.presence_asking.remove(&plugin).flatten();
         if index == Some(1) {
-            (access.allow)(&plugin);
+            (access.allow)(&owner);
             if latest.is_some() {
                 show_presence(&mut r, &access, latest);
             }
@@ -921,6 +1002,7 @@ fn presence_request(
         ui_id,
         Pick {
             script,
+            owner: Rc::clone(id),
             function: answered,
             session,
         },
@@ -945,6 +1027,7 @@ fn show_presence(registry: &mut Registry, access: &PresenceAccess, wanted: Optio
 fn run(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
+    id: &Rc<PluginId>,
     access: Option<&RunAccess>,
     spec: Table,
     function: Function,
@@ -961,14 +1044,9 @@ fn run(
     let input: Option<String> = spec.get("input")?;
     let (script, session) = {
         let r = registry.borrow();
-        let script = if r.running.is_empty() {
-            &r.loading
-        } else {
-            &r.running
-        };
-        (script.clone(), r.session.clone())
+        (script_of(&r, id), r.session.clone())
     };
-    let plugin = plugin_of(&script).to_string();
+    let plugin = id.name.clone();
     let (declares, programs) = {
         let r = registry.borrow();
         let declares = r.declared.get(&plugin).is_some_and(|d| d.contains("run"));
@@ -982,6 +1060,7 @@ fn run(
             "h7.run is only for plugins that ask for it: add `--! permissions: run` and `--! run: {cmd}` to {script}"
         )));
     }
+    acting_owner(&registry.borrow(), id, "h7.run")?;
     if !h7_core::run::bare(&cmd) {
         return Err(mlua::Error::runtime(format!(
             "h7.run: cmd is a program's name, like gh, not {cmd:?}"
@@ -1006,11 +1085,12 @@ fn run(
     };
     let waiting = Pick {
         script,
+        owner: Rc::clone(id),
         function,
         session,
     };
     let mut r = registry.borrow_mut();
-    if (access.allowed)(&plugin, &cmd) {
+    if (access.allowed)(id, &cmd) {
         start_run(&mut r, &access, request, waiting);
         return Ok(());
     }
@@ -1025,7 +1105,8 @@ fn run(
     // Ask the user, once, about every program the plugin declares.
     let list: Vec<String> = programs.into_iter().collect();
     let title = format!(
-        "Let the {plugin} plugin run {} on this computer?",
+        "Let the {} plugin run {} on this computer?",
+        id.name,
         and_list(&list)
     );
     let options = vec![
@@ -1045,7 +1126,7 @@ fn run(
     r.run_asking
         .insert(plugin.clone(), vec![(request, waiting.clone())]);
     let ui_id = r.show(UiPiece::Pick { title, options });
-    let reg = Rc::clone(registry);
+    let (reg, owner) = (Rc::clone(registry), Rc::clone(id));
     let answered = lua.create_function(move |lua, (index, _ctx): (Option<u64>, Table)| {
         let queue = reg
             .borrow_mut()
@@ -1053,7 +1134,7 @@ fn run(
             .remove(&plugin)
             .unwrap_or_default();
         if index == Some(1) {
-            (access.allow)(&plugin, &list);
+            (access.allow)(&owner, &list);
             let mut r = reg.borrow_mut();
             for (request, waiting) in queue {
                 start_run(&mut r, &access, request, waiting);
@@ -1069,9 +1150,8 @@ fn run(
     r.picks.insert(
         ui_id,
         Pick {
-            script: waiting.script,
             function: answered,
-            session: waiting.session,
+            ..waiting
         },
     );
     Ok(())
@@ -1098,14 +1178,7 @@ fn start_run(registry: &mut Registry, access: &RunAccess, request: Run, waiting:
 fn refuse_run(lua: &Lua, registry: &Rc<RefCell<Registry>>, waiting: Pick, cmd: &str) -> Result<()> {
     let answer = lua.create_table()?;
     answer.set("error", format!("not allowed to run {cmd}"))?;
-    let ctx = context(
-        lua,
-        registry,
-        &waiting.script,
-        waiting.session.as_ref(),
-        None,
-    )?;
-    waiting.function.call((answer, ctx))
+    call_back(lua, registry, waiting, answer)
 }
 
 /// `h7.agents`, for a plugin that declares `--! permissions: agents`:
@@ -1117,14 +1190,15 @@ fn refuse_run(lua: &Lua, registry: &Rc<RefCell<Registry>>, waiting: Pick, cmd: &
 fn agents_table(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
+    id: &Rc<PluginId>,
     access: Option<AgentsAccess>,
 ) -> Result<Table> {
     let agents = lua.create_table()?;
-    let r = Rc::clone(registry);
+    let (r, owner) = (Rc::clone(registry), Rc::clone(id));
     agents.set(
         "start",
         lua.create_function(move |lua, (spec, function): (Table, Function)| {
-            start_agent(lua, &r, access.as_ref(), spec, function)
+            start_agent(lua, &r, &owner, access.as_ref(), spec, function)
         })?,
     )?;
     Ok(agents)
@@ -1133,14 +1207,14 @@ fn agents_table(
 fn start_agent(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
+    id: &Rc<PluginId>,
     access: Option<&AgentsAccess>,
     spec: Table,
     function: Function,
 ) -> Result<()> {
     let (script, plugin, session) = {
         let r = registry.borrow();
-        let (script, plugin) = current(&r);
-        (script, plugin, r.session.clone())
+        (script_of(&r, id), id.name.clone(), r.session.clone())
     };
     let declares = (registry.borrow().declared.get(&plugin)).is_some_and(|d| d.contains("agents"));
     if !declares {
@@ -1148,6 +1222,7 @@ fn start_agent(
             "h7.agents is only for plugins that ask for it: add `--! permissions: agents` to {script}"
         )));
     }
+    acting_owner(&registry.borrow(), id, "h7.agents.start")?;
     let prompt: String = spec.get::<Option<String>>("prompt")?.unwrap_or_default();
     if prompt.trim().is_empty() {
         return Err(mlua::Error::runtime("h7.agents.start: prompt is empty"));
@@ -1183,17 +1258,18 @@ fn start_agent(
     };
     let waiting = Pick {
         script,
+        owner: Rc::clone(id),
         function,
         session,
     };
     let mut r = registry.borrow_mut();
     // The user lets a plugin start sessions, and separately turn their
     // approvals off; one question asks for what is missing.
-    let agents_ok = (access.allowed)(&plugin);
-    let bypass_ok = !bypass || bypass_allowed(&r, &plugin);
+    let agents_ok = (access.allowed)(id);
+    let bypass_ok = !bypass || bypass_allowed(&r, id);
     if agents_ok && bypass_ok {
         drop(r);
-        return started(lua, registry, &access, &plugin, start, waiting);
+        return started(lua, registry, &access, id, start, waiting);
     }
     let denied = if r.agents_denied.contains(&plugin) {
         Some("not allowed to start sessions".to_string())
@@ -1216,7 +1292,8 @@ fn start_agent(
         ""
     };
     let title = format!(
-        "Let the {plugin} plugin start Claude sessions in the background with your Claude account?{unattended}"
+        "Let the {} plugin start Claude sessions in the background with your Claude account?{unattended}",
+        id.name
     );
     let options = vec![
         PickOption {
@@ -1236,7 +1313,7 @@ fn start_agent(
     r.agents_asking
         .insert(plugin.clone(), vec![(start, waiting.clone())]);
     let ui_id = r.show(UiPiece::Pick { title, options });
-    let reg = Rc::clone(registry);
+    let (reg, owner) = (Rc::clone(registry), Rc::clone(id));
     let answered = lua.create_function(move |lua, (index, _ctx): (Option<u64>, Table)| {
         let queue = reg
             .borrow_mut()
@@ -1244,15 +1321,15 @@ fn start_agent(
             .remove(&plugin)
             .unwrap_or_default();
         if index == Some(1) {
-            (access.allow)(&plugin);
+            (access.allow)(&owner);
             if bypass {
                 let allow = reg.borrow().bypass.as_ref().map(|b| Arc::clone(&b.allow));
                 if let Some(allow) = allow {
-                    allow(&plugin);
+                    allow(&owner);
                 }
             }
             for (start, waiting) in queue {
-                started(lua, &reg, &access, &plugin, start, waiting)?;
+                started(lua, &reg, &access, &owner, start, waiting)?;
             }
             return Ok(());
         }
@@ -1265,7 +1342,7 @@ fn start_agent(
         }
         for (start, waiting) in queue {
             if agents_ok && start.mode.as_deref() != Some(BYPASS_MODE) {
-                started(lua, &reg, &access, &plugin, start, waiting)?;
+                started(lua, &reg, &access, &owner, start, waiting)?;
                 continue;
             }
             let why = if agents_ok {
@@ -1280,9 +1357,8 @@ fn start_agent(
     r.picks.insert(
         ui_id,
         Pick {
-            script: waiting.script,
             function: answered,
-            session: waiting.session,
+            ..waiting
         },
     );
     Ok(())
@@ -1293,7 +1369,7 @@ fn started(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
     access: &AgentsAccess,
-    plugin: &str,
+    plugin: &PluginId,
     start: AgentStart,
     waiting: Pick,
 ) -> Result<()> {
@@ -1318,15 +1394,5 @@ fn answer(
         Ok(id) => table.set("session_id", id)?,
         Err(why) => table.set("error", why)?,
     }
-    let ctx = context(
-        lua,
-        registry,
-        &waiting.script,
-        waiting.session.as_ref(),
-        None,
-    )?;
-    let outer = std::mem::replace(&mut registry.borrow_mut().running, waiting.script.clone());
-    let called = waiting.function.call::<()>((table, ctx));
-    registry.borrow_mut().running = outer;
-    called
+    call_back(lua, registry, waiting, table)
 }
