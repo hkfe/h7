@@ -158,6 +158,45 @@ test("idle goes once after after_ms without input; a screen gets a tick every ti
   expect(keysSent(w).filter((k) => k === "idle")).toHaveLength(1)
 })
 
+// The screensaver came up while the user read with the wheel or waited
+// on a box, and covered the box.
+test("the wheel counts as input for the idle key", async () => {
+  w = await world(script)
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  const t0 = w.app.now()
+  w.app.timers(t0)
+  w.advance(200000)
+  w.app.wheel("down")
+  w.app.timers(t0 + 300500)
+  expect(keysSent(w)).toEqual([])
+  w.app.timers(t0 + 500500)
+  await waitFor(() => keysSent(w!).length === 1, "idle")
+  expect(keysSent(w)).toEqual(["idle"])
+})
+
+let madeUp = 1000
+function serverSays(w: World, event: import("../src/protocol").Event) {
+  const app = w.app as unknown as { event(m: { type: "event"; session_id: string; seq: number; event: unknown }): void }
+  app.event({ type: "event", session_id: w.app.session!.session_id, seq: ++madeUp, event })
+}
+
+test("a box for the user closes the idle key's screen, and holds the idle key while it waits", async () => {
+  w = await world({ ...script, keys: { ...script.keys, idle: [dash] } })
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  const t0 = w.app.now()
+  w.app.timers(t0)
+  w.app.timers(t0 + 300500)
+  await waitFor(() => w!.app.screens.size > 0, "the idle screen")
+  serverSays(w, { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "ls" } })
+  expect(w.app.screens.size).toBe(0)
+  expect(w.app.cards).toHaveLength(1)
+  await waitFor(() => keysSent(w!).includes("agents:close"), "the close")
+  // While the box waits, the idle key does not go again.
+  w.app.timers(t0 + 300500)
+  w.app.timers(t0 + 900000)
+  expect(keysSent(w).filter((k) => k === "idle")).toHaveLength(1)
+})
+
 test("a status segment's spin span turns", async () => {
   w = await world({ ...script, keys: { "ctrl+b": [{ kind: "status", key: "z", text: "", spans: [s("⠋", "agent", { spin: true }), s(" 2 agents", "t2")] }] } })
   await waitFor(() => w!.app.bindings.length > 0, "the bindings")
