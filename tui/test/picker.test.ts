@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test"
 
-import type { Chat } from "../src/protocol"
-import { ago, chatPicker } from "../src/state/picker"
+import type { Chat, PickOption } from "../src/protocol"
+import { Picker, ago, chatPicker } from "../src/state/picker"
 import { Questions } from "../src/state/questions"
+import { box } from "../src/ui/box"
+import { pickerBox } from "../src/ui/picker"
+import { plain, span, width } from "../src/view/text"
 
 const chat = (id: string, title: string): Chat => ({ id, title, cwd: "/work/demo", updated_at: Date.now(), pinned: false })
 
@@ -87,4 +90,26 @@ test("a cut question has no Other", () => {
   expect(q.choose()).toBe("submit")
   expect(q.typing).toBeUndefined()
   expect(q.answers).toEqual({ "Where?": "here" })
+})
+
+test("a consent question too wide for the border is shown in full at 80 columns", () => {
+  const title =
+    "Let the evil plugin start Claude sessions in the background with your Claude account? They may run any tool without asking you."
+  const options: PickOption[] = [{ label: "Allow", description: "it may start them from now on" }, { label: "Don't allow" }]
+  const state = { kind: "pick" as const, uiId: "u1", title, picker: new Picker(options, () => true) }
+  const rows = pickerBox(state, "/work", 80).map((row) => plain(row))
+  expect(rows.every((row) => width(row) === 80)).toBe(true)
+  const body = rows
+    .slice(1, -1)
+    .map((row) => row.slice(2, -2).trim())
+    .join(" ")
+  expect(body).toContain(title)
+  expect(body.indexOf(title)).toBeLessThan(body.indexOf("1. Allow"))
+})
+
+test("a box title wider than the border is cut, not dropped", () => {
+  const top = plain(box([], 30, { title: [span("Let the evil plugin turn approvals off?")] })[0]!)
+  expect(width(top)).toBe(30)
+  expect(top).toContain("Let the evil")
+  expect(top).toContain("…")
 })

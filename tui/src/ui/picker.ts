@@ -15,7 +15,7 @@
 
 import type { PickerState } from "../state/app"
 import { ago, chatTitle } from "../state/picker"
-import { type Line, type Style, cutTo, span, width } from "../view/text"
+import { type Line, type Style, cutTo, span, width, wrap } from "../view/text"
 import { box } from "./box"
 
 /** Rows of a picker's list, at most. */
@@ -65,9 +65,18 @@ export function pickerBox(state: PickerState, cwd: string, columns: number, now 
     return box(lines, columns, options("chats", "↑↓ select · enter open · esc cancel"))
   }
   const visible = state.picker.visible()
+  // A plugin's question that does not fit in the top border is shown in
+  // full above the options, so nothing it says is lost (a consent warning).
+  const titleFits = width(state.title) + width(String(count)) + 10 <= columns
+  if (!titleFits) {
+    for (const row of wrap([span(state.title, { bold: true })], inner)) lines.push(row)
+    lines.push([])
+  }
+  const optionRows = titleFits ? listRows : Math.max(1, Math.min(PICKER_ROWS, rows - lines.length))
+  const firstOption = Math.max(0, picker.selected - (optionRows - 1))
   const numbered = !picker.filter && visible.length <= 9
   const labels = Math.min(24, Math.max(0, ...visible.map((o) => width(o.label))))
-  for (let i = first; i < Math.min(visible.length, first + listRows); i++) {
+  for (let i = firstOption; i < Math.min(visible.length, firstOption + optionRows); i++) {
     const on = i === picker.selected
     const option = visible[i]!
     const line: Line = [mark(on)]
@@ -80,5 +89,6 @@ export function pickerBox(state: PickerState, cwd: string, columns: number, now 
   }
   if (visible.length === 0) empty("nothing matches")
   const keys = numbered && visible.length > 1 ? `1-${visible.length} or ↑↓ · enter choose · esc cancel` : "↑↓ select · enter choose · esc cancel"
-  return box(lines, columns, options(state.title, keys))
+  const shown = options(titleFits ? state.title : "", keys)
+  return box(lines, columns, titleFits ? shown : { ...shown, title: [] })
 }
