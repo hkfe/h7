@@ -51,9 +51,13 @@ pub struct Session {
 }
 
 struct Inner {
+    /// Unique in the process: see [`Session::key`].
+    key: u64,
     program: PathBuf,
     state: Mutex<State>,
 }
+
+static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 struct State {
     status: Status,
@@ -126,10 +130,17 @@ impl Session {
         };
         Session {
             inner: Arc::new(Inner {
+                key: NEXT_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 program,
                 state: Mutex::new(state),
             }),
         }
+    }
+
+    /// A number for this session, unique in the process and known from
+    /// the start (Claude's id comes with the first answer).
+    pub fn key(&self) -> u64 {
+        self.inner.key
     }
 
     /// True for two handles to the same session.

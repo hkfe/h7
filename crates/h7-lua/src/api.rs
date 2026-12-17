@@ -440,6 +440,7 @@ impl UserData for LuaSession {
             Ok(table)
         });
         methods.add_method("history", |lua, this, ()| to_lua(lua, &this.0.history()));
+        methods.add_method("key", |_, this, ()| Ok(this.0.key()));
         methods.add_method("agents", |lua, this, ()| to_lua(lua, &this.0.agents()));
         methods.add_method("todos", |lua, this, ()| to_lua(lua, &this.0.todos()));
     }

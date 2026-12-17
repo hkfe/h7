@@ -22,6 +22,7 @@ const NAMES: &[&str] = &[
     "models.luau",
     "working.luau",
     "saver.luau",
+    "autotitle.luau",
 ];
 
 fn bundled() -> Vec<(&'static str, &'static str)> {
@@ -891,5 +892,239 @@ fn outside_a_repository_the_git_plugin_shows_nothing() {
     assert_eq!(
         branch_shown(&world, &mut scripts, &repo, "turn_ended").as_deref(),
         Some("")
+    );
+}
+
+/// A stand-in for the server's model access: every default plugin is let,
+/// and the calls are only recorded.
+#[derive(Default)]
+struct FakeModel {
+    started: std::sync::Mutex<Vec<(u64, h7_core::Completion)>>,
+}
+
+impl FakeModel {
+    fn access(self: &Arc<Self>) -> h7_lua::ModelAccess {
+        let started = Arc::clone(self);
+        h7_lua::ModelAccess {
+            allowed: Arc::new(|_: &str| true),
+            allow: Arc::new(|_: &str| {}),
+            start: Arc::new(move |id, completion, _| {
+                started.started.lock().unwrap().push((id, completion))
+            }),
+        }
+    }
+
+    fn calls(&self) -> Vec<(u64, h7_core::Completion)> {
+        self.started.lock().unwrap().clone()
+    }
+}
+
+impl World {
+    /// The bundled scripts with a model, seeing `session`'s chat with its
+    /// H7 name as the core has it.
+    fn scripts_with_model(&self, model: &Arc<FakeModel>, session: &Session) -> Scripts {
+        let chat = session.status().session_id.expect("a chat id");
+        let core = Arc::clone(&self.core);
+        let mut scripts = Scripts::load_with(Setup {
+            bundled: bundled(),
+            core: Some(Arc::clone(&self.core)),
+            sessions: Some(Arc::new(move || {
+                let name = core.chat_extras().get(&chat).and_then(|e| e.name.clone());
+                vec![SessionInfo {
+                    session_id: "s".into(),
+                    chat_id: Some(chat.clone()),
+                    cwd: "c".into(),
+                    mode: "default".into(),
+                    name,
+                    ..SessionInfo::default()
+                }]
+            })),
+            model: Some(model.access()),
+            ..Setup::default()
+        });
+        assert_eq!(scripts.take_output(), []);
+        scripts
+    }
+}
+
+/// The notices scripts showed (errors among them), other pieces dropped.
+fn notices(scripts: &mut Scripts) -> Vec<String> {
+    (scripts.take_output().into_iter())
+        .filter_map(|u| match u.piece {
+            UiPiece::Notice { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+/// One exchange as the server dispatches it: the user's message,
+/// Claude's reply, the end of the turn.
+fn exchange(scripts: &mut Scripts, session: &Session, user: &str, reply: &str) {
+    scripts.dispatch(&Event::User { text: user.into() }, Some(session));
+    scripts.dispatch(&Event::Text { text: reply.into() }, Some(session));
+    scripts.dispatch(&turn_ended(), Some(session));
+}
+
+fn turn_ended() -> Event {
+    Event::TurnEnded {
+        usage: serde_json::Value::Null,
+        cost_usd: 0.0,
+        duration_ms: 1,
+        context_used: 0,
+        context_window: 0,
+    }
+}
+
+// Item 8: the chat is named after the first exchange, checked again every
+// `autotitle.every` turns, and left alone once the user names it.
+#[test]
+fn autotitle_names_the_chat_then_follows_the_topic_until_the_user_names_it() {
+    let world = World::new("[autotitle]\nevery = 2\n");
+    let session = world.session("text.jsonl");
+    let chat = session.status().session_id.unwrap();
+    let model = Arc::new(FakeModel::default());
+    let mut scripts = world.scripts_with_model(&model, &session);
+    let name = || {
+        world
+            .core
+            .chat_extras()
+            .get(&chat)
+            .and_then(|e| e.name.clone())
+    };
+
+    exchange(&mut scripts, &session, "go", "pong");
+    assert_eq!(notices(&mut scripts), Vec::<String>::new());
+    let calls = model.calls();
+    assert_eq!(calls.len(), 1);
+    let (id, ask) = &calls[0];
+    assert_eq!((ask.model.as_str(), ask.max_tokens), ("haiku", 24));
+    assert!(
+        ask.prompt.starts_with("Write a title of 3 to 6 words"),
+        "{}",
+        ask.prompt
+    );
+    assert!(
+        ask.prompt.ends_with("User: go\n\nAssistant: pong"),
+        "{}",
+        ask.prompt
+    );
+    // Asked once, even if the turn ends again before the answer.
+    scripts.dispatch(&turn_ended(), Some(&session));
+    assert_eq!(model.calls().len(), 1);
+    assert!(scripts.completed(*id, Ok("Title: \"Checking the ping test.\"\nmore".into())));
+    assert_eq!(name().as_deref(), Some("Checking the ping test"));
+
+    // Turn 2: not yet. Turn 3: is it still about that?
+    exchange(&mut scripts, &session, "now the docs", "pong");
+    assert_eq!(model.calls().len(), 1);
+    exchange(&mut scripts, &session, "write the README", "done");
+    let calls = model.calls();
+    assert_eq!(calls.len(), 2);
+    let (id, ask) = &calls[1];
+    assert!(
+        ask.prompt.contains("is titled \"Checking the ping test\""),
+        "{}",
+        ask.prompt
+    );
+    assert!(
+        ask.prompt
+            .contains("User: now the docs\n\nAssistant: pong\n\nUser: write the README"),
+        "{}",
+        ask.prompt
+    );
+    assert!(!ask.prompt.contains("User: go"), "{}", ask.prompt);
+    assert!(scripts.completed(*id, Ok("Writing the README docs".into())));
+    assert_eq!(name().as_deref(), Some("Writing the README docs"));
+    assert_eq!(notices(&mut scripts), Vec::<String>::new());
+
+    // The user names it: never again.
+    world.core.rename_chat(&chat, "Mine").unwrap();
+    exchange(&mut scripts, &session, "more", "ok");
+    exchange(&mut scripts, &session, "and more", "ok");
+    assert_eq!(model.calls().len(), 2);
+    assert_eq!(name().as_deref(), Some("Mine"));
+}
+
+#[test]
+fn autotitle_leaves_a_named_chat_alone_and_survives_no_answer() {
+    let world = World::new("");
+    let session = world.session("text.jsonl");
+    let chat = session.status().session_id.unwrap();
+    let model = Arc::new(FakeModel::default());
+
+    let mut scripts = world.scripts_with_model(&model, &session);
+    // No exchange seen yet: nothing to name it from.
+    scripts.dispatch(&turn_ended(), Some(&session));
+    assert!(model.calls().is_empty());
+    exchange(&mut scripts, &session, "go", "pong");
+    let (id, _) = model.calls()[0].clone();
+    assert!(scripts.completed(id, Err("no answer in 60s".into())));
+    // No answer: it asks again after the next turn; an empty one names nothing.
+    scripts.dispatch(&turn_ended(), Some(&session));
+    let (again, _) = model.calls()[1].clone();
+    assert!(scripts.completed(again, Ok("  ".into())));
+    assert_eq!(notices(&mut scripts), Vec::<String>::new());
+    assert_eq!(
+        world
+            .core
+            .chat_extras()
+            .get(&chat)
+            .and_then(|e| e.name.clone()),
+        None
+    );
+
+    world.core.rename_chat(&chat, "Named before").unwrap();
+    let model = Arc::new(FakeModel::default());
+    let mut fresh = world.scripts_with_model(&model, &session);
+    exchange(&mut fresh, &session, "go", "pong");
+    assert!(model.calls().is_empty());
+}
+
+#[test]
+fn thinking_summary_model_asks_a_small_model_and_falls_back_to_the_visible_words() {
+    let world = World::new("[thinking]\nsummary = 'model'\n");
+    let session = world.session("text.jsonl");
+    let model = Arc::new(FakeModel::default());
+    let mut scripts = world.scripts_with_model(&model, &session);
+    let thinking = |id: &str| Event::Thinking {
+        id: id.into(),
+        text: "The user wants a --shout flag on greet. First find argv.".into(),
+        duration_ms: Some(7000),
+    };
+    scripts.dispatch(&thinking("t1"), Some(&session));
+    scripts.dispatch(&thinking("t2"), Some(&session));
+    // Nothing until the model answers.
+    let early = scripts.take_output();
+    assert!(
+        !early
+            .iter()
+            .any(|u| matches!(u.piece, UiPiece::Label { .. } | UiPiece::Notice { .. })),
+        "{early:?}"
+    );
+    let calls = model.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        (calls[0].1.model.as_str(), calls[0].1.max_tokens),
+        ("haiku", 20)
+    );
+    assert!(calls[0].1.prompt.starts_with("In 2 to 6 lowercase words"));
+    assert!(calls[0].1.prompt.ends_with("First find argv."));
+
+    assert!(scripts.completed(calls[0].0, Ok("adding a shout flag.".into())));
+    assert!(scripts.completed(calls[1].0, Err("budget exceeded".into())));
+    let labels: Vec<(String, String)> = scripts
+        .take_output()
+        .into_iter()
+        .filter_map(|u| match u.piece {
+            UiPiece::Label { target, text, .. } => Some((target, text)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("t1".into(), "adding a shout flag".into()),
+            ("t2".into(), "a --shout flag on greet".into())
+        ]
     );
 }

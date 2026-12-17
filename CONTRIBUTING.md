@@ -136,7 +136,10 @@ end)
   `turn_ended`, `status`, `ended`, ...; `opened` when a chat opens,
   before its first message; `*` for all).
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
-  `:set_mode(m)`, `:set_effort(e)` (from the next message), `:status()`, `:history()`, `:agents()`, `:todos()`.
+  `:set_mode(m)`, `:set_effort(e)` (from the next message), `:status()`,
+  `:history()` (the stored transcript of a reopened chat), `:key()` (a
+  number for the session, known before Claude's id), `:agents()`,
+  `:todos()`.
 - `ctx.notify(text, level?)` shows a line in the chat;
   `ctx.status(text_or_spans, style?, {slot})` sets this plugin's segment
   of the status line (`slot = "top"`: the top line's right end); `ctx.panel(key, title, lines)` shows a block above the

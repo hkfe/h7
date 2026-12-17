@@ -106,6 +106,8 @@ async fn a_session_nobody_uses_is_dropped_and_its_chat_reopens_with_resume() {
         .unwrap()
         .lines()
         .filter(|l| l.starts_with('['))
+        // Chats, not the autotitle plugin's one-off calls.
+        .filter(|l| l.contains("stream-json"))
         .map(str::to_string)
         .collect();
     assert_eq!(launches.len(), 2, "{launches:?}");

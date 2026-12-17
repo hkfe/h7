@@ -1,10 +1,12 @@
+--! permissions: model
 -- A few words about each finished thinking block, for its line in the
 -- chat: "thought for 7s about parsing argv".
 --
 -- `thinking.summary` in config.toml:
 --   "visible" (default): the first words of the visible thinking text;
---   "model": a summary written by a model. TODO: H7 has no cheap
---            server-side model call yet, so this does what "visible" does;
+--   "model": a few words written by a small model (`thinking.model`,
+--            default "haiku") through h7.complete; the visible words
+--            if it has no answer;
 --   "off":   no words, only the duration.
 -- Redacted thinking has no text: its line shows only the duration.
 -- A label fades in (the motion plugin's `fade_in`).
@@ -39,12 +41,43 @@ local function words(text: string): string
   return string.lower(string.sub(summary, 1, 1)) .. string.sub(summary, 2)
 end
 
+-- A model's answer: its first line, no quotes or end punctuation, at
+-- most 6 words.
+local function model_words(text: string): string
+  local line = string.match(text, "^%s*([^\n]*)") or ""
+  line = string.gsub(line, "^[\"'`*]+", "")
+  line = string.gsub(line, "[\"'`*%.!?:;,%s]+$", "")
+  local out = {}
+  for word in string.gmatch(line, "%S+") do
+    table.insert(out, word)
+    if #out == 6 then
+      break
+    end
+  end
+  return table.concat(out, " ")
+end
+
 h7.on("thinking", function(event, ctx)
   local mode = h7.config("thinking.summary") or "visible"
   if mode == "off" or not event.text or event.text == "" then
     return
   end
-  -- "model" falls back to "visible" until there is a model to ask.
+  if mode == "model" then
+    local prompt = "In 2 to 6 lowercase words, say what this reasoning is about."
+      .. " Reply with the words only, no punctuation.\n\n"
+      .. string.sub(event.text, 1, 4000)
+    local model = h7.config("thinking.model") or "haiku"
+    h7.complete({ model = model, prompt = prompt, max_tokens = 20 }, function(answer, ctx)
+      local summary = answer.text and model_words(answer.text) or ""
+      if summary == "" then
+        summary = words(event.text)
+      end
+      if summary ~= "" then
+        ctx.label(event.id, summary, motion.style("fade_in"))
+      end
+    end)
+    return
+  end
   local summary = words(event.text)
   if summary ~= "" then
     ctx.label(event.id, summary, motion.style("fade_in"))
