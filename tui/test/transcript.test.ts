@@ -343,3 +343,37 @@ describe("wrap", () => {
     expect(strings(wrap([span("a\tb\x1b[0m")], 20))).toEqual(["a    b[0m"])
   })
 })
+
+// The owner, with 15 subagents: a Task's line ended in the CLI's raw
+// `duration_ms: 6300</usage>`.
+describe("a Task's result", () => {
+  const output = [
+    "Hallo! I said hello in German.",
+    "agentId: a1b2c3 (for resuming to continue this agent's work if needed)",
+    "<usage>total_tokens: 28123",
+    "tool_uses: 0",
+    "duration_ms: 6300</usage>",
+  ].join("\n")
+  const events: Event[] = [
+    { kind: "tool_call", id: "t1", name: "Task", input: { description: "say hello in German", subagent_type: "general-purpose", prompt: "hi" } },
+    { kind: "tool_result", id: "t1", output, is_error: false },
+  ]
+
+  test("its line says how long it took and what it spent, never the tags", () => {
+    const rows = texts(events)
+    expect(rows[0]).toContain("Task say hello in German")
+    expect(rows[0]).toMatch(/… 6\.3s · 28k tokens  ▸$/)
+    expect(rows.join("\n")).not.toMatch(/usage>|duration_ms|agentId/)
+  })
+
+  test("opened, it shows the answer without the CLI's lines", () => {
+    const rows = texts(events, "", 80, true)
+    expect(rows.join("\n")).toContain("Hallo! I said hello in German.")
+    expect(rows.join("\n")).not.toMatch(/usage>|duration_ms|agentId|total_tokens/)
+  })
+
+  test("without a usage block, the answer's first line", () => {
+    const plain = [events[0]!, { kind: "tool_result", id: "t1", output: "All 3 checks pass.\nDetails follow.", is_error: false } as Event]
+    expect(texts(plain)[0]).toMatch(/… All 3 checks pass\.  ▸$/)
+  })
+})

@@ -208,6 +208,18 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
     }
     case "TodoWrite":
       return { right: [], shown: [], open: [] }
+    case "Task":
+    case "Agent": {
+      // How long it took and what it spent, from the CLI's `<usage>`
+      // block; the answer, without the CLI's tags, when it opens.
+      const task = taskResult(output)
+      const said: string[] = []
+      if (task.ms !== undefined) said.push(dur(task.ms))
+      if (task.tokens !== undefined) said.push(`${tokens(task.tokens)} tokens`)
+      const first = task.text.split("\n").find((l) => l.trim())?.trim() ?? ""
+      const right: Line = said.length > 0 ? [span(said.join(" · "), T2)] : [span(first ? cutTo(first, 40) : "done", first ? T2 : T3)]
+      return { right, shown: [], open: text(task.text ? task.text.split("\n") : []) }
+    }
     default: {
       const bash = name === "Bash" || name === "PowerShell"
       const time: Line = took !== undefined ? [span(" · ", T4), span(dur(took), T3)] : []
@@ -398,4 +410,26 @@ export function absolute(path: string, cwd: string): string {
 /** Text without terminal escape sequences. */
 export function stripAnsi(t: string): string {
   return t.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, "")
+}
+
+/** A Task's result: the agent's answer, and the time and tokens the CLI's
+ * `<usage>` block gives. Its `agentId:` line and the tags are dropped. */
+export function taskResult(output: string): { text: string; ms?: number; tokens?: number } {
+  const usage = /<usage>([\s\S]*?)(<\/usage>|$)/.exec(output)
+  const number = (key: string) => {
+    const found = usage ? new RegExp(`${key}:\\s*(\\d+)`).exec(usage[1]!) : null
+    return found ? Number(found[1]) : undefined
+  }
+  const text = output
+    .replace(/<usage>[\s\S]*?(<\/usage>|$)/, "")
+    .split("\n")
+    .filter((l) => !/^\s*agentId:/.test(l) && !/^\s*<\/?[a-z_]+>\s*$/.test(l))
+    .join("\n")
+    .trim()
+  return { text, ms: number("duration_ms"), tokens: number("total_tokens") }
+}
+
+/** 28123 -> "28k", 950 -> "950". */
+function tokens(n: number): string {
+  return n >= 1000 ? `${Math.round(n / 1000)}k` : String(n)
 }
