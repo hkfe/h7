@@ -1,7 +1,7 @@
 // The TUI's state and what keys do. Everything it shows comes from the
 // server; it decides nothing but what to draw and which request to send.
 
-import type { ChatsChangedMessage, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "../connection/client"
+import type { ChatsChangedMessage, EventMessage, Opened, Request, Results, SessionsChangedMessage, UiMessage } from "../connection/client"
 import { Burst, type Input } from "../input/burst"
 import { clipboardImage, filesIn, fuzzy, imageOf, mention, mentionAt, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft } from "../input/composer"
@@ -264,9 +264,21 @@ export class App {
   private turnStarted: number | undefined
   /** A message was sent and the server has not said the turn started yet. */
   private sentAt: number | undefined
-  /** Events and UI pieces for a session whose open reply has not been taken in yet. */
-  private early = new Map<string, Event[]>()
+  /**
+   * Events and UI pieces of sessions other than the shown one that came
+   * while a switch's reply was awaited: the session it opens shows its own
+   * after its transcript; the rest are dropped.
+   */
+  private early = new Map<string, EventMessage[]>()
   private earlyUi = new Map<string, UiMessage[]>()
+  /** The newest event `seq` taken in, per session: a live event at or under it is one the window has. */
+  private seqs = new Map<string, number>()
+  /** Goes up with each switch: a switch a later one replaced lets go of what it opened. */
+  private switches = 0
+  /** Switches run one after another, so their requests reach the server in order. */
+  private switching: Promise<unknown> = Promise.resolve()
+  /** A switch's request is out and its reply not yet taken in. */
+  private opening = false
   private listeners: (() => void)[] = []
   readonly now: () => number
 
@@ -659,23 +671,69 @@ export class App {
   /** Opens a chat, or a new one without `chatId`. */
   async open(chatId?: string, cwd = this.cwd) {
     if (!this.uiLoaded) await this.loadUi()
-    const previous = this.session
-    const opened = await this.server.request({ type: "session.open", cwd, ...(chatId ? { chat_id: chatId } : {}) })
-    if (previous && previous.session_id !== opened.session.session_id) this.leave(previous)
-    this.show(opened.session, opened.transcript)
+    await this.switchTo(() => this.server.request({ type: "session.open", cwd, ...(chatId ? { chat_id: chatId } : {}) }))
   }
 
-  /** Switches to a session the server already holds (a background one). */
+  /** Switches to a session the server already holds (another window's, a background one). */
   async openSession(sessionId: string) {
-    const previous = this.session
-    if (previous?.session_id === sessionId) return
-    const opened = await this.server.request({ type: "session.attach", session_id: sessionId })
-    if (previous) this.leave(previous)
-    this.show(opened.session, opened.transcript)
+    await this.switchTo(() => this.server.request({ type: "session.attach", session_id: sessionId }), sessionId)
   }
 
-  /** Shows an opened session: its transcript goes to history once. */
-  private show(session: SessionInfo, transcript: Event[]) {
+  /**
+   * Switches to the session `request` opens (`target`, when known). The
+   * last switch asked for wins: one replaced before its request went out
+   * never sends it, and one replaced while its reply was coming lets go of
+   * the session it opened. Re-opening the shown session changes nothing
+   * shown: its transcript, live events and plugin pieces stay.
+   */
+  private switchTo(request: () => Promise<Opened>, target?: string): Promise<void> {
+    const token = ++this.switches
+    const run = async () => {
+      if (token !== this.switches) return
+      if (target !== undefined && target === this.session?.session_id) return
+      this.opening = true
+      let opened: Opened
+      try {
+        opened = await request()
+      } catch (error) {
+        this.early.clear()
+        this.earlyUi.clear()
+        throw error
+      } finally {
+        this.opening = false
+      }
+      const id = opened.session.session_id
+      if (id === this.session?.session_id) return this.kept(opened)
+      if (token !== this.switches) {
+        // Replaced: the window was never on it, so it lets it go (the
+        // server closes it if nobody used it).
+        this.early.delete(id)
+        this.earlyUi.delete(id)
+        this.seqs.delete(id)
+        void this.server.request({ type: "session.close", session_id: id, if_unused: true }).catch(() => {})
+        return
+      }
+      const previous = this.session
+      if (previous) void this.leave(previous)
+      this.show(opened.session, opened.transcript, opened.seq)
+    }
+    const done = this.switching.then(run)
+    this.switching = done.catch(() => {})
+    return done
+  }
+
+  /** The shown session, opened again: its newer record, and nothing else changes. */
+  private kept(opened: Opened) {
+    const id = opened.session.session_id
+    this.keepRecord(opened.session)
+    if (opened.seq !== undefined) this.seqs.set(id, Math.max(this.seqs.get(id) ?? 0, opened.seq))
+    this.early.clear()
+    this.earlyUi.clear()
+    this.changed()
+  }
+
+  /** Shows an opened session: its transcript goes to history once; `seq` is its newest event's. */
+  private show(session: SessionInfo, transcript: Event[], seq?: number) {
     // Popups belong to the chat they were opened on: a box left open would
     // act for that chat from this one. They close, and their scripts hear it.
     const before = this.session
@@ -711,7 +769,10 @@ export class App {
     }
     this.setBusy(session.busy)
     this.worked = undefined
-    for (const event of this.early.get(session.session_id) ?? []) this.follow(event)
+    // Live events from here on are those numbered after the transcript.
+    this.seqs.clear()
+    if (seq !== undefined) this.seqs.set(session.session_id, seq)
+    for (const message of this.early.get(session.session_id) ?? []) if (this.fresh(message)) this.follow(message.event)
     for (const message of this.earlyUi.get(session.session_id) ?? []) this.piece(message)
     this.early.clear()
     this.earlyUi.clear()
@@ -749,13 +810,29 @@ export class App {
 
   private event(message: EventMessage) {
     if (!this.session || message.session_id !== this.session.session_id) {
+      // Another session's: kept only while a switch may be opening it.
+      if (!this.opening) return
       const early = this.early.get(message.session_id) ?? []
-      early.push(message.event)
+      early.push(message)
       this.early.set(message.session_id, early)
       return
     }
+    if (!this.fresh(message)) return
     this.follow(message.event)
     this.changed()
+  }
+
+  /**
+   * False for an event the window already has: numbered at or under the
+   * newest it took in (its transcript held it). A record has no seq of its
+   * own; its `rev` orders it.
+   */
+  private fresh(message: EventMessage): boolean {
+    if (message.event.kind === "session_updated") return true
+    const last = this.seqs.get(message.session_id)
+    if (last !== undefined && message.seq <= last) return false
+    this.seqs.set(message.session_id, message.seq)
+    return true
   }
 
   /** Takes in one event; `live` is false while a transcript is replayed. */
@@ -861,7 +938,9 @@ export class App {
   private ui(message: UiMessage) {
     const id = message.session_id
     if (id && id !== this.session?.session_id) {
-      // Pieces of a session being opened come before its reply is taken in.
+      // Pieces of a session being opened come before its reply is taken in;
+      // those of a session left are dropped.
+      if (!this.opening) return
       const early = this.earlyUi.get(id) ?? []
       early.push(message)
       this.earlyUi.set(id, early)

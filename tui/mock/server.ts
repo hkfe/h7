@@ -75,6 +75,8 @@ export class MockServer {
   private nextId = 1
   private connections = new Set<Connection>()
   private segments = new Set<string>()
+  /** Requests answered this many ms late, by type: for races. */
+  readonly slow = new Map<ClientMessage["type"], number>()
   onStop: (() => void) | undefined
 
   constructor(
@@ -165,6 +167,8 @@ export class MockServer {
 
   private async handle(c: Connection, m: ClientMessage) {
     this.received.push(m)
+    const late = this.slow.get(m.type)
+    if (late) await sleep(late)
     if (m.type === "hello") {
       if (m.protocol !== PROTOCOL) return this.error(c, m.id, "protocol_mismatch", `protocol ${m.protocol} is not ${PROTOCOL}`)
       c.helloDone = true

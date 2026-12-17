@@ -762,6 +762,13 @@ terminal says). Every glyph is one Cascadia Mono has.
 - The TUI keeps every thread the server holds, fed by `sessions_changed`
   (the newest `rev` of each); the shown session's record comes from the
   same store.
+- Switching chats: switches run one after another and the last asked for
+  wins. One replaced before its request went out never sends it; one
+  replaced while its reply came lets go of the session it opened
+  (`session.close` with `if_unused`). Re-opening the shown chat changes
+  nothing shown. Live events at or under the newest `seq` the window took
+  in are dropped; events of other sessions are kept only while a switch
+  is on its way, for the session it opens.
 - While a chat is empty, the folder's six latest chats list under the
   welcome box (Up/Down from an empty input picks one, Enter opens it).
 - Chat, one blank row between items: user messages as `> text` in dim
