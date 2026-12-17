@@ -896,7 +896,18 @@ fn model_then_effort_and_both_at_once() {
     assert!(scripts.take_output().is_empty());
 
     // A full model id is none of the aliases: picking opus switches to it.
+    // (The running CLI answers a switch a moment later.)
+    let model_is = |want: &str| {
+        (0..250).any(|_| {
+            let now = session.status().model.as_deref() == Some(want);
+            if !now {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            now
+        })
+    };
     assert!(scripts.run_command("model", "claude-opus-5-5", Some(&session)));
+    assert!(model_is("claude-opus-5-5"));
     assert!(scripts.run_command("model", "", Some(&session)));
     let output = scripts.take_output();
     let UiPiece::Pick { options, .. } = &output.last().unwrap().piece else {
@@ -904,7 +915,7 @@ fn model_then_effort_and_both_at_once() {
     };
     assert!(options.iter().all(|o| o.current != Some(true)));
     assert!(scripts.reply(&output.last().unwrap().ui_id.clone(), Some(1)));
-    assert_eq!(session.status().model.as_deref(), Some("opus"));
+    assert!(model_is("opus"), "{:?}", session.status().model);
 }
 
 /// The git plugin's top segment after `opened` in `dir`: its text, or
