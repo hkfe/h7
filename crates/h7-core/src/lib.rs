@@ -148,9 +148,7 @@ impl Core {
     }
 
     fn update_extras(&self, id: &str, change: impl FnOnce(&mut ChatExtras)) -> io::Result<()> {
-        let mut extras = home::load_extras(&self.h7_home);
-        change(extras.entry(id.to_string()).or_default());
-        home::save_extras(&self.h7_home, &extras)
+        home::update_extras(&self.h7_home, id, change)
     }
 }
 

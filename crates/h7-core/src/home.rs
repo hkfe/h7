@@ -51,20 +51,69 @@ pub fn setting(home: &Path, key: &str) -> Option<toml::Value> {
 }
 
 /// What H7 keeps about a chat, keyed by Claude's session id in `chats.json`.
+/// Fields this version does not know are kept as they are: the folder may
+/// be shared with a newer H7.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChatExtras {
     pub name: Option<String>,
     pub pinned: bool,
+    #[serde(flatten)]
+    pub other: BTreeMap<String, serde_json::Value>,
 }
 
 pub type AllExtras = BTreeMap<String, ChatExtras>;
 
+fn extras_path(home: &Path) -> PathBuf {
+    home.join("chats.json")
+}
+
+/// The extras of every chat. A missing file is none. A file that cannot be
+/// read or parsed is an error, and a parse error first copies the file
+/// aside (`chats.json.bad-<unix time>`), so nothing is ever saved over it.
+pub fn read_extras(home: &Path) -> io::Result<AllExtras> {
+    let path = extras_path(home);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(AllExtras::new()),
+        Err(e) => return Err(e),
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    serde_json::from_str(text).map_err(|e| {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let backup = home.join(format!("chats.json.bad-{stamp}"));
+        let kept = match fs::copy(&path, &backup) {
+            Ok(_) => format!("a copy is at {}", backup.display()),
+            Err(copy) => format!("it could not be copied aside: {copy}"),
+        };
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{} could not be read ({e}); {kept}. H7 will not change it until it is fixed or removed",
+                path.display()
+            ),
+        )
+    })
+}
+
+/// [`read_extras`] for showing: what can be read, or none.
 pub fn load_extras(home: &Path) -> AllExtras {
-    fs::read_to_string(home.join("chats.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    read_extras(home).unwrap_or_default()
+}
+
+/// Changes one chat's extras: read, change, written through a temporary
+/// file. Refuses, changing nothing, when the file cannot be read.
+pub fn update_extras(
+    home: &Path,
+    id: &str,
+    change: impl FnOnce(&mut ChatExtras),
+) -> io::Result<()> {
+    let mut extras = read_extras(home)?;
+    change(extras.entry(id.to_string()).or_default());
+    save_extras(home, &extras)
 }
 
 pub fn save_extras(home: &Path, extras: &AllExtras) -> io::Result<()> {
@@ -72,7 +121,7 @@ pub fn save_extras(home: &Path, extras: &AllExtras) -> io::Result<()> {
     let text = serde_json::to_string_pretty(extras).map_err(io::Error::other)?;
     let tmp = home.join("chats.json.tmp");
     fs::write(&tmp, text)?;
-    fs::rename(tmp, home.join("chats.json"))
+    fs::rename(tmp, extras_path(home))
 }
 
 #[cfg(test)]
@@ -124,9 +173,52 @@ mod tests {
             ChatExtras {
                 name: Some("Mine".into()),
                 pinned: true,
+                ..ChatExtras::default()
             },
         );
         save_extras(&home, &extras).unwrap();
         assert_eq!(load_extras(&home), extras);
+    }
+
+    #[test]
+    fn a_bad_chats_json_is_copied_aside_and_never_saved_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let bad = "{\"a\": {\"name\": \"Keep me\", \"pinned\": true},}";
+        fs::write(home.join("chats.json"), bad).unwrap();
+        let error = update_extras(home, "b", |e| e.pinned = true).unwrap_err();
+        assert!(error.to_string().contains("will not change it"), "{error}");
+        assert_eq!(fs::read_to_string(home.join("chats.json")).unwrap(), bad);
+        let backups: Vec<_> = fs::read_dir(home)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("chats.json.bad-")
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read_to_string(backups[0].path()).unwrap(), bad);
+        // Showing still works, with nothing.
+        assert!(load_extras(home).is_empty());
+    }
+
+    #[test]
+    fn fields_a_newer_h7_wrote_survive_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        fs::write(
+            home.join("chats.json"),
+            "\u{feff}{\"a\": {\"name\": \"A\", \"colour\": \"red\", \"tags\": [1, 2]}}",
+        )
+        .unwrap();
+        update_extras(home, "a", |e| e.pinned = true).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(home.join("chats.json")).unwrap()).unwrap();
+        assert_eq!(
+            saved["a"],
+            serde_json::json!({"name": "A", "pinned": true, "colour": "red", "tags": [1, 2]})
+        );
     }
 }
