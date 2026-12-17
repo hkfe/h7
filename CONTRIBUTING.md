@@ -291,7 +291,7 @@ Plugins reach the registry by pull request to this repo:
    author = "you"
    requires = ["motion", "sparkle"]   # registry or default plugins
    min_h7 = "0.2.0"            # the oldest H7 it works with
-   permissions = ["model"]     # optional (model, presence, run, agents, bypass); must match init.luau's
+   permissions = ["model"]     # optional (model, presence, run, agents, bypass, sessions); must match init.luau's
                                # `--! permissions:` line
    run = ["gh"]                # with the run permission: the programs, as in
                                # init.luau's `--! run:` line

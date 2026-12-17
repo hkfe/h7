@@ -576,6 +576,15 @@ impl Hub {
     /// The session that has chat `chat_id`. Found, it counts as used: the
     /// idle sweep leaves it for the client about to attach.
     fn find_chat(&self, chat_id: &str) -> Option<String> {
+        let id = self.chat_thread(chat_id)?;
+        let mut state = self.state();
+        let live = state.sessions.get_mut(&id)?;
+        live.active = Instant::now();
+        Some(id)
+    }
+
+    /// The thread that holds chat `chat_id` (or a chat that had that id).
+    fn chat_thread(&self, chat_id: &str) -> Option<String> {
         let known: Vec<(String, Session, bool)> = (self.state().sessions.iter())
             .map(|(id, live)| {
                 // The id the hub knows it by, which Claude may have changed
@@ -586,15 +595,11 @@ impl Hub {
             })
             .collect();
         // The session's own id, read outside the hub's lock.
-        let id = (known.into_iter())
+        (known.into_iter())
             .find(|(_, session, had)| {
                 *had || session.status().session_id.as_deref() == Some(chat_id)
             })
-            .map(|(id, _, _)| id)?;
-        let mut state = self.state();
-        let live = state.sessions.get_mut(&id)?;
-        live.active = Instant::now();
-        Some(id)
+            .map(|(id, _, _)| id)
     }
 
     /// Ends session `session_id` for good (see `session.close`): false
@@ -1008,6 +1013,14 @@ impl Hub {
     pub fn session(&self, session_id: &str) -> Option<Session> {
         let state = self.state();
         state.sessions.get(session_id).map(|l| l.session.clone())
+    }
+
+    /// A thread by its id, or by its chat's id (or one the chat had).
+    pub fn lookup(&self, id: &str) -> Option<Session> {
+        if let Some(session) = self.session(id) {
+            return Some(session);
+        }
+        self.chat_thread(id).and_then(|id| self.session(&id))
     }
 
     /// The id of a live session, from its handle.
