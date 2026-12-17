@@ -131,13 +131,15 @@ async fn toast(client: &mut Client, start: &str, seen: &mut Vec<Value>) -> Strin
 }
 
 /// Waits for the one-line confirm popup, checks its line, and answers it
-/// with `key` (`enter` or `esc`). The toasts that came before it.
+/// with `key` (`enter` or `esc`). The toasts that came before it; the
+/// `gh` calls made by then must be `filed`.
 async fn answer(
     client: &mut Client,
     cwd: &Path,
     session_id: Option<&Value>,
     line: &str,
     key: &str,
+    filed: usize,
 ) -> Vec<String> {
     let mut toasts = Vec::new();
     let popup = loop {
@@ -161,6 +163,7 @@ async fn answer(
         .map(|span| span["text"].as_str().unwrap())
         .collect();
     assert_eq!(text, format!(" {line}  Enter file · Esc cancel "));
+    assert_eq!(log(cwd).len(), filed, "filed before the answer");
     let mut request =
         json!({"type":"ui.key","cwd":cwd,"key":key,"view":view,"columns":120,"rows":30});
     if let Some(id) = session_id {
@@ -232,7 +235,7 @@ async fn dispatch_files_a_branded_issue_starts_an_agent_and_toasts_twice() {
     assert_eq!(client.request(run).await.unwrap()["handled"], true);
 
     // Nothing is filed before the one-line ask is answered.
-    let early = answer(&mut client, &w.here, None, FILE_12, "enter").await;
+    let early = answer(&mut client, &w.here, None, FILE_12, "enter", 0).await;
     assert_eq!(early, Vec::<String>::new());
     let mut seen = Vec::new();
     assert_eq!(
@@ -360,7 +363,7 @@ async fn status_lists_dispatches_only_when_asked() {
 
     let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"it broke"});
     client.request(run).await.unwrap();
-    answer(&mut client, &w.here, None, FILE_12, "enter").await;
+    answer(&mut client, &w.here, None, FILE_12, "enter", 0).await;
     let mut seen = Vec::new();
     toast(&mut client, "Dispatch #12 done", &mut seen).await;
     client.request(status).await.unwrap();
@@ -385,7 +388,7 @@ async fn an_edited_issue_is_filed_as_written_and_a_refused_label_is_dropped() {
     let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":edited});
     client.request(run).await.unwrap();
     let line = "File \"[Dispatch] Edited title\" on hkfe/h7?";
-    answer(&mut client, &w.here, None, line, "enter").await;
+    answer(&mut client, &w.here, None, line, "enter", 0).await;
     let mut seen = Vec::new();
     assert_eq!(
         toast(&mut client, "Dispatched", &mut seen).await,
@@ -412,7 +415,7 @@ async fn a_failure_is_one_toast_with_the_error() {
     let mut client = w.server.client().await;
     let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"it broke"});
     client.request(run).await.unwrap();
-    answer(&mut client, &w.here, None, FILE_12, "enter").await;
+    answer(&mut client, &w.here, None, FILE_12, "enter", 0).await;
     let mut seen = Vec::new();
     let (text, _) = next_toast(&mut client, &mut seen).await;
     assert_eq!(text, "Dispatch failed: gh issue create: exit 1: HTTP 503");
@@ -441,7 +444,7 @@ async fn each_chat_files_its_own_issue_and_hears_about_it() {
     a.request(run(&id_a, "alpha broke")).await.unwrap();
     // A second one from the same chat while the first is being filed.
     a.request(run(&id_a, "alpha again")).await.unwrap();
-    let early = answer(&mut a, &w.here, Some(&id_a), FILE_12, "enter").await;
+    let early = answer(&mut a, &w.here, Some(&id_a), FILE_12, "enter", 0).await;
     let mut seen = Vec::new();
     if early.is_empty() {
         let (text, to) = next_toast(&mut a, &mut seen).await;
@@ -469,7 +472,7 @@ async fn each_chat_files_its_own_issue_and_hears_about_it() {
             .is_err()
     );
     b.request(run(&id_b, "beta broke")).await.unwrap();
-    answer(&mut b, &w.here, Some(&id_b), FILE_12, "enter").await;
+    answer(&mut b, &w.here, Some(&id_b), FILE_12, "enter", 1).await;
     let (text, to) = next_toast(&mut b, &mut other).await;
     assert_eq!(text, "Dispatched #14");
     assert_eq!(to, id_b);
@@ -490,7 +493,7 @@ async fn esc_cancels_without_filing_and_keeps_the_text() {
     let mut client = w.server.client().await;
     let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"  it broke  "});
     client.request(run.clone()).await.unwrap();
-    answer(&mut client, &w.here, None, FILE_12, "esc").await;
+    answer(&mut client, &w.here, None, FILE_12, "esc", 0).await;
     let mut pieces = Vec::new();
     let (text, _) = next_toast(&mut client, &mut pieces).await;
     assert_eq!(text, "Dispatch cancelled");
@@ -511,7 +514,7 @@ async fn esc_cancels_without_filing_and_keeps_the_text() {
     client.request(status).await.unwrap();
     assert!(notice(&mut client).await.starts_with("No dispatches"));
     client.request(run).await.unwrap();
-    answer(&mut client, &w.here, None, FILE_12, "enter").await;
+    answer(&mut client, &w.here, None, FILE_12, "enter", 0).await;
     let mut seen = Vec::new();
     assert_eq!(
         toast(&mut client, "Dispatched", &mut seen).await,
