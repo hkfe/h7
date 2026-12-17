@@ -5,6 +5,7 @@
 //! that have them (`cargo test`, `git push`); a compound command gets no
 //! rule. Any other tool's rule is the tool itself (`Edit`, `WebFetch`).
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Programs whose second word is a subcommand worth keeping in a rule.
@@ -16,7 +17,8 @@ const SUBCOMMANDS: &[&str] = &[
 /// Shell tools: their rule is about the command they run.
 const SHELLS: &[&str] = &["Bash", "PowerShell"];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Rule {
     /// Any call of this tool.
     Tool(String),

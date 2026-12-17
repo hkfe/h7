@@ -757,6 +757,21 @@ describe("every thread, from any window", () => {
     }
   })
 
+  test("a dormant thread stays in the store and needs nobody", async () => {
+    w = await world()
+    const { Client } = await import("../src/connection/client")
+    const other = await Client.connect(w.address)
+    try {
+      const { session } = await other.request({ type: "session.open", cwd: "/work/demo" })
+      await waitFor(() => w.app.threads.has(session.session_id), "the thread")
+      w.server.record(session.session_id, { dormant: true, waiting: true })
+      await waitFor(() => w.app.threads.get(session.session_id)?.dormant === true, "the dormant record")
+      expect(w.app.needYou()).toBe(0)
+    } finally {
+      other.close()
+    }
+  })
+
   test("a closed thread leaves the store of every window", async () => {
     w = await world()
     const { Client } = await import("../src/connection/client")

@@ -152,25 +152,43 @@ impl Core {
             Open::New(dir) => Ok(Session::new(program, dir, None, model, mode, Vec::new(), 0)
                 .with_effort(self.config.effort.clone())),
             Open::Chat(id) => {
-                let chat = h7_history::find_chat(&self.claude_dir, &id).ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::NotFound, format!("no chat {id}"))
-                })?;
-                let history = h7_history::load_transcript(&chat.path)?
-                    .into_iter()
-                    .map(entry_event)
-                    .collect();
-                let cwd = chat
-                    .cwd
-                    .filter(|dir| dir.is_dir())
+                let stored = load_chat(&self.claude_dir, &id)?;
+                let cwd = (stored.cwd)
                     .or_else(|| std::env::current_dir().ok())
                     .unwrap_or_default();
-                let context = h7_history::last_context(&chat.path).unwrap_or(0);
-                Ok(
-                    Session::new(program, cwd, Some(id), model, mode, history, context)
-                        .with_effort(self.config.effort.clone()),
+                Ok(Session::new(
+                    program,
+                    cwd,
+                    Some(id),
+                    model,
+                    mode,
+                    stored.history,
+                    stored.context,
                 )
+                .with_effort(self.config.effort.clone())
+                .with_store(self.claude_dir.clone()))
             }
         }
+    }
+
+    /// A session for stored chat `chat_id` in folder `cwd`, dormant: its
+    /// transcript is read, and its `claude` started with `--resume`, only
+    /// once something needs them (see [`Session::wake`]).
+    pub fn dormant(&self, chat_id: &str, cwd: PathBuf) -> Session {
+        let program = (self.config.claude.clone()).unwrap_or_else(|| "claude".into());
+        let session = Session::new(
+            program,
+            cwd,
+            Some(chat_id.into()),
+            self.config.model.clone(),
+            self.config.permission_mode.clone(),
+            Vec::new(),
+            0,
+        )
+        .with_effort(self.config.effort.clone())
+        .with_store(self.claude_dir.clone());
+        session.doze();
+        session
     }
 
     /// The user's Claude commands and skills for a folder.
@@ -233,6 +251,29 @@ fn env_dir(var: &str, default: &str) -> PathBuf {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(default))
+}
+
+/// What a stored chat holds for a session.
+pub(crate) struct Stored {
+    pub history: Vec<Event>,
+    /// Its folder, if it still exists.
+    pub cwd: Option<PathBuf>,
+    pub context: u64,
+}
+
+/// Reads stored chat `id` from Claude's folder.
+pub(crate) fn load_chat(claude_dir: &Path, id: &str) -> io::Result<Stored> {
+    let chat = h7_history::find_chat(claude_dir, id)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no chat {id}")))?;
+    let history = h7_history::load_transcript(&chat.path)?
+        .into_iter()
+        .map(entry_event)
+        .collect();
+    Ok(Stored {
+        history,
+        cwd: chat.cwd.filter(|dir| dir.is_dir()),
+        context: h7_history::last_context(&chat.path).unwrap_or(0),
+    })
 }
 
 /// A stored transcript entry as the event a live session would have sent.

@@ -141,30 +141,33 @@ disconnected: when more than 1024 messages have waited for it for 5 s, or
   opened, except the `text_delta`/`thinking_delta` events of blocks that
   have finished (a `text`, `thinking`, `tool_call`, `turn_ended` or `ended`
   drops them).
-- A session stays while a client is attached, a turn runs, or an approval
-  or question waits for an answer. Once none of these has held for 30
-  minutes (`IDLE_TIMEOUT` in `hub.rs`; tests set `H7_IDLE_TIMEOUT_MS`), the
-  server drops it: its `claude` process stops. The chat stays in Claude's
-  files, and `session.open` with its `chat_id` starts a new session that
-  continues it with `--resume`. Every session's `claude` stops when the
-  server stops.
+- A session stays awake while a client is attached, a turn runs, or an
+  approval or question waits for an answer. Once none of these has held
+  for 30 minutes (`IDLE_TIMEOUT` in `hub.rs`; tests set
+  `H7_IDLE_TIMEOUT_MS`), it goes dormant: its `claude` process stops and
+  its transcript is let go (the hub's log and the core's history), but
+  the session stays, with its id, title, folder, background flag and
+  name, model, mode, effort and "don't ask again" rules, listed with
+  `dormant: true`. A window that attaches gets its transcript read again
+  from Claude's files; a message (from a window or a plugin) reads it and
+  starts `claude` with `--resume`; either way it is awake again. A session
+  that never had a chat holds nothing worth keeping: it is dropped instead.
+  Every session's `claude` stops when the server stops.
 - Threads outlive the server: each session with a chat is kept in
-  `<home>/threads.json` (its chat id, folder, model, mode, effort, and
-  who started it in the background and as what), written when that
-  changes, outside the hub's lock. The next server reads it first and
-  reopens each chat as a session with those settings, on a thread of its
-  own while clients connect; nothing overwrites the file until all are
-  back. A reopened session runs no `claude` until a message needs it,
-  then starts it with `--resume`. A session closed with `session.close`
-  or dropped as idle is forgotten; a chat that cannot be found any more
-  is skipped (logged). Session ids (`s1`, ...) are new on each server: a
-  window finds its thread again by chat id (see The TUI).
+  `<home>/threads.json` (its chat id, folder, first message, model, mode,
+  effort, rules, and who started it in the background and as what),
+  written when that changes, outside the hub's lock. The next server
+  reads it first and holds each again as a dormant session, the same
+  state as one gone dormant when idle, on a thread of its own while
+  clients connect; nothing overwrites the file until all are back. Only
+  `session.close` forgets a thread. Session ids (`s1`, ...) are new on
+  each server: a window finds its thread again by chat id (see The TUI).
 - `session.close` ends a session at once. The TUI leaves a session
   (switching or quitting) with `if_unused` when nobody wrote in it: the
   server closes it only if it has no chat yet, nothing in its transcript,
   is not busy, waiting or background, and no other window is on it, all
   checked at once; otherwise it only detaches the window.
-- A dropped or closed session's `claude` stops even if a plugin still
+- A dropped, dormant or closed session's `claude` stops even if a plugin still
   holds a handle to it, and that handle cannot start it again. A new
   session for the same chat starts only once the old `claude` has
   stopped, so a chat never has two.
@@ -270,7 +273,7 @@ Every client hears of every session, attached or not: right after
 `hello_ok` it gets every session there is (`full: true`, which replaces
 what it knew); then, when a session is added, its record changes (busy,
 waiting, title, attached windows, background, `since_ms`, `action`) or it
-is removed (closed or dropped as idle), every client gets the new records
+is removed (closed, or dropped as idle before it had a chat), every client gets the new records
 and the removed ids. Changes within 50 ms (`COALESCE` in `hub.rs`) come
 as one message, and text as it streams changes no record, so a turn sends
 a handful. A client keeps the record with the highest `rev` of each
@@ -689,7 +692,7 @@ so a home H7 never ran in has its defaults.
 
 ```
 Chat        {id, title, cwd, updated_at, pinned, name?}
-SessionInfo {session_id, chat_id?, cwd, model?, mode, busy, waiting, attached_clients, background?}
+SessionInfo {session_id, chat_id?, cwd, model?, mode, busy, waiting, attached_clients, background?, dormant}
 Background  {by, name, started_at, action?, tools, ended}
 Agent       {id, n, name, kind, state, action?, started_at, ended_at?, tools, tokens, todos, result?}
 Todo        {content, status, active_form?}

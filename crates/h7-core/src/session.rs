@@ -20,6 +20,9 @@ use crate::rules::Rule;
 pub enum Update {
     Event(Event),
     Agent(Change),
+    /// A dormant session woke: its stored transcript ([`Session::history`])
+    /// was read again.
+    Woke,
 }
 
 /// What `--effort` takes.
@@ -51,6 +54,11 @@ pub struct Snapshot {
     /// Goes up with every event the session sends; a later snapshot has a
     /// version at least as high.
     pub version: u64,
+    /// Dormant: no `claude`, and its transcript not held (see
+    /// [`Session::sleep`]).
+    pub dormant: bool,
+    /// Its "don't ask again" rules.
+    pub rules: Vec<Rule>,
 }
 
 /// A handle to a session. Clones share it; the process stops when the
@@ -99,6 +107,10 @@ struct State {
     version: u64,
     /// [`Session::close`] ended it: it takes no more messages.
     closed: bool,
+    /// Dormant: see [`Session::sleep`].
+    dormant: bool,
+    /// Claude's folder, where a dormant session reads its chat again.
+    store: Option<PathBuf>,
 }
 
 impl Session {
@@ -151,6 +163,8 @@ impl Session {
             relaunch: false,
             version: 0,
             closed: false,
+            dormant: false,
+            store: None,
         };
         Session {
             inner: Arc::new(Inner {
@@ -177,6 +191,109 @@ impl Session {
     pub(crate) fn with_effort(self, effort: Option<String>) -> Session {
         self.state().status.effort = effort.filter(|e| EFFORTS.contains(&e.as_str()));
         self
+    }
+
+    /// Where its chat is stored, to read it again after it slept.
+    pub(crate) fn with_store(self, claude_dir: PathBuf) -> Session {
+        self.state().store = Some(claude_dir);
+        self
+    }
+
+    /// Marks a session made with no transcript as dormant.
+    pub(crate) fn doze(&self) {
+        self.state().dormant = true;
+    }
+
+    /// Lets an idle session go dormant: its `claude` stops (it waits for
+    /// it, up to a moment) and its transcript is let go, but the session
+    /// stays, with its settings and rules. The next message, or
+    /// [`Session::wake`], reads the chat again and resumes it. False, and
+    /// nothing changes, if a turn runs, an answer is awaited, it has no
+    /// chat yet, or it is closed.
+    pub fn sleep(&self) -> bool {
+        let _launch = self.inner.launch.lock().unwrap_or_else(|p| p.into_inner());
+        let claude = {
+            let mut state = self.state();
+            if state.closed
+                || state.dormant
+                || state.status.busy
+                || !state.pending.is_empty()
+                || state.status.session_id.is_none()
+            {
+                return false;
+            }
+            state.dormant = true;
+            // Events of the process that goes are not passed on.
+            state.generation += 1;
+            state.status.running = false;
+            state.history = Vec::new();
+            state.version += 1;
+            state.claude.take()
+        };
+        if let Some(claude) = claude {
+            claude.stop();
+        }
+        true
+    }
+
+    /// Wakes a dormant session: reads its chat again (its listeners hear
+    /// [`Update::Woke`]). `claude` starts with the next message. Nothing
+    /// to do for a session that is not dormant.
+    pub fn wake(&self) -> io::Result<()> {
+        let _launch = self.inner.launch.lock().unwrap_or_else(|p| p.into_inner());
+        self.wake_held()
+    }
+
+    /// [`Session::wake`], with the launch lock held. The chat is read
+    /// outside the session's lock.
+    fn wake_held(&self) -> io::Result<()> {
+        let (store, id) = {
+            let state = self.state();
+            if !state.dormant {
+                return Ok(());
+            }
+            (state.store.clone(), state.status.session_id.clone())
+        };
+        let stored = match (store, id) {
+            (Some(store), Some(id)) => match crate::load_chat(&store, &id) {
+                Ok(stored) => Some(stored),
+                // Not written yet: it goes on with no transcript.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            },
+            _ => None,
+        };
+        let mut state = self.state();
+        if !state.dormant {
+            return Ok(());
+        }
+        state.dormant = false;
+        if let Some(stored) = stored {
+            let mut agents = Agents::new(&state.status.cwd);
+            for event in &stored.history {
+                agents.fold(event, 0);
+            }
+            if !stored.history.is_empty() {
+                agents.fold(
+                    &Event::Ended {
+                        reason: "reopened".into(),
+                    },
+                    0,
+                );
+            }
+            state.agents = agents;
+            state.history = stored.history;
+            state.status.context_tokens = stored.context;
+        }
+        state.version += 1;
+        state.listeners.retain(|s| s.send(Update::Woke).is_ok());
+        Ok(())
+    }
+
+    /// Its "don't ask again" rules, as they were kept: for a session
+    /// reopened after a restart.
+    pub fn set_rules(&self, rules: Vec<Rule>) {
+        self.state().rules = rules;
     }
 
     /// The stored transcript of the chat this session was opened from.
@@ -234,6 +351,8 @@ impl Session {
             status: state.status.clone(),
             waiting: !state.pending.is_empty(),
             version: state.version,
+            dormant: state.dormant,
+            rules: state.rules.clone(),
         }
     }
 
@@ -292,6 +411,8 @@ impl Session {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let closed = || io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
+        // A dormant session reads its chat again first.
+        self.wake_held()?;
         let mut state = self.state();
         if state.closed {
             return Err(closed());

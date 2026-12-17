@@ -1,18 +1,21 @@
 //! The threads the server holds, kept in `<home>/threads.json` so the
 //! next server holds them again: after `h7 stop`, a crash or an upgrade,
-//! every thread that had a chat is listed again and reopens where it was.
+//! every thread that had a chat is listed again, dormant, and resumes
+//! where it was once used.
 //!
 //! Only what Claude does not keep is written: each chat's id and folder,
-//! its model, mode and effort, and whether a plugin started it in the
-//! background. The chat itself is in Claude's files; a reopened thread
-//! loads it, and its `claude` starts with `--resume` once a message needs
-//! it. A thread closed with `session.close`, or dropped as idle, is
-//! forgotten.
+//! its first message (its title until the chat is read), model, mode,
+//! effort, "don't ask again" rules, and whether a plugin started it in the
+//! background. The chat itself is in Claude's files; a dormant thread
+//! reads it when a window opens it or a message comes, and its `claude`
+//! starts with `--resume`. Only a thread closed with `session.close` is
+//! forgotten (or one dropped before it ever had a chat).
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use h7_core::Rule;
 use h7_protocol::Background;
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +38,12 @@ pub struct Kept {
     /// last is not kept).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Background>,
+    /// Its first message, the title until its chat is read again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Its "don't ask again" rules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<Rule>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -94,6 +103,14 @@ mod tests {
                 mode: Some("plan".into()),
                 effort: Some("high".into()),
                 background: None,
+                title: Some("fix the build".into()),
+                rules: vec![
+                    Rule::Tool("Edit".into()),
+                    Rule::Command {
+                        tool: "Bash".into(),
+                        words: vec!["cargo".into(), "test".into()],
+                    },
+                ],
             },
             Kept {
                 chat_id: "c2".into(),
@@ -107,6 +124,8 @@ mod tests {
                     started_at: 5,
                     ..Default::default()
                 }),
+                title: None,
+                rules: Vec::new(),
             },
         ];
         write(home.path(), &threads).unwrap();

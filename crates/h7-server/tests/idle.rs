@@ -1,4 +1,5 @@
-//! Sessions nobody uses are dropped; the chat reopens with `--resume`.
+//! Sessions nobody uses go dormant: their `claude` stops, but they stay
+//! listed, and the next message resumes them with `--resume`.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -33,10 +34,25 @@ async fn session_ids(client: &mut Client) -> Vec<Value> {
         .collect()
 }
 
-async fn wait_gone(client: &mut Client, id: &Value) {
+async fn record(client: &mut Client, id: &Value) -> Option<Value> {
+    let listed = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    (listed["sessions"].as_array().unwrap().iter())
+        .find(|s| &s["session_id"] == id)
+        .cloned()
+}
+
+/// Waits for session `id` to go dormant; it stays listed.
+async fn wait_dormant(client: &mut Client, id: &Value) -> Value {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while session_ids(client).await.contains(id) {
-        assert!(Instant::now() < deadline, "session {id} was not dropped");
+    loop {
+        let found = record(client, id).await.expect("the session is listed");
+        if found["dormant"] == true {
+            return found;
+        }
+        assert!(Instant::now() < deadline, "session {id} did not go dormant");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -64,7 +80,7 @@ fn stored_chat(server: &Server, dir: &Path) {
 }
 
 #[tokio::test]
-async fn a_session_nobody_uses_is_dropped_and_its_chat_reopens_with_resume() {
+async fn an_idle_session_goes_dormant_and_a_message_resumes_it() {
     let server = idle_server();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir);
@@ -81,24 +97,35 @@ async fn a_session_nobody_uses_is_dropped_and_its_chat_reopens_with_resume() {
 
     // Kept while a client is attached.
     tokio::time::sleep(Duration::from_millis(IDLE_MS * 3)).await;
-    assert!(session_ids(&mut a).await.contains(&id));
+    assert_ne!(record(&mut a, &id).await.unwrap()["dormant"], true);
 
     a.request(json!({"type":"session.detach","session_id":id}))
         .await
         .unwrap();
-    wait_gone(&mut a, &id).await;
+    let dormant = wait_dormant(&mut a, &id).await;
+    // Listed as it was.
+    assert_eq!(dormant["chat_id"], CHAT);
+    assert_ne!(dormant["title"], "");
+    assert_eq!(dormant["busy"], false);
     let log = fs::read_to_string(server.home.join("server.log")).unwrap();
-    assert!(log.contains("idle, dropped"), "{log}");
+    assert!(log.contains("idle, dormant"), "{log}");
+    // Its claude stopped.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(dir.join("fake-claude.log"))
+        .unwrap_or_default()
+        .contains("\"exit\"")
+    {
+        assert!(Instant::now() < deadline, "claude did not stop");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 
-    // The chat opens again in a new session, which resumes it in claude.
-    let reopened = a
-        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+    // A window opens it: the same session, its chat read again.
+    let attached = a
+        .request(json!({"type":"session.attach","session_id":id}))
         .await
         .unwrap();
-    let again = reopened["session"]["session_id"].clone();
-    assert_ne!(again, id);
-    assert_eq!(reopened["transcript"][0]["text"], "earlier question");
-    a.request(json!({"type":"session.send","session_id":again,"text":"more"}))
+    assert_eq!(attached["transcript"][0]["text"], "earlier question");
+    a.request(json!({"type":"session.send","session_id":id,"text":"more"}))
         .await
         .unwrap();
     a.events_until("turn_ended").await;
@@ -112,6 +139,47 @@ async fn a_session_nobody_uses_is_dropped_and_its_chat_reopens_with_resume() {
         .collect();
     assert_eq!(launches.len(), 2, "{launches:?}");
     assert!(launches[1].contains("--resume") && launches[1].contains(CHAT));
+    assert_ne!(record(&mut a, &id).await.unwrap()["dormant"], true);
+}
+
+#[tokio::test]
+async fn a_message_wakes_a_dormant_session_no_window_shows() {
+    let server = idle_server();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir);
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    a.request(json!({"type":"session.detach","session_id":id}))
+        .await
+        .unwrap();
+    wait_dormant(&mut a, &id).await;
+    // Sent to without a window: it wakes, and a window that comes later
+    // gets the stored chat and the new turn, in order.
+    a.request(json!({"type":"session.send","session_id":id,"text":"more"}))
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while record(&mut a, &id).await.unwrap()["busy"] == true
+        || !fs::read_to_string(dir.join("fake-claude.log"))
+            .unwrap_or_default()
+            .contains("--resume")
+    {
+        assert!(Instant::now() < deadline, "the turn did not run");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let attached = a
+        .request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+    let texts: Vec<&str> = (attached["transcript"].as_array().unwrap().iter())
+        .filter(|e| e["kind"] == "user")
+        .filter_map(|e| e["text"].as_str())
+        .collect();
+    assert_eq!(texts, ["earlier question", "more"]);
 }
 
 #[tokio::test]
@@ -147,14 +215,13 @@ async fn a_session_waiting_for_an_approval_is_kept_without_clients() {
     b.request(json!({"type":"session.detach","session_id":id}))
         .await
         .unwrap();
-    wait_gone(&mut b, &id).await;
+    wait_dormant(&mut b, &id).await;
 }
 
-// Idle sessions dropped together stop side by side: one slow `claude`
-// after another held the opening lock (and Ctrl+R in every window) for
-// the sum of their exits.
+// Idle sessions resting together stop side by side, not one slow
+// `claude` after another.
 #[tokio::test]
-async fn idle_sessions_dropped_together_stop_side_by_side() {
+async fn idle_sessions_resting_together_stop_side_by_side() {
     const LINGER_MS: u64 = 800;
     let server = idle_server();
     let mut a = server.client().await;
@@ -174,27 +241,28 @@ async fn idle_sessions_dropped_together_stop_side_by_side() {
         dirs.push(dir);
     }
     // All four go idle at once when the window goes.
+    let left = Instant::now();
     drop(a);
     let mut b = server.client().await;
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !session_ids(&mut b).await.is_empty() {
-        assert!(Instant::now() < deadline, "the sessions were not dropped");
+    loop {
+        let listed = b.request(json!({"type":"sessions.list"})).await.unwrap();
+        let all = listed["sessions"].as_array().unwrap();
+        if all.len() == 4 && all.iter().all(|s| s["dormant"] == true) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the sessions did not go dormant");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let gone = Instant::now();
-    let exited = |dir: &Path| {
-        fs::read_to_string(dir.join("fake-claude.log"))
-            .unwrap_or_default()
-            .contains("\"exit\"")
-    };
-    while !dirs.iter().all(|d| exited(d)) {
-        assert!(Instant::now() < deadline, "a claude did not exit");
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    // Each went dormant once its claude exited.
+    for dir in &dirs {
+        let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default();
+        assert!(log.contains("\"exit\""), "{log}");
     }
-    // One after another would take four lingers.
-    let took = gone.elapsed();
+    // One after another would take four lingers after the idle time.
+    let took = left.elapsed();
     assert!(
-        took < Duration::from_millis(LINGER_MS * 3),
+        took < Duration::from_millis(IDLE_MS + LINGER_MS * 3),
         "they stopped one after another: {took:?}"
     );
 }

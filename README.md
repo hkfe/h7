@@ -105,7 +105,9 @@ The first `h7` starts `h7-server`; it keeps running after windows close
 until `h7 stop`. Open windows ride out a restart: they reconnect (starting
 the server again if needed) and reopen their chats, and the new server
 lists every thread that had a chat again, starting each one's `claude`
-only when it is used.
+only when it is used. A thread left with no window for 30 minutes goes
+dormant the same way: its `claude` stops, it stays listed, and it resumes
+when used; only closing it forgets it.
 
 H7 keeps its data in `~/.h7` (`%USERPROFILE%\.h7` on Windows), or in
 `H7_HOME`: `config.toml`, `chats.json` (names and pins), `threads.json`
