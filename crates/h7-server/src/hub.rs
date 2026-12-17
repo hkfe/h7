@@ -61,8 +61,9 @@ struct Live {
     /// The seq of the newest event.
     seq: u64,
     /// The transcript: the stored chat, then every live event except the
-    /// deltas of blocks that have finished.
-    log: Vec<Event>,
+    /// deltas of blocks that have finished. Each fits a line (see
+    /// [`events::fit`]); shared, so an attach copies pointers, not events.
+    log: Vec<Arc<Event>>,
     clients: BTreeMap<u64, Conn>,
     /// When a client last came or went, or the session last had an event.
     active: Instant,
@@ -128,14 +129,16 @@ impl Hub {
             .filter_map(events::convert)
             .collect();
         // The subagents and todos a stored chat had, as live ones are kept.
-        log.extend(session.agents().iter().map(|agent| Event::Agent {
-            agent: events::agent(agent),
+        log.extend(session.agents().iter().map(|agent| {
+            events::fit(Event::Agent {
+                agent: events::agent(agent),
+            })
         }));
         let todos = session.todos();
         if !todos.is_empty() {
-            log.push(Event::Todos {
+            log.push(events::fit(Event::Todos {
                 todos: events::todos(&todos),
-            });
+            }));
         }
         let reopened = !log.is_empty();
         let snapshot = session.snapshot();
@@ -147,6 +150,7 @@ impl Hub {
             busy: snapshot.status.busy,
         };
         let first_user = log.iter().find_map(first_user);
+        let log: Vec<Arc<Event>> = log.into_iter().map(Arc::new).collect();
         let mut state = self.state();
         state.next += 1;
         let id = format!("s{}", state.next);
@@ -427,6 +431,8 @@ impl Hub {
     /// subagent's own events are sent but not logged (`session.agent`
     /// returns them); an `agent` or `todos` event replaces the one before it.
     pub fn publish(&self, session_id: &str, events: Vec<Event>) {
+        // Every event the log keeps fits a line, cut outside the lock.
+        let events: Vec<Event> = events.into_iter().map(events::fit).collect();
         let mut state = self.state();
         let Some(live) = state.sessions.get_mut(session_id) else {
             return;
@@ -483,18 +489,18 @@ impl Hub {
                     ..
                 } => {
                     live.cut.insert(request_id.clone());
-                    live.log.push(event.clone());
+                    live.log.push(Arc::new(event.clone()));
                 }
                 Event::Agent { agent } => {
                     live.log
-                        .retain(|e| !matches!(e, Event::Agent { agent: a } if a.id == agent.id));
-                    live.log.push(event.clone());
+                        .retain(|e| !matches!(&**e, Event::Agent { agent: a } if a.id == agent.id));
+                    live.log.push(Arc::new(event.clone()));
                 }
                 Event::Todos { .. } => {
-                    live.log.retain(|e| !matches!(e, Event::Todos { .. }));
-                    live.log.push(event.clone());
+                    live.log.retain(|e| !matches!(&**e, Event::Todos { .. }));
+                    live.log.push(Arc::new(event.clone()));
                 }
-                _ => live.log.push(event.clone()),
+                _ => live.log.push(Arc::new(event.clone())),
             }
             for conn in live.clients.values() {
                 conn.send(ServerMessage::Event {
@@ -658,7 +664,7 @@ impl Hub {
     /// Drops the sessions idle for `timeout`; their `claude` processes stop
     /// outside the lock.
     fn drop_idle(&self, timeout: Duration) {
-        let _opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
+        let opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
         let idle = |live: &Live, snapshot: &Snapshot| {
             live.clients.is_empty()
                 && live.active.elapsed() >= timeout
@@ -684,14 +690,29 @@ impl Hub {
             }
         }
         drop(state);
-        for (id, live) in dropped {
-            log::write(format!("session {id}: idle, dropped"));
-            // Scripts hear of it once it is gone (`h7.sessions()` no
-            // longer lists it).
-            let session = live.session.clone();
-            drop(live);
-            // Stopped even if scripts keep a handle to it.
-            session.close();
+        // Side by side, as each may take a moment to exit: the opening
+        // lock is held about one grace period, however many there are.
+        let closed: Vec<(String, Session)> = thread::scope(|scope| {
+            let closing: Vec<_> = (dropped.into_iter())
+                .map(|(id, live)| {
+                    scope.spawn(move || {
+                        log::write(format!("session {id}: idle, dropped"));
+                        let session = live.session.clone();
+                        drop(live);
+                        // Stopped even if scripts keep a handle to it.
+                        session.close();
+                        (id, session)
+                    })
+                })
+                .collect();
+            (closing.into_iter())
+                .filter_map(|closing| closing.join().ok())
+                .collect()
+        });
+        drop(opening);
+        // Scripts hear of them once they are gone (`h7.sessions()` no
+        // longer lists them).
+        for (id, session) in closed {
             self.plugins.told(&id, session, "dropped");
         }
     }
