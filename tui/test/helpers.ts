@@ -18,6 +18,8 @@ export function freshAddress(): string {
 
 export interface World {
   server: MockServer
+  /** Where the mock server listens: other windows connect there. */
+  address: string
   client: Client
   app: App
   /** Turns ended so far. */
@@ -44,6 +46,7 @@ export async function world(script: Script = demo, cwd = "/work/demo", options: 
   await app.open()
   return {
     server,
+    address,
     client,
     app,
     turns: () => turns,

@@ -140,11 +140,17 @@ export class MockServer {
     this.write(c, { type: "error", id, code, message })
   }
 
-  /** Changes the session's record and sends it whole, with a higher rev. */
+  /** Changes the session's record and sends it whole, with a higher rev: to its clients, and to every client as news. */
   update(session: Session, change: Partial<SessionInfo>) {
     session.info = { ...session.info, ...change, rev: (session.info.rev ?? 0) + 1 }
     const event: Event = { kind: "session_updated", session: session.info }
     for (const c of session.clients) this.write(c, { type: "event", session_id: session.info.session_id, seq: session.seq, event })
+    this.tell([session.info])
+  }
+
+  /** Tells every client of sessions changed or removed, as the server does. */
+  private tell(sessions: SessionInfo[], removed: string[] = []) {
+    for (const c of this.connections) if (c.helloDone) this.write(c, { type: "sessions_changed", sessions, removed })
   }
 
   private emit(session: Session, event: Event) {
@@ -162,7 +168,8 @@ export class MockServer {
     if (m.type === "hello") {
       if (m.protocol !== PROTOCOL) return this.error(c, m.id, "protocol_mismatch", `protocol ${m.protocol} is not ${PROTOCOL}`)
       c.helloDone = true
-      return this.write(c, { type: "hello_ok", id: m.id, protocol: PROTOCOL, server_version: "0.1.0-mock" })
+      this.write(c, { type: "hello_ok", id: m.id, protocol: PROTOCOL, server_version: "0.1.0-mock" })
+      return this.write(c, { type: "sessions_changed", sessions: [...this.sessions.values()].map((x) => x.info), full: true })
     }
     if (!c.helloDone) return this.error(c, m.id, "bad_request", "say hello first")
     const session = "session_id" in m && m.session_id ? this.sessions.get(m.session_id) : undefined
@@ -207,7 +214,8 @@ export class MockServer {
           pieces: new Map(),
         }
         this.sessions.set(id, s)
-        return this.ok(c, m.id, { session: s.info, transcript: s.transcript, more: false })
+        this.ok(c, m.id, { session: s.info, transcript: s.transcript, more: false, seq: s.seq })
+        return this.tell([s.info])
       }
       case "session.attach":
         if (!needSession()) return
@@ -215,12 +223,22 @@ export class MockServer {
       case "session.detach":
         if (!needSession()) return
         session!.clients.delete(c)
-        session!.info.attached_clients = session!.clients.size
-        return this.ok(c, m.id)
-      case "session.close":
+        this.ok(c, m.id)
+        return this.update(session!, { attached_clients: session!.clients.size })
+      case "session.close": {
         if (!needSession()) return
+        const s = session!
+        // As the server does: with `if_unused`, a session anyone used is only left.
+        const used = [...s.clients].some((x) => x !== c) || s.transcript.length > 0 || s.info.busy || s.info.waiting || s.info.chat_id !== undefined
+        if (m.if_unused && used) {
+          s.clients.delete(c)
+          this.ok(c, m.id, { closed: false })
+          return this.update(s, { attached_clients: s.clients.size })
+        }
         this.sessions.delete(m.session_id)
-        return this.ok(c, m.id)
+        this.ok(c, m.id, { closed: true })
+        return this.tell([], [m.session_id])
+      }
       case "session.send":
         if (!needSession()) return
         if (session!.info.busy) return this.error(c, m.id, "busy", "a turn is running")
@@ -291,8 +309,9 @@ export class MockServer {
   /** Attaches `c`: the reply, then the session's status and panel pieces. */
   private attach(c: Connection, id: number, s: Session) {
     s.clients.add(c)
-    s.info.attached_clients = s.clients.size
-    this.ok(c, id, { session: s.info, transcript: s.transcript })
+    s.info = { ...s.info, attached_clients: s.clients.size, rev: (s.info.rev ?? 0) + 1 }
+    this.ok(c, id, { session: s.info, transcript: s.transcript, more: false, seq: s.seq })
+    this.tell([s.info])
     for (const piece of s.pieces.values()) {
       this.write(c, { type: "ui", ui_id: `ui-${this.nextId++}`, session_id: s.info.session_id, piece })
     }
@@ -414,7 +433,10 @@ export class MockServer {
         }
         this.emit(s, event)
         if (event.kind === "approval_needed" || event.kind === "question") {
-          const reply = await new Promise<ClientMessage>((resolve) => s.waiting.set(event.request_id, resolve))
+          const asked = new Promise<ClientMessage>((resolve) => s.waiting.set(event.request_id, resolve))
+          this.update(s, { waiting: true })
+          const reply = await asked
+          this.update(s, { waiting: s.waiting.size > 0 })
           if (s.turn !== turn) return false
           if (reply.type === "session.approve" && reply.decision === "deny") {
             await play(step.denied ?? [{ event: { kind: "text", text: "OK, I won't." } }])
@@ -433,7 +455,10 @@ export class MockServer {
   private endTurn(s: Session, interrupted: boolean) {
     s.turn++
     for (const request_id of s.waiting.keys()) this.emit(s, { kind: "approval_cancelled", request_id })
-    s.waiting.clear()
+    if (s.waiting.size > 0) {
+      s.waiting.clear()
+      this.update(s, { waiting: false })
+    }
     if (interrupted) this.emit(s, { kind: "notice", text: "interrupted", level: "info" })
     this.emit(s, { kind: "turn_ended", usage: {}, cost_usd: 0.01, duration_ms: 1200, context_used: 8000, context_window: 200000 })
     s.info.busy = false

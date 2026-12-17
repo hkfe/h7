@@ -24,7 +24,9 @@ H7 is a preview (iteration 02). See [Status](#status).
 - **Chats outlive the window.** `h7` is a thin client. One `h7-server` per
   machine owns every chat: close the terminal and the turn keeps going;
   open the chat again, from any number of windows at once, and you see it
-  live. A chat nobody has open and that is not running sleeps after 30
+  live. Every window knows every thread: the status line shows
+  `◆ 2 need you` when other threads wait for an approval or a question.
+  A chat nobody has open and that is not running sleeps after 30
   minutes and resumes (`claude --resume`) when opened.
 - **Nothing to migrate.** H7 keeps no copy of your chats. It lists Claude
   Code's own sessions, so `h7 --resume` opens any Claude Code chat and

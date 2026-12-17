@@ -1,7 +1,7 @@
 // The TUI's state and what keys do. Everything it shows comes from the
 // server; it decides nothing but what to draw and which request to send.
 
-import type { ChatsChangedMessage, EventMessage, Request, Results, UiMessage } from "../connection/client"
+import type { ChatsChangedMessage, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "../connection/client"
 import { Burst, type Input } from "../input/burst"
 import { clipboardImage, filesIn, fuzzy, imageOf, mention, mentionAt, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft } from "../input/composer"
@@ -68,6 +68,8 @@ export interface Server {
   onUi(handler: (message: UiMessage) => void): void
   /** Renames and pins of any chat; older or fake servers may not have it. */
   onChats?(handler: (message: ChatsChangedMessage) => void): void
+  /** Every session the server holds, as they come, change and go. */
+  onSessions?(handler: (message: SessionsChangedMessage) => void): void
 }
 
 export type Card =
@@ -154,6 +156,8 @@ export class App {
   readonly version: string
   readonly home: string
   session: SessionInfo | undefined
+  /** Every session the server holds, any window's, by id: the newest record of each. */
+  threads = new Map<string, SessionInfo>()
   transcript: Transcript
   composer = new Composer()
   burst = new Burst()
@@ -279,6 +283,7 @@ export class App {
     server.onEvent((message) => this.event(message))
     server.onUi((message) => this.ui(message))
     server.onChats?.((message) => this.chatChanged(message.chat))
+    server.onSessions?.((message) => this.sessionsChanged(message))
   }
 
   /** Called after every change. */
@@ -483,6 +488,30 @@ export class App {
     this.changed()
   }
 
+  /** Sessions came, changed or went: the store keeps the newest record of each. */
+  private sessionsChanged(message: SessionsChangedMessage) {
+    if (message.full) this.threads.clear()
+    for (const info of message.sessions) this.keepRecord(info)
+    for (const id of message.removed ?? []) this.threads.delete(id)
+    this.changed()
+  }
+
+  /** Keeps `info` if it is newer than what the store has; the shown session takes it too. */
+  private keepRecord(info: SessionInfo) {
+    const known = this.threads.get(info.session_id)
+    if (known && (known.rev ?? 0) > (info.rev ?? 0)) return
+    this.threads.set(info.session_id, info)
+    const session = this.session
+    if (session?.session_id === info.session_id && (info.rev ?? 0) > (session.rev ?? -1)) this.session = { ...info }
+  }
+
+  /** Threads other than this window's whose approval or question waits for an answer. */
+  needYou(): number {
+    let n = 0
+    for (const info of this.threads.values()) if (info.waiting && info.session_id !== this.session?.session_id) n++
+    return n
+  }
+
   /** True while a subagent runs. */
   agentsRunning(): boolean {
     for (const agent of this.agents.values()) if (agent.state === "running" || agent.state === "waiting") return true
@@ -657,6 +686,7 @@ export class App {
       }
     }
     this.session = session
+    this.keepRecord(session)
     this.cards = []
     this.endEdit()
     // The server replays the session's status and panel pieces after the reply.
@@ -795,7 +825,7 @@ export class App {
       case "session_updated":
         // The server's record wins, by its version: the top line, the mode
         // line and the lists draw from it.
-        if (session && event.session.rev > (session.rev ?? -1)) this.session = { ...event.session }
+        this.keepRecord(event.session)
         break
       case "started":
         if (session) {
@@ -1549,22 +1579,17 @@ export class App {
   }
 
   /**
-   * Lets the shown session go: one nobody wrote in, that no other window
-   * shows, is closed (it would only wait to be dropped as idle); any other
+   * Lets the shown session go: one nobody wrote in here is closed if the
+   * server finds nobody used it at all (it would only wait to be dropped
+   * as idle); the server checks, as another window may be on it. Any other
    * is detached and keeps running.
    */
   private leave(session: SessionInfo): Promise<unknown> {
-    // Its latest record, while it is still the one shown.
-    const now = this.session?.session_id === session.session_id ? this.session : undefined
-    const unused =
-      now !== undefined &&
-      !now.chat_id &&
-      !now.busy &&
-      !now.waiting &&
-      !now.background &&
-      now.attached_clients <= 1 &&
-      this.transcript.items.length === 0
-    const type = unused ? "session.close" : "session.detach"
-    return this.server.request({ type, session_id: session.session_id }).catch(() => {})
+    const shown = this.session?.session_id === session.session_id
+    const fresh = shown && !this.session?.chat_id && this.transcript.items.length === 0
+    const request: Request = fresh
+      ? { type: "session.close", session_id: session.session_id, if_unused: true }
+      : { type: "session.detach", session_id: session.session_id }
+    return this.server.request(request).catch(() => {})
   }
 }
