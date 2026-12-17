@@ -69,6 +69,11 @@ fn main() -> ExitCode {
         }
         Err(e) => return fail(format!("cannot lock {}: {e}", home.display())),
     };
+    // What a client asks this server to prove it knows (see `transport`).
+    let key: Arc<str> = match transport::server_key(&home) {
+        Ok(key) => key.into(),
+        Err(e) => return fail(format!("cannot read the server key: {e}")),
+    };
     job::contain_children();
     match seed::seed(&home) {
         Ok(report) => report
@@ -85,17 +90,22 @@ fn main() -> ExitCode {
         .enable_all()
         .build();
     match runtime {
-        Ok(runtime) => runtime.block_on(serve(&home, core)),
+        Ok(runtime) => runtime.block_on(serve(&home, core, key)),
         Err(e) => fail(format!("cannot start: {e}")),
     }
 }
 
-async fn serve(home: &Path, core: Core) -> ExitCode {
+async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     let endpoint = transport::endpoint(home);
     // The home's lock is held: nobody else binds or cleans up the pipe.
     let mut listener = match Listener::bind(&endpoint) {
         Ok(Some(listener)) => listener,
-        Ok(None) => return fail(format!("another server listens on {}", endpoint.display())),
+        Ok(None) => {
+            return fail(format!(
+                "{} is taken: another server, or another program, has it",
+                endpoint.display()
+            ));
+        }
         Err(e) => return fail(format!("cannot listen on {}: {e}", endpoint.display())),
     };
     log::write(format!(
@@ -118,7 +128,12 @@ async fn serve(home: &Path, core: Core) -> ExitCode {
         tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok(stream) => {
-                    tokio::spawn(conn::serve(stream, Arc::clone(&hub), Arc::clone(&stop)));
+                    tokio::spawn(conn::serve(
+                        stream,
+                        Arc::clone(&hub),
+                        Arc::clone(&stop),
+                        Arc::clone(&key),
+                    ));
                 }
                 Err(e) => log::write(format!("accept failed: {e}")),
             },

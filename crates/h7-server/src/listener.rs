@@ -21,7 +21,8 @@ mod windows {
     }
 
     impl Listener {
-        /// Creates the pipe. `None` if another server has it.
+        /// Creates the pipe. `None` if its name is taken: by another server, or
+        /// by another program (another user can create any free name).
         pub fn bind(endpoint: &Path) -> io::Result<Option<Listener>> {
             let name = endpoint.to_string_lossy().into_owned();
             match ServerOptions::new().first_pipe_instance(true).create(&name) {

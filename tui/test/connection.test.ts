@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test"
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs"
 import { createServer } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 import { MockServer } from "../mock/server"
+import { KEY_FILE, serverKey, serverProof } from "../src/connection/address"
 import { Client, type EventMessage, ServerError } from "../src/connection/client"
 import { encode } from "../src/connection/lines"
 import { connectOrStart } from "../src/connection/start"
@@ -171,6 +175,81 @@ test("startup starts the server when nothing listens, then retries", async () =>
   } finally {
     client.close()
     await server.close()
+  }
+})
+
+test("the server key is made once per home and kept", () => {
+  const home = join(mkdtempSync(join(tmpdir(), "h7-test-")), "h7")
+  const key = serverKey(home)
+  expect(key).toMatch(/^[0-9a-f]{64}$/)
+  expect(serverKey(home)).toBe(key)
+  expect(readFileSync(join(home, KEY_FILE), "utf8")).toBe(key)
+  expect(readdirSync(home)).toEqual([KEY_FILE])
+  // As h7-protocol's transport::proof computes it.
+  expect(serverProof("k", "n")).toBe("eeb742228baf2de9ddb5f27076ff202201ac1deb482573362256b0fd7bba1ed3")
+})
+
+/** A server that answers hello with `proof(nonce)`, recording each hello. */
+async function prover(address: string, proof: (nonce: string) => string | undefined) {
+  const hellos: Record<string, unknown>[] = []
+  const server = createServer((socket) => {
+    let buffer = ""
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString()
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        const message = JSON.parse(line)
+        if (message.type !== "hello") continue
+        hellos.push(message)
+        const answer = proof(message.nonce)
+        socket.write(
+          encode({ type: "hello_ok", id: message.id, protocol: 4, server_version: "x", ...(answer ? { proof: answer } : {}) }),
+        )
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  return { server, hellos }
+}
+
+// The pipe's name can be guessed, and on Windows another user can create
+// it before our server does: a window must not send them its prompts.
+test("startup refuses a server that cannot prove it knows the home's key", async () => {
+  const address = freshAddress()
+  const key = "ab".repeat(32)
+  const { server, hellos } = await prover(address, () => "0".repeat(64))
+  let started = false
+  try {
+    const error = await connectOrStart({ address, key, start: () => (started = true) }).catch((e) => e)
+    expect(String(error)).toContain("not your h7-server")
+    expect(started).toBe(false)
+    expect(typeof hellos[0]?.nonce).toBe("string")
+    // One that says nothing about the key is refused too.
+    const silentAddress = freshAddress()
+    const silent = await prover(silentAddress, () => undefined)
+    const quiet = await Client.connect(silentAddress, undefined, key).catch((e) => e)
+    silent.server.close()
+    expect(String(quiet)).toContain("not your h7-server")
+  } finally {
+    server.close()
+  }
+})
+
+test("startup uses a server that proves it knows the home's key", async () => {
+  const address = freshAddress()
+  const key = "cd".repeat(32)
+  const { server, hellos } = await prover(address, (nonce) => serverProof(key, nonce))
+  try {
+    const client = await connectOrStart({ address, key, start: () => {} })
+    client.close()
+    // Each connection proves it afresh.
+    const again = await Client.connect(address, undefined, key)
+    again.close()
+    expect(hellos.map((h) => h.nonce)).toHaveLength(2)
+    expect(hellos[0]?.nonce).not.toBe(hellos[1]?.nonce)
+  } finally {
+    server.close()
   }
 })
 

@@ -6,7 +6,7 @@
 export const PROTOCOL = 4
 
 export type ClientMessage =
-  | { "type": "hello", id: number, protocol: number, client: string, version: string }
+  | { "type": "hello", id: number, protocol: number, client: string, version: string, nonce?: string }
   | { "type": "chats.list", id: number, cwd: string, scope: Scope }
   | { "type": "session.open", id: number, chat_id?: string, cwd: string }
   | { "type": "session.attach", id: number, session_id: string }
@@ -28,7 +28,7 @@ export type ClientMessage =
   | { "type": "server.stop", id: number }
 
 export type ServerMessage =
-  | { "type": "hello_ok", id: number, protocol: number, server_version: string, instance?: string }
+  | { "type": "hello_ok", id: number, protocol: number, server_version: string, instance?: string, proof?: string }
   | { "type": "ok", id: number, result: unknown }
   | { "type": "error", id?: number, code: ErrorCode, message: string }
   | { "type": "event", session_id: string, seq: number, event: Event }

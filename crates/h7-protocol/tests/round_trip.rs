@@ -24,8 +24,19 @@ fn client_messages() {
             protocol: PROTOCOL,
             client: "h7-tui".into(),
             version: "0.1.0".into(),
+            nonce: String::new(),
         },
         json!({"type":"hello","id":1,"protocol":PROTOCOL,"client":"h7-tui","version":"0.1.0"}),
+    );
+    check(
+        C::Hello {
+            id: 1,
+            protocol: PROTOCOL,
+            client: "h7-tui".into(),
+            version: "0.1.0".into(),
+            nonce: "ab12".into(),
+        },
+        json!({"type":"hello","id":1,"protocol":PROTOCOL,"client":"h7-tui","version":"0.1.0","nonce":"ab12"}),
     );
     check(
         C::ChatsList {
@@ -226,8 +237,19 @@ fn server_messages() {
             protocol: 2,
             server_version: "0.1.0".into(),
             instance: "42-7".into(),
+            proof: String::new(),
         },
         json!({"type":"hello_ok","id":1,"protocol":2,"server_version":"0.1.0","instance":"42-7"}),
+    );
+    check(
+        S::HelloOk {
+            id: 1,
+            protocol: 2,
+            server_version: "0.1.0".into(),
+            instance: "42-7".into(),
+            proof: "cd34".into(),
+        },
+        json!({"type":"hello_ok","id":1,"protocol":2,"server_version":"0.1.0","instance":"42-7","proof":"cd34"}),
     );
     // An older server says no instance.
     let old: S = serde_json::from_value(

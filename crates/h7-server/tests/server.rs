@@ -379,6 +379,28 @@ async fn commands_list_has_the_projects_claude_commands() {
     )));
 }
 
+// The pipe's name can be guessed and, on Windows, taken by another user
+// first. A window tells its own server by the proof of the home's key.
+#[tokio::test]
+async fn hello_proves_the_server_knows_the_homes_key() {
+    let server = Server::start();
+    let mut client = support::Client::connect(&server.endpoint).await;
+    let reply = client
+        .request(json!({"type":"hello","protocol":h7_protocol::PROTOCOL,
+            "client":"t","version":"0","nonce":"0123abcd"}))
+        .await
+        .unwrap();
+    let key = fs::read_to_string(server.home.join(h7_protocol::transport::KEY_FILE)).unwrap();
+    assert_eq!(key.len(), 64);
+    assert_eq!(
+        reply["proof"],
+        h7_protocol::transport::proof(&key, "0123abcd")
+    );
+    // A client that sends no nonce gets no proof.
+    let mut plain = support::Client::connect(&server.endpoint).await;
+    assert!(plain.hello().await.get("proof").is_none());
+}
+
 #[tokio::test]
 async fn one_server_per_home_and_server_stop_ends_it() {
     let mut server = Server::start();

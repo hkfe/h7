@@ -16,7 +16,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use h7_protocol::framing::{MAX_LINE, encode, too_long};
-use h7_protocol::{ClientMessage, ErrorCode, Event, PROTOCOL, ServerMessage, SessionInfo};
+use h7_protocol::{
+    ClientMessage, ErrorCode, Event, PROTOCOL, ServerMessage, SessionInfo, transport,
+};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -218,7 +220,8 @@ impl Conn {
 }
 
 /// Serves one client until it disconnects (or asks the server to stop).
-pub async fn serve<S>(stream: S, hub: Arc<Hub>, stop: Arc<Notify>)
+/// `key` is the home's server key, to prove this is its server.
+pub async fn serve<S>(stream: S, hub: Arc<Hub>, stop: Arc<Notify>, key: Arc<str>)
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
@@ -239,7 +242,7 @@ where
     let writer = tokio::spawn(write_all(write, queue, Arc::clone(&backlog)));
     log::write(format!("client {} connected", conn.id));
     let stopping = tokio::select! {
-        stopping = read_all(read, &conn, &hub) => Some(stopping),
+        stopping = read_all(read, &conn, &hub, &key) => Some(stopping),
         _ = backlog.stalled() => None,
     };
     // What is queued goes out, unless the client stops reading: then it
@@ -283,7 +286,7 @@ where
 }
 
 /// Reads requests until the client goes. True if it asked to stop.
-async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>) -> bool {
+async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key: &str) -> bool {
     let mut reader = BufReader::new(read);
     let mut greeted = false;
     loop {
@@ -305,7 +308,13 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>) -> 
                 continue;
             }
         };
-        if let ClientMessage::Hello { id, protocol, .. } = message {
+        if let ClientMessage::Hello {
+            id,
+            protocol,
+            nonce,
+            ..
+        } = message
+        {
             if protocol != PROTOCOL {
                 // An older window would show a long chat cut short, so it
                 // is told to update rather than served.
@@ -326,6 +335,11 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>) -> 
                 protocol: PROTOCOL,
                 server_version: env!("CARGO_PKG_VERSION").into(),
                 instance: instance().into(),
+                proof: if nonce.is_empty() {
+                    String::new()
+                } else {
+                    transport::proof(key, &nonce)
+                },
             });
             // Every thread there is, before anything about one of them.
             let (hub, greeted_conn) = (Arc::clone(hub), conn.clone());
