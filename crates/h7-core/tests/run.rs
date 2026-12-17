@@ -14,7 +14,7 @@ fn fake_gh(dir: &std::path::Path) -> PathBuf {
         .ancestors()
         .find(|d| {
             d.join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX))
-                .exists()
+                .is_file()
         })
         .expect("fake-claude is not built: run `cargo build -p fake-claude`");
     let suffix = std::env::consts::EXE_SUFFIX;
