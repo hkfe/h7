@@ -52,6 +52,81 @@ pub fn setting(home: &Path, key: &str) -> Option<toml::Value> {
     Some(value.clone())
 }
 
+/// Whether config.toml's `[plugins.allowed]` lets `plugin` have `permission`.
+pub fn allowed(home: &Path, plugin: &str, permission: &str) -> bool {
+    setting(home, "plugins.allowed")
+        .and_then(|t| t.get(plugin).and_then(|v| v.as_array().cloned()))
+        .is_some_and(|list| list.iter().any(|v| v.as_str() == Some(permission)))
+}
+
+/// Records in config.toml that the user let `plugin` have `permission`:
+/// `name = ["model"]` under `[plugins.allowed]`. The rest of the file,
+/// comments included, stays as it is.
+pub fn allow(home: &Path, plugin: &str, permission: &str) -> io::Result<()> {
+    let path = home.join("config.toml");
+    let text = fs::read_to_string(&path).unwrap_or_default();
+    let mut list: Vec<String> = setting(home, &format!("plugins.allowed.{plugin}"))
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect();
+    if list.iter().any(|p| p == permission) {
+        return Ok(());
+    }
+    list.push(permission.into());
+    let key = if plugin
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        plugin.to_string()
+    } else {
+        toml::Value::String(plugin.into()).to_string()
+    };
+    let line = format!(
+        "{key} = {}",
+        toml::Value::Array(list.into_iter().map(toml::Value::String).collect())
+    );
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let header = lines.iter().position(|l| l.trim() == "[plugins.allowed]");
+    match header {
+        Some(at) => {
+            // Its own line, replaced, or a new one at the end of the table.
+            let end = (at + 1..lines.len())
+                .find(|&i| lines[i].trim_start().starts_with('['))
+                .unwrap_or(lines.len());
+            let own = (at + 1..end).find(|&i| {
+                let l = lines[i].trim_start();
+                l.strip_prefix(key.as_str())
+                    .is_some_and(|rest| rest.trim_start().starts_with('='))
+            });
+            match own {
+                Some(i) => lines[i] = line,
+                None => {
+                    let last = (at + 1..end)
+                        .rev()
+                        .find(|&i| !lines[i].trim().is_empty())
+                        .unwrap_or(at);
+                    lines.insert(last + 1, line);
+                }
+            }
+        }
+        None => {
+            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push("[plugins.allowed]".into());
+            lines.push(line);
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    // Never write a file H7 cannot read back.
+    toml::from_str::<toml::Table>(&out)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    fs::write(&path, out)
+}
+
 /// What H7 keeps about a chat, keyed by Claude's session id in `chats.json`.
 /// Fields this version does not know are kept as they are: the folder may
 /// be shared with a newer H7.
@@ -145,6 +220,35 @@ pub fn save_extras(home: &Path, extras: &AllExtras) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn letting_a_plugin_use_the_model_is_saved_in_config_toml_keeping_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        assert!(!allowed(dir.path(), "autotitle", "model"));
+        allow(dir.path(), "autotitle", "model").unwrap();
+        assert_eq!(
+            fs::read_to_string(&config).unwrap(),
+            "[plugins.allowed]\nautotitle = [\"model\"]\n"
+        );
+        assert!(allowed(dir.path(), "autotitle", "model"));
+
+        let before = "# mine\nmodel = 'opus'\n\n[plugins]\ndisabled = ['saver']\n\n[plugins.allowed]\nold = [\"model\"]\n\n[working]\nevery_s = 2\n";
+        fs::write(&config, before).unwrap();
+        allow(dir.path(), "autotitle", "model").unwrap();
+        allow(dir.path(), "autotitle", "model").unwrap();
+        allow(dir.path(), "old", "run").unwrap();
+        assert_eq!(
+            fs::read_to_string(&config).unwrap(),
+            "# mine\nmodel = 'opus'\n\n[plugins]\ndisabled = ['saver']\n\n[plugins.allowed]\nold = [\"model\", \"run\"]\nautotitle = [\"model\"]\n\n[working]\nevery_s = 2\n"
+        );
+        assert!(allowed(dir.path(), "old", "run"));
+        assert!(!allowed(dir.path(), "saver", "model"));
+        assert_eq!(
+            setting(dir.path(), "working.every_s"),
+            Some(toml::Value::Integer(2))
+        );
+    }
 
     #[test]
     fn a_setting_is_found_by_its_dotted_key() {

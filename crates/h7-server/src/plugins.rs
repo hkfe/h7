@@ -10,8 +10,8 @@ use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_core::{Core, Session};
-use h7_lua::{ScriptCommand, Scripts, Setup, Size, Ui, UiPiece, next_ui_id};
+use h7_core::{Completion, Core, Session};
+use h7_lua::{ModelAccess, ScriptCommand, Scripts, Setup, Size, Ui, UiPiece, next_ui_id};
 use h7_protocol::{Event, Level};
 
 use crate::hub::Hub;
@@ -21,6 +21,63 @@ const BUILTIN: &str = include_str!("builtin.luau");
 
 /// How often script files are checked for changes.
 const RELOAD_CHECK: Duration = Duration::from_millis(500);
+
+/// How plugins in `cwd` ask a model: H7's default plugins may; others once
+/// the user said so (`[plugins.allowed]` in config.toml). A call runs the
+/// user's `claude` headless on its own thread, and its answer comes back
+/// to the plugin thread as a job.
+fn model_access(core: &Arc<Core>, hub: &Weak<Hub>, jobs: &Sender<Job>, cwd: &Path) -> ModelAccess {
+    let allowed = {
+        let core = Arc::clone(core);
+        move |plugin: &str| {
+            crate::seed::DEFAULTS.iter().any(|d| d.name == plugin)
+                || core.plugin_allowed(plugin, "model")
+        }
+    };
+    let allow = {
+        let core = Arc::clone(core);
+        move |plugin: &str| {
+            if let Err(e) = core.allow_plugin(plugin, "model") {
+                log::write(format!(
+                    "could not record that {plugin} may use the model: {e}"
+                ));
+            }
+        }
+    };
+    let start = {
+        let (core, hub, jobs, cwd) = (
+            Arc::clone(core),
+            hub.clone(),
+            jobs.clone(),
+            cwd.to_path_buf(),
+        );
+        move |id: u64, completion: Completion, session: Option<&Session>| {
+            let session_id = session.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
+            let folder = session
+                .map(|s| s.status().cwd)
+                .unwrap_or_else(|| cwd.clone());
+            let (program, jobs, cwd) = (core.claude_program(), jobs.clone(), cwd.clone());
+            thread::spawn(move || {
+                let timeout = h7_core::complete::TIMEOUT;
+                let result = h7_core::complete::complete(&program, &folder, &completion, timeout);
+                if let Err(e) = &result {
+                    log::write(format!("model call for a plugin: {e}"));
+                }
+                let _ = jobs.send(Job::Completed {
+                    cwd,
+                    session_id,
+                    id,
+                    result,
+                });
+            });
+        }
+    };
+    ModelAccess {
+        allowed: Arc::new(allowed),
+        allow: Arc::new(allow),
+        start: Arc::new(start),
+    }
+}
 
 /// What a script showed, and the session it is about.
 pub struct Shown {
@@ -39,6 +96,13 @@ enum Job {
         args: String,
         session: Option<(String, Session)>,
         reply: Sender<Option<Shown>>,
+    },
+    /// A model call a script made has its answer.
+    Completed {
+        cwd: PathBuf,
+        session_id: Option<String>,
+        id: u64,
+        result: Result<String, String>,
     },
     Event {
         session_id: String,
@@ -81,10 +145,12 @@ pub struct Plugins {
 impl Plugins {
     pub fn start(hub: Weak<Hub>, core: Arc<Core>) -> Plugins {
         let (jobs, queue) = mpsc::channel();
+        let later = jobs.clone();
         thread::spawn(move || {
             let mut host = Host {
                 hub,
                 core,
+                jobs: later,
                 runtimes: HashMap::new(),
                 picks: HashMap::new(),
             };
@@ -194,6 +260,8 @@ impl Plugins {
 struct Host {
     hub: Weak<Hub>,
     core: Arc<Core>,
+    /// For answers that come back later (model calls).
+    jobs: Sender<Job>,
     runtimes: HashMap<PathBuf, Scripts>,
     /// Open pick-lists: the folder whose runtime has it, and its session.
     picks: HashMap<String, (PathBuf, Option<String>)>,
@@ -219,6 +287,24 @@ impl Host {
                     .then(|| scripts.take_output())
                     .map(|ui| self.shown(&cwd, session_id, ui));
                 let _ = reply.send(shown);
+            }
+            Job::Completed {
+                cwd,
+                session_id,
+                id,
+                result,
+            } => {
+                let Some(scripts) = self.runtimes.get_mut(&cwd) else {
+                    return;
+                };
+                scripts.completed(id, result);
+                let ui = scripts.take_output();
+                if !ui.is_empty() {
+                    let shown = self.shown(&cwd, session_id, ui);
+                    if let Some(hub) = self.hub.upgrade() {
+                        hub.deliver(None, shown);
+                    }
+                }
             }
             Job::Event {
                 session_id,
@@ -288,6 +374,7 @@ impl Host {
     fn scripts(&mut self, cwd: &Path) -> &mut Scripts {
         let core = &self.core;
         let hub = self.hub.clone();
+        let model = model_access(core, &hub, &self.jobs, cwd);
         self.runtimes.entry(cwd.to_path_buf()).or_insert_with(|| {
             let disabled = core
                 .setting("plugins.disabled")
@@ -314,6 +401,7 @@ impl Host {
                         hub.chat_changed(id)
                     }
                 })),
+                model: Some(model),
             })
         })
     }

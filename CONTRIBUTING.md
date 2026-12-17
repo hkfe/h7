@@ -153,6 +153,14 @@ end)
   read small text files;
   `h7.working_words(words, {every_ms, style})` sets the words the working
   line shows while Claude thinks.
+- `h7.complete({model, prompt, max_tokens}, fn(answer, ctx))` asks a
+  model through the user's own `claude` (headless, no tools, no MCP
+  servers, nothing saved, at most $0.05 and 60 s a call); `answer` is
+  `{text}` or `{error}`. Only a plugin whose file has a
+  `--! permissions: model` line may, and the first time H7 asks the user
+  whether it can; the answer is kept under `[plugins.allowed]` in
+  `config.toml` (`name = ["model"]`). H7's default plugins may without
+  asking.
 - `h7.require(name)` returns another plugin's module (what its file
   returns), loading it first: `local motion = h7.require("motion")`.
   Inside a plugin folder, `h7.require("sparkle/palette")` loads
@@ -179,6 +187,8 @@ Plugins reach the registry by pull request to this repo:
    author = "you"
    requires = ["motion", "sparkle"]   # registry or default plugins
    min_h7 = "0.2.0"            # the oldest H7 it works with
+   permissions = ["model"]     # optional; must match init.luau's
+                               # `--! permissions:` line
    ```
 
 2. Run `python scripts/registry.py build` to update `registry/index.json`,

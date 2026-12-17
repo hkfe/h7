@@ -10,6 +10,12 @@
 //! after each `result` line it reads one user message, and after each
 //! `control_request` it reads until a `control_response`. Control requests
 //! H7 sends (interrupt, set_model, ...) are answered with success.
+//!
+//! With `--output-format json` (a one-off headless call, as `h7.complete`
+//! makes) it reads the prompt from stdin, logs it as
+//! `{"prompt": ...}`, and prints one result: `fake-claude.control.json`'s
+//! `complete` text (default `Fake answer`), its `complete_error` as an
+//! error, or nothing for `complete_hang` seconds first.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Lines, StdinLock, Write};
@@ -79,6 +85,30 @@ fn answer_control(request: &Value) {
     emit(&line.to_string());
 }
 
+/// A one-off `-p --output-format json` call.
+fn headless(fake: &mut Fake) {
+    let prompt: Vec<String> = fake.stdin.by_ref().map_while(Result::ok).collect();
+    let prompt = prompt.join("\n");
+    if let Some(log) = &mut fake.log {
+        let _ = writeln!(log, "{}", json!({"prompt": prompt}));
+    }
+    let setup: Value = std::fs::read_to_string("fake-claude.control.json")
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    if let Some(secs) = setup["complete_hang"].as_u64() {
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+    }
+    let result = match setup["complete_error"].as_str() {
+        Some(error) => json!({"type": "result", "subtype": "error_during_execution",
+                              "is_error": true, "result": error, "total_cost_usd": 0.0}),
+        None => json!({"type": "result", "subtype": "success", "is_error": false,
+                       "result": setup["complete"].as_str().unwrap_or("Fake answer"),
+                       "total_cost_usd": 0.0001}),
+    };
+    emit(&result.to_string());
+}
+
 fn emit(line: &str) {
     let mut out = io::stdout().lock();
     let _ = writeln!(out, "{line}");
@@ -98,6 +128,13 @@ fn main() {
     if let Some(log) = &mut fake.log {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let _ = writeln!(log, "{}", json!(args));
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args
+        .windows(2)
+        .any(|w| w[0] == "--output-format" && w[1] == "json")
+    {
+        return headless(&mut fake);
     }
     let code = std::fs::read_to_string("fake-claude.exit")
         .ok()

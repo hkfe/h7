@@ -273,6 +273,14 @@ impl Hub {
         state.sessions.get(session_id).map(|l| l.session.clone())
     }
 
+    /// The id of a live session, from its handle.
+    pub fn id_of(&self, session: &Session) -> Option<String> {
+        let state = self.state();
+        (state.sessions.iter())
+            .find(|(_, live)| live.session.same(session))
+            .map(|(id, _)| id.clone())
+    }
+
     pub fn infos(&self) -> Vec<SessionInfo> {
         let mut state = self.state();
         state
@@ -347,12 +355,18 @@ impl Hub {
             .as_deref()
             .and_then(|id| state.sessions.get_mut(id).map(|live| (id, live)));
         let Some((session_id, live)) = live else {
+            // About no session: to the client that asked, or, for what
+            // comes later (a model call's answer), to every client.
+            let all: Vec<Conn> = match conn {
+                Some(conn) => vec![conn.clone()],
+                None => state.conns.values().cloned().collect(),
+            };
             for ui in shown.ui {
-                if let Some(conn) = conn {
+                for conn in &all {
                     conn.send(ServerMessage::Ui {
-                        ui_id: ui.ui_id,
+                        ui_id: ui.ui_id.clone(),
                         session_id: None,
-                        piece: ui.piece,
+                        piece: ui.piece.clone(),
                     });
                 }
             }

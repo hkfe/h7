@@ -703,3 +703,57 @@ async fn a_removed_script_takes_its_segment_theme_and_screen_with_it() {
         "{sent:?}"
     );
 }
+
+// h7.complete through the server: a plugin's model call runs the user's
+// claude (here fake-claude) headless once the user lets it, and the
+// answer is remembered in config.toml.
+#[tokio::test]
+async fn a_plugin_asks_the_model_once_the_user_lets_it() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "asker.luau",
+        r#"--! permissions: model
+           h7.command("ask", "Ask", function(args, ctx)
+             h7.complete({ model = "haiku", prompt = args, max_tokens = 30 }, function(answer, ctx)
+               ctx.notify(answer.text or ("no: " .. answer.error))
+             end)
+           end)"#,
+    );
+    let dir = server.temp.path().join("work");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("fake-claude.control.json"),
+        r#"{"complete":"Fixing the build"}"#,
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    assert!(run(&mut client, &Value::Null, &dir, "ask Name this chat").await);
+    let pick = next_ui(&mut client).await;
+    assert_eq!(
+        pick["piece"]["title"],
+        "Let the asker plugin ask haiku with your Claude account?"
+    );
+    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
+    client.request(reply).await.unwrap();
+    assert_eq!(
+        next_ui(&mut client).await["piece"]["text"],
+        "Fixing the build"
+    );
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert!(log.contains(r#"{"prompt":"Name this chat"}"#), "{log}");
+    assert!(log.contains(r#""--max-budget-usd""#), "{log}");
+    let config = fs::read_to_string(server.home.join("config.toml")).unwrap();
+    assert!(
+        config.contains("[plugins.allowed]\nasker = [\"model\"]"),
+        "{config}"
+    );
+
+    // Remembered: the next call is not asked about.
+    assert!(run(&mut client, &Value::Null, &dir, "ask again").await);
+    assert_eq!(
+        next_ui(&mut client).await["piece"]["text"],
+        "Fixing the build"
+    );
+}
