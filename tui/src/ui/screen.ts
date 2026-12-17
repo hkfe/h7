@@ -199,6 +199,7 @@ const SHORTCUTS: [string, string][] = [
   ["shift+enter", "new line"],
   ["/", "commands"],
   ["ctrl+r", "recent chats"],
+  ["ctrl+n", "a thread that needs you"],
   ["↑ ↓", "history"],
   ["ctrl+o", "expand tools"],
   ["@", "a file"],

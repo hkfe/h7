@@ -262,3 +262,89 @@ test.skipIf(!SERVER)(
   },
   30_000,
 )
+
+// T4a-11: what the mock could not show, against the real hub: a fresh
+// chat whose mode changed is still closed when the window leaves it
+// (T4a-4); a thread whose window quit mid-approval needs you and ctrl+n
+// reaches it (T4a-6); a thread closed while a window attaches does not
+// stay in that window's store (T4a-5).
+test.skipIf(!SERVER)(
+  "two windows against the real hub: leaving, need you, and a close during an attach",
+  async () => {
+    const server = SERVER!
+    const fake = join(dirname(server), `fake-claude${exe}`)
+    const temp = mkdtempSync(join(tmpdir(), "h7-e2e-"))
+    const home = canonicalHome(join(temp, "h7"))
+    const claudeDir = join(temp, "claude")
+    mkdirSync(claudeDir)
+    writeFileSync(join(home, "config.toml"), `claude = '${fake}'\n`)
+    const cwd = join(temp, "chat")
+    mkdirSync(cwd)
+    copyFileSync(join(FIXTURES, "approval_allow.jsonl"), join(cwd, "fake-claude.jsonl"))
+    let child: ReturnType<typeof Bun.spawn> | undefined
+    const address = serverAddress(home)
+    const connect = () =>
+      connectOrStart({
+        address,
+        server,
+        timeoutMs: 10_000,
+        start: (path) => {
+          child = Bun.spawn([path], {
+            env: { ...process.env, H7_HOME: home, CLAUDE_CONFIG_DIR: claudeDir },
+            stdio: ["ignore", "ignore", "ignore"],
+          })
+        },
+      })
+    const a = await connect()
+    const b = await connect()
+    const c = await connect()
+    const listed = async () => (await c.request({ type: "sessions.list" })).sessions.map((s) => s.session_id)
+    try {
+      const appA = new App(a, { cwd, version: "0.1.0" })
+      await appA.open()
+      const fresh = appA.session!.session_id
+      // A mode change in a fresh chat, then leave it: it is closed.
+      await a.request({ type: "session.set_mode", session_id: fresh, mode: "plan" })
+      await until(() => appA.session!.mode === "plan", "the mode")
+      await appA.open()
+      await until(() => !appA.threads.has(fresh), "the fresh chat to be closed")
+      expect(await listed()).not.toContain(fresh)
+
+      // Window B quits while its thread waits for an approval.
+      const appB = new App(b, { cwd, version: "0.1.0" })
+      await appB.open()
+      type(appB, "write it")
+      press(appB, "enter")
+      await until(() => appB.cards.length > 0, "B's card")
+      const waiting = appB.session!.session_id
+      // Shown by B: not A's to answer.
+      await until(() => appA.threads.get(waiting)?.waiting === true, "A to see it wait")
+      expect(appA.needYou()).toBe(0)
+      await appB.detach()
+      b.close()
+      await until(() => appA.needYou() === 1, "A to count it")
+      press(appA, ctrl("n"))
+      await until(() => appA.session?.session_id === waiting && appA.cards.length === 1, "ctrl+n to open it")
+      expect(appA.needYou()).toBe(0)
+
+      // A thread closed while A attaches to it.
+      const { session } = await c.request({ type: "session.open", cwd })
+      await until(() => appA.threads.has(session.session_id), "the new thread")
+      const attaching = appA.openSession(session.session_id).catch(() => {})
+      await c.request({ type: "session.close", session_id: session.session_id })
+      await attaching
+      await Bun.sleep(300)
+      const held = await listed()
+      for (const id of appA.threads.keys()) expect(held).toContain(id)
+    } finally {
+      for (const client of [a, b, c]) client.close()
+      const stopper = await Client.connect(address).catch(() => undefined)
+      await stopper?.request({ type: "server.stop" }).catch(() => {})
+      stopper?.close()
+      if (child && child.exitCode === null) child.kill()
+      await child?.exited
+      rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  },
+  30_000,
+)

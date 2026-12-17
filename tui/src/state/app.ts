@@ -583,11 +583,32 @@ export class App {
     if (session?.session_id === info.session_id && (info.rev ?? 0) > (session.rev ?? -1)) this.session = { ...info }
   }
 
-  /** Threads other than this window's whose approval or question waits for an answer. */
+  /**
+   * Threads whose approval or question waits for an answer and that no
+   * window shows (another window's are its to answer), oldest first: one
+   * whose window quit while it waited stays here until someone answers.
+   */
+  needingYou(): SessionInfo[] {
+    const shown = this.session?.session_id
+    return [...this.threads.values()]
+      .filter((info) => info.waiting && !info.dormant && info.session_id !== shown && (info.attached_clients ?? 0) === 0)
+      .sort((a, b) => (a.since_ms ?? 0) - (b.since_ms ?? 0))
+  }
+
+  /** How many threads need you (see `needingYou`). */
   needYou(): number {
-    let n = 0
-    for (const info of this.threads.values()) if (info.waiting && !info.dormant && info.session_id !== this.session?.session_id) n++
-    return n
+    return this.needingYou().length
+  }
+
+  /** Opens the thread that has needed you longest, if any (ctrl+n). */
+  async nextNeedingYou() {
+    const next = this.needingYou()[0]
+    if (!next) return this.showToast("No other thread is waiting for you")
+    try {
+      await this.openSession(next.session_id)
+    } catch (error) {
+      this.fail("could not open that thread", error)
+    }
   }
 
   /** True while a subagent runs. */
@@ -1519,6 +1540,7 @@ export class App {
     if (c !== undefined && !key.ctrl) this.recentSelected = undefined
     if (key.ctrl && c === "d" && this.composer.isEmpty()) this.quit = true
     else if (key.ctrl && c === "r") void this.openChatPicker()
+    else if (key.ctrl && c === "n") void this.nextNeedingYou()
     else if ((key.ctrl && c === "j") || c === "\n") this.composer.insert("\n")
     else if (key.name === "enter" && (key.shift || key.alt)) this.composer.insert("\n")
     // Just back after a card or a popup: Enter waits, so a second press does not send the draft.
