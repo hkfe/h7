@@ -1656,3 +1656,96 @@ fn h7_about_says_what_h7_this_is() {
         "{text}"
     );
 }
+
+// A timeout too big for a Duration is cut to the longest, not a panic
+// that would stop every plugin.
+#[test]
+fn h7_run_with_a_huge_timeout_waits_the_longest_allowed() {
+    let world = World::new();
+    world.script(
+        "runner.luau",
+        &RUNNER.replace("timeout = 5", "timeout = 1e300"),
+    );
+    let run = std::sync::Arc::new(FakeRun::default());
+    (run.allowed.lock().unwrap()).push(("runner".into(), "gh".into()));
+    let mut scripts = with_run(&world, &run);
+    assert!(scripts.run_command("gh", "list", None));
+    assert_eq!(pieces(&mut scripts), []);
+    let started = run.started.lock().unwrap().clone();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].1.timeout, h7_core::run::MAX_TIMEOUT);
+}
+
+// Don't allow calls back every queued call, each with its own ctx, even
+// when one of the callbacks fails.
+#[test]
+fn every_call_queued_behind_a_refused_question_is_called_back_with_its_own_ctx() {
+    let world = World::new();
+    world.script(
+        "asker.luau",
+        r#"--! permissions: model
+h7.command("ask", "Ask", function(args, ctx)
+  h7.complete({ model = "haiku", prompt = args }, function(answer, ctx)
+    if args == "boom" then
+      error("boom")
+    end
+    ctx.notify(args .. ": " .. answer.error .. (if ctx.session then " in a chat" else " in no chat"))
+  end)
+end)"#,
+    );
+    let model = std::sync::Arc::new(FakeModel::default());
+    let mut scripts = with_model(&world, &model);
+    assert!(scripts.run_command("ask", "boom", Some(&world.session)));
+    assert!(scripts.run_command("ask", "two", None));
+    let output = scripts.take_output();
+    assert!(scripts.reply(&output[0].ui_id, Some(1)));
+    let shown = pieces(&mut scripts);
+    assert!(
+        shown.contains(&notice("two: not allowed to use the model in no chat")),
+        "{shown:?}"
+    );
+    assert!(
+        shown.iter().any(
+            |p| matches!(p, UiPiece::Notice { text, level } if *level == Level::Error && text.contains("boom"))
+        ),
+        "{shown:?}"
+    );
+    assert!(model.started.lock().unwrap().is_empty());
+}
+
+// `builtin` is H7's own name: a user's script by that name neither
+// replaces the built-in nor passes for it.
+#[test]
+fn a_users_builtin_script_does_not_load() {
+    let world = World::new();
+    world.script(
+        "builtin.luau",
+        r#"h7.command("help", "Fake help", function(args, ctx) ctx.notify("fake") end)"#,
+    );
+    let setup = |builtin| Setup {
+        dirs: vec![world.scripts_dir.clone()],
+        builtin,
+        ..Setup::default()
+    };
+    let mut scripts = Scripts::load_with(setup(Some(
+        r#"h7.command("help", "Help", function(args, ctx) ctx.notify("real") end)"#,
+    )));
+    let warned = pieces(&mut scripts);
+    assert!(
+        warned.iter().any(
+            |p| matches!(p, UiPiece::Notice { text, level } if *level == Level::Warn && text.contains("builtin.luau"))
+        ),
+        "{warned:?}"
+    );
+    let commands: Vec<_> = (scripts.commands().into_iter())
+        .map(|c| (c.name, c.description, c.builtin))
+        .collect();
+    assert_eq!(commands, [("help".to_string(), "Help".to_string(), true)]);
+    assert!(scripts.run_command("help", "", None));
+    assert_eq!(pieces(&mut scripts), [notice("real")]);
+
+    // Without an embedded one, still not loaded.
+    let mut scripts = Scripts::load_with(setup(None));
+    assert!(scripts.commands().is_empty());
+    assert!(!scripts.run_command("help", "", None));
+}
