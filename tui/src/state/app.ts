@@ -1152,6 +1152,9 @@ export class App {
       case "compose":
         this.composer.set(arg ?? "")
         return this.changed()
+      case "toast":
+        if (arg) this.showToast(arg)
+        return
       case "open_session":
         if (arg) void this.openSession(arg).catch((error) => this.fail("could not open that session", error))
         return

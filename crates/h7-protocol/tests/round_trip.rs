@@ -708,6 +708,8 @@ fn ui_pieces() {
         (Action::Resume, "resume"),
         (Action::Help, "help"),
         (Action::Quit, "quit"),
+        (Action::Compose, "compose"),
+        (Action::Toast, "toast"),
     ] {
         check(action, json!(name));
     }

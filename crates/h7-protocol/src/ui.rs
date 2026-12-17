@@ -314,4 +314,6 @@ pub enum Action {
     OpenSession,
     /// Put `arg` in the input for the user to edit and send.
     Compose,
+    /// Show `arg` for a moment as a toast, outside the transcript.
+    Toast,
 }
