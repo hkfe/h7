@@ -9,6 +9,9 @@
 //!
 //! - Without Discord it tries again quietly every 30 s ([`RETRY`]); a
 //!   Discord that restarts is found again, and gets the latest activity.
+//!   While something shows, it is sent again every [`RETRY`]: Discord
+//!   that quits or restarts says nothing, and this is how a dead
+//!   connection is noticed even when the activity does not change.
 //! - It sends at most one update every 5 s ([`MIN_INTERVAL`]), and at
 //!   most [`BUDGET`] (4) in any [`BUDGET`] intervals (20 s), even across a
 //!   reconnect: a margin under Discord's rate limit of 5 in 20 s. It
@@ -373,6 +376,9 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
     let mut next_try = Instant::now();
     let mut limiter = Limiter::new(options.min_interval);
     let mut shown = false;
+    // When the last update went out; the next check of an idle
+    // connection is `retry` after it.
+    let mut last_sent = Instant::now();
     loop {
         let (used, seen) = {
             let s = locked();
@@ -418,6 +424,20 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
                     None => sleep = next_try.saturating_duration_since(Instant::now()),
                     Some((c, _)) => {
                         let mut s = locked();
+                        // Discord that quits or restarts closes the
+                        // connection without a word, and an unchanged
+                        // activity is never sent: send it again every
+                        // `retry`, so a dead connection is found and the
+                        // card comes back.
+                        if !s.dirty && s.wanted.is_some() {
+                            let due = last_sent + options.retry;
+                            let now = Instant::now();
+                            if now >= due {
+                                s.dirty = true;
+                            } else {
+                                sleep = due - now;
+                            }
+                        }
                         if s.dirty {
                             let ready = limiter.ready();
                             let now = Instant::now();
@@ -429,7 +449,8 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
                                     drop(s);
                                     match c.set_activity(options.pid, wanted.as_ref()) {
                                         Ok(error) => {
-                                            limiter.sent(Instant::now());
+                                            last_sent = Instant::now();
+                                            limiter.sent(last_sent);
                                             shown = wanted.is_some();
                                             locked().error = error;
                                         }

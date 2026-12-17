@@ -323,12 +323,36 @@ fn it_reconnects_when_discord_restarts_and_shows_the_latest_activity() {
     assert_eq!(presence.status(), Status::Connected);
 }
 
+// The card users see most is unchanged: "Idle" with a window open. A
+// Discord restart must be noticed without a new activity, and the same
+// activity set again must reach the new Discord.
+#[test]
+fn a_discord_restart_is_noticed_and_the_same_activity_comes_back() {
+    let at = endpoint();
+    let mut first = FakeDiscord::start(&at, Answer::Ready);
+    let presence = Presence::start(options(vec![at.clone()], "1234"));
+    presence.set(working("idle"));
+    wait_until("the first activity", || !first.activities().is_empty());
+    first.quit();
+
+    // Nothing new is set, yet the dead connection is found.
+    wait_until("waiting", || presence.status() == Status::Waiting);
+    presence.set(working("idle"));
+    let second = FakeDiscord::start(&at, Answer::Ready);
+    wait_until("the same activity again", || {
+        (second.activities().last()).is_some_and(|a| a["details"] == "idle")
+    });
+    assert_eq!(presence.status(), Status::Connected);
+}
+
 #[test]
 fn it_sends_at_most_one_update_per_interval_keeping_the_latest() {
     let at = endpoint();
     let discord = FakeDiscord::start(&at, Answer::Ready);
     let presence = Presence::start(Options {
         min_interval: Duration::from_millis(400),
+        // No check of the idle connection during the test.
+        retry: Duration::from_secs(30),
         ..options(vec![at], "1234")
     });
     presence.set(working("first"));
