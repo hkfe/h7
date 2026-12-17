@@ -939,7 +939,7 @@ async fn a_question_asked_as_scripts_reload_is_answered() {
     };
     assert_eq!(
         pick["piece"]["title"],
-        "Let the asker plugin ask haiku with your Claude account?"
+        "Let the asker plugin ask Claude models with your Claude account?"
     );
     let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
     client.request(reply).await.unwrap();
