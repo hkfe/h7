@@ -2,8 +2,8 @@
 -- /model and /mode. Without an argument each opens a list in the
 -- approval box's style: what each one is, the current one marked; arrows
 -- or numbers choose, enter applies. After the model, /model asks how hard
--- it should think (the effort; enter keeps it). `/model haiku`,
--- `/model opus high` and `/mode plan` set them at once.
+-- it should think (the effort; enter keeps it; `default` leaves it to the
+-- CLI). `/model haiku`, `/model opus high` and `/mode plan` set them at once.
 --
 -- The CLI takes the effort only when it starts, so a new one applies from
 -- the next message: H7 restarts it then, resuming the chat.
@@ -29,6 +29,7 @@ local MODES = {
 }
 
 local EFFORTS = {
+  { name = "default", description = "What the CLI picks for the model" },
   { name = "low", description = "Quick answers, little thinking" },
   { name = "medium", description = "Some thinking, for everyday tasks" },
   { name = "high", description = "Thinks it through" },
@@ -46,7 +47,7 @@ local function is_effort(name: string): boolean
 end
 
 local function set_effort(session, effort: string, ctx)
-  if effort == session:status().effort then
+  if effort == (session:status().effort or "default") then
     return
   end
   session:set_effort(effort)
@@ -102,19 +103,12 @@ h7.command("model", "Switch the model", function(args, ctx)
     if chosen.name ~= current then
       session:set_model(chosen.name)
     end
-    -- Then how hard it thinks; enter keeps what is set. With none set,
-    -- the first row keeps the CLI's default.
-    local effort = session:status().effort
-    local list = EFFORTS
-    if not effort then
-      list = { { name = "default", description = "Keep the CLI's default" } }
-      for _, e in EFFORTS do
-        table.insert(list, e)
-      end
-    end
-    ctx.pick("effort", choices(list, effort or "default"), function(index, ctx)
-      local picked = list[index]
-      if picked and picked.name ~= "default" then
+    -- Then how hard it thinks; enter keeps what is set, and the first
+    -- row, `default`, leaves it to the CLI (with none set, it is marked).
+    local effort = session:status().effort or "default"
+    ctx.pick("effort", choices(EFFORTS, effort), function(index, ctx)
+      local picked = EFFORTS[index]
+      if picked then
         set_effort(session, picked.name, ctx)
       end
     end)

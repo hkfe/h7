@@ -884,11 +884,17 @@ fn model_then_effort_and_both_at_once() {
         .map(|o| o.label.as_str())
         .collect();
     assert_eq!(marked, ["xhigh"]);
-    assert_eq!(options.len(), 5);
+    // `default` is still there, to leave the effort to the CLI again.
+    assert_eq!(options.len(), 6);
+    assert_eq!(options[0].label, "default");
     assert!(scripts.reply(&output.last().unwrap().ui_id.clone(), None));
 
     assert!(scripts.run_command("model", "sonnet low", Some(&session)));
     assert_eq!(session.status().effort.as_deref(), Some("low"));
+    // Back to the CLI's own.
+    assert!(scripts.run_command("model", "sonnet default", Some(&session)));
+    assert_eq!(session.status().effort, None);
+    scripts.take_output();
     // The model list dismissed: nothing more is asked.
     assert!(scripts.run_command("model", "", Some(&session)));
     let pick = scripts.take_output().last().unwrap().ui_id.clone();
@@ -999,6 +1005,17 @@ fn outside_a_repository_the_git_plugin_shows_nothing() {
         branch_shown(&world, &mut scripts, &repo, "turn_ended").as_deref(),
         Some("")
     );
+}
+
+// A reftable repository's HEAD is a stub naming `.invalid`: not a branch.
+#[test]
+fn the_git_plugin_shows_no_branch_for_a_reftable_stub() {
+    let world = World::new("");
+    let mut scripts = world.scripts();
+    let repo = world.chat.join("reftable");
+    fs::create_dir_all(repo.join(".git/reftable")).unwrap();
+    fs::write(repo.join(".git/HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+    assert_eq!(branch_shown(&world, &mut scripts, &repo, "opened"), None);
 }
 
 /// A stand-in for the server's model access: every default plugin is let,
@@ -1232,6 +1249,34 @@ fn autotitle_cuts_long_non_english_text_on_a_character_boundary() {
             .as_deref(),
         Some("Chinese text")
     );
+}
+
+// The first title sees what the user asked first, however long the chat
+// grew before it was named: the rest of the room goes to the latest lines.
+#[test]
+fn autotitles_first_title_keeps_the_first_exchange_of_a_long_chat() {
+    let world = World::new("");
+    let session = world.session("text.jsonl");
+    let model = Arc::new(FakeModel::default());
+    let mut scripts = world.scripts_with_model(&model, &session);
+    exchange(&mut scripts, &session, "fix the login button", "on it");
+    let (first, _) = model.calls()[0].clone();
+    // Long turns while the model thinks: far more than the prompt keeps.
+    let long = "x".repeat(2000);
+    for _ in 0..3 {
+        exchange(&mut scripts, &session, &long, &long);
+    }
+    assert!(scripts.completed(first, Err("no answer in 60s".into())));
+    scripts.dispatch(&turn_ended(), Some(&session));
+    let calls = model.calls();
+    assert_eq!(calls.len(), 2);
+    let ask = &calls[1].1.prompt;
+    assert!(
+        ask.contains("User: fix the login button\n\nAssistant: on it\n\n...\n\n"),
+        "{ask}"
+    );
+    assert!(ask.ends_with(" ..."), "{ask}");
+    assert!(ask.len() < 6500, "{}", ask.len());
 }
 
 // A call that fails before it goes out does not leave the chat unnamed for

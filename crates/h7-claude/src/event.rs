@@ -105,7 +105,8 @@ pub enum Event {
     ModeChanged {
         mode: String,
     },
-    /// H7 set how hard Claude thinks; it applies from the next message.
+    /// H7 set how hard Claude thinks (`default`: no `--effort`); it
+    /// applies from the next message.
     EffortChanged {
         effort: String,
     },

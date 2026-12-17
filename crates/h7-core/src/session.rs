@@ -621,20 +621,25 @@ impl Session {
     }
 
     /// Sets how hard Claude thinks: `low`, `medium`, `high`, `xhigh` or
-    /// `max`. The CLI takes it only at launch, so it applies from the next
-    /// message: a running `claude` restarts then, never in a turn.
+    /// `max`, or `default` for no `--effort` (what the CLI picks). The CLI
+    /// takes it only at launch, so it applies from the next message: a
+    /// running `claude` restarts then, never in a turn.
     pub fn set_effort(&self, effort: &str) -> io::Result<()> {
-        if !EFFORTS.contains(&effort) {
+        if effort != "default" && !EFFORTS.contains(&effort) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("effort is one of {}, not {effort}", EFFORTS.join(", ")),
+                format!(
+                    "effort is default or one of {}, not {effort}",
+                    EFFORTS.join(", ")
+                ),
             ));
         }
+        let wanted = (effort != "default").then(|| effort.to_string());
         let mut state = self.state();
-        if state.status.effort.as_deref() == Some(effort) {
+        if state.status.effort == wanted {
             return Ok(());
         }
-        state.status.effort = Some(effort.into());
+        state.status.effort = wanted;
         state.relaunch = state.claude.is_some();
         state.broadcast(Event::EffortChanged {
             effort: effort.into(),

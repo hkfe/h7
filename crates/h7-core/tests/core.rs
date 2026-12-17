@@ -527,6 +527,21 @@ fn a_new_effort_restarts_claude_at_the_next_message_resuming_the_chat() {
     // Only what the CLI takes.
     let wrong = session.set_effort("extreme").unwrap_err();
     assert!(wrong.to_string().contains("low, medium, high, xhigh, max"));
+
+    // `default` drops the flag again: the CLI picks, from the next message.
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    session.set_effort("default").unwrap();
+    until(
+        &events,
+        |e| matches!(e, Event::EffortChanged { effort } if effort == "default"),
+    );
+    assert_eq!(session.status().effort, None);
+    session.send("four").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let args = log_args(&dir);
+    assert_eq!(args.len(), 3, "{args:?}");
+    assert_eq!(flag(&args[2], "--effort"), None);
+    assert_eq!(flag(&args[2], "--resume"), Some(id.as_str()));
 }
 
 // Without `--permission-mode` Claude starts in its settings' `defaultMode`

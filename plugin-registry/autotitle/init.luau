@@ -96,6 +96,8 @@ local function state_of(session): State
 end
 
 -- The lines from turn `from` on, the latest kept when they are long.
+-- From the start, the first exchange (the user's request) always stays,
+-- and the latest fill the rest.
 local function since(state: State, from: number): string
   local out = {}
   for _, line in state.lines do
@@ -104,10 +106,15 @@ local function since(state: State, from: number): string
     end
   end
   local text = table.concat(out, "\n\n")
-  if #text > 4 * MAX_TEXT then
-    text = "... " .. tail(text, 4 * MAX_TEXT)
+  if #text <= 4 * MAX_TEXT then
+    return text
   end
-  return text
+  if from == 1 and #out > 2 then
+    local first = out[1] .. "\n\n" .. out[2]
+    local rest = table.concat(out, "\n\n", 3)
+    return first .. "\n\n...\n\n" .. tail(rest, 4 * MAX_TEXT - #first)
+  end
+  return "... " .. tail(text, 4 * MAX_TEXT)
 end
 
 -- The model's answer as a title: one line, no quotes or end punctuation,

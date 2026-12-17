@@ -14,6 +14,11 @@ local function from_head(text: string?): string?
   end
   text = string.gsub(text, "%s+$", "")
   local ref = string.match(text, "^ref: refs/heads/(.+)$")
+  if ref == ".invalid" then
+    -- A reftable repository's stub: the real HEAD is in .git/reftable,
+    -- which this plugin does not read.
+    return nil
+  end
   if ref then
     return ref
   end
