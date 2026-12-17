@@ -9,6 +9,13 @@ import type { Image } from "./attach"
 /** A placeholder in the text and what it stands for: pasted text or an image. */
 type Chip = { label: string; text?: string; image?: Image }
 
+/** What the composer holds, to put back later: its text, cursor and chips. */
+export interface Draft {
+  text: string
+  cursor: number
+  pastes: Chip[]
+}
+
 /** A paste of more lines than this shows as one `[Pasted N lines]`. */
 const PASTE_LINES = 10
 /** A paste of more characters than this shows as one placeholder too. */
@@ -70,6 +77,19 @@ export class Composer {
 
   clear() {
     this.set("")
+  }
+
+  /** What it holds now, chips and all, for `restore`. */
+  save(): Draft {
+    return { text: this._text, cursor: this.cursor, pastes: [...this.pastes] }
+  }
+
+  /** Puts back what `save` took. */
+  restore(draft: Draft) {
+    this._text = draft.text
+    this.cursor = Math.min(draft.cursor, draft.text.length)
+    this.recall = undefined
+    this.pastes = [...draft.pastes]
   }
 
   /** Takes the text out (to send it), with pastes put back, and remembers it for recall. */

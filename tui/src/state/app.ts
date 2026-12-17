@@ -4,7 +4,7 @@
 import type { ChatsChangedMessage, EventMessage, Request, Results, UiMessage } from "../connection/client"
 import { Burst, type Input } from "../input/burst"
 import { clipboardImage, filesIn, fuzzy, imageOf, mention, mentionAt, pastedPath, readImage } from "../input/attach"
-import { Composer } from "../input/composer"
+import { Composer, type Draft } from "../input/composer"
 import type { Key } from "../input/key"
 import type { Agent, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
 import { Reveal } from "../ui/reveal"
@@ -157,6 +157,8 @@ export class App {
   cardChoice = 0
   /** The input holds an approval's input being edited (its request id). */
   editing: string | undefined
+  /** What the input held before `e` put the approval's input in it; it comes back after. */
+  private editDraft: Draft | undefined
   picker: PickerState | undefined
   /** The highlighted `/` menu entry. */
   menuSelected = 0
@@ -598,7 +600,7 @@ export class App {
   private show(session: SessionInfo, transcript: Event[]) {
     this.session = session
     this.cards = []
-    this.editing = undefined
+    this.endEdit()
     // The server replays the session's status and panel pieces after the reply.
     this.segments.clear()
     this.corner.clear()
@@ -698,10 +700,7 @@ export class App {
       case "approval_cancelled":
       case "approval_resolved":
         this.cards = this.cards.filter((c) => cardId(c) !== event.request_id)
-        if (this.editing === event.request_id) {
-          this.editing = undefined
-          this.composer.clear()
-        }
+        if (this.editing === event.request_id) this.endEdit()
         break
       case "usage":
         this.turnTokens = event.output_tokens
@@ -718,13 +717,13 @@ export class App {
       case "turn_ended":
         // A subagent may still ask after the main turn ends.
         this.cards = this.cards.filter((card) => card.agentId !== undefined)
-        this.editing = undefined
+        this.endEdit()
         this.context = { used: event.context_used, window: event.context_window }
         this.cost = event.cost_usd
         break
       case "ended":
         this.cards = []
-        this.editing = undefined
+        this.endEdit()
         this.setBusy(false)
         break
       case "status":
@@ -1176,10 +1175,8 @@ export class App {
     else if ((key.ctrl && c === "j") || c === "\n") this.composer.insert("\n")
     else if (key.name === "enter" && (key.shift || key.alt)) this.composer.insert("\n")
     else if (key.name === "enter") this.submit()
-    else if (key.name === "escape" && this.editing !== undefined) {
-      this.editing = undefined
-      this.composer.clear()
-    } else if (key.name === "escape" && this.session?.busy) this.interrupt()
+    else if (key.name === "escape" && this.editing !== undefined) this.endEdit()
+    else if (key.name === "escape" && this.session?.busy) this.interrupt()
     else if (c !== undefined && !key.ctrl && !key.alt) {
       this.composer.insert(c)
       this.menuSelected = 0
@@ -1244,9 +1241,19 @@ export class App {
       this.approve(card.requestId, { decision: "deny", reason: "The user said no and will say what to do instead." })
       if (this.session?.busy) this.interrupt()
     } else {
+      this.editDraft = this.composer.save()
       this.composer.set(JSON.stringify(card.input ?? {}, null, 2))
       this.editing = card.requestId
     }
+  }
+
+  /** Leaves editing an approval's input: the input gets back what it held before. */
+  private endEdit() {
+    if (this.editing === undefined) return
+    this.editing = undefined
+    if (this.editDraft) this.composer.restore(this.editDraft)
+    else this.composer.clear()
+    this.editDraft = undefined
   }
 
   private approve(requestId: string, answer: { decision: Decision; input?: unknown; reason?: string }) {
@@ -1372,10 +1379,9 @@ export class App {
       this.picker = undefined
       if (state.kind === "pick") this.reply(state.uiId, null)
     } else if (this.session?.busy) this.interrupt()
-    else if (!this.composer.isEmpty()) {
-      this.composer.clear()
-      this.editing = undefined
-    } else if (this.quitArmed !== undefined && now <= this.quitArmed) this.quit = true
+    else if (this.editing !== undefined) this.endEdit()
+    else if (!this.composer.isEmpty()) this.composer.clear()
+    else if (this.quitArmed !== undefined && now <= this.quitArmed) this.quit = true
     else {
       this.quitArmed = now + QUIT_MS
       this.showToast("Press Ctrl+C again to quit", QUIT_MS)
@@ -1404,7 +1410,7 @@ export class App {
       const requestId = this.editing
       try {
         const input: unknown = JSON.parse(text)
-        this.editing = undefined
+        this.endEdit()
         this.approve(requestId, { decision: "allow", input })
       } catch (error) {
         this.transcript.notice(`that input is not valid JSON: ${(error as Error).message}`, "error")

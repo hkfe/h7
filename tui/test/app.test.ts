@@ -557,3 +557,48 @@ describe("the approval guard", () => {
     expect(sent(w, "session.answer")[0]).toMatchObject({ answers: { "Which colour?": "Blue" } })
   })
 })
+
+// A6-new-1: `e` put the tool's input over the user's draft, which was lost.
+describe("editing an approval's input keeps the draft", () => {
+  async function editing() {
+    w = await world()
+    await approval(w)
+    w.app.composer.set("my half-written next message")
+    press(w.app, { name: "char", char: "e" })
+    expect(w.app.editing).toBe("r1")
+    expect(w.app.composer.text()).toContain('"content": "probe\\n"')
+  }
+
+  test("Esc leaves editing and the draft comes back", async () => {
+    await editing()
+    press(w.app, "escape")
+    expect(w.app.editing).toBeUndefined()
+    expect(w.app.composer.text()).toBe("my half-written next message")
+    expect(w.app.cards).toHaveLength(1)
+  })
+
+  test("Ctrl+C leaves editing and the draft comes back", async () => {
+    await editing()
+    // A turn runs: the first Ctrl+C stops it; editing ends with the turn.
+    press(w.app, ctrl("c"))
+    await waitFor(() => w.app.editing === undefined, "the end of editing")
+    expect(w.app.composer.text()).toBe("my half-written next message")
+  })
+
+  test("allowing the edited input puts the draft back", async () => {
+    await editing()
+    w.app.composer.set('{"file_path": "x.txt", "content": "edited"}')
+    press(w.app, "enter")
+    expect(w.app.composer.text()).toBe("my half-written next message")
+    await waitFor(idle(w), "the turn")
+    expect(sent(w, "session.approve")[0]).toMatchObject({ decision: "allow", input: { content: "edited" } })
+    expect(w.app.composer.text()).toBe("my half-written next message")
+  })
+
+  test("an approval answered elsewhere while editing puts the draft back", async () => {
+    await editing()
+    serverSays(w, { kind: "approval_resolved", request_id: "r1" })
+    expect(w.app.editing).toBeUndefined()
+    expect(w.app.composer.text()).toBe("my half-written next message")
+  })
+})
