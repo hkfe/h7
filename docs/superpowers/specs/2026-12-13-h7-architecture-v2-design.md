@@ -227,9 +227,10 @@ Event `kind`s, matching `h7-claude`'s events:
   counted from 0, or `null` if dismissed).
 - `panel {key, title, lines: [[{text, style?}]]}`: a block of styled lines
   shown above the composer; empty `lines` removes it.
-- `action {name: "resume"|"help"|"quit"|"clear_screen"|"open_agent",
-  arg?}`: built-in UI actions; `open_agent` switches to the transcript of
-  subagent `arg`.
+- `action {name: "resume"|"help"|"quit"|"clear_screen"|"open_agent"|
+  "open_session", arg?}`: built-in UI actions; `open_agent` switches to
+  the transcript of subagent `arg`, `open_session` to session `arg` (the
+  TUI attaches to it and detaches from the one it showed).
 - `theme {name, colors: {name: "#rrggbb"}}`: the palette. The TUI paints
   with it (its own built-in palette until one comes) and never paints the
   window's background.
@@ -435,7 +436,12 @@ server, so it works without Python and ships with the code it installs:
   agent by state, totals, a filter row, a table (`#`, AGENT, STATE, NOW,
   TOOLS, TOKENS, TIME; `s` cycles the sort, `tab` the filter, `↑↓` the
   selection), and the selected agent's transcript as the screen's `view`;
-  `enter` sends `open_agent`; `esc` closes. It refreshes every `refresh`
+  `enter` sends `open_agent`; `esc` closes. Background sessions
+  (`SessionInfo.background`, from `h7.sessions()`) are rows too, `b1`,
+  `b2`, ... after the subagents: running, waiting, done (idle after its
+  turn) or failed (its `claude` ended), with their latest tool call and
+  tool count; `enter` on one sends `open_session`. With background
+  sessions `ctrl+b` opens even without a chat. It refreshes every `refresh`
   (1000 ms) and, like the tasks popup, fades in (`fade`, `fast`,
   `first_only`).
   `ctrl+t` opens the `tasks` popup: the main todo list, then each agent

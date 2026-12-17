@@ -216,7 +216,7 @@ export type Transition = {
 
 export type TransitionKind = "fade" | "dissolve";
 
-export type Action = "resume" | "help" | "quit" | "clear_screen" | "open_agent";
+export type Action = "resume" | "help" | "quit" | "clear_screen" | "open_agent" | "open_session";
 
 export type ErrorCode = "protocol_mismatch" | "bad_request" | "not_found" | "busy" | "claude_failed" | "internal";
 

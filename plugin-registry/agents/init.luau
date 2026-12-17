@@ -3,7 +3,9 @@
 -- ctrl+b: a full-window dashboard, like htop: a meter of every agent by
 -- state, totals, a table you can sort (s) and filter (tab), and the
 -- selected agent's transcript under it. enter switches to that agent's
--- transcript; esc goes back to the chat.
+-- transcript; esc goes back to the chat. Sessions plugins started in the
+-- background (h7.agents.start, e.g. /dispatch) are rows too, `b1`, `b2`,
+-- ...: enter switches to that session.
 --
 -- ctrl+t: the todo list in a box: the main agent's plan, then each agent
 -- with its own todos under it (→ opens, ← closes).
@@ -188,6 +190,62 @@ local function size(ctx)
   return columns, rows
 end
 
+-- ---------------------------------------------------------------- background sessions
+
+-- The sessions plugins started in the background, as rows like agents.
+local function background_rows()
+  local list = {}
+  for _, info in h7.sessions() do
+    if info.background then
+      table.insert(list, info)
+    end
+  end
+  table.sort(list, function(a, b)
+    if a.background.started_at ~= b.background.started_at then
+      return a.background.started_at < b.background.started_at
+    end
+    return a.session_id < b.session_id
+  end)
+  local rows = {}
+  for i, info in list do
+    local bg = info.background
+    local state = if info.waiting then "waiting"
+      elseif info.busy then "running"
+      elseif bg.ended then "failed"
+      else "done"
+    local result = nil
+    if state == "done" then
+      result = if bg.action then "idle · last " .. bg.action else "idle"
+    elseif state == "failed" then
+      result = "its claude ended"
+    end
+    table.insert(rows, {
+      id = "session:" .. info.session_id,
+      session_id = info.session_id,
+      n = 1000 + i,
+      label = "b" .. i,
+      name = bg.name,
+      state = state,
+      action = bg.action,
+      result = result,
+      tools = bg.tools or 0,
+      tokens = 0,
+      started_at = bg.started_at,
+      background = true,
+    })
+  end
+  return rows
+end
+
+-- The session's subagents, then the background sessions.
+local function all_agents(ctx)
+  local agents = if ctx.session then ctx.session:agents() else {}
+  for _, row in background_rows() do
+    table.insert(agents, row)
+  end
+  return agents
+end
+
 -- ---------------------------------------------------------------- the dashboard
 
 local dash_key, tasks_key -- set below; the views call them for keys
@@ -233,7 +291,7 @@ end
 
 local function draw_dash(ctx)
   local session = ctx.session
-  local agents = if session then session:agents() else {}
+  local agents = all_agents(ctx)
   local status = if session then session:status() else { busy = false, cost_usd = 0 }
   local w, h = dash.columns, dash.rows
   local c = counts(agents)
@@ -330,14 +388,16 @@ local function draw_dash(ctx)
     local line = {}
     local u = 0
     local live = agent.state == "running" or agent.state == "waiting"
-    u = at(line, u, 1, { s(rpad(tostring(agent.n), 2), "t3") }, fill)
+    u = at(line, u, 1, { s(rpad(agent.label or tostring(agent.n), 2), "t3") }, fill)
     local name_fg = if sel then "t0b" elseif agent.state == "done" then "t2" else "t1"
     u = at(line, u, 5, { s(cut(agent.name, 27), name_fg, { bold = sel }) }, fill)
     u = at(line, u, 34, { glyph(agent), s(" " .. agent.state, STATE_FG[agent.state]) }, fill)
     u = at(line, u, 46, clip(activity(agent), now_w - 1), fill)
     u = at(line, u, 47 + now_w, { s(rpad(tostring(agent.tools), 5), "t2") }, fill)
     u = at(line, u, 54 + now_w, { s(rpad(tokens(agent.tokens), 7), "t2") }, fill)
-    u = at(line, u, 64 + now_w, { s(rpad(clock(elapsed(agent)), 6), if live then "t1" else "t3") }, fill)
+    -- A background session's end is not known: its time shows while it works.
+    local time = if agent.background and not live then "" else clock(elapsed(agent))
+    u = at(line, u, 64 + now_w, { s(rpad(time, 6), if live then "t1" else "t3") }, fill)
     if fill and u < w then
       table.insert(line, s(string.rep(" ", w - u), nil, fill))
     end
@@ -345,7 +405,7 @@ local function draw_dash(ctx)
   end
   if #list == 0 then
     local what = if dash.filter == 1
-      then "no agents yet — they appear when Claude starts subagents"
+      then "no agents yet — they appear when Claude starts subagents, or a plugin starts a session"
       else "no " .. FILTERS[dash.filter][1] .. " agents"
     table.insert(lines, { s("     " .. what, "t3") })
   end
@@ -363,18 +423,22 @@ local function draw_dash(ctx)
   end
   table.insert(lines, {})
   if chosen then
+    local what = if chosen.background then "session " .. chosen.label else "agent " .. chosen.n
     local left = {
-      s("── ", "hair"), s("agent " .. chosen.n, "agent", { bold = true }), s(" · ", "t4"),
+      s("── ", "hair"), s(what, "agent", { bold = true }), s(" · ", "t4"),
       s(cut(chosen.name, 40), "t1"), s(" · ", "t4"), glyph(chosen), s(" " .. chosen.state .. " ", "t2"),
     }
-    local right = { s(" enter", "t2"), s(" open its transcript ", "t3"), s("──", "hair") }
+    local open = if chosen.background then " switch to it " else " open its transcript "
+    local right = { s(" enter", "t2"), s(open, "t3"), s("──", "hair") }
     local fill_w = w - spans_width(left) - spans_width(right)
     table.insert(left, s(string.rep("─", math.max(1, fill_w)), "hair"))
     for _, span in right do
       table.insert(left, span)
     end
     table.insert(lines, left)
-    view = { agent_id = chosen.id }
+    if not chosen.background then
+      view = { agent_id = chosen.id }
+    end
   end
 
   local hint = {}
@@ -395,7 +459,7 @@ dash_key = function(key, ctx)
   if ctx.size then
     dash.columns, dash.rows = size(ctx)
   end
-  local agents = if ctx.session then ctx.session:agents() else {}
+  local agents = all_agents(ctx)
   local list = ordered(agents)
   local index = 1
   for i, agent in list do
@@ -420,14 +484,19 @@ dash_key = function(key, ctx)
     dash.sort = SORTS[(table.find(SORTS, dash.sort) or 1) % #SORTS + 1]
   elseif key == "enter" and dash.selected then
     ctx.close("agents")
-    ctx.action("open_agent", dash.selected)
+    local chosen = list[index]
+    if chosen and chosen.background then
+      ctx.action("open_session", chosen.session_id)
+    else
+      ctx.action("open_agent", dash.selected)
+    end
     return
   end
   draw_dash(ctx)
 end
 
 h7.key("ctrl+b", "agents", function(ctx)
-  if not ctx.session then
+  if not ctx.session and #background_rows() == 0 then
     ctx.notify("open a chat first", "warn")
     return
   end

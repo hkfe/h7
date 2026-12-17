@@ -1130,3 +1130,88 @@ fn thinking_summary_model_asks_a_small_model_and_falls_back_to_the_visible_words
         ]
     );
 }
+
+// Background sessions plugins started (h7.agents.start) are rows of the
+// agents dashboard, b1, b2, ...; it opens without a chat when there are
+// some, and enter switches to the selected one.
+#[test]
+fn the_dashboard_lists_background_sessions_and_enter_switches_to_one() {
+    let world = World::new("");
+    let mut scripts = Scripts::load_with(Setup {
+        bundled: bundled(),
+        core: Some(Arc::clone(&world.core)),
+        sessions: Some(Arc::new(|| {
+            let bg = |id: &str, name: &str, started_at, busy, waiting, ended| SessionInfo {
+                session_id: id.into(),
+                cwd: "c".into(),
+                mode: "default".into(),
+                busy,
+                waiting,
+                background: Some(h7_protocol::Background {
+                    by: "dispatch".into(),
+                    name: name.into(),
+                    started_at,
+                    action: Some("Bash cargo test".into()),
+                    tools: 4,
+                    ended,
+                }),
+                ..SessionInfo::default()
+            };
+            vec![
+                SessionInfo {
+                    session_id: "s1".into(),
+                    cwd: "c".into(),
+                    mode: "default".into(),
+                    ..SessionInfo::default()
+                },
+                bg("s9", "dispatch #9 later", 2_000, false, true, false),
+                bg("s3", "dispatch #3 fix resize", 1_000, true, false, false),
+            ]
+        })),
+        ..Setup::default()
+    });
+    assert_eq!(scripts.take_output(), []);
+    let size = Size {
+        columns: 120,
+        rows: 30,
+    };
+    assert!(scripts.key("ctrl+b", None, size));
+    let output = scripts.take_output();
+    assert_eq!(errors(&output), Vec::<String>::new());
+    let UiPiece::Screen { lines, view, .. } = &output[0].piece else {
+        panic!("no dashboard: {output:?}");
+    };
+    let all: Vec<String> = lines.iter().map(|l| plain(l)).collect();
+    let row = |label: &str| {
+        all.iter()
+            .find(|l| l.trim_start().starts_with(label))
+            .unwrap_or_else(|| panic!("no {label}: {all:#?}"))
+            .clone()
+    };
+    let b1 = row("b1");
+    assert!(b1.contains("dispatch #3 fix resize"), "{b1}");
+    assert!(
+        b1.contains("running") && b1.contains("Bash cargo test"),
+        "{b1}"
+    );
+    let b2 = row("b2");
+    assert!(
+        b2.contains("dispatch #9 later") && b2.contains("waiting"),
+        "{b2}"
+    );
+    assert!(all.iter().any(|l| l.contains("session b1")), "{all:#?}");
+    // A session has no subagent transcript to show under the table.
+    assert_eq!(*view, None);
+    assert!(scripts.view_key("agents", "down", None, size));
+    scripts.take_output();
+    assert!(scripts.view_key("agents", "enter", None, size));
+    let output = scripts.take_output();
+    assert!(
+        output.iter().any(|u| u.piece
+            == UiPiece::Action {
+                name: h7_protocol::Action::OpenSession,
+                arg: Some("s9".into()),
+            }),
+        "{output:?}"
+    );
+}
