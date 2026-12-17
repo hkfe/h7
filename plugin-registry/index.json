@@ -78,10 +78,10 @@
         "prompt.luau",
         "sanitize.luau"
       ],
-      "hash": "047b16cc9c332f493904e2cb2d864d7343333410dafc94e5d68ba575ead8f9bf",
+      "hash": "06e11dbaa21d098e09f8c48540a473b0f8ea0c60fee07786c6ede4309bfad224",
       "min_h7": "0.2.0",
       "requires": [],
-      "version": "0.4.1"
+      "version": "0.4.2"
     },
     "git": {
       "author": "h7",

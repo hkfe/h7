@@ -19,10 +19,11 @@ again. There is nothing to watch:
 no box, panel or sidebar. When the agent is done, one more toast gives
 the pull request's link ("Dispatch #123 done: https://...") or what went
 wrong. `/dispatch status` lists this folder's recent dispatches when you
-ask.
+ask, and `/dispatch clean` removes finished ones (see "Cleanup" below).
 
-1. Gathers debug details: H7's version and the branch it was built from,
-   the system, the chat's model, mode and state, and its recent events
+1. Picks the branch to fix (see "The base branch" below) and gathers
+   debug details: H7's version and the branch it was built from, the
+   base and how your checkout compares with it, the system, the chat's model, mode and state, and its recent events
    (tool calls, tool errors, warnings). It scrubs them, and your message,
    of home paths, user names, emails, tokens and keys, and account and
    session ids.
@@ -74,18 +75,65 @@ its own `bypass` permission); your answers are kept in `config.toml`.
 ## What you need
 
 - `gh`, signed in (`gh auth login`), and `git`.
-- A clone of `hkfe/h7` for the worktrees: the chat's folder if it is one,
-  else `dispatch.clone`, else H7 clones it once into
+- A clone of `hkfe/h7` for the worktrees: `dispatch.clone`, else the
+  chat's folder if it is one, else H7 clones it once into
   `<h7-home>/dispatch/hkfe-h7`. Worktrees go to
-  `<h7-home>/dispatch/worktrees/`; remove one with
-  `git worktree remove <path>` once its pull request is merged.
+  `<h7-home>/dispatch/worktrees/`; H7 removes them once they are done
+  (below).
+
+## The base branch
+
+The agent's worktree starts from `origin/<base>`, where `<base>` is, in
+order:
+
+1. `dispatch.base`, if set.
+2. When the chat's folder is a clone of the repo (its `origin` is it), the
+   current branch's upstream on `origin`
+   (`git rev-parse --abbrev-ref --symbolic-full-name @{u}`, e.g.
+   `origin/preview-iteration02`), if GitHub has that branch
+   (`gh api repos/<repo>/branches/<b>`). H7 compares your HEAD with
+   `origin/<b>` (`git rev-list --left-right --count`) and checks for
+   uncommitted changes; the issue's `- Base:` line, the agent's
+   instructions and the pull request's Debug section say so, for example
+   "HEAD `abc1234` is 2 commits ahead of origin/b (unpushed), with
+   uncommitted changes; the fix starts from origin/b". The work is always
+   based on `origin/<b>`, never on unpushed commits. A detached HEAD, a
+   branch without an upstream (or one on another remote) or a branch
+   GitHub does not have falls through to 3.
+3. The repo's default branch (`gh api repos/<repo> --jq .default_branch`),
+   or `master` if that call fails.
+
+## Cleanup
+
+Nothing piles up: `/dispatch status` first cleans up finished
+dispatches, and `/dispatch clean` does it on demand and says in one toast
+what it removed and what it kept, and why ("Dispatch cleanup: removed
+#21; kept #22 (pull request open), #23 (uncommitted changes)"). It also
+runs once when the plugin loads, in the background and without a word,
+if you already let it run `gh` and `git` (it never asks from there).
+
+For each worktree `<h7-home>/dispatch/worktrees/<n>` (found with
+`git worktree list` of the clones above: `dispatch.clone` or the chat's
+folder, and `<h7-home>/dispatch/<owner-repo>`; plugins cannot list a
+folder):
+
+- `gh pr list --repo <repo> --head dispatch/<n> --state all --json state`
+  finds its pull request. If one is open, or there is none, it stays.
+- A worktree whose agent session is still running stays.
+- If the pull request is merged or closed and
+  `git status --porcelain` in it is empty, H7 finds its clone from the
+  worktree itself (`git rev-parse --git-common-dir`) and there runs
+  `git worktree remove <path>`, `git branch -D dispatch/<n>` and
+  `git worktree prune`.
+- With uncommitted changes it stays, and `/dispatch status` and
+  `/dispatch clean` say so.
 
 ## Settings
 
 ```toml
 [dispatch]
 repo = "hkfe/h7"      # where issues and pull requests go
-base = "master"       # the branch to fix; default: the one H7 was built from, if the repo has it
+base = "master"       # the branch to fix; default: see "The base branch"
 clone = "D:/src/h7"   # a clone of the repo for the worktrees
 model = "haiku"       # writes the summary
 agent_model = "opus"  # the agent's model; default: yours

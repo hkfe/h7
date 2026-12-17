@@ -201,7 +201,7 @@ end
 
 -- The agent's run, for the pull request's Debug section, between the run
 -- markers. `run` holds plain values the caller gathered and scrubbed:
--- {version, ref, os, arch, head, branch, base, model, mode, effort,
+-- {version, ref, os, arch, head, branch, base, base_check, model, mode, effort,
 -- thread, chat, started, ended (Unix seconds), usage, cost_usd,
 -- tools = {[name] = n}, commands = {{text, failed}}, tests = {{text,
 -- failed}}, errors = {string}}.
@@ -213,6 +213,9 @@ function prompt.run(run): string
   local ref = if run.ref and run.ref ~= "" then " (built from `" .. run.ref .. "`)" else ""
   add(string.format("- H7: %s%s, %s %s", run.version or "?", ref, run.os or "?", run.arch or "?"))
   add(string.format("- Folder: HEAD `%s` on `%s`, base `%s`", run.head or "?", run.branch or "?", run.base or "?"))
+  if run.base_check then
+    add("- Base: " .. run.base_check)
+  end
   add(string.format("- Agent: model %s, mode %s, effort %s", run.model or "default", run.mode or "?",
     run.effort or "default"))
   add(string.format("- Thread: %s%s", run.thread or "?", if run.chat then ", chat " .. run.chat else ""))
@@ -286,6 +289,7 @@ function prompt.agent(spec: {
   number: number,
   branch: string,
   base: string,
+  check: string?,
   title: string,
   rounds: number,
   ci_rounds: number,
@@ -299,6 +303,10 @@ function prompt.agent(spec: {
     "You are in a fresh git worktree of " .. repo .. " on branch `" .. spec.branch
       .. "`, made from `origin/" .. spec.base .. "`. If `git branch --show-current` says otherwise,"
       .. " run `git switch -c " .. spec.branch .. " origin/" .. spec.base .. "` first.",
+    if spec.check
+      then "Base check of the reporter's checkout: " .. spec.check .. ". Work only from `origin/" .. spec.base
+        .. "`; the reporter's unpushed commits and uncommitted changes are not in it and are not yours to add."
+      else "",
     "",
     "Keep a todo list (TodoWrite) of these steps:",
     "1. Read the issue: `gh issue view " .. n .. " --repo " .. repo .. " --comments`.",
