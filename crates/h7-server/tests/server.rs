@@ -120,6 +120,79 @@ async fn approvals_are_answered_through_the_server() {
     assert!(log.contains("\"behavior\":\"allow\""));
 }
 
+// Item 5: `session.send` passes images on to the CLI as content blocks,
+// and says clearly why one cannot go.
+#[tokio::test]
+async fn images_go_to_claude_as_content_blocks_within_limits() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let id = open_new(&mut client, &dir).await["session"]["session_id"].clone();
+    let send = |attachments: Value| {
+        json!({"type":"session.send","session_id":id,"text":"what is in [Image #1]?",
+               "attachments":attachments})
+    };
+    let image = |media_type: &str, data: String| json!({"kind":"image","media_type":media_type,"data":data});
+
+    let too_big = "A".repeat(5 * 1024 * 1024 / 3 * 4 + 8);
+    let error = client
+        .request(send(json!([image("image/png", too_big)])))
+        .await
+        .unwrap_err();
+    assert_eq!(error["code"], "bad_request");
+    assert_eq!(
+        error["message"],
+        "image #1 is 5.0 MB: images can be at most 5 MB"
+    );
+    let error = client
+        .request(send(json!([
+            image("image/png", "iVBORw0K".into()),
+            image("image/bmp", "Qk0=".into())
+        ])))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error["message"],
+        "image #2 is image/bmp: send PNG, JPEG, GIF or WebP"
+    );
+    let error = client
+        .request(send(json!([image("image/png", "not base64!".into())])))
+        .await
+        .unwrap_err();
+    assert_eq!(error["message"], "image #1 is not base64");
+    let eleven: Vec<Value> = (0..11)
+        .map(|_| image("image/png", "iVBORw0K".into()))
+        .collect();
+    let error = client.request(send(json!(eleven))).await.unwrap_err();
+    assert_eq!(error["message"], "11 images: a message takes at most 10");
+    // Nothing was sent for those.
+    assert!(!dir.join("fake-claude.log").exists());
+
+    client
+        .request(send(json!([image("image/png", "iVBORw0K".into())])))
+        .await
+        .unwrap();
+    let events = client.events_until("turn_ended").await;
+    let user = events
+        .iter()
+        .find(|e| e["event"]["kind"] == "user")
+        .unwrap();
+    assert_eq!(user["event"]["text"], "what is in [Image #1]?");
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    let sent: Value = (log.lines())
+        .filter(|l| l.starts_with('{'))
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|l| l["type"] == "user")
+        .unwrap();
+    assert_eq!(
+        sent["message"]["content"],
+        json!([
+            {"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0K"}},
+            {"type":"text","text":"what is in [Image #1]?"}
+        ])
+    );
+}
+
 #[tokio::test]
 async fn dont_ask_again_allows_the_same_command_for_the_rest_of_the_session() {
     let server = Server::start();

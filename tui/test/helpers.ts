@@ -8,7 +8,7 @@ import { MockServer, type Script } from "../mock/server"
 import { serverAddress } from "../src/connection/address"
 import { Client } from "../src/connection/client"
 import { char, type Key, key } from "../src/input/key"
-import { App } from "../src/state/app"
+import { App, type AppOptions } from "../src/state/app"
 
 export const demo = (await Bun.file(join(import.meta.dir, "..", "mock", "sessions", "demo.json")).json()) as Script
 
@@ -26,14 +26,15 @@ export interface World {
 }
 
 /** A mock server, a client and an app with a new chat open. */
-export async function world(script: Script = demo, cwd = "/work/demo"): Promise<World> {
+export async function world(script: Script = demo, cwd = "/work/demo", options: Partial<AppOptions> = {}): Promise<World> {
   const address = freshAddress()
   const server = new MockServer(script)
   await server.listen(address)
   const client = await Client.connect(address)
   // Keys are handed on at once: no paste detection in these tests.
   let now = Date.now()
-  const app = new App(client, { cwd, version: "0.1.0", now: () => (now += 1000) })
+  // Never the real clipboard: a test that wants one gives a fake.
+  const app = new App(client, { cwd, version: "0.1.0", now: () => (now += 1000), clipboard: async () => undefined, ...options })
   let turns = 0
   client.onEvent((m) => {
     if (m.event.kind === "turn_ended") turns++

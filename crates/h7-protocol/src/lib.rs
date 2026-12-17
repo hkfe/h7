@@ -15,9 +15,9 @@ mod ui;
 
 pub use event::{Event, Level, Question, QuestionOption};
 pub use message::{
-    AgentResult, ChatsListResult, ClientMessage, CommandRunResult, CommandsListResult, Decision,
-    ErrorCode, Scope, ServerMessage, SessionResult, SessionsListResult, UiItem, UiKeyResult,
-    UiLoadResult,
+    AgentResult, Attachment, ChatsListResult, ClientMessage, CommandRunResult, CommandsListResult,
+    Decision, ErrorCode, MAX_IMAGE_BYTES, MAX_IMAGES, Scope, ServerMessage, SessionResult,
+    SessionsListResult, UiItem, UiKeyResult, UiLoadResult,
 };
 pub use shapes::{Agent, AgentState, Chat, Command, SessionInfo, Source, Todo};
 pub use ui::{

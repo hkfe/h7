@@ -48,6 +48,7 @@ fn generate() -> String {
         Action::decl(&cfg),
         ErrorCode::decl(&cfg),
         Scope::decl(&cfg),
+        Attachment::decl(&cfg),
         Decision::decl(&cfg),
         ChatsListResult::decl(&cfg),
         SessionResult::decl(&cfg),

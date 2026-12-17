@@ -19,6 +19,28 @@ pub fn user_message(text: &str) -> String {
     json!({"type": "user", "message": {"role": "user", "content": text}}).to_string()
 }
 
+/// An image sent with a message: its media type and its bytes, base64.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub media_type: String,
+    pub data: String,
+}
+
+/// A message with images: content blocks, the images first, then the text.
+pub fn user_message_with(text: &str, images: &[Image]) -> String {
+    if images.is_empty() {
+        return user_message(text);
+    }
+    let mut content: Vec<Value> = (images.iter())
+        .map(|image| {
+            json!({"type": "image", "source": {"type": "base64",
+                   "media_type": image.media_type, "data": image.data}})
+        })
+        .collect();
+    content.push(json!({"type": "text", "text": text}));
+    json!({"type": "user", "message": {"role": "user", "content": content}}).to_string()
+}
+
 pub fn approval(request_id: &str, input: &Value, approval: &Approval) -> String {
     let decision = match approval {
         Approval::Allow => json!({"behavior": "allow", "updatedInput": input}),
@@ -70,6 +92,23 @@ mod tests {
             parsed(user_message("hi")),
             json!({"type": "user", "message": {"role": "user", "content": "hi"}})
         );
+    }
+
+    // Item 5: images go as base64 content blocks, before the text.
+    #[test]
+    fn a_message_with_images_is_content_blocks() {
+        let png = Image {
+            media_type: "image/png".into(),
+            data: "iVBORw0K".into(),
+        };
+        assert_eq!(
+            parsed(user_message_with("what is in [Image #1]?", &[png])),
+            json!({"type": "user", "message": {"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0K"}},
+                {"type": "text", "text": "what is in [Image #1]?"}
+            ]}})
+        );
+        assert_eq!(user_message_with("hi", &[]), user_message("hi"));
     }
 
     #[test]

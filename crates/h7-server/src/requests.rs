@@ -6,12 +6,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
-use h7_core::{Approval, Open, Scope as CoreScope, Session};
+use h7_core::{Approval, Image, Open, Scope as CoreScope, Session};
 use h7_lua::{Level, Ui, UiPiece, next_ui_id};
 use h7_protocol::{
-    AgentResult, Chat, ChatsListResult, ClientMessage, Command, CommandRunResult,
-    CommandsListResult, Decision, ErrorCode, Scope, SessionsListResult, Source, UiItem,
-    UiKeyResult, UiLoadResult,
+    AgentResult, Attachment, Chat, ChatsListResult, ClientMessage, Command, CommandRunResult,
+    CommandsListResult, Decision, ErrorCode, MAX_IMAGE_BYTES, MAX_IMAGES, Scope,
+    SessionsListResult, Source, UiItem, UiKeyResult, UiLoadResult,
 };
 use serde_json::json;
 
@@ -50,8 +50,14 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             .then(|| json!({}))
             .ok_or_else(|| no_session(&session_id)),
         ClientMessage::SessionSend {
-            session_id, text, ..
-        } => with_session(hub, &session_id, |s| s.send(&text)),
+            session_id,
+            text,
+            attachments,
+            ..
+        } => match images(attachments.unwrap_or_default()) {
+            Ok(images) => with_session(hub, &session_id, |s| s.send_with(&text, &images)),
+            Err(failure) => Err(failure),
+        },
         ClientMessage::SessionApprove {
             session_id,
             request_id,
@@ -416,6 +422,46 @@ fn agent(hub: &Hub, session_id: &str, agent_id: &str) -> Result<serde_json::Valu
         agent: events::agent(&agent),
         events,
     }))
+}
+
+/// A message's attachments as images for the CLI, or why they cannot go:
+/// too many, too large, not an image type the model reads, or not base64.
+fn images(attachments: Vec<Attachment>) -> Result<Vec<Image>, Failure> {
+    const TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+    let bad = |why: String| (ErrorCode::BadRequest, why);
+    if attachments.len() > MAX_IMAGES {
+        let n = attachments.len();
+        return Err(bad(format!(
+            "{n} images: a message takes at most {MAX_IMAGES}"
+        )));
+    }
+    let mut images = Vec::new();
+    for (i, attachment) in attachments.into_iter().enumerate() {
+        let Attachment::Image { media_type, data } = attachment;
+        let n = i + 1;
+        if !TYPES.contains(&media_type.as_str()) {
+            return Err(bad(format!(
+                "image #{n} is {media_type}: send PNG, JPEG, GIF or WebP"
+            )));
+        }
+        let base64 = data.len() % 4 == 0
+            && (data.trim_end_matches('=').bytes())
+                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/');
+        if !base64 || data.is_empty() {
+            return Err(bad(format!("image #{n} is not base64")));
+        }
+        let size = data.len() / 4 * 3 - (data.len() - data.trim_end_matches('=').len());
+        if size > MAX_IMAGE_BYTES {
+            let mb = |b: usize| b as f64 / (1024.0 * 1024.0);
+            return Err(bad(format!(
+                "image #{n} is {:.1} MB: images can be at most {:.0} MB",
+                mb(size),
+                mb(MAX_IMAGE_BYTES)
+            )));
+        }
+        images.push(Image { media_type, data });
+    }
+    Ok(images)
 }
 
 fn no_session(session_id: &str) -> Failure {

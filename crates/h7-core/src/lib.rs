@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use agents::{Agent, AgentState, Change, Todo};
-pub use h7_claude::{Approval, Event, Question, QuestionOption};
+pub use h7_claude::{Approval, Event, Image, Question, QuestionOption};
 pub use h7_history::{ChatSummary, Kind, SlashCommand, Source, one_line, with_cli_commands};
 pub use home::{AllExtras, ChatExtras, Config};
 pub use rules::Rule;

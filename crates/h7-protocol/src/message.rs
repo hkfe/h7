@@ -40,6 +40,9 @@ pub enum ClientMessage {
         id: u64,
         session_id: String,
         text: String,
+        /// Images sent with the text (files go in the text as `@path`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attachments: Option<Vec<Attachment>>,
     },
     #[serde(rename = "session.approve")]
     SessionApprove {
@@ -214,6 +217,21 @@ pub enum ErrorCode {
     ClaudeFailed,
     Internal,
 }
+
+/// Something sent with a message.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Attachment {
+    /// An image: `image/png`, `image/jpeg`, `image/gif` or `image/webp`,
+    /// base64; at most [`MAX_IMAGE_BYTES`] once decoded.
+    Image { media_type: String, data: String },
+}
+
+/// The largest image a message takes, decoded.
+pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+/// The most images a message takes.
+pub const MAX_IMAGES: usize = 10;
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
