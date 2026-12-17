@@ -9,9 +9,10 @@
 //!
 //! - Without Discord it tries again quietly every 30 s ([`RETRY`]); a
 //!   Discord that restarts is found again, and gets the latest activity.
-//! - It sends at most one update every 4 s ([`MIN_INTERVAL`], within
-//!   Discord's rate limit of 5 in 20 s), always the latest: the ones in
-//!   between are dropped.
+//! - It sends at most one update every 5 s ([`MIN_INTERVAL`]), and at
+//!   most [`BUDGET`] (4) in any [`BUDGET`] intervals (20 s), even across a
+//!   reconnect: a margin under Discord's rate limit of 5 in 20 s. It
+//!   always sends the latest: the ones in between are dropped.
 //! - [`Presence::stop`] clears the activity before H7 exits.
 
 mod ipc;
@@ -34,8 +35,47 @@ pub const DEFAULT_CLIENT_ID: &str = "1582945260609474593";
 /// How often to look for Discord again when it is not running.
 pub const RETRY: Duration = Duration::from_secs(30);
 
-/// The least time between two updates: Discord allows 5 in 20 s.
-pub const MIN_INTERVAL: Duration = Duration::from_secs(4);
+/// The least time between two updates. Discord allows 5 in 20 s; H7
+/// keeps a margin and sends at most [`BUDGET`] in `BUDGET` intervals.
+pub const MIN_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How many updates may go in any `BUDGET * min_interval` (20 s).
+pub const BUDGET: usize = 4;
+
+/// When the next update may go: no sooner than `min_interval` after the
+/// last, and never a `BUDGET + 1`th within `BUDGET * min_interval`. It is
+/// kept across reconnects, so a Discord that restarts gets no burst.
+struct Limiter {
+    min_interval: Duration,
+    /// The last [`BUDGET`] sends, oldest first.
+    sent: std::collections::VecDeque<Instant>,
+}
+
+impl Limiter {
+    fn new(min_interval: Duration) -> Limiter {
+        Limiter {
+            min_interval,
+            sent: std::collections::VecDeque::with_capacity(BUDGET),
+        }
+    }
+
+    /// The first moment an update may go; in the past means now.
+    fn ready(&self) -> Option<Instant> {
+        let after_last = self.sent.back().map(|&t| t + self.min_interval);
+        let window = self.min_interval * BUDGET as u32;
+        let after_budget = (self.sent.len() >= BUDGET)
+            .then(|| self.sent.front().map(|&t| t + window))
+            .flatten();
+        after_last.max(after_budget)
+    }
+
+    fn sent(&mut self, at: Instant) {
+        if self.sent.len() >= BUDGET {
+            self.sent.pop_front();
+        }
+        self.sent.push_back(at);
+    }
+}
 
 /// What to do when no app id is set (only if [`DEFAULT_CLIENT_ID`] is
 /// emptied), for `/plugin info` and the one-time notice.
@@ -331,7 +371,7 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
     let locked = || lock.lock().unwrap_or_else(|p| p.into_inner());
     let mut conn: Option<(ipc::Conn, String)> = None;
     let mut next_try = Instant::now();
-    let mut last_sent: Option<Instant> = None;
+    let mut limiter = Limiter::new(options.min_interval);
     let mut shown = false;
     loop {
         let (used, seen) = {
@@ -362,7 +402,6 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
                     let status = match ipc::Conn::connect(&options.endpoints, &id) {
                         Ok(c) => {
                             conn = Some((c, id));
-                            last_sent = None;
                             shown = false;
                             locked().dirty = true;
                             Status::Connected
@@ -380,7 +419,7 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
                     Some((c, _)) => {
                         let mut s = locked();
                         if s.dirty {
-                            let ready = last_sent.map(|t| t + options.min_interval);
+                            let ready = limiter.ready();
                             let now = Instant::now();
                             match ready.filter(|&t| t > now) {
                                 Some(t) => sleep = t - now,
@@ -390,7 +429,7 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
                                     drop(s);
                                     match c.set_activity(options.pid, wanted.as_ref()) {
                                         Ok(error) => {
-                                            last_sent = Some(Instant::now());
+                                            limiter.sent(Instant::now());
                                             shown = wanted.is_some();
                                             locked().error = error;
                                         }
@@ -430,6 +469,45 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A fake clock: each quick set goes out as soon as the limiter lets it.
+    #[test]
+    fn six_quick_sets_never_put_five_in_twenty_seconds() {
+        let start = Instant::now();
+        let mut limiter = Limiter::new(MIN_INTERVAL);
+        let mut sends = Vec::new();
+        for i in 0..6u64 {
+            let asked = start + Duration::from_millis(100 * i);
+            let at = limiter.ready().map_or(asked, |ready| ready.max(asked));
+            limiter.sent(at);
+            sends.push(at);
+        }
+        for pair in sends.windows(2) {
+            assert!(pair[1] - pair[0] >= MIN_INTERVAL, "{sends:?}");
+        }
+        // Any five sends span at least 20 s: never five in 20 s.
+        for five in sends.windows(BUDGET + 1) {
+            assert!(
+                five[BUDGET] - five[0] >= Duration::from_secs(20),
+                "{sends:?}"
+            );
+        }
+        assert_eq!(sends[5] - sends[0], Duration::from_secs(25));
+    }
+
+    // The budget alone holds when sends were spaced wider than the interval.
+    #[test]
+    fn the_budget_counts_the_last_four_sends() {
+        let start = Instant::now();
+        let mut limiter = Limiter::new(Duration::from_secs(5));
+        assert_eq!(limiter.ready(), None);
+        for secs in [0, 5, 10, 15] {
+            limiter.sent(start + Duration::from_secs(secs));
+        }
+        assert_eq!(limiter.ready(), Some(start + Duration::from_secs(20)));
+        limiter.sent(start + Duration::from_secs(30));
+        assert_eq!(limiter.ready(), Some(start + Duration::from_secs(35)));
+    }
 
     #[test]
     fn the_app_id_comes_from_config_else_the_default() {
