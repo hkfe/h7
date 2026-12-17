@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use h7_core::{Approval, Core, Event, Open, Scope};
+use h7_core::{Approval, Core, Event, Open, Phase, Scope};
 use serde_json::{Value, json};
 
 fn fake_claude() -> PathBuf {
@@ -494,7 +494,7 @@ fn close_stops_claude_for_every_handle_and_refuses_more_messages() {
     session.close();
     until(&events, |e| matches!(e, Event::Ended { .. }));
     assert!(!kept.status().running);
-    assert!(kept.is_closed());
+    assert_eq!(kept.phase(), Phase::Closed);
     let refused = kept.send("again").unwrap_err();
     assert!(refused.to_string().contains("closed"), "{refused}");
     // One launch only: nothing started it again.
@@ -541,6 +541,84 @@ fn a_new_effort_waits_for_running_subagents_and_says_so() {
     // Not restarted: the agent was not killed, and still runs.
     assert_eq!(log_args(&dir).len(), 1);
     assert!((session.agents().iter()).any(|a| a.state == h7_core::AgentState::Running));
-    // Nor does it go dormant under the agent.
-    assert!(!session.sleep());
+    // Nor does it go to sleep under the agent.
+    assert!(!session.transition().sleep());
+}
+
+#[test]
+fn phase_follows_send_ask_answer_turn_end_sleep_wake_close() {
+    let world = World::new();
+    let dir = world.folder("phase", "approval_allow.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    assert_eq!(session.phase(), Phase::Idle);
+    // No chat yet: nothing to resume, so it does not sleep.
+    assert!(!session.transition().sleep());
+
+    session.send("write it").unwrap();
+    assert_eq!(session.phase(), Phase::Busy);
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let Some(Event::ApprovalNeeded { request_id, .. }) = asked.last() else {
+        unreachable!()
+    };
+    // Waiting wins over busy, and nothing sleeps under an open ask.
+    assert_eq!(session.phase(), Phase::Waiting);
+    assert!(session.snapshot().waiting());
+    assert!(!session.transition().sleep());
+    session.approve(request_id, Approval::Allow).unwrap();
+    assert_eq!(session.phase(), Phase::Busy);
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert_eq!(session.phase(), Phase::Idle);
+
+    // Idle with a chat: it sleeps, and a wake reads its chat again.
+    let chat = session.status().session_id.unwrap();
+    world.stored_chat(&dir, &chat);
+    assert!(session.transition().sleep());
+    assert_eq!(session.phase(), Phase::Asleep);
+    assert!(session.snapshot().asleep());
+    assert!(session.history().is_empty());
+    assert!(!session.transition().sleep(), "asleep already");
+    assert!(session.transition().wake().unwrap());
+    assert!(!session.transition().wake().unwrap(), "awake already");
+    assert_eq!(session.phase(), Phase::Idle);
+    assert!(!session.history().is_empty());
+
+    // Asleep again, a message wakes it and resumes the chat.
+    assert!(session.transition().sleep());
+    session.send("more").unwrap();
+    assert_ne!(session.phase(), Phase::Asleep);
+    until(&events, |e| matches!(e, Event::Started { .. }));
+    let launches = log_args(&dir);
+    assert_eq!(launches.len(), 2, "{launches:?}");
+    assert_eq!(flag(&launches[1], "--resume"), Some(chat.as_str()));
+
+    session.close();
+    assert_eq!(session.phase(), Phase::Closed);
+    assert!(!session.transition().sleep());
+    assert!(!session.transition().wake().unwrap());
+}
+
+#[test]
+fn sleep_waits_for_a_held_transition() {
+    let world = World::new();
+    let dir = world.folder("held", "text.jsonl");
+    world.stored_chat(&dir, "held-chat");
+    let session = world.core.dormant("held-chat", dir);
+    assert_eq!(session.phase(), Phase::Asleep);
+    let held = session.transition();
+    assert!(held.wake().unwrap());
+    let (slept, went) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let other = session.clone();
+        scope.spawn(move || {
+            let slept_now = other.transition().sleep();
+            slept.send(slept_now).unwrap();
+        });
+        // The sleep waits while the transition is held.
+        assert!(went.recv_timeout(Duration::from_millis(200)).is_err());
+        assert_eq!(held.phase(), Phase::Idle);
+        drop(held);
+        assert!(went.recv_timeout(Duration::from_secs(10)).unwrap());
+    });
+    assert_eq!(session.phase(), Phase::Asleep);
 }

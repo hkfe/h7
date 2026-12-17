@@ -16,7 +16,7 @@ pub use h7_claude::{Approval, Completion, Event, Image, Question, QuestionOption
 pub use h7_history::{ChatSummary, Kind, SlashCommand, Source, one_line, with_cli_commands};
 pub use home::{AllExtras, ChatExtras, Config, folder_key};
 pub use rules::Rule;
-pub use session::{EFFORTS, Session, Snapshot, Status, Update};
+pub use session::{EFFORTS, Phase, Session, Snapshot, Status, Transition, Update};
 
 use h7_history::Entry;
 
@@ -160,8 +160,11 @@ impl Core {
         let model = self.config.model.clone();
         let mode = self.config.permission_mode.clone();
         match open {
+            // Its chat is stored too once Claude writes it: read again if
+            // it sleeps.
             Open::New(dir) => Ok(Session::new(program, dir, None, model, mode, Vec::new(), 0)
-                .with_effort(self.config.effort.clone())),
+                .with_effort(self.config.effort.clone())
+                .with_store(self.claude_dir.clone())),
             Open::Chat(id) => {
                 let stored = load_chat(&self.claude_dir, &id)?;
                 let cwd = (stored.cwd)
@@ -184,7 +187,7 @@ impl Core {
 
     /// A session for stored chat `chat_id` in folder `cwd`, dormant: its
     /// transcript is read, and its `claude` started with `--resume`, only
-    /// once something needs them (see [`Session::wake`]).
+    /// once something needs them (see [`Session::transition`]).
     pub fn dormant(&self, chat_id: &str, cwd: PathBuf) -> Session {
         let program = (self.config.claude.clone()).unwrap_or_else(|| "claude".into());
         let session = Session::new(

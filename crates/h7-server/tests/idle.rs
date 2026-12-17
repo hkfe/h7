@@ -380,3 +380,91 @@ async fn an_attach_racing_the_idle_sweep_always_gets_the_whole_transcript() {
         );
     }
 }
+
+// T4b-12 (b): a message that woke a thread while it went to sleep could
+// find its log let go after the turn had started in it. Now the sleep and
+// the wake are one after the other, never interleaved.
+#[tokio::test]
+async fn a_send_during_sleep_never_clears_a_running_turns_log() {
+    let server = idle_server();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir);
+    // A turn for every message, whether it wakes the thread or finds its
+    // claude still up.
+    let turn = fs::read_to_string(dir.join("fake-claude.jsonl")).unwrap();
+    fs::write(dir.join("fake-claude.jsonl"), turn.repeat(8)).unwrap();
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    for n in 0..8u64 {
+        a.request(json!({"type":"session.detach","session_id":id}))
+            .await
+            .unwrap();
+        // Around the moment it goes to sleep.
+        tokio::time::sleep(Duration::from_millis(IDLE_MS + (n % 4) * 15 - 30)).await;
+        let text = format!("message {n}");
+        a.request(json!({"type":"session.send","session_id":id,"text":text}))
+            .await
+            .unwrap();
+        let attached = a
+            .request(json!({"type":"session.attach","session_id":id}))
+            .await
+            .unwrap();
+        let transcript = attached["transcript"].as_array().unwrap().clone();
+        assert_eq!(transcript[0]["text"], "earlier question", "round {n}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while record(&mut a, &id).await.unwrap()["busy"] == true {
+            assert!(Instant::now() < deadline, "round {n}: the turn did not end");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The message is in the transcript, or came live after it: once.
+        let live = (a.queued().into_iter())
+            .filter(|m| m["type"] == "event" && m["session_id"] == id)
+            .map(|m| m["event"].clone());
+        let shown = (transcript.into_iter().chain(live))
+            .filter(|e| e["kind"] == "user" && e["text"] == text.as_str())
+            .count();
+        assert_eq!(shown, 1, "round {n}");
+    }
+}
+
+// A thread opened new, which got its chat in its first turn, woke from
+// sleep with no transcript: only a reopened chat knew where to read it.
+#[tokio::test]
+async fn a_new_thread_that_slept_wakes_with_its_chat() {
+    const TEXT_CHAT: &str = "4dc73d39-8383-4de2-9a29-ae27cf1d62c5";
+    let server = idle_server();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    a.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    finish_turn(&mut a).await;
+    // What Claude stored of it (fake-claude writes no chat files).
+    let project = server.claude_dir().join("projects").join(project_key(&dir));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"hi"},
+                      "cwd":dir,"sessionId":TEXT_CHAT});
+    fs::write(
+        project.join(format!("{TEXT_CHAT}.jsonl")),
+        format!("{user}\n"),
+    )
+    .unwrap();
+    a.request(json!({"type":"session.detach","session_id":id}))
+        .await
+        .unwrap();
+    wait_dormant(&mut a, &id).await;
+    let attached = a
+        .request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+    assert_eq!(attached["transcript"][0]["text"], "hi", "{attached}");
+}
