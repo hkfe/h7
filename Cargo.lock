@@ -215,6 +215,7 @@ dependencies = [
 name = "h7-protocol"
 version = "0.2.0"
 dependencies = [
+ "getrandom",
  "serde",
  "serde_json",
  "sha2",

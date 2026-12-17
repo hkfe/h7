@@ -1,6 +1,7 @@
 // A connection to h7-server: the handshake, requests answered by `id`,
 // and the stream of events and plugin UI pieces.
 
+import { randomBytes } from "node:crypto"
 import { connect, type Socket } from "node:net"
 
 import {
@@ -17,6 +18,7 @@ import {
   type UiKeyResult,
   type UiLoadResult,
 } from "../protocol"
+import { serverProof } from "./address"
 import { encode, LineReader } from "./lines"
 
 /**
@@ -118,11 +120,14 @@ export class Client {
     })
   }
 
-  /** Connects and says hello. */
-  static async connect(address: string, protocol = PROTOCOL): Promise<Client> {
+  /**
+   * Connects and says hello. With the home's server `key`, the server must
+   * prove it knows it: a program that took the pipe's name is refused.
+   */
+  static async connect(address: string, protocol = PROTOCOL, key?: string): Promise<Client> {
     const client = await Client.open(address)
     try {
-      await client.hello(protocol)
+      await client.hello(protocol, key)
     } catch (error) {
       client.close()
       if (error instanceof ServerError && error.code === "protocol_mismatch") {
@@ -148,14 +153,22 @@ export class Client {
     }
   }
 
-  async hello(protocol = PROTOCOL): Promise<void> {
+  async hello(protocol = PROTOCOL, key?: string): Promise<void> {
+    const nonce = key === undefined ? undefined : randomBytes(16).toString("hex")
     const reply = (await this.send({
       type: "hello",
       id: this.nextId++,
       protocol,
       client: "h7-tui",
       version: CLIENT_VERSION,
-    })) as { server_version: string; epoch: number }
+      ...(nonce === undefined ? {} : { nonce }),
+    })) as { server_version: string; epoch: number; proof?: string }
+    if (key !== undefined && nonce !== undefined && reply.proof !== serverProof(key, nonce)) {
+      throw new Error(
+        "the program listening on the H7 pipe is not your h7-server (it does not know your H7 home's server-key); " +
+          "another user may have taken the pipe's name. If you just updated H7, stop the old server with `h7 stop`",
+      )
+    }
     this.serverVersion = reply.server_version
     this.serverEpoch = reply.epoch
   }

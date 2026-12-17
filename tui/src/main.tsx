@@ -5,7 +5,7 @@ import { render } from "@opentui/solid"
 import { homedir } from "node:os"
 
 import { type Args, parseArgs, USAGE } from "./args"
-import { h7Home, serverAddress } from "./connection/address"
+import { h7Home, serverAddress, serverKey } from "./connection/address"
 import { CLIENT_VERSION, Client } from "./connection/client"
 import { Link } from "./connection/link"
 import { connectOrStart } from "./connection/start"
@@ -32,11 +32,13 @@ async function newestChatHere(client: Link, cwd: string): Promise<string | undef
 async function run(args: Extract<Args, { kind: "run" }>) {
   const cwd = process.cwd()
   const address = serverAddress(h7Home())
+  // Only our own server is used: the pipe's name can be taken by another user.
+  const key = serverKey(h7Home())
   // A dropped connection comes back the way the first came: the server is
   // started (hidden) if none listens. After `h7 stop` none is started: the
   // window waits for one (an upgrade), or leaves.
-  const connect = () => connectOrStart({ address })
-  const find = () => Client.connect(address)
+  const connect = () => connectOrStart({ address, key })
+  const find = () => Client.connect(address, undefined, key)
   const client = new Link(await connect(), { connect, find })
   const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir() })
   const chatId = args.resume ?? (args.continueNewest ? await newestChatHere(client, cwd) : undefined)
