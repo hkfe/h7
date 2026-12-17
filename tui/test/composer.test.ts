@@ -70,6 +70,64 @@ describe("composer", () => {
     expect(c.layout(4).cursor).toEqual([1, 0])
   })
 
+  // The owner: the input split words across rows ("implement / ation",
+  // "eval / uations", "b / unsen-cli", "researcx / h").
+  test("the input wraps by word; only a word longer than a row breaks", () => {
+    const c = new Composer()
+    const message =
+      "research how the bunsen-cli implementation runs its evaluations, then implement the same for h7 and explain where the researcx happens"
+    c.insert(message)
+    const { rows, cursor } = c.layout(30)
+    expect(rows).toEqual([
+      "research how the bunsen-cli ",
+      "implementation runs its ",
+      "evaluations, then implement ",
+      "the same for h7 and explain ",
+      "where the researcx happens",
+    ])
+    expect(rows.join("")).toBe(message)
+    expect(cursor).toEqual([4, 26])
+    for (const row of rows) expect(row.length).toBeLessThanOrEqual(30)
+    // A word longer than a row is the only one cut.
+    c.set("see https://example.com/a/very/long/path/that/goes/on ok")
+    expect(c.layout(20).rows).toEqual(["see ", "https://example.com/", "a/very/long/path/tha", "t/goes/on ok"])
+    // A space at the edge hangs: the next word starts the next row.
+    c.set("abcd efgh")
+    expect(c.layout(4)).toEqual({ rows: ["abcd", "efgh", ""], cursor: [2, 0] })
+  })
+
+  test("Up and Down move across wrapped rows, keeping the column", () => {
+    const c = new Composer()
+    c.insert("one two three four five six")
+    expect(c.layout(10).rows).toEqual(["one two ", "three four", "five six"])
+    expect(c.layout(10).cursor).toEqual([2, 8])
+    c.up()
+    expect(c.layout(10).cursor).toEqual([1, 8])
+    c.up()
+    // A shorter row: its end, still on it.
+    expect(c.layout(10).cursor).toEqual([0, 7])
+    c.insert("!")
+    expect(c.text()).toBe("one two! three four five six")
+    c.down()
+    expect(c.layout(10).cursor[0]).toBe(1)
+    c.down()
+    expect(c.layout(10).cursor[0]).toBe(2)
+    c.end()
+    // On the last row Down goes on to history, as before.
+    c.down()
+    expect(c.text()).toBe("one two! three four five six")
+  })
+
+  test("a paste's placeholder is never split across rows", () => {
+    const c = new Composer()
+    c.insert("look at this ")
+    c.paste(Array.from({ length: 12 }, (_, i) => `line ${i}`).join("\n"))
+    c.insert(" and fix it")
+    const { rows } = c.layout(20)
+    expect(rows).toContain("[Pasted 12 lines] ")
+    expect(rows.join("")).toBe("look at this [Pasted 12 lines] and fix it")
+  })
+
   test("characters outside the BMP move and delete whole", () => {
     const c = new Composer()
     c.insert("a😀b")
