@@ -188,6 +188,10 @@ pub fn trust(home: &Path, dir: &Path) -> io::Result<()> {
 #[serde(default)]
 pub struct ChatExtras {
     pub name: Option<String>,
+    /// Who gave the chat its name: the plugin that called
+    /// `h7.rename_chat`, or none when the name came from elsewhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub named_by: Option<String>,
     pub pinned: bool,
     #[serde(flatten)]
     pub other: BTreeMap<String, serde_json::Value>,
@@ -248,14 +252,18 @@ pub fn update_extras(
 }
 
 /// Moves chat `from`'s extras to `to`, when Claude gives a resumed chat a
-/// new id: its name and pin follow it. What `to` already has wins.
+/// new id: its name (and who named it) and pin follow it. What `to`
+/// already has wins.
 pub fn move_extras(home: &Path, from: &str, to: &str) -> io::Result<()> {
     let mut extras = read_extras(home)?;
     let Some(old) = extras.remove(from) else {
         return Ok(());
     };
     let new = extras.entry(to.to_string()).or_default();
-    new.name = new.name.take().or(old.name);
+    if new.name.is_none() {
+        new.name = old.name;
+        new.named_by = old.named_by;
+    }
     new.pinned |= old.pinned;
     for (key, value) in old.other {
         new.other.entry(key).or_insert(value);
@@ -354,6 +362,26 @@ mod tests {
         );
         save_extras(&home, &extras).unwrap();
         assert_eq!(load_extras(&home), extras);
+    }
+
+    #[test]
+    fn old_chats_json_without_named_by_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        fs::write(
+            home.join("chats.json"),
+            "{\"a\": {\"name\": \"Old\", \"pinned\": true, \"later\": 1}}",
+        )
+        .unwrap();
+        let extras = read_extras(home).unwrap();
+        assert_eq!(extras["a"].name.as_deref(), Some("Old"));
+        assert_eq!(extras["a"].named_by, None);
+        assert!(extras["a"].pinned);
+        // Saving it back adds no `named_by` key and keeps unknown ones.
+        save_extras(home, &extras).unwrap();
+        let text = fs::read_to_string(home.join("chats.json")).unwrap();
+        assert!(!text.contains("named_by"), "{text}");
+        assert!(text.contains("later"), "{text}");
     }
 
     #[test]

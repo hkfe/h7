@@ -211,12 +211,27 @@ impl Core {
     /// made one clean line ([`clean_name`]); an empty one removes it. The
     /// name kept.
     pub fn rename_chat(&self, id: &str, name: &str) -> io::Result<Option<String>> {
+        self.rename_chat_by(id, name, None)
+    }
+
+    /// [`Core::rename_chat`], recording who named the chat (`named_by`):
+    /// a plugin's name, or `None` for a plain rename, which clears it.
+    pub fn rename_chat_by(
+        &self,
+        id: &str,
+        name: &str,
+        by: Option<&str>,
+    ) -> io::Result<Option<String>> {
         let name = clean_name(name);
-        self.update_extras(id, |e| e.name = name.clone())?;
+        self.update_extras(id, |e| {
+            e.name = name.clone();
+            e.named_by = name.as_ref().and(by).map(str::to_string);
+        })?;
         Ok(name)
     }
 
-    /// A chat Claude resumed under a new id: H7's name and pin follow it.
+    /// A chat Claude resumed under a new id: H7's name, who named it, and
+    /// its pin follow it.
     pub fn move_chat(&self, from: &str, to: &str) -> io::Result<()> {
         home::move_extras(&self.h7_home, from, to)
     }

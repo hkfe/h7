@@ -313,6 +313,52 @@ fn a_name_is_kept_as_one_clean_line_and_a_blank_one_removes_it() {
     );
 }
 
+// autotitle must know whether the user named a chat: a name a plugin gave
+// is recorded with that plugin's name, any other rename clears it.
+#[test]
+fn rename_by_records_who() {
+    let world = World::new();
+    let here = world.folder("here", "text.jsonl");
+    world.stored_chat(&here, "c");
+    let kept = world.core.rename_chat_by("c", "Auto", Some("autotitle"));
+    assert_eq!(kept.unwrap().as_deref(), Some("Auto"));
+    let extras = world.core.chat("c").unwrap().1;
+    assert_eq!(extras.name.as_deref(), Some("Auto"));
+    assert_eq!(extras.named_by.as_deref(), Some("autotitle"));
+    // A blank name removes the name, and who gave it with it.
+    world.core.rename_chat_by("c", " ", Some("chats")).unwrap();
+    assert_eq!(world.core.chat("c").unwrap().1.named_by, None);
+}
+
+#[test]
+fn a_plain_rename_clears_named_by() {
+    let world = World::new();
+    let here = world.folder("here", "text.jsonl");
+    world.stored_chat(&here, "c");
+    world
+        .core
+        .rename_chat_by("c", "Auto", Some("autotitle"))
+        .unwrap();
+    world.core.rename_chat("c", "Mine").unwrap();
+    let extras = world.core.chat("c").unwrap().1;
+    assert_eq!(extras.name.as_deref(), Some("Mine"));
+    assert_eq!(extras.named_by, None);
+}
+
+#[test]
+fn move_chat_keeps_named_by() {
+    let world = World::new();
+    world
+        .core
+        .rename_chat_by("old", "Auto", Some("autotitle"))
+        .unwrap();
+    world.core.move_chat("old", "new").unwrap();
+    let all = world.core.chat_extras();
+    assert!(!all.contains_key("old"));
+    assert_eq!(all["new"].name.as_deref(), Some("Auto"));
+    assert_eq!(all["new"].named_by.as_deref(), Some("autotitle"));
+}
+
 #[test]
 fn opening_an_unknown_chat_is_an_error() {
     let world = World::new();
