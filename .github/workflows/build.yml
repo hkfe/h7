@@ -1,0 +1,206 @@
+name: Build
+
+# Release binaries for every supported platform: runs scripts/build, smoke
+# tests h7 and h7-server, and uploads one archive per target with its
+# SHA-256. On a v* tag it also drafts a GitHub Release with the archives;
+# the owner reviews and publishes it.
+#
+# Archives are named h7-<version>-<target>.(zip|tar.gz). The version is the
+# workspace version in Cargo.toml; untagged builds add the short commit sha
+# (0.2.0-1a2b3c4).
+
+on:
+  push:
+    branches: [preview-iteration02, staging]
+    tags: ["v*"]
+  # Only PRs that change how the release is built; the full build is slow.
+  pull_request:
+    branches: [preview-iteration02, staging]
+    paths:
+      - .github/workflows/build.yml
+      - scripts/build
+      - scripts/build.cmd
+      - tui/scripts/build.ts
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Never cancel a tag build half way through its release.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      TARGET: ${{ matrix.target }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Version
+        id: version
+        run: |
+          set -euo pipefail
+          # The first version = "..." is [workspace.package]'s.
+          base="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [ -z "$base" ]; then
+            echo "::error::No workspace version in Cargo.toml."
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            if [ "$GITHUB_REF_NAME" != "v$base" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match the Cargo.toml version $base (expected v$base)."
+              exit 1
+            fi
+            version="$base"
+          else
+            version="$base-${GITHUB_SHA::7}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "Building h7 $version for $TARGET"
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: build-${{ matrix.target }}
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tui/package-lock.json
+
+      - name: Build
+        run: scripts/build
+
+      - name: Smoke test
+        env:
+          BASE: ${{ steps.version.outputs.base }}
+        run: |
+          set -euo pipefail
+          exe=""
+          if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+          server="$("dist/h7-server$exe" --version | tr -d '\r')"
+          echo "$server"
+          if [ "$server" != "h7-server $BASE" ]; then
+            echo "::error::h7-server --version printed '$server', expected 'h7-server $BASE'."
+            exit 1
+          fi
+          client="$("dist/h7$exe" --version | tr -d '\r')"
+          echo "$client"
+          case "$client" in
+            "h7 "*) ;;
+            *) echo "::error::h7 --version printed '$client'."; exit 1 ;;
+          esac
+
+      - name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          name="h7-$VERSION-$TARGET"
+          exe=""
+          if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+          out=package
+          mkdir -p "$out/$name"
+          cp "dist/h7$exe" "dist/h7-server$exe" "$out/$name/"
+          cp -R dist/h7pkg "$out/$name/h7pkg"
+          cp LICENSE "$out/$name/"
+          cat > "$out/$name/README.txt" <<EOF
+          h7 $VERSION ($TARGET)
+
+          h7          the terminal client; run it to start
+          h7-server   the server; h7 starts it when needed and finds it
+                      next to itself, or at H7_SERVER
+          h7pkg/      the plugin install handler (needs Python 3.9+)
+
+          Keep these together, and put this folder on your PATH.
+          h7 needs Claude Code (claude) on the PATH, or set in config.toml.
+
+          https://github.com/${GITHUB_REPOSITORY}
+          EOF
+          cd "$out"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            archive="$name.zip"
+            7z a -tzip "$archive" "$name" > /dev/null
+          else
+            archive="$name.tar.gz"
+            tar -czf "$archive" "$name"
+          fi
+          if command -v sha256sum > /dev/null; then
+            sha256sum "$archive" > "$archive.sha256"
+          else
+            shasum -a 256 "$archive" > "$archive.sha256"
+          fi
+          rm -rf "$name"
+          cat "$archive.sha256"
+          ls -l
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: h7-${{ steps.version.outputs.version }}-${{ matrix.target }}
+          path: package/*
+          if-no-files-found: error
+          # Already compressed.
+          compression-level: 0
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: h7-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          cat *.sha256 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          ls -l
+
+      - name: Draft the GitHub Release
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error::Release $TAG already exists. Delete it first to draft it again."
+            exit 1
+          fi
+          gh release create "$TAG" --draft --verify-tag --generate-notes \
+            --title "h7 ${TAG#v}" dist/*
