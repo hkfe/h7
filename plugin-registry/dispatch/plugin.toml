@@ -1,6 +1,6 @@
 name = "dispatch"
-version = "0.3.3"
-description = "/dispatch <what went wrong>: files a scrubbed issue on hkfe/h7 and has a local agent fix it"
+version = "0.4.0"
+description = "/dispatch <what went wrong>: files an Automated Internal Dispatch issue on hkfe/h7 and has a local agent fix it, with a toast when done"
 author = "h7"
 requires = []
 min_h7 = "0.2.0"

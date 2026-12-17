@@ -71,17 +71,17 @@
     },
     "dispatch": {
       "author": "h7",
-      "description": "/dispatch <what went wrong>: files a scrubbed issue on hkfe/h7 and has a local agent fix it",
+      "description": "/dispatch <what went wrong>: files an Automated Internal Dispatch issue on hkfe/h7 and has a local agent fix it, with a toast when done",
       "files": [
         "init.luau",
         "plugin.toml",
         "prompt.luau",
         "sanitize.luau"
       ],
-      "hash": "93e67f8245677e07dff3dfddc5196b5565154e7f1deb5405c8e702a2edd7309a",
+      "hash": "e8a80096d900f0c92241b99c8746c3796ca4c0ef63cb5b004b912fc21e1fc373",
       "min_h7": "0.2.0",
       "requires": [],
-      "version": "0.3.3"
+      "version": "0.4.0"
     },
     "git": {
       "author": "h7",
