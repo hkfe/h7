@@ -1,5 +1,6 @@
 //! A chat's jsonl file turned into entries to display.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::path::Path;
@@ -27,15 +28,17 @@ pub enum Entry {
     Compacted,
 }
 
-/// Loads a chat's entries. Lines it does not know are skipped.
+/// Loads a chat's entries. Lines it does not know are skipped. Only the
+/// branch Claude resumes is shown: turns left behind by a rewind or an
+/// edited prompt stay in the file but are not part of the chat.
 pub fn load_transcript(path: &Path) -> io::Result<Vec<Entry>> {
-    let mut entries = Vec::new();
+    let mut lines = Vec::new();
     let mut reader = BufReader::new(File::open(path)?);
     let mut line = Vec::new();
     loop {
         line.clear();
         if reader.read_until(b'\n', &mut line)? == 0 {
-            return Ok(entries);
+            break;
         }
         // A line cut mid-character (a crash while Claude wrote it) is
         // skipped, not the whole chat.
@@ -45,8 +48,60 @@ pub fn load_transcript(path: &Path) -> io::Result<Vec<Entry>> {
         let Ok(value) = serde_json::from_str::<Value>(text) else {
             continue;
         };
-        entries.extend(line_entries(&value));
+        lines.push(value);
     }
+    let live = live_lines(&lines);
+    Ok(lines
+        .iter()
+        .zip(live)
+        .filter(|(_, live)| *live)
+        .flat_map(|(value, _)| line_entries(value))
+        .collect())
+}
+
+/// Which lines belong to the conversation Claude resumes. The file is a
+/// tree: each message names its parent, and a rewind appends a new branch
+/// from an earlier message. Claude goes on from the newest message, so the
+/// live chat is that message and its ancestors. A compact boundary has no
+/// parent but names the message before it. Lines without a uuid are kept;
+/// a file with none is read in order.
+fn live_lines(lines: &[Value]) -> Vec<bool> {
+    let uuid = |v: &Value| v["uuid"].as_str();
+    let leaf = lines.iter().rposition(|v| {
+        uuid(v).is_some()
+            && v["isSidechain"] != true
+            && matches!(v["type"].as_str(), Some("user" | "assistant" | "system"))
+    });
+    let Some(mut at) = leaf else {
+        return vec![true; lines.len()];
+    };
+    let by_uuid: HashMap<&str, usize> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| Some((uuid(v)?, i)))
+        .collect();
+    let mut live: Vec<bool> = lines.iter().map(|v| uuid(v).is_none()).collect();
+    loop {
+        live[at] = true;
+        let line = &lines[at];
+        let Some(parent) = line["parentUuid"]
+            .as_str()
+            .or_else(|| line["logicalParentUuid"].as_str())
+        else {
+            break;
+        };
+        match by_uuid.get(parent) {
+            Some(&p) if !live[p] => at = p,
+            Some(_) => break,
+            // The parent is not in the file: keep everything before
+            // rather than lose the start of the chat.
+            None => {
+                live[..at].iter_mut().for_each(|l| *l = true);
+                break;
+            }
+        }
+    }
+    live
 }
 
 /// How full the context was after the chat's last answer: the input
