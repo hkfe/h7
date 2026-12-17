@@ -218,7 +218,9 @@ impl Agents {
         } else {
             AgentState::Done
         };
-        let line = output.lines().map(str::trim).find(|l| !l.is_empty());
+        // The answer's first line, not the CLI's `agentId:` or `<usage>` lines.
+        let line = (output.lines().map(str::trim))
+            .find(|l| !l.is_empty() && !l.starts_with("agentId:") && !l.starts_with("<usage>"));
         self.finish(id, state, line.unwrap_or_default(), now_ms)
     }
 
