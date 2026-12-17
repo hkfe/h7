@@ -5,7 +5,9 @@
 --
 -- 1. Gathers debug details (H7's version and branch, the system, the
 --    chat's model and state, its recent events) and scrubs them, and the
---    message, of home paths, user names, emails, tokens and ids.
+--    message, of home paths, user names, emails, tokens and ids. The
+--    recent events are only their kinds, tool names and sizes: no prompt,
+--    command, path or output of the chat, unless `events = "full"`.
 -- 2. Asks a small model for a title, a kind and a summary (h7.complete).
 -- 3. Asks once, in one line: `File "[Dispatch] <title>" on hkfe/h7?`.
 --    Esc cancels and puts the command back in the input. On Enter, files
@@ -40,6 +42,9 @@
 --   agent_model = "..."  -- the agent's model; default: yours
 --   agent_mode = "..."   -- the agent's permission mode; default:
 --                        -- bypassPermissions (it never asks)
+--   events = "full"      -- put the chat's recent prompts, commands, paths
+--                        -- and error output in the issue (scrubbed);
+--                        -- default: only kinds, tool names and sizes
 
 local sanitize = h7.require("dispatch/sanitize")
 local prompt = h7.require("dispatch/prompt")
@@ -108,33 +113,10 @@ end
 
 -- ---------------------------------------------------------------- recent events
 
--- The latest events of each session, by `session:key()`, as short lines.
-local recent: { [number]: { string } } = {}
-
-local function describe(event): string?
-  local kind = event.kind
-  if kind == "user" then
-    return "user: " .. one_line(event.text, 100)
-  elseif kind == "tool_call" then
-    local input = event.input or {}
-    local arg = input.command or input.file_path or input.path or input.pattern or input.description or ""
-    return "tool_call: " .. tostring(event.name) .. " " .. one_line(tostring(arg), 80)
-  elseif kind == "tool_result" and event.is_error then
-    local output = if type(event.output) == "string" then event.output else ""
-    return "tool error: " .. one_line(output, 160)
-  elseif kind == "notice" and event.level ~= "info" then
-    return "notice (" .. tostring(event.level) .. "): " .. one_line(event.text, 160)
-  elseif kind == "ended" then
-    return "ended: " .. one_line(event.reason, 160)
-  elseif kind == "turn_ended" then
-    return string.format("turn ended: %.1fs, $%.3f", (event.duration_ms or 0) / 1000, event.cost_usd or 0)
-  elseif kind == "approval_needed" then
-    return "approval asked: " .. tostring(event.tool)
-  elseif kind == "status" then
-    return "status: model " .. tostring(event.model or "?") .. ", mode " .. tostring(event.mode)
-  end
-  return nil
-end
+-- The latest events of each session, by `session:key()`, as short lines:
+-- `plain` (kinds, tool names and sizes, nothing the chat said) and `full`
+-- (with prompts, commands, paths and error output), for `events = "full"`.
+local recent: { [number]: { { plain: string, full: string } } } = {}
 
 local function details(ctx, base: string?): string
   local about = h7.about()
@@ -157,12 +139,13 @@ local function details(ctx, base: string?): string
     table.insert(lines, string.format("- Chat: %s%s, cost $%.2f, %d subagents",
       if s.busy then "working" else "idle", context, s.cost_usd or 0, #session:agents()))
     local events = recent[session:key()] or {}
+    local full = setting("events") == "full"
     if #events > 0 then
       table.insert(lines, "")
       table.insert(lines, "Recent events, oldest first:")
       table.insert(lines, "```")
       for _, line in events do
-        table.insert(lines, line)
+        table.insert(lines, if full then line.full else line.plain)
       end
       table.insert(lines, "```")
     end
@@ -317,10 +300,11 @@ h7.on("*", function(event, ctx)
     return
   end
   track(event, ctx)
-  local line = describe(event)
-  if not line then
+  local plain = prompt.event(event, false)
+  if not plain then
     return
   end
+  local line = { plain = plain, full = prompt.event(event, true) :: string }
   local key = ctx.session:key()
   local list = recent[key] or {}
   table.insert(list, line)

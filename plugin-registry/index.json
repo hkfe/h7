@@ -78,7 +78,7 @@
         "prompt.luau",
         "sanitize.luau"
       ],
-      "hash": "52c60d319a88220d6b1986882f33373ecd9f542e69f8f69ed1b138063f150713",
+      "hash": "2c3aacd71fd99a91f89eec57daf9d572d3fb2ec20bb3eac391e9563757aa841f",
       "min_h7": "0.2.0",
       "requires": [],
       "version": "0.4.3"
