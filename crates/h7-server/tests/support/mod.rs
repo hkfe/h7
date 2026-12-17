@@ -189,7 +189,7 @@ impl Client {
 
     pub async fn hello(&mut self) -> Value {
         let reply = self
-            .request(json!({"type":"hello","protocol":2,"client":"test","version":"0"}))
+            .request(json!({"type":"hello","protocol":h7_protocol::PROTOCOL,"client":"test","version":"0"}))
             .await
             .expect("hello");
         assert_eq!(reply["type"], "hello_ok");

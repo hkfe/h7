@@ -96,10 +96,10 @@ export class Client {
   }
 
   /** Connects and says hello. */
-  static async connect(address: string): Promise<Client> {
+  static async connect(address: string, protocol = PROTOCOL): Promise<Client> {
     const client = await Client.open(address)
     try {
-      await client.hello()
+      await client.hello(protocol)
     } catch (error) {
       client.close()
       if (error instanceof ServerError && error.code === "protocol_mismatch") {
@@ -110,11 +110,26 @@ export class Client {
     return client
   }
 
-  async hello(): Promise<void> {
+  /**
+   * Connects to a server of any version, speaking its protocol if it is
+   * another (it says which when it refuses ours): only to stop it, as
+   * `h7 stop` does, so a newer H7 can start its own.
+   */
+  static async connectAny(address: string): Promise<Client> {
+    try {
+      return await Client.connect(address)
+    } catch (error) {
+      const theirs = /speaks protocol (\d+)/.exec((error as Error).message)
+      if (!theirs) throw error
+      return Client.connect(address, Number(theirs[1]))
+    }
+  }
+
+  async hello(protocol = PROTOCOL): Promise<void> {
     const reply = (await this.send({
       type: "hello",
       id: this.nextId++,
-      protocol: PROTOCOL,
+      protocol,
       client: "h7-tui",
       version: CLIENT_VERSION,
     })) as { server_version: string }

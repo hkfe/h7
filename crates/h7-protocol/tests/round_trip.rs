@@ -25,7 +25,7 @@ fn client_messages() {
             client: "h7-tui".into(),
             version: "0.1.0".into(),
         },
-        json!({"type":"hello","id":1,"protocol":2,"client":"h7-tui","version":"0.1.0"}),
+        json!({"type":"hello","id":1,"protocol":PROTOCOL,"client":"h7-tui","version":"0.1.0"}),
     );
     check(
         C::ChatsList {

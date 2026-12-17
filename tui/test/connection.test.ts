@@ -189,3 +189,43 @@ test("a closed connection rejects what is pending and says so", async () => {
   const error = await client.request({ type: "sessions.list" }).catch((e) => e)
   expect(String(error)).toContain("closed")
 })
+
+// `h7 stop` is what a version mismatch asks for, but it said hello with its own protocol and was refused.
+test("h7 stop reaches a server of another version by speaking its protocol", async () => {
+  const address = freshAddress()
+  const stops: number[] = []
+  const server = createServer((socket) => {
+    let protocol = 0
+    let buffer = ""
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString()
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        const message = JSON.parse(line)
+        if (message.type === "hello" && message.protocol !== 2) {
+          socket.write(encode({ type: "error", id: message.id, code: "protocol_mismatch", message: `the server speaks protocol 2, not ${message.protocol}` }))
+          socket.end()
+        } else if (message.type === "hello") {
+          protocol = message.protocol
+          socket.write(encode({ type: "hello_ok", id: message.id, protocol: 2, server_version: "old" }))
+        } else if (message.type === "server.stop") {
+          stops.push(protocol)
+          socket.write(encode({ type: "ok", id: message.id, result: {} }))
+        }
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  try {
+    const client = await Client.connectAny(address)
+    await client.request({ type: "server.stop" })
+    client.close()
+    expect(stops).toEqual([2])
+    // A server that is not there is still an error.
+    server.close()
+    expect(await Client.connectAny(freshAddress()).catch(() => "none")).toBe("none")
+  } finally {
+    server.close()
+  }
+})
