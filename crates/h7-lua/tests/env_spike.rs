@@ -3,6 +3,8 @@
 //! per-chunk environments, read-only standard libraries, `table.freeze`,
 //! and an interrupt that stops endless loops even under `pcall`.
 
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
