@@ -430,6 +430,43 @@ async fn a_new_script_is_picked_up_while_the_server_runs() {
     }
 }
 
+async fn lists_hello(client: &mut Client, dir: &std::path::Path) -> bool {
+    let listed = client
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    listed["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["name"] == "hello")
+}
+
+#[tokio::test]
+async fn plugins_disabled_applies_without_a_restart() {
+    let server = Server::start();
+    let dir = server.temp.path().to_path_buf();
+    script(
+        &server,
+        "hello.luau",
+        r#"h7.command("hello", "Hi", function() end)"#,
+    );
+    let mut client = server.client().await;
+    assert!(lists_hello(&mut client, &dir).await);
+    let path = server.home.join("config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        format!("{config}[plugins]\ndisabled = [\"hello\"]\n"),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while lists_hello(&mut client, &dir).await {
+        assert!(Instant::now() < deadline, "the plugin was not turned off");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 #[tokio::test]
 async fn ui_load_gives_the_theme_and_keys_and_ui_key_runs_them() {
     let server = Server::start();
