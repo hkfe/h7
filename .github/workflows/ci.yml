@@ -150,8 +150,8 @@ jobs:
         with:
           python-version: ${{ matrix.oldest }}
       - run: python -m unittest discover -s tools/h7up -t tools -v
-      - name: The plugin handler's config reader, without tomllib
-        run: python -m unittest discover -s tools/h7pkg -t tools -p "test_config.py" -v
+      - name: The plugin handler on the oldest Python, without tomllib
+        run: python -m unittest discover -s tools/h7pkg -t tools -p "test_oldest.py" -v
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

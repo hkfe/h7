@@ -217,10 +217,10 @@ chip whole, and a message recalled with Up keeps its images.
 When Claude asks to run a tool, a box takes the input's place: `1` (or
 `y`) allows, `2` allows and stops asking for the rest of the session when
 Claude offers it, the last option (or `n`, or Esc) says no and stops the
-turn, so you can say what to do instead (a subagent's request: says no to
-that subagent only, and the turn goes on); `e` edits the input first. Questions use the same box: the options by number, `Other`
-to type your own answer, Tab and Shift+Tab between questions, then a
-review.
+turn, so you can say what to do instead (for a subagent's request, no
+stops nothing: the turn goes on); `e` edits the input first. Questions
+use the same box: the options by number, `Other` to type your own
+answer, Tab and Shift+Tab between questions, then a review.
 
 `/` opens the command menu: H7's own (`/clear`, `/model <name>`,
 `/mode <mode>`, `/resume`, `/rename <name>`, `/pin`, `/unpin`, `/plugin`,
