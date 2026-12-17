@@ -74,6 +74,37 @@ fn repeated_init_lines_of_one_session_start_it_once() {
 }
 
 #[test]
+fn a_later_init_of_the_session_reports_a_changed_mode_or_model() {
+    let init = |mode: &str, model: &str| {
+        json!({"type": "system", "subtype": "init", "session_id": "s1", "cwd": "/w",
+               "model": model, "permissionMode": mode})
+        .to_string()
+    };
+    let mut parser = Parser::new();
+    assert!(matches!(
+        parser.line(&init("plan", "m1")).as_slice(),
+        [Event::Started { .. }]
+    ));
+    assert_eq!(parser.line(&init("plan", "m1")), vec![]);
+    // Claude left plan mode on its own: the next turn's init says so.
+    assert_eq!(
+        parser.line(&init("default", "m1")),
+        vec![Event::ModeChanged {
+            mode: "default".into()
+        }]
+    );
+    assert_eq!(
+        parser.line(&init("default", "m2")),
+        vec![Event::ModelChanged { model: "m2".into() }]
+    );
+    // A mode H7 set and the CLI confirmed is not reported again.
+    parser.line(
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"h7-1","response":{"mode":"acceptEdits"}}}"#,
+    );
+    assert_eq!(parser.line(&init("acceptEdits", "m2")), vec![]);
+}
+
+#[test]
 fn partial_messages_stream_thinking_and_text_deltas() {
     let events = parse_all(PARTIAL);
     assert!(events.contains(&Event::ThinkingDelta {
