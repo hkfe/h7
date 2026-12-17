@@ -274,3 +274,69 @@ async fn a_cancelled_issue_posts_nothing_and_an_edited_one_posts_the_edit() {
     assert_eq!(gh[1]["args"].as_array().unwrap().last().unwrap(), "-");
     assert_eq!(gh[1]["input"], "It broke at <email>.");
 }
+
+async fn open(client: &mut Client, dir: &Path) -> Value {
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    opened["session"]["session_id"].clone()
+}
+
+// F6-8: one draft per folder, so one window's enter filed the issue
+// another window was writing, and its notices went to that other window.
+#[tokio::test]
+async fn each_chat_files_its_own_issue_and_hears_about_it() {
+    let w = world(json!({
+        "gh issue create": { "stdout": "https://github.com/hkfe/h7/issues/14\n" }
+    }));
+    let mut a = w.server.client().await;
+    let mut b = w.server.client().await;
+    let id_a = open(&mut a, &w.here).await;
+    let id_b = open(&mut b, &w.here).await;
+    let run = |id: &Value, what: &str| json!({"type":"command.run","session_id":id,"cwd":w.here,"name":"dispatch","args":what});
+    a.request(run(&id_a, "alpha broke")).await.unwrap();
+    let popup_a = next_ui(&mut a, "popup").await;
+    b.request(run(&id_b, "beta broke")).await.unwrap();
+    let popup_b = next_ui(&mut b, "popup").await;
+    let (view_a, view_b) = (&popup_a["piece"]["key"], &popup_b["piece"]["key"]);
+    assert_ne!(view_a, view_b);
+
+    // Enter in A, after B's issue was written: A's issue is filed, and A hears it.
+    let enter = json!({"type":"ui.key","session_id":id_a,"cwd":w.here,"key":"enter","view":view_a,"columns":100,"rows":40});
+    a.request(enter).await.unwrap();
+    notice(
+        &mut a,
+        "dispatch: filed https://github.com/hkfe/h7/issues/14",
+    )
+    .await;
+    let gh = log(&w.here);
+    assert_eq!(gh.len(), 1, "{gh:?}");
+    let body = gh[0]["input"].as_str().unwrap();
+    assert!(
+        body.contains("alpha broke") && !body.contains("beta"),
+        "{body}"
+    );
+
+    // B's box is still B's: esc cancels B's issue only.
+    let esc = json!({"type":"ui.key","session_id":id_b,"cwd":w.here,"key":"esc","view":view_b,"columns":100,"rows":40});
+    b.request(esc).await.unwrap();
+    notice(&mut b, "dispatch: cancelled").await;
+    assert_eq!(log(&w.here).len(), 1);
+}
+
+// The window closed the box itself (ctrl+c): nothing is posted, and a
+// stale enter does nothing.
+#[tokio::test]
+async fn a_box_the_window_closed_posts_nothing() {
+    let w = world(json!({}));
+    let mut client = w.server.client().await;
+    let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"it broke"});
+    client.request(run).await.unwrap();
+    next_ui(&mut client, "popup").await;
+    key(&mut client, &w.here, "close").await;
+    notice(&mut client, "dispatch: cancelled").await;
+    key(&mut client, &w.here, "enter").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(log(&w.here).is_empty());
+}
