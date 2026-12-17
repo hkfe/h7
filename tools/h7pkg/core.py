@@ -103,6 +103,14 @@ def safe_path(rel: str) -> PurePosixPath:
     return path
 
 
+def check_name(name) -> str:
+    """A plugin name from the registry or the command line, refused unless
+    it is a plain folder name (it becomes ``<home>/scripts/<name>``)."""
+    if not isinstance(name, str) or not NAME.match(name):
+        raise Failure(f"not a plugin name: {name!r} (lowercase letters, digits and -)")
+    return name
+
+
 # ------------------------------------------------------------------- home
 
 
@@ -236,6 +244,7 @@ class Registry:
 
     def download(self, name: str) -> dict[str, bytes]:
         """A plugin's files, checked against the index's hash."""
+        check_name(name)
         entry = self.plugins()[name]
         files = {}
         for rel in entry["files"]:
@@ -319,6 +328,7 @@ def resolve(names: list[str], registry: Registry, home: Home, h7_version: str | 
     planned: set[str] = set()
 
     def visit(name: str, stack: list[str], wanted: bool) -> None:
+        check_name(name)
         if name in stack:
             raise Failure("plugins need each other in a cycle: " + " -> ".join(stack + [name]))
         if name in planned:
@@ -391,17 +401,22 @@ def reset_defaults(names: list[str], server: str | None, *, force: bool = False)
 
 def place(home: Home, name: str, files: dict[str, bytes]) -> None:
     """Writes a plugin's files into a fresh folder, then swaps it in."""
+    check_name(name)
     root = plugins_dir(home.path)
     root.mkdir(parents=True, exist_ok=True)
     # Outside the plugin folder, so the server never loads it half-written.
     temp = home.path / ".installing" / name
+    final = home.dir(name)
+    # Lexical (not resolve()): a plugin folder the user symlinked stays allowed.
+    inside = os.path.dirname(os.path.abspath(final)) == os.path.abspath(root)
+    if not inside or os.path.dirname(os.path.abspath(temp)) != os.path.abspath(home.path / ".installing"):
+        raise Failure(f"{name}: would install outside {root}; nothing was installed")
     if temp.exists():
         shutil.rmtree(temp)
     for rel, data in files.items():
         target = temp / Path(*safe_path(rel).parts)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
-    final = home.dir(name)
     if final.exists():
         shutil.rmtree(final)
     os.replace(temp, final)

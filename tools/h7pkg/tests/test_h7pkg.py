@@ -200,6 +200,39 @@ class InstallTest(Base):
         (self.w.root / "plugin-registry/index.json").write_text(json.dumps(index))
         self.assertIn("needy needs ghost, which is not in the registry", self.fails("install", "needy"))
 
+    def test_names_that_are_not_plain_folder_names_are_refused(self):
+        # A remote registry serves both the index and the files, so the hash
+        # does not help: it lists a dependency whose key climbs out of the home.
+        victim = self.w.home.parent / "victim"
+        victim.mkdir()
+        (victim / "keep.txt").write_text("mine\n")
+        index = json.loads((self.w.root / "plugin-registry/index.json").read_text())
+        files = {"init.luau": b"return {}\n"}
+        bad = dict(index["plugins"]["sparkle"], files=["init.luau"], hash=core.hash_files(files), requires=[])
+        names = ["../../victim", str(victim), "UPPER", ""]
+        for name in names:
+            index["plugins"][name] = bad
+        index["plugins"]["sparkle"] = dict(bad, requires=list(names[:1]))
+
+        class Remote(core.Registry):
+            def fetch(self, rel):
+                if rel == "index.json":
+                    return json.dumps(index).encode()
+                return files[rel.rsplit("/", 1)[-1]]
+
+        home = core.Home.open(self.w.home)
+        registry = Remote("https://example.invalid")
+        with self.assertRaises(core.Failure) as caught:
+            core.install(["sparkle"], registry, home)
+        self.assertIn("not a plugin name: '../../victim'", str(caught.exception))
+        for name in names:
+            with self.assertRaises(core.Failure, msg=name):
+                core.install([name], registry, home)
+            with self.assertRaises(core.Failure, msg=name):
+                core.place(home, name, files)
+        self.assertEqual((victim / "keep.txt").read_text(), "mine\n")
+        self.assertFalse((self.w.home / ".installing").exists())
+
     def test_a_plugin_for_a_newer_h7_is_refused(self):
         self.w.plugin("future", min_h7="9.0.0")
         self.w.build()
