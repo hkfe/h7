@@ -372,6 +372,25 @@ fn the_agent_is_told_the_whole_way_to_a_pull_request_with_green_ci() {
 }
 
 #[test]
+fn only_a_remote_of_the_repo_itself_is_a_clone_of_it() {
+    let text = probe(
+        r#"local urls = {
+             "https://github.com/hkfe/h7.git", "https://github.com/HKFE/H7", "git@github.com:hkfe/h7.git",
+             "ssh://git@github.com/hkfe/h7.git/", "https://github.com/hkfe/h7-site.git",
+             "git@github.com:hkfe/h7-plugins.git", "https://github.com/hkfe/h7x", "https://github.com/other/hkfe/h7x",
+             "https://github.com/xhkfe/h7.git", "", }
+           local out = {}
+           for _, url in urls do table.insert(out, tostring(prompt.same_repo(url, "hkfe/h7"))) end
+           table.insert(out, tostring(prompt.same_repo(nil, "hkfe/h7")))
+           return table.concat(out, " ")"#,
+    );
+    assert_eq!(
+        text,
+        "true true true true false false false false false false false"
+    );
+}
+
+#[test]
 fn titles_say_dispatch_and_the_branch_is_the_issue_number() {
     let text = probe(
         r#"local title, summary, kind = prompt.parse("TITLE: \"Resume crashes\"\nKIND: Feature\nSUMMARY: It crashes.")

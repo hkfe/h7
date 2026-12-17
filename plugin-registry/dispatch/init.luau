@@ -411,8 +411,7 @@ local function with_clone(record, issue, ctx, next)
     return next(configured, ctx)
   end
   h7.run({ cmd = "git", args = { "remote", "get-url", "origin" } }, function(remote, ctx)
-    local url = string.lower(remote.stdout or "")
-    if ok(remote) and string.find(url, string.lower(issue.repo), 1, true) then
+    if ok(remote) and prompt.same_repo(remote.stdout, issue.repo) then
       return h7.run({ cmd = "git", args = { "rev-parse", "--show-toplevel" } }, function(top, ctx)
         if not ok(top) then
           return fail(record, ctx, "git rev-parse", why(top))
@@ -466,8 +465,7 @@ local function find_base(repo: string, ctx, next)
     end)
   end
   h7.run({ cmd = "git", args = { "remote", "get-url", "origin" } }, function(remote, ctx)
-    local url = string.lower(out(remote) or "")
-    if not string.find(url, string.lower(repo), 1, true) then
+    if not prompt.same_repo(out(remote), repo) then
       return default(ctx)
     end
     local upstream = { "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}" }
@@ -721,8 +719,7 @@ local function with_clones(repo: string, ctx, next)
     return add_home(ctx)
   end
   h7.run({ cmd = "git", args = { "remote", "get-url", "origin" } }, function(remote, ctx)
-    local url = string.lower(remote.stdout or "")
-    if not (ok(remote) and string.find(url, string.lower(repo), 1, true)) then
+    if not (ok(remote) and prompt.same_repo(remote.stdout, repo)) then
       return add_home(ctx)
     end
     h7.run({ cmd = "git", args = { "rev-parse", "--show-toplevel" } }, function(top, ctx)
