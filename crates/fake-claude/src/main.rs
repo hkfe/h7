@@ -22,7 +22,9 @@
 //! makes) it reads the prompt from stdin, logs it as
 //! `{"prompt": ...}`, and prints one result: `fake-claude.control.json`'s
 //! `complete` text (default `Fake answer`), its `complete_error` as an
-//! error, or nothing for `complete_hang` seconds first.
+//! error, or nothing for `complete_hang` seconds first. Without
+//! `--settings {"disableAllHooks":true}` it answers with an error instead:
+//! the user's hooks would run for a call they never see.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Lines, StdinLock, Write};
@@ -93,7 +95,7 @@ fn answer_control(request: &Value) {
 }
 
 /// A one-off `-p --output-format json` call.
-fn headless(fake: &mut Fake) {
+fn headless(fake: &mut Fake, args: &[String]) {
     let prompt: Vec<String> = fake.stdin.by_ref().map_while(Result::ok).collect();
     let prompt = prompt.join("\n");
     if let Some(log) = &mut fake.log {
@@ -106,7 +108,15 @@ fn headless(fake: &mut Fake) {
     if let Some(secs) = setup["complete_hang"].as_u64() {
         std::thread::sleep(std::time::Duration::from_secs(secs));
     }
-    let result = match setup["complete_error"].as_str() {
+    let hooks_off = args
+        .windows(2)
+        .any(|w| w[0] == "--settings" && w[1] == r#"{"disableAllHooks":true}"#);
+    let error = if hooks_off {
+        setup["complete_error"].as_str()
+    } else {
+        Some("hooks are not disabled")
+    };
+    let result = match error {
         Some(error) => json!({"type": "result", "subtype": "error_during_execution",
                               "is_error": true, "result": error, "total_cost_usd": 0.0}),
         None => json!({"type": "result", "subtype": "success", "is_error": false,
@@ -155,7 +165,7 @@ fn main() {
         .windows(2)
         .any(|w| w[0] == "--output-format" && w[1] == "json")
     {
-        return headless(&mut fake);
+        return headless(&mut fake, &args);
     }
     if std::path::Path::new("fake-claude.stall").exists() {
         std::thread::sleep(std::time::Duration::from_secs(30));

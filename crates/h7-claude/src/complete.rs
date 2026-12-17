@@ -1,6 +1,10 @@
 //! A one-off question to a model through the user's own `claude`, for
 //! plugins (`h7.complete`): headless (`-p`), with no tools, no MCP
-//! servers, nothing saved, a cost cap and a time limit.
+//! servers, no hooks, nothing saved, a cost cap and a time limit.
+//!
+//! Hooks are off (`disableAllHooks`): a plugin may call this once per
+//! thinking block, and the user's `Stop` or `SessionStart` hooks (a sound,
+//! a phone push, injected context) must not fire for a call they never see.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -25,6 +29,8 @@ pub struct Completion {
 
 /// The most one call may spend, in US dollars (`--max-budget-usd`).
 pub const BUDGET_USD: &str = "0.05";
+/// Settings layered on top for every call: no hooks run.
+pub const NO_HOOKS: &str = r#"{"disableAllHooks":true}"#;
 /// How long one call may take.
 pub const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -42,6 +48,8 @@ pub fn args(completion: &Completion) -> Vec<String> {
         "--no-session-persistence",
         "--max-budget-usd",
         BUDGET_USD,
+        "--settings",
+        NO_HOOKS,
     ]
     .map(String::from)
     .into()
@@ -126,7 +134,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_call_has_no_tools_no_mcp_saves_nothing_and_has_a_cost_cap() {
+    fn a_call_has_no_tools_no_mcp_no_hooks_saves_nothing_and_has_a_cost_cap() {
         let args = args(&Completion {
             model: "haiku".into(),
             prompt: "p".into(),
@@ -145,7 +153,9 @@ mod tests {
                 "--strict-mcp-config",
                 "--no-session-persistence",
                 "--max-budget-usd",
-                "0.05"
+                "0.05",
+                "--settings",
+                r#"{"disableAllHooks":true}"#
             ]
         );
     }
