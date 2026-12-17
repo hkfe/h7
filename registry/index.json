@@ -16,6 +16,18 @@
       ],
       "version": "0.1.0"
     },
+    "discord": {
+      "author": "h7",
+      "description": "Discord Rich Presence: what you do in H7 on your Discord profile",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "32394b2f9134e34d7e4bf6205a4e45b1597c3d5ef65116668a1ca6831dba025e",
+      "min_h7": "0.2.0",
+      "requires": [],
+      "version": "0.1.0"
+    },
     "sparkle": {
       "author": "h7",
       "description": "Text that glints: spans for other plugins, built on motion",
