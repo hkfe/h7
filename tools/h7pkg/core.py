@@ -5,7 +5,8 @@ Everything here works on an H7 home (``$H7_HOME``, else ``~/.h7``).
 Plugins live in the user's plugin folder, ``<home>/scripts/<name>/``,
 next to loose scripts; the lockfile is ``<home>/scripts/lock.json``,
 shared with h7-server, which seeds the default plugins
-(``crates/h7-server/src/seed.rs``).
+(``crates/h7-server/src/seed.rs``). The defaults are registry plugins
+too: the index marks them ``"default": true``.
 """
 
 from __future__ import annotations
@@ -23,14 +24,10 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-#: The defaults h7-server ships and seeds. ``scripts/registry.py check``
-#: keeps this in step with ``seed.rs``.
-DEFAULT_NAMES = ("motion", "themes", "status", "agents", "thinking", "git", "chats", "models", "working", "saver", "autotitle")
-
-#: Where the registry is: ``registry/`` of this repo, at a branch or tag.
+#: Where the registry is: ``plugin-registry/`` of this repo, at a branch or tag.
 DEFAULT_REPO = "hkfe/h7"
 DEFAULT_REF = "master"
-RAW_URL = "https://raw.githubusercontent.com/{repo}/{ref}/registry"
+RAW_URL = "https://raw.githubusercontent.com/{repo}/{ref}/plugin-registry"
 
 INDEX_FORMAT = 1
 LOCK_VERSION = 1
@@ -286,6 +283,11 @@ class Home:
         entry = self.lock["plugins"].get(name)
         return entry is None or hash_dir(self.dir(name)) != entry.get("hash")
 
+    def is_default(self, name: str) -> bool:
+        """H7 seeded it, or the registry marked it a default when it was installed."""
+        entry = self.lock["plugins"].get(name) or {}
+        return entry.get("source") == FROM_DEFAULTS or bool(entry.get("default"))
+
     def requires(self, name: str) -> list[str]:
         entry = self.lock["plugins"].get(name) or {}
         return list(entry.get("requires", []))
@@ -305,8 +307,8 @@ def resolve(names: list[str], registry: Registry, home: Home, h7_version: str | 
     """What to install for ``names``, dependencies first.
 
     A dependency already installed is kept as is; a default the user
-    removed is restored by h7-server; anything else comes from the
-    registry.
+    removed is restored by h7-server (``"default": true`` in the index);
+    anything else comes from the registry.
     """
     available = registry.plugins()
     installed = home.installed()
@@ -320,12 +322,11 @@ def resolve(names: list[str], registry: Registry, home: Home, h7_version: str | 
             return
         if name in installed and not wanted:
             return
-        if name in DEFAULT_NAMES and name not in available:
-            if name not in installed:
-                plan.append(Step(name, "restore"))
-                planned.add(name)
-            return
         entry = available.get(name)
+        if entry and entry.get("default") and name in home.lock["removed"] and name not in installed:
+            plan.append(Step(name, "restore"))
+            planned.add(name)
+            return
         if entry is None:
             if stack:
                 raise Failure(f"{stack[-1]} needs {name}, which is not in the registry")
@@ -443,6 +444,8 @@ def install(
             "source": FROM_REGISTRY,
             "requires": list(entry.get("requires", [])),
         }
+        if entry.get("default"):
+            home.lock["plugins"][step.name]["default"] = True
         home.lock["removed"] = [r for r in home.lock["removed"] if r != step.name]
         home.save()
         loose = plugins_dir(home.path) / f"{step.name}.luau"
@@ -534,7 +537,7 @@ def remove(names: list[str], home: Home, *, force: bool = False) -> list[str]:
     for name in names:
         shutil.rmtree(home.dir(name))
         entry = home.lock["plugins"].pop(name, None)
-        if name in DEFAULT_NAMES or (entry or {}).get("source") == FROM_DEFAULTS:
+        if (entry or {}).get("source") == FROM_DEFAULTS or (entry or {}).get("default"):
             if name not in home.lock["removed"]:
                 home.lock["removed"].append(name)
             report.append(
@@ -555,7 +558,8 @@ def listing(home: Home) -> list[str]:
             lines.append(f"{name}  (yours: not installed by h7)")
             continue
         state = "  edited" if home.edited(name) else ""
-        lines.append(f"{name} {entry.get('version', '?')}  {entry.get('source', '?')}{state}")
+        mark = "  [default]" if home.is_default(name) else ""
+        lines.append(f"{name} {entry.get('version', '?')}  {entry.get('source', '?')}{state}{mark}")
     for name in sorted(set(home.lock["plugins"]) - set(installed)):
         lines.append(f"{name}  missing: its folder is gone")
     for name in home.lock["removed"]:
@@ -575,7 +579,8 @@ def search(query: str, registry: Registry, home: Home) -> list[str]:
         text = f"{name} {entry.get('description', '')}".lower()
         if query and query not in text:
             continue
-        mark = "  [installed]" if name in installed else ""
+        mark = "  [default]" if entry.get("default") else ""
+        mark += "  [installed]" if name in installed else ""
         lines.append(f"{name} {entry['version']}  {entry.get('description', '')}{mark}")
     return lines or [f"no plugin matches {query!r}" if query else "the registry is empty"]
 
@@ -593,6 +598,7 @@ def info(name: str, registry: Registry, home: Home) -> list[str]:
             f"  author:      {entry.get('author', '')}",
             f"  requires:    {', '.join(entry.get('requires', [])) or '-'}",
             f"  min h7:      {entry.get('min_h7', '-')}",
+            f"  default:     {'yes: H7 ships it' if entry.get('default') else 'no'}",
             f"  files:       {', '.join(entry['files'])}",
             f"  hash:        {entry['hash']}",
         ]

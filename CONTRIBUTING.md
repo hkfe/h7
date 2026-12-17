@@ -32,7 +32,8 @@ set CARGO_TARGET_DIR=C:\path\to\target
 crates/
   h7-protocol/   messages between the TUI and the server; generates tui/src/protocol.ts
   h7-server/     the server: connections, sessions, plugins, builtin.luau
-                 (H7's own commands), plugins/ (the defaults), seed.rs, pkg.rs
+                 (H7's own commands), seed.rs and build.rs (the defaults,
+                 embedded from plugin-registry/), pkg.rs
   h7-core/       sessions and the core API
   h7-claude/     drives the `claude` CLI in stream-json mode
   h7-history/    reads Claude Code's files: chats, transcripts, commands
@@ -40,7 +41,7 @@ crates/
   h7-discord/    Discord Rich Presence over its local pipe (the presence permission)
   fake-claude/   a stand-in for `claude` in tests
 tui/             the terminal UI (Bun, OpenTUI, Solid)
-registry/        plugins to install: <name>/ and index.json
+plugin-registry/ every plugin, the defaults too: <name>/ and index.json
 tools/h7pkg/     the plugin install handler (Python)
 scripts/         build, registry.py, pr-label.sh
 docs/            design specs, plans and the README's images
@@ -185,14 +186,14 @@ end)
   screen's or popup's `transition` (`motion.transition("dissolve",
   "generation")`). The TUI runs them on its own frame clock.
 
-The defaults in `crates/h7-server/src/plugins/` are full examples, and the
+The defaults (`default = true` in `plugin-registry/`) are full examples, and the
 spec's "Plugins" and "Plugin UI pieces" sections have the details.
 
 ## Publishing a plugin
 
 Plugins reach the registry by pull request to this repo:
 
-1. Add `registry/<name>/` with `init.luau`, any other files, and a
+1. Add `plugin-registry/<name>/` with `init.luau`, any other files, and a
    `plugin.toml`:
 
    ```toml
@@ -206,15 +207,20 @@ Plugins reach the registry by pull request to this repo:
                                # `--! permissions:` line
    ```
 
-2. Run `python scripts/registry.py build` to update `registry/index.json`,
+   H7's own plugins also say `default = true`: `h7-server` embeds them
+   at build time (`crates/h7-server/build.rs`) and seeds them on first
+   start. A default may require only other defaults.
+
+2. Run `python scripts/registry.py build` to update `plugin-registry/index.json`,
    and commit it with the plugin.
 3. Check it: `python scripts/registry.py check` (the index is up to date,
-   names are unique and not a default's, dependencies resolve without
-   cycles) and `cargo test -p h7-server --test registry` (every Luau file
-   loads next to the defaults, and its commands run). CI runs both.
+   names are unique, dependencies resolve without cycles) and
+   `cargo test -p h7-server --test registry` (every Luau file loads next
+   to the defaults, its commands run, and the server seeds exactly the
+   `default = true` plugins). CI runs both.
 
 To try it before it is merged, point H7 at your copy:
-`h7 plugin install <name> --registry path/to/h7/registry`.
+`h7 plugin install <name> --registry path/to/h7/plugin-registry`.
 
-`registry/sparkle` (a module for other plugins) and `registry/celebrate`
+`plugin-registry/sparkle` (a module for other plugins) and `plugin-registry/celebrate`
 (a command that uses it) are small examples.

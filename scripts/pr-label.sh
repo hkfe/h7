@@ -60,7 +60,7 @@ while IFS= read -r path; do
         tui/*) add area:tui ;;
         crates/h7-protocol/*) add area:protocol ;;
         crates/h7-lua/* | crates/h7-server/src/plugins.rs | crates/h7-server/src/builtin.luau | \
-            crates/h7-server/tests/plugins.rs)
+            crates/h7-server/tests/plugins.rs | plugin-registry/*)
             add area:plugins ;;
         crates/h7-server/src/backend/claude* | crates/h7-server/tests/fixtures/*claude*)
             add area:backend-claude ;;

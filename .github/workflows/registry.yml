@@ -8,18 +8,18 @@ name: Plugin registry
 on:
   pull_request:
     paths:
-      - "registry/**"
+      - "plugin-registry/**"
       - "tools/h7pkg/**"
       - "scripts/registry.py"
       - "crates/h7-server/src/seed.rs"
-      - "crates/h7-server/src/plugins/**"
+      - "crates/h7-server/build.rs"
       - "crates/h7-server/tests/registry.rs"
       - "crates/h7-lua/**"
       - ".github/workflows/registry.yml"
   push:
     branches: [preview-iteration02, staging, master]
     paths:
-      - "registry/**"
+      - "plugin-registry/**"
       - "tools/h7pkg/**"
       - "scripts/registry.py"
 
