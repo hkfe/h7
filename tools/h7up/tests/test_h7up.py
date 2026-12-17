@@ -1,0 +1,526 @@
+"""install.py and h7 update, on temporary homes and local git repos. No
+network, no real build, no real H7: scripts/build is a stub that writes
+placeholder files, and h7 and h7-server are small Python stand-ins. The
+user's PATH and ~/.h7 are never touched."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+from h7up import cli, core
+from h7up.core import EXE, WINDOWS
+from h7up.source import workspace_version
+
+REPO = Path(__file__).resolve().parents[3]
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if WINDOWS else 0
+
+FAKE_BUILD = textwrap.dedent(
+    """\
+    import os, sys
+    from pathlib import Path
+    if os.environ.get("FAKE_BUILD_FAIL"):
+        print("cargo: error"); sys.exit(3)
+    dist = Path(os.environ.get("H7_DIST") or "dist")
+    dist.mkdir(parents=True, exist_ok=True)
+    exe = ".exe" if os.name == "nt" else ""
+    marker = Path("marker.txt").read_text().strip()
+    for name in ("h7", "h7-server"):
+        (dist / (name + exe)).write_text(marker)
+    for tool in ("h7pkg", "h7up"):
+        (dist / tool).mkdir(exist_ok=True)
+        (dist / tool / "__main__.py").write_text("")
+    with open(os.environ["FAKE_LOG"], "a") as log:
+        log.write("build " + marker + "\\n")
+    print("built " + marker)
+    """
+)
+
+# Stand-ins for h7 and h7-server: argv is <version folder> <command...>.
+FAKE_H7 = textwrap.dedent(
+    """\
+    import os, sys
+    from pathlib import Path
+    folder, args = Path(sys.argv[1]), sys.argv[2:]
+    with open(os.environ["FAKE_LOG"], "a") as log:
+        log.write(f"h7 {' '.join(args)} {folder.name}\\n")
+    server = Path(os.environ["FAKE_SERVER"])
+    if args == ["stop"] and server.read_text() != "stuck":
+        server.write_text("gone")
+    """
+)
+FAKE_SERVER = textwrap.dedent(
+    """\
+    import os, sys
+    from pathlib import Path
+    folder, args = Path(sys.argv[1]), sys.argv[2:]
+    with open(os.environ["FAKE_LOG"], "a") as log:
+        log.write(f"h7-server {' '.join(args)} {folder.name}\\n")
+    print("installed motion")
+    """
+)
+
+
+def git(*args: str, cwd: Path, env: dict) -> str:
+    done = subprocess.run(
+        ["git", *args], cwd=cwd, env=env, capture_output=True, text=True, creationflags=NO_WINDOW
+    )
+    if done.returncode != 0:
+        raise AssertionError(f"git {args}: {done.stderr}")
+    return done.stdout.strip()
+
+
+class FakeRegistry(core.UserEnvironment):
+    def __init__(self, value=None, kind=2):
+        self.value, self.kind, self.writes = value, kind, 0
+
+    def get_path(self):
+        return self.value, self.kind
+
+    def set_path(self, value, kind):
+        self.value, self.kind = value, kind
+        self.writes += 1
+
+
+class FakeSystem(core.System):
+    def __init__(self, env, stubs: Path, registry: FakeRegistry):
+        super().__init__(env)
+        self.stubs, self.fake_registry, self.clock = stubs, registry, 0.0
+
+    def tool(self, folder, name):
+        return [sys.executable, str(self.stubs / f"{name}.py"), str(folder)]
+
+    def server_state(self, home, server_exe):
+        state = Path(self.env["FAKE_SERVER"]).read_text()
+        return "listening" if state in ("listening", "stuck") else "gone"
+
+    def sleep(self, seconds):
+        self.clock += seconds
+
+    def now(self):
+        return self.clock
+
+    def registry(self):
+        return self.fake_registry
+
+
+class World:
+    """A bare 'GitHub' repo, a working copy to push from, the user's clone
+    of it, and an empty H7 home (with a space in its path)."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.log = root / "log.txt"
+        self.server = root / "server.txt"
+        self.server.write_text("gone")
+        self.log.write_text("")
+        gitconfig = root / "gitconfig"
+        gitconfig.write_text("[init]\n\tdefaultBranch = main\n")
+        self.env = {
+            **os.environ,
+            "GIT_CONFIG_GLOBAL": str(gitconfig),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
+            "FAKE_PYTHON": sys.executable,
+            "FAKE_LOG": str(self.log),
+            "FAKE_SERVER": str(self.server),
+        }
+        self.home = root / "h7 home"
+        self.env["H7_HOME"] = str(self.home)
+        self.env.pop("H7_DIST", None)
+        self.remote = root / "remote.git"
+        git("init", "--bare", "-q", str(self.remote), cwd=root, env=self.env)
+        self.work = root / "work"
+        self.work.mkdir()
+        git("init", "-q", cwd=self.work, env=self.env)
+        (self.work / "Cargo.toml").write_text(
+            '[workspace]\nmembers = []\n\n[workspace.package]\nversion = "0.2.0"\nedition = "2024"\n'
+        )
+        (self.work / "marker.txt").write_text("one\n")
+        scripts = self.work / "scripts"
+        scripts.mkdir()
+        (scripts / "fakebuild.py").write_text(FAKE_BUILD)
+        (scripts / "build").write_text('#!/usr/bin/env bash\nset -e\n"$FAKE_PYTHON" scripts/fakebuild.py\n')
+        (scripts / "build.cmd").write_text('@echo off\r\n"%FAKE_PYTHON%" scripts\\fakebuild.py || exit /b 1\r\n')
+        git("add", "-A", cwd=self.work, env=self.env)
+        git("commit", "-q", "-m", "one", cwd=self.work, env=self.env)
+        git("remote", "add", "origin", str(self.remote), cwd=self.work, env=self.env)
+        git("push", "-q", "-u", "origin", "main", cwd=self.work, env=self.env)
+        self.clone = root / "clone"
+        git("clone", "-q", str(self.remote), str(self.clone), cwd=root, env=self.env)
+        self.stubs = root / "stubs"
+        self.stubs.mkdir()
+        (self.stubs / "h7.py").write_text(FAKE_H7)
+        (self.stubs / "h7-server.py").write_text(FAKE_SERVER)
+        self.registry = FakeRegistry("C:\\Tools;%USERPROFILE%\\bin")
+        self.system = FakeSystem(self.env, self.stubs, self.registry)
+        self.out: list[str] = []
+        self.h7home = core.Home(self.home)
+
+    def push(self, marker: str) -> str:
+        (self.work / "marker.txt").write_text(marker + "\n")
+        git("commit", "-q", "-am", marker, cwd=self.work, env=self.env)
+        git("push", "-q", cwd=self.work, env=self.env)
+        return git("rev-parse", "HEAD", cwd=self.work, env=self.env)
+
+    def run(self, *argv: str, ask=lambda q: False) -> int:
+        self.out.clear()
+        return cli.run(list(argv), self.system, self.out.append, ask)
+
+    def install(self, *extra: str) -> int:
+        return self.run("install", "--clone", str(self.clone), *extra)
+
+    def text(self) -> str:
+        return "\n".join(self.out)
+
+    def log_lines(self) -> list[str]:
+        return self.log.read_text().splitlines()
+
+    def state(self) -> dict:
+        return json.loads((self.home / "install.json").read_text())
+
+    def head(self) -> str:
+        return git("rev-parse", "HEAD", cwd=self.clone, env=self.env)
+
+    def in_use(self) -> str:
+        return (self.home / "current").read_text()
+
+    def versions(self) -> list[str]:
+        return sorted(p.name for p in (self.home / "versions").iterdir())
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.w = World(Path(self._tmp.name))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+
+class InstallTest(Case):
+    def test_install_builds_links_records_and_seeds(self):
+        w = self.w
+        self.assertEqual(w.install("--yes"), 0, w.text())
+        name = f"0.2.0-{w.head()[:7]}"
+        self.assertEqual(w.versions(), [name])
+        self.assertEqual(w.in_use(), name)
+        folder = w.home / "versions" / name
+        self.assertEqual((folder / f"h7{EXE}").read_text(), "one")
+        state = w.state()
+        self.assertEqual(state["mode"], "source")
+        self.assertEqual(Path(state["clone"]), w.clone.resolve())
+        self.assertEqual((state["branch"], state["commit"], state["version"]), ("main", w.head(), "0.2.0"))
+        self.assertEqual((state["current"], state["previous"]), (name, []))
+        self.assertIn(f"h7-server seed {name}", w.log_lines())
+        self.assertIn("default plugins: installed motion", w.out)
+        if WINDOWS:
+            shim = (w.home / "bin" / "h7.cmd").read_text()
+            self.assertIn("..\\current", shim)
+            self.assertTrue((w.home / "bin" / "h7-server.cmd").is_file())
+            self.assertEqual(w.registry.value, f"C:\\Tools;%USERPROFILE%\\bin;{w.home / 'bin'}")
+            self.assertEqual(w.registry.kind, 2)
+        else:
+            for link in ("h7", "h7-server", "h7pkg", "h7up"):
+                self.assertEqual((w.home / "bin" / link).resolve(), (folder / link).resolve())
+            self.assertIn(f'export PATH="{w.home / "bin"}:$PATH"', w.text())
+        self.assertFalse([p for p in (w.home / "versions").iterdir() if p.name.startswith(".")])
+
+    def test_install_asks_before_touching_path(self):
+        w = self.w
+        asked = []
+        self.assertEqual(w.run("install", "--clone", str(w.clone), ask=lambda q: asked.append(q) or False), 0)
+        if WINDOWS:
+            self.assertEqual(len(asked), 1)
+            self.assertEqual(w.registry.writes, 0)
+        self.assertEqual(w.install("--no-path"), 0)
+        self.assertIn("--no-path", w.text())
+        self.assertEqual(w.registry.writes, 0)
+
+    def test_install_again_reuses_the_build(self):
+        w = self.w
+        w.install("--no-path")
+        w.install("--no-path")
+        self.assertEqual([line for line in w.log_lines() if line.startswith("build")], ["build one"])
+        self.assertIn("is built already", w.text())
+
+    def test_a_failed_build_leaves_nothing_behind(self):
+        w = self.w
+        w.env["FAKE_BUILD_FAIL"] = "1"
+        self.assertEqual(w.install("--no-path"), 1)
+        self.assertRegex(w.text(), r"the build failed \(exit code [13]\)")
+        self.assertIn("  cargo: error", w.out)
+        self.assertEqual(w.versions(), [])
+        self.assertFalse((w.home / "install.json").exists())
+
+    def test_not_a_clone(self):
+        w = self.w
+        self.assertEqual(w.run("install", "--clone", str(w.root)), 1)
+        self.assertIn("not a git clone", w.text())
+
+
+class UpdateTest(Case):
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.w.install("--no-path"), 0, self.w.text())
+        self.first = self.w.in_use()
+        self.w.log.write_text("")
+
+    def test_up_to_date(self):
+        w = self.w
+        self.assertEqual(w.run("update"), 0)
+        self.assertIn("H7 is up to date", w.text())
+        self.assertEqual(w.log_lines(), [])
+
+    def test_not_installed(self):
+        w = self.w
+        shutil.rmtree(w.home)
+        self.assertEqual(w.run("update"), 1)
+        self.assertIn("python install.py", w.text())
+
+    def test_check_only_reports(self):
+        w = self.w
+        w.push("two")
+        before = w.head()
+        self.assertEqual(w.run("update", "--check"), 0)
+        self.assertIn("update available: 1 new commit(s) on origin/main", w.text())
+        self.assertEqual(w.head(), before)
+        self.assertEqual(w.in_use(), self.first)
+        self.assertEqual(w.log_lines(), [])
+
+    def test_update_fast_forwards_builds_stops_and_switches(self):
+        w = self.w
+        w.server.write_text("listening")
+        new = w.push("two")
+        self.assertEqual(w.run("update"), 0, w.text())
+        name = f"0.2.0-{new[:7]}"
+        self.assertEqual(w.head(), new)
+        self.assertEqual(w.in_use(), name)
+        self.assertEqual(w.versions(), sorted([self.first, name]))
+        self.assertEqual(w.log_lines(), ["build two", f"h7 stop {self.first}", f"h7-server seed {name}"])
+        self.assertEqual(w.server.read_text(), "gone")
+        state = w.state()
+        self.assertEqual((state["current"], state["previous"], state["commit"]), (name, [self.first], new))
+        self.assertIn("updated H7 to 0.2.0", w.text())
+
+    def test_keeps_current_and_previous_only(self):
+        w = self.w
+        w.push("two")
+        w.run("update")
+        second = w.in_use()
+        w.push("three")
+        self.assertEqual(w.run("update"), 0, w.text())
+        third = w.in_use()
+        self.assertEqual(w.versions(), sorted([second, third]))
+        self.assertEqual(w.state()["previous"], [second])
+
+    def test_refuses_a_dirty_clone_and_touches_nothing(self):
+        w = self.w
+        w.push("two")
+        (w.clone / "marker.txt").write_text("mine\n")
+        before = w.head()
+        self.assertEqual(w.run("update"), 1)
+        self.assertIn("uncommitted changes (marker.txt)", w.text())
+        self.assertIn("never resets or stashes", w.text())
+        self.assertEqual((w.clone / "marker.txt").read_text(), "mine\n")
+        self.assertEqual(w.head(), before)
+        self.assertEqual(w.in_use(), self.first)
+        self.assertEqual(git("stash", "list", cwd=w.clone, env=w.env), "")
+        self.assertEqual(w.run("update", "--check"), 0)
+        self.assertIn("but h7 update would stop", w.text())
+
+    def test_untracked_files_do_not_block(self):
+        w = self.w
+        w.push("two")
+        (w.clone / "notes.txt").write_text("x")
+        self.assertEqual(w.run("update"), 0, w.text())
+
+    def test_refuses_unpushed_commits(self):
+        w = self.w
+        (w.clone / "marker.txt").write_text("local\n")
+        git("commit", "-q", "-am", "local", cwd=w.clone, env=w.env)
+        before = w.head()
+        self.assertEqual(w.run("update"), 1)
+        self.assertIn("1 commit(s) on main that origin/main does not have", w.text())
+        self.assertEqual(w.head(), before)
+
+    def test_refuses_a_diverged_clone(self):
+        w = self.w
+        w.push("two")
+        (w.clone / "marker.txt").write_text("local\n")
+        git("commit", "-q", "-am", "local", cwd=w.clone, env=w.env)
+        before = w.head()
+        self.assertEqual(w.run("update"), 1)
+        self.assertIn("only fast-forwards", w.text())
+        self.assertEqual(w.head(), before)
+
+    def test_no_upstream(self):
+        w = self.w
+        git("checkout", "-q", "-b", "solo", cwd=w.clone, env=w.env)
+        self.assertEqual(w.run("update"), 1)
+        self.assertIn("tracks no remote branch", w.text())
+
+    def test_a_server_that_will_not_stop(self):
+        w = self.w
+        w.server.write_text("stuck")
+        w.push("two")
+        self.assertEqual(w.run("update"), 1)
+        self.assertIn("did not stop within 30 seconds", w.text())
+        self.assertEqual(w.in_use(), self.first)
+        self.assertEqual(w.state()["current"], self.first)
+        # Once it stops, the update goes ahead without building again.
+        w.server.write_text("gone")
+        w.log.write_text("")
+        self.assertEqual(w.run("update"), 0, w.text())
+        self.assertNotIn("build two", w.log_lines())
+        self.assertNotEqual(w.in_use(), self.first)
+
+    def test_rollback_and_back(self):
+        w = self.w
+        w.push("two")
+        w.run("update")
+        second = w.in_use()
+        w.server.write_text("listening")
+        w.log.write_text("")
+        self.assertEqual(w.run("update", "--rollback"), 0, w.text())
+        self.assertEqual(w.in_use(), self.first)
+        self.assertEqual(w.log_lines(), [f"h7 stop {second}"])
+        self.assertEqual((w.state()["current"], w.state()["previous"]), (self.first, [second]))
+        self.assertEqual(w.versions(), sorted([self.first, second]))
+        self.assertEqual(w.run("update", "--rollback"), 0)
+        self.assertEqual(w.in_use(), second)
+
+    def test_rollback_without_a_previous_version(self):
+        w = self.w
+        self.assertEqual(w.run("update", "--rollback"), 1)
+        self.assertIn("no previous version", w.text())
+
+    def test_update_after_rollback_reuses_the_build(self):
+        w = self.w
+        w.push("two")
+        w.run("update")
+        w.run("update", "--rollback")
+        w.log.write_text("")
+        self.assertEqual(w.run("update"), 0, w.text())
+        self.assertNotIn("build two", w.log_lines())
+
+
+class PiecesTest(unittest.TestCase):
+    def test_workspace_version(self):
+        text = (REPO / "Cargo.toml").read_text(encoding="utf-8")
+        self.assertRegex(workspace_version(text) or "", r"^\d+\.\d+\.\d+")
+        self.assertEqual(workspace_version('[package]\nversion = "9"\n[workspace.package]\nversion = "1.2.3"\n'), "1.2.3")
+        self.assertIsNone(workspace_version('[package]\nversion = "9"\n'))
+
+    def test_user_path_is_appended_once_and_never_cut(self):
+        long = ";".join(f"C:\\very\\long\\folder\\number{i}" for i in range(80))
+        reg = FakeRegistry(long, kind=2)
+        bin_dir = Path("C:/Users/x/.h7/bin")
+        self.assertTrue(core.add_to_user_path(bin_dir, reg))
+        self.assertTrue(reg.value.startswith(long + ";"))
+        self.assertGreater(len(reg.value), 1024)
+        self.assertFalse(core.add_to_user_path(bin_dir, reg))
+        self.assertEqual(reg.writes, 1)
+        empty = FakeRegistry(None)
+        core.add_to_user_path(bin_dir, empty)
+        self.assertEqual(empty.value, str(bin_dir))
+
+    def test_pipe_name_strips_the_long_path_prefix(self):
+        self.assertRegex(core.pipe_name(Path(".")), r"^h7-[0-9a-f]{12}$")
+
+    def test_no_server_on_a_fresh_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(core.System().server_state(Path(tmp), None), "gone")
+            self.assertEqual(core.System().server_state(Path(tmp) / "missing", None), "gone")
+
+    @unittest.skipIf(WINDOWS, "a Unix socket")
+    def test_a_listening_socket_is_seen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.bind(os.path.join(os.path.realpath(tmp), "h7.sock"))
+            sock.listen(1)
+            self.assertEqual(core.System().server_state(Path(tmp), None), "listening")
+            sock.close()
+            self.assertEqual(core.System().server_state(Path(tmp), None), "closing")
+
+    @unittest.skipUnless(WINDOWS, "a named pipe")
+    def test_a_listening_pipe_is_seen(self):
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateNamedPipeW.restype = wintypes.HANDLE
+        kernel32.CreateNamedPipeW.argtypes = [wintypes.LPCWSTR] + [wintypes.DWORD] * 6 + [wintypes.LPVOID]
+        with tempfile.TemporaryDirectory() as tmp:
+            name = "\\\\.\\pipe\\" + core.pipe_name(Path(tmp))
+            handle = kernel32.CreateNamedPipeW(name, 3, 0, 1, 512, 512, 0, None)
+            self.assertNotEqual(handle, wintypes.HANDLE(-1).value)
+            try:
+                self.assertEqual(core.System().server_state(Path(tmp), None), "listening")
+            finally:
+                kernel32.CloseHandle(handle)
+            self.assertEqual(core.System().server_state(Path(tmp), None), "gone")
+
+    @unittest.skipUnless(WINDOWS, "a cmd.exe launcher")
+    def test_the_windows_launcher_runs_the_current_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = core.Home(Path(tmp) / "a home")
+            for name in ("0.1.0-aaaaaaa", "0.2.0-bbbbbbb"):
+                folder = home.folder(name)
+                folder.mkdir(parents=True)
+                # cmd.exe, renamed: `h7 /c exit 7` exits 7.
+                shutil.copy(Path(os.environ["SYSTEMROOT"]) / "System32" / "cmd.exe", folder / "h7.exe")
+                (folder / "h7-server.exe").write_text("")
+            home.link("0.2.0-bbbbbbb")
+            run = lambda *a: subprocess.run(  # noqa: E731
+                [str(home.bin / "h7.cmd"), *a], capture_output=True, text=True, creationflags=NO_WINDOW,
+                stdin=subprocess.DEVNULL,
+            )
+            done = run("/c", "echo %CD% & exit 7")
+            self.assertEqual(done.returncode, 7, done.stderr)
+            locked_old = core.locked(home.folder("0.1.0-aaaaaaa") / "h7.exe")
+            self.assertFalse(locked_old)
+            home.link("0.1.0-aaaaaaa")
+            self.assertEqual(home.in_use(), "0.1.0-aaaaaaa")
+            self.assertEqual(run("/c", "exit 3").returncode, 3)
+
+
+class InstallScriptTest(unittest.TestCase):
+    """``python install.py`` as the user runs it, with the real System and
+    a stub build; the placeholder h7-server cannot run, so seeding only
+    warns."""
+
+    def test_install_py(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w = World(Path(tmp))
+            env = dict(w.env)
+            done = subprocess.run(
+                [sys.executable, str(REPO / "install.py"), "--clone", str(w.clone), "--home", str(w.home), "--no-path"],
+                env=env, capture_output=True, text=True, creationflags=NO_WINDOW, stdin=subprocess.DEVNULL,
+            )
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("installed h7 0.2.0", done.stdout)
+            self.assertIn("left your PATH alone", done.stdout)
+            state = json.loads((w.home / "install.json").read_text())
+            self.assertEqual(state["commit"], w.head())
+
+    def test_install_py_help(self):
+        done = subprocess.run(
+            [sys.executable, str(REPO / "install.py"), "--help"],
+            capture_output=True, text=True, creationflags=NO_WINDOW, stdin=subprocess.DEVNULL,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("python install.py", done.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

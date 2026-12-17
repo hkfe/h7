@@ -65,29 +65,61 @@ everything Claude does goes through it.
 
 ## Install
 
-There are no prebuilt downloads yet; build from source. You need:
+There are no prebuilt downloads yet: `install.py` builds H7 from a clone
+and installs it. You need:
 
+- git, and Python 3.9 or newer (for `install.py`, `h7 update` and
+  installing plugins from the registry);
 - Rust 1.95 or newer;
 - Node.js with npm (the TUI's Bun comes from npm);
-- Claude Code (`claude`) on the `PATH`, or set in `config.toml`;
-- Python 3.9 or newer, only to install plugins from the registry.
+- Claude Code (`claude`) on the `PATH`, or set in `config.toml`.
 
 Windows, from `cmd.exe`:
 
 ```
-scripts\build.cmd
+git clone -b preview-iteration02 https://github.com/hkfe/h7.git
+cd h7
+python install.py
 ```
 
-Linux, macOS or Git Bash:
+Linux, macOS or Git Bash: the same, with `python3 install.py`.
+
+It builds with `scripts/build` into `~/.h7/versions/<version>-<commit>/`
+(`%USERPROFILE%\.h7\versions\...`; `H7_HOME` or `--home` for another
+home), points `~/.h7/bin` at it and records the install in
+`~/.h7/install.json`. On Windows `bin` holds `h7.cmd` and
+`h7-server.cmd`, and install.py asks before adding `bin` to your user
+`PATH` (`--yes` adds it without asking, `--no-path` leaves it alone); open
+a new terminal afterwards. Elsewhere it prints the line to add to your
+shell's startup file. `--clone <path>` builds another clone; `install.py`
+on its own clones h7 into `~/.h7/src` first. Stop a running H7 (`h7 stop`)
+before installing over it.
+
+### Update
 
 ```
-scripts/build
+h7 update            fetch the clone, fast-forward, build, restart into it
+h7 update --check    only say whether there is an update
+h7 update --rollback go back to the previous version
 ```
 
-Both put `h7` and `h7-server` (`h7.exe` and `h7-server.exe` on Windows)
-into `dist/`, with the plugin install handler in `dist/h7pkg/`. `h7` finds
-`h7-server` next to itself, or at `H7_SERVER`. Put `dist` on your `PATH`
-or run it from there.
+`h7 update` follows the branch the clone was on at install. It refuses,
+and changes nothing, when the clone has uncommitted changes or commits
+the remote does not have: it never resets, stashes or forces, and only
+fast-forwards. It builds the new version next to the running one, then
+stops the server (`h7 stop`; close open H7 windows first, or they start
+the old server again) and switches `bin` over. The new server installs
+or refreshes the default plugins. The current and the previous version
+are kept; older ones are deleted.
+
+### Building by hand
+
+`scripts\build.cmd` (Windows) or `scripts/build` puts `h7` and
+`h7-server` (`h7.exe` and `h7-server.exe` on Windows) into `dist/`, with
+the plugin install handler in `dist/h7pkg/` and the updater in
+`dist/h7up/` (`H7_DIST` picks another folder). `h7` finds `h7-server`
+next to itself, or at `H7_SERVER`. Run it from there, or put `dist` on
+your `PATH`; `h7 update` only updates an H7 that `install.py` installed.
 
 ## Run
 
@@ -99,6 +131,7 @@ h7 --continue      the newest chat in this folder
 h7 --resume        pick a chat (Claude Code's and H7's alike)
 h7 --resume <id>   continue that chat
 h7 stop            stop the server
+h7 update          update H7 (see Install)
 ```
 
 The first `h7` starts `h7-server`; it keeps running after windows close

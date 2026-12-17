@@ -1,10 +1,11 @@
 // The command line: `h7`, `h7 --resume [id]`, `h7 --continue`, `h7 stop`,
-// `h7 plugin <command>`.
+// `h7 plugin <command>`, `h7 update [--check | --rollback]`.
 
 export type Args =
   | { kind: "run"; resume?: string; pick: boolean; continueNewest: boolean }
   | { kind: "stop" }
   | { kind: "plugin"; argv: string[] }
+  | { kind: "update"; argv: string[] }
   | { kind: "version" }
   | { kind: "help" }
 
@@ -13,15 +14,18 @@ export const USAGE = `Chat with Claude Code in a terminal UI.
 Usage: h7 [--resume [ID] | --continue]
        h7 stop
        h7 plugin <search|info|install|update|remove|list|reset-defaults> ...
+       h7 update [--check | --rollback]
 
   --resume [ID]   Continue a chat by its id; without an id, pick one
   -c, --continue  Continue the newest chat in this folder
   stop            Stop the H7 server
   plugin          Find, install, update and remove plugins (h7 plugin help)
+  update          Update H7 from its clone (install.py); --check, --rollback
   -V, --version   Print the version`
 
 export function parseArgs(argv: string[]): Args {
   if (argv[0] === "plugin") return { kind: "plugin", argv: argv.slice(1) }
+  if (argv[0] === "update") return { kind: "update", argv: argv.slice(1) }
   const run = { kind: "run" as const, pick: false, continueNewest: false, resume: undefined as string | undefined }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!

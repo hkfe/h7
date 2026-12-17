@@ -10,6 +10,7 @@ import { CLIENT_VERSION, Client } from "./connection/client"
 import { Link } from "./connection/link"
 import { connectOrStart } from "./connection/start"
 import { runPlugin } from "./plugin"
+import { runUpdate } from "./update"
 import { SYSTEM_CLIPBOARD } from "./input/clipboard"
 import { fromTerminal } from "./input/terminal"
 import { App } from "./state/app"
@@ -94,6 +95,8 @@ async function main() {
       return stop()
     case "plugin":
       return process.exit(runPlugin(args.argv))
+    case "update":
+      return process.exit(runUpdate(args.argv))
     case "run":
       return run(args)
   }

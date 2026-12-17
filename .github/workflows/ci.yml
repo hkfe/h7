@@ -1,6 +1,7 @@
 name: CI
 
-# Rust (fmt, clippy, tests) and the TUI (typecheck, tests) for iteration 02.
+# Rust (fmt, clippy, tests), the TUI (typecheck, tests) and the Python tools
+# (install.py, h7 update, the plugin handler) for iteration 02.
 # Tests use fake-claude and a fake Discord pipe; nothing here runs the real
 # `claude`.
 
@@ -114,3 +115,31 @@ jobs:
             pkill -9 -x h7-server || true
             pkill -9 -x fake-claude || true
           fi
+
+  python:
+    name: python (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            oldest: "3.9"
+          # The oldest Python setup-python has for the runner's Ubuntu.
+          - os: ubuntu-latest
+            oldest: "3.10"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      # install.py and h7 update promise Python 3.9; the registry script
+      # (in the plugin handler's tests) needs 3.11.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.oldest }}
+      - run: python -m unittest discover -s tools/h7up -t tools -v
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m unittest discover -s tools -v
