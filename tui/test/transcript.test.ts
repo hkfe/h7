@@ -326,6 +326,19 @@ describe("markdown", () => {
     expect(line[line.length - 1]!.text).toBe("// note")
     expect(codeLine("+added", "diff")[0]!.style?.fg).toBe("add_fg")
   })
+
+  test("colours a very long line in linear time", () => {
+    // A minified line, like a lockfile excerpt or a bundled JS line.
+    const raw = "a,".repeat(100_000) + " // end"
+    const start = performance.now()
+    const line = codeLine(raw, "json")
+    expect(performance.now() - start).toBeLessThan(2000)
+    expect(line.map((s) => s.text).join("")).toBe(raw)
+    expect(line[line.length - 1]!.text).toBe("// end")
+    expect(codeLine("x = 1 -- note", "lua").at(-1)!.text).toBe("-- note")
+    expect(codeLine("x = 1 # note", "python").at(-1)!.text).toBe("# note")
+    expect(codeLine("a - b / c", "lua").some((s) => s.style?.italic === true)).toBe(false)
+  })
 })
 
 describe("wrap", () => {
