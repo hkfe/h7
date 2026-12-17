@@ -3,6 +3,7 @@
 import { afterEach, expect, test } from "bun:test"
 
 import { frame, frameText, screen } from "../src/ui/screen"
+import { GUARD_MS } from "../src/state/app"
 import { type World, press, type, waitFor, world } from "./helpers"
 
 let w: World | undefined
@@ -19,6 +20,8 @@ async function agents(): Promise<World> {
   type(w.app, "split it into agents")
   press(w.app, "enter")
   await waitFor(() => w.app.cards.length > 0, "agent 2's approval")
+  // The card takes its keys once its guard ends.
+  w.advance(GUARD_MS)
   return w
 }
 
@@ -126,4 +129,18 @@ test("compose puts a plugin's text in the input to edit and send", async () => {
   w = await world()
   w.server.ui({ kind: "action", name: "compose", arg: "/dispatch edit\nTitle\n\nBody" })
   await waitFor(() => w!.app.composer.text() === "/dispatch edit\nTitle\n\nBody", "the text in the input")
+})
+
+// G1: the guard ran while the subagent's view hid the card.
+test("a card hidden by a subagent's view waits out its guard once the view closes", async () => {
+  w = await agents()
+  w.app.openAgent("a1")
+  w.advance(5 * GUARD_MS)
+  press(w.app, "escape")
+  expect(w.app.viewing).toBeUndefined()
+  press(w.app, { name: "char", char: "1" })
+  expect(w.app.cards).toHaveLength(1)
+  w.advance(GUARD_MS)
+  press(w.app, { name: "char", char: "1" })
+  expect(w.app.cards).toEqual([])
 })

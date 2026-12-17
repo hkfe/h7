@@ -273,7 +273,8 @@ Event `kind`s, matching `h7-claude`'s events:
   the view first, and the script forgets it (or it would draw it again).
   A popup takes keys only while it shows: not under a subagent's view,
   the picker, the `/` or `@` list, or an approval or question waiting
-  (it hides until that is answered).
+  (it hides until that is answered). Like a card, a popup that comes
+  into sight takes no Enter or characters for 1 s.
 - `close {key}`: closes the screen or popup.
 - `label {target, text, style?}`: a few words for a transcript item, e.g.
   the topic of thinking block `target` (its id); empty text removes it.
@@ -747,9 +748,16 @@ terminal says). Every glyph is one Cascadia Mono has.
   takes the input's place in a rounded box: `Do you want to proceed?`,
   `❯ 1. Yes`, `2. Edit the input first`, `3. No, and tell H7 what to do
   differently (esc)`; 1-3, y/e/n and the arrows answer. For 1 s after
-  a card shows, and for 1 s after any typed character, Enter, Esc and
+  a card comes into sight (it is new, or a screen, a subagent's view,
+  the picker or editing its input stops hiding it), and for 1 s after
+  the user last typed (a change to the composer, a paste, a backspace,
+  or a character the card does not answer to), Enter, Esc and
   characters do nothing on it and its options are dim, so a key meant
-  for the input never answers it; the arrows still move.
+  for something else never answers it; the arrows still move. Answer
+  keys it swallowed do not restart the wait. A new card on top starts
+  on its first option. Once a card or a popup goes, Enter in the
+  composer waits 1 s too, so a second press does not send the draft
+  that came back.
 - Input: a rounded box pinned at the bottom, up to 8 rows then
   scrolling; Enter, Shift+Enter, Ctrl+J, recall, `[Pasted N lines]`,
   Windows paste detection. Plugin panels are dim boxes above the input;

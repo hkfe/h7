@@ -22,6 +22,8 @@ export interface World {
   app: App
   /** Turns ended so far. */
   turns: () => number
+  /** Moves the app's clock on by `ms`; it stands still otherwise. */
+  advance: (ms: number) => void
   close: () => Promise<void>
 }
 
@@ -31,10 +33,10 @@ export async function world(script: Script = demo, cwd = "/work/demo", options: 
   const server = new MockServer(script)
   await server.listen(address)
   const client = await Client.connect(address)
-  // Keys are handed on at once: no paste detection in these tests.
-  let now = Date.now()
+  // The app's clock stands still until the test moves it, so no key steps over a guard by chance.
+  let now = 1_000_000
   // Never the real clipboard: a test that wants one gives a fake.
-  const app = new App(client, { cwd, version: "0.1.0", now: () => (now += 1000), clipboard: async () => undefined, ...options })
+  const app = new App(client, { cwd, version: "0.1.0", now: () => now, clipboard: async () => undefined, ...options })
   let turns = 0
   client.onEvent((m) => {
     if (m.event.kind === "turn_ended") turns++
@@ -45,6 +47,9 @@ export async function world(script: Script = demo, cwd = "/work/demo", options: 
     client,
     app,
     turns: () => turns,
+    advance: (ms) => {
+      now += ms
+    },
     close: async () => {
       client.close()
       await server.close()

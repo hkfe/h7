@@ -8,6 +8,7 @@ import { Reveal } from "../src/ui/reveal"
 import { frame, frameText, screen } from "../src/ui/screen"
 import { Scroll } from "../src/ui/scroll"
 import { Questions } from "../src/state/questions"
+import { GUARD_MS } from "../src/state/app"
 import { fitParts, shortModel, workingLine } from "../src/ui/chrome"
 import { wordmark } from "../src/ui/home"
 import { spinnerFrame } from "../src/ui/spinner"
@@ -29,6 +30,8 @@ async function pong(w: World) {
   type(w.app, "Reply with exactly: pong")
   press(w.app, "enter")
   await waitFor(() => w.turns() === 1 && !w.app.session?.busy, "the turn")
+  // The answer has had time to show whole.
+  w.advance(5000)
 }
 
 /** `n` short answers, to fill the chat. */
@@ -384,6 +387,8 @@ test("an approval takes the composer's place: a rounded ember box, the ask on it
   type(w.app, "create a file")
   press(w.app, "enter")
   await waitFor(() => w.app.cards.length > 0, "the approval")
+  // Past its guard: the options in their own colours.
+  w.advance(GUARD_MS)
   const s = screen(w.app, 80, 24)
   const rows = frameText(s)
   const top = rows.findIndex((r) => r.startsWith("╭"))
@@ -445,6 +450,8 @@ test("a question is the same box: steps along the top, options with what they me
     { question: "Which settings?", header: "Settings", multi_select: true, options },
   ])
   w.app.cards.push({ kind: "questions", questions })
+  w.app.changed()
+  w.advance(GUARD_MS)
   let rows = shown(w, 80, 30)
   const top = rows.findIndex((r) => r.startsWith("╭"))
   expect(rows[top]).toMatch(/^╭─ h7 has questions ─+╮$/)
@@ -727,6 +734,8 @@ test("on a terminal: a streaming answer is drawn delta by delta, and whole when 
   w = await world({ ...demo, turns: [hey, ...demo.turns] })
   const setup = await testRender(() => <Window app={w.app} />, { width: 80, height: 24 })
   const frame = async () => {
+    // A second goes by between frames: each delta has time to show.
+    w.advance(1000)
     await setup.renderOnce()
     return setup.captureCharFrame()
   }
