@@ -1,4 +1,4 @@
--- The screensaver: after one idle minute, Conway's Game of Life fills
+-- The screensaver: after five idle minutes, Conway's Game of Life fills
 -- the window in braille dots (each character is 2 by 4 cells), tinted
 -- ember and brighter towards the middle, three generations a second. Every
 -- 120 generations it fades out and starts again from a new seed. A caption
@@ -190,4 +190,4 @@ h7.key("idle", "screensaver", function(ctx)
     step()
   end
   draw(ctx)
-end, { after_ms = 60000 })
+end, { after_ms = 300000 })

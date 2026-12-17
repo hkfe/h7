@@ -162,7 +162,7 @@ remove:
 - `thinking.luau`: a few words about each thinking block. `thinking.summary`
   in `config.toml` is `"visible"` (default: the first words of the visible
   text), `"model"` (not yet: it does what `visible` does) or `"off"`.
-- `saver.luau`: the Game of Life screensaver after one idle minute; the TUI
+- `saver.luau`: the Game of Life screensaver after five idle minutes; the TUI
   dissolves each generation into the next.
 
 To change one, edit its `init.luau` there. H7 never overwrites your

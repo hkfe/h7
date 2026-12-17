@@ -142,7 +142,7 @@ fn the_theme_is_ember() {
         .collect();
     assert_eq!(
         keys,
-        [("ctrl+b", None), ("ctrl+t", None), ("idle", Some(60000))]
+        [("ctrl+b", None), ("ctrl+t", None), ("idle", Some(300000))]
     );
 }
 
