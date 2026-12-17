@@ -1,0 +1,39 @@
+name: Site
+
+# The h7.dev landing page: site/ is served as is by Vercel (vercel.json,
+# no build step). Checks that its relative links resolve and that
+# vercel.json is valid JSON.
+
+on:
+  pull_request:
+    paths:
+      - "site/**"
+      - "vercel.json"
+      - "scripts/check-site-links.sh"
+      - ".github/workflows/site.yml"
+  push:
+    branches: [staging, master, preview-iteration02]
+    paths:
+      - "site/**"
+      - "vercel.json"
+      - "scripts/check-site-links.sh"
+      - ".github/workflows/site.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Relative links resolve
+        run: bash scripts/check-site-links.sh site
+      - name: vercel.json is valid JSON
+        run: jq empty vercel.json
