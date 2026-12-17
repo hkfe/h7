@@ -993,6 +993,31 @@ fn h7_complete_asks_the_user_once_then_answers() {
 }
 
 #[test]
+fn an_answer_for_a_call_from_before_a_reload_reaches_no_newer_call() {
+    let world = World::new();
+    world.script("asker.luau", ASKER);
+    let model = std::sync::Arc::new(FakeModel::default());
+    model.allowed.lock().unwrap().push("asker".into());
+    let mut scripts = with_model(&world, &model);
+    assert!(scripts.run_command("ask", "before", Some(&world.session)));
+    world.script(
+        "other.luau",
+        r#"h7.command("other", "Other", function() end)"#,
+    );
+    assert!(scripts.reload_if_changed());
+    assert!(scripts.run_command("ask", "after", Some(&world.session)));
+    let started = model.started.lock().unwrap().clone();
+    assert_eq!(started.len(), 2);
+    assert_ne!(started[0].0, started[1].0);
+
+    // The old call's script is gone: its answer is dropped, not handed
+    // to the new call.
+    assert!(!scripts.completed(started[0].0, Ok("old answer".into())));
+    assert!(scripts.completed(started[1].0, Ok("new answer".into())));
+    assert_eq!(pieces(&mut scripts), [notice("new answer")]);
+}
+
+#[test]
 fn a_plugin_the_user_did_not_allow_gets_an_error_without_asking_again() {
     let world = World::new();
     world.script("asker.luau", ASKER);
