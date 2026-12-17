@@ -41,10 +41,22 @@ describe("batches", () => {
     three(t)
     expect(rows(t).length).toBe(5)
     t.apply({ kind: "text", text: "Done." })
-    expect(rows(t)).toEqual([" ● 3 tools  read 1 file · edited 1 file · ran 1 command … 14 passed · 4.2s  ▸", " • Done."])
+    expect(rows(t)).toEqual([" ● 3 tools · 1 Read · 1 Edit · 1 Bash … 14 passed · 4.2s  ▸", " • Done."])
     const line = t.rows(100).lines[0]!
     expect(line.find((s) => s.text === "3 tools")?.style).toEqual({ fg: "t0b", bold: true })
     expect(line.find((s) => s.text === "14 passed")?.style?.fg).toBe("ok")
+  })
+
+  // The owner, with 15 subagents: "10 tools  10 others" said nothing.
+  test("a folded batch says its tools by kind, the most first", () => {
+    const t = new Transcript()
+    const kinds = ["Task", "Read", "Task", "Task", "Bash", "Task", "Read", "Task", "Read", "Task"]
+    kinds.forEach((name, i) => {
+      t.apply(call(`c${i}`, name, name === "Bash" ? { command: "ls" } : name === "Read" ? { file_path: "a.py" } : { description: "hi" }))
+      t.apply(result(`c${i}`, "ok\n"))
+    })
+    t.apply({ kind: "text", text: "Done." })
+    expect(rows(t)[0]).toMatch(/^ ● 10 tools · 6 Task · 3 Read · 1 Bash … /)
   })
 
   test("a running tool keeps its batch open", () => {
