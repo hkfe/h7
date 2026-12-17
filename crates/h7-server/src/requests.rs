@@ -493,19 +493,23 @@ fn images(attachments: Vec<Attachment>) -> Result<Vec<Image>, Failure> {
                 "image #{n} is {media_type}: send PNG, JPEG, GIF or WebP"
             )));
         }
-        let base64 = data.len() % 4 == 0
-            && (data.trim_end_matches('=').bytes())
-                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/');
-        if !base64 || data.is_empty() {
+        // At most two `=` of padding, and none inside.
+        let body = data.trim_end_matches('=');
+        let padding = data.len() - body.len();
+        let base64 = !data.is_empty()
+            && data.len() % 4 == 0
+            && padding <= 2
+            && (body.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/');
+        if !base64 {
             return Err(bad(format!("image #{n} is not base64")));
         }
-        let size = data.len() / 4 * 3 - (data.len() - data.trim_end_matches('=').len());
-        if size > MAX_IMAGE_BYTES {
+        // The API's limit is on the base64, not on the image it decodes to.
+        if data.len() > MAX_IMAGE_BYTES {
             let mb = |b: usize| b as f64 / (1024.0 * 1024.0);
             return Err(bad(format!(
-                "image #{n} is {:.1} MB: images can be at most {:.0} MB",
-                mb(size),
-                mb(MAX_IMAGE_BYTES)
+                "image #{n} is {:.1} MB: images can be at most {} MB",
+                mb(data.len() / 4 * 3 - padding),
+                mb(MAX_IMAGE_BYTES / 4 * 3)
             )));
         }
         images.push(Image { media_type, data });

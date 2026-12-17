@@ -116,7 +116,15 @@ describe("what a paste is", () => {
     expect(imageOf(new TextEncoder().encode("hello"))).toBe("that is not a PNG, JPEG, GIF or WebP image")
     const big = new Uint8Array(6 * 1024 * 1024)
     big.set(PNG)
-    expect(imageOf(big)).toBe("that image is 6.0 MB: images can be at most 5 MB")
+    expect(imageOf(big)).toBe("that image is 6.0 MB: images can be at most 3.75 MB")
+    // The API's limit is on the base64: 4.4 MB is over it, 3.75 MB is not.
+    const over = new Uint8Array(Math.round(4.4 * 1024 * 1024))
+    over.set(PNG)
+    expect(imageOf(over)).toBe("that image is 4.4 MB: images can be at most 3.75 MB")
+    const most = new Uint8Array(3.75 * 1024 * 1024)
+    most.set(PNG)
+    expect(typeof imageOf(most)).toBe("object")
+    expect((imageOf(most) as { data: string }).data.length).toBe(5 * 1024 * 1024)
     expect(imageOf(PNG)).toEqual(png)
   })
 
