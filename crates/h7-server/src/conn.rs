@@ -367,6 +367,13 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
             continue;
         }
         let (hub, request_conn) = (Arc::clone(hub), conn.clone());
+        if matches!(message, ClientMessage::ChatsList { .. }) {
+            // Listing chats reads Claude's files and can take long; the
+            // window's sends, approvals and interrupts are not held behind
+            // it. Replies carry their request's id, so order does not matter.
+            tokio::task::spawn_blocking(move || requests::handle(&hub, &request_conn, message));
+            continue;
+        }
         let flow =
             tokio::task::spawn_blocking(move || requests::handle(&hub, &request_conn, message))
                 .await

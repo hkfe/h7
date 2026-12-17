@@ -1,8 +1,10 @@
 //! The chats Claude Code keeps: `<claude dir>/projects/<project key>/<session id>.jsonl`.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 use serde_json::Value;
@@ -42,6 +44,17 @@ pub fn list_chats(claude_dir: &Path, cwd: &Path) -> Vec<ChatSummary> {
     chats
 }
 
+/// Only the chats of `cwd`, newest first: the other projects' folders are
+/// not even listed.
+pub fn list_folder_chats(claude_dir: &Path, cwd: &Path) -> Vec<ChatSummary> {
+    let project = claude_dir.join("projects").join(project_key(cwd));
+    let mut chats: Vec<_> = jsonl_files(&project)
+        .filter_map(|file| summarize(&file, true))
+        .collect();
+    chats.sort_by(|a, b| b.modified.cmp(&a.modified));
+    chats
+}
+
 /// The chat with session id `id`, in any project.
 pub fn find_chat(claude_dir: &Path, id: &str) -> Option<ChatSummary> {
     let name = format!("{id}.jsonl");
@@ -62,16 +75,17 @@ pub fn chat_ids(claude_dir: &Path) -> std::collections::HashSet<String> {
 
 fn summarize(path: &Path, here: bool) -> Option<ChatSummary> {
     let id = path.file_stem()?.to_string_lossy().into_owned();
-    let modified = fs::metadata(path).and_then(|m| m.modified()).ok()?;
-    let mut titles = Titles::default();
-    let mut cwd = None;
-    for line in BufReader::new(File::open(path).ok()?)
-        .lines()
-        .map_while(Result::ok)
-    {
-        titles.read(&line, &mut cwd);
-    }
-    let title = titles.best(&id)?;
+    let metadata = fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok()?;
+    let stamp = (modified, metadata.len());
+    let (title, cwd) = match cached(path, stamp) {
+        Some(read) => read?,
+        None => {
+            let read = read_title(path, &id)?;
+            remember(path, stamp, read.clone());
+            read?
+        }
+    };
     Some(ChatSummary {
         id,
         title,
@@ -80,6 +94,48 @@ fn summarize(path: &Path, here: bool) -> Option<ChatSummary> {
         path: path.to_path_buf(),
         here,
     })
+}
+
+/// A chat file's title and folder; `None` inside when it has no user
+/// message. `None` outside when it cannot be opened.
+type Titled = Option<(String, Option<PathBuf>)>;
+
+/// When a file was last changed and how long it was.
+type Stamp = (SystemTime, u64);
+
+/// What was read from each chat file, with the stamp it had then. A chat
+/// file only grows, and its stamp changes when it does, so a file whose
+/// stamp is unchanged is not read again: a list costs one look at each
+/// file's metadata, not a read of every chat ever stored.
+fn titles_read() -> &'static Mutex<HashMap<PathBuf, (Stamp, Titled)>> {
+    static READ: OnceLock<Mutex<HashMap<PathBuf, (Stamp, Titled)>>> = OnceLock::new();
+    READ.get_or_init(Default::default)
+}
+
+fn cached(path: &Path, stamp: Stamp) -> Option<Titled> {
+    let read = titles_read().lock().unwrap_or_else(|e| e.into_inner());
+    read.get(path)
+        .filter(|(was, _)| *was == stamp)
+        .map(|(_, title)| title.clone())
+}
+
+fn remember(path: &Path, stamp: Stamp, title: Titled) {
+    titles_read()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(path.to_path_buf(), (stamp, title));
+}
+
+fn read_title(path: &Path, id: &str) -> Option<Titled> {
+    let mut titles = Titles::default();
+    let mut cwd = None;
+    for line in BufReader::new(File::open(path).ok()?)
+        .lines()
+        .map_while(Result::ok)
+    {
+        titles.read(&line, &mut cwd);
+    }
+    Some(titles.best(id).map(|title| (title, cwd)))
 }
 
 /// Title candidates, best first: a name the user gave (`/rename`), Claude

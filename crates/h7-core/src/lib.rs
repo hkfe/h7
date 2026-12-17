@@ -131,16 +131,13 @@ impl Core {
 
     /// [`Core::list_chats`], each with H7's extras, read once.
     pub fn chats(&self, scope: Scope) -> Vec<(ChatSummary, ChatExtras)> {
-        let (dir, only_here) = match &scope {
-            Scope::Here(dir) => (dir, true),
-            Scope::All(dir) => (dir, false),
+        // `here` reads only this folder's chats, not every project's.
+        let listed = match &scope {
+            Scope::Here(dir) => h7_history::list_folder_chats(&self.claude_dir, dir),
+            Scope::All(dir) => h7_history::list_chats(&self.claude_dir, dir),
         };
         let extras = home::load_extras(&self.h7_home);
-        let mut chats: Vec<_> = h7_history::list_chats(&self.claude_dir, dir)
-            .into_iter()
-            .filter(|c| c.here || !only_here)
-            .map(|c| named(c, &extras))
-            .collect();
+        let mut chats: Vec<_> = listed.into_iter().map(|c| named(c, &extras)).collect();
         chats.sort_by_key(|(_, e)| !e.pinned);
         chats
     }
