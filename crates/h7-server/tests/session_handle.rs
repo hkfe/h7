@@ -148,3 +148,46 @@ async fn with_draws_in_the_other_threads_windows() {
         }
     }
 }
+
+/// A timer runs with no thread: what it shows reaches every window, and
+/// what it shows inside `h7.with` reaches that thread.
+#[tokio::test]
+async fn a_timer_reaches_windows_and_with_reaches_its_thread() {
+    let server = Server::start();
+    home_script(
+        &server,
+        "later.luau",
+        r#"h7.command("later", "Later", function(_, ctx)
+  local id = ctx.session:id()
+  h7.after(100, function(c)
+    c.notify("later " .. tostring(c.session))
+    h7.with(h7.session(id), function(w) w.status("timed") end)
+  end)
+end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await;
+    run(&mut client, &id, &dir, "later").await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (mut notice, mut status) = (false, false);
+    while !(notice && status) {
+        assert!(Instant::now() < deadline);
+        let message = client.next().await.expect("connection closed");
+        if message["type"] != "ui" {
+            continue;
+        }
+        match message["piece"]["kind"].as_str() {
+            Some("notice") => {
+                assert_eq!(message["piece"]["text"], "later nil");
+                assert!(message["session_id"].is_null(), "{message}");
+                notice = true;
+            }
+            Some("status") if message["piece"]["text"] == "timed" => {
+                assert_eq!(message["session_id"], id);
+                status = true;
+            }
+            _ => {}
+        }
+    }
+}

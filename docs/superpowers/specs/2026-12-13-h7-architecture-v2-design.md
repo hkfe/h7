@@ -529,6 +529,13 @@ h7.session(id)                 -- a thread by its id (`s1-2`) or its chat's
 h7.with(session, fn(ctx))      -- runs fn now with a ctx about session;
                                -- what it shows goes to that thread's
                                -- windows. Not nested for another thread
+h7.after(ms, fn(ctx))          -- runs fn once, ms from now (0 to a day);
+h7.every(ms, fn(ctx))          -- or every ms (at least 250). Both return
+                               -- a timer with :cancel(); ctx.session is
+                               -- nil (use h7.with). At most 64 a plugin;
+                               -- they go on a reload or when the plugin
+                               -- or its folder's runtime goes. What they
+                               -- show reaches the runtime's threads
 h7.require(name)               -- another script's module: what its file
                                -- returns ("motion" for motion.luau)
 h7.agents.start({cwd, prompt, name, model, mode}, fn(result, ctx))

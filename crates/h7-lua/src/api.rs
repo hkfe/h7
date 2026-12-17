@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use std::collections::BTreeMap;
 
@@ -32,6 +33,15 @@ pub fn plugin_h7(
 ) -> Result<Table> {
     let core = setup.core.clone();
     let h7 = lua.create_table()?;
+    for (name, repeat) in [("after", false), ("every", true)] {
+        let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
+        h7.set(
+            name,
+            lua.create_function(move |_, (ms, f): (f64, Function)| {
+                timer(&r, &owner, name, repeat, ms, f)
+            })?,
+        )?;
+    }
     let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
     h7.set(
         "command",
@@ -603,6 +613,75 @@ fn transition(lua: &Lua, value: Value) -> Result<Option<Transition>> {
     match value {
         Value::Nil => Ok(None),
         value => lua.from_value(value).map(Some),
+    }
+}
+
+/// `h7.after(ms, fn(ctx))` and `h7.every(ms, fn(ctx))`: a timer of the
+/// plugin that runs (a library's belongs to the plugin that called it),
+/// with a `ctx` about no session. It goes when the plugin reloads or is
+/// turned off.
+fn timer(
+    registry: &Rc<RefCell<Registry>>,
+    owner: &Rc<PluginId>,
+    name: &str,
+    repeat: bool,
+    ms: f64,
+    function: Function,
+) -> Result<LuaTimer> {
+    let mut r = registry.borrow_mut();
+    let owner = match &r.acting {
+        Some(acting) if r.library(owner) => Rc::clone(acting),
+        _ => Rc::clone(owner),
+    };
+    if !ms.is_finite() {
+        return Err(mlua::Error::runtime(format!("h7.{name}: ms is a number")));
+    }
+    let ms = ms.clamp(0.0, crate::MAX_DELAY_MS as f64) as u64;
+    let mut wait = Duration::from_millis(ms);
+    if repeat {
+        wait = wait.max(crate::MIN_EVERY);
+    }
+    let held = (r.timers.values()).filter(|t| t.owner == owner).count();
+    if held >= crate::MAX_TIMERS {
+        return Err(mlua::Error::runtime(format!(
+            "h7.{name}: the {} plugin has {} timers already; cancel one first",
+            owner.label(),
+            crate::MAX_TIMERS
+        )));
+    }
+    let script = script_of(&r, &owner);
+    r.next_timer += 1;
+    let id = r.next_timer;
+    r.timers.insert(
+        id,
+        crate::Timer {
+            due: Instant::now() + wait,
+            every: repeat.then_some(wait),
+            script,
+            owner,
+            function,
+        },
+    );
+    Ok(LuaTimer {
+        id,
+        registry: Rc::downgrade(registry),
+    })
+}
+
+/// A timer as Lua sees it: `timer:cancel()`.
+struct LuaTimer {
+    id: u64,
+    registry: std::rc::Weak<RefCell<Registry>>,
+}
+
+impl UserData for LuaTimer {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("cancel", |_, this, ()| {
+            if let Some(r) = this.registry.upgrade() {
+                r.borrow_mut().timers.remove(&this.id);
+            }
+            Ok(())
+        });
     }
 }
 
