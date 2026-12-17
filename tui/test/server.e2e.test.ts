@@ -105,6 +105,8 @@ test.skipIf(!SERVER)(
       expect(readFileSync(join(cwd, "fake-claude.log"), "utf8")).toContain('"behavior":"allow"')
 
       // A built-in command: /model goes to the CLI and comes back as status.
+      // The input takes Enter once the card has been gone a moment (the guard).
+      await Bun.sleep(GUARD_MS + 50)
       type(app, "/model sonnet")
       press(app, "enter")
       await until(() => app.session!.model === "sonnet", "the model to change")
