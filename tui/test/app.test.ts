@@ -323,3 +323,36 @@ test("a second window on the same chat gets its status and panel pieces after th
   expect(other.session?.session_id).toBe(w.app.session!.session_id)
   await waitFor(() => other.segments.has("demo") && other.panels.has("demo"), "the replayed pieces")
 })
+
+// The owner: a recalled `/command` opened the `/` menu, which took Up, so
+// going further back through history stopped there.
+test("Up and Down keep moving through history past a recalled /command", async () => {
+  w = await world()
+  type(w.app, "first message")
+  press(w.app, "enter")
+  await waitFor(idle(w), "the first turn")
+  type(w.app, "/tidy")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 2 && idle(w, 2)(), "the second turn")
+  type(w.app, "last message")
+  press(w.app, "enter")
+  await waitFor(idle(w, 3), "the third turn")
+  press(w.app, "up")
+  expect(w.app.composer.text()).toBe("last message")
+  press(w.app, "up")
+  expect(w.app.composer.text()).toBe("/tidy")
+  // A recalled command does not open the menu...
+  expect(w.app.menu()).toBeUndefined()
+  press(w.app, "up")
+  expect(w.app.composer.text()).toBe("first message")
+  press(w.app, "down")
+  expect(w.app.composer.text()).toBe("/tidy")
+  press(w.app, "down")
+  expect(w.app.composer.text()).toBe("last message")
+  press(w.app, "up")
+  expect(w.app.composer.text()).toBe("/tidy")
+  // ...until the user types.
+  press(w.app, "backspace")
+  type(w.app, "y")
+  expect(w.app.menu()?.map((c) => c.name)).toContain("tidy")
+})

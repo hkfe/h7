@@ -807,6 +807,8 @@ export class App {
   /** The `/` menu entries for what is typed, if the menu is open. */
   menu(): Command[] | undefined {
     if (this.editing !== undefined || this.cards.length > 0) return undefined
+    // A recalled `/command` opens no menu: Up and Down keep going through history.
+    if (this.composer.recalling()) return undefined
     const q = query(this.composer.text())
     if (q === undefined) return undefined
     const shown = grouped(filter(this.commands, q), q)
