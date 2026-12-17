@@ -385,9 +385,12 @@ async fn a_question_survives_a_reload() {
     assert_eq!(asked.len(), 1);
     touch(&server.home.join("scripts").join("other.luau"));
     reloaded().await;
-    // Asked once: the open question still stands.
+    // Asked once: the open question still stands, and shows again under
+    // its own id, for a window that never answered it.
     let shown = run(&mut client, &id, &dir, "ask").await;
-    assert!(picks(&shown).is_empty(), "{shown:?}");
+    let again = picks(&shown);
+    assert_eq!(again.len(), 1, "{shown:?}");
+    assert_eq!(again[0]["ui_id"], asked[0]["ui_id"]);
     touch(&server.home.join("scripts").join("asker.luau"));
     reloaded().await;
     // Answered after the scripts that asked are gone: it still counts.
