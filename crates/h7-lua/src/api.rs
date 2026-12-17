@@ -81,6 +81,26 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
     )?;
     let r = Rc::clone(registry);
     h7.set(
+        "working_words",
+        lua.create_function(move |lua, (words, opts): (Vec<String>, Option<Table>)| {
+            let (every_ms, style) = match opts {
+                Some(opts) => (opts.get("every_ms")?, lua.from_value(opts.get("style")?)?),
+                None => (None, None),
+            };
+            let words = (words.into_iter())
+                .map(|w| w.trim().to_string())
+                .filter(|w| !w.is_empty())
+                .collect();
+            r.borrow_mut().words = Some(UiPiece::Words {
+                words,
+                every_ms,
+                style,
+            });
+            Ok(())
+        })?,
+    )?;
+    let r = Rc::clone(registry);
+    h7.set(
         "key",
         lua.create_function(
             move |_, (key, description, f, opts): (String, String, Function, Option<Table>)| {

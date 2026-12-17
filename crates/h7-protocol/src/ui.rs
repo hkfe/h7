@@ -96,6 +96,18 @@ pub enum UiPiece {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         style: Option<Style>,
     },
+    /// Words for the working line while Claude thinks, in place of
+    /// `Thinking`: one at random each turn, then another every `every_ms`
+    /// (never, without it). `style` is their look, e.g. an `anim` that
+    /// fades each word in. Empty `words`: the client's own `Thinking`. The
+    /// last one a folder's scripts set wins.
+    Words {
+        words: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        every_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<Style>,
+    },
     /// How things move: timing tokens, easings and named animations the
     /// client uses for its own animations (the spinner, the home screen's
     /// light, the composer's glow) and for `preset`s. `reduced` turns every

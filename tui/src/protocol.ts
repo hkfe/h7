@@ -70,6 +70,7 @@ export type UiPiece =
   | { "kind": "popup", key: string, title: string, right?: string, footer?: string, lines: Array<Array<Span>>, width?: number, transition?: Transition }
   | { "kind": "close", key: string }
   | { "kind": "label", target: string, text: string, style?: Style }
+  | { "kind": "words", words: Array<string>, every_ms?: number, style?: Style }
   | { "kind": "motion", tokens: { [key in string]: number }, easings: { [key in string]: [number, number, number, number] }, presets: { [key in string]: Anim }, reduced: boolean, fps?: number }
 
 export type Chat = {

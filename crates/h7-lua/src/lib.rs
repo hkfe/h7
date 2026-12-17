@@ -10,15 +10,15 @@
 //! ```
 //!
 //! `h7` also has `theme(name, colors)`, `key(key, description, fn(ctx),
-//! opts?)`, `motion(spec)`, `config(key)`, `sessions()` and
-//! `require(name)`. `ctx` has `session` (nil
+//! opts?)`, `motion(spec)`, `working_words(words, {every_ms?, style?}?)`,
+//! `config(key)`, `sessions()` and `require(name)`. `ctx` has `session` (nil
 //! without one), `size` (`{columns, rows}` when a key sent it),
 //! `notify(text, level?)`, `status(text_or_spans, style?)`,
 //! `pick(title, options, fn(index))`, `panel(key, title, lines)`,
 //! `screen(key, lines, opts?)`, `popup(key, box, on_key?)`, `close(key)`,
 //! `label(target, text)` and `action(name, arg?)`. What scripts show comes
-//! out of [`Scripts::take_output`] as protocol UI pieces; the theme and
-//! keys out of [`Scripts::lasting`].
+//! out of [`Scripts::take_output`] as protocol UI pieces; the theme,
+//! motion, working words and keys out of [`Scripts::lasting`].
 //!
 //! A folder holds loose scripts (`hello.luau`) and plugin folders
 //! (`motion/init.luau`, plus any other files). A plugin folder's other
@@ -143,6 +143,7 @@ struct Registry {
     output: Vec<Ui>,
     theme: Option<UiPiece>,
     motion: Option<UiPiece>,
+    words: Option<UiPiece>,
     keys: Vec<(KeyBinding, String, Function)>,
     views: BTreeMap<String, View>,
     /// Every script that may load, by name without `.luau`.
@@ -466,9 +467,10 @@ impl Scripts {
         true
     }
 
-    /// The theme and the motion scripts set and the keys they bound, for
-    /// clients to keep. Without a theme or motion script, empty ones: the
-    /// client's own, so one a removed script set does not stay.
+    /// The theme, the motion and the working words scripts set and the
+    /// keys they bound, for clients to keep. Without a script that sets
+    /// one, an empty one: the client's own, so one a removed script set
+    /// does not stay.
     pub fn lasting(&self) -> Vec<Ui> {
         let registry = self.registry.borrow();
         let bindings = registry.keys.iter().map(|(b, ..)| b.clone()).collect();
@@ -483,7 +485,12 @@ impl Scripts {
             reduced: false,
             fps: None,
         });
-        [theme, motion, UiPiece::Keys { bindings }]
+        let words = registry.words.clone().unwrap_or(UiPiece::Words {
+            words: Vec::new(),
+            every_ms: None,
+            style: None,
+        });
+        [theme, motion, UiPiece::Keys { bindings }, words]
             .into_iter()
             .map(|piece| Ui {
                 ui_id: next_ui_id(),

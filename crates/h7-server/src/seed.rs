@@ -67,6 +67,12 @@ pub const DEFAULTS: &[Default] = &[
         code: include_str!("plugins/thinking.luau"),
     },
     Default {
+        name: "working",
+        description: "Playful words on the working line while Claude thinks",
+        requires: &["motion"],
+        code: include_str!("plugins/working.luau"),
+    },
+    Default {
         name: "saver",
         description: "The Game of Life screensaver",
         requires: &["motion"],

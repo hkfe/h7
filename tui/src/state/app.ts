@@ -220,6 +220,11 @@ export class App {
   worked: { ms: number; tokens: number } | undefined
   /** Output tokens of the running turn so far. */
   turnTokens = 0
+  /** A plugin's words for the working line while Claude thinks (`words`
+   * piece); none: `Thinking`. */
+  words: { words: string[]; everyMs?: number; style?: Style } | undefined
+  /** Where the running turn starts in `words`. */
+  private wordAt = 0
   private turnStarted: number | undefined
   /** A message was sent and the server has not said the turn started yet. */
   private sentAt: number | undefined
@@ -346,6 +351,19 @@ export class App {
     }
     if (last?.kind === "assistant" && !last.done) return "Writing"
     return "Thinking"
+  }
+
+  /**
+   * The word for the working line while Claude thinks, `elapsed` into the
+   * turn: a plugin's, one at random each turn and the next every
+   * `everyMs`; without one, `Thinking`.
+   */
+  thinkingWord(elapsed: number): string {
+    const words = this.words?.words
+    if (!words || words.length === 0) return "Thinking"
+    const every = this.words?.everyMs
+    const step = every && every > 0 ? Math.floor(Math.max(0, elapsed) / every) : 0
+    return words[(this.wordAt + step) % words.length]!
   }
 
   /** How long the box over the composer has waited on the user. */
@@ -697,6 +715,7 @@ export class App {
       this.turnStarted = this.sentAt ?? this.now()
       this.turnTokens = 0
       this.worked = undefined
+      this.wordAt = Math.floor(Math.random() * 1_000_000)
     }
     if (!busy && this.turnStarted !== undefined) this.worked = { ms: this.now() - this.turnStarted, tokens: this.turnTokens }
     if (!busy) this.turnStarted = undefined
@@ -785,6 +804,9 @@ export class App {
         break
       case "motion":
         this.motion = motionFrom(piece)
+        break
+      case "words":
+        this.words = piece.words.length > 0 ? { words: piece.words, everyMs: piece.every_ms, style: pluginStyle(piece.style) } : undefined
         break
       default:
         break

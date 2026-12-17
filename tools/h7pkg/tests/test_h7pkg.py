@@ -171,7 +171,7 @@ class InstallTest(Base):
         self.assertIn("needs h7 9.0.0 or later (this is 0.2.0)", self.fails("install", "future"))
 
     def test_a_removed_default_dependency_is_restored_through_h7_server(self):
-        self.ok("remove", "motion", "status", "agents", "thinking", "saver", "--force")
+        self.ok("remove", "motion", "status", "agents", "thinking", "working", "saver", "--force")
         self.assertIn("reset-defaults motion", self.fails("install", "sparkle"))
         calls = []
 
@@ -244,7 +244,7 @@ class RemoveTest(Base):
 
     def test_a_needed_plugin_is_not_removed_without_force(self):
         text = self.fails("remove", "motion")
-        self.assertIn("agents, saver, sparkle, status, thinking need motion", text)
+        self.assertIn("agents, saver, sparkle, status, thinking, working need motion", text)
         self.assertTrue((core.plugins_dir(self.w.home) / "motion").is_dir())
 
     def test_removing_a_default_records_it_so_seeding_keeps_it_removed(self):

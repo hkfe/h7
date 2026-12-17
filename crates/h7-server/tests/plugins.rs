@@ -20,7 +20,7 @@ fn script(server: &Server, name: &str, code: &str) {
 fn without_bundled(server: &Server) {
     let path = server.home.join("config.toml");
     let config = fs::read_to_string(&path).unwrap();
-    let all = r#"["motion", "themes", "status", "agents", "thinking", "saver"]"#;
+    let all = r#"["motion", "themes", "status", "agents", "thinking", "working", "saver"]"#;
     fs::write(&path, format!("{config}[plugins]\ndisabled = {all}\n")).unwrap();
 }
 
