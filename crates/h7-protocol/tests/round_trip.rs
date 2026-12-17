@@ -466,6 +466,7 @@ fn ui_pieces() {
                 ..Style::default()
             }),
             spans: None,
+            slot: None,
         },
         json!({"kind":"status","key":"cost","text":"$1","style":{"fg":"green","bold":true}}),
     );
@@ -526,9 +527,11 @@ fn ui_pieces() {
                     ..Style::default()
                 }),
             }]),
+            slot: Some(Slot::Top),
         },
         json!({"kind":"status","key":"s","text":"2/5 tasks","spans":[{"text":"⠹",
-               "style":{"fg":"#ff8f40","bg":"head_bg","underline":true,"spin":true}}]}),
+               "style":{"fg":"#ff8f40","bg":"head_bg","underline":true,"spin":true}}],
+               "slot":"top"}),
     );
     check(
         UiPiece::Action {

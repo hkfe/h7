@@ -9,8 +9,6 @@
 // └──────────────────────────────────────────────────────────────────────────────────┘
 //   default                 opus 5.5 · ────── 8% · $0.02 · 2/5 tasks  ctrl+t   │   ...
 
-import { existsSync, readFileSync } from "node:fs"
-import { dirname, join } from "node:path"
 
 import type { App } from "../state/app"
 import { type Line, type Span, type Style, clip, cutTo, plain, span, width } from "../view/text"
@@ -48,57 +46,18 @@ export function shortModel(model: string | undefined): string {
   return name
 }
 
-const branches = new Map<string, { at: number; branch: string }>()
-
-/** The git branch of `folder` (from `.git/HEAD`, looked up the tree), or "". */
-export function gitBranch(folder: string, now = Date.now()): string {
-  const known = branches.get(folder)
-  if (known && now - known.at < 5000) return known.branch
-  let branch = ""
-  let dir = folder
-  for (let i = 0; i < 40 && dir; i++) {
-    const head = join(dir, ".git", "HEAD")
-    if (existsSync(head)) {
-      try {
-        const text = readFileSync(head, "utf8").trim()
-        branch = text.startsWith("ref: ") ? text.replace(/^ref: refs\/heads\//, "") : text.slice(0, 7)
-      } catch {
-        // A worktree's `.git` is a file: no HEAD to read here.
-      }
-      break
-    }
-    const worktree = join(dir, ".git")
-    if (existsSync(worktree)) {
-      try {
-        const pointer = /^gitdir: (.+)$/m.exec(readFileSync(worktree, "utf8"))?.[1]?.trim()
-        if (pointer) {
-          const text = readFileSync(join(pointer, "HEAD"), "utf8").trim()
-          branch = text.startsWith("ref: ") ? text.replace(/^ref: refs\/heads\//, "") : text.slice(0, 7)
-        }
-      } catch {
-        // Not a readable worktree: no branch.
-      }
-      break
-    }
-    const up = dirname(dir)
-    if (up === dir) break
-    dir = up
-  }
-  branches.set(folder, { at: now, branch })
-  return branch
-}
-
 /** The terminal tab's title: the chat's title, then `h7`. */
 export function tabTitle(app: App): string {
   const title = app.title()
   return title ? `${cutTo(title, 60)} · h7` : "h7"
 }
 
-/** ` h7.dev  <title> ……… main`. */
-export function topLine(app: App, columns: number, now: number): Line {
+/** ` h7.dev  <title> ……… main`: on the right, the plugins' top segments (the git branch). */
+export function topLine(app: App, columns: number, _now?: number): Line {
   const left: Line = [span(" "), span("h7", ACCB), span(".dev", { fg: "accent_dim" })]
-  const branch = gitBranch(app.session?.cwd || app.cwd, now)
-  const right: Line = branch ? [span(branch, T2), span("  ")] : []
+  const corner = [...app.corner.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, s]) => s.spans)
+  const fitted = fitParts(corner, Math.max(0, Math.floor(columns / 3)))
+  const right: Line = fitted.length > 0 ? [...fitted, span("  ")] : []
   const title = app.title()
   const room = columns - 9 - width(plain(right)) - 3
   if (title && room > 4) left.push(span("  "), span(cutTo(title, room), T2))

@@ -79,7 +79,7 @@ class World:
                 "version": "0.2.0",
                 "hash": core.hash_dir(d),
                 "source": "default",
-                "requires": [] if name in ("motion", "themes", "chats", "models") else ["motion"],
+                "requires": [] if name in ("motion", "themes", "git", "chats", "models") else ["motion"],
             }
         core.write_lock(self.home, lock)
 

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::collections::BTreeMap;
 
 use h7_core::Session;
-use h7_protocol::{Anim, KeyBinding, Level, ScreenView, Transition, UiPiece};
+use h7_protocol::{Anim, KeyBinding, Level, ScreenView, Slot, Transition, UiPiece};
 use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods, Value};
 
 use crate::{BUILTIN, Pick, Registry, ScriptCommand, Setup, Size, View, require, to_lua, ui};
@@ -131,6 +131,7 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
             }
         })?,
     )?;
+    h7.set("fs", fs_table(lua)?)?;
     let r = Rc::clone(registry);
     h7.set(
         "require",
@@ -174,7 +175,7 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
 
 /// The `ctx` a callback gets: `ctx.session` (nil without one), `ctx.size`
 /// (with a key) and the UI pieces: `notify(text, level?)`,
-/// `status(text_or_spans, style?)` (this script's status line segment),
+/// `status(text_or_spans, style?, {slot?}?)` (this script's segment of the status line, or with `slot = "top"` of the top line),
 /// `pick(title, options, fn(index))`, `panel(key, title, lines)`,
 /// `screen(key, lines, {view, hint, tick_ms, transition, on_key})`,
 /// `popup(key, {title, right, footer, lines, width, transition}, on_key?)`,
@@ -212,25 +213,32 @@ pub fn context(
     let key = script.to_string();
     ctx.set(
         "status",
-        lua.create_function(move |lua, (text, style): (Value, Value)| {
-            let style = ui::style(lua, style)?;
-            let (text, spans) = match text {
-                Value::Table(_) => {
-                    let spans = ui::spans(lua, text)?;
-                    let plain = spans.iter().map(|s| s.text.as_str()).collect();
-                    (plain, (!spans.is_empty()).then_some(spans))
-                }
-                Value::Nil => (String::new(), None),
-                value => (value.to_string()?, None),
-            };
-            r.borrow_mut().show(UiPiece::Status {
-                key: key.clone(),
-                text,
-                style,
-                spans,
-            });
-            Ok(())
-        })?,
+        lua.create_function(
+            move |lua, (text, style, opts): (Value, Value, Option<Table>)| {
+                let style = ui::style(lua, style)?;
+                let slot: Option<Slot> = match opts {
+                    Some(opts) => lua.from_value(opts.get("slot")?)?,
+                    None => None,
+                };
+                let (text, spans) = match text {
+                    Value::Table(_) => {
+                        let spans = ui::spans(lua, text)?;
+                        let plain = spans.iter().map(|s| s.text.as_str()).collect();
+                        (plain, (!spans.is_empty()).then_some(spans))
+                    }
+                    Value::Nil => (String::new(), None),
+                    value => (value.to_string()?, None),
+                };
+                r.borrow_mut().show(UiPiece::Status {
+                    key: key.clone(),
+                    text,
+                    style,
+                    spans,
+                    slot,
+                });
+                Ok(())
+            },
+        )?,
     )?;
     let r = Rc::clone(registry);
     let (owner, owner_session) = (script.to_string(), session.cloned());
@@ -422,4 +430,39 @@ impl UserData for LuaSession {
         methods.add_method("agents", |lua, this, ()| to_lua(lua, &this.0.agents()));
         methods.add_method("todos", |lua, this, ()| to_lua(lua, &this.0.todos()));
     }
+}
+
+/// Files a script reads: `h7.fs.read(path)` (the text, at most 1 MiB, or
+/// nil), `h7.fs.parent(path)` (nil at the root) and `h7.fs.join(dir,
+/// path)` (`path` itself when it is absolute).
+fn fs_table(lua: &Lua) -> Result<Table> {
+    const MAX: u64 = 1 << 20;
+    let fs = lua.create_table()?;
+    fs.set(
+        "read",
+        lua.create_function(|_, path: String| {
+            let path = std::path::Path::new(&path);
+            let small = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX);
+            Ok(small.then(|| std::fs::read_to_string(path).ok()).flatten())
+        })?,
+    )?;
+    fs.set(
+        "parent",
+        lua.create_function(|_, path: String| {
+            let parent = std::path::Path::new(&path).parent();
+            Ok(parent
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.to_string_lossy().into_owned()))
+        })?,
+    )?;
+    fs.set(
+        "join",
+        lua.create_function(|_, (dir, path): (String, String)| {
+            Ok(std::path::Path::new(&dir)
+                .join(path)
+                .to_string_lossy()
+                .into_owned())
+        })?,
+    )?;
+    Ok(fs)
 }

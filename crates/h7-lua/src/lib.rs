@@ -11,9 +11,10 @@
 //!
 //! `h7` also has `theme(name, colors)`, `key(key, description, fn(ctx),
 //! opts?)`, `motion(spec)`, `working_words(words, {every_ms?, style?}?)`,
-//! `config(key)`, `sessions()` and `require(name)`. `ctx` has `session` (nil
+//! `config(key)`, `sessions()`, `fs` (`read`, `parent`, `join`) and
+//! `require(name)`. `ctx` has `session` (nil
 //! without one), `size` (`{columns, rows}` when a key sent it),
-//! `notify(text, level?)`, `status(text_or_spans, style?)`,
+//! `notify(text, level?)`, `status(text_or_spans, style?, {slot?}?)`,
 //! `pick(title, options, fn(index))`, `panel(key, title, lines)`,
 //! `screen(key, lines, opts?)`, `popup(key, box, on_key?)`, `close(key)`,
 //! `label(target, text)` and `action(name, arg?)`. What scripts show comes

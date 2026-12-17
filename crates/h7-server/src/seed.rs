@@ -67,6 +67,12 @@ pub const DEFAULTS: &[Default] = &[
         code: include_str!("plugins/thinking.luau"),
     },
     Default {
+        name: "git",
+        description: "The folder's git branch at the top right",
+        requires: &[],
+        code: include_str!("plugins/git.luau"),
+    },
+    Default {
         name: "chats",
         description: "The chat commands: /clear, /resume, /rename, /pin, /unpin",
         requires: &[],

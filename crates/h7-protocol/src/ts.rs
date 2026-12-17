@@ -40,6 +40,7 @@ fn generate() -> String {
         Style::decl(&cfg),
         KeyBinding::decl(&cfg),
         ScreenView::decl(&cfg),
+        Slot::decl(&cfg),
         Anim::decl(&cfg),
         AnimKind::decl(&cfg),
         Transition::decl(&cfg),
