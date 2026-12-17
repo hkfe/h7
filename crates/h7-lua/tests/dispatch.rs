@@ -278,7 +278,7 @@ fn the_debug_section_has_the_run_with_the_long_parts_folded() {
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
-    assert!(!text.contains("old") && !text.contains("alice"), "{text}");
+    assert!(!text.contains("\nold\n") && !text.contains("alice"), "{text}");
 }
 
 fn fake_claude() -> std::path::PathBuf {
