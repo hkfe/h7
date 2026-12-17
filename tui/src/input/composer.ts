@@ -29,6 +29,11 @@ export class Composer {
     return this._text.length === 0
   }
 
+  /** The text is a sent message recalled with Up or Down, not yet edited. */
+  recalling(): boolean {
+    return this.recall !== undefined
+  }
+
   set(text: string) {
     this._text = text
     this.cursor = text.length
@@ -69,11 +74,13 @@ export class Composer {
 
   insert(raw: string) {
     const text = normalize(raw)
+    this.recall = undefined
     this._text = this._text.slice(0, this.cursor) + text + this._text.slice(this.cursor)
     this.cursor += text.length
   }
 
   backspace() {
+    this.recall = undefined
     const before = this._text.slice(0, this.cursor)
     const i = this.pastes.findIndex((p) => before.endsWith(p.label))
     if (i !== -1) {
@@ -90,6 +97,7 @@ export class Composer {
   }
 
   delete() {
+    this.recall = undefined
     const after = this._text.slice(this.cursor)
     const i = this.pastes.findIndex((p) => after.startsWith(p.label))
     if (i !== -1) {
