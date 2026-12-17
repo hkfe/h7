@@ -149,3 +149,52 @@ async fn a_session_waiting_for_an_approval_is_kept_without_clients() {
         .unwrap();
     wait_gone(&mut b, &id).await;
 }
+
+// Idle sessions dropped together stop side by side: one slow `claude`
+// after another held the opening lock (and Ctrl+R in every window) for
+// the sum of their exits.
+#[tokio::test]
+async fn idle_sessions_dropped_together_stop_side_by_side() {
+    const LINGER_MS: u64 = 800;
+    let server = idle_server();
+    let mut a = server.client().await;
+    let mut dirs = Vec::new();
+    for i in 0..4 {
+        let dir = server.folder(&format!("chat{i}"), "text.jsonl");
+        fs::write(dir.join("fake-claude.linger"), LINGER_MS.to_string()).unwrap();
+        let opened = a
+            .request(json!({"type":"session.open","cwd":dir}))
+            .await
+            .unwrap();
+        let id = opened["session"]["session_id"].clone();
+        a.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+            .await
+            .unwrap();
+        finish_turn(&mut a).await;
+        dirs.push(dir);
+    }
+    // All four go idle at once when the window goes.
+    drop(a);
+    let mut b = server.client().await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !session_ids(&mut b).await.is_empty() {
+        assert!(Instant::now() < deadline, "the sessions were not dropped");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let gone = Instant::now();
+    let exited = |dir: &Path| {
+        fs::read_to_string(dir.join("fake-claude.log"))
+            .unwrap_or_default()
+            .contains("\"exit\"")
+    };
+    while !dirs.iter().all(|d| exited(d)) {
+        assert!(Instant::now() < deadline, "a claude did not exit");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // One after another would take four lingers.
+    let took = gone.elapsed();
+    assert!(
+        took < Duration::from_millis(LINGER_MS * 3),
+        "they stopped one after another: {took:?}"
+    );
+}

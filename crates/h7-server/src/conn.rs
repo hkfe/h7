@@ -106,13 +106,17 @@ pub struct Attach {
     pub id: u64,
     pub session_id: String,
     pub session: SessionInfo,
-    pub transcript: Vec<Event>,
+    /// Shared with the session's log: taking it copies no event.
+    pub transcript: Vec<Arc<Event>>,
 }
 
 /// The most the transcript in a reply, or in one `transcript` message,
 /// takes as JSON (plus one event, at most [`crate::events::MAX_ASK`]); lines stay
 /// under [`MAX_LINE`].
 const PART: usize = 4 * 1024 * 1024;
+
+/// How long a leaving client gets to take the messages queued for it.
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A handle to send to one client. Clones share the connection.
 #[derive(Clone)]
@@ -189,8 +193,24 @@ where
         stopping = read_all(read, &conn, &hub) => Some(stopping),
         _ = backlog.stalled() => None,
     };
+    // What is queued goes out, unless the client stops reading: then it
+    // is dropped (after a while at most, if the client already left), so
+    // the client always leaves its sessions.
     match stopping {
-        Some(_) => conn.flush().await,
+        Some(_) => {
+            let flushed = tokio::select! {
+                _ = conn.flush() => true,
+                _ = backlog.stalled() => false,
+                _ = tokio::time::sleep(FLUSH_TIMEOUT) => false,
+            };
+            if !flushed {
+                log::write(format!(
+                    "client {}: did not take its last messages, disconnected",
+                    conn.id
+                ));
+                writer.abort();
+            }
+        }
         None => {
             let waiting = backlog.waiting.load(Ordering::Relaxed);
             log::write(format!(
@@ -364,7 +384,15 @@ fn attach_lines(attach: Attach) -> Vec<String> {
         transcript,
     } = attach;
     let events: Vec<String> = (transcript.iter())
-        .map(|e| serde_json::to_string(e).unwrap_or_else(|_| "null".into()))
+        .map(|e| {
+            let line = serde_json::to_string(&**e).unwrap_or_else(|_| "null".into());
+            // The log keeps only events that fit; never a line too long.
+            if line.len() <= crate::events::MAX_ASK {
+                return line;
+            }
+            let fitted = crate::events::fit((**e).clone());
+            serde_json::to_string(&fitted).unwrap_or_else(|_| "null".into())
+        })
         .collect();
     // From the end: the reply's part, then the earlier parts.
     let mut parts: Vec<&[String]> = Vec::new();
@@ -416,7 +444,7 @@ mod tests {
             id: 7,
             session_id: "s1".into(),
             session: SessionInfo::default(),
-            transcript: transcript.clone(),
+            transcript: transcript.iter().cloned().map(Arc::new).collect(),
         });
         assert!(lines.len() > 2, "{}", lines.len());
         let mut parts: Vec<ServerMessage> = lines
@@ -456,7 +484,7 @@ mod tests {
             id: 1,
             session_id: "s1".into(),
             session: SessionInfo::default(),
-            transcript: vec![text(10)],
+            transcript: vec![Arc::new(text(10))],
         });
         assert_eq!(lines.len(), 1);
         let message: ServerMessage = serde_json::from_str(&lines[0]).unwrap();
@@ -472,6 +500,26 @@ mod tests {
             transcript: Vec::new(),
         });
         assert_eq!(empty.len(), 1);
+    }
+
+    // The log keeps only events that fit, but a line is never too long
+    // even if one did not.
+    #[test]
+    fn a_huge_event_in_a_transcript_still_makes_lines_that_fit() {
+        let thinking = Event::Thinking {
+            id: "t1".into(),
+            text: "z".repeat(20 * 1024 * 1024),
+            duration_ms: None,
+        };
+        let lines = attach_lines(Attach {
+            id: 3,
+            session_id: "s1".into(),
+            session: SessionInfo::default(),
+            transcript: vec![Arc::new(text(10)), Arc::new(thinking)],
+        });
+        assert!(lines.iter().all(|l| l.len() < MAX_LINE));
+        let whole = lines.concat();
+        assert!(whole.contains("more bytes cut]"));
     }
 
     #[test]
