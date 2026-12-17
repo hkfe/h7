@@ -657,8 +657,8 @@ h7.on("background_ended", function(event, ctx)
 end)
 
 -- A closed chat takes its recent events and its filing guard with it. A
--- `dropped` one only went dormant: it is still listed and resumes on use,
--- so it keeps them (its dispatch's toast still comes to it).
+-- `dormant` one is still listed and resumes on use, so it keeps them (its
+-- dispatch's toast still comes to it).
 h7.on("closed", function(_, ctx)
   if not ctx.session then
     return
