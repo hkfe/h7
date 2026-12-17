@@ -25,5 +25,6 @@ pub use ui::{
     TransitionKind, UiPiece,
 };
 
-/// The protocol version both sides send in the handshake.
-pub const PROTOCOL: u32 = 2;
+/// The protocol version both sides send in the handshake. 3: transcripts
+/// come in parts (`more`, `transcript`), `session.close`, `cut` asks.
+pub const PROTOCOL: u32 = 3;

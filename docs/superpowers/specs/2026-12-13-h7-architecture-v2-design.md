@@ -76,15 +76,18 @@ scripts/registry.py  builds and checks plugin-registry/index.json
 
 ## Protocol
 
-Version `2` (version 1 had no `always`; a TUI that meets a server of
-another version says to run `h7 stop`). Every message has a `type`. Requests carry an `id` (a
+Version `3` (version 1 had no `always`; version 2 sent a transcript in
+one reply and had no `session.close` or `cut`). A TUI that meets a server
+of another version says to run `h7 stop`; a server that meets an older
+TUI tells it to update H7, so an old window never shows a long chat cut
+short. Every message has a `type`. Requests carry an `id` (a
 client-chosen integer); the reply has the same `id`.
 
 ### Handshake
 
 ```json
-{"type":"hello","id":1,"protocol":2,"client":"h7-tui","version":"0.1.0"}
-{"type":"hello_ok","id":1,"protocol":2,"server_version":"0.1.0"}
+{"type":"hello","id":1,"protocol":3,"client":"h7-tui","version":"0.1.0"}
+{"type":"hello_ok","id":1,"protocol":3,"server_version":"0.1.0"}
 {"type":"error","id":1,"code":"protocol_mismatch","message":"..."}
 ```
 

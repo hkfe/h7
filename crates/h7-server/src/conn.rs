@@ -258,7 +258,16 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>) -> 
         };
         if let ClientMessage::Hello { id, protocol, .. } = message {
             if protocol != PROTOCOL {
-                let why = format!("the server speaks protocol {PROTOCOL}, not {protocol}");
+                // An older window would show a long chat cut short, so it
+                // is told to update rather than served.
+                let why = if protocol < PROTOCOL {
+                    format!(
+                        "this H7 is older than h7-server, which speaks protocol {PROTOCOL}, \
+                         not {protocol}: update H7, or stop the server with `h7 stop`"
+                    )
+                } else {
+                    format!("the server speaks protocol {PROTOCOL}, not {protocol}")
+                };
                 conn.error(Some(id), ErrorCode::ProtocolMismatch, why);
                 return false;
             }

@@ -69,7 +69,8 @@ async function run(args: Extract<Args, { kind: "run" }>) {
 }
 
 async function stop() {
-  const client = await Client.connect(serverAddress(h7Home())).catch(() => undefined)
+  // A server of another version is stopped too: that is what the mismatch message asks for.
+  const client = await Client.connectAny(serverAddress(h7Home())).catch(() => undefined)
   if (!client) return console.log("h7-server is not running")
   await client.request({ type: "server.stop" }).catch(() => {})
   client.close()

@@ -3,7 +3,7 @@
 // Generated from the h7-protocol crate; do not edit. To regenerate:
 // H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts
 
-export const PROTOCOL = 2
+export const PROTOCOL = 3
 
 export type ClientMessage =
   | { "type": "hello", id: number, protocol: number, client: string, version: string }
