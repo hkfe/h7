@@ -3,6 +3,7 @@ name = "h7-core"
 description = "Sessions and the core API that the TUI and scripts use."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish = false
 
 [dependencies]

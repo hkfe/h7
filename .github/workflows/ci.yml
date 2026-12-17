@@ -41,11 +41,11 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # The tests start fake-claude, which `cargo test` doesn't build for
       # other packages.
-      - run: cargo build -p fake-claude
-      - run: cargo test --workspace
+      - run: cargo build --locked -p fake-claude
+      - run: cargo test --locked --workspace
 
   # On Windows too: named pipes, its paths and its PATH lookups have code
   # of their own.
@@ -96,7 +96,7 @@ jobs:
         with:
           shared-key: rust
           save-if: false
-      - run: cargo build -p h7-server -p fake-claude
+      - run: cargo build --locked -p h7-server -p fake-claude
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -144,12 +144,14 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v4
-      # install.py and h7 update promise Python 3.9; the registry script
-      # (in the plugin handler's tests) needs 3.11.
+      # install.py, h7 update and the plugin handler promise Python 3.9;
+      # the registry script (in the rest of the handler's tests) needs 3.11.
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.oldest }}
       - run: python -m unittest discover -s tools/h7up -t tools -v
+      - name: The plugin handler's config reader, without tomllib
+        run: python -m unittest discover -s tools/h7pkg -t tools -p "test_config.py" -v
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

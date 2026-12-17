@@ -3,6 +3,7 @@ name = "h7-claude"
 description = "Runs the claude CLI in stream-json mode and turns its output into typed events."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish = false
 
 [dependencies]

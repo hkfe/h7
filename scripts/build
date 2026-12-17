@@ -20,7 +20,7 @@ case "$(uname -s)" in
     MINGW* | MSYS* | CYGWIN*) exe=".exe" ;;
 esac
 
-cargo build --release -p h7-server
+cargo build --locked --release -p h7-server
 target="${CARGO_TARGET_DIR:-$root/target}"
 
 # Bun and TypeScript are dev dependencies, and Bun's install script puts

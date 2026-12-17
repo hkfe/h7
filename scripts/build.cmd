@@ -12,7 +12,7 @@ rem (install.py and h7 update use it).
 setlocal
 pushd "%~dp0.." || exit /b 1
 
-cargo build --release -p h7-server || goto fail
+cargo build --locked --release -p h7-server || goto fail
 if defined CARGO_TARGET_DIR (set "TARGET=%CARGO_TARGET_DIR%") else (set "TARGET=%CD%\target")
 
 pushd tui || goto fail

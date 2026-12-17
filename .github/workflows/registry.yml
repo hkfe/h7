@@ -50,4 +50,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Every registry plugin loads
-        run: cargo test -p h7-server --test registry
+        run: cargo test --locked -p h7-server --test registry

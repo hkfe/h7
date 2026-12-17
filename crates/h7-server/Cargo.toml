@@ -3,6 +3,7 @@ name = "h7-server"
 description = "The H7 server: owns every session and serves clients over a local pipe."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish = false
 
 [dependencies]
