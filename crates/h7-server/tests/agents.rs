@@ -106,3 +106,39 @@ async fn subagents_are_followed_and_their_events_kept_apart() {
         .unwrap_err();
     assert_eq!(missing["code"], "not_found");
 }
+
+// "Yes, and don't ask again" left the subagent waiting until it ended.
+#[tokio::test]
+async fn dont_ask_again_lets_the_subagent_run_on() {
+    let server = Server::start();
+    let dir = server.folder("chat", "subagents.jsonl");
+    let mut client = server.client().await;
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"audit it"}))
+        .await
+        .unwrap();
+    let before = client.events_until("approval_needed").await;
+    let approval = &before.last().unwrap()["event"];
+    assert_eq!(approval["agent_id"], "toolu_task1");
+    assert_eq!(approval["tool_use_id"], "toolu_n2");
+    client
+        .request(json!({"type":"session.approve","session_id":id,
+                        "request_id":approval["request_id"],"decision":"always"}))
+        .await
+        .unwrap();
+    let after = client.events_until("approval_resolved").await;
+    let states: Vec<&Value> = of_kind(&after, "agent")
+        .iter()
+        .map(|a| &a["agent"]["state"])
+        .collect();
+    assert_eq!(
+        states.last().unwrap().as_str(),
+        Some("running"),
+        "{states:?}"
+    );
+}

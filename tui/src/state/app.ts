@@ -62,8 +62,8 @@ export interface Server {
 }
 
 export type Card =
-  | { kind: "approval"; requestId: string; tool: string; input: unknown; always?: string; agentId?: string }
-  | { kind: "questions"; questions: Questions; agentId?: string }
+  | { kind: "approval"; requestId: string; tool: string; input: unknown; always?: string; agentId?: string; toolUseId?: string }
+  | { kind: "questions"; questions: Questions; agentId?: string; toolUseId?: string }
 
 /** The request a card answers. */
 const cardId = (card: Card) => (card.kind === "approval" ? card.requestId : card.questions.requestId)
@@ -598,13 +598,21 @@ export class App {
           input: event.input,
           always: event.always,
           agentId: event.agent_id,
+          toolUseId: event.tool_use_id,
         })
         break
       case "question":
         if (this.cards.length === 0) this.askedAt = this.now()
-        this.cards.push({ kind: "questions", questions: new Questions(event.request_id, event.questions), agentId: event.agent_id })
+        this.cards.push({
+          kind: "questions",
+          questions: new Questions(event.request_id, event.questions),
+          agentId: event.agent_id,
+          toolUseId: event.tool_use_id,
+        })
         break
+      // Withdrawn by Claude, or answered (here or in another window).
       case "approval_cancelled":
+      case "approval_resolved":
         this.cards = this.cards.filter((c) => cardId(c) !== event.request_id)
         if (this.editing === event.request_id) {
           this.editing = undefined

@@ -150,7 +150,9 @@ impl Agents {
                 self.waiting.insert(request_id.clone(), agent_id.clone());
                 self.set_state(&agent_id, AgentState::Waiting)
             }
-            Event::ApprovalCancelled { request_id } => self.answered(request_id),
+            Event::ApprovalCancelled { request_id } | Event::ApprovalResolved { request_id } => {
+                self.answered(request_id)
+            }
             Event::Ended { .. } => {
                 self.waiting.clear();
                 let open: Vec<String> = self
