@@ -163,6 +163,10 @@ struct State {
     relaunch: bool,
     /// The user was told the new effort waits for running subagents.
     relaunch_told: bool,
+    /// The mode was chosen (config, user, plugin) or Claude reported it:
+    /// every launch passes it. Until then Claude starts in its own
+    /// settings' mode.
+    mode_known: bool,
     /// Counts the events sent: see [`Snapshot::version`].
     version: u64,
     life: Life,
@@ -198,7 +202,7 @@ impl Session {
             cwd,
             session_id,
             model,
-            mode: mode.unwrap_or_else(|| "default".into()),
+            mode: mode.clone().unwrap_or_else(|| "default".into()),
             effort: None,
             context_tokens,
             context_window: 0,
@@ -221,6 +225,7 @@ impl Session {
             cost_base: 0.0,
             relaunch: false,
             relaunch_told: false,
+            mode_known: mode.is_some(),
             version: 0,
             life: Life::Awake,
             store: None,
@@ -597,6 +602,7 @@ impl Session {
             Some(claude) => claude.set_mode(mode),
             None => {
                 state.status.mode = mode.into();
+                state.mode_known = true;
                 state.broadcast(Event::ModeChanged { mode: mode.into() });
                 Ok(())
             }
@@ -631,7 +637,9 @@ impl Session {
             cwd: state.status.cwd.clone(),
             resume: state.status.session_id.clone(),
             model: state.status.model.clone(),
-            permission_mode: Some(state.status.mode.clone()).filter(|m| m != "default"),
+            // Always once known, `default` too: without the flag Claude
+            // starts in its settings' `defaultMode`, not the chat's.
+            permission_mode: state.mode_known.then(|| state.status.mode.clone()),
             effort: state.status.effort.clone(),
             context_tokens: state.status.context_tokens,
         };
@@ -804,6 +812,7 @@ impl State {
         }
         claude.approve_setting_mode(request_id, input, approval, "default")?;
         self.status.mode = "default".into();
+        self.mode_known = true;
         self.broadcast(Event::ModeChanged {
             mode: "default".into(),
         });
@@ -823,6 +832,7 @@ impl State {
                 status.session_id = Some(session_id.clone());
                 status.model = Some(model.clone());
                 status.mode = permission_mode.clone();
+                self.mode_known = true;
                 self.slash_commands = slash_commands.clone();
             }
             Event::ApprovalNeeded {
@@ -844,7 +854,18 @@ impl State {
                 self.pending.remove(request_id);
             }
             Event::ModelChanged { model } => status.model = Some(model.clone()),
-            Event::ModeChanged { mode } => status.mode = mode.clone(),
+            Event::ModeChanged { mode } => {
+                status.mode = mode.clone();
+                self.mode_known = true;
+            }
+            // Claude works: a turn runs, also one it started itself (after
+            // a background task) or one that follows another.
+            Event::TextDelta { .. }
+            | Event::ThinkingDelta { .. }
+            | Event::ThinkingStarted
+            | Event::Thinking { .. }
+            | Event::Text { .. }
+            | Event::ToolCall { .. } => status.busy = true,
             Event::TurnEnded {
                 context_tokens,
                 context_window,
@@ -953,5 +974,43 @@ mod tests {
         assert_eq!(asked_as(&asked, cut), long);
         assert_eq!(asked_as(&asked, "Other\n[x]".into()), "Other\n[x]");
         assert_eq!(asked_as(&asked, "Unknown".into()), "Unknown");
+    }
+
+    // A turn H7 did not send (Claude starts one after a background task,
+    // or one follows another) still makes the session busy: Esc stops it,
+    // and neither a new effort nor sleep kills it.
+    #[test]
+    fn a_turn_claude_starts_itself_is_busy_until_it_ends() {
+        let session = Session::new(
+            PathBuf::from("claude"),
+            PathBuf::from("."),
+            None,
+            None,
+            None,
+            Vec::new(),
+            0,
+        );
+        let mut state = session.state();
+        assert_eq!(state.phase(), Phase::Idle);
+        state.fold(&Event::TextDelta {
+            text: "On it".into(),
+        });
+        assert!(state.status.busy);
+        assert_eq!(state.phase(), Phase::Busy);
+        state.fold(&Event::TurnEnded {
+            usage: serde_json::Value::Null,
+            context_tokens: 10,
+            context_window: 0,
+            cost_usd: 0.0,
+            duration_ms: 0,
+            is_error: false,
+        });
+        assert!(!state.status.busy);
+        // A subagent's work alone is not a turn of the chat's.
+        state.fold(&Event::Nested {
+            parent: "task-1".into(),
+            event: Box::new(Event::Text { text: "x".into() }),
+        });
+        assert!(!state.status.busy);
     }
 }

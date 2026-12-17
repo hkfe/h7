@@ -425,14 +425,21 @@ pub fn action(name: &str, input: &Value, cwd: &Path) -> String {
     cut(format!("{verb} {arg}").trim(), 120)
 }
 
+/// `path` relative to `cwd` when it is inside it; else `path` as it is.
+/// Whole folder names only: `C:\work\h7-review` is not inside `C:\work\h7`.
 fn relative(path: &str, cwd: &Path) -> String {
     let base = cwd.to_string_lossy();
+    let separator = |c: char| c == '\\' || c == '/';
     let inside = path
         .get(..base.len())
         .is_some_and(|start| !base.is_empty() && start.eq_ignore_ascii_case(&base));
     match path.get(base.len()..) {
-        Some(rest) if inside && !rest.is_empty() => {
-            rest.trim_start_matches(['\\', '/']).to_string()
+        Some(rest)
+            if inside
+                && !rest.is_empty()
+                && (rest.starts_with(separator) || base.ends_with(separator)) =>
+        {
+            rest.trim_start_matches(separator).to_string()
         }
         _ => path.to_string(),
     }

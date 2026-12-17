@@ -18,9 +18,11 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -153,13 +155,23 @@ def read_lock(home: Path) -> dict:
     return lock
 
 
-def write_lock(home: Path, lock: dict) -> None:
+def write_lock(home: Path, lock: dict, sleep=time.sleep) -> None:
+    """Writes the lockfile through a temporary file of its own: h7-server
+    may write it at the same time (``/plugin reset-defaults``). On Windows a
+    reader holding it for a moment makes the rename fail: tried again."""
     path = lock_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Each writer its own temp file: h7-server may be saving it too.
-    temp = path.with_suffix(f".json.{os.getpid()}.tmp")
+    temp = path.with_name(f"{path.name}.{os.getpid()}-{uuid.uuid4().hex[:8]}.tmp")
     temp.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
-    os.replace(temp, path)
+    for attempt in range(10):
+        try:
+            os.replace(temp, path)
+            return
+        except PermissionError:
+            if attempt == 9:
+                temp.unlink(missing_ok=True)
+                raise
+            sleep(0.02 * (attempt + 1))
 
 
 def read_config(home: Path) -> dict:

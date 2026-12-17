@@ -168,3 +168,28 @@ fn a_background_agent_is_found_by_its_agent_id_and_can_fail() {
         (Some(7), Some("stopped"))
     );
 }
+
+// A sibling folder that starts with the project's name is not inside it:
+// its files are shown whole, not as if they were the project's.
+#[test]
+fn an_action_outside_the_folder_shows_its_whole_path() {
+    use h7_core::agents::action;
+    use serde_json::json;
+    let cwd = std::path::Path::new(r"C:\work\h7");
+    let read = |path: &str| action("Read", &json!({ "file_path": path }), cwd);
+    assert_eq!(read(r"C:\work\h7\src\lib.rs"), r"Read src\lib.rs");
+    assert_eq!(read(r"c:\WORK\h7/src/lib.rs"), "Read src/lib.rs");
+    assert_eq!(
+        read(r"C:\work\h7-review\src\lib.rs"),
+        r"Read C:\work\h7-review\src\lib.rs"
+    );
+    assert_eq!(
+        read(r"C:\work\h7-secrets\.env"),
+        r"Read C:\work\h7-secrets\.env"
+    );
+    let root = std::path::Path::new("/");
+    assert_eq!(
+        action("Read", &json!({ "file_path": "/etc/hosts" }), root),
+        "Read etc/hosts"
+    );
+}
