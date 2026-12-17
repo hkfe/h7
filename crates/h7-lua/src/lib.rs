@@ -386,7 +386,6 @@ struct Registry {
     declared: BTreeMap<String, BTreeSet<String>>,
     /// Model calls under way: id to the callback.
     completions: BTreeMap<u64, Pick>,
-    next_completion: u64,
     /// Plugins the user is being asked about, and the calls that wait.
     asking: BTreeMap<String, Vec<(Completion, Pick)>>,
     /// Plugins the user is being asked about for `presence`, and the
@@ -398,7 +397,6 @@ struct Registry {
     runs_declared: BTreeMap<String, BTreeSet<String>>,
     /// Runs under way: id to the callback.
     runs: BTreeMap<u64, Pick>,
-    next_run: u64,
     /// Plugins the user is being asked about for `run`, and the runs that wait.
     run_asking: BTreeMap<String, Vec<(Run, Pick)>>,
     /// Plugins the user is being asked about for `agents`, and the starts
@@ -663,6 +661,15 @@ static NEXT_UI_ID: AtomicU64 = AtomicU64::new(1);
 /// A fresh `ui_id`, unique in the process.
 pub fn next_ui_id() -> String {
     format!("u{}", NEXT_UI_ID.fetch_add(1, Ordering::Relaxed))
+}
+
+static NEXT_CALL_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A fresh id for an `h7.complete` or `h7.run` call, unique in the
+/// process. A reload starts a new registry, but calls of the old scripts
+/// still answer: their ids must never match a newer call's.
+pub(crate) fn next_call_id() -> u64 {
+    NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 pub struct Scripts {
