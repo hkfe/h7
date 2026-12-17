@@ -1313,13 +1313,15 @@ fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
 }
 
 /// True if nobody but client `conn` used the session: no chat yet,
-/// nothing in its transcript, not busy, waiting or in the background, and
-/// no other client on it.
+/// nothing in its transcript but status changes, not busy, waiting or in
+/// the background, and no other client on it.
 fn unused(live: &Live, conn: u64) -> bool {
     live.clients.keys().all(|id| *id == conn)
         && live.naming.chat_id.is_none()
         && live.snapshot.status.session_id.is_none()
-        && live.log.is_empty()
+        // A new model, mode or effort leaves a `status` in the log; that
+        // alone is no use.
+        && live.log.iter().all(|e| matches!(**e, Event::Status { .. }))
         && live.first_user.is_none()
         && !live.snapshot.status.busy
         && !live.snapshot.waiting

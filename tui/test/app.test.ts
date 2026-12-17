@@ -734,7 +734,12 @@ describe("every thread, from any window", () => {
       await waitFor(() => w.app.threads.has(session.session_id), "the other window's thread")
       expect(w.app.needYou()).toBe(0)
       await other.request({ type: "session.send", session_id: session.session_id, text: "write it" })
-      await waitFor(() => w.app.needYou() === 1, "the thread to wait")
+      await waitFor(() => w.app.threads.get(session.session_id)?.waiting === true, "the thread to wait")
+      // Its window shows it: the card is that window's to answer.
+      expect(w.app.needYou()).toBe(0)
+      // The window goes (it quit mid-approval): now nobody would see it.
+      await other.request({ type: "session.detach", session_id: session.session_id })
+      await waitFor(() => w.app.needYou() === 1, "the thread to need you")
       expect(frameText(screen(w.app, 100, 30, 1_000_000)).join("\n")).toContain("◆ 1 need you")
       // A window that comes later hears of it at once, and counts it too.
       const late = await Client.connect(w.address)
@@ -752,6 +757,29 @@ describe("every thread, from any window", () => {
       await other.request({ type: "session.interrupt", session_id: session.session_id })
       await waitFor(() => w.app.needYou() === 0, "the count to go")
       expect(frameText(screen(w.app, 100, 30, 1_000_000)).join("\n")).not.toContain("need you")
+    } finally {
+      other.close()
+    }
+  })
+
+  // T4a-6: the count could not be acted on. ctrl+n opens the thread that
+  // has waited longest, its card and all.
+  test("ctrl+n opens the thread that needs you", async () => {
+    w = await world()
+    const { Client } = await import("../src/connection/client")
+    const other = await Client.connect(w.address)
+    try {
+      press(w.app, ctrl("n"))
+      expect(w.app.toastText()).toContain("No other thread")
+      const { session } = await other.request({ type: "session.open", cwd: "/work/demo" })
+      await other.request({ type: "session.send", session_id: session.session_id, text: "write it" })
+      await other.request({ type: "session.detach", session_id: session.session_id })
+      await waitFor(() => w.app.needYou() === 1, "the thread to need you")
+      expect(frameText(screen(w.app, 100, 30, 1_000_000)).join("\n")).toContain("◆ 1 need you ctrl+n")
+      press(w.app, ctrl("n"))
+      await waitFor(() => w.app.session?.session_id === session.session_id, "the switch")
+      expect(w.app.cards).toHaveLength(1)
+      expect(w.app.needYou()).toBe(0)
     } finally {
       other.close()
     }

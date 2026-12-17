@@ -798,9 +798,10 @@ terminal says). Every glyph is one Cascadia Mono has.
   input is pinned at the bottom with a dim hint line under it: `? for
   shortcuts` (or the permission mode, a toast, the keys of what is open)
   on the left, plugin `status` pieces on the right in order of their keys
-  (see `status.luau`), then H7's own `◆ 2 need you` while other threads
-  (any window's, or none's) wait for an approval or a question; it is the
-  last to go when room is short. `?` on an empty input shows the
+  (see `status.luau`), then H7's own `◆ 2 need you ctrl+n` while threads
+  no window shows (`attached_clients` 0) wait for an approval or a
+  question (another window's are its to answer); it is the last to go when
+  room is short. ctrl+n opens the one that has waited longest. `?` on an empty input shows the
   shortcuts there.
 - The TUI keeps every thread the server holds, fed by `sessions_changed`
   (the newest `rev` of each); the shown session's record comes from the
