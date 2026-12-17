@@ -527,21 +527,36 @@ fn a_new_effort_restarts_claude_at_the_next_message_resuming_the_chat() {
     // Only what the CLI takes.
     let wrong = session.set_effort("extreme").unwrap_err();
     assert!(wrong.to_string().contains("low, medium, high, xhigh, max"));
+}
 
-    // `default` drops the flag again: the CLI picks, from the next message.
+// `default` drops `--effort` again: the CLI picks, from the next message.
+#[test]
+fn the_default_effort_launches_without_the_flag() {
+    let world = World::new();
+    let dir = world.folder("default-effort", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    session.set_effort("high").unwrap();
+    let events = session.subscribe();
+    session.send("one").unwrap();
     until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let id = session.status().session_id.unwrap();
+
     session.set_effort("default").unwrap();
     until(
         &events,
         |e| matches!(e, Event::EffortChanged { effort } if effort == "default"),
     );
     assert_eq!(session.status().effort, None);
-    session.send("four").unwrap();
+    session.send("two").unwrap();
     until(&events, |e| matches!(e, Event::TurnEnded { .. }));
     let args = log_args(&dir);
-    assert_eq!(args.len(), 3, "{args:?}");
-    assert_eq!(flag(&args[2], "--effort"), None);
-    assert_eq!(flag(&args[2], "--resume"), Some(id.as_str()));
+    assert_eq!(args.len(), 2, "{args:?}");
+    assert_eq!(flag(&args[0], "--effort"), Some("high"));
+    assert_eq!(flag(&args[1], "--effort"), None);
+    assert_eq!(flag(&args[1], "--resume"), Some(id.as_str()));
+    // Already the default: nothing changes.
+    session.set_effort("default").unwrap();
+    assert!(session.status().running);
 }
 
 // Without `--permission-mode` Claude starts in its settings' `defaultMode`
