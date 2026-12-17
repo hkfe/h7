@@ -69,6 +69,20 @@
       "requires": [],
       "version": "0.1.0"
     },
+    "dispatch": {
+      "author": "h7",
+      "description": "/dispatch <what went wrong>: files a scrubbed issue on hkfe/h7 and has a local agent fix it",
+      "files": [
+        "init.luau",
+        "plugin.toml",
+        "prompt.luau",
+        "sanitize.luau"
+      ],
+      "hash": "5c26b2db444c88e947e76692a3e794fa18afebabb657886cebe1ee0df434be22",
+      "min_h7": "0.2.0",
+      "requires": [],
+      "version": "0.1.0"
+    },
     "git": {
       "author": "h7",
       "default": true,

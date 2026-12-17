@@ -1,0 +1,8 @@
+name = "dispatch"
+version = "0.1.0"
+description = "/dispatch <what went wrong>: files a scrubbed issue on hkfe/h7 and has a local agent fix it"
+author = "h7"
+requires = []
+min_h7 = "0.2.0"
+permissions = ["model", "run", "agents"]
+run = ["gh", "git"]
