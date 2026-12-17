@@ -112,7 +112,8 @@ pub fn write_lock(home: &Path, lock: &Lock) -> io::Result<()> {
     fs::create_dir_all(plugins_dir(home))?;
     let mut text = serde_json::to_string_pretty(lock).map_err(io::Error::other)?;
     text.push('\n');
-    let temp = path.with_extension("json.tmp");
+    // Each writer its own temp file: another process may be saving too.
+    let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     fs::write(&temp, text)?;
     fs::rename(temp, path)
 }
@@ -281,7 +282,9 @@ pub fn seed(home: &Path) -> io::Result<Report> {
 
 /// Brings the defaults named (all with none) back as shipped: removed ones
 /// return and outdated ones are replaced. An edited one, or a plugin of
-/// the user's own with that name, is replaced only with `force`.
+/// the user's own with that name, is replaced only with `force`; a loose
+/// `<name>.luau` of the user's own (which would load instead of the
+/// default) is then moved aside to `<name>.luau.bak`.
 pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
     for name in names {
         if !DEFAULTS.iter().any(|d| d.name == name) {
@@ -301,6 +304,18 @@ pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
         }
         let dir = plugins_dir(home).join(plugin.name);
         let shipped = plugin.entry();
+        let loose = plugins_dir(home).join(format!("{name}.luau"));
+        if loose.exists() {
+            if !force {
+                report.push(format!(
+                    "kept {name}: your {name}.luau loads instead of it (--force moves it aside)"
+                ));
+                continue;
+            }
+            let aside = set_aside(&loose)?;
+            let aside = aside.file_name().unwrap_or_default().to_string_lossy();
+            report.push(format!("moved {name}.luau to {aside}"));
+        }
         if dir.exists() && !force {
             let on_disk = hash_dir(&dir)?;
             let known = lock.plugins.get(&name).map(|e| e.hash.as_str());
@@ -326,6 +341,23 @@ pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
         report.push("the default plugins are as shipped".into());
     }
     Ok(report)
+}
+
+/// Renames `file` to `<file>.bak` (or `.bak2`, `.bak3`... if taken), so
+/// it no longer loads; the new path.
+fn set_aside(file: &Path) -> io::Result<PathBuf> {
+    let mut n = 1;
+    loop {
+        let suffix = if n == 1 { String::new() } else { n.to_string() };
+        let mut aside = file.as_os_str().to_owned();
+        aside.push(format!(".bak{suffix}"));
+        let aside = PathBuf::from(aside);
+        if !aside.exists() {
+            fs::rename(file, &aside)?;
+            return Ok(aside);
+        }
+        n += 1;
+    }
 }
 
 #[cfg(test)]
@@ -505,6 +537,45 @@ mod tests {
         assert_eq!(
             reset(home.path(), &[], false).unwrap(),
             ["the default plugins are as shipped"]
+        );
+    }
+
+    #[test]
+    fn reset_keeps_a_loose_script_of_a_defaults_name_and_moves_it_aside_with_force() {
+        let home = home();
+        let plugins = plugins_dir(home.path());
+        fs::create_dir_all(&plugins).unwrap();
+        fs::write(plugins.join("status.luau"), "-- mine\n").unwrap();
+
+        let report = reset(home.path(), &["status".into()], false).unwrap();
+        assert_eq!(
+            report,
+            ["kept status: your status.luau loads instead of it (--force moves it aside)"]
+        );
+        assert!(!plugins.join("status").exists());
+        assert!(
+            !read_lock(home.path())
+                .unwrap()
+                .plugins
+                .contains_key("status")
+        );
+
+        let report = reset(home.path(), &["status".into()], true).unwrap();
+        assert_eq!(
+            report,
+            ["moved status.luau to status.luau.bak", "restored status"]
+        );
+        assert!(!plugins.join("status.luau").exists());
+        assert_eq!(
+            fs::read_to_string(plugins.join("status.luau.bak")).unwrap(),
+            "-- mine\n"
+        );
+        assert!(plugins.join("status").exists());
+        assert!(
+            read_lock(home.path())
+                .unwrap()
+                .plugins
+                .contains_key("status")
         );
     }
 
