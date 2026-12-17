@@ -246,7 +246,8 @@ LINKS = ("h7", "h7-server", "h7pkg", "h7up")
 
 def _write_atomic(path: Path, text: str) -> None:
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
-    tmp.write_text(text, encoding="utf-8", newline="")
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
     for attempt in range(20):
         try:
             os.replace(tmp, path)
@@ -334,7 +335,7 @@ class Home:
             for exe in ("h7", "h7-server"):
                 shim = self.bin / f"{exe}.cmd"
                 text = SHIM.format(exe=exe + ".exe").replace("\n", "\r\n")
-                if not shim.is_file() or shim.read_text(encoding="utf-8") != text:
+                if not shim.is_file() or shim.read_bytes() != text.encode("utf-8"):
                     _write_atomic(shim, text)
             return
         for link in LINKS:
