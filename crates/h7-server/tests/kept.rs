@@ -180,11 +180,15 @@ async fn a_closed_thread_is_forgotten() {
         .await
         .unwrap();
     assert_eq!(closed["closed"], true);
-    assert!(
-        !fs::read_to_string(server.home.join("threads.json"))
-            .unwrap()
-            .contains(CHAT)
-    );
+    // Forgotten within moments, not only at stop: a crash keeps it closed.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fs::read_to_string(server.home.join("threads.json"))
+        .unwrap()
+        .contains(CHAT)
+    {
+        assert!(Instant::now() < deadline, "the thread was not forgotten");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 
     stop_and_start(&mut server, &mut a).await;
     let mut b = server.client().await;
@@ -433,4 +437,66 @@ async fn a_turn_cut_short_by_a_restart_says_so() {
         .clone();
     assert_eq!(last["kind"], "notice", "{attached}");
     assert!(last["text"].as_str().unwrap().contains("cut short"));
+}
+
+// threads.json was written as threads changed, but a change made just
+// before `h7 stop` could miss it: the list is written once more at stop,
+// each thread as it is then.
+#[tokio::test]
+async fn a_thread_closed_just_before_stop_stays_closed() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir);
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(server.home.join("threads.json"))
+        .unwrap_or_default()
+        .contains(CHAT)
+    {
+        assert!(Instant::now() < deadline, "the thread was not kept");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    a.request(json!({"type":"session.close","session_id":id}))
+        .await
+        .unwrap();
+    stop_and_start(&mut server, &mut a).await;
+    let mut b = server.client().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(sessions(&mut b).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_rule_given_just_before_stop_is_kept() {
+    // The chat id approval_allow.jsonl reports.
+    const ALLOW_CHAT: &str = "14ff1a9f-3ad8-4db9-ba46-b7bc9b5e7bdd";
+    let mut server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    a.request(json!({"type":"session.send","session_id":id,"text":"write it"}))
+        .await
+        .unwrap();
+    let events = a.events_until("approval_needed").await;
+    let request_id = events.last().unwrap()["event"]["request_id"].clone();
+    a.request(json!({"type":"session.approve","session_id":id,
+                     "request_id":request_id,"decision":"always"}))
+        .await
+        .unwrap();
+    // At once: no event of the answer has reached the hub's record yet.
+    a.request(json!({"type":"server.stop"})).await.unwrap();
+    server.wait_exit();
+    let kept = fs::read_to_string(server.home.join("threads.json")).unwrap();
+    assert!(
+        kept.contains(ALLOW_CHAT) && kept.contains("Write"),
+        "{kept}"
+    );
 }
