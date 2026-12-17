@@ -28,6 +28,10 @@ pub enum Update {
 /// What `--effort` takes.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
+/// How long a `claude` retired for a new effort gets to finish writing its
+/// chat before it is stopped: the next one resumes that chat.
+const RELAUNCH_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// What a status line shows about a session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
@@ -103,6 +107,8 @@ struct State {
     /// The effort changed while `claude` ran: the next message restarts it
     /// with `--resume` and the new `--effort`.
     relaunch: bool,
+    /// The user was told the new effort waits for running subagents.
+    relaunch_told: bool,
     /// Counts the events sent: see [`Snapshot::version`].
     version: u64,
     /// [`Session::close`] ended it: it takes no more messages.
@@ -161,6 +167,7 @@ impl Session {
             agents,
             generation: 0,
             relaunch: false,
+            relaunch_told: false,
             version: 0,
             closed: false,
             dormant: false,
@@ -214,10 +221,13 @@ impl Session {
         let _launch = self.inner.launch.lock().unwrap_or_else(|p| p.into_inner());
         let claude = {
             let mut state = self.state();
+            // A subagent still working (in the background, after the turn)
+            // would be cut off: it is left to finish.
             if state.closed
                 || state.dormant
                 || state.status.busy
                 || !state.pending.is_empty()
+                || state.agents.active()
                 || state.status.session_id.is_none()
             {
                 return false;
@@ -420,19 +430,36 @@ impl Session {
         // A new effort: between turns, the CLI restarts with it (it takes
         // `--effort` only at launch), resuming the same chat. The old one
         // exits before the new one starts, off the session's lock: two
-        // `claude`s never have the chat open at once.
+        // `claude`s never have the chat open at once. Not while a subagent
+        // still works: that would kill it; the effort waits, and the user
+        // is told.
         if state.relaunch && !state.status.busy && state.pending.is_empty() {
-            state.relaunch = false;
-            if let Some(old) = state.claude.take() {
+            if state.agents.active() {
+                if !state.relaunch_told {
+                    state.relaunch_told = true;
+                    state.broadcast(Event::Notice {
+                        text: "The new effort applies to the first message after the \
+                               running agents finish."
+                            .into(),
+                    });
+                }
+            } else if let Some(old) = state.claude.take() {
+                state.relaunch = false;
+                state.relaunch_told = false;
+                state.broadcast(Event::Notice {
+                    text: "Restarting Claude for the new effort…".into(),
+                });
                 state.status.running = false;
                 // Its last events (its exit) are not passed on.
                 state.generation += 1;
                 drop(state);
-                old.stop();
+                old.stop_within(RELAUNCH_GRACE);
                 state = self.state();
                 if state.closed {
                     return Err(closed());
                 }
+            } else {
+                state.relaunch = false;
             }
         }
         if state.claude.is_none() {

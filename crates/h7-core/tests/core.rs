@@ -376,7 +376,9 @@ fn a_new_effort_restarts_claude_at_the_next_message_resuming_the_chat() {
 fn a_new_effort_waits_for_the_old_claude_to_exit_before_the_new_one_starts() {
     let world = World::new();
     let dir = world.folder("linger", "text.jsonl");
-    fs::write(dir.join("fake-claude.linger"), "400").unwrap();
+    // Longer than a dropped `claude` gets (1 s): one retired for a new
+    // effort is not killed while it writes its chat.
+    fs::write(dir.join("fake-claude.linger"), "1600").unwrap();
     let session = world.core.open(Open::New(dir.clone())).unwrap();
     let events = session.subscribe();
     session.send("one").unwrap();
@@ -451,4 +453,48 @@ fn close_stops_claude_for_every_handle_and_refuses_more_messages() {
     assert!(refused.to_string().contains("closed"), "{refused}");
     // One launch only: nothing started it again.
     assert_eq!(log_args(&dir).len(), 1);
+}
+
+// T4a-1: a new effort restarted `claude` while a background subagent still
+// worked: it was killed, and its record stayed `running` for good. Now the
+// effort waits for the agents, and the user is told.
+#[test]
+fn a_new_effort_waits_for_running_subagents_and_says_so() {
+    let world = World::new();
+    let dir = world.folder("agents", "subagents.jsonl");
+    let lines: Vec<String> = fs::read_to_string(dir.join("fake-claude.jsonl"))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    // Turn one starts a Task whose result never comes (it runs on in the
+    // background); turn two only answers.
+    let (init, task, done, result) = (&lines[0], &lines[3], &lines[11], &lines[12]);
+    fs::write(
+        dir.join("fake-claude.jsonl"),
+        format!("{init}\n{task}\n{result}\n{done}\n{result}\n"),
+    )
+    .unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(
+        (session.agents().iter()).any(|a| a.state == h7_core::AgentState::Running),
+        "{:?}",
+        session.agents()
+    );
+    session.set_effort("high").unwrap();
+    session.send("two").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(
+        seen.iter()
+            .any(|e| matches!(e, Event::Notice { text } if text.contains("running agents finish"))),
+        "{seen:?}"
+    );
+    // Not restarted: the agent was not killed, and still runs.
+    assert_eq!(log_args(&dir).len(), 1);
+    assert!((session.agents().iter()).any(|a| a.state == h7_core::AgentState::Running));
+    // Nor does it go dormant under the agent.
+    assert!(!session.sleep());
 }
