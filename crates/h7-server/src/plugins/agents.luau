@@ -344,8 +344,10 @@ local function draw_dash(ctx)
     table.insert(lines, line)
   end
   if #list == 0 then
-    local what = if dash.filter == 1 then "yet" else FILTERS[dash.filter][1]
-    table.insert(lines, { s("     no agents " .. what, "t3") })
+    local what = if dash.filter == 1
+      then "no agents yet — they appear when Claude starts subagents"
+      else "no " .. FILTERS[dash.filter][1] .. " agents"
+    table.insert(lines, { s("     " .. what, "t3") })
   end
   if #list > room then
     table.insert(lines, { s("     " .. #list - room .. " more  ↑↓", "t3") })

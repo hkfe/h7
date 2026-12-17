@@ -273,6 +273,16 @@ impl Registry {
     }
 }
 
+/// A Rust value as Lua sees it. A missing field (`None`) and a JSON `null`
+/// are `nil`, never mlua's `NULL` userdata, so `agent.action or "x"` works
+/// in every script.
+pub(crate) fn to_lua<T: Serialize + ?Sized>(lua: &Lua, value: &T) -> mlua::Result<Value> {
+    let options = mlua::serde::SerializeOptions::new()
+        .serialize_none_to_null(false)
+        .serialize_unit_to_null(false);
+    lua.to_value_with(value, options)
+}
+
 static NEXT_UI_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A fresh `ui_id`, unique in the process.
@@ -488,7 +498,7 @@ impl Scripts {
         if self.registry.borrow().handlers.is_empty() {
             return;
         }
-        let value = match self.lua.to_value(event) {
+        let value = match to_lua(&self.lua, event) {
             Ok(value) => value,
             Err(e) => return self.error("h7", &e),
         };

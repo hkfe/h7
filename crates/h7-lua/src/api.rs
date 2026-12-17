@@ -10,7 +10,7 @@ use h7_core::Session;
 use h7_protocol::{Anim, KeyBinding, Level, ScreenView, Transition, UiPiece};
 use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods, Value};
 
-use crate::{BUILTIN, Pick, Registry, ScriptCommand, Setup, Size, View, require, ui};
+use crate::{BUILTIN, Pick, Registry, ScriptCommand, Setup, Size, View, require, to_lua, ui};
 
 /// Sets the global `h7` table: `h7.command(name, description, fn)`,
 /// `h7.on(event_kind, fn)`, `h7.theme(name, colors)`, `h7.motion(spec)`,
@@ -106,7 +106,7 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
         "config",
         lua.create_function(move |lua, key: String| {
             match c.as_ref().and_then(|core| core.setting(&key)) {
-                Some(value) => lua.to_value(&value),
+                Some(value) => to_lua(lua, &value),
                 None => Ok(Value::Nil),
             }
         })?,
@@ -121,7 +121,7 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
         "sessions",
         lua.create_function(move |lua, ()| {
             let list = sessions.as_ref().map(|f| f()).unwrap_or_default();
-            lua.to_value(&list)
+            to_lua(lua, &list)
         })?,
     )?;
     if let Some(core) = core {
@@ -384,8 +384,8 @@ impl UserData for LuaSession {
             table.set("busy", status.busy)?;
             Ok(table)
         });
-        methods.add_method("history", |lua, this, ()| lua.to_value(&this.0.history()));
-        methods.add_method("agents", |lua, this, ()| lua.to_value(&this.0.agents()));
-        methods.add_method("todos", |lua, this, ()| lua.to_value(&this.0.todos()));
+        methods.add_method("history", |lua, this, ()| to_lua(lua, &this.0.history()));
+        methods.add_method("agents", |lua, this, ()| to_lua(lua, &this.0.agents()));
+        methods.add_method("todos", |lua, this, ()| to_lua(lua, &this.0.todos()));
     }
 }

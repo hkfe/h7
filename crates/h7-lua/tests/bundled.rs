@@ -94,7 +94,12 @@ impl World {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../h7-claude/tests/fixtures")
             .join(fixture);
-        fs::copy(path, self.chat.join("fake-claude.jsonl")).unwrap();
+        self.session_of(&fs::read_to_string(path).unwrap())
+    }
+
+    /// A session that ran the stream-json `lines` to the end of its turn.
+    fn session_of(&self, lines: &str) -> Session {
+        fs::write(self.chat.join("fake-claude.jsonl"), lines).unwrap();
         let session = self.core.open(Open::New(self.chat.clone())).unwrap();
         let updates = session.listen();
         session.send("go").unwrap();
@@ -475,4 +480,130 @@ fn without_motion_the_plugins_that_need_it_say_so_and_the_rest_load() {
             .iter()
             .any(|u| matches!(u.piece, UiPiece::Theme { .. }))
     );
+}
+
+/// The CLI's lines for a turn that starts `n` subagents; `finish` gives
+/// each its result, otherwise they are still running when the turn ends.
+fn agents_turn(n: usize, finish: bool) -> String {
+    let id = "00000000-0000-0000-0000-0000000000c3";
+    let mut lines = vec![serde_json::json!({
+        "type": "system", "subtype": "init", "cwd": "/w", "session_id": id,
+        "tools": ["Task"], "mcp_servers": [], "model": "claude-haiku-5-5",
+        "permissionMode": "default", "slash_commands": []
+    })];
+    for i in 1..=n {
+        lines.push(serde_json::json!({
+            "type": "assistant", "parent_tool_use_id": null, "session_id": id,
+            "message": {"model": "claude-haiku-5-5", "id": format!("msg_{i}"), "type": "message",
+                "role": "assistant", "usage": {"input_tokens": 1, "output_tokens": 1},
+                "content": [{"type": "tool_use", "id": format!("toolu_t{i}"), "name": "Task",
+                    "input": {"description": format!("say hello in language {i}"),
+                        "subagent_type": "general-purpose", "prompt": "Say hello."}}]}
+        }));
+    }
+    if finish {
+        for i in 1..=n {
+            lines.push(serde_json::json!({
+                "type": "user", "parent_tool_use_id": null, "session_id": id,
+                "message": {"role": "user", "content": [{"tool_use_id": format!("toolu_t{i}"),
+                    "type": "tool_result", "is_error": false,
+                    "content": [{"type": "text", "text": "Hello."}]}]}
+            }));
+        }
+    }
+    lines.push(serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": false, "duration_ms": 900,
+        "session_id": id, "total_cost_usd": 0.004, "usage": {"input_tokens": 9, "output_tokens": 70}
+    }));
+    lines.iter().map(|l| format!("{l}\n")).collect()
+}
+
+fn errors(pieces: &[h7_lua::Ui]) -> Vec<String> {
+    pieces
+        .iter()
+        .filter_map(|u| match &u.piece {
+            UiPiece::Notice {
+                text,
+                level: h7_protocol::Level::Error,
+            } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+// The owner: ctrl+b showed `agents.luau:147: invalid argument #1 to
+// 'match' (string expected, got userdata)`. A subagent that has not done
+// anything yet has no `action`, and a missing field reached Lua as mlua's
+// NULL userdata, which `or` does not replace.
+#[test]
+fn the_dashboard_and_tasks_open_for_a_subagent_that_has_done_nothing_yet() {
+    let world = World::new("");
+    let session = world.session_of(&agents_turn(1, false));
+    let agents = session.agents();
+    assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0].action, None);
+    let mut scripts = world.scripts();
+    assert!(scripts.key("ctrl+b", Some(&session), size()));
+    let output = scripts.take_output();
+    assert_eq!(errors(&output), Vec::<String>::new());
+    let UiPiece::Screen { lines, .. } = &output[0].piece else {
+        panic!("no dashboard: {output:?}");
+    };
+    let all: Vec<String> = lines.iter().map(|l| plain(l)).collect();
+    assert!(
+        all.iter()
+            .any(|l| l.contains("running") && l.contains("starting")),
+        "{all:#?}"
+    );
+    assert!(scripts.key("ctrl+t", Some(&session), size()));
+    assert_eq!(errors(&scripts.take_output()), Vec::<String>::new());
+}
+
+#[test]
+fn the_dashboard_and_tasks_draw_with_no_one_or_fifteen_agents_at_any_size() {
+    let world = World::new("");
+    let sizes = [(80, 24), (120, 40), (20, 5), (0, 0)];
+    for (n, finish) in [(0, true), (1, true), (15, true), (15, false)] {
+        let session = world.session_of(&agents_turn(n, finish));
+        assert_eq!(session.agents().len(), n);
+        for (columns, rows) in sizes {
+            let size = Size { columns, rows };
+            let mut scripts = world.scripts();
+            assert!(scripts.key("ctrl+b", Some(&session), size));
+            for key in ["down", "tab", "s", "tick", "up", "shift+tab"] {
+                scripts.view_key("agents", key, Some(&session), size);
+            }
+            assert!(scripts.key("ctrl+t", Some(&session), size));
+            for key in ["down", "right", "left", "tick"] {
+                scripts.view_key("tasks", key, Some(&session), size);
+            }
+            let output = scripts.take_output();
+            let at = format!("{n} agents at {columns}x{rows}");
+            assert_eq!(errors(&output), Vec::<String>::new(), "{at}");
+            assert!(
+                output
+                    .iter()
+                    .any(|u| matches!(u.piece, UiPiece::Screen { .. })),
+                "{at}"
+            );
+            assert!(
+                output
+                    .iter()
+                    .any(|u| matches!(u.piece, UiPiece::Popup { .. })),
+                "{at}"
+            );
+            if n == 0 {
+                let UiPiece::Screen { lines, .. } = &output[0].piece else {
+                    panic!("{at}: {output:?}");
+                };
+                let all: Vec<String> = lines.iter().map(|l| plain(l)).collect();
+                assert!(
+                    all.iter()
+                        .any(|l| l
+                            .contains("no agents yet — they appear when Claude starts subagents")),
+                    "{all:#?}"
+                );
+            }
+        }
+    }
 }
