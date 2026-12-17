@@ -42,11 +42,13 @@ export function pickerBox(state: PickerState, cwd: string, columns: number, now 
       const raw = ago(chat.updated_at, now)
       const when = raw === "now" || raw === "yesterday" ? raw : `${raw} ago`
       const tail = 14 + 11
-      const name = cutTo(chatTitle(chat) || "(untitled)", Math.max(4, inner - 2 - tail - 1))
-      const gap = Math.max(1, inner - 2 - width(name) - tail)
+      const pin = chat.pinned ? " · pinned" : ""
+      const name = cutTo(chatTitle(chat) || "(untitled)", Math.max(4, inner - 2 - tail - 1 - pin.length))
+      const gap = Math.max(1, inner - 2 - width(name) - pin.length - tail)
       lines.push([
         mark(on),
         span(name, on ? { fg: "accent" } : {}),
+        ...(pin ? [span(pin, DIM)] : []),
         span(" ".repeat(gap)),
         span(folder.padEnd(14), DIM),
         span(when.padStart(10), DIM),

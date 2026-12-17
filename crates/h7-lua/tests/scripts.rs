@@ -540,6 +540,7 @@ fn config_and_sessions_are_readable() {
                 busy: true,
                 waiting: true,
                 attached_clients: 1,
+                ..SessionInfo::default()
             }]
         })),
         ..Setup::default()

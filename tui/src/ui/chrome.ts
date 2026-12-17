@@ -88,6 +88,12 @@ export function gitBranch(folder: string, now = Date.now()): string {
   return branch
 }
 
+/** The terminal tab's title: the chat's title, then `h7`. */
+export function tabTitle(app: App): string {
+  const title = app.title()
+  return title ? `${cutTo(title, 60)} · h7` : "h7"
+}
+
 /** ` h7.dev  <title> ……… main`. */
 export function topLine(app: App, columns: number, now: number): Line {
   const left: Line = [span(" "), span("h7", ACCB), span(".dev", { fg: "accent_dim" })]

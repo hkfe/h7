@@ -70,6 +70,7 @@ where
         outbox,
     };
     let writer = tokio::spawn(write_all(write, queue));
+    hub.connect(&conn);
     log::write(format!("client {} connected", conn.id));
     let stopping = read_all(read, &conn, &hub).await;
     conn.flush().await;

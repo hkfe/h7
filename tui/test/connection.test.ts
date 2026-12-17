@@ -54,7 +54,10 @@ test("events stream for an opened session, in seq order", async () => {
   const { address, server } = await mock()
   const client = await Client.connect(address)
   const events: EventMessage[] = []
-  client.onEvent((m) => events.push(m))
+  // The transcript's events; the record (`session_updated`) has no seq of its own.
+  client.onEvent((m) => {
+    if (m.event.kind !== "session_updated") events.push(m)
+  })
   try {
     const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
     await client.request({ type: "session.send", session_id: session.session_id, text: "Reply with exactly: pong" })

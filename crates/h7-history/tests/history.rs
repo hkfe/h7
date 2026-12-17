@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use h7_history::{
-    Entry, Kind, Source, find_chat, find_commands, list_chats, load_transcript, project_key,
-    with_cli_commands,
+    Entry, Kind, Source, find_chat, find_commands, list_chats, load_transcript, one_line,
+    project_key, with_cli_commands,
 };
 use serde_json::json;
 
@@ -234,4 +234,21 @@ fn snapshot(dir: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
     }
     all.sort();
     all
+}
+
+// Titles were cut by code point: an emoji made of several (a ZWJ
+// sequence) or a letter with a combining accent could be split, and
+// control characters reached the terminal.
+#[test]
+fn a_title_is_one_clean_line_cut_by_what_a_person_sees_as_a_character() {
+    assert_eq!(
+        one_line("\n\n  fix\tthe   build \u{1b}[31m\nmore"),
+        "fix the build [31m"
+    );
+    let coder = "\u{1f469}\u{200d}\u{1f4bb}";
+    let long = format!("{}{coder}tail", "a".repeat(79));
+    assert_eq!(one_line(&long), format!("{}{coder}…", "a".repeat(79)));
+    let accent = format!("{}e\u{301}tail", "a".repeat(79));
+    assert_eq!(one_line(&accent), format!("{}e\u{301}…", "a".repeat(79)));
+    assert_eq!(one_line(&"b".repeat(80)), "b".repeat(80));
 }

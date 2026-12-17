@@ -1,7 +1,7 @@
 // The TUI's state and what keys do. Everything it shows comes from the
 // server; it decides nothing but what to draw and which request to send.
 
-import type { EventMessage, Request, Results, UiMessage } from "../connection/client"
+import type { ChatsChangedMessage, EventMessage, Request, Results, UiMessage } from "../connection/client"
 import { Burst, type Input } from "../input/burst"
 import { Composer } from "../input/composer"
 import type { Key } from "../input/key"
@@ -59,11 +59,16 @@ export interface Server {
   request<R extends Request>(request: R): Promise<Results[R["type"]]>
   onEvent(handler: (message: EventMessage) => void): void
   onUi(handler: (message: UiMessage) => void): void
+  /** Renames and pins of any chat; older or fake servers may not have it. */
+  onChats?(handler: (message: ChatsChangedMessage) => void): void
 }
 
 export type Card =
   | { kind: "approval"; requestId: string; tool: string; input: unknown; always?: string; agentId?: string; toolUseId?: string }
   | { kind: "questions"; questions: Questions; agentId?: string; toolUseId?: string }
+
+/** Pinned chats first, then the newest. */
+const byPin = (chats: Chat[]) => [...chats].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated_at - a.updated_at)
 
 /** The request a card answers. */
 const cardId = (card: Card) => (card.kind === "approval" ? card.requestId : card.questions.requestId)
@@ -235,6 +240,7 @@ export class App {
     this.transcript = new Transcript(this.cwd)
     server.onEvent((message) => this.event(message))
     server.onUi((message) => this.ui(message))
+    server.onChats?.((message) => this.chatChanged(message.chat))
   }
 
   /** Called after every change. */
@@ -347,10 +353,24 @@ export class App {
     return this.askedAt === undefined ? 0 : Math.max(0, now - this.askedAt)
   }
 
-  /** The chat's title: its first message. */
+  /** The chat's title, as the server has it (its name, Claude's title or
+   * its first message). An older server sends none: the first message. */
   title(): string {
+    if (this.session?.title !== undefined) return this.session.title
     const first = this.transcript.items.find((item) => item.kind === "user")
     return first?.kind === "user" ? first.text.split("\n")[0]!.trim() : ""
+  }
+
+  /** A chat was renamed or (un)pinned: the lists show it at once. */
+  private chatChanged(chat: Chat) {
+    const swap = (list: Chat[]) => {
+      const at = list.findIndex((c) => c.id === chat.id)
+      if (at >= 0) list[at] = chat
+    }
+    swap(this.recent)
+    this.recent = byPin(this.recent)
+    if (this.picker?.kind === "chats") swap(this.picker.picker.items)
+    this.changed()
   }
 
   /** True while a subagent runs. */
@@ -548,10 +568,7 @@ export class App {
     try {
       const { chats } = await this.server.request({ type: "chats.list", cwd: this.cwd, scope: "here" })
       const current = this.session?.chat_id
-      this.recent = [...chats]
-        .filter((chat) => chat.id !== current)
-        .sort((a, b) => b.updated_at - a.updated_at)
-        .slice(0, RECENT)
+      this.recent = byPin(chats.filter((chat) => chat.id !== current)).slice(0, RECENT)
       this.recentSelected = undefined
       this.changed()
     } catch {
@@ -650,6 +667,11 @@ export class App {
           session.busy = event.busy
         }
         this.setBusy(event.busy)
+        break
+      case "session_updated":
+        // The server's record wins, by its version: the top line, the mode
+        // line and the lists draw from it.
+        if (session && event.session.rev > (session.rev ?? -1)) this.session = { ...event.session }
         break
       case "started":
         if (session) {

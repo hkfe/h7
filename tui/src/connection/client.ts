@@ -26,6 +26,7 @@ type Omit_<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never
 export type Request = Omit_<Exclude<ClientMessage, { type: "hello" }>, "id">
 export type EventMessage = Extract<ServerMessage, { type: "event" }>
 export type UiMessage = Extract<ServerMessage, { type: "ui" }>
+export type ChatsChangedMessage = Extract<ServerMessage, { type: "chats_changed" }>
 export type Opened = SessionResult
 
 /** What each request's `ok` reply carries. */
@@ -68,6 +69,7 @@ export class Client {
   private reader = new LineReader()
   private eventHandlers: ((message: EventMessage) => void)[] = []
   private uiHandlers: ((message: UiMessage) => void)[] = []
+  private chatsHandlers: ((message: ChatsChangedMessage) => void)[] = []
   private closeHandlers: ((error?: Error) => void)[] = []
   private closed = false
   serverVersion = ""
@@ -129,6 +131,11 @@ export class Client {
     this.uiHandlers.push(handler)
   }
 
+  /** A chat was renamed or (un)pinned, open or not. */
+  onChats(handler: (message: ChatsChangedMessage) => void) {
+    this.chatsHandlers.push(handler)
+  }
+
   onClose(handler: (error?: Error) => void) {
     this.closeHandlers.push(handler)
   }
@@ -171,6 +178,8 @@ export class Client {
         return this.eventHandlers.forEach((handler) => handler(message))
       case "ui":
         return this.uiHandlers.forEach((handler) => handler(message))
+      case "chats_changed":
+        return this.chatsHandlers.forEach((handler) => handler(message))
       case "hello_ok":
         return this.settle(message.id, (p) => p.resolve(message))
       case "ok":

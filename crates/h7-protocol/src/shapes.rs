@@ -21,20 +21,37 @@ pub struct Chat {
     pub name: Option<String>,
 }
 
-/// A session the server holds.
+/// A session the server holds. The server owns it: every change goes out
+/// whole, as a `session_updated` event with a higher `rev`, and a client
+/// keeps the one with the highest `rev` and draws from it.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(optional_fields))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SessionInfo {
     /// The server's id for the session (not Claude's).
     pub session_id: String,
+    /// Goes up with every change.
+    #[serde(default)]
+    pub rev: u64,
     /// Claude's session id, once known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<String>,
+    /// The chat's title, one line: its H7 name, else Claude's title, else
+    /// its first message; empty before the first message.
+    #[serde(default)]
+    pub title: String,
+    /// The name given in H7, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub mode: String,
+    /// How hard Claude thinks (`--effort`), if H7 set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub busy: bool,
     /// An approval or question waits for an answer.
     #[serde(default)]

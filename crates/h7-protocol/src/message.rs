@@ -198,6 +198,9 @@ pub enum ServerMessage {
         session_id: Option<String>,
         piece: UiPiece,
     },
+    /// A chat was renamed, pinned or unpinned: sent to every client, so
+    /// lists of chats stay right whether the chat is open or not.
+    ChatsChanged { chat: Chat },
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]

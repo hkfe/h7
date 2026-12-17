@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use h7_core::{Change, Core, Session, Update};
 use h7_lua::{Ui, UiPiece};
-use h7_protocol::{Event, ServerMessage, SessionInfo, SessionResult};
+use h7_protocol::{Chat, Event, ServerMessage, SessionInfo, SessionResult};
 
 use crate::conn::Conn;
 use crate::events::{self, Blocks, Status};
@@ -38,6 +38,8 @@ pub struct Hub {
 struct State {
     sessions: BTreeMap<String, Live>,
     next: u64,
+    /// Every connected client, attached or not, for news about chats.
+    conns: BTreeMap<u64, Conn>,
 }
 
 struct Live {
@@ -53,6 +55,19 @@ struct Live {
     /// The footer segments and panels scripts show for this session, by
     /// kind and key, so clients that attach later see them too.
     ui: BTreeMap<(&'static str, String), Ui>,
+    /// The session's record as last sent; its `rev` goes up with each change.
+    sent: SessionInfo,
+    /// The chat's name, pin and Claude's title, read for this chat id.
+    naming: Naming,
+}
+
+/// What the record's title comes from, besides the transcript.
+#[derive(Default)]
+struct Naming {
+    chat_id: Option<String>,
+    name: Option<String>,
+    pinned: bool,
+    claude_title: Option<String>,
 }
 
 impl Hub {
@@ -79,6 +94,7 @@ impl Hub {
             .filter_map(events::convert)
             .collect();
         let status = session.status();
+        let naming = self.naming(status.session_id.clone());
         let status = Status {
             model: status.model,
             mode: status.mode,
@@ -94,9 +110,12 @@ impl Hub {
             clients: BTreeMap::new(),
             active: Instant::now(),
             ui: BTreeMap::new(),
+            sent: SessionInfo::default(),
+            naming,
         };
         state.sessions.insert(id.clone(), live);
         drop(state);
+        self.refresh(&id);
         let (hub, session_id) = (Arc::clone(self), id.clone());
         thread::spawn(move || hub.forward(&session_id, events, status));
         id
@@ -120,8 +139,9 @@ impl Hub {
             .map(|(id, _)| id.clone())
     }
 
-    /// Attaches `conn` and replies to request `id` with the transcript;
-    /// live events follow the reply. False if there is no such session.
+    /// Attaches `conn` and replies to request `id` with the session's
+    /// record and transcript; live events follow the reply. False if there
+    /// is no such session.
     pub fn attach(&self, session_id: &str, conn: &Conn, id: u64) -> bool {
         let mut state = self.state();
         let Some(live) = state.sessions.get_mut(session_id) else {
@@ -130,7 +150,7 @@ impl Hub {
         live.clients.insert(conn.id, conn.clone());
         live.active = Instant::now();
         let result = SessionResult {
-            session: info(session_id, live),
+            session: update(&self.core, session_id, live, Some(conn.id)),
             transcript: live.log.clone(),
         };
         conn.ok(id, result);
@@ -148,16 +168,68 @@ impl Hub {
         };
         live.clients.remove(&conn_id);
         live.active = Instant::now();
+        update(&self.core, session_id, live, None);
         true
+    }
+
+    /// A client connected: it hears about chats from now on.
+    pub fn connect(&self, conn: &Conn) {
+        self.state().conns.insert(conn.id, conn.clone());
     }
 
     /// A client went away: it is attached nowhere any more.
     pub fn disconnect(&self, conn_id: u64) {
-        for live in self.state().sessions.values_mut() {
+        let mut state = self.state();
+        state.conns.remove(&conn_id);
+        for (id, live) in state.sessions.iter_mut() {
             if live.clients.remove(&conn_id).is_some() {
                 live.active = Instant::now();
+                update(&self.core, id, live, None);
             }
         }
+    }
+
+    /// Sends the session's record to its clients if it changed.
+    pub fn refresh(&self, session_id: &str) {
+        let mut state = self.state();
+        if let Some(live) = state.sessions.get_mut(session_id) {
+            update(&self.core, session_id, live, None);
+        }
+    }
+
+    /// A chat was renamed, pinned or unpinned: the sessions that hold it
+    /// send their new record, and every client hears `chats_changed`.
+    pub fn chat_changed(&self, chat_id: &str) {
+        let extra = self.core.chat_extras().remove(chat_id).unwrap_or_default();
+        let mut chat = (self.core.chat(chat_id)).map(|(c, e)| crate::requests::chat(c, e));
+        let mut state = self.state();
+        for (id, live) in state.sessions.iter_mut() {
+            if live.naming.chat_id.as_deref() == Some(chat_id) {
+                live.naming.name = extra.name.clone();
+                live.naming.pinned = extra.pinned;
+                let info = update(&self.core, id, live, None);
+                // A chat Claude has not written yet is listed as the session has it.
+                chat.get_or_insert_with(|| Chat {
+                    id: chat_id.into(),
+                    title: info.title,
+                    cwd: info.cwd,
+                    updated_at: now_ms(),
+                    pinned: info.pinned,
+                    name: info.name,
+                });
+            }
+        }
+        let Some(chat) = chat else {
+            return;
+        };
+        for conn in state.conns.values() {
+            conn.send(ServerMessage::ChatsChanged { chat: chat.clone() });
+        }
+    }
+
+    /// The name, pin and Claude's title of chat `chat_id`.
+    fn naming(&self, chat_id: Option<String>) -> Naming {
+        naming(&self.core, chat_id)
     }
 
     pub fn session(&self, session_id: &str) -> Option<Session> {
@@ -166,11 +238,11 @@ impl Hub {
     }
 
     pub fn infos(&self) -> Vec<SessionInfo> {
-        let state = self.state();
+        let mut state = self.state();
         state
             .sessions
-            .iter()
-            .map(|(id, live)| info(id, live))
+            .iter_mut()
+            .map(|(id, live)| update(&self.core, id, live, None))
             .collect()
     }
 
@@ -344,6 +416,7 @@ impl Hub {
                 }
             }
             self.publish(session_id, out.clone());
+            self.refresh(session_id);
             if let Some(session) = session {
                 for event in out {
                     self.plugins.event(session_id, session.clone(), event);
@@ -378,17 +451,80 @@ fn sweep(hub: Weak<Hub>, timeout: Duration) {
     }
 }
 
-fn info(session_id: &str, live: &Live) -> SessionInfo {
+/// The session's record now, its `rev` raised and sent to its clients
+/// (all but `except`) as `session_updated` if anything changed.
+fn update(core: &Core, session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo {
     let status = live.session.status();
-    SessionInfo {
+    if status.session_id != live.naming.chat_id {
+        // A new chat's id, once Claude starts: its name and title.
+        live.naming = naming(core, status.session_id.clone());
+    }
+    let first = || {
+        live.log.iter().find_map(|e| match e {
+            Event::User { text } => Some(h7_core::one_line(text)),
+            _ => None,
+        })
+    };
+    let now = SessionInfo {
         session_id: session_id.into(),
+        rev: live.sent.rev,
         chat_id: status.session_id,
+        title: (live.naming.name.clone())
+            .or_else(|| live.naming.claude_title.clone())
+            .or_else(first)
+            .unwrap_or_default(),
+        name: live.naming.name.clone(),
+        pinned: live.naming.pinned,
         cwd: status.cwd.to_string_lossy().into_owned(),
         model: status.model,
         mode: status.mode,
+        effort: None,
         busy: status.busy,
         waiting: live.session.waiting(),
         attached_clients: live.clients.len() as u32,
+    };
+    if now == live.sent {
+        return now;
+    }
+    live.sent = SessionInfo {
+        rev: live.sent.rev + 1,
+        ..now
+    };
+    // It takes no seq of its own: the transcript's events stay numbered
+    // one after another, and `rev` orders records.
+    for (id, conn) in &live.clients {
+        if Some(*id) != except {
+            conn.send(ServerMessage::Event {
+                session_id: session_id.into(),
+                seq: live.seq,
+                event: Event::SessionUpdated {
+                    session: live.sent.clone(),
+                },
+            });
+        }
+    }
+    live.sent.clone()
+}
+
+/// Unix time in milliseconds.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// The name, pin and Claude's title of chat `chat_id`, if it has one.
+fn naming(core: &Core, chat_id: Option<String>) -> Naming {
+    let Some(id) = chat_id else {
+        return Naming::default();
+    };
+    let extra = core.chat_extras().remove(&id).unwrap_or_default();
+    Naming {
+        claude_title: core.claude_title(&id),
+        name: extra.name,
+        pinned: extra.pinned,
+        chat_id: Some(id),
     }
 }
 

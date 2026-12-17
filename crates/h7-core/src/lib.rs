@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 pub use agents::{Agent, AgentState, Change, Todo};
 pub use h7_claude::{Approval, Event, Question, QuestionOption};
-pub use h7_history::{ChatSummary, Kind, SlashCommand, Source, with_cli_commands};
+pub use h7_history::{ChatSummary, Kind, SlashCommand, Source, one_line, with_cli_commands};
 pub use home::{AllExtras, ChatExtras, Config};
 pub use rules::Rule;
 pub use session::{Session, Status, Update};
@@ -77,6 +77,11 @@ impl Core {
     /// Chats, pinned first, then this folder's, newest first. A name given
     /// in H7 replaces the title.
     pub fn list_chats(&self, scope: Scope) -> Vec<ChatSummary> {
+        self.chats(scope).into_iter().map(|(c, _)| c).collect()
+    }
+
+    /// [`Core::list_chats`], each with H7's extras, read once.
+    pub fn chats(&self, scope: Scope) -> Vec<(ChatSummary, ChatExtras)> {
         let (dir, only_here) = match &scope {
             Scope::Here(dir) => (dir, true),
             Scope::All(dir) => (dir, false),
@@ -85,15 +90,22 @@ impl Core {
         let mut chats: Vec<_> = h7_history::list_chats(&self.claude_dir, dir)
             .into_iter()
             .filter(|c| c.here || !only_here)
+            .map(|c| named(c, &extras))
             .collect();
-        for chat in &mut chats {
-            if let Some(name) = extras.get(&chat.id).and_then(|e| e.name.clone()) {
-                chat.title = name;
-            }
-        }
-        let pinned = |c: &ChatSummary| extras.get(&c.id).is_some_and(|e| e.pinned);
-        chats.sort_by_key(|c| !pinned(c));
+        chats.sort_by_key(|(_, e)| !e.pinned);
         chats
+    }
+
+    /// One chat, in any folder, with H7's extras; its name is its title.
+    pub fn chat(&self, id: &str) -> Option<(ChatSummary, ChatExtras)> {
+        let chat = h7_history::find_chat(&self.claude_dir, id)?;
+        Some(named(chat, &home::load_extras(&self.h7_home)))
+    }
+
+    /// Claude's own title for a chat (its `/rename`, its generated title,
+    /// a summary, else its first message), if its file exists.
+    pub fn claude_title(&self, id: &str) -> Option<String> {
+        h7_history::find_chat(&self.claude_dir, id).map(|c| c.title)
     }
 
     /// Opens a session. Nothing runs until its first message.
@@ -130,11 +142,13 @@ impl Core {
         h7_history::find_commands(&self.claude_dir, dir)
     }
 
-    /// Names a chat in H7 (Claude's files are not changed).
-    pub fn rename_chat(&self, id: &str, name: &str) -> io::Result<()> {
-        self.update_extras(id, |e| {
-            e.name = Some(name.into()).filter(|n: &String| !n.is_empty())
-        })
+    /// Names a chat in H7 (Claude's files are not changed). The name is
+    /// made one clean line ([`clean_name`]); an empty one removes it. The
+    /// name kept.
+    pub fn rename_chat(&self, id: &str, name: &str) -> io::Result<Option<String>> {
+        let name = clean_name(name);
+        self.update_extras(id, |e| e.name = name.clone())?;
+        Ok(name)
     }
 
     /// Pins a chat to the top of the list, or unpins it.
@@ -150,6 +164,26 @@ impl Core {
     fn update_extras(&self, id: &str, change: impl FnOnce(&mut ChatExtras)) -> io::Result<()> {
         home::update_extras(&self.h7_home, id, change)
     }
+}
+
+/// A name as H7 keeps it: one line (line breaks and control characters
+/// become spaces, runs of spaces one), trimmed, and at most 80 characters
+/// as a person sees them. `None` if nothing is left.
+pub fn clean_name(name: &str) -> Option<String> {
+    let one: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    Some(h7_history::one_line(&one)).filter(|n| !n.is_empty())
+}
+
+/// A chat with its extras; its H7 name, if any, is its title.
+fn named(mut chat: ChatSummary, extras: &home::AllExtras) -> (ChatSummary, ChatExtras) {
+    let extra = extras.get(&chat.id).cloned().unwrap_or_default();
+    if let Some(name) = &extra.name {
+        chat.title = name.clone();
+    }
+    (chat, extra)
 }
 
 /// `$var` if set and not empty, otherwise `~/<default>`.

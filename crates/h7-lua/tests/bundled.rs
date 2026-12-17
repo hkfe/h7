@@ -78,6 +78,7 @@ impl World {
                     busy,
                     waiting,
                     attached_clients: 1,
+                    ..SessionInfo::default()
                 };
                 vec![info(true, false), info(false, true), info(false, false)]
             })),
