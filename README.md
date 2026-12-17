@@ -109,6 +109,7 @@ on its own clones h7 into `~/.h7/src` first, and when run again
 fast-forwards that clone (refusing, as `h7 update` does, uncommitted
 changes or unpushed commits; `--branch` must name the branch it is on).
 Stop a running H7 (`h7 stop`) before installing over it.
+)
 
 ### Update
 
@@ -118,7 +119,8 @@ h7 update --check    only say whether there is an update
 h7 update --rollback go back to the previous version
 ```
 
-`h7 update` follows the branch the clone was on at install. It refuses,
+`h7 update` follows the branch the clone was on at install, and stops
+if the clone is on another branch now. It refuses,
 and changes nothing, when the clone has uncommitted changes or commits
 the remote does not have: it never resets, stashes or forces, and only
 fast-forwards. It builds the new version next to the running one, then
@@ -215,8 +217,9 @@ chip whole, and a message recalled with Up keeps its images.
 
 When Claude asks to run a tool, a box takes the input's place: `1` (or
 `y`) allows, `2` allows and stops asking for the rest of the session when
-Claude offers it, the last option (or `n`, or Esc) says no; `e` edits the
-input first. Questions use the same box: the options by number, `Other`
+Claude offers it, the last option (or `n`, or Esc) says no and stops the
+turn, so you can say what to do instead (a subagent's request: says no to
+that subagent only, and the turn goes on); `e` edits the input first. Questions use the same box: the options by number, `Other`
 to type your own answer, Tab and Shift+Tab between questions, then a
 review.
 
