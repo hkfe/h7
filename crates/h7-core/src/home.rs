@@ -249,24 +249,34 @@ fn extras_path(home: &Path) -> PathBuf {
 
 /// The extras of every chat. A missing file is none. A file that cannot be
 /// read or parsed is an error, and a parse error first copies the file
-/// aside (`chats.json.bad-<unix time>`), so nothing is ever saved over it.
+/// aside (`chats.json.bad-<unix time>`), so nothing is ever saved over it;
+/// the same bad file is copied once.
 pub fn read_extras(home: &Path) -> io::Result<AllExtras> {
+    read_extras_keeping(home, true)
+}
+
+/// [`read_extras`] for showing: what can be read, or none. It changes
+/// nothing, so a bad file is not copied aside on every list.
+pub fn load_extras(home: &Path) -> AllExtras {
+    read_extras_keeping(home, false).unwrap_or_default()
+}
+
+fn read_extras_keeping(home: &Path, keep_bad: bool) -> io::Result<AllExtras> {
     let path = extras_path(home);
-    let text = match fs::read_to_string(&path) {
+    let raw = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(AllExtras::new()),
         Err(e) => return Err(e),
     };
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
     serde_json::from_str(text).map_err(|e| {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let backup = home.join(format!("chats.json.bad-{stamp}"));
-        let kept = match fs::copy(&path, &backup) {
-            Ok(_) => format!("a copy is at {}", backup.display()),
-            Err(copy) => format!("it could not be copied aside: {copy}"),
+        let kept = if !keep_bad {
+            "it is left as it is".to_string()
+        } else {
+            match copy_aside(home, &path, &raw) {
+                Ok(backup) => format!("a copy is at {}", backup.display()),
+                Err(copy) => format!("it could not be copied aside: {copy}"),
+            }
         };
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -278,9 +288,24 @@ pub fn read_extras(home: &Path) -> io::Result<AllExtras> {
     })
 }
 
-/// [`read_extras`] for showing: what can be read, or none.
-pub fn load_extras(home: &Path) -> AllExtras {
-    read_extras(home).unwrap_or_default()
+/// Copies the bad `path` (holding `text`) aside, unless a copy of the same
+/// text is there already: then that copy.
+fn copy_aside(home: &Path, path: &Path, text: &str) -> io::Result<PathBuf> {
+    for entry in fs::read_dir(home)?.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with("chats.json.bad-")
+            && fs::read(entry.path()).is_ok_and(|kept| kept == text.as_bytes())
+        {
+            return Ok(entry.path());
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let backup = home.join(format!("chats.json.bad-{stamp}"));
+    fs::copy(path, &backup)?;
+    Ok(backup)
 }
 
 /// Changes one chat's extras: read, change, written through a temporary
@@ -482,6 +507,29 @@ mod tests {
         assert_eq!(fs::read_to_string(backups[0].path()).unwrap(), bad);
         // Showing still works, with nothing.
         assert!(load_extras(home).is_empty());
+    }
+
+    // Every list read copied a bad file aside again, a new copy each second.
+    #[test]
+    fn a_bad_chats_json_is_copied_aside_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        fs::write(home.join("chats.json"), "{,}").unwrap();
+        let backups = || {
+            (fs::read_dir(home).unwrap().filter_map(|e| e.ok()))
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with("chats.json.bad-")
+                })
+                .count()
+        };
+        assert!(load_extras(home).is_empty());
+        assert_eq!(backups(), 0);
+        update_extras(home, "a", |e| e.pinned = true).unwrap_err();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        update_extras(home, "a", |e| e.pinned = true).unwrap_err();
+        assert_eq!(backups(), 1);
     }
 
     #[test]
