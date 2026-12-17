@@ -248,6 +248,40 @@ async fn dont_ask_again_allows_the_same_command_for_the_rest_of_the_session() {
     assert_eq!(log.matches("\"behavior\":\"allow\"").count(), 2);
 }
 
+// "Don't ask again" covered only calls asked after it: a parallel call
+// its rule covers, already waiting, still needed a click.
+#[tokio::test]
+async fn dont_ask_again_also_allows_the_covered_calls_already_waiting() {
+    let server = Server::start();
+    let dir = server.folder("chat", "approval_parallel.jsonl");
+    let mut client = server.client().await;
+    let id = open_new(&mut client, &dir).await["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"run the tests"}))
+        .await
+        .unwrap();
+    let first = client.events_until("approval_needed").await;
+    let first = first.last().unwrap()["event"].clone();
+    let second = client.events_until("approval_needed").await;
+    let second = second.last().unwrap()["event"].clone();
+    assert_eq!(first["input"]["command"], "cargo test a");
+    assert_eq!(second["input"]["command"], "cargo test b");
+    client
+        .request(json!({"type":"session.approve","session_id":id,
+                        "request_id":first["request_id"],"decision":"always"}))
+        .await
+        .unwrap();
+    let rest = client.events_until("turn_ended").await;
+    let resolved: Vec<&Value> = (rest.iter())
+        .filter(|e| e["event"]["kind"] == "approval_resolved")
+        .map(|e| &e["event"]["request_id"])
+        .collect();
+    assert!(resolved.contains(&&second["request_id"]), "{resolved:?}");
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert!(log.contains("req-par-1"));
+    assert_eq!(log.matches("\"behavior\":\"allow\"").count(), 2);
+}
+
 #[tokio::test]
 async fn several_clients_see_one_session_and_a_detached_one_sees_no_more() {
     let server = Server::start();

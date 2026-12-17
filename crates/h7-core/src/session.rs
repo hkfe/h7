@@ -496,16 +496,33 @@ impl Session {
     }
 
     /// Allows an approval and, for the rest of the session, the calls its
-    /// rule covers (see [`Rule`]); they are allowed without asking.
+    /// rule covers (see [`Rule`]); they are allowed without asking,
+    /// those already waiting (parallel calls) included.
     pub fn approve_always(&self, request_id: &str) -> io::Result<()> {
         let mut state = self.state();
         let (tool, input) = state.resolve(request_id)?;
-        if let Some(rule) = Rule::for_request(&tool, &input)
-            && !state.rules.contains(&rule)
+        let rule = Rule::for_request(&tool, &input);
+        if let Some(rule) = &rule
+            && !state.rules.contains(rule)
         {
-            state.rules.push(rule);
+            state.rules.push(rule.clone());
         }
-        state.approve(request_id, &tool, &input, Approval::Allow)
+        state.approve(request_id, &tool, &input, Approval::Allow)?;
+        let Some(rule) = rule else {
+            return Ok(());
+        };
+        let mut covered: Vec<String> = (state.pending.iter())
+            .filter(|(_, (tool, input))| {
+                tool != h7_claude::QUESTION_TOOL && rule.allows(tool, input)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        covered.sort();
+        for id in covered {
+            let (tool, input) = state.resolve(&id)?;
+            state.approve(&id, &tool, &input, Approval::Allow)?;
+        }
+        Ok(())
     }
 
     /// The labels of the session's "don't ask again" rules.
