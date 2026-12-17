@@ -63,7 +63,17 @@ local function one_line(text: string?, n: number): string
   local line = string.gsub(text or "", "%s+", " ")
   line = string.gsub(line, "^ ", "")
   if #line > n then
-    line = string.sub(line, 1, n) .. "…"
+    -- `n` counts bytes: back up to the start of a character, so the cut
+    -- never leaves half of one (which h7.complete and h7.run reject).
+    local cut = n
+    while cut > 0 do
+      local b = string.byte(line, cut + 1)
+      if b < 0x80 or b >= 0xC0 then
+        break
+      end
+      cut -= 1
+    end
+    line = string.sub(line, 1, cut) .. "…"
   end
   return line
 end
@@ -969,7 +979,8 @@ h7.command("dispatch", "Report a problem: files an issue and has an agent fix it
   -- The model sees the details without the base; the issue gets both.
   local info = sanitize.scrub(details(ctx))
   local model = setting("model", "haiku")
-  h7.complete({ model = model, prompt = prompt.summary(clean, info), max_tokens = 300 }, function(answer, ctx)
+  -- If the request is refused, the chat must not stay "being filed".
+  local ok, err = pcall(h7.complete, { model = model, prompt = prompt.summary(clean, info), max_tokens = 300 }, function(answer, ctx)
     local title, summary, kind = prompt.parse(answer.text)
     title = sanitize.scrub(title or one_line(clean, 70))
     if summary then
@@ -986,4 +997,8 @@ h7.command("dispatch", "Report a problem: files an issue and has an agent fix it
       confirm(record, issue, "/dispatch " .. message, ctx)
     end)
   end)
+  if not ok then
+    drop(record)
+    error(err, 0)
+  end
 end)
