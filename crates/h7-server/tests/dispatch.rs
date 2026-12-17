@@ -677,8 +677,9 @@ async fn a_branch_missing_on_the_remote_falls_back_to_master() {
 
 // ---------------------------------------------------------------- cleanup
 
-/// Worktrees 21 (merged), 22 (open) and 23 (merged, with uncommitted
-/// changes) of the clone, each answering for itself.
+/// Worktrees 21 (merged), 22 (open), 23 (merged, with uncommitted
+/// changes) and 24 (merged, with two commits its pull request does not
+/// have) of the clone, each answering for itself.
 fn finished_worktrees(w: &World) -> Vec<PathBuf> {
     let root = w.server.home.join("dispatch").join("worktrees");
     let mut list = format!(
@@ -686,18 +687,22 @@ fn finished_worktrees(w: &World) -> Vec<PathBuf> {
         w.clone.display()
     );
     let mut paths = Vec::new();
-    for (n, state, status) in [
-        (21, "MERGED", ""),
-        (22, "OPEN", ""),
-        (23, "MERGED", " M src/lib.rs\n"),
+    for (n, state, status, unpushed) in [
+        (21, "MERGED", "", "0"),
+        (22, "OPEN", "", "0"),
+        (23, "MERGED", " M src/lib.rs\n", "0"),
+        (24, "MERGED", "", "2"),
     ] {
         let path = root.join(n.to_string());
         fs::create_dir_all(&path).unwrap();
         fs::write(
             path.join("fake-cli.json"),
             json!({
-                "gh pr list": { "stdout": format!("[{{\"state\":\"{state}\"}}]\n") },
+                "gh pr list": {
+                    "stdout": format!("[{{\"headRefOid\":\"abc{n}\",\"state\":\"{state}\"}}]\n")
+                },
                 "git status": { "stdout": status },
+                "git rev-list": { "stdout": format!("{unpushed}\n") },
                 "git rev-parse --git-common-dir": {
                     "stdout": format!("{}\n", w.clone.join(".git").display())
                 },
@@ -734,7 +739,7 @@ async fn clean_removes_finished_worktrees_and_keeps_the_rest() {
     let (text, _) = next_toast(&mut client, &mut seen).await;
     assert_eq!(
         text,
-        "Dispatch cleanup: removed #21; kept #22 (pull request open), #23 (uncommitted changes)"
+        "Dispatch cleanup: removed #21; kept #22 (pull request open), #23 (uncommitted changes), #24 (2 commits not in its pull request)"
     );
 
     // Each pull request is looked up by its branch.
@@ -750,7 +755,19 @@ async fn clean_removes_finished_worktrees_and_keeps_the_rest() {
             "--state",
             "all",
             "--json",
-            "state"
+            "state,headRefOid"
+        ])
+    ));
+    // Its commits are checked against the pull request's head.
+    assert!(called(
+        &log(&paths[0]),
+        json!([
+            "rev-list",
+            "--count",
+            "HEAD",
+            "refs/heads/dispatch/21",
+            "--not",
+            "abc21"
         ])
     ));
     // 21 goes, from the clone that owns it, with its branch.
@@ -768,9 +785,9 @@ async fn clean_removes_finished_worktrees_and_keeps_the_rest() {
         "{git:?}"
     );
     assert!(called(&git, json!(["worktree", "prune"])), "{git:?}");
-    // The open one and the dirty one stay, branches too.
-    assert!(!removed(1) && !removed(2), "{git:?}");
-    for n in [22, 23] {
+    // The open one, the dirty one and the unpushed one stay, branches too.
+    assert!(!removed(1) && !removed(2) && !removed(3), "{git:?}");
+    for n in [22, 23, 24] {
         assert!(
             !called(&git, json!(["branch", "-D", format!("dispatch/{n}")])),
             "{git:?}"

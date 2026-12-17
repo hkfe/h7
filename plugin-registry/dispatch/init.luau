@@ -195,8 +195,14 @@ local function dispatch_number(ctx): number?
   return tonumber(string.match(cwd, "[/\\]dispatch[/\\]worktrees[/\\](%d+)[/\\]?$"))
 end
 
--- Fills the run into the pull request of `run.number` once the turn ends.
+-- Fills the run so far into the pull request of `run.number` as a turn
+-- ends; one fill at a time. With no pull request yet (the agent stopped
+-- before opening it), the next turn's end tries again.
 local function finish(run, event, ctx)
+  run.filling = true
+  local function stop()
+    run.filling = false
+  end
   local about = h7.about()
   local status = ctx.session:status()
   local info = {
@@ -234,13 +240,13 @@ local function finish(run, event, ctx)
     h7.run({ cmd = "gh", args = list }, function(found, ctx)
       local number, base = string.match(if ok(found) then found.stdout else "", "^(%d+) (%S+)")
       if not number then
-        return
+        return stop()
       end
       info.base = base
       local view = { "pr", "view", number, "--repo", repo, "--json", "body", "--jq", ".body" }
       h7.run({ cmd = "gh", args = view }, function(viewed, ctx)
         if not ok(viewed) then
-          return
+          return stop()
         end
         -- The base cross-check of the reporter's checkout, from the issue.
         local issue = { "issue", "view", tostring(run.number), "--repo", repo, "--json", "body", "--jq", ".body" }
@@ -249,7 +255,7 @@ local function finish(run, event, ctx)
           info.base_check = if line then sanitize.scrub((string.gsub(line, "%s+$", ""))) else nil
           local body = prompt.with_run(viewed.stdout, prompt.run(info))
           local edit = { "pr", "edit", number, "--repo", repo, "--body-file", "-" }
-          h7.run({ cmd = "gh", args = edit, input = body }, function() end)
+          h7.run({ cmd = "gh", args = edit, input = body }, stop)
         end)
       end)
     end)
@@ -299,8 +305,8 @@ local function track(event, ctx)
     table.insert(run.errors, "notice: " .. one_line(redact(event.text or ""), 200))
   elseif kind == "ended" then
     table.insert(run.errors, "ended: " .. one_line(redact(event.reason or ""), 200))
-  elseif kind == "turn_ended" and not run.finished then
-    run.finished = true
+  elseif kind == "turn_ended" and not run.filling then
+    -- Every turn's end: a later one (the user says "continue") adds to it.
     finish(run, event, ctx)
   end
 end
@@ -330,8 +336,8 @@ end)
 -- This folder's dispatches, oldest first: {number, title, url, chat,
 -- session_id, state = filing | running | done | failed, pr, error}.
 local dispatches = {}
--- Chats with a dispatch being filed: one at a time each.
-local filing: { [string]: boolean } = {}
+-- Chats with a dispatch being filed, and its record: one at a time each.
+local filing: { [string]: any } = {}
 
 local function chat_key(ctx): string
   return if ctx.session then tostring(ctx.session:key()) else ""
@@ -560,26 +566,34 @@ local function post(record, issue, ctx)
   end)
 end
 
--- A new dispatch for this chat, unless one is being filed.
-local function begin(ctx, title: string)
-  local key = chat_key(ctx)
-  if filing[key] then
-    toast(ctx, "A dispatch from this chat is still being filed")
-    return nil
-  end
-  filing[key] = true
-  local record = { chat = key, title = title, state = "filing", at = os.time() }
-  remember(record)
-  return record
-end
-
 -- Lets go of a dispatch that was never filed.
 local function drop(record)
-  filing[record.chat] = nil
+  if filing[record.chat] == record then
+    filing[record.chat] = nil
+  end
   local i = table.find(dispatches, record)
   if i then
     table.remove(dispatches, i)
   end
+end
+
+-- A new dispatch for this chat, unless one is being filed. One whose
+-- confirm line is up but unanswered gives way: the line takes every key
+-- where it shows, so a new /dispatch means no window shows it any more
+-- (it closed, or attached after the line went up).
+local function begin(ctx, title: string)
+  local key = chat_key(ctx)
+  local current = filing[key]
+  if current and not current.confirming then
+    toast(ctx, "A dispatch from this chat is still being filed")
+    return nil
+  elseif current then
+    drop(current)
+  end
+  local record = { chat = key, title = title, state = "filing", at = os.time() }
+  filing[key] = record
+  remember(record)
+  return record
 end
 
 -- One line before anything goes public: Enter files `issue`, Esc (or the
@@ -600,12 +614,15 @@ local function confirm(record, issue, again: string, ctx)
     width += utf8.len(span.text) or #span.text
   end
   local answered = false
+  record.confirming = true
   ctx.popup(key, { title = "dispatch", lines = { line }, width = width }, function(pressed, ctx)
-    if answered then
+    -- Answered, or a newer /dispatch from this chat took over.
+    if answered or filing[record.chat] ~= record then
       return
     end
     if pressed == "enter" then
       answered = true
+      record.confirming = nil
       ctx.close(key)
       post(record, issue, ctx)
     elseif pressed == "esc" or pressed == "close" then
@@ -747,11 +764,15 @@ local function with_worktrees(repo: string, ctx, next)
   end)
 end
 
--- Folders with a background session still running in them.
+-- Folders someone still works in: a background session still running, a
+-- thread of the user's own, or an agent's thread the user carries on in
+-- (open in a window, or at work) after its run ended.
 local function live_folders(): { [string]: boolean }
   local live = {}
   for _, s in h7.sessions() do
-    if s.background and not s.background.ended and s.cwd then
+    local running = s.background and not s.background.ended
+    local used = s.busy == true or s.waiting == true or (s.attached_clients or 0) > 0
+    if s.cwd and (not s.background or running or used) then
       live[same_path(s.cwd)] = true
     end
   end
@@ -759,7 +780,8 @@ local function live_folders(): { [string]: boolean }
 end
 
 -- Checks one worktree and removes it when its pull request is merged or
--- closed, it has no uncommitted changes and no agent runs in it. Calls
+-- closed, it has no uncommitted changes, no commits its pull request does
+-- not have, and no one works in it. Calls
 -- `done(ctx)` after adding to `result` {removed = {n}, kept = {{n, why}}}.
 local function clean_one(repo: string, n: number, result, ctx, done)
   local path = h7.fs.join(worktrees_dir(), tostring(n))
@@ -771,7 +793,32 @@ local function clean_one(repo: string, n: number, result, ctx, done)
   if live_folders()[same_path(path)] then
     return keep("agent still running", ctx)
   end
-  local list = { "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "state" }
+  -- Removes the worktree and its branch, from the clone that owns it.
+  local function remove(ctx)
+    h7.run({ cmd = "git", args = { "rev-parse", "--git-common-dir" }, cwd = path }, function(common, ctx)
+      local dir = if ok(common) then string.gsub(common.stdout, "%s+$", "") else ""
+      if dir == "" then
+        return keep("not a git worktree: " .. why(common), ctx)
+      end
+      if not (string.match(dir, "^%a:") or string.match(dir, "^[/\\]")) then
+        dir = h7.fs.join(path, dir)
+      end
+      local clone = if string.match(dir, "[/\\]%.git[/\\]?$") then h7.fs.parent(dir) or dir else dir
+      local args = { "worktree", "remove", path }
+      h7.run({ cmd = "git", args = args, cwd = clone }, function(removed, ctx)
+        if not ok(removed) then
+          return keep("git worktree remove failed: " .. why(removed), ctx)
+        end
+        table.insert(result.removed, n)
+        h7.run({ cmd = "git", args = { "branch", "-D", branch }, cwd = clone }, function(_, ctx)
+          h7.run({ cmd = "git", args = { "worktree", "prune" }, cwd = clone }, function(_, ctx)
+            done(ctx)
+          end)
+        end)
+      end)
+    end)
+  end
+  local list = { "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "state,headRefOid" }
   h7.run({ cmd = "gh", args = list, cwd = path }, function(found, ctx)
     if not ok(found) then
       return keep("could not read its pull request: " .. why(found), ctx)
@@ -785,34 +832,29 @@ local function clean_one(repo: string, n: number, result, ctx, done)
     elseif not (states.MERGED or states.CLOSED) then
       return keep("no pull request yet", ctx)
     end
+    -- The commits of the worktree and its branch that no pull request of
+    -- the branch has: work never pushed, which removing them would lose.
+    local unpushed = { "rev-list", "--count", "HEAD", "refs/heads/" .. branch, "--not" }
+    for oid in string.gmatch(found.stdout, "\"headRefOid\"%s*:%s*\"(%x+)\"") do
+      table.insert(unpushed, oid)
+    end
+    if #unpushed == 5 then
+      return keep("its pull request has no head commit", ctx)
+    end
     h7.run({ cmd = "git", args = { "status", "--porcelain" }, cwd = path }, function(status, ctx)
       if not ok(status) then
         return keep("git status failed: " .. why(status), ctx)
       elseif string.find(status.stdout, "%S") then
         return keep("uncommitted changes", ctx)
       end
-      -- The clone that owns it, from the worktree itself.
-      h7.run({ cmd = "git", args = { "rev-parse", "--git-common-dir" }, cwd = path }, function(common, ctx)
-        local dir = if ok(common) then string.gsub(common.stdout, "%s+$", "") else ""
-        if dir == "" then
-          return keep("not a git worktree: " .. why(common), ctx)
+      h7.run({ cmd = "git", args = unpushed, cwd = path }, function(counted, ctx)
+        local count = if ok(counted) then tonumber(string.match(counted.stdout, "^%s*(%d+)%s*$")) else nil
+        if count == nil then
+          return keep("could not compare it with its pull request: " .. why(counted), ctx)
+        elseif count > 0 then
+          return keep(count .. (if count == 1 then " commit" else " commits") .. " not in its pull request", ctx)
         end
-        if not (string.match(dir, "^%a:") or string.match(dir, "^[/\\]")) then
-          dir = h7.fs.join(path, dir)
-        end
-        local clone = if string.match(dir, "[/\\]%.git[/\\]?$") then h7.fs.parent(dir) or dir else dir
-        local remove = { "worktree", "remove", path }
-        h7.run({ cmd = "git", args = remove, cwd = clone }, function(removed, ctx)
-          if not ok(removed) then
-            return keep("git worktree remove failed: " .. why(removed), ctx)
-          end
-          table.insert(result.removed, n)
-          h7.run({ cmd = "git", args = { "branch", "-D", branch }, cwd = clone }, function(_, ctx)
-            h7.run({ cmd = "git", args = { "worktree", "prune" }, cwd = clone }, function(_, ctx)
-              done(ctx)
-            end)
-          end)
-        end)
+        remove(ctx)
       end)
     end)
   end)
